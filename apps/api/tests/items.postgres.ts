@@ -81,6 +81,7 @@ async function setup(t: TestContext, { defaultWorkType = "ticket_without_validat
     import { commandBindings } from "./src/bindings/commands.ts";
     import { startHttp } from "./src/bindings/http.ts";
     import { intakeBindings } from "./src/bindings/intake.ts";
+    import { servedProjects } from "./src/bindings/items.ts";
     import { projectReadiness } from "./src/bindings/readiness.ts";
     import { resultBindings } from "./src/bindings/result.ts";
     import { spendBindings } from "./src/bindings/spend.ts";
@@ -90,10 +91,12 @@ async function setup(t: TestContext, { defaultWorkType = "ticket_without_validat
     import { workBindings } from "./src/bindings/work.ts";
     import { clientAuth, itemSource } from "./tests/fixtures/items-service.ts";
     const { FACTORY_APP_PASSWORD, POSTGRES_PORT, PROJECT, WORK_TYPE } = process.env;
-    const db = openRepositories({
+    const database = openRepositories({
       host: "127.0.0.1", port: Number(POSTGRES_PORT), database: "factory", max: 4,
       password: { revealText: () => FACTORY_APP_PASSWORD }, ready: { open: true },
     });
+    const { served, ready } = projectReadiness(process.env);
+    const db = servedProjects(database, served);
     const source = await itemSource(PROJECT, WORK_TYPE);
     let resultFault;
     process.on("message", (request) => {
@@ -132,7 +135,7 @@ async function setup(t: TestContext, { defaultWorkType = "ticket_without_validat
     }, [
       ...admissionBindings(db, "test"),
       ...intakeBindings({
-        db, servingBuild: "test", ready: projectReadiness(process.env), researchAvailable: true,
+        db, servingBuild: "test", ready, researchAvailable: true,
         // Simulate removing this setup before EX-10 returns to the preview binding.
         source: async () => source.asked.has("EX-10") ? undefined : source,
       }),
@@ -384,14 +387,9 @@ test("a private repository denial reaches the owner through steps and text statu
 test("only the current private readiness file permits a new start", async (t) => {
   const { env, publish } = boot(t);
   const { start, trackerReads, projectId, owner } = await setup(t, { env });
-  const refused = async (id: string) => {
-    assert.deepEqual((await start(id)).decline, {
-      code: "unroutable",
-      recovery: { variant: "ref", recoveryRef: "project_not_ready" },
-    });
-  };
+  const refused = (id: string) => assert.rejects(start(id), problem("access_denied"));
   await refused("missing");
-  assert.deepEqual((await owner.getTicket("EX-1")).answer, { variant: "refusal", reason: "project_not_ready" });
+  await assert.rejects(owner.getTicket("EX-1"), problem("access_denied"));
   publish([projectId], crypto.randomUUID());
   await refused("stale");
   publish([crypto.randomUUID()]);
@@ -402,6 +400,12 @@ test("only the current private readiness file permits a new start", async (t) =>
   publish([]);
   writeFileSync(env.FACTORY_READINESS_FILE, "{");
   await refused("invalid");
+  publish([], undefined, [projectId]);
+  assert.deepEqual((await owner.getTicket("EX-1")).answer, { variant: "refusal", reason: "project_not_ready" });
+  assert.deepEqual((await start("early")).decline, {
+    code: "unroutable",
+    recovery: { variant: "ref", recoveryRef: "project_not_ready" },
+  });
   assert.equal(await trackerReads(), 0);
   publish([projectId]);
   const receipt = await start("served");
