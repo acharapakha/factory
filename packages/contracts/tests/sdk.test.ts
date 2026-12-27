@@ -4,6 +4,7 @@ import { getEventListeners } from "node:events";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
+import watch from "../fixtures/clients/watch.json" with { type: "json" };
 import waiting from "../fixtures/valid/work/WorkStatus/waiting.json" with { type: "json" };
 import { lintedSchemas } from "../scripts/generate.ts";
 import { catalogueOperations } from "../scripts/http.ts";
@@ -145,6 +146,7 @@ test("catalogued routes are callable, with scoped paths, queries and one depreca
     "getLeaseQueuePosition",
     "getMachineCommand",
     "getProjectCapabilities",
+    "getRunActivity",
     "getSettingsChallenge",
     "getSpend",
     "getTicket",
@@ -155,6 +157,7 @@ test("catalogued routes are callable, with scoped paths, queries and one depreca
     "getWorkReason",
     "getWorkReview",
     "getWorkStatus",
+    "getWorkTiming",
     "humanReport",
     "issueApprovalChallenge",
     "issueInstanceSettingsChallenge",
@@ -437,6 +440,72 @@ test("aborting as an accepted receipt arrives leaves no listener", async (t) => 
   replies(t, Response.json(fixture("commands/CommandReceipt/accepted-pending"), { headers: { Deprecation: "@1" } }));
   await assert.rejects(client.awaitDisposition("cmd-1"), { name: "AbortError" });
   assert.equal(getEventListeners(signal, "abort").length, 0);
+});
+
+const uncached = (value: unknown) => Response.json(value, { headers: { "Cache-Control": "no-store" } });
+
+test("activity snapshots carry silence, gaps and replacement until access is denied", async (t) => {
+  const { silence, gap, replacement, denial } = watch;
+  const snapshots = [watch.beforeAttempt, silence, gap, watch.overlap, replacement];
+  const requests = replies(
+    t,
+    ...snapshots.map(uncached),
+    Response.json(denial, { status: 404, headers: { "Content-Type": "application/problem+json" } }),
+  );
+  const client = sdk.createClient(options);
+  for (const snapshot of snapshots) assert.deepEqual(await client.getRunActivity("run-1"), snapshot);
+  assert.equal(requests[0]?.url, `${baseUrl}/v1/projects/proj-1/runs/run-1/activity`);
+  assert.equal(requests[0]?.cache, "no-store");
+  await assert.rejects(client.getRunActivity("run-1"), { name: "ApiError", problem: denial });
+});
+
+test("activity rejects another run, cacheable answers, extra text and oversized windows", async (t) => {
+  const { gap } = watch;
+  const row = gap.rows[1];
+  assert.ok(row);
+  const invalid = [
+    { ...gap, projectId: "other" },
+    { ...gap, rows: Array.from({ length: 201 }, (_, i) => ({ ...row, sequence: i + 1 })) },
+    { ...gap, role: "private text" },
+    { ...gap, asOf: undefined },
+    { ...gap, attemptId: null },
+    { ...gap, rows: [{ ...row, call: null }] },
+    { ...gap, rows: [{ ...row, phase: "turn", tool: null }] },
+    { ...gap, rows: [{ ...row, phase: "turn", call: null }] },
+    { ...gap, rows: [{ ...row, call: 2 }] },
+    { ...gap, rows: [{ ...row, tool: "private/path" }] },
+    { ...gap, rows: [{ ...row, call: 0 }] },
+    ...["role", "turn", "phase", "status", "callId"].map((key) => ({ ...gap, rows: [{ ...row, [key]: "private" }] })),
+  ];
+  const rejected = [Response.json(gap), ...invalid.map(uncached)];
+  replies(t, uncached(gap), ...rejected);
+  const client = sdk.createClient(options);
+  await assert.rejects(client.getRunActivity("other"), /Invalid response target/);
+  for (const _ of rejected) await assert.rejects(client.getRunActivity("run-1"), /Invalid API response/);
+});
+
+test("work timing distinguishes missing measurements and binds the item", async (t) => {
+  const missing = fixture("work/WorkTiming/unrecorded");
+  const complete = fixture("work/WorkTiming/complete");
+  const snapshots = [missing, complete, watch.running, watch.failed];
+  replies(t, ...snapshots.map(uncached), uncached(complete));
+  const client = sdk.createClient(options);
+  for (const snapshot of snapshots) assert.deepEqual(await client.getWorkTiming("item-1"), snapshot);
+  await assert.rejects(client.getWorkTiming("other"), /Invalid response target/);
+});
+
+test("timing requires the same snapshot's status, bounds and consistent measurements", async (t) => {
+  const { running, failed } = watch;
+  const invalid = [
+    ...["status", "startedAt", "endedAt"].map((key) => ({ ...running, [key]: undefined })),
+    { ...failed, toolCalls: 1 },
+    { ...failed, coverage: "complete" },
+    { ...failed, buckets: [{ kind: "tool", ms: null }] },
+    { ...failed, buckets: [] },
+  ];
+  replies(t, ...invalid.map(uncached));
+  const client = sdk.createClient(options);
+  for (const _ of invalid) await assert.rejects(client.getWorkTiming("item-1"), /Invalid API response/);
 });
 
 // Why: a successful attach response must protect the grant, bind the run and display only its canonical command.

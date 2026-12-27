@@ -1,0 +1,156 @@
+{
+  "beforeAttempt": {
+    "projectId": "proj-1",
+    "runId": "run-1",
+    "attemptId": null,
+    "generation": 0,
+    "phase": "requested",
+    "turn": null,
+    "role": null,
+    "startedAt": null,
+    "asOf": "2026-01-02T03:04:00.000Z",
+    "freshness": "absent",
+    "rows": []
+  },
+  "silence": {
+    "projectId": "proj-1",
+    "runId": "run-1",
+    "attemptId": "attempt-1",
+    "generation": 1,
+    "phase": "in_turn",
+    "turn": 1,
+    "role": "reviewer",
+    "startedAt": "2026-01-02T03:04:05.000Z",
+    "asOf": "2026-01-02T03:04:43.000Z",
+    "freshness": "running",
+    "rows": []
+  },
+  "gap": {
+    "projectId": "proj-1",
+    "runId": "run-1",
+    "attemptId": "attempt-1",
+    "generation": 1,
+    "phase": "in_turn",
+    "turn": 1,
+    "role": "reviewer",
+    "startedAt": "2026-01-02T03:04:05.000Z",
+    "asOf": "2026-01-02T03:04:44.000Z",
+    "freshness": "running",
+    "rows": [
+      {
+        "sequence": 1,
+        "elapsedMs": 0,
+        "phase": "turn",
+        "tool": null,
+        "status": "working",
+        "callCount": 0,
+        "call": null
+      },
+      {
+        "sequence": 3,
+        "elapsedMs": 3200,
+        "phase": "tool",
+        "tool": "read_file",
+        "status": "finished",
+        "callCount": 1,
+        "call": 1
+      }
+    ]
+  },
+  "overlap": {
+    "projectId": "proj-1",
+    "runId": "run-1",
+    "attemptId": "attempt-1",
+    "generation": 1,
+    "phase": "in_turn",
+    "turn": 2,
+    "role": "researcher",
+    "startedAt": "2026-01-02T03:04:44.000Z",
+    "asOf": "2026-01-02T03:04:48.000Z",
+    "freshness": "running",
+    "rows": [
+      {
+        "sequence": 2,
+        "elapsedMs": 100,
+        "phase": "tool",
+        "tool": "pipeline_ask",
+        "status": "working",
+        "callCount": 1,
+        "call": 1
+      },
+      {
+        "sequence": 3,
+        "elapsedMs": 200,
+        "phase": "tool",
+        "tool": "pipeline_ask",
+        "status": "working",
+        "callCount": 2,
+        "call": 2
+      },
+      {
+        "sequence": 4,
+        "elapsedMs": 3200,
+        "phase": "tool",
+        "tool": "pipeline_ask",
+        "status": "finished",
+        "callCount": 2,
+        "call": 1
+      }
+    ]
+  },
+  "replacement": {
+    "projectId": "proj-1",
+    "runId": "run-1",
+    "attemptId": "attempt-2",
+    "generation": 2,
+    "phase": "provisioning",
+    "turn": null,
+    "role": null,
+    "startedAt": null,
+    "asOf": "2026-01-02T03:04:49.000Z",
+    "freshness": "absent",
+    "rows": []
+  },
+  "denial": {
+    "type": "urn:factory:problem:access_denied",
+    "title": "Access denied",
+    "code": "access_denied",
+    "status": 404,
+    "retryable": false,
+    "correlationId": "corr-1"
+  },
+  "running": {
+    "projectId": "proj-1",
+    "itemId": "item-1",
+    "startedAt": "2026-01-02T03:04:05.000Z",
+    "endedAt": null,
+    "status": "running",
+    "totalMs": 12000,
+    "buckets": [
+      {
+        "kind": "stopped",
+        "ms": 12000
+      }
+    ],
+    "toolCalls": 0,
+    "coverage": "partial",
+    "gaps": []
+  },
+  "failed": {
+    "projectId": "proj-1",
+    "itemId": "item-1",
+    "startedAt": "2026-01-02T03:04:05.000Z",
+    "endedAt": null,
+    "status": "failed",
+    "totalMs": null,
+    "buckets": [
+      {
+        "kind": "other",
+        "ms": null
+      }
+    ],
+    "toolCalls": 0,
+    "coverage": "none",
+    "gaps": []
+  }
+}

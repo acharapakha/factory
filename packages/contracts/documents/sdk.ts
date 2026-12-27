@@ -92,6 +92,7 @@ import {
   validateProjectLifecycleCommand,
 } from "../generated/validators/projects.js";
 import { validateSubmitApprovalDecision } from "../generated/validators/security.js";
+import { validateRunActivity } from "../generated/validators/session.js";
 import {
   validateEnrollmentControl,
   validateInstanceSettingsChallenge,
@@ -135,6 +136,7 @@ import {
   validateWorkReason,
   validateWorkReview,
   validateWorkStatus,
+  validateWorkTiming,
 } from "../generated/validators/work.js";
 import type { Command, MachineCommand } from "../src/generics.ts";
 import {
@@ -295,6 +297,18 @@ export function createClient(options: ClientOptions) {
         (result) => result.itemId === id,
         undefined,
         { schemaId: "urn:factory:work:WorkReview:1" },
+      );
+    },
+    async getWorkTiming(id: string, call?: CallOptions) {
+      return request(
+        `/v1/projects/${segment(projectId)}/work/${segment(id)}/timing`,
+        "GET",
+        200,
+        validateWorkTiming,
+        call,
+        (result) => result.itemId === id,
+        undefined,
+        { schemaId: "urn:factory:work:WorkTiming:1", noStore: true },
       );
     },
     async getWorkContext(id: string, depth: WorkContext["depth"], call?: CallOptions) {
@@ -893,6 +907,18 @@ export function createClient(options: ClientOptions) {
           result.operationName === "HumanReport",
         body,
         { schemaId: "urn:factory:commands:CommandReceipt:1" },
+      );
+    },
+    async getRunActivity(id: string, call?: CallOptions) {
+      return request(
+        `/v1/projects/${segment(projectId)}/runs/${segment(id)}/activity`,
+        "GET",
+        200,
+        validateRunActivity,
+        call,
+        (result) => result.runId === id,
+        undefined,
+        { schemaId: "urn:factory:session:RunActivity:1", noStore: true },
       );
     },
     async getAttachInstructions(id: string, call?: CallOptions) {
