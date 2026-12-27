@@ -8424,7 +8424,7 @@ test("conversation links the selected option and supplies the gate only the owne
 test("turn decisions and usage detail are scoped to their complete keys", async (t) => {
   const project = await openProject(t);
   const { projectId, asOwner } = project;
-  const { runId, fence, logicalTurn } = await startRun(project, "meter");
+  const { itemId, runId, fence, logicalTurn } = await startRun(project, "meter");
   const { generation, attemptId } = fence;
   const turn = logicalTurn.logicalTurnSeq;
   const [snapshot] = await asOwner("select snapshot_id from public.settings_snapshots");
@@ -8440,7 +8440,16 @@ test("turn decisions and usage detail are scoped to their complete keys", async 
   await assert.rejects(decide(attemptId, snapshot.snapshot_id, "other"), { code: "23514" });
   await decide(attemptId, snapshot.snapshot_id, "allow");
   await assert.rejects(decide(attemptId, snapshot.snapshot_id, "spend_limit"), { code: "23505" });
+  const attempts = () => session.readTogether(project.context, (read) => read.itemSpendAttempts(itemId));
+  assert.equal((await attempts()).length, 1);
   await asOwner("update public.turn_meter set not_launched=true");
+  const empty = await startRun(project, "empty", { item: "meter" });
+  await session.abandonTurn(
+    project.context,
+    { logicalTurn: empty.logicalTurn, fence: empty.fence, event: "nothing_presented" },
+    runRules,
+  );
+  assert.deepEqual(await attempts(), []);
   await assert.rejects(asOwner("update public.turn_meter set decision='spend_unknown'"), { code: "23514" });
   await assert.rejects(
     asOwner("insert into public.turn_usage_detail values ($1,$2,$3,$4,0,clock_timestamp())", [

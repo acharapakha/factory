@@ -152,6 +152,10 @@ export const ACTIVITY_VALIDATORS: Readonly<Record<ActivityName, ActivityValidato
     validateInput: (v) => contractErrors(["urn:factory:messaging:MailboxScanRequest:1"], v),
     validateOutput: (v) => contractResultErrors(["urn:factory:messaging:MailboxScanDisposition:1"], v),
   },
+  "pipeline.advanceDelegation.v1": {
+    validateInput: (v) => contractErrors(["urn:factory:pipeline:DelegationProgress:1"], v),
+    validateOutput: (v) => contractResultErrors(["urn:factory:pipeline:DelegationNext:1"], v),
+  },
   "pipeline.assessStage.v1": {
     validateInput: (v) => contractErrors(["urn:factory:pipeline:StageRequest:1"], v),
     validateOutput: (v) => contractResultErrors(["urn:factory:pipeline:StageAssessment:1"], v),

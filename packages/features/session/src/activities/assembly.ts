@@ -134,7 +134,7 @@ function rulesFor(
           : []),
     ...(workspace?.start || workspace?.continueFrom
       ? [
-          `The workspace already holds earlier work on this ticket: everything after commit ${workspace.baseRevision}. Read it with git diff ${workspace.baseRevision} HEAD. Keep what is good, and commit what you change on top of it.`,
+          `The workspace already holds ${delegation ? "earlier work on" : "your earlier change to"} this ticket: everything after commit ${workspace.baseRevision}. Read it with git diff ${workspace.baseRevision} HEAD. Keep what is good, and commit what you change on top of it.`,
           "What the owner wrote about it is for you alone. Don't quote it or speak of it in a commit message, a file or a branch name. Describe the change itself.",
         ]
       : []),
