@@ -29,7 +29,7 @@ test("the job for the apps starts for the fixtures that their tests read, not fo
 // A stalled simulator needs its own limit so the job can still report which check began last.
 test("the iPhone checks time out before the Apple job", () => {
   const ci = readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8");
-  const apple = ci.split("\n  apple:")[1]?.split(/\n  \w/)[0] ?? "";
+  const apple = ci.split("\n  apple-phone:")[1]?.split(/\n  \w/)[0] ?? "";
   const step = apple.split("\n      - ").find((part) => part.includes("-runTests")) ?? "";
   const limit = (block: string) => Number(/timeout-minutes: (\d+)/.exec(block)?.[1]);
   assert.ok(limit(step) > 0 && limit(step) < limit(apple));

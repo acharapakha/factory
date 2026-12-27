@@ -337,7 +337,7 @@ jobs:
     needs: prepare
     if: needs.prepare.outputs.apple == 'true'
     runs-on: xcode-27
-    timeout-minutes: 30
+    timeout-minutes: 25
     defaults:
       run:
         working-directory: apps/apple
@@ -353,6 +353,20 @@ jobs:
       - run: xcodebuild build -quiet -project Factory.xcodeproj -scheme FactoryMac -destination platform=macOS
       # The screens of the Mac app, drawn in windows that never open.
       - run: swift test --package-path Mac
+
+  apple-phone:
+    # A job of its own: on this runner the simulator alone needs minutes to start, and each test up to one and a half.
+    needs: prepare
+    if: needs.prepare.outputs.apple == 'true'
+    runs-on: xcode-27
+    timeout-minutes: 35
+    defaults:
+      run:
+        working-directory: apps/apple
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       # Run the package tests and the phone's own checks on the same device.
       - run: |
           set -eo pipefail
@@ -371,7 +385,7 @@ jobs:
             tee "$RUNNER_TEMP/phone-tests.log"
           checks=$(grep -c '^RUN ' "$RUNNER_TEMP/phone-tests.log")
           grep -Fx "PhoneBehaviorTests: $checks/$checks passed" "$RUNNER_TEMP/phone-tests.log"
-        timeout-minutes: 15
+        timeout-minutes: 30
 
   package:
     needs: prepare
@@ -403,6 +417,7 @@ jobs:
         container-runtime,
         live-path,
         apple,
+        apple-phone,
         package,
       ]
     runs-on: ubuntu-latest
@@ -422,7 +437,7 @@ jobs:
           node scripts/isolation.ts gate "$ISOLATION_REQUIRED" "$ISOLATION_RESULT"
           # A job that depends on the changed files ran if prepare said "true", and was skipped only if it said "false".
           echo "$NEEDS" | jq -e '. as $needs
-            | {"local-stack": "local-stack", "trace-storage": "local-stack", images: "images", "container-runtime": "container-runtime", "live-path": "live-path", apple: "apple"}
+            | {"local-stack": "local-stack", "trace-storage": "local-stack", images: "images", "container-runtime": "container-runtime", "live-path": "live-path", apple: "apple", "apple-phone": "apple"}
             | to_entries
             | map(select($needs[.key].result != {"true": "success", "false": "skipped"}[$needs.prepare.outputs[.value] // ""]) | .key)
             | if . == [] then true else error("not run as prepare asked: \(join(", "))") end' > /dev/null
