@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { deviceLogins } from "@acharapakha/factory-connectors/client-auth-file";
 import { fileSecretStore } from "@acharapakha/factory-connectors/secrets-file";
-import { validateCommandId, validateItemId } from "@acharapakha/factory-contracts";
+import { validateCommandId, validateItemId, validateRunId } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import { ApiError, createClient } from "@acharapakha/factory-contracts/sdk";
 import { submitIntake } from "@acharapakha/factory-platform-db";
@@ -27,10 +27,18 @@ async function setup(t: TestContext, settings: (projectId: string) => Readonly<R
   const [logins, state] = [join(home, "logins"), join(home, "state")];
   for (const folder of [logins, state]) mkdirSync(folder, { mode: 0o700 });
   const project = await openProject(t);
+  const scanner = await run(process.execPath, [file("../../../packages/platform/scan/scripts/fetch-gitleaks.ts")]);
+  for (const folder of ["postgres", "runner"]) mkdirSync(join(home, folder), { mode: 0o700 });
+  writeFileSync(join(home, "postgres/factory_app"), project.options.password.revealText(), { mode: 0o600 });
+  writeFileSync(join(home, "runner/key"), "synthetic-runner-key", { mode: 0o600 });
+  writeFileSync(join(home, "account"), "owner@example.invalid", { mode: 0o600 });
   const env = {
     ...process.env,
     FACTORY_API_PORT: "0",
     FACTORY_LOGIN_ROOT: logins,
+    FACTORY_SECRETS_ROOT: home,
+    FACTORY_SCANNER: scanner.stdout.trim(),
+    FACTORY_ACCOUNT_FILE: join(home, "account"),
     ...settings(project.projectId),
   };
   const created = await run(process.execPath, [file("../src/main.ts"), "login", "create", "phone"], { env });
@@ -80,7 +88,8 @@ async function setup(t: TestContext, settings: (projectId: string) => Readonly<R
     });
     return createClient({ baseUrl: address, token: made.stdout.trim(), projectId: project.projectId });
   };
-  return { ...project, grant, factory, asProgram, stop };
+  const owner = createClient({ baseUrl: address, token, projectId: project.projectId });
+  return { ...project, grant, factory, owner, asProgram, stop };
 }
 
 /** Stores an item, as a start with a setup would. */
@@ -143,6 +152,123 @@ test("the owner starts, sees and cancels work through the terminal program", asy
     [projectId, itemId],
   );
   assert.deepEqual(waiting, [{ variant: "cancel" }, { variant: null }]);
+  assert.deepEqual(await stop(), [0, null]);
+});
+
+// Why: the API stores the owner's reason even when there is no tool server.
+test("commands with protected values or secret patterns leave no receipt without MCP", async (t) => {
+  const { owner, grant, openAsClient, stop, factory } = await setup(t);
+  const itemId = "item-private";
+  await seedItem(await openAsClient(), itemId);
+  const commandId = "retry";
+  assert.ok(validateCommandId(commandId));
+  const cancel = (reason: string) =>
+    owner.cancelWork(itemId, {
+      commandId,
+      schemaId: "urn:factory:work:CancelWork:1",
+      expectedRevision: "0",
+      payload: { target: { variant: "item" }, reason },
+    });
+  for (const reason of ["owner@example.invalid", "synthetic-runner-key", "ordinary"]) {
+    await assert.rejects(
+      cancel(reason),
+      (error) => error instanceof ApiError && error.problem.code === "access_denied",
+    );
+  }
+  await grant(1);
+  const refusal = await factory("cancel", itemId, "Fix double encoding like %252520 in query string");
+  assert.match(refusal.output, /Remove credentials.*encoding/);
+  assert.doesNotMatch(refusal.output, /252520/);
+  for (const reason of ["owner@example.invalid", "synthetic-runner-key", `ya29.${"x".repeat(32)}`]) {
+    await assert.rejects(
+      cancel(reason),
+      (error) =>
+        error instanceof ApiError &&
+        error.problem.code === "quarantined" &&
+        /Remove credentials/.test(error.problem.title),
+    );
+  }
+  assert.equal((await cancel("finished")).disposition, "accepted");
+  assert.deepEqual(await stop(), [0, null]);
+});
+
+// Why: receipts and queued work commands keep these strings before any workflow can check them.
+test("secret patterns in stored command identifiers are quarantined", async (t) => {
+  const { owner, grant, openAsClient, stop } = await setup(t);
+  const itemId = "item-private";
+  await seedItem(await openAsClient(), itemId);
+  await grant(1);
+  const secret = `ya29.${"x".repeat(32)}`;
+  const commandId = "checked";
+  assert.ok(validateCommandId(secret) && validateCommandId(commandId) && validateRunId(secret));
+  const [stopId, resumeId, cancelId] = ["stop", "resume", "cancel"];
+  assert.ok(validateCommandId(stopId) && validateCommandId(resumeId) && validateCommandId(cancelId));
+  const command = { commandId, expectedRevision: "0" };
+  const target = { variant: "run", runId: secret } as const;
+  for (const [field, send] of [
+    [
+      "receipt commandId",
+      () =>
+        owner.submitIntake({
+          commandId: secret,
+          schemaId: "urn:factory:intake:SubmitIntake:1",
+          payload: { ticketRef: "sample-ticket" },
+        }),
+    ],
+    [
+      "stop runId",
+      () =>
+        owner.stopWork(itemId, {
+          commandId: stopId,
+          schemaId: "urn:factory:work:StopWork:1",
+          payload: { runId: secret },
+        }),
+    ],
+    [
+      "resume target.runId",
+      () =>
+        owner.resumeWork(itemId, {
+          ...command,
+          commandId: resumeId,
+          schemaId: "urn:factory:work:ResumeWork:1",
+          payload: { target },
+        }),
+    ],
+    [
+      "cancel target.runId",
+      () =>
+        owner.cancelWork(itemId, {
+          ...command,
+          commandId: cancelId,
+          schemaId: "urn:factory:work:CancelWork:1",
+          payload: { target },
+        }),
+    ],
+    [
+      "work expectedRevision",
+      () =>
+        owner.cancelWork(itemId, {
+          ...command,
+          schemaId: "urn:factory:work:CancelWork:1",
+          expectedRevision: secret,
+          payload: { target: { variant: "item" } },
+        }),
+    ],
+  ] as const) {
+    await t.test(field, async () => {
+      await assert.rejects(send(), (error) => error instanceof ApiError && error.problem.code === "quarantined");
+    });
+  }
+  assert.equal(
+    (
+      await owner.cancelWork(itemId, {
+        ...command,
+        schemaId: "urn:factory:work:CancelWork:1",
+        payload: { target: { variant: "item" } },
+      })
+    ).disposition,
+    "accepted",
+  );
   assert.deepEqual(await stop(), [0, null]);
 });
 
