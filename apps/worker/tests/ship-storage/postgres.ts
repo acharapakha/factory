@@ -2077,7 +2077,7 @@ async function joinPushed(t: TestContext, itemId: string) {
     };
   };
   const pushed = { operationId: f.operationId, approvalId: f.approvalId };
-  const request = { ...f.request, requestId: "join-pushed", number: 1, pushed };
+  const request = { ...f.request, requestId: `join-${itemId}`, number: 1, pushed };
   const joinBase = f.gate["gate.joinBase.v1"];
   assert.equal((await joinBase(request)).variant, "joined");
   assert.equal((await joinBase(request)).variant, "joined");
@@ -2096,7 +2096,7 @@ async function joinPushed(t: TestContext, itemId: string) {
     title: original.title,
     body: original.body,
   });
-  const { proposal, mergeStepId } = await f.gate["gate.planShip.v1"]({ ...f.request, requestId: "plan-next" });
+  const { proposal, mergeStepId } = await f.gate["gate.planShip.v1"]({ ...f.request, requestId: `next-${itemId}` });
   const { scope, operationKey } = proposal;
   const { operationId } = await f.broker["effect.propose.v1"](proposal);
   assert.ok(operationId);

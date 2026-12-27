@@ -323,6 +323,24 @@ export function reconcile(deps: BrokerDependencies, input: StepReconciliation) {
   });
 }
 
+/** After a verified push, the pull request whose update was never claimed, so it still has the text from before the push. */
+function untouchedPr({ steps: [push, pull], source, plan, attempts, observations }: BrokerOperation) {
+  const receiptOf = (of: typeof push) => plan.steps.find((s) => s.stepKey === of?.facts.stepId)?.receipt;
+  const state = receiptOf(pull);
+  if (
+    receiptOf(push)?.tag !== "verified" ||
+    pull?.action !== "update_pr" ||
+    (state?.tag !== "proposed" && state?.tag !== "denied") ||
+    state.applied !== "not_applied" ||
+    state.attempts !== 0 ||
+    attempts.some((a) => a.request.stepId === pull.facts.stepId && (a.receipt || a.check?.result === "allowed")) ||
+    observations.some((o) => o.stepId === pull.facts.stepId)
+  )
+    return undefined;
+  const { openPr, expectedPreviousRepresentationDigest: digest } = source;
+  return openPr && digest ? { prNumber: openPr, digest } : undefined;
+}
+
 /** A released use alone cannot distinguish a refusal from a call that was judged absent. */
 async function checkDelivery(
   deps: Probes,
@@ -332,7 +350,10 @@ async function checkDelivery(
   joining = false,
 ): Promise<FactoryResolution | "pending" | "needs_owner"> {
   const [push, pull, merge] = op.steps;
-  const { verifiedPrNumber: prNumber, approvalId } = op;
+  const { approvalId } = op;
+  const untouched = joining ? undefined : untouchedPr(op);
+  const prNumber = op.verifiedPrNumber ?? untouched?.prNumber;
+  const text = untouched?.digest ?? pull?.rendered?.digest;
   if (
     op.resolution ||
     op.pushAnswer ||
@@ -342,9 +363,9 @@ async function checkDelivery(
     push?.action !== "git_push" ||
     (pull?.action !== "open_pr" && pull?.action !== "update_pr") ||
     merge?.action !== "merge" ||
-    !pull.rendered?.digest ||
+    !text ||
     receipt(op, push.facts.stepId).tag !== "verified" ||
-    receipt(op, pull.facts.stepId).tag !== "verified" ||
+    (!untouched && receipt(op, pull.facts.stepId).tag !== "verified") ||
     !listed(deps, op.source) ||
     op.steps.some((s) => s.destination.connectorInstanceId !== deps.connectorInstanceId)
   )
@@ -396,7 +417,7 @@ async function checkDelivery(
     pr.headRef !== branch ||
     pr.headSha !== headRevision ||
     pr.baseRef !== baseBranch ||
-    pr.representationDigest !== pull.rendered.digest
+    pr.representationDigest !== text
   )
     return "needs_owner";
 
@@ -572,7 +593,7 @@ export async function recover(deps: Probes, tx: BrokerTransaction): Promise<"pen
   const { unresolved } = partialState(op.plan.steps);
   if (
     !owner &&
-    op.verifiedPrNumber &&
+    (op.verifiedPrNumber || untouchedPr(op)) &&
     !unresolved.length &&
     (op.plan.tag === "in_progress" || op.plan.tag === "needs_owner")
   ) {
