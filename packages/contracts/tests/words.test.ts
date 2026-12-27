@@ -35,6 +35,9 @@ test("each known state and refusal of a project has a sentence of its own, also 
     const refused = codes["x-extensible-enum"].map(refusal);
     const all = [...said, projectText({ ...row, state: "added" }), ...refused, refusal("added")];
     assert.equal(new Set(all).size, all.length);
+    // As long as the request isn't over, nobody has refused it.
+    const going = projectText({ ...row, state: "setting_up", problem: { step: "checking", code: "added" } });
+    assert.match(going, /reports a problem that this app doesn't know/);
     assert.deepEqual(
       all.filter((text) => text.includes("undefined")),
       [],

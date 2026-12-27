@@ -8,9 +8,12 @@ const TEAMS = 10;
 const UNKNOWN_REFUSAL =
   "The factory refused this for a reason that this app doesn't know. Update the app, or look in the factory's log.";
 
+const UNKNOWN_PROBLEM =
+  "The factory reports a problem that this app doesn't know. Update the app, or look in the factory's log.";
+
 /** What came of a request, or why it was refused, as one or two sentences that say who has to act. */
 function problemText(
-  { name, repository, linearTeam, changeOf }: Row,
+  { name, repository, linearTeam, changeOf, state }: Row,
   { code, step, subject, ticket, matches = [] }: Problem,
 ): string {
   // A change names no team in its answer, because it can ask for several.
@@ -63,7 +66,7 @@ function problemText(
     case "setup_failed":
       return `Setup failed at the step ${JSON.stringify(step)}. The factory's log says why.${changeOf !== undefined ? " The earlier settings stay." : ""}`;
     default:
-      return UNKNOWN_REFUSAL;
+      return state === "refused" ? UNKNOWN_REFUSAL : UNKNOWN_PROBLEM;
   }
 }
 

@@ -297,7 +297,7 @@ const CODES = [
 ];
 
 /** What a sentence about a project can depend on beside its state or its problem. */
-const FLAGS = ["change", "subject", "ticket", "similar", "restart"] as const;
+const FLAGS = ["change", "subject", "ticket", "similar", "restart", "going"] as const;
 type Flag = (typeof FLAGS)[number];
 interface ProjectFacts {
   readonly row: Project;
@@ -314,7 +314,7 @@ function projectFacts(word: string, isProblem: boolean, flags: readonly Flag[]):
   };
   const row = {
     name: "{name}",
-    state: isProblem ? "refused" : word,
+    state: !isProblem ? word : has("going") ? "setting_up" : "refused",
     ...(has("change") ? { changeOf: "{project}" } : { repository: "{repository}", linearTeam: "{team}" }),
     ...(isProblem && { problem }),
   };
@@ -346,24 +346,26 @@ function projectCases() {
   const teams = (count: number) =>
     Array.from({ length: count }, (_, i) => ({ key: `DOC${i}`, name: `Docs "${i}" / Ä\\` }));
   const facts = known.flatMap(([word, isProblem]) =>
-    [[], ["change"], ["subject", "ticket", "similar"], ["restart"], ["change", "subject", "restart"]].map((flags) => {
-      const { row, closedBecause } = projectFacts(word, isProblem, flags as Flag[]);
-      const filled: Project = JSON.parse(
-        JSON.stringify(row)
-          .replaceAll("{name}", "docs")
-          .replaceAll("{repository}", "https://github.com/acme/docs")
-          .replaceAll("{team}", 'Docs \\"one\\" / Ä')
-          .replaceAll("{subject}", "site")
-          .replaceAll("{ticket}", "DOC-12")
-          .replaceAll("{step}", "repository_copy"),
-      );
-      const { problem } = filled;
-      const matches = problem?.matches && teams(word === "team_ambiguous" ? 12 : 2);
-      return {
-        row: { ...filled, ...(problem && { problem: { ...problem, ...(matches && { matches }) } }) } as Project,
-        closedBecause,
-      };
-    }),
+    [[], ["change"], ["subject", "ticket", "similar"], ["restart"], ["change", "subject", "restart"], ["going"]].map(
+      (flags) => {
+        const { row, closedBecause } = projectFacts(word, isProblem, flags as Flag[]);
+        const filled: Project = JSON.parse(
+          JSON.stringify(row)
+            .replaceAll("{name}", "docs")
+            .replaceAll("{repository}", "https://github.com/acme/docs")
+            .replaceAll("{team}", 'Docs \\"one\\" / Ä')
+            .replaceAll("{subject}", "site")
+            .replaceAll("{ticket}", "DOC-12")
+            .replaceAll("{step}", "repository_copy"),
+        );
+        const { problem } = filled;
+        const matches = problem?.matches && teams(word === "team_ambiguous" ? 12 : 2);
+        return {
+          row: { ...filled, ...(problem && { problem: { ...problem, ...(matches && { matches }) } }) } as Project,
+          closedBecause,
+        };
+      },
+    ),
   );
   return {
     rows: facts.map(({ row, closedBecause }) => ({ row, closedBecause, text: projectText(row, closedBecause) })),

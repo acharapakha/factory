@@ -287,7 +287,7 @@ test("a ready project with an unknown problem is no success, for a request and f
   for (const command of [add, ["project", "change", "docs", "--effort", "low"]]) {
     const { status, stdout, stderr } = await (await api(t, steps, { listed })).run(...command);
     assert.deepEqual([status, stdout], [1, ""]);
-    assert.match(stderr, /added.*reason that this app doesn't know/);
+    assert.match(stderr, /added.*a problem that this app doesn't know/);
   }
 });
 
@@ -295,7 +295,9 @@ test("a ready project with an unknown problem is no success, for a request and f
 test("an unknown step stays on its project's line", async (t) => {
   const problem = { step: "copy\n\u001b[2Jdocs  The project is ready", code: "setup_failed" } as const;
   const { run } = await api(t, [], { listed: [{ state: "refused", problem }] });
-  const { stdout } = await run("project", "list");
+  const { status, stdout } = await run("project", "list");
+  assert.equal(status, 0);
+  assert.match(stdout, /Setup failed at the step "copy.*The project is ready"\. The factory's log says why\./);
   assert.equal(stdout.trimEnd().split("\n").length, 1, stdout);
   assert.ok(!stdout.includes("\u001b"));
 });
