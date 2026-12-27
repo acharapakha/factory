@@ -28,7 +28,16 @@ import { criticalPathsOf, passthroughOf } from "../../packages/features/projects
 import { parseAccountEmails } from "../../packages/features/session/src/activities/host/accounts.ts";
 import { loadPacks } from "../../packages/platform/packs/src/index.ts";
 import { compatible, launch } from "./launch.ts";
-import { acceptPause, cancelResume, requireClear, restartRequested, selected, watchIncident } from "./maintenance.ts";
+import {
+  acceptPause,
+  cancelResume,
+  clearAdditionHold,
+  onlyMaintenance,
+  requireClear,
+  restartRequested,
+  selected,
+  watchIncident,
+} from "./maintenance.ts";
 import { readProjects } from "./projects.ts";
 import { installation, localReport } from "./recovery.ts";
 import { type Program, supervise } from "./supervisor.ts";
@@ -1163,6 +1172,10 @@ export async function up(
         boot.clear();
       },
       onReady: (without, off) => {
+        if (existsSync(join(at.home, "project-requests", "hold.json"))) {
+          using _command = onlyMaintenance(at);
+          clearAdditionHold(at);
+        }
         if (maintenance) cancelResume(at);
         if (maintenance && !off.includes("recovery check")) {
           unwatch = acceptPause(at, maintenance, stop);

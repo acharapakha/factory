@@ -79,6 +79,23 @@ export type ProjectRequestState = {
 
 export type ProjectRequestHold = { kind: "update" | "backup"; since: string; projects?: readonly ProjectId[] };
 
+export type ProjectAdditions =
+  | { open: true }
+  | { open: false; because: "maintenance"; busy?: boolean; holdSince?: string }
+  | { open: false; because: "restart_needed"; busy?: boolean };
+
+export function isProjectAdditions(value: unknown): value is ProjectAdditions {
+  if (fields(value, ["open"]) && value.open === true) return true;
+  return (
+    fields(value, ["open", "because"], ["busy", "holdSince"]) &&
+    value.open === false &&
+    (!("busy" in value) || typeof value.busy === "boolean") &&
+    (value.because === "maintenance"
+      ? !("holdSince" in value) || typeof value.holdSince === "string"
+      : value.because === "restart_needed" && !("holdSince" in value))
+  );
+}
+
 const requestLimit = 4096;
 const keyPattern = /^[0-9a-f]{64}$/;
 const repositoryPattern =
