@@ -13,6 +13,7 @@ export {
   listApprovals,
   listOpenApprovals,
   readApprovalChallenge,
+  readApprovalResult,
   readReleaseReceipt,
   recordApproval,
 } from "./repositories/approvals.ts";

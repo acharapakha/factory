@@ -12,6 +12,7 @@ import {
   type GateAssessmentInput,
   validateApprovalEvidenceBundle,
   validateApprovalResponse,
+  validateAssignmentId,
   validateCommandId,
   validateDigest,
   validateId,
@@ -28,7 +29,14 @@ import {
   brokerStore,
   readShipment,
 } from "@acharapakha/factory-features/broker/activities";
-import { approvalActivities, closeItemApprovals } from "@acharapakha/factory-features/human-desk/activities";
+import {
+  type AutomaticFinding,
+  approvalActivities,
+  closeItemApprovals,
+  readAutomaticReturn,
+  recordAutomaticReturn,
+} from "@acharapakha/factory-features/human-desk/activities";
+import { approvalApi } from "@acharapakha/factory-features/human-desk/api";
 import { pipelineActivities } from "@acharapakha/factory-features/pipeline/activities";
 import {
   acceptedLookup,
@@ -97,6 +105,7 @@ function fakeHost(branch: string, tip: Tip, lateMerge?: string) {
   let pr: Parameters<BrokerDependencies["host"]["openPr"]>[0] | null = null;
   let landed: ReturnType<typeof digest> | null = null;
   let isMerged = false;
+  const checks = { failed: false, at };
   const absent = (probe: "ref_equals_sha" | "pr_exists_matching" | "pr_merged_at_sha") =>
     ({
       ok: true,
@@ -125,7 +134,7 @@ function fakeHost(branch: string, tip: Tip, lateMerge?: string) {
     liveFacts: async ({ prNumber }) => ({
       ok: true,
       value: {
-        checkedAtMs: at,
+        checkedAtMs: checks.at,
         repo_visibility: { status: "known", visibility: "private", ownerType: "Organization", defaultBranch: "main" },
         audience: { status: "known", members: [], teams: [], appInstallations: [] },
         integrations: { status: "known", webhooks: [], appInstallations: [] },
@@ -144,8 +153,17 @@ function fakeHost(branch: string, tip: Tip, lateMerge?: string) {
           status: "known",
           checks: {
             headSha: tip.head,
-            overall: ref ? "green" : "none",
-            entries: ref ? [{ name: "test", kind: "check_run", status: "completed", conclusion: "success" }] : [],
+            overall: checks.failed ? "failed" : ref ? "green" : "none",
+            entries: ref
+              ? [
+                  {
+                    name: "test",
+                    kind: "check_run",
+                    status: "completed",
+                    conclusion: checks.failed ? "failure" : "success",
+                  },
+                ]
+              : [],
           },
         },
         pr_state:
@@ -251,7 +269,7 @@ function fakeHost(branch: string, tip: Tip, lateMerge?: string) {
   const landPush = () => {
     ref = tip.head;
   };
-  return { host, sent, land, landPush };
+  return { host, sent, land, landPush, checks };
 }
 
 function shipSource(branch: string, tip: Tip): ShipSource {
@@ -295,7 +313,26 @@ async function asOperator(text: string, values: readonly unknown[]) {
 /** More items like the seeded ones, copied before a test changes these. */
 before(async () => {
   for (const table of ["items_projection", "change_summaries"])
-    for (const itemId of ["joined", "joined-late", "joined-back", "crossed", "sent-back", "rejected"])
+    for (const itemId of [
+      "joined",
+      "joined-late",
+      "joined-back",
+      "crossed",
+      "sent-back",
+      "rejected",
+      "ci-replay",
+      "ci-cancel",
+      "ci-first",
+      "ci-owner",
+      "ci-last",
+      "ci-old-owner",
+      "ci-old-last",
+      "ci-late",
+      "ci-moved",
+      "ci-reserved",
+      "ci-proof",
+      "ci-private",
+    ])
       await asOperator(
         `insert into public.${table} select (jsonb_populate_record(t, jsonb_build_object('item_id', $1::text))).* from public.${table} t where item_id='shipped'`,
         [itemId],
@@ -345,7 +382,7 @@ async function factory(t: TestContext, itemId: string, lateMerge?: string, looku
     { scope: { projectId: service.projectId }, applyPoint: "next_session" },
     resolveTestSettings,
   );
-  const { host, sent, land, landPush } = fakeHost(branch, tip, lateMerge);
+  const { host, sent, land, landPush, checks } = fakeHost(branch, tip, lateMerge);
   // Runs after a commit of the broker, where a crash or another writer can come in between.
   // `body` stands in for an operation record that no longer decodes.
   // `waited` moves the clock of the broker on.
@@ -377,7 +414,7 @@ async function factory(t: TestContext, itemId: string, lateMerge?: string, looku
         validation: { status: "missing" },
         declaredScope: { globs: ["src/**"], contractTests: [], evidenceRefs: [] },
         steers: { status: "present", steers: [] },
-        mayReturn: false,
+        mayReturn: itemId.startsWith("ci-"),
         amendments: [],
         justifications: [],
         actor: control,
@@ -533,7 +570,7 @@ async function factory(t: TestContext, itemId: string, lateMerge?: string, looku
       gate,
       gateStore,
     },
-    ...{ joins, tip },
+    ...{ joins, tip, checks },
     ...{ mergeStepId, operation, operationId, probe, proposal, ready, request, sent, service, verdict },
   };
 }
@@ -630,7 +667,11 @@ test("an approved change ships through the broker and the gate on PostgreSQL", a
 });
 
 /** The owner cancels. The item is stopping from here on, and its approvals are closed. */
-async function cancel({ desk, service, approvalId }: Awaited<ReturnType<typeof factory>>, item: string) {
+async function cancel(
+  { desk, service, approvalId }: Awaited<ReturnType<typeof factory>>,
+  item: string,
+  cause = "item_cancelled",
+) {
   const itemId: string = item;
   assert.ok(validateItemId(itemId));
   let commandKey: string | undefined;
@@ -672,7 +713,7 @@ async function cancel({ desk, service, approvalId }: Awaited<ReturnType<typeof f
     commandKey,
   });
   const { state } = (await readApproval(service, approvalId)) ?? {};
-  assert.ok(state?.tag === "voided" && state.cause === "item_cancelled");
+  assert.ok(state?.tag === "voided" && state.cause === cause);
 }
 
 async function shipToMerge(f: Awaited<ReturnType<typeof factory>>) {
@@ -1354,3 +1395,216 @@ for (const kind of ["sent-back", "rejected"] as const)
     assert.equal((await next.ask()).state, "pending");
     assert.match(JSON.stringify(next.mark), /"rule":"taken_back"/);
   });
+
+/** Fail the approved head and let the broker's rerun window pass. Only the private proof reader is a stand-in. */
+async function failedMerge(t: TestContext, itemId: string) {
+  const f = await factory(t, itemId);
+  await shipToMerge(f);
+  f.checks.failed = true;
+  assert.equal((await f.dispatch("merge")).receiptState, "proposed");
+  await asOperator("update public.items_projection set ci_wait_until=now()+interval '1 hour' where item_id=$1", [
+    itemId,
+  ]);
+  f.checks.at += 31 * MINUTE;
+  assert.equal((await f.dispatch("merge")).receiptState, "denied");
+  assert.equal((await f.operation()).state, "superseded_by_route");
+  const { service, approvalId, operationId } = f;
+  const request = { ...f.request, approvalId, operationId, dispatchAttemptId: `try-${itemId}-4` };
+  const failed = { appId: 1, workflowId: 2, runId: 3, attempt: 1, jobId: 4, checkRunId: 5, suiteId: 6 };
+  const assignmentId = `writer-${itemId}`;
+  assert.ok(validateAssignmentId(assignmentId));
+  const provenanceId = `check-${itemId}`;
+  const finding: AutomaticFinding = {
+    assignmentId,
+    failed,
+    passed: { ...failed, runId: 7, jobId: 8, checkRunId: 9, suiteId: 10 },
+    stepNumber: 2,
+    classification: "single_failure",
+    digest: digest("failure"),
+    size: 9,
+    provenance: {
+      provenanceId,
+      sourceKind: "check",
+      sourceObjectId: assignmentId,
+      producer: control,
+      parentRefs: [],
+      observedAt: checkedAt,
+      labels: { untrusted: true, sensitive: true, uSources: [provenanceId], sSources: [provenanceId] },
+    },
+  };
+  const proof = {
+    repo: { owner: repo.owner, name: repo.name },
+    branch: `factory/${itemId}`,
+    baseBranch: "main",
+    baseRevision: base,
+    headRevision: head,
+    prNumber: 7,
+    representationDigest: digest("pr"),
+  };
+  const mergeUse = async (state: "reserved" | "released") => {
+    const merge = f.verdict.approvalScope.steps.find((step) => step.action === "merge");
+    assert.ok(merge);
+    await asOperator("insert into public.step_invocations values($1,$2,$3,$4,'merge',$5,$6)", [
+      projectId,
+      approvalId,
+      merge.stepScopeDigest,
+      operationId,
+      state,
+      request.dispatchAttemptId,
+    ]);
+  };
+  const write = () =>
+    recordAutomaticReturn(service, request, finding, async (_, body) =>
+      readShipment(body).mergeDenied ? proof : null,
+    );
+  const history = () => readTogether(service, (read) => read.returns(itemId));
+  const approval = () => readApproval(service, approvalId);
+  return { f, request, finding, proof, mergeUse, write, history, approval };
+}
+
+// The artifact is appended after the approval and record. A bad append must leave the entire request retryable.
+test("an automatic return rolls back with its finding and replays once after a lost reply", async (t) => {
+  const { f, request, finding, proof, mergeUse, write, history, approval } = await failedMerge(t, "ci-replay");
+  await mergeUse("released");
+  const { service } = f;
+  const { itemId, traversalId } = request;
+  const ref = digest(["automatic_return", itemId, traversalId]);
+  const prior = () => readAutomaticReturn(service, request);
+  await assert.rejects(
+    recordAutomaticReturn(service, request, { ...finding, size: -1 }, async () => proof),
+    /Invalid artifact/,
+  );
+  assert.equal(await prior(), null);
+  assert.deepEqual(await history(), []);
+  assert.equal((await approval())?.state.tag, "approved");
+  const result = { variant: "returned", ref, number: 1 };
+  assert.deepEqual(await Promise.all([write(), write()]), [result, result]);
+  assert.deepEqual(await prior(), result);
+  await assert.rejects(readAutomaticReturn(service, { ...request, dispatchAttemptId: "another" }), {
+    code: "IDEMPOTENCY_CONFLICT",
+  });
+  assert.deepEqual(await history(), [
+    { kind: "automatic_return", recordId: ref, approvalId: request.approvalId, number: 1 },
+  ]);
+  assert.partialDeepStrictEqual((await approval())?.state, { tag: "voided", cause: "digest_changed" });
+  const { provenance, size, ...evidence } = finding;
+  const record = await readTogether(service, (read) => read.shipRecord("automatic_return", ref));
+  assert.deepEqual(record?.body, { ...request, ...proof, ...evidence, number: 1, artifactId: ref });
+  assert.deepEqual(
+    await asOperator(
+      "select a.media_kind,n.labels,p.record from public.artifacts a join public.content_nodes n using(project_id,kind,id,version) join public.provenance_records p using(project_id,provenance_id) where a.id=$1",
+      [ref],
+    ),
+    [{ media_kind: "stage_finding", labels: provenance.labels, record: provenance }],
+  );
+  const uses = await f.brokerStore.transaction(
+    f.operationId,
+    async (tx) => (await tx.lockApproval(f.approvalId))?.rows,
+  );
+  assert.deepEqual(uses?.map((row) => row.state).sort(), [...spent(2), "released"]);
+});
+
+// Queue both writers before releasing the project labels. An item lock taken first would deadlock with a move.
+async function raceReturns(itemId: string, first: () => Promise<unknown>, second: () => Promise<unknown>) {
+  const operator = await operatorClient();
+  const answers = [];
+  try {
+    await operator.query("begin");
+    await operator.query(`set local app.project_id='${projectId}'`);
+    await operator.query("select from public.label_heads where project_id=$1 for update", [projectId]);
+    for (const call of [first, second]) {
+      answers.push(Promise.allSettled([call()]));
+      const deadline = Date.now() + 5000;
+      const waiting = "select count(distinct pid)::int as n from pg_locks where not granted";
+      while ((await operator.query(waiting)).rows[0]?.n !== answers.length)
+        assert.ok(Date.now() < deadline, "the writers did not queue");
+    }
+    await operator.query("select from public.items_projection where item_id=$1 for update nowait", [itemId]);
+  } finally {
+    await operator.query("commit");
+    await operator.end();
+  }
+  for (const answer of (await Promise.all(answers)).flat()) if (answer.status === "rejected") throw answer.reason;
+}
+
+for (const automaticFirst of [true, false]) {
+  test(`a cancel ${automaticFirst ? "after" : "before"} an automatic return leaves the winner's void cause`, async (t) => {
+    const item = automaticFirst ? "ci-first" : "ci-cancel";
+    const { f, write, history } = await failedMerge(t, item);
+    const stop = () => cancel(f, item, automaticFirst ? "digest_changed" : "item_cancelled");
+    await raceReturns(item, automaticFirst ? write : stop, automaticFirst ? stop : write);
+    assert.equal((await history()).length, automaticFirst ? 1 : 0);
+    assert.equal((await write()).variant, automaticFirst ? "returned" : "ineligible");
+    assert.equal((await readTogether(f.service, (read) => read.item(item)))?.status, "stopping");
+  });
+
+  // Normally the desk replaces the old pending approval. Even with both present the last return is spent once.
+  test(`the ${automaticFirst ? "automatic" : "owner"} return takes the last place when it locks first`, async (t) => {
+    const item = automaticFirst ? "ci-last" : "ci-owner";
+    const pending = await factory(t, automaticFirst ? "ci-old-last" : "ci-old-owner");
+    const older = await asking(pending)({ head, base });
+    await older.ask();
+    const { f, write, history, approval } = await failedMerge(t, item);
+    await asOperator("update public.approvals set item_id=$1 where approval_id=$2", [item, older.id]);
+    await keepShipRecord(f.service, "sent_back", `before-${item}`, async () => ({
+      subjectId: item,
+      body: { approvalId: `before-${item}`, citationRef: "note", number: 1 },
+    }));
+    const api = approvalApi({
+      resolve: async () => ({ ok: true, value: f.desk }),
+      owner: owner.actor,
+      passthrough: false,
+      approvalCode: false,
+      stepUp: async () => null,
+      servingBuild: "test",
+    });
+    const expectedDigest = (await readApproval(f.service, older.id))?.state.scope.scopeDigest;
+    const commandId = `return-${item}`;
+    assert.ok(expectedDigest && validateCommandId(commandId));
+    const send = async () => {
+      const result = await api.sendBack({ principal: owner, projectId: f.service.projectId }, older.id, {
+        commandId,
+        schemaId: "urn:factory:human-desk:SendBackApproval:1",
+        payload: { expectedDigest, note: "Fix this" },
+      });
+      assert.equal(result.ok, !automaticFirst);
+      if (!result.ok) assert.equal(result.error, "invalid_request");
+    };
+    await raceReturns(item, automaticFirst ? write : send, automaticFirst ? send : write);
+    assert.equal((await write()).variant, automaticFirst ? "returned" : "exhausted");
+    assert.equal((await approval())?.state.tag, automaticFirst ? "voided" : "approved");
+    assert.deepEqual(
+      (await history()).map(({ kind, number }) => [kind, number]),
+      [
+        ["sent_back", 1],
+        [automaticFirst ? "automatic_return" : "sent_back", 2],
+      ],
+    );
+  });
+}
+
+test("a denied merge still needs current proof, protected evidence, a free merge use and time to return", async (t) => {
+  for (const item of ["ci-late", "ci-moved", "ci-reserved", "ci-proof", "ci-private"]) {
+    const { f, request, finding, mergeUse, write, history, approval } = await failedMerge(t, item);
+    if (item === "ci-late")
+      await asOperator("update public.items_projection set ci_wait_until=now() where item_id=$1", [item]);
+    if (item === "ci-private") {
+      finding.provenance.labels.sensitive = false;
+      finding.provenance.labels.sSources = [];
+    }
+    if (item === "ci-moved")
+      await asOperator("update public.items_projection set route=$2 where item_id=$1", [
+        item,
+        JSON.stringify([{ stageId: "ship", traversalId: "later" }]),
+      ]);
+    if (item === "ci-reserved") await mergeUse("reserved");
+    const result =
+      item === "ci-proof" ? await recordAutomaticReturn(f.service, request, finding, async () => null) : await write();
+    assert.deepEqual(result, {
+      variant: "ineligible",
+      reason: item === "ci-late" ? "ci_wait_exhausted" : "ci_evidence_changed",
+    });
+    assert.equal((await approval())?.state.tag, "approved");
+    assert.deepEqual(await history(), []);
+  }
+});
