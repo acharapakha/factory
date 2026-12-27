@@ -1,22 +1,28 @@
 // The start after an outage: the real launcher in a disposable checkout, with small programs in place of the real ones.
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import {
+  chmodSync,
   copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { type TestContext, test } from "node:test";
+import { setTimeout as pause } from "node:timers/promises";
 import { places } from "../factory.ts";
 
 const repository = realpathSync(join(import.meta.dirname, "../../.."));
@@ -40,7 +46,7 @@ function recoveryHome(t: TestContext) {
   };
   const put = (name: string, text: string) => writeFileSync(file(name), text, { mode: 0o700 });
   const putJson = (name: string, value: unknown) => put(name, JSON.stringify(value));
-  for (const name of ["factory.ts", "recovery.ts", "supervisor.ts"])
+  for (const name of ["factory.ts", "recovery.ts", "supervisor.ts", "maintenance.ts", "update.ts"])
     copyFileSync(join(import.meta.dirname, "..", name), file(`deploy/local/${name}`));
   for (const path of [
     "packages/features",
@@ -56,7 +62,7 @@ function recoveryHome(t: TestContext) {
     import { readFileSync } from "node:fs";
     export async function inspectTemporal(address, requests) {
       const states = JSON.parse(readFileSync("temporal", "utf8"));
-      return requests.map(({projectId, routes}) => {
+      return requests.map(({projectId, routes = []}) => {
         const namespace = "proj-" + projectId;
         if (states[namespace]) return {projectId, namespace, state: states[namespace]};
         return {projectId, namespace, state: "registered", running: states.running ?? [], workflows: routes.map(route => {
@@ -89,7 +95,7 @@ function recoveryHome(t: TestContext) {
     if (command) {
       appendFileSync(process.env.HOME + "/checkout/calls", command + " " + verb + "\\n");
       console.log(verb === "list" ? "[]" : "ok");
-    } else { ${ready("Listening on loopback")} }`,
+    } else { appendFileSync("calls", "data " + process.env.FACTORY_DATA_ROOT + "\\n"); ${ready("Listening on loopback")} }`,
   );
   put("apps/web/src/main.ts", ready("Board ready: loopback"));
   put("apps/worker/src/main.ts", ready("Worker ready here"));
@@ -151,20 +157,23 @@ esac`,
 cd "$HOME/checkout" || exit 1
 echo "$*" >> calls
 case "$*" in
-  "compose config "*) cat config ;;
+  "compose config --environment") echo COMPOSE_FILE=compose.yaml:overlay.yaml ;;
+  "compose config "*) if test "$COMPOSE_FILE" = "compose.yaml:overlay.yaml:$HOME/.factory/maintenance/selection.json"; then cat managed; else cat config; fi ;;
+  "compose down") : > mounted; : > partial; : > inspecting ;;
   "compose ps -q postgres") echo db ;;
   "compose ps -q") echo '${containers.map(({ Id }) => Id).join("\n")}' ;;
   "ps -aq "*) if test -f noProxyInfo; then exit 1; fi ;;
   "ps -q --no-trunc --filter volume="*) if test -f mounted; then cat mounted; else echo db; fi ;;
   "compose up "*) echo db > mounted
+    case "$*" in *" temporal") echo yes > inspecting ;; *) : > inspecting ;; esac
     if test -f changed; then mv changed config; fi
     if test -f edit; then mv edit dirty; fi ;;
   "compose stop "*) : > mounted ;;
   "compose ps "*) if test -f partial; then cat partial; fi ;;
   "context inspect "*) echo unix:///socket ;;
   "volume inspect "*) cat volumes ;;
-  "inspect --format "*) echo '${compose.volumes["postgres-data"].name}' ;;
-  "inspect "*) cat containers ;;
+  "inspect --format "*) if test -f volume; then cat volume; else echo '${compose.volumes["postgres-data"].name}'; fi ;;
+  "inspect "*) if test -s inspecting; then cat inspection; else cat containers; fi ;;
   "run "*) echo '"runs":'; exec sleep 60 ;;
 esac
 `,
@@ -177,8 +186,8 @@ esac
     FACTORY_PORT: "29560",
   };
   const command = (verb: string) => [file("deploy/local/factory.ts"), verb];
-  const run = (verb: string) =>
-    spawnSync(process.execPath, command(verb), { cwd: root, env, encoding: "utf8", timeout: 15_000 });
+  const run = (verb: string, ...args: string[]) =>
+    spawnSync(process.execPath, [...command(verb), ...args], { cwd: root, env, encoding: "utf8", timeout: 15_000 });
   assert.equal(run("secrets").status, 0);
   writeFileSync(join(at.runner, "account"), "owner@example.com", { mode: 0o600 });
   writeFileSync(
@@ -201,16 +210,26 @@ esac
   const snapshot = (changes: object) => ({ state: "complete", projects: [{ ...project, ...changes }] });
   putJson("inventory", snapshot({}));
   putJson("temporal", {});
-  async function start(verb: string) {
+  async function start(verb: string, onReady?: () => void, ...args: string[]) {
     put("calls", "");
-    const child = spawn(process.execPath, command(verb), { cwd: root, env, timeout: 15_000 });
+    const child = spawn(process.execPath, [...command(verb), ...args], {
+      cwd: root,
+      env,
+      timeout: onReady ? 60_000 : 15_000,
+    });
     let text = "";
     child.stderr.on("data", (chunk) => {
       text += chunk;
     });
     child.stdout.on("data", (chunk) => {
       text += chunk;
-      if (String(chunk).includes("The factory runs")) child.kill("SIGINT");
+      if (String(chunk).includes("The factory runs")) {
+        try {
+          onReady?.();
+        } finally {
+          child.kill("SIGINT");
+        }
+      }
     });
     const [code] = await once(child, "close");
     assert.equal(code, 0, text);
@@ -224,7 +243,14 @@ esac
       encoding: "utf8",
       timeout: 15_000,
     });
-  return { at, run, start, check, put, putJson, snapshot, volumes, containers, healthy, compose };
+  const local = (program: string, ...args: string[]) =>
+    spawnSync(process.execPath, [file(`deploy/local/${program}.ts`), ...args], {
+      cwd: root,
+      env,
+      encoding: "utf8",
+      timeout: 30_000,
+    });
+  return { at, root, env, run, start, local, check, put, putJson, snapshot, volumes, containers, healthy, compose };
 }
 
 // Why: an ordinary start can change open work. A recovery must wait for Postgres, skip setup and let the
@@ -573,4 +599,359 @@ test("recovery distinguishes an unresolved continuation from an unknown workflow
     const prefix = status === "CONTINUED_AS_NEW" ? "Waiting" : "Needs owner";
     assert.match(result.stdout, new RegExp(`${prefix}: .*run/r.*${status}`));
   }
+});
+
+async function managedHome(t: TestContext) {
+  const home = recoveryHome(t);
+  const { at, start, local, put, putJson, compose, volumes, containers } = home;
+  await start("up");
+  put("mounted", "");
+  const init = local("maintenance", "init");
+  assert.equal(init.status, 0, init.stderr);
+  const path = (name: string) => join(at.home, "maintenance", name);
+  const selection = path("selection.json");
+  const record = JSON.parse(readFileSync(selection, "utf8"));
+  const volume = volumes.find((v) => v.Name === compose.volumes["postgres-data"].name);
+  assert.ok(volume);
+  assert.equal(record.volumes["postgres-data"].name, volume.Name);
+  // A later selection keeps both original stores. The launcher must use neither of them.
+  const data = join(at.home, "data-copy");
+  mkdirSync(data, { mode: 0o700 });
+  record["x-factory"].data = "data-copy";
+  record.volumes["postgres-data"].name = "selected-db";
+  writeFileSync(selection, JSON.stringify(record));
+  putJson("managed", { ...compose, ...record, volumes: { ...compose.volumes, ...record.volumes } });
+  putJson("volumes", [{ ...volume, Name: "selected-db" }, ...volumes]);
+  for (const container of containers) for (const mount of container.Mounts) mount.Name = "selected-db";
+  putJson("containers", containers);
+  putJson(
+    "inspection",
+    containers.filter((c) => ["db", "temporal"].includes(c.Id)),
+  );
+  put(
+    "deploy/local/stack.sh",
+    '#!/bin/sh\ncd "$HOME/checkout" || exit 1\nif test "$1" = up; then echo db > mounted; else : > mounted; : > partial; fi\n',
+  );
+  put("volume", "selected-db");
+  const requestResume = () =>
+    writeFileSync(path("resume"), JSON.stringify({ ...record["x-factory"], volume: "selected-db" }), { mode: 0o600 });
+  return { ...home, path, data, requestResume };
+}
+
+// Both startup modes and updates must fail closed even if an earlier setup is still readable.
+test("an interrupted switch or a missing or open incident register blocks managed starts and updates", async (t) => {
+  const { path, run, local } = await managedHome(t);
+  const register = path("register.json");
+  const saved = JSON.parse(readFileSync(register, "utf8"));
+  const blocked = (why: RegExp) => {
+    for (const result of [
+      run("up"),
+      run("resume"),
+      local("update", "stopped"),
+      local("maintenance", "backup", "false"),
+    ]) {
+      assert.equal(result.status, 1);
+      assert.match(result.stderr, why);
+    }
+  };
+  writeFileSync(path("switch.json"), "");
+  blocked(/switch is unfinished/);
+  rmSync(path("switch.json"));
+  writeFileSync(register, JSON.stringify({ ...saved, incident: "open" }));
+  blocked(/incident register/);
+  rmSync(register);
+  blocked(/register.json/);
+});
+
+// A command that starts a competing launcher must still own the same lock as the final inspection.
+test("backup and stopped update hold the start lock and pass the selected pair through the command", async (t) => {
+  const { start, local, data, put, at, run, putJson, containers } = await managedHome(t);
+  putJson(
+    "containers",
+    containers.map((c) => ({ ...c, Mounts: [] })),
+  );
+  put("calls", "");
+  assert.match(run("up").stderr, /another volume/);
+  assert.doesNotMatch(readFileSync(join(at.home, "../checkout/calls"), "utf8"), /migrate/);
+  putJson("containers", containers);
+  assert.ok((await start("up")).calls.includes(`data ${data}\n`));
+  put(
+    "copy",
+    `
+    const { spawnSync } = require("node:child_process");
+    const result = spawnSync(process.execPath, ["deploy/local/factory.ts", "up"], {
+      encoding:"utf8", env:{...process.env, FACTORY_TEST_STAND_INS:"refuse"}
+    });
+    console.log(process.env.FACTORY_DATA_ROOT, process.env.FACTORY_POSTGRES_VOLUME, result.stderr);
+  `,
+  );
+  for (const [program, action] of [
+    ["maintenance", "backup"],
+    ["update", "stopped"],
+  ] as const) {
+    put("calls", "");
+    const result = local(program, action, process.execPath, "copy");
+    assert.equal(result.status, 0, result.stderr);
+    assert.ok(result.stdout.includes(`${data} selected-db Another start`), result.stdout);
+    const calls = readFileSync(join(at.home, "../checkout/calls"), "utf8");
+    assert.match(calls, /compose up .*--no-deps .* postgres\ncompose up .* temporal\n.*inventory\ncompose down/s);
+    assert.doesNotMatch(calls, /bootstrap|namespace|schema|project setup/);
+  }
+});
+
+// An admission after the first check must prevent copying. Failed recovery leaves a retry for the same pair.
+test("a racing admission defers backup and an explicit stop cancels the pending resume", async (t) => {
+  const { start, local, putJson, put, snapshot, healthy, path, run } = await managedHome(t);
+  let result: ReturnType<typeof local> | undefined;
+  await start("up", () => {
+    put("partial", healthy);
+    putJson("next", snapshot({ intakes: [{ itemId: "racing" }] }));
+    result = local("maintenance", "backup", "echo", "copied");
+  });
+  assert.ok(result);
+  assert.match(result.stderr, /Backup deferred.*intakes: 1/);
+  assert.doesNotMatch(result.stdout, /copied/);
+  put("head", "b".repeat(40));
+  assert.match(run("resume", "--maintenance").stderr, /differ from the last successful setup/);
+  assert.ok(existsSync(path("resume")));
+  assert.equal(local("maintenance", "stop").status, 0);
+  assert.equal(run("resume", "--maintenance").status, 0);
+  assert.ok(!existsSync(path("resume")));
+});
+
+// A copy failure must still allow recovery. Readiness consumes the request before the next owner stop.
+test("maintenance resumes the original pair once after a failed copy", async (t) => {
+  const { start, local, put, healthy, path, run, data } = await managedHome(t);
+  let result: ReturnType<typeof local> | undefined;
+  await start("up", () => {
+    put("partial", healthy);
+    result = local("maintenance", "backup", "false");
+  });
+  assert.ok(result);
+  assert.match(result.stderr, /Maintenance command failed/);
+  assert.ok(existsSync(path("resume")));
+  let pending = true;
+  const { calls } = await start(
+    "resume",
+    () => {
+      pending = existsSync(path("resume"));
+    },
+    "--maintenance",
+  );
+  assert.ok(calls.includes(`data ${data}\n`));
+  assert.doesNotMatch(calls, /project setup|migrate/);
+  assert.equal(pending, false);
+  assert.equal(run("resume", "--maintenance").stdout, "");
+});
+
+// An unmanaged installation can still check for late work, but cannot take the database offline.
+test("stopped without init inspects work but refuses a command on the live stack", (t) => {
+  const { local } = recoveryHome(t);
+  const check = local("update", "stopped");
+  assert.equal(check.status, 0, check.stderr);
+  const copy = local("update", "stopped", "echo", "copied");
+  assert.doesNotMatch(copy.stdout, /copied/);
+  assert.match(copy.stderr, /No managed installation/);
+});
+
+// The supervisor gives the reopen step only the API settings, even with a custom Compose project.
+test("abort reopens admission without Docker on a managed installation", async (t) => {
+  const { root, env, put } = await managedHome(t);
+  put("bin/docker", "#!/bin/sh\nexit 1\n");
+  let closed = true;
+  const server = createServer((request, response) => {
+    response.setHeader("content-type", "application/json");
+    if (request.url === "/v1/capabilities")
+      return response.end(
+        JSON.stringify({ versions: { bootstrap: 1, families: [] }, authorizedChoices: [PROJECT], operations: [] }),
+      );
+    if (request.method === "POST") {
+      closed = false;
+      return response.destroy();
+    }
+    response.end(
+      JSON.stringify({
+        projectId: PROJECT,
+        mode: "manual",
+        maxOpen: 1,
+        revision: 2,
+        draining: closed,
+        activeItemIds: [],
+      }),
+    );
+  });
+  t.after(() => server.close());
+  await once(server.listen(0, "127.0.0.1"), "listening");
+  const address = server.address();
+  assert.ok(address && typeof address === "object");
+  const child = spawn(process.execPath, ["deploy/local/update.ts", "abort"], {
+    cwd: root,
+    env: { ...env, FACTORY_PORT: String(address.port), FACTORY_TOKEN: "owner" },
+    timeout: 10_000,
+  });
+  const [code] = await once(child, "close");
+  assert.equal(code, 0);
+  assert.equal(closed, false);
+});
+
+// A direct stack start can put an idle database on the right port while the selected one has work.
+test("managed updates verify the live mount before inventory", async (t) => {
+  const { start, local, put, putJson, containers, root } = await managedHome(t);
+  await start("up");
+  put("mounted", "db");
+  assert.equal(local("update", "stopped").status, 0);
+  putJson(
+    "containers",
+    containers.map((c) => ({ ...c, Mounts: [] })),
+  );
+  put("calls", "");
+  for (const action of ["stopped", "legacy"]) assert.equal(local("update", action).status, 1);
+  assert.doesNotMatch(readFileSync(join(root, "calls"), "utf8"), /inventory/);
+});
+
+// A timeout can target only the wrapper. Even a command that exits successfully on TERM needs time to finish.
+test("a signal during offline work keeps the lock until the command stops", async (t) => {
+  const { start, local, put } = await managedHome(t);
+  await start("up");
+  put(
+    "copy",
+    `
+    const { DatabaseSync } = require("node:sqlite");
+    let stopping = false;
+    process.on("SIGTERM", () => { stopping = true; });
+    process.kill(Number(process.argv[2]) || process.ppid, "SIGTERM");
+    setTimeout(() => {
+      const lock = new DatabaseSync(process.env.HOME + "/.factory/start.lock");
+      try { lock.exec("BEGIN EXCLUSIVE"); }
+      catch { console.log(stopping ? "stopping under lock" : "missed signal"); }
+    }, 500);
+  `,
+  );
+  // This group leader exits on TERM while its helper is still writing.
+  put(
+    "wrapper",
+    'require("node:child_process").spawn(process.execPath, ["copy", String(process.ppid)], { stdio: "inherit" });',
+  );
+  for (const [program, action, file] of [
+    ["maintenance", "backup", "copy"],
+    ["update", "stopped", "wrapper"],
+  ] as const) {
+    const result = local(program, action, process.execPath, file);
+    assert.match(result.stdout, /stopping under lock/);
+    assert.equal(result.status, 1);
+  }
+});
+
+// The launcher clears its list just before it releases the start lock. Let a backup poll between the two.
+test("backup waits for the paused launcher to release the lock", async (t) => {
+  const { start, path, put, healthy, at, root, env } = await managedHome(t);
+  await start("up");
+  put("partial", healthy);
+  put("mounted", "db");
+  const id = randomUUID();
+  const launcher = { name: "factory:up", pid: process.pid, since: "today", maintenance: id };
+  writeFileSync(at.running, JSON.stringify([launcher]));
+  using lock = new DatabaseSync(join(at.home, "start.lock"));
+  lock.exec("BEGIN EXCLUSIVE");
+  const child = spawn(process.execPath, ["deploy/local/maintenance.ts", "backup", "true"], {
+    cwd: root,
+    env,
+    timeout: 15_000,
+  });
+  const result = once(child, "close");
+  const until = Date.now() + 10_000;
+  while (!existsSync(path(id)) && Date.now() < until && child.exitCode === null) await pause(25);
+  renameSync(path(id), path("resume"));
+  writeFileSync(at.running, "[]");
+  await pause(750);
+  lock.close();
+  assert.deepEqual(await result, [0, null]);
+});
+
+// A PID reused since a crash and a recovery that sat out cannot answer a pause request.
+test("backup refuses a stale launcher and degraded recovery never advertises pause", async (t) => {
+  const { start, at, local, put, healthy } = await managedHome(t);
+  await start("up");
+  put("partial", healthy);
+  put("mounted", "db");
+  const launcher = { name: "factory:up", pid: process.pid, since: "yesterday", maintenance: randomUUID() };
+  writeFileSync(at.running, JSON.stringify([launcher]));
+  assert.match(local("maintenance", "backup", "true").stderr, /Cannot identify the running launcher/);
+  writeFileSync(at.running, "[]");
+  put("fail", "inventory unavailable");
+  let advertised: unknown;
+  const { text } = await start("resume", () => {
+    advertised = JSON.parse(readFileSync(at.running, "utf8"))[0].maintenance;
+  });
+  assert.match(text, /without its proxy/);
+  assert.equal(advertised, undefined);
+});
+
+// A worker crash starts teardown. A pause arriving while the board shuts down cannot authorize a restart.
+test("a crashing launcher stops accepting pauses before teardown", async (t) => {
+  const { put, path, run } = await managedHome(t);
+  put("apps/worker/src/main.ts", 'console.log("Worker ready here"); setTimeout(() => process.exit(1), 1000)');
+  put(
+    "apps/web/src/main.ts",
+    `
+    import { readFileSync, writeFileSync } from "node:fs";
+    process.on("SIGTERM", () => {
+      const [launcher] = JSON.parse(readFileSync("../.factory/running.json", "utf8"));
+      writeFileSync("../.factory/maintenance/" + launcher.maintenance, "pause");
+      console.log("pause requested");
+      setTimeout(() => process.exit(), 750);
+    });
+    console.log("Board ready: loopback");
+    setInterval(() => {}, 1000);
+  `,
+  );
+  const result = run("up");
+  assert.match(result.stdout, /The factory runs.*Stopping board.*pause requested/s);
+  assert.match(result.stderr, /worker ended/);
+  assert.equal(existsSync(path("resume")), false);
+});
+
+// Stop in the last recovery step, leaving no time for a polling watcher before the API starts.
+test("an owner stop during recovery prevents maintenance from starting services", async (t) => {
+  const { start, path, put, root, env, run, at, requestResume } = await managedHome(t);
+  await start("up");
+  requestResume();
+  // A killed launcher may have left the same request without ever finishing a clean pause.
+  writeFileSync(at.running, JSON.stringify([{ name: "factory:up", pid: process.pid, since: "yesterday" }]));
+  assert.match(run("resume", "--maintenance").stderr, /did not stop cleanly/);
+  writeFileSync(at.running, "[]");
+  const inventory = "apps/migrate/src/main.ts";
+  put(
+    inventory,
+    readFileSync(join(root, inventory), "utf8") +
+      `
+    import { execFileSync } from "node:child_process";
+    execFileSync(process.execPath, ["deploy/local/maintenance.ts", "stop"], { env: { HOME: ${JSON.stringify(env.HOME)} } });
+  `,
+  );
+  const result = run("resume", "--maintenance");
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /Recovery check: consistent/);
+  assert.equal(existsSync(path("resume")), false);
+  assert.doesNotMatch(result.stdout, /Starting (API|board|proxy|runner|worker)/);
+});
+
+// A damaged maintenance directory must not turn Ctrl-C into an abrupt launcher exit.
+test("owner stop still tears down the factory if cancellation fails", async (t) => {
+  const { path, put, run, requestResume } = await managedHome(t);
+  requestResume();
+  put(
+    "apps/migrate/src/main.ts",
+    `
+    import { chmodSync } from "node:fs";
+    chmodSync(${JSON.stringify(path(""))}, 0o755);
+    process.kill(process.ppid, "SIGINT");
+    setTimeout(() => {}, 1000);
+  `,
+  );
+  const result = run("up");
+  assert.match(result.stderr, /maintenance/);
+  assert.match(result.stdout, /Undoing local stack.*The factory is stopped/s);
+  chmodSync(path(""), 0o700);
+  assert.match(run("resume", "--maintenance").stderr, /did not stop cleanly/);
 });

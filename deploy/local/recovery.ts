@@ -19,7 +19,8 @@ const digest = (data: string | Buffer) => createHash("sha256").update(data).dige
 const directory = import.meta.dirname;
 const repository = join(directory, "../..");
 
-const phases = [["postgres"], ["temporal"], ["temporal-ui", "nats", "jaeger"], ["trace-gate"]];
+export const inspectionPhases = [["postgres"], ["temporal"]];
+const phases = [...inspectionPhases, ["temporal-ui", "nats", "jaeger"], ["trace-gate"]];
 
 interface Compose {
   name: string;
@@ -47,9 +48,15 @@ interface Container {
 
 const pinned = (image: string) => /@sha256:[a-f0-9]{64}$/.test(image);
 
-function checkContainers(config: Compose, containers: Container[], postgres: string, mountedBy: string) {
+function checkContainers(
+  config: Compose,
+  containers: Container[],
+  postgres: string,
+  mountedBy: string,
+  inspection: boolean,
+) {
   const services = new Map(containers.map((c) => [c.Config.Labels["com.docker.compose.service"], c]));
-  const lasting = phases.flat();
+  const lasting = inspection ? inspectionPhases.flat() : phases.flat();
   for (const name of lasting) {
     const spec = config.services[name];
     const c = services.get(name);
@@ -83,11 +90,16 @@ function checkContainers(config: Compose, containers: Container[], postgres: str
 }
 
 /** Docker's volume name alone survives removal and recreation. Keep the creation time and ownership as well. */
-function volumes(config: Compose, env: NodeJS.ProcessEnv, state: "save" | "running" | "down") {
+function volumes(
+  config: Compose,
+  env: NodeJS.ProcessEnv,
+  state: "save" | "running" | "down" | "inspection",
+  cwd = directory,
+) {
   function docker(...args: string[]) {
     try {
       return execFileSync("docker", args, {
-        cwd: directory,
+        cwd,
         env,
         encoding: "utf8",
         stdio: ["ignore", "pipe", "ignore"],
@@ -106,10 +118,16 @@ function volumes(config: Compose, env: NodeJS.ProcessEnv, state: "save" | "runni
   );
   // A different Compose project can have the volume mounted even when our own stack is down.
   const mountedBy = docker("ps", "-q", "--no-trunc", "--filter", `volume=${postgres}`);
-  if (state === "running") {
+  if (state === "running" || state === "inspection") {
     const ids = docker("compose", "ps", "-q").split(/\s+/).filter(Boolean);
     if (!ids.length) throw new Error("The local stack is down.");
-    checkContainers(config, JSON.parse(docker("inspect", "--type", "container", ...ids)), postgres, mountedBy);
+    checkContainers(
+      config,
+      JSON.parse(docker("inspect", "--type", "container", ...ids)),
+      postgres,
+      mountedBy,
+      state === "inspection",
+    );
   } else {
     const id = state === "save" ? docker("compose", "ps", "-q", "postgres") : "";
     if (mountedBy !== id) throw new Error("Another container may be using the database volume.");
@@ -127,7 +145,14 @@ function volumes(config: Compose, env: NodeJS.ProcessEnv, state: "save" | "runni
   });
 }
 
-function readRecord(path: string): { settings: string; volumes: unknown; projectId: string } {
+function readRecord(path: string): {
+  settings: string;
+  volumes: { name: string; created: string }[];
+  projectId: string;
+  commit: string;
+  build: string;
+  projectDigest: string;
+} {
   try {
     return JSON.parse(readFileSync(path, "utf8"));
   } catch {
@@ -184,6 +209,10 @@ export function installation(
     };
   };
   return {
+    checkStack(running: boolean) {
+      checkSettings(resolved);
+      volumes(resolved, env, running ? "running" : "down");
+    },
     async save() {
       try {
         write(path, JSON.stringify(await record("save")));
@@ -394,12 +423,30 @@ async function report(env: NodeJS.ProcessEnv) {
 }
 
 /** Usable without the API or a provider login. Never let a different stack answer for this installation. */
-export async function localReport(at: Places, config: string, stack: Stack, env: NodeJS.ProcessEnv) {
+export function verifiedStorage(
+  at: Places,
+  config: string,
+  env: NodeJS.ProcessEnv,
+  state: "running" | "down" | "inspection" | "report",
+) {
   const saved = readRecord(join(at.home, "installation.json"));
   const resolved: Compose = JSON.parse(config);
   checkSettings(resolved);
-  if (saved.settings !== digest(config) || !isDeepStrictEqual(saved.volumes, volumes(resolved, env, "running")))
+  if (
+    saved.settings !== digest(config) ||
+    !isDeepStrictEqual(
+      saved.volumes,
+      volumes(resolved, env, state === "report" ? "running" : state, state === "report" ? directory : "deploy/local"),
+    )
+  )
     throw new Error("The stack differs from the last successful setup.");
+  if (state !== "report" && saved.projectDigest !== digest(readFileSync(join(at.home, "project.yaml"))))
+    throw new Error("The project differs from the last successful setup.");
+  return saved;
+}
+
+export async function localReport(at: Places, config: string, stack: Stack, env: NodeJS.ProcessEnv) {
+  const saved = verifiedStorage(at, config, env, "report");
   return report({
     PGHOST: "127.0.0.1",
     PGPORT: String(stack.postgresPort),
@@ -411,24 +458,28 @@ export async function localReport(at: Places, config: string, stack: Stack, env:
 }
 
 /** Bring up the existing services in dependency order. The ordinary dependency graph includes setup jobs. */
+export function resumeCommand(services: string[]) {
+  return [
+    "docker",
+    "compose",
+    "up",
+    "-d",
+    "--no-deps",
+    "--no-build",
+    "--pull",
+    "never",
+    "--wait",
+    "--wait-timeout",
+    "300",
+    ...services,
+  ] as const;
+}
+
 function resumeStack(stack: Program): Program[] {
   return phases.map(
     (services): Program => ({
       name: `resume ${services.join(", ")}`,
-      command: [
-        "docker",
-        "compose",
-        "up",
-        "-d",
-        "--no-deps",
-        "--no-build",
-        "--pull",
-        "never",
-        "--wait",
-        "--wait-timeout",
-        "300",
-        ...services,
-      ],
+      command: resumeCommand(services),
       undo: ["docker", "compose", "stop", ...services],
       env: stack.env,
       cwd: directory,
@@ -442,13 +493,22 @@ export function startup(
   binding: ReturnType<typeof installation>,
   resume: boolean,
   rehearse: (program: Program) => Program,
+  managed = false,
 ): (Program | ProgramStage)[] {
   if (!resume) {
     const save: ProgramStage = async () => {
       await binding.save();
       return [];
     };
-    return programs.flatMap((p) => (p.name === "project setup" ? [rehearse(p), save] : [rehearse(p)]));
+    // A previous selection may have left a stopped container with the old mount.
+    const mounted: ProgramStage = () => {
+      binding.checkStack(true);
+      return [];
+    };
+    return programs.flatMap((p) => {
+      if (managed && p.name === "local stack") return [rehearse(p), mounted];
+      return p.name === "project setup" ? [rehearse(p), save] : [rehearse(p)];
+    });
   }
   const stack = programs.find((p) => p.name === "local stack");
   const program = (name: string) => {

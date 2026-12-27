@@ -48,6 +48,8 @@ export interface Supervision {
   readonly report: (line: string) => void;
   /** Called with everything that runs, as soon as a program is started. The next step waits for its answer. */
   readonly running?: (programs: readonly { readonly name: string; readonly pid: number }[]) => void | Promise<void>;
+  /** Recheck a cancellable start before each program and before declaring readiness. */
+  readonly continueStartup?: () => boolean;
   /** With the name of the program that cut startup short, if one did, and of the asides and opt-outs that are off. */
   readonly onReady?: (without: string | undefined, off: readonly string[]) => void;
   /** Called before tearing down the programs still running, even if startup failed. Teardown waits for its answer. */
@@ -276,12 +278,18 @@ export async function supervise(options: Supervision): Promise<void> {
     return tried.promise;
   };
 
+  const interrupted = () => {
+    if (!stopping && options.continueStartup?.() === false) stop();
+    return stopping;
+  };
+
   const run = async (): Promise<Stopped> => {
     for (const entry of programs) {
       if (stopping !== undefined) return stopping;
       const stage = typeof entry === "function" ? await entry({ ready: [...ready], satOut: [...satOut] }) : [entry];
       for (const program of stage) {
-        if (stopping !== undefined) return stopping;
+        const cancelled = interrupted();
+        if (cancelled) return cancelled;
         report(`Starting ${program.name}`);
         if (program.aside !== undefined) {
           await keep(program, program.aside);
@@ -293,14 +301,16 @@ export async function supervise(options: Supervision): Promise<void> {
             off.add(program.name);
             continue;
           }
-          if (stopping !== undefined) return stopping;
+          const ended = interrupted();
+          if (ended) return ended;
           options.onReady?.(program.name, [...off]);
           return over.promise;
         }
         if (stopped !== undefined) return stopped;
       }
     }
-    if (stopping !== undefined) return stopping;
+    const ended = interrupted();
+    if (ended) return ended;
     options.onReady?.(undefined, [...off]);
     return over.promise;
   };
