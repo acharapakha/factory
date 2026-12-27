@@ -568,14 +568,16 @@ describe("quota observations", () => {
 
   // Why: a bad timestamp from the provider must neither fail the turn as an unknown frame nor put an invalid or
   // stale rolled-over date on the wire.
-  test("malformed reset dates are omitted and clear an earlier reset on the same window", async () => {
+  test("malformed reset dates are omitted and clear an earlier reset on the same window", async (t) => {
+    // Keep dates that Date.parse rolls into March inside the allowed wait, so the age check can't hide a bad parse.
+    t.mock.timers.setTime(Date.parse("2100-02-28T00:00:00Z"));
     const events = await play(
       quotaTurn([
-        rateLimit({ status: "allowed", rateLimitType: "five_hour", resetsAt: 4_102_430_400 }),
-        rateLimit({ status: "allowed_warning", rateLimitType: "five_hour", resetsAt: "2026-02-30T10:00:00Z" }),
-        rateLimit({ status: "allowed", rateLimitType: "seven_day", resetsAt: "2026-02-29T10:00:00Z" }),
-        rateLimit({ status: "allowed", rateLimitType: "seven_day_opus", resetsAt: "2026-12-26T16:00:00" }),
-        rateLimit({ status: "allowed", rateLimitType: "seven_day_sonnet", resetsAt: "2026-12-26T16:00:00+25:00" }),
+        rateLimit({ status: "allowed", rateLimitType: "five_hour", resetsAt: "2100-02-28T04:00:00Z" }),
+        rateLimit({ status: "allowed_warning", rateLimitType: "five_hour", resetsAt: "2100-02-30T10:00:00Z" }),
+        rateLimit({ status: "allowed", rateLimitType: "seven_day", resetsAt: "2100-02-29T10:00:00Z" }),
+        rateLimit({ status: "allowed", rateLimitType: "seven_day_opus", resetsAt: "2100-03-01T16:00:00" }),
+        rateLimit({ status: "allowed", rateLimitType: "seven_day_sonnet", resetsAt: "2100-03-01T16:00:00+25:00" }),
         rateLimit({ status: "allowed", rateLimitType: "overage", resetsAt: -60 }),
       ]),
     );
@@ -691,7 +693,7 @@ describe("quota observations", () => {
       quotaTurn(
         [
           rateLimit({ status: "rejected", rateLimitType: "five_hour", resetsAt: 4_102_430_400 }),
-          rateLimit({ status: "rejected", rateLimitType: "seven_day", resetsAt: "2026-02-30T10:00:00Z" }),
+          rateLimit({ status: "rejected", rateLimitType: "seven_day", resetsAt: "2099-12-31T24:00:00Z" }),
         ],
         { is_error: true, api_error_status: 429 },
         1,
