@@ -74,23 +74,36 @@ export async function checkReports(
   const key = await runnerKey(live.keyFile);
   function project(projectId: ProjectId) {
     const passed = new Map<string, Digest>();
-    let pending = Promise.resolve();
-    async function send(deadline: number) {
-      for (let attempt = 1; attempt <= 2; attempt++) {
+    let pending = Promise.resolve(true);
+    // Only the connected worker waits for confirmation. Withdrawals and shutdown get one short retry.
+    async function send(deadline = Infinity) {
+      const starting = Number.isFinite(deadline);
+      for (let attempt = 1; ; attempt++) {
+        const remaining = deadline - performance.now();
+        if (remaining <= 0 || (starting && !passed.size)) break;
+        const pins = [...passed.values()];
         try {
-          const answers = liveAnswers({ url: live.url, key, projectId, timeoutMs: 1_000 });
-          await answers.checked({ projectId, passed: [...passed.values()] });
-          return;
+          const timeoutMs = Math.min(1_000, Math.ceil(remaining));
+          const answers = liveAnswers({ url: live.url, key, projectId, timeoutMs });
+          await answers.checked({ projectId, passed: pins });
+          // A probe can withdraw a pass while the answer is on its way.
+          if (!starting || (performance.now() < deadline && pins.length === passed.size)) return true;
         } catch {
-          if (attempt === 2 || performance.now() + 1_100 >= deadline) break;
-          await pause(100);
+          // Retry with the current passes. Never log the API response.
         }
+        if (!starting && attempt === 2) break;
+        const wait = Math.min(starting ? 1_000 : 100, deadline - performance.now());
+        if (wait <= 0) break;
+        await pause(wait);
       }
       report(
-        `Could not report program checks for ${projectId} to the API. Restart the factory before starting a ticket with role choices.`,
+        starting
+          ? `The API did not confirm program checks for ${projectId}. New tickets are blocked. Restart the factory when the API is available.`
+          : `Could not withdraw program checks for ${projectId}. Check the API connection.`,
       );
+      return false;
     }
-    function publish(deadline = Infinity) {
+    function publish(deadline?: number) {
       pending = pending.then(() => send(deadline));
       return pending;
     }

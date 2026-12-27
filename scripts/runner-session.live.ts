@@ -437,25 +437,102 @@ test("what a crash left is removed also after the sandbox image was updated", as
 
 const second = "22222222-aaaa-4111-8111-111111111111";
 
-// A single explicit role still needs a pass. A reporting outage must be visible and leave the worker running.
-test("reports retry before readiness and log a persistent failure even for one profile", async (t) => {
+const confirmed = `Runner ready for ${PROJECT} on host mac-1`;
+
+// One explicit role needs a pass too. Neither the initial clear nor a failed send confirms it.
+test("readiness waits for the API even when the first two reports fail", async (t) => {
   const { env } = machine(t);
   const counts: number[] = [];
   const lines: string[] = [];
+  let elapsed = 0;
+  t.mock.method(performance, "now", () => elapsed);
   env.FACTORY_RUNNER_URL = await runnerAnswers(t, [PROJECT], assert.fail, async ({ passed }) => {
     counts.push(passed.length);
-    if (counts.length === 1 || passed.length) throw new Error("busy");
+    if (counts.length === 1) throw new Error("busy");
+    if (passed.length && elapsed < 29_000) {
+      elapsed += 14_500;
+      throw new Error("busy");
+    }
     return true;
   });
-  const log = (line: string) => lines.push(line);
+  const log = (line: string) => {
+    assert.equal(counts.length, 5);
+    lines.push(line);
+  };
   await runRunner(parseRunnerConfig(env), parseHostSettings(env), log, log, async (_, _config, connected) => {
     assert.deepEqual(counts, [0, 0]);
     await connected?.();
-    assert.deepEqual(counts, [0, 0, 1, 1]);
-    assert.match(lines[0] ?? "", /Could not report program checks/);
-    assert.match(lines[1] ?? "", /Runner ready/);
+    assert.deepEqual(counts, [0, 0, 1, 1, 1]);
+    assert.deepEqual(lines, [confirmed]);
   });
-  assert.deepEqual(counts, [0, 0, 1, 1, 0]);
+  assert.deepEqual(counts, [0, 0, 1, 1, 1, 0]);
+});
+
+// The launcher takes only the first line. A new start must get a fresh answer from the new API.
+test("unconfirmed checks leave open work running and a restart can admit tickets again", async (t) => {
+  const { env } = machine(t);
+  const config = parseRunnerConfig(env);
+  let elapsed = 0;
+  t.mock.method(performance, "now", () => elapsed);
+  for (const available of [false, true]) {
+    const reports: number[] = [];
+    const warnings: string[] = [];
+    const lines: string[] = [];
+    env.FACTORY_RUNNER_URL = await runnerAnswers(t, [PROJECT], assert.fail, async ({ passed }) => {
+      reports.push(passed.length);
+      if (passed.length && !available) {
+        elapsed += 10_000;
+        throw new Error("busy");
+      }
+      return true;
+    });
+    await runRunner(
+      config,
+      parseHostSettings(env),
+      (line) => warnings.push(line),
+      (line) => lines.push(line),
+      async (_, { registrations }, connected) => {
+        await connected?.();
+        if (available) {
+          assert.deepEqual(reports, [0, 1]);
+          assert.deepEqual(lines, [confirmed]);
+          return;
+        }
+        assert.equal(elapsed, 30_000);
+        assert.deepEqual(lines, [`${confirmed}, checks not confirmed`]);
+        assert.match(warnings.join(), /Restart the factory/);
+        const [worker] = registrations;
+        assert.ok(worker);
+        const calls = registerActivities(worker.activities);
+        const status = calls["session.workerStatus.v1"] as ActivityHandler<"session.workerStatus.v1">;
+        const { profiles } = await status({ projectId: worker.projectId, hostId: config.hostId });
+        assert.equal(profiles[0]?.variant, "ready");
+      },
+    );
+    assert.equal(reports.at(-1), 0);
+  }
+});
+
+// A reply may already be in flight when the deadline expires. It cannot confirm this start.
+test("a confirmation that arrives after the deadline cannot open admission", async (t) => {
+  const { env } = machine(t);
+  let elapsed = 0;
+  t.mock.method(performance, "now", () => elapsed);
+  env.FACTORY_RUNNER_URL = await runnerAnswers(t, [PROJECT], assert.fail, async ({ passed }) => {
+    if (passed.length) elapsed = 30_001;
+    return true;
+  });
+  const lines: string[] = [];
+  await runRunner(
+    parseRunnerConfig(env),
+    parseHostSettings(env),
+    () => {},
+    (line) => lines.push(line),
+    async (_, _config, connected) => {
+      await connected?.();
+    },
+  );
+  assert.deepEqual(lines, [`${confirmed}, checks not confirmed`]);
 });
 
 // Exercise the registered worker and the API together. A replacement probe invalidates only its own earlier pass.

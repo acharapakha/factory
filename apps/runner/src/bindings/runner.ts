@@ -333,8 +333,11 @@ export async function runRunner(
     const registrations = await hostRegistrations(config, settings, report, checks);
     const served = registrations.map(({ projectId }) => projectId);
     await workers(config.temporalAddress, { namespaceMode: config.namespaceMode, registrations }, async () => {
-      await Promise.all(served.map((id) => checks.get(id)?.publish(deadline)));
-      if (!stopped) ready(`Runner ready for ${served.join(", ")} on host ${config.hostId}`);
+      const until = Math.min(deadline, performance.now() + 30_000);
+      const confirmed = await Promise.all(served.map((id) => checks.get(id)?.publish(until)));
+      // The launcher needs the whole line to admit tickets. Keep the workers running for open work.
+      const suffix = confirmed.every(Boolean) ? "" : ", checks not confirmed";
+      if (!stopped) ready(`Runner ready for ${served.join(", ")} on host ${config.hostId}${suffix}`);
     });
   } finally {
     stopped = true;
