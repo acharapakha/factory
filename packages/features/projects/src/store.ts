@@ -310,7 +310,7 @@ async function planRelease(input: SetupInput, host: SetupHost, ctx: ProjectConte
   const open = active !== undefined && (await hasOpenItems(ctx));
   const needed = open ? await readRuntimeRelease(ctx) : undefined;
   if (open && !needed) throw new Error("The active release is missing");
-  const { profileId, bindings } = input.project;
+  const { profileId, bindings, explicit } = input.project;
   const required = new Set(Object.values(bindings).flatMap(({ chain }) => chain));
   const storedProfiles = { ...input.project.storedProfiles };
   const pinned = needed && new Set(needed.manifest.profiles.map((profile) => profile.profileId));
@@ -325,7 +325,7 @@ async function planRelease(input: SetupInput, host: SetupHost, ctx: ProjectConte
   const current = active?.releaseId === manifest.manifestId;
   const kept =
     needed && (!current || needed.manifest.profiles.some((p) => !facts.pins[p.profileId]))
-      ? releaseChanges(needed.manifest, manifest, facts)
+      ? releaseChanges(needed.manifest, manifest, facts, explicit ? required : new Set([profileId]))
       : undefined;
   return { manifest, current, revision: active?.revision ?? 0, kept };
 }
@@ -394,7 +394,7 @@ async function runSteps(
   let file = fileDigest(project.settings);
   // Earlier setups with extra profiles wrote the generated defaults as if the owner had chosen them.
   // Leave their open tickets alone. The next idle setup can record that the file made no choice.
-  if (busy && !project.legacy && !Object.keys(project.settings["project.bindings.{role}"] ?? {}).length) {
+  if (busy && !project.legacy && !project.explicit) {
     const earlier = fileDigest({ ...project.settings, "project.bindings.{role}": project.bindings });
     if ((await readProjectSetup(busy))?.digest === earlier) file = earlier;
   }

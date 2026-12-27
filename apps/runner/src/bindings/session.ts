@@ -64,6 +64,48 @@ export async function runnerStopped(live: HostSettings["live"], projectIds: read
   return new Error(why);
 }
 
+/** Send replacements in order. A retry or a late ready callback must never restore a withdrawn pass. */
+export async function checkReports(
+  live: HostSettings["live"],
+  ids: readonly ProjectId[],
+  report: (line: string) => void,
+) {
+  const key = await runnerKey(live.keyFile);
+  function project(projectId: ProjectId) {
+    const passed = new Map<string, Digest>();
+    let pending = Promise.resolve();
+    async function send(deadline: number) {
+      for (let attempt = 1; attempt <= 2; attempt++) {
+        const timeoutMs = Math.min(1_000, Math.floor(deadline - performance.now()));
+        if (timeoutMs <= 0) break;
+        try {
+          const answers = liveAnswers({ url: live.url, key, projectId, timeoutMs });
+          await answers.checked({ projectId, passed: [...passed.values()] });
+          return;
+        } catch {
+          if (attempt === 2 || performance.now() + 100 >= deadline) break;
+          await pause(100);
+        }
+      }
+      report(
+        `Could not report program checks for ${projectId} to the API. Restart the factory before starting a ticket with role choices.`,
+      );
+    }
+    function publish(deadline = Infinity) {
+      pending = pending.then(() => send(deadline));
+      return pending;
+    }
+    function clear() {
+      passed.clear();
+      return publish();
+    }
+    return { passed, publish, clear };
+  }
+  return new Map(ids.map((id) => [id, project(id)]));
+}
+
+export type CheckReports = Awaited<ReturnType<typeof checkReports>>;
+
 /**
  * Opens the session host of one project on this machine and checks each configured profile before any work is taken.
  * The values that no output may contain are the run's token with its digest, the runner's key and all account
@@ -74,6 +116,7 @@ export async function openSessionHost(
   projectId: ProjectId,
   hostId: string,
   report: (line: string) => void,
+  checks?: CheckReports,
 ) {
   const { dataRoot, live, proxy, image, claude } = settings;
   const accounts = parseAccountEmails(
@@ -84,15 +127,8 @@ export async function openSessionHost(
   const key = await runnerKey(live.keyFile);
   if (key.length < MIN_VALUE_BYTES) throw new Error(`${live.keyFile} must hold at least ${MIN_VALUE_BYTES} bytes`);
   const answers = liveAnswers({ url: live.url, key, projectId });
-  // An API that stays up through a runner restart must forget the earlier checks first.
-  const publish = (passed: Digest[]) =>
-    answers.checked({ projectId, passed }).catch(() => {
-      if (Object.keys(settings.profiles).length > 1)
-        report(
-          "Could not report program checks to the API. Restart the factory before starting a ticket with role choices.",
-        );
-    });
-  await publish([]);
+  const reports = checks?.get(projectId);
+  const passed = reports?.passed ?? new Map<string, Digest>();
   const root = join(dataRoot, projectId, "host");
   const files = fsArtifactStore({ root: join(dataRoot, "artifacts") });
   const stored = await files.health();
@@ -139,6 +175,9 @@ export async function openSessionHost(
     hostId,
     projectId,
     profiles,
+    onInvalidated(id) {
+      if (passed.delete(id)) void reports?.publish();
+    },
     accountKind: "cli_login",
     accountEmails: accounts.value,
     gatewayUrl: settings.toolsUrl,
@@ -215,7 +254,6 @@ export async function openSessionHost(
 
   // Each connector keeps its own pass in memory. A failed check rules out just that profile.
   const probe = registerActivities(host.activities)["session.probe.v1"];
-  const passed: Digest[] = [];
   for (const [profileId, { provider }] of Object.entries(profiles)) {
     try {
       const pins = await host.pins(profileId);
@@ -228,7 +266,7 @@ export async function openSessionHost(
         trigger: "probe_started",
       });
       if (result.outcome === "isolated") {
-        passed.push(profileCheck(profileId, pins));
+        passed.set(profileId, profileCheck(profileId, pins));
         continue;
       }
     } catch {
@@ -236,12 +274,11 @@ export async function openSessionHost(
     }
     report(`Profile ${profileId} (${provider}) did not pass the check of its closed settings.`);
   }
-  if (!passed.length)
+  if (!passed.size)
     throw new ProgramCheckFailed(
       `The configured profiles did not pass the check. ${[...new Set(advice)].join(" ")} No agent runs until a profile passes at startup.`,
     );
 
-  await publish(passed);
   advice = undefined;
 
   // A failure only leaves copies of the repository on the disk until the next round.

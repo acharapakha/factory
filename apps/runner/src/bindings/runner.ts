@@ -11,10 +11,11 @@ import {
   assertNamespaceMode,
   NAMESPACE_MODE_PER_PROJECT,
   projectNamespace,
+  runWorkers,
   type SupportedNamespaceMode,
   type WorkerRegistration,
 } from "@acharapakha/factory-platform/temporal";
-import { openSessionHost, ProgramCheckFailed, runnerStopped } from "./session.ts";
+import { type CheckReports, checkReports, openSessionHost, ProgramCheckFailed, runnerStopped } from "./session.ts";
 
 /** The only variables a runner may be started with: its own settings and what a plain login shell sets. */
 const ALLOWED_ENV: ReadonlySet<string> = new Set([
@@ -223,12 +224,13 @@ export async function hostRegistrations(
   config: RunnerShellConfig,
   settings: HostSettings,
   report: (line: string) => void,
+  checks?: CheckReports,
 ) {
   const registrations = [];
   const recover = "Check access to the project's host folder and Docker, then stop the factory and start it again.";
   for (const projectId of config.projectIds) {
     try {
-      const activities = await openSessionHost(settings, projectId, config.hostId, report);
+      const activities = await openSessionHost(settings, projectId, config.hostId, report, checks);
       registrations.push({
         role: "host",
         projectId,
@@ -246,4 +248,31 @@ export async function hostRegistrations(
   if (!registrations.length)
     throw await runnerStopped(settings.live, config.projectIds, `No project host could recover. ${recover}`);
   return registrations;
+}
+
+/** Only connected workers may advertise their checks. A failed start must clear even projects it never opened. */
+export async function runRunner(
+  config: RunnerShellConfig,
+  settings: HostSettings,
+  report: (line: string) => void,
+  ready: (line: string) => void,
+  workers = runWorkers,
+) {
+  // The local launcher waits five minutes for the ready line, including all the program checks.
+  const deadline = performance.now() + 300_000;
+  const checks = await checkReports(settings.live, config.projectIds, report);
+  const clear = () => Promise.all(Array.from(checks.values(), (check) => check.clear()));
+  let stopped = false;
+  try {
+    await clear();
+    const registrations = await hostRegistrations(config, settings, report, checks);
+    const served = registrations.map(({ projectId }) => projectId);
+    await workers(config.temporalAddress, { namespaceMode: config.namespaceMode, registrations }, async () => {
+      await Promise.all(served.map((id) => checks.get(id)?.publish(deadline)));
+      if (!stopped) ready(`Runner ready for ${served.join(", ")} on host ${config.hostId}`);
+    });
+  } finally {
+    stopped = true;
+    await clear();
+  }
 }

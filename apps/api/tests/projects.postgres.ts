@@ -1153,6 +1153,26 @@ esac
   return { FACTORY_CODEX_PROGRAM: codex };
 }
 
+// A validator can share its adapter with an unused profile that comes first in the release.
+test("setup warns about a changed program or model list used by the validator", async () => {
+  const { projectId, file, write, run } = project("selected");
+  write('"project.bindings.{role}": { lead: { chain: [main] }, validator: { chain: [second] } }', "ticket_with_review");
+  appendFileSync(
+    file,
+    `profiles:
+  backup: { provider: codex, model: test, effort: high, modelClass: review }
+  second: { provider: codex, model: test, effort: high, modelClass: review }
+`,
+  );
+  await run({ env: installCodex("1.0.0", ["test"]) });
+  await within(
+    projectId,
+    `insert into public.items_projection values ('${projectId}','item','ticket_with_review','running',0,'{"variant":"stable"}','manifest','[]',1,'origin')`,
+  );
+  assert.match(await run({ env: installCodex("1.1.0", ["test"]) }), /next turn is refused/);
+  assert.match(await run({ env: installCodex("1.0.0", ["test"], "changed") }), /next turn is refused/);
+});
+
 // An unused program may change or lose one model. Neither should prevent access to a running ticket.
 test("setup keeps both Codex profiles when an update drops one model", async () => {
   const { projectId, file, run } = project("update");

@@ -179,6 +179,7 @@ export function parseProjectFile(text: string, defaults: ResolutionInputs) {
     profiles,
     profileLines,
     legacy,
+    explicit,
     storedProfiles: legacy ? { [profileId]: primary } : profiles,
     profileRevision: after.value.provenance[profilesKey][profileId]?.revision,
     bindings,

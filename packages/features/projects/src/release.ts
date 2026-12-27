@@ -186,8 +186,9 @@ export function releaseChanges(
   needed: RuntimeManifest,
   installed: RuntimeManifest,
   facts: RuntimeFacts,
+  selected: ReadonlySet<string>,
 ): ReleaseChange[] {
-  const primary = needed.profiles[0];
+  const active = needed.profiles.filter(({ profileId }) => selected.has(profileId));
   const changes = needed.components.flatMap(({ kind, family, version, digest: bytes }) => {
     if (!named(kind)) return [];
     const part: ReleaseChange["part"] = kind === "cli" && family === "codex" ? "codex" : parts[kind];
@@ -196,7 +197,10 @@ export function releaseChanges(
     if (!missing && now && now.version === version && now.digest === bytes) return [];
     const image = kind === "sandbox_image";
     const session = kind === "adapter" ? needed.profiles.find((p) => p.adapter.family === family) : undefined;
-    const affectsTurn = image || (kind === "cli" && family === primary?.provider) || session === primary;
+    const affectsTurn =
+      image ||
+      (kind === "cli" && active.some((p) => p.cli.family === family)) ||
+      (kind === "adapter" && active.some((p) => p.adapter.family === family));
     return [
       {
         part,

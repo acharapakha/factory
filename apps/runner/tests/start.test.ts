@@ -6,8 +6,7 @@ import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { type HostQuestions, serveHostQuestions } from "@acharapakha/factory-features/session/api";
-import { ACCOUNT, KEY, machine, PROJECT } from "./machine.ts";
+import { ACCOUNT, KEY, machine, PROJECT, runnerAnswers } from "./machine.ts";
 
 const second = "22222222-aaaa-4111-8111-111111111111";
 
@@ -27,7 +26,8 @@ function start(env: Readonly<Record<string, string>>) {
 // and an answer for every called activity. A runner that took work without the check would have to refuse each start.
 test("the runner checks the program before it connects", (t) => {
   const { env } = machine(t);
-  assert.match(start({ ...env, FACTORY_PROJECTS: `${PROJECT},${second}` }), /^Runner stopped: .*(connect|transport)/i);
+  const output = start({ ...env, FACTORY_PROJECTS: `${PROJECT},${second}` });
+  assert.match(output, /Runner stopped: .*(connect|transport)/i);
 });
 
 // A failed check must leave the other program available. Reaching the closed Temporal port proves it did.
@@ -96,27 +96,14 @@ async function startBeside(
       writeFileSync(join(root, "active.json"), "{");
     }
   }
-  const unasked = async () => assert.fail("not asked at a start");
-  const reports: number[] = [];
-  const questions: HostQuestions = {
-    checked: async ({ passed }) => {
-      reports.push(passed.length);
-      return true;
-    },
-    binding: unasked,
-    original: unasked,
-    policy: unasked,
-    turn: unasked,
-    staged: unasked,
-    used: unasked,
-    ended: async () => [],
-    open: async ({ projectId }) => open(projectId),
-  };
-  const server = await serveHostQuestions(new Map(projects.map((id) => [id, questions])), KEY);
-  t.after(() => server.close());
+  const reports: string[] = [];
+  const url = await runnerAnswers(t, projects, open, async ({ projectId, passed }) => {
+    reports.push(`${projectId}=${passed.length}`);
+    return true;
+  });
   const child = spawn(process.execPath, ["src/main.ts"], {
     cwd: new URL("../", import.meta.url),
-    env: { ...env, FACTORY_PROJECTS: projects.join(","), FACTORY_RUNNER_URL: server.url },
+    env: { ...env, FACTORY_PROJECTS: projects.join(","), FACTORY_RUNNER_URL: url },
     stdio: ["ignore", "ignore", "pipe"],
     timeout: 60_000,
   });
@@ -127,11 +114,11 @@ async function startBeside(
 }
 
 // A restarted runner must withdraw the previous pass before checking a possibly different program.
-test("only a successful check reports a profile for new tickets", async (t) => {
+test("a failed connection or probe clears all projects before and after the start", async (t) => {
   const good = await startBeside(t, () => false, {});
-  assert.deepEqual(good.reports, [0, 1]);
-  const failed = await startBeside(t, () => true, { loggedOut: true });
-  assert.deepEqual(failed.reports, [0]);
+  assert.deepEqual(good.reports, [`${PROJECT}=0`, `${PROJECT}=0`]);
+  const failed = await startBeside(t, () => true, { loggedOut: true }, [PROJECT, second]);
+  assert.deepEqual(failed.reports.sort(), [`${PROJECT}=0`, `${PROJECT}=0`, `${second}=0`, `${second}=0`]);
 });
 
 // Why: Claude updates itself and its login ends. If the runner then took the API down, nobody could see or cancel the
