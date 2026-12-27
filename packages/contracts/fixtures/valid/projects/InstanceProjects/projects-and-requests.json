@@ -7,6 +7,8 @@
       {
         "name": "docs",
         "requestId": "2f7b755a-3ca4-4a46-92c7-8fd5d76ff6fc",
+        "repository": "acme/docs",
+        "linearTeam": "DOC",
         "projectId": "a2fd46a4-4d4a-4a46-92c7-8fd5d76ff6fc",
         "state": "starting",
         "since": "2026-12-27T14:02:11.000Z",
@@ -17,6 +19,7 @@
           "team": { "key": "DOC", "name": "Docs" },
           "profile": "main",
           "model": "default",
+          "effort": "medium",
           "workType": "ticket_with_review",
           "allowedHosts": [],
           "skippedPaths": ["tools/release/**"]
@@ -25,6 +28,8 @@
       {
         "name": "site",
         "requestId": "ccf66655-c353-4da7-a18d-c721c56e86ed",
+        "repository": "acme/site",
+        "linearTeam": "Factory",
         "state": "refused",
         "problem": { "step": "checking", "code": "team_in_use", "subject": "factory" }
       }

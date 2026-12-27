@@ -1716,7 +1716,11 @@ export function createClient(options: ClientOptions) {
       );
     },
     async requestProject(body: RequestProjectInput, call?: CallOptions) {
-      if (!validateRequestProjectInput(body)) throw new TypeError("Invalid request");
+      if (
+        !validateRequestProjectInput(body) ||
+        checkRules(body, { schemaId: "urn:factory:projects:RequestProjectInput:1" }).length
+      )
+        throw new TypeError("Invalid request");
 
       return request(
         "/v1/instance/project-requests",

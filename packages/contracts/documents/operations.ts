@@ -811,8 +811,7 @@ export const operations = [
     path: "/v1/instance/project-requests",
     scope: "instance",
     status: 202,
-    jsonBodySchemaId: "urn:factory:projects:RequestProjectInput:1",
-    input: null,
+    input: { kind: "json", schemaId: "urn:factory:projects:RequestProjectInput:1" },
   },
   {
     operationId: "ResumeWork",

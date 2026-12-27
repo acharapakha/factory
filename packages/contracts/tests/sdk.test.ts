@@ -710,6 +710,17 @@ test("the SDK submits project creation through the instance command route", asyn
   assert.equal(fetch.mock.callCount(), 1);
 });
 
+// Why: an additional plain JSON operation must inherit the same checks from its schemas.
+test("plain JSON client generation checks input rules and binds a renamed operation's result", () => {
+  const root = join(import.meta.dirname, "..");
+  const { schemas } = lintedSchemas(root);
+  const operation = catalogueOperations(root, new Map()).find(({ operationId }) => operationId === "RequestProject");
+  assert.ok(schemas && operation);
+  const source = renderSdk([{ ...operation, operationId: "AddProject" }], schemas);
+  assert.match(source, /checkRules\(body, \{ schemaId: "urn:factory:projects:RequestProjectInput:1" \}\)/);
+  assert.match(source, /result\.requestId === body\.requestId/);
+});
+
 test("the SDK validates and sends a plain project request and binds the accepted request ID", async (t) => {
   const body = {
     requestId: "2f7b755a-3ca4-4a46-92c7-8fd5d76ff6fc",
@@ -764,8 +775,17 @@ test("the SDK lists ready projects and requests with closed states and reason co
   const refused = {
     name: "docs",
     requestId: "2f7b755a-3ca4-4a46-92c7-8fd5d76ff6fc",
+    repository: "acme/docs",
+    linearTeam: "Docs",
     state: "refused",
-    problem: { step: "checking", code: "team_ambiguous", matches: [{ key: "DOC", name: "Docs" }] },
+    problem: {
+      step: "checking",
+      code: "team_ambiguous",
+      matches: [
+        { key: "DOC", name: "Docs" },
+        { key: "DOC2", name: "More Docs" },
+      ],
+    },
   };
   const view = fixture("projects/InstanceProjects/projects-and-requests");
   const requests = replies(

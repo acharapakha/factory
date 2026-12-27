@@ -1,5 +1,5 @@
 /**
- * A reason a project request was refused.
+ * A problem while checking or setting up a project request.
  */
 export type ProjectRequestProblemCode =
   | "repository_not_found"
@@ -16,4 +16,5 @@ export type ProjectRequestProblemCode =
   | "passthrough_on"
   | "project_files_invalid"
   | "factory_outdated"
-  | "setup_failed";
+  | "setup_failed"
+  | "database_unavailable";

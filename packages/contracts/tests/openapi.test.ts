@@ -237,6 +237,23 @@ test("a new baseline leaves project drafts and their exclusive components out", 
   }
 });
 
+test("plain JSON writes require status 202 and a result carrying the request ID", () => {
+  assert.deepEqual(
+    check(
+      "status: 202\n    inputSchemaId: urn:factory:projects:RequestProjectInput:1",
+      "status: 200\n    inputSchemaId: urn:factory:projects:RequestProjectInput:1",
+    ),
+    ["plain-json"],
+  );
+  assert.deepEqual(
+    check(
+      "outputSchemaId: urn:factory:projects:RequestProjectResult:1",
+      "outputSchemaId: urn:factory:projects:InstanceProjects:1",
+    ),
+    ["plain-json"],
+  );
+});
+
 // Why: a parameter reference into the wrong result would silently publish a dangling JSON pointer.
 test("query parameters must resolve to a field of the declared result", () => {
   assert.deepEqual(check("urn:factory:usage:SpendRollup:1", "urn:factory:common:Id:1"), ["query"]);

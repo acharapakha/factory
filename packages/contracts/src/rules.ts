@@ -3140,6 +3140,72 @@ function pointer(key: string): string {
   return key.replaceAll("~", "~0").replaceAll("/", "~1");
 }
 
+const INSTANCE_PROJECTS_SCHEMA = "urn:factory:projects:InstanceProjects:1";
+
+function instanceProjectRules(
+  node: Readonly<Record<string, unknown>>,
+  path: string,
+  out: RuleViolation[],
+  rowPaths: Set<string> | undefined,
+) {
+  const fail = (at: string, what: string) => out.push({ rule: "instance-projects", path: at, what });
+  if (node.acceptsProjects === Object.hasOwn(node, "closedBecause"))
+    fail(`${path}/closedBecause`, "Give a reason exactly when project requests are closed");
+  if (!Array.isArray(node.projects)) return;
+  const ids = { projectId: new Set<string>(), requestId: new Set<string>() };
+  for (const [i, project] of node.projects.entries()) {
+    if (!isRecord(project)) continue;
+    const at = `${path}/projects/${i}`;
+    rowPaths?.add(at);
+    const { state, projectId, requestId, repository, linearTeam, found, problem } = project;
+    const needsId = state !== "checking" && state !== "refused";
+    if ((needsId && typeof projectId !== "string") || (typeof projectId === "string" && !uuid(projectId)))
+      fail(`${at}/projectId`, "Expected a project UUID");
+    for (const field of ["projectId", "requestId"] as const) {
+      const id = project[field];
+      if (typeof id !== "string") continue;
+      if (ids[field].has(id)) fail(`${at}/${field}`, `A second row names the same ${field}`);
+      ids[field].add(id);
+    }
+
+    const request =
+      state === "checking" ||
+      state === "refused" ||
+      state === "setting_up" ||
+      [requestId, found, repository, linearTeam].some((value) => value !== undefined);
+    if (request && (repository === undefined || linearTeam === undefined))
+      fail(at, "A request must include the submitted repository and team");
+
+    const problemPath = `${at}/problem`;
+    if (!isRecord(problem)) {
+      if (state === "refused") fail(problemPath, "A refused request must include the problem");
+      continue;
+    }
+    const { code, step, subject, matches } = problem;
+    if (
+      !(
+        (state === "refused" && code !== "database_unavailable") ||
+        (state === "setting_up" && code === "database_unavailable") ||
+        (state === "down" && (code === "name_in_use" || (code === "setup_failed" && step !== "checking")))
+      )
+    )
+      fail(problemPath, "The problem must apply to the project's state");
+    if ((code === "team_in_use" || code === "repository_in_use" || code === "name_in_use") && subject === undefined)
+      fail(`${problemPath}/subject`, "Name the conflicting project");
+    if (code === "team_ambiguous") {
+      const keys = new Set(
+        Array.isArray(matches)
+          ? matches.flatMap((match) => (isRecord(match) && typeof match.key === "string" ? [match.key] : []))
+          : [],
+      );
+      if (!Array.isArray(matches) || keys.size < 2 || keys.size !== matches.length)
+        fail(`${problemPath}/matches`, "Give at least two matches with distinct team keys");
+    } else if (matches !== undefined && code !== "team_not_found") {
+      fail(`${problemPath}/matches`, "Only team lookup problems can include matches");
+    }
+  }
+}
+
 /**
  * Runs every rule over `value` and everything inside it. Each shape is recognised by its fields:
  * labels by `sensitive` with `sSources` and `untrusted` with `uSources`; a Content envelope by `labels`
@@ -3158,6 +3224,7 @@ function pointer(key: string): string {
 export function checkRules(value: unknown, context: RuleContext = {}): RuleViolation[] {
   const out: RuleViolation[] = [];
   const instanceCitations = new Set<string>();
+  const instanceProjectRows = context.projectId === undefined ? new Set<string>() : undefined;
   const factSchemas = new Map<string, string>();
   const visit = (node: unknown, path: string): void => {
     if (Array.isArray(node)) {
@@ -3168,27 +3235,14 @@ export function checkRules(value: unknown, context: RuleContext = {}): RuleViola
     }
     if (!isRecord(node)) return;
     const schemaId = path === "" ? context.schemaId : factSchemas.get(path);
-    if (schemaId === "urn:factory:projects:InstanceProjects:1") {
-      if (node.acceptsProjects === Object.hasOwn(node, "closedBecause"))
-        out.push({
-          rule: "instance-projects",
-          path: `${path}/closedBecause`,
-          what: "Give a reason exactly when project requests are closed",
-        });
-      if (Array.isArray(node.projects)) {
-        for (const [i, project] of node.projects.entries()) {
-          if (!isRecord(project)) continue;
-          if (typeof project.projectId === "string" && !uuid(project.projectId))
-            out.push({ rule: "instance-projects", path: `${path}/projects/${i}/projectId`, what: "Expected a UUID" });
-          if (project.state === "refused" && !Object.hasOwn(project, "problem"))
-            out.push({
-              rule: "instance-projects",
-              path: `${path}/projects/${i}/problem`,
-              what: "A refused request must include the problem",
-            });
-        }
-      }
-    }
+    if (
+      schemaId === INSTANCE_PROJECTS_SCHEMA ||
+      (path === "" &&
+        schemaId === undefined &&
+        typeof node.acceptsProjects === "boolean" &&
+        SCHEMA_VALIDATORS[INSTANCE_PROJECTS_SCHEMA](node))
+    )
+      instanceProjectRules(node, path, out, instanceProjectRows);
     const report = "urn:factory:human-desk:HumanReportRequest:1";
     const claim = schemaId === report ? node : node.schemaId === report ? node.payload : undefined;
     if (isRecord(claim) && ("text" in claim || "output" in claim))
@@ -3283,11 +3337,7 @@ export function checkRules(value: unknown, context: RuleContext = {}): RuleViola
   }
   visit(value, "");
   // An instance inventory names each project on its own row.
-  const instanceProjects =
-    context.projectId === undefined && context.schemaId === "urn:factory:projects:InstanceProjects:1";
-  const ids = projectIds(value).filter(
-    ([path]) => !instanceCitations.has(path) && !(instanceProjects && /^\/projects\/\d+$/.test(path)),
-  );
+  const ids = projectIds(value).filter(([path]) => !instanceCitations.has(path) && !instanceProjectRows?.has(path));
   const [first] = ids;
   const project = context.projectId ?? first?.[1];
   const source = context.projectId !== undefined ? "the context" : `${first?.[0] || "the root"}`;
