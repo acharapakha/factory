@@ -48,11 +48,14 @@ The HTTP binding accepts an injected request-bound client authenticator. Without
 
 Set `PGHOST` to serve items. Then `PGHOST`, `PGPORT`, `PGDATABASE` and `FACTORY_SECRETS_ROOT` must name a working database, as for the factory tools, or the process does not start. Without `PGHOST` these operations are refused.
 
+Serving items also requires the scanner, runner key and account address listed under Factory tools, even when the tool server is off. After authorizing the target and before writing, the handler calls the request's check. The whole command and path parameters are checked against the protected values, the caller's bearer and its digest. The pattern scanner checks command IDs, reasons, notes, owner remarks, and the run IDs and revisions used for work control and remarks. A refusal gives `quarantined` with advice on rewriting the text. A timeout gives retryable `scan_timeout`. Neither stores a receipt. A closed connection cancels the scan.
+
 - `SubmitIntake` reads the ticket and stores its start with the receipt. A repeat of the command answers from storage. While the tracker gives no answer (a limit, a timeout, an outage), nothing is stored and the caller can repeat the command. Until something supplies a project's setup, each start is declined with `project_not_set_up`.
 - `GetWorkStatus` answers what is stored and says `unknown` for the rest. `lastTransitionAt` is the time of the last transition, or of the start while there is none. `GetWorkReason` has why the item ended and until when it waits for CI. `GetWorkProgress` has the pull request, its merge commit and whether the item waits for a run slot, the checks or the code host, or (`resume`) for a person who lets its stopped run go on. It reads what the broker and the slots recorded, and asks the code host nothing. `GetWorkReview` has what the last review of the change answered, or that it runs or is over without a valid answer. A review is over once the item has left its stage, also when its run broke. Once the change was sent back, its answer counts as none (`unanswered`), because it is about an earlier change, until the next review has a session.
 - `ListWork` pages through the items that tickets started, the newest start first, with the same three answers for each. All rows of a page come from one moment. The place of an item never changes. An item of an earlier version has no title. A cursor that the project does not know is refused as `invalid_request`.
 - `GetSpend` gives the owner the item's agent time in seconds (how long its runs held a slot), its turns, and its tokens as the program reported them: `new_input_tokens`, `cached_input_tokens` and `output_tokens`. `turns_without_tokens` counts the turns that the tokens leave out: one still at work, one that failed, or one whose numbers never arrived. Input counts every call of a turn, so the same conversation counts again each time it is sent. No cost is recorded, so the answer is always incomplete. Only `own` is answered. **Limits:** the time is measured with the worker's clock, so a clock that is ahead of the database's shows too little while a run holds its slot. The time of a run whose workflow was lost runs on until the item is cancelled. After that it ends at the run's last recorded change, which can be too early. A run that ended before its first session was assembled belongs to no item yet, so its time is missing.
 - `StopWork`, `ResumeWork` and `CancelWork` store the command for the item's workflow, which decides. `GetCommand` shows the answer. Only a person who owns the project can start, stop, resume or cancel. A member can read.
+- A verified owner can read the remarks and current writer with `GetWriterTalk`. `SubmitSteer` accepts a direct remark for that run at the current conversation revision. The remark counts as received when the writer commits the turn that included it.
 - `GetCapabilities` lists the projects the client has a grant on. A project has no stored name yet, so it is called `project-<projectId>`.
 - `GetTicketQueue` answers what the project's tracker last said about its open tickets, and when. All callers share one question and its answer, which is kept in memory. The tracker is asked when it was last asked ten minutes ago or more, or when a caller wants it now and the last question is at least a minute old. A refresh before that gives the stored answer and says from when on it asks again. While it fails, the old answer stays with its time. A changed project file ends it, also for a caller who is already waiting. A ticket that this factory works on is `started`, looked up in one read for each call. If that read fails, so does the call. The stop of the service doesn't end a running question: each of its calls has 60 seconds at most, and there can be five in a row. After 20 seconds a caller gets what is known, and the question goes on. A member can read, so a member's `refresh` uses the owner's plan too.
 - Every other command on an item is not registered, so clients report that it is not available.
@@ -66,7 +69,7 @@ Set `FACTORY_MCP_PORT` to serve the factory tools of running agents at `http://1
 - `PGHOST`, `PGPORT` and `PGDATABASE` name the migrated database.
 - `FACTORY_SECRETS_ROOT` holds `postgres/factory_app`.
 - `FACTORY_SCANNER` is the absolute path of the pinned scanner binary.
-- `runner/key` in `FACTORY_SECRETS_ROOT` and the address in `FACTORY_ACCOUNT_FILE` (mode 0600) can be read. No tool call may contain one of them.
+- `runner/key` in `FACTORY_SECRETS_ROOT` and the address in `FACTORY_ACCOUNT_FILE` (mode 0600) can be read. These two values and the database password in `postgres/factory_app` must each hold 8 to 4,096 bytes. No tool call or item command may contain one of them.
 - `FACTORY_INSTANCE_ID` names the instance. The service identity `gateway` of that instance needs a grant on each project.
 
 While the database is down every tool call is refused. The service connects again by itself.
@@ -82,14 +85,16 @@ The address stores one thing, what a turn used, as numbers with the run's ID. Ev
 Set `FACTORY_LOGIN_ROOT` for both the service and the operator to the absolute canonical path of a dedicated directory owned by the service user, mode 0700. Use a private local filesystem with no links or access grants to other users. Run these commands as that user from the repository root. They exit without starting a listener.
 
 ```sh
-node apps/api/src/main.ts login create phone
+node apps/api/src/main.ts login create phone --channel ios
 node apps/api/src/main.ts login list
 node apps/api/src/main.ts login revoke phone
 ```
 
 Use a case-sensitive device name of 1–40 ASCII letters, digits, dots, underscores or hyphens, starting with a letter or digit. Creation prints the credential once to standard output. Keep that output private and supply it to the client through `FACTORY_TOKEN`. Use a protected connection for bearer requests. Creating the same device again replaces its credential and starts a fresh 30-day session. The old credential stops working on the next request.
 
-For a delegated client, use `login create bot --via bridge` with the intermediary's identifier in the same format as a device name. Renewal preserves the delegation. The list is JSON with device names, expiry in epoch milliseconds, revocation status and the intermediary where present.
+For an owner login, `--channel` accepts `api` (the default), `web`, `macos` or `ios`. For a delegated client, use `login create bot --via bridge` with the intermediary's identifier in the same format as a device name. Use only one of these options. Renewal preserves the original channel or delegation.
+
+`login list` returns JSON with device names, expiry in epoch milliseconds, revocation status and either the owner's `channel` or the intermediary's name in `via`.
 
 The first creation initializes the store. A presented credential gets `login_unavailable` when the service cannot check the store within one second, including when the root or file is missing or unsafe. If the file goes missing after setup, restore it before issuing more logins.
 

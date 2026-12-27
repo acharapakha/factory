@@ -82,12 +82,11 @@ export function github(folder: string) {
         const [tree, ...parents] = (answer("show", "--no-patch", "--format=%T %P", sha) ?? "").split(" ");
         return json({ sha, tree: { sha: tree }, parents: parents.filter(Boolean).map((parent) => ({ sha: parent })) });
       }
-      if (kind === "blobs")
-        return json({
-          sha,
-          encoding: "base64",
-          content: Buffer.from(answer("cat-file", "blob", sha) ?? "").toString("base64"),
-        });
+      if (kind === "blobs") {
+        const { status, stdout } = spawnSync("git", ["cat-file", "blob", sha], { cwd: remote, env });
+        if (status !== 0) return json({}, 404);
+        return json({ sha, encoding: "base64", content: stdout.toString("base64"), size: stdout.length });
+      }
       const tree = (answer("ls-tree", sha) ?? "").split("\n").flatMap((line) => {
         const [, entryType, id, name] = /^\d+ (\w+) (\w+)\t(.*)$/.exec(line) ?? [];
         return name ? [{ type: entryType, sha: id, path: name }] : [];

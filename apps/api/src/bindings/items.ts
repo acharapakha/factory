@@ -9,9 +9,10 @@ import { intakeBindings } from "./intake.ts";
 import { logins } from "./logins.ts";
 import { programReach } from "./program-reach.ts";
 import { type OpenTracker, projectSource } from "./project-source.ts";
+import { openChecks } from "./scan.ts";
 import { spendBindings } from "./spend.ts";
 import { readApprovalCode } from "./step-up.ts";
-import { remarkCheck, talkBindings } from "./talk.ts";
+import { talkBindings } from "./talk.ts";
 import { ticketBindings } from "./tickets.ts";
 import { workBindings } from "./work.ts";
 
@@ -33,6 +34,7 @@ export async function openItems(
   });
   const data = env.FACTORY_DATA_ROOT;
   if (data !== undefined && !isAbsolute(data)) throw new StartError("FACTORY_DATA_ROOT must be an absolute folder.");
+  const checks = await openChecks(env, login.password);
   const source = await projectSource(tracker);
   const { db, close } = await openDatabase(login, 8);
   // Only approvals and a program's own receipts go through this.
@@ -40,7 +42,7 @@ export async function openItems(
   const bindings = [
     ...intakeBindings({ db, servingBuild, source }),
     ...workBindings(db, servingBuild),
-    ...talkBindings(db, servingBuild, () => remarkCheck(env, login.password)),
+    ...talkBindings(db, servingBuild),
     ...spendBindings(db),
     ...commandBindings(approving),
     ...ticketBindings(db, source),
@@ -60,5 +62,5 @@ export async function openItems(
   // Clients choose among these. A project has no stored name, so its ID stands in for one.
   const visibleProjects: VisibleProjects = async (caller) =>
     (await approving.listProjects(caller)).map((projectId) => ({ projectId, name: `project-${projectId}` }));
-  return { bindings, visibleProjects, close };
+  return { bindings, checks, visibleProjects, close };
 }

@@ -215,6 +215,7 @@ test("fresh turn directories, native resume, sealed replay and cleanup", async (
   });
   const a = await f.open();
   const prepared = await a.ready();
+  assert.equal(prepared.nativeResume, true);
   const result = await a.run(execution);
   assert.equal(result.variant, "completed");
   assert.equal(result.turnOutcome, "waiting_for");
@@ -227,6 +228,7 @@ test("fresh turn directories, native resume, sealed replay and cleanup", async (
   );
   const found = await a.read();
   assert.ok(found.variant === "found" && found.phase === "completed");
+  assert.equal(found.resumeRef, prepared.sessionId);
   assert.deepEqual(found.result, result);
   const next = await a.run({ ...execution, logicalTurn: turn(2) });
   assert.equal(next.variant, "completed");
@@ -239,6 +241,30 @@ test("fresh turn directories, native resume, sealed replay and cleanup", async (
   for (const secret of [f.state.token, email, raw, f.root])
     assert.ok(!JSON.stringify([prepared, found, next, f.errors]).includes(secret));
   assert.equal((await a.end()).disposition, "absent");
+});
+
+test("a fresh-only runtime starts each turn without a native reference", async (t) => {
+  const f = fixtureHost(t);
+  const { createRuntime } = f.options;
+  f.options.createRuntime = (options) => ({
+    ...createRuntime(options),
+    capabilities: () => ({ runsOn: "host", resume: false }),
+    sessionRef: () => assert.fail("a fresh-only runtime has no session reference"),
+    resume: async () => assert.fail("the host must start a fresh turn"),
+  });
+  f.options.facts = async ({ logicalTurn }) => ({
+    waiting: logicalTurn.logicalTurnSeq === 1,
+    stagedRequests: [],
+    failureObservations: [],
+  });
+  const a = await f.open();
+  assert.equal((await a.ready()).nativeResume, false);
+  assert.equal((await a.run(execution)).variant, "completed");
+  const found = await a.read();
+  assert.ok(found.variant === "found" && found.phase === "completed");
+  assert.ok(!("resumeRef" in found));
+  assert.equal((await a.run({ ...execution, logicalTurn: turn(2) })).variant, "completed");
+  assert.equal(f.specs.length, 2);
 });
 
 // Wrong provenance, changed contents and interrupted replacement cannot be mistaken for a completion.
@@ -484,7 +510,27 @@ for (const reader of ["stop", "recovery"] as const)
 // A quota poll is independent of both a run and a login, while a provider limit is a normal result.
 test("quota unavailable never starts Claude, rate limit keeps its own disposition", async (t) => {
   const f = fixtureHost(t);
+  const createRuntime = f.options.createRuntime;
+  let runtimeAccount = "host-login";
+  f.options.createRuntime = (options) => {
+    runtimeAccount = options.providerAccountRef ?? runtimeAccount;
+    return createRuntime(options);
+  };
   f.state.turn = async function* () {
+    yield { type: "session.started", nativeSessionId: "native", cliVersion: f.pins.cliVersion };
+    yield {
+      type: "rate_limit_observed",
+      observation: {
+        variant: "observed",
+        provider: "claude",
+        providerAccountRef: runtimeAccount,
+        origin: "stream",
+        observedAt: "2000-01-01T00:00:00.000Z",
+        measurementQuality: "reported",
+        evidenceRef: "limit",
+        windows: [{ kind: "five_hour", unit: "unknown", limitReached: true }],
+      },
+    };
     yield { type: "turn.limit", kind: "rate", resetsAt: null, detail: raw };
   };
   const a = await f.open();
@@ -498,6 +544,7 @@ test("quota unavailable never starts Claude, rate limit keeps its own dispositio
   await a.ready();
   const result = await a.run(execution);
   assert.equal(result.variant, "limit_hit");
+  assert.equal(result.quotaObservation?.providerAccountRef, f.options.providerAccountRef);
   assert.ok(!JSON.stringify(result).includes(raw));
   await a.end();
 });
@@ -942,11 +989,9 @@ test("a private value that JSON escapes withholds the result", async (t) => {
   const secret = 'first "part"\nsecond part';
   const { logicalTurn } = execution;
   const { output } = f.options;
-  const quarantined: string[] = [];
   f.options.output = (receipt) => ({
     ...output(receipt),
     rotated: () => [Buffer.from(secret)],
-    quarantine: async (bytes) => void quarantined.push(Buffer.from(bytes).toString()),
   });
   f.options.facts = async () => ({
     stagedRequests: [],
@@ -958,7 +1003,6 @@ test("a private value that JSON escapes withholds the result", async (t) => {
   await a.ready();
   await assert.rejects(a.run(execution), lost("protected_value_shown"));
   assert.deepEqual(f.errors, ["protected_value_shown", "exact_match"]);
-  assert.ok(quarantined[0]?.includes(secret));
 });
 
 // A run folder holds the token. It goes at the start of the worker, even when no other trace of the run is left.

@@ -24,7 +24,7 @@ export async function open(
 
 /** `open` for a command. Only the project's owner gives one, in person: no member, no agent and no connector. */
 export async function openForOwner(...[db, caller, projectId]: Parameters<typeof open>) {
-  if (caller.actor.kind !== "human" || caller.origin !== "human") return undefined;
+  if (!caller.verifiedOwnerChannel) return undefined;
   const context = await open(db, caller, projectId);
   return context && isOwner(context) ? context : undefined;
 }

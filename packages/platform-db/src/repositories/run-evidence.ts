@@ -42,15 +42,22 @@ export interface Derivation {
   readonly parentRefs: readonly string[];
 }
 
-/** The item's content, or a final refusal when it has more than `limit`. To append one, pass one less than the most. */
+/** A tool must refuse an incomplete snapshot without revealing its size. */
+type Check = (snapshot: RunEvidence | null) => void;
 async function contentWithin(tx: Tx, itemId: C.ItemId, limit: number) {
   const [found] = await tx.query(sql.itemEvidence, itemId, limit);
   if (!found) throw new Error("Missing evidence");
-  return found.content ?? invalid("the item has too many records");
+  return found.content;
 }
 
 // The stored run names the item and assignment. A caller supplies just its fence.
-async function evidence(ctx: ProjectContext, tx: Tx, runId: C.RunId, limit = maxItemEvidence): Promise<RunEvidence> {
+async function evidence(
+  ctx: ProjectContext,
+  tx: Tx,
+  runId: C.RunId,
+  check?: Check,
+  limit = maxItemEvidence,
+): Promise<RunEvidence> {
   const { instanceId } = repository(ctx).actor;
   const [run] = await tx.query(sql.boundRun, runId);
   if (!run) superseded();
@@ -61,8 +68,15 @@ async function evidence(ctx: ProjectContext, tx: Tx, runId: C.RunId, limit = max
   const labels = { untrusted: uSources.length > 0, sensitive: sSources.length > 0, uSources, sSources };
   const [item] = await tx.query(items.item, run.itemId);
   if (!item) throw new Error("Missing item");
-  const content = await contentWithin(tx, run.itemId, limit);
-  return {
+  const within = await contentWithin(tx, run.itemId, limit);
+  // A full item may still be read. Check the whole snapshot before disclosing the lower write limit.
+  const content =
+    within ?? (check && limit < maxItemEvidence ? await contentWithin(tx, run.itemId, maxItemEvidence) : null);
+  if (!content) {
+    check?.(null);
+    invalid("the item has too many records");
+  }
+  const stored: RunEvidence = {
     producer: { instanceId, actorId: runId, kind: "run" },
     run: { runId, ...run },
     item,
@@ -70,6 +84,9 @@ async function evidence(ctx: ProjectContext, tx: Tx, runId: C.RunId, limit = max
     citations: await tx.query(byItem, run.itemId, false),
     labels,
   };
+  check?.(stored);
+  if (!within) invalid("the item has too many records");
+  return stored;
 }
 
 async function raiseRun(tx: Tx, { run, labels: held }: RunEvidence, labels: C.Labels) {
@@ -86,11 +103,12 @@ export function readRunEvidence<T>(
   ctx: ProjectContext,
   current: C.Fence,
   select: (evidence: RunEvidence) => { readonly value: T; readonly labels: C.Labels },
+  check?: Check,
 ): Promise<T> {
   const fence = structuredClone(current);
   return repository(ctx).run(async (tx) => {
     await assertFence(tx, fence);
-    const stored = await evidence(ctx, tx, fence.runId);
+    const stored = await evidence(ctx, tx, fence.runId, check);
     const { value, labels } = select(stored);
     await raiseRun(tx, stored, labels);
     return value;
@@ -101,10 +119,12 @@ const activity = recordActivityWith((tx, project) => ({
   async bind(runId: string, turn: C.LogicalTurn, ids: readonly string[]) {
     if (ids.length && (await tx.query(bindRemarks, runId, ...key(turn), ids)).length !== ids.length) conflict();
   },
-  hasRoom: (itemId: C.ItemId) => contentWithin(tx, itemId, maxItemEvidence - 1),
-  async open(ctx: ProjectContext, turn: C.LogicalTurn, fence: C.Fence, most = maxItemEvidence) {
+  async hasRoom(itemId: C.ItemId) {
+    if (!(await contentWithin(tx, itemId, maxItemEvidence - 1))) invalid("the item has too many records");
+  },
+  async open(ctx: ProjectContext, turn: C.LogicalTurn, fence: C.Fence, most = maxItemEvidence, check?: Check) {
     await reserved(tx, project, turn, fence, { shared: true });
-    const stored = await evidence(ctx, tx, fence.runId, most - 1);
+    const stored = await evidence(ctx, tx, fence.runId, check, most - 1);
     if (stored.run.assignmentId !== turn.assignmentId) superseded();
     return stored;
   },
@@ -149,13 +169,16 @@ export async function recordRunEvidence(
   value: RecordEvidenceInput,
   servingBuild: string,
   derive: (evidence: RunEvidence) => Derivation,
+  check: Check,
 ): Promise<C.EvidenceAcceptance> {
   const [fence, input] = structuredClone([current, value] as const);
   const turn = await repository(ctx).run(async (tx) => {
     await assertFence(tx, fence);
-    const [run] = await tx.query(sql.boundRun, fence.runId);
+    // A replay skips the activity callback. Check before looking up the turn or its receipt.
+    const stored = await evidence(ctx, tx, fence.runId, check);
+    const { run } = stored;
     const [logicalTurnSeq] = await tx.query(sql.openTurn, ...execution(fence));
-    const open = { projectId: ctx.projectId, assignmentId: run?.assignmentId, logicalTurnSeq };
+    const open = { projectId: ctx.projectId, assignmentId: run.assignmentId, logicalTurnSeq };
     if (!C.validateLogicalTurn(open)) invalid("the run has no open turn");
     return open;
   });
@@ -172,7 +195,8 @@ export async function recordRunEvidence(
         input: json({ turn, input }),
       },
       async ({ area, labelCursor }) => {
-        const stored = await area.open(ctx, turn, fence, maxForRecord);
+        // A new write needs the check again under the label lock of this transaction.
+        const stored = await area.open(ctx, turn, fence, maxForRecord, check);
         const committedAt = new Date().toISOString();
         const content = contentOf(stored, `tool-${evidenceId}`, committedAt, stored.producer, derive(stored));
         written = true;
@@ -353,12 +377,12 @@ export async function presentObjective(
 }
 
 /** Counts the mail of the run's assignment that no turn has been shown. */
-export async function countUnreadMail(ctx: ProjectContext, current: C.Fence) {
+export async function countUnreadMail(ctx: ProjectContext, current: C.Fence, check: Check) {
   const fence = structuredClone(current);
   return repository(ctx).run(async (tx) => {
     await assertFence(tx, fence);
-    const [run] = await tx.query(sql.boundRun, fence.runId);
-    const [count] = run ? await tx.query(sql.unread, run.assignmentId) : [];
+    const stored = await evidence(ctx, tx, fence.runId, check);
+    const [count] = await tx.query(sql.unread, stored.run.assignmentId);
     if (count === undefined) throw new Error("Missing mail count");
     return count;
   });

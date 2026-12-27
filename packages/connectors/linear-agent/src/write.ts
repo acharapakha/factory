@@ -37,7 +37,7 @@ export function differences(issue: WorkSourceIssue, wanted: Wanted): string[] {
 }
 
 /** The edges between two tickets. Any edge besides the wanted one conflicts with it. */
-export function between(issue: WorkSourceIssue, relatedIssueId: string) {
+export function between(issue: Pick<WorkSourceIssue, "id" | "relations">, relatedIssueId: string) {
   const all = issue.relations.filter((edge) => [edge.issueId, edge.relatedIssueId].includes(relatedIssueId));
   const isWanted = (edge: (typeof all)[number]) =>
     edge.type === "blocks" && edge.issueId === issue.id && edge.relatedIssueId === relatedIssueId;
@@ -237,7 +237,7 @@ export function ticketWriter(agent: LinearAgent, reader: TicketReader) {
         targets,
         names: namesIssue,
         async look() {
-          const [issue] = await reader.readIssues({ kind: "id", id: issueId }, { kind: "id", id: relatedIssueId });
+          const issue = (await reader.readFacts([issueId, relatedIssueId])).find(({ id }) => id === issueId);
           if (issue === undefined) throw notFound("issue", issueId);
           const { wanted, other } = between(issue, relatedIssueId);
           if (other !== undefined) throw conflict("relation", "the tickets are already related in another way");

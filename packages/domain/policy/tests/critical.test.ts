@@ -144,6 +144,31 @@ test("a workflow is critical when a job that can act outside changes in any way"
     assert.deepEqual(rules([changed(path, flow("if: true"), flow(plain)), added(path, flow(plain))]), [], plain);
 });
 
+// Why: anyone can give a runner of their own a name that looks like a hosted one, and it keeps what a job did to it.
+test("only the labels that GitHub documents name a hosted runner", () => {
+  const path = ".github/workflows/a.yml";
+  const on = (runsOn: string) => {
+    const text = (minutes: number) =>
+      flow(`timeout-minutes: ${minutes}`).replace("runs-on: ubuntu-latest", `runs-on: ${runsOn}`);
+    return rules([changed(path, text(5), text(9))]);
+  };
+  for (const runsOn of [
+    "macos-mini",
+    "ubuntu-gpu",
+    "windows-build",
+    "ubuntu-latest-mine",
+    "ubuntu-24.04-arm64",
+    "Ubuntu-Latest",
+    "[ubuntu-latest, mine]",
+    "{ group: ubuntu-latest }",
+    "{ labels: ubuntu-latest }",
+    "ubuntu-${{ inputs.version }}",
+  ])
+    assert.deepEqual(on(runsOn), [["outside_effect", path]], runsOn);
+  for (const label of ["ubuntu-slim", "ubuntu-24.04-arm", "windows-11-vs2026-arm", "macos-26-intel", "xcode-27-xlarge"])
+    assert.deepEqual(on(label), [], label);
+});
+
 // Why: a local action runs inside the jobs that use it, and nobody can tell from the change which ones these are.
 test("any change to a local action is critical, and any other file beside the workflows when it sends something out", () => {
   for (const file of [".github/actions/a/action.yml", ".github/actions/a/run.sh"]) {

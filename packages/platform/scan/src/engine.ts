@@ -14,10 +14,12 @@ export interface EngineRun {
   readonly env: Readonly<Record<string, string>>;
   readonly input: Uint8Array;
   readonly timeoutMs: number;
+  readonly signal?: AbortSignal;
   readonly maxOutputBytes: number;
 }
 
 export type EngineError =
+  | { readonly kind: "aborted" }
   | { readonly kind: "timeout"; readonly limitMs: number }
   | { readonly kind: "report-too-large"; readonly limit: number }
   | { readonly kind: "spawn-failed"; readonly code: string }
@@ -27,6 +29,7 @@ export type EngineError =
 /** Resolves with stdout once the process has exited and stdin is settled. stderr is discarded. */
 export function runEngine(run: EngineRun): Promise<Result<Buffer, EngineError>> {
   return new Promise((resolve) => {
+    if (run.signal?.aborted) return resolve(err({ kind: "aborted" }));
     const child = spawn(run.executable, [...run.args], {
       cwd: run.cwd,
       env: { ...run.env },
@@ -40,6 +43,8 @@ export function runEngine(run: EngineRun): Promise<Result<Buffer, EngineError>> 
       failure ??= error;
       child.kill("SIGKILL");
     };
+    const abort = () => fail({ kind: "aborted" });
+    run.signal?.addEventListener("abort", abort, { once: true });
     const timer = setTimeout(() => fail({ kind: "timeout", limitMs: run.timeoutMs }), run.timeoutMs);
 
     const stdinSettled = new Promise<void>((settle) => {
@@ -67,6 +72,7 @@ export function runEngine(run: EngineRun): Promise<Result<Buffer, EngineError>> 
 
     void exited.then(async (exit) => {
       if (!("spawnError" in exit)) await stdinSettled;
+      run.signal?.removeEventListener("abort", abort);
       clearTimeout(timer);
       if ("spawnError" in exit) resolve(err({ kind: "spawn-failed", code: exit.spawnError }));
       else if (failure !== undefined) resolve(err(failure));

@@ -37,7 +37,7 @@ import { aFence, aLogicalTurn, aRelease, testRunRules } from "@acharapakha/facto
 import { principal } from "./fixtures/client-sessions.ts";
 import { ownSpendOnly, workPages } from "./fixtures/read-pages.ts";
 
-async function setup(t: TestContext) {
+async function setup(t: TestContext, scan = false) {
   const project = await openProject(t);
   const { projectId, asOwner } = project;
   for (const [who, right] of [
@@ -57,7 +57,7 @@ async function setup(t: TestContext) {
     import { startHttp } from "./src/bindings/http.ts";
     import { intakeBindings } from "./src/bindings/intake.ts";
     import { spendBindings } from "./src/bindings/spend.ts";
-    import { remarkCheck, talkBindings } from "./src/bindings/talk.ts";
+    import { talkBindings } from "./src/bindings/talk.ts";
     import { ticketBindings } from "./src/bindings/tickets.ts";
     import { workBindings } from "./src/bindings/work.ts";
     import { clientAuth, itemSource } from "./tests/fixtures/items-service.ts";
@@ -67,28 +67,21 @@ async function setup(t: TestContext) {
       password: { revealText: () => FACTORY_APP_PASSWORD }, ready: { open: true },
     });
     const source = itemSource(PROJECT);
-    const login = clientAuth(PROJECT);
-    const unverified = async () => {
-      const { channel, ...user } = (await login("token-owner").authenticate()).value;
-      return { ok: true, value: { ...user, verifiedOwnerChannel: false } };
-    };
-    let opens = 0;
+    const checks = ${scan} && {protectedValues:["protected-command"], scanner:{
+      async scan(bytes) {
+        const lines = Buffer.from(bytes).toString().split("\\n");
+        return lines.includes("pause")
+          ? {ok:false,error:{kind:"timeout",limitMs:10}}
+          : {ok:true,value:lines.includes("pattern-hit") ? [{kind:"rule"}] : []};
+      }
+    }};
     const server = await startHttp({
       host: "127.0.0.1", port: 0, visibleProjects: () => [{ projectId: PROJECT, name: "test" }],
-      clientAuth: token => token === "token-unverified" ? { authenticate: unverified } : login(token),
+      clientAuth: clientAuth(PROJECT), checks,
     }, [
       ...intakeBindings({ db, servingBuild: "test", source: async () => source }),
       ...workBindings(db, "test"),
-      ...talkBindings(db, "test", async () => {
-        // The first attempt has no settings. Once available the verified scanner should be reused.
-        if (++opens === 1) return remarkCheck({}, {});
-        if (opens > 2) throw new Error("opened again");
-        return { values: ["private-value"], scanner: {
-          scan: async bytes => Buffer.from(bytes).includes("scan-failed") ? { ok: false } : ({
-            ok: true, value: Buffer.from(bytes).includes("pattern-hit") ? [{ kind: "rule" }] : [],
-          }),
-        }};
-      }),
+      ...talkBindings(db, "test"),
       ...spendBindings(db),
       ...commandBindings(db),
       ...ticketBindings(db, async () => source),
@@ -132,6 +125,45 @@ async function setup(t: TestContext) {
   };
 }
 const problem = (code: string) => (error: unknown) => error instanceof ApiError && error.problem.code === code;
+
+// Why: an identifier still needs the exact check. A timeout on a reason must leave the command retryable.
+test("exact checks cover identifiers and a pattern scan timeout can be retried", async (t) => {
+  const { start, owner } = await setup(t, true);
+  await assert.rejects(start("protected-command"), problem("quarantined"));
+  await assert.rejects(start("token-owner"), problem("quarantined"));
+  const id = (await start("first")).resultingRef?.id;
+  assert.ok(validateItemId(id));
+  const commandId = "retry";
+  assert.ok(validateCommandId(commandId));
+  const cancel = (reason?: string) =>
+    owner.cancelWork(id, {
+      commandId,
+      schemaId: "urn:factory:work:CancelWork:1",
+      expectedRevision: "0",
+      payload: { target: { variant: "item" }, ...(reason && { reason }) },
+    });
+  await assert.rejects(
+    cancel("pause"),
+    (error) => error instanceof ApiError && error.problem.code === "scan_timeout" && error.problem.retryable,
+  );
+  assert.equal((await cancel()).disposition, "accepted");
+});
+
+// Knowing the owner's identity is insufficient. A retry from another device must leave the first writer on record.
+test("a start records the verified channel with the original actor", async (t) => {
+  const { start, asOwner, projectId } = await setup(t);
+  await assert.rejects(start("unverified", "EX-1", "unverified"), problem("access_denied"));
+  const receipt = await start("first", "EX-1", "phone");
+  assert.deepEqual(await start("first"), receipt);
+  assert.deepEqual(
+    await asOwner(
+      `select r.receipt->'actor' as actor, c.channel, c.xmin=r.xmin as together
+       from public.command_receipts r join public.command_channels c using (project_id,command_key)
+       where r.command_id='first'`,
+    ),
+    [{ actor: principal(`owner-${projectId}`).actor, channel: "ios", together: true }],
+  );
+});
 
 // Why: this is all the owner sees of a start. Two items for one ticket, or another tenant's item, must not come of it.
 test("a ticket starts once, and only its project sees it", async (t) => {
@@ -202,8 +234,14 @@ test("a ticket is started as long as its item can do something, whatever the tra
     await become(status);
     await expect(shown, status);
   }
-  // Another tracker can have a ticket with the same key.
+  // A tracker rename leaves the original key on the intake.
   await become("running");
+  await asOwner(
+    `update public.intakes set ticket=jsonb_set(ticket,'{identifier}','"OLD-1"') where project_id=$1 and item_id=$2`,
+    [projectId, itemId],
+  );
+  await expect("started", "a renamed ticket stays in progress");
+  // Another tracker can have a ticket with the same source ID.
   await asOwner(
     `update public.intakes set connector_id='tracker:other',
      record=replace(record::text,'"tracker:workspace-1"','"tracker:other"')::jsonb
@@ -946,7 +984,7 @@ test("a member reads items and can't start, stop, resume or cancel one", async (
 
 // A refused remark must leave no receipt or citation. A lost terminal reply must never make a second remark.
 test("only the owner can steer the writer, and the terminal recovers the original receipt", async (t) => {
-  const s = await setup(t);
+  const s = await setup(t, true);
   const { itemId, runId } = await startRun(s, "writing", { writing: "b".repeat(40) });
   const { owner, member } = s;
   const send = (text: string, client = owner, commandId = "remark") => {
@@ -960,12 +998,14 @@ test("only the owner can steer the writer, and the terminal recovers the origina
   };
   await assert.rejects(send("change", s.unverified), problem("access_denied"));
   await assert.rejects(member.getWriterTalk(itemId), problem("access_denied"));
-  await assert.rejects(send("change", member), problem("access_denied"));
-  for (const text of ["missing-settings", "scan-failed"])
-    await assert.rejects(send(text), problem("POLICY_STORE_UNAVAILABLE"));
+  await assert.rejects(send("protected-command", member), problem("access_denied"));
+  await assert.rejects(
+    send("pause"),
+    (error) => error instanceof ApiError && error.problem.code === "scan_timeout" && error.problem.retryable,
+  );
   const wrapped = Buffer.from("token-owner").toString("base64").replace(/.{8}/g, "$&\n");
-  for (const text of ["private-value", "pattern-hit", "token-owner", wrapped]) {
-    await assert.rejects(send(text), problem("invalid_request"));
+  for (const text of ["protected-command", "pattern-hit", "token-owner", wrapped]) {
+    await assert.rejects(send(text), problem("quarantined"));
   }
   assert.deepEqual(await s.asOwner("select citation_id from public.citations"), []);
   assert.deepEqual(await owner.getWriterTalk(itemId), { itemId, runId, revision: "0", entries: [] });

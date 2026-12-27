@@ -43,7 +43,7 @@ export interface Values {
   requestIdentity: RequestIdentity;
   account: string;
   quota: QuotaObservation;
-  capabilities: { runsOn: "host"; resume: true };
+  capabilities: { runsOn: "host"; resume: boolean };
   probeInput: SessionProbeRequest;
   probeResult: SessionProbeResult;
   sessionRef: Resume;
@@ -77,6 +77,7 @@ export interface SessionHostOptions {
   factoryTools: readonly string[];
   createRuntime(options: {
     profile: SessionProfile;
+    providerAccountRef: string;
     tools: readonly string[];
     checkFolder: string;
     runToken(fence: Fence, signal: AbortSignal): Promise<string>;
@@ -111,7 +112,7 @@ export interface SessionHostOptions {
    */
   original(request: JournalRequest): Promise<Pick<TurnExecution, "batchId" | "turnContentDigest"> | undefined>;
   binding(request: BindRunTokenRequest): Promise<"bound" | "unbound" | "attempt_superseded">;
-  output(receipt: AssemblyReceipt): Omit<OutputHost, "activeValues" | "projectId" | "contain"> &
+  output(receipt: AssemblyReceipt): Omit<OutputHost, "activeValues" | "projectId" | "contain" | "quarantine"> &
     Pick<PushHost, "scanner"> & {
       rotated(): readonly Uint8Array[];
       contain(reason: Parameters<OutputHost["contain"]>[0] | "secret_detected"): Promise<void>;

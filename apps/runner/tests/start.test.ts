@@ -98,6 +98,8 @@ test("a missing or readable private file stops the start and names its place", (
   for (const name of ["account", "key"]) {
     const { env, home } = machine(t);
     const path = join(home, name);
+    writeFileSync(path, "a@b.co");
+    assert.match(start(env), /at least 8 bytes/);
     chmodSync(path, 0o644);
     assert.ok(start(env).includes(`chmod 600 '${path}'`));
     rmSync(path);
