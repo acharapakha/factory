@@ -138,6 +138,7 @@ export async function startRun(
     expiresAt = later(),
     baseRevision,
     writing,
+    helper,
     reviews,
     research,
     diffDigest = digest("diff"),
@@ -154,6 +155,7 @@ export async function startRun(
     research?: "brief" | "report" | "triage" | "test";
     baseRevision?: string;
     writing?: string;
+    helper?: Extract<NonNullable<LaunchContent["delegation"]>, { variant: "helper" }>;
     /** The change under review. */
     diffDigest?: Digest;
     provider?: string;
@@ -223,6 +225,7 @@ export async function startRun(
     skills: [],
     rules: "rules",
     ...(baseRevision && { workspace: { repository: "repo", baseRevision } }),
+    ...(helper && { delegation: helper }),
     ...(writing && { writer: true, workspace: { repository: "repo", baseRevision: writing } }),
     ...(research && { research: { kind: research, itemId, traversalId } }),
     ...(reviews !== undefined && {
@@ -234,6 +237,9 @@ export async function startRun(
     ...selectors,
     fence,
     selectionRevision: 1,
+    ...(helper && {
+      delegation: { variant: helper.variant, parentRunId: helper.parentRunId, partIndex: helper.partIndex },
+    }),
     roleMode: research ? "code" : "default",
     purpose: "standard",
   };

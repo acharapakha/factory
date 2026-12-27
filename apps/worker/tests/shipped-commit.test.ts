@@ -137,6 +137,13 @@ test("one stored result selects the review, ship and return and excludes every c
       delegation: async id => id === "planner" ? { decision: { reason: "disabled" } } : null,
     };
     assert.equal((await reviewed(itemId, "t1", refused)).writers.delegated, false);
+    // The revoked planner also committed. Only its successor's ordinary change can ship.
+    const replacement = {
+      ...refused,
+      stageFinal: async () => null,
+      delegation: async id => id === "planner" ? { completed: true, replaced: true, decision: null } : null,
+    };
+    assert.equal((await source(ship, replacement))?.headRevision, "${built}");
     const skipped = { ...read, item: async () => ({ workType, route: [stages[0], stages[2]] }) };
     assert.equal(await source(ship, skipped), null);
     // A second passed edge could route the same implementation straight to ship.

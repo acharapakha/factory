@@ -398,6 +398,13 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     identity: "none",
   },
   {
+    id: "pipeline.advanceDelegation.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["pipeline.WorkItemWorkflow"],
+    identity: "requestIdentity",
+  },
+  {
     id: "pipeline.approvalResolved.v1",
     kind: "signal",
     callers: ["humanDesk.dispatcher"],
@@ -1035,6 +1042,11 @@ const STATED_REQUEST_IDENTITY_FIELDS: Readonly<
   "intake.admitLinked.v1": {
     field: "intakeId",
     reason: "LinkedIntakeRequest carries the caller-allocated intakeId that keeps a repeated admission one admission",
+  },
+  "pipeline.advanceDelegation.v1": {
+    field: "writerRunId",
+    ref: "urn:factory:common:RunId:1",
+    reason: "A writer publishes once. Its run identifies the request, with the part index for each subsequent end",
   },
   "pipeline.spawnRequested.v1": {
     field: "requestIdentity",

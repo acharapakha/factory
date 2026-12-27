@@ -3,6 +3,7 @@ import {
   advanceTrackerUpdate,
   type ProjectContext,
   reconcileTrackerUpdates,
+  settleTrackerUpdates,
   type TrackerStatus,
   type TrackerUpdate,
 } from "@acharapakha/factory-platform-db";
@@ -25,6 +26,20 @@ function desired({
 }
 
 const MAX_CLAIMS = 3;
+
+/** Switching off leaves confirmations, superseded updates and earlier owner decisions alone. */
+export function settleDisabledUpdates(
+  context: ProjectContext,
+  enabled: (source: Pick<TrackerUpdate, "connectorInstanceId" | "teamId">) => boolean,
+) {
+  return settleTrackerUpdates(context, (update) => {
+    if (enabled(update)) return;
+    // A read-back can return a claimed update to pending while its item is stopping.
+    if (update.state === "pending" && update.claims === 0 && update.targetStateId === null) return "superseded";
+    // Sending, verifying and pending with evidence of a claim all need the owner.
+    return "needs_owner";
+  });
+}
 
 export const trackerUpdates = async (
   context: ProjectContext,
