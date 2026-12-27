@@ -376,6 +376,14 @@ function readStatus(
       }
     }
     const open = (await openApprovals(scope, call))(id);
+    // The approval's mark names a spending refusal. The review alone only says that no answer counted.
+    let reviewReason: string | undefined;
+    const pending = open?.[0];
+    if (!json && pending && review.review?.variant === "unanswered" && operations.includes("GetApprovalMark")) {
+      const mark = await client.getApprovalMark(pending.approvalId, call).catch(() => null);
+      if (mark?.state === "critical" && mark.scopeDigest === pending.scopeDigest)
+        reviewReason = mark.mark?.hits.find((hit) => hit.rule === "missing_review")?.reason;
+    }
     const returns = await returnsOf(scope, open?.map(({ approvalId }) => approvalId) ?? [], call);
     const approvals = open?.map((one) => ({ ...one, returns: returns.get(one.approvalId) })) ?? null;
     const usage = operations.includes("GetSpend") ? await usageOf(client, id, call) : null;
@@ -412,6 +420,7 @@ function readStatus(
           reason,
           progress,
           review,
+          reviewReason,
           approvals,
           usage,
           readable: operations.includes(READ_CHANGE),

@@ -278,14 +278,6 @@ async function build(read: Reads, { state, waiter, bindingDigest, bundle }: Stor
     return unshown("the list of changed files cannot be read.");
   const answer = await agentReview(read, { state, bundle, waiter }, item);
   const mark = await markOf(read, { state, bundle, waiter }, answer);
-  if (
-    answer === "stale" ||
-    (answer !== "none" && item.route.at(-1)?.traversalId !== effect.proposal.scope.traversalId) ||
-    (answer === "missing" && !mark.mark?.hits.some((hit) => hit.rule === "missing_review")) ||
-    (answer === "ask_owner" && !mark.mark?.hits.some((hit) => hit.rule === "review_objection"))
-  )
-    return unshown("the review does not match this approval.");
-  const wasSentBack = (await read.sentBack(waiter.itemId)).length > 0;
   const joined = await joinedOf(
     read,
     effect.proposal.scope.itemId,
@@ -294,11 +286,21 @@ async function build(read: Reads, { state, waiter, bindingDigest, bundle }: Stor
   );
   if (joined === "stale") return unshown("the change has since been joined with the target branch.");
   if (joined === "unreadable") return unshown("the join with the target branch cannot be read.");
+  const objection = mark.mark?.hits.some((hit) => hit.rule === "review_objection");
+  const review = joined && answer === "missing" && objection ? "ask_owner" : answer;
+  if (
+    review === "stale" ||
+    (review !== "none" && item.route.at(-1)?.traversalId !== effect.proposal.scope.traversalId) ||
+    (review === "missing" && !mark.mark?.hits.some((hit) => hit.rule === "missing_review")) ||
+    (review === "ask_owner" && !objection)
+  )
+    return unshown("the review does not match this approval.");
+  const wasSentBack = (await read.sentBack(waiter.itemId)).length > 0;
   const checks = effect.steps[2]?.checks;
   const title = operation.ticketNamed.length > 0 ? `[Names its ticket] ${operation.title}` : operation.title;
   // A long message must not keep the owner from deciding. It is shortened, and the card says how long it is.
   for (const limit of MESSAGE_LIMITS) {
-    const text = describe(operation, summary, checks, mark, REVIEW[answer], wasSentBack, joined, limit);
+    const text = describe(operation, summary, checks, mark, REVIEW[review], wasSentBack, joined, limit);
     if (lengthOf(text) <= MAX_TEXT) return { shown: true, title, text };
   }
   return unshown("the change is too large to show in full.");

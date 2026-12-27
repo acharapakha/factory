@@ -872,10 +872,12 @@ const NOT_RESUMED = ["provision_failed", "auth_isolation_unsupported"] as const;
 function saysSafe(returned: RunOutcome | null, error: unknown): boolean {
   // A run returns its outcome only then, or when it completed before anybody cancelled it. Otherwise it fails.
   if (returned !== null) return true;
-  return [...MISFITS, ...NOT_RESUMED].some((type) => {
-    const said: unknown = endedBy(error, type)?.details?.[1];
-    return typeof said === "object" && said !== null && "safe" in said && said.safe === true;
-  });
+  return [...MISFITS, ...NOT_RESUMED, "quota_retries_exhausted", "quota_reset_too_far", "quota_unreadable"].some(
+    (type) => {
+      const said: unknown = endedBy(error, type)?.details?.[1];
+      return typeof said === "object" && said !== null && "safe" in said && said.safe === true;
+    },
+  );
 }
 
 /** How a run ended that couldn't show that work may go on without it. */

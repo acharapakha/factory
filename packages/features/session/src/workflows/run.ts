@@ -696,6 +696,14 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
         return move({ type: state.tag === "suspended" ? "failover_decided" : result });
       } catch (error) {
         const cause = failure(error);
+        // An unavailable host at initial setup has seen no turn. close still has to prove the fence.
+        if (
+          !resume &&
+          !replacing &&
+          error instanceof ActivityFailure &&
+          (error.activityType === "session.workerStatus.v1" || error.activityType === "session.provision.v1")
+        )
+          return move({ type: "provision_failed" });
         if (!(cause instanceof ApplicationFailure && cause.type === "stale_revision")) throw error;
         if (patched(PROFILE_WAITS) && ++stale > MAX_STALE_RETRIES) throw error;
         if (!recovering) await release("interrupted");
@@ -1487,6 +1495,13 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       await ended.catch(() => {});
       const { safe } = await close();
       if (told) throw withProof(told, safe);
+      if (
+        error instanceof ApplicationFailure &&
+        (error.type === "quota_reset_too_far" ||
+          error.type === "quota_retries_exhausted" ||
+          error.type === "quota_unreadable")
+      )
+        throw withProof(error, safe);
       throw error;
     }
     const { error } = await close(outcome);

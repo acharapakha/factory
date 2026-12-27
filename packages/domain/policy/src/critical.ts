@@ -232,7 +232,9 @@ export function criticalFindings(facts: CriticalGateFacts): CriticalHit[] {
               ? "The review stopped because usage is unknown."
               : cause === "not_started"
                 ? "The reviewer could not start for this change."
-                : "The reviewer gave no valid answer for this change.";
+                : cause === "joined"
+                  ? "The change was joined with the target branch after its review."
+                  : "The reviewer gave no valid answer for this change.";
       reviews.push({
         rule: code === "abstention" ? "missing_review" : "review_objection",
         reason,

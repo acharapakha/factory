@@ -118,6 +118,13 @@ export function terminalFixture(scenario: string) {
   const hits = ["critical", "program-critical", "mark-with-hits", "mark-forged"].includes(scenario)
     ? [{ rule: "stored_data", reason: "Data.", subjects: ["a.sql"], subjectCount: 1 }]
     : [];
+  if (scenario === "review-spend")
+    hits.push({
+      rule: "missing_review",
+      reason: "The spending limit stopped the review of this change.",
+      subjects: ["spend_limit"],
+      subjectCount: 1,
+    });
   const withoutCode =
     scenario.startsWith("mark-") ||
     scenario.startsWith("program") ||
@@ -298,6 +305,7 @@ export function terminalFixture(scenario: string) {
             tasks: tasks(run),
             lastTransitionAt: ago(125),
           },
+          "review-spend": { ...stage("ship"), workTypeId: "ticket_with_review", tasks: none },
           "review-not-started": { ...stage("ship"), workTypeId: "ticket_with_review", tasks: none },
           reviewing: { ...stage("review"), tasks: tasks({ runId: "run-2", phase: "in_turn" }) },
           shipping: { ...stage("ship"), tasks: none },
@@ -372,6 +380,7 @@ export function terminalFixture(scenario: string) {
           "review-rejected": fine,
           "review-delivered": fine,
           reviewing: { variant: "running", ...of },
+          "review-spend": { variant: "unanswered", ...of },
           "no-review-answer": { variant: "unanswered", ...of },
           "review-ends-meanwhile": { variant: "unanswered", ...of },
           reviewed: fine,
@@ -611,7 +620,7 @@ export function terminalFixture(scenario: string) {
               projectId: "proj-1",
               approvalId: "appr-1",
               scopeDigest: scenario === "other-mark" ? `sha256:${"0".repeat(64)}` : scope.scopeDigest,
-              state: scenario.endsWith("critical") ? "critical" : "not_critical",
+              state: scenario.endsWith("critical") || scenario === "review-spend" ? "critical" : "not_critical",
               ...(scenario === "mark-left-out" ? {} : { mark: { hits: scenario === "mark-forged" ? [] : hits } }),
             }),
           ],

@@ -113,8 +113,13 @@ function reviewOf(
   const current = run?.traversalId === traversalId ? run : null;
   const reviewedChange = { traversalId, runId: current?.runId ?? null, headRevision, diffDigest };
   if (!current) return { reviewedChange, review: "not_started" };
-  if (current.headRevision !== headRevision) return { reviewedChange, review: "unanswered" };
   const { answer, phase, refusal, runId } = current;
+  if (current.headRevision !== headRevision) {
+    // A join keeps the warning about the earlier commit, never its approval evidence.
+    const objected =
+      phase === "completed" && answer?.answer === "ask_owner" && answer.headRevision === current.headRevision;
+    return { reviewedChange, review: objected ? "ask_owner" : (refusal?.decision ?? "joined") };
+  }
   if (
     phase === "completed" &&
     validateReviewAnswer(answer) &&

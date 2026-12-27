@@ -79,7 +79,13 @@ export function reads(tx: Tx, projectId: string) {
     },
     researchBrief: async (itemId: string) => (await tx.query(researchBrief, known(itemId)))[0] ?? null,
     /** The last review of the item's finished change, if one has started. */
-    review: async (itemId: string) => (await tx.query(lastReview, known(itemId)))[0] ?? null,
+    async review(itemId: string) {
+      const [review] = await tx.query(lastReview, known(itemId));
+      if (!review) return null;
+      // A replacement may have selected its runtime but never reached assembly.
+      const [latest] = await tx.query(selectedRun, itemId, review.traversalId);
+      return latest === review.runId ? review : null;
+    },
     selectedRun: async (itemId: string, traversalId: string) =>
       (await tx.query(selectedRun, known(itemId), known(traversalId)))[0] ?? null,
     approval: async (approvalId: string) => (await tx.query(approval, approvalId))[0] ?? null,

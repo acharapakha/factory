@@ -213,6 +213,7 @@ test("an empty list names the way to start a ticket", async (t) => {
 test("status shows the review of the change as a quotation", async (t) => {
   const about = `(run run-2, commit ${"5".repeat(40)})`;
   for (const [scenario, lines] of [
+    ["review-spend", [`Review by a second agent: The spending limit stopped the review of this change. ${about}`]],
     ["review-not-started", ["The reviewer could not start. No review is available for this change."]],
     ["reviewing", [`Review by a second agent: Under way ${about}`]],
     // It may well have looked at the change, so nothing more is said.

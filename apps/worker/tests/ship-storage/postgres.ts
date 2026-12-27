@@ -335,6 +335,8 @@ before(async () => {
   for (const table of ["items_projection", "change_summaries"])
     for (const itemId of [
       "item-not-started",
+      "item-no-turn",
+      "item-resumed",
       "item-spend-limit",
       "item-spend-unknown",
       "item-objection",
@@ -1490,6 +1492,8 @@ function asking(f: Awaited<ReturnType<typeof factory>>) {
 // Why: the same decision has to reach the owner and refuse the delegated login, even on an otherwise ordinary change.
 for (const [name, reason] of [
   ["not-started", /reviewer could not start/],
+  ["no-turn", /reviewer could not start/],
+  ["resumed", /reviewer could not start/],
   ["spend-limit", /spending limit stopped the review/],
   ["spend-unknown", /review stopped because usage is unknown/],
   ["objection", /reviewer raised an objection/],
@@ -1500,17 +1504,28 @@ for (const [name, reason] of [
     const f = await factory(t, itemId);
     const diffDigest = digestBytes(Buffer.from("diff"));
     if (name !== "not-started") {
-      const { runId, logicalTurn } = await startRun(
+      const { runId, logicalTurn, replace } = await startRun(
         { projectId: f.service.projectId, context: f.service, asOwner: asOperator },
         name,
         { reviews: head, diffDigest },
       );
-      if (name === "spend-limit" || name === "spend-unknown") {
+      if (name === "no-turn") {
+        await asOperator("delete from public.turn_reservations where project_id=$1 and assignment_id=$2", [
+          f.service.projectId,
+          name,
+        ]);
+        await asOperator("delete from public.turns where run_id=$1", [runId]);
+      } else if (name === "spend-limit" || name === "spend-unknown" || name === "resumed") {
         await asOperator(
           `insert into public.turn_meter select project_id,run_id,generation,attempt_id,$2,snapshot_id,now(),$3,null
            from public.session_assemblies where run_id=$1`,
-          [runId, logicalTurn.logicalTurnSeq, name.replace("-", "_")],
+          [runId, logicalTurn.logicalTurnSeq, name === "resumed" ? "spend_limit" : name.replace("-", "_")],
         );
+        if (name === "resumed") await replace();
+        // Closing advances the fence even when there was no later attempt.
+        await asOperator("update public.run_fences set generation=generation+1,attempt_id=null where run_id=$1", [
+          runId,
+        ]);
       } else {
         const objection = name === "objection";
         const review = {
@@ -1530,7 +1545,7 @@ for (const [name, reason] of [
       }
       await asOperator("update public.run_fences set run_state=$2 where run_id=$1", [
         runId,
-        { tag: name.startsWith("spend") ? "failed" : "completed" },
+        { tag: name === "objection" || name === "favourable" ? "completed" : "failed" },
       ]);
     }
     const route = (pass: string) =>
@@ -1542,7 +1557,8 @@ for (const [name, reason] of [
         ]),
       ]);
     await route("pass");
-    const approval = await asking(f)(f.tip);
+    const assess = asking(f);
+    const approval = await assess(f.tip);
     await approval.ask();
     const api = approvalApi({
       resolve: (principal, ref) =>
@@ -1585,7 +1601,8 @@ for (const [name, reason] of [
     if (name !== "favourable")
       assert.deepEqual(await api.decide(program, approval.id, decision), { ok: false, error: "access_denied" });
     // Neither a join within this pass nor a different pass can keep using the open approval.
-    if (name === "favourable") {
+    const joins = name === "favourable" || name === "objection" || name === "spend-limit";
+    if (joins) {
       await keepShipRecord(f.service, "joined", itemId, async () => ({
         subjectId: itemId,
         body: {
@@ -1595,6 +1612,8 @@ for (const [name, reason] of [
         },
       }));
     } else await route("another");
+    if (name === "favourable")
+      assert.deepEqual(await api.decide(program, approval.id, decision), { ok: false, error: "stale_revision" });
     const stale = await api.get(person, approval.id);
     assert.ok(stale.ok);
     assert.deepEqual(stale.value.actions, []);
@@ -1602,6 +1621,28 @@ for (const [name, reason] of [
       ok: false,
       error: "stale_revision",
     });
+    if (joins) {
+      const tip = { head: merged, base };
+      await summaryOn(itemId, tip);
+      const next = await assess(tip, approval.id);
+      await next.ask();
+      const joined = await api.get(person, next.id);
+      assert.ok(joined.ok);
+      assert.equal(joined.value.actions.length, 2);
+      assert.equal(
+        joined.value.bundle.items.some(({ ref }) => ref.kind === "agent_review"),
+        false,
+      );
+      assert.match(
+        joined.value.consequences.approve,
+        name === "favourable" ? /joined with the target branch after its review/ : reason,
+      );
+      const payload = { ...decision.payload, expectedDigest: joined.value.scope.scopeDigest };
+      assert.deepEqual(await api.decide(program, next.id, { ...decision, payload }), {
+        ok: false,
+        error: "access_denied",
+      });
+    }
   });
 
 // Why: a revoked runtime makes the workflow forget an open approval, and main can go to another commit and back. The owner

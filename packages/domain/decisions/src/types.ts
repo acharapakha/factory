@@ -117,7 +117,7 @@ export interface GateFacts {
   readonly ci: GateCiFacts;
   readonly validation: GateValidationFacts;
   /** A reviewer can require the owner. Its answer never grants approval. */
-  readonly review?: "approve" | "ask_owner" | "unanswered" | "not_started" | "spend_limit" | "spend_unknown";
+  readonly review?: "approve" | "ask_owner" | "unanswered" | "joined" | "not_started" | "spend_limit" | "spend_unknown";
   readonly scope: GateScopeFacts;
   readonly steers: GateSteerFacts;
   readonly amendments: readonly GateContractAmendment[];
