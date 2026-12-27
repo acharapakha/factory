@@ -95,6 +95,22 @@ describe("normalised forms of a held value are found alone", () => {
 });
 
 describe("scanExact", () => {
+  test("a twice-escaped value after a UTF-8 query parameter retains its offset", () => {
+    const prefix = `p=${encodeURIComponent("é".repeat(20))}&t=`;
+    assert.deepEqual(exact(prefix + encodeURIComponent(encodeURIComponent(VALUE))), [
+      { kind: "exact", value: 0, encoding: "url", offset: prefix.length },
+    ]);
+  });
+
+  for (const encoding of ["base64", "base64url", "hex"] as const) {
+    test(`an escaped value next to UTF-8 text inside ${encoding} retains its offset`, () => {
+      const prefix = "字🌍".repeat(12);
+      const input = Buffer.from(prefix + encodeURIComponent(VALUE)).toString(encoding);
+      const offset = Buffer.from(prefix).toString(encoding).length;
+      assert.deepEqual(exact(input), [{ kind: "exact", value: 0, encoding, offset }]);
+    });
+  }
+
   test("nested base64 after an unrelated line retains its offset", () => {
     const inner = Buffer.from(VALUE).toString("base64");
     const outer = Buffer.from(inner).toString("base64");

@@ -2,6 +2,7 @@ import {
   type BoundIntakeSignal,
   type CommandReceipt,
   type IntakeRecord,
+  type ItemState,
   type Labels,
   type Ref,
   validateContract,
@@ -16,6 +17,7 @@ import type { Tx } from "../transaction.ts";
 import { rejectNul, repository } from "./activity.ts";
 import { enqueueIntent } from "./outbox.ts";
 import { type CommandRequest, disposeCommand } from "./receipts.ts";
+import { runtimeReleaseOf } from "./releases.ts";
 import { json } from "./runs.ts";
 
 export type { Intake, IntakeTicket } from "../statements/intakes.ts";
@@ -30,6 +32,10 @@ export const OPEN_ITEM = "open_item";
 export const PROJECT_CHANGED = "project_changed";
 /** The start could not be handed to the item's workflow. */
 export const START_NOT_DELIVERED = "start_not_delivered";
+/** The ticket's open item runs under another work type. The item's ID follows after a colon. */
+export const WORK_TYPE_MISMATCH = "work_type_mismatch";
+/** The loaded ticket definition does not belong to the project's live release. */
+export const WORK_TYPE_RELEASE_MISMATCH = "work_type_release_mismatch";
 
 interface Source {
   readonly connectorInstanceId: string;
@@ -38,6 +44,8 @@ interface Source {
   readonly workType: string;
   /** Of the setup that the start was made from. If the project has another one by now, the start is refused. */
   readonly setupDigest?: string;
+  /** The active release that matched the caller's loaded packs before it read the ticket. */
+  readonly releaseId?: string;
 }
 interface Start {
   readonly itemId: string;
@@ -60,12 +68,15 @@ function itemRef(projectId: string, kind: "item" | "running_item", itemId: strin
 const isRef = (value: object): value is Ref => validateContract("urn:factory:common:Ref:1", value).ok;
 
 /** Whether an item can't do anything any more, so that a new one may start. */
-const over = ({ record, status, undelivered }: ReturnType<typeof sql.latestTry.decode>) =>
-  (status !== null && ended.includes(status)) ||
-  (status === null && (record.disposition === "dismissed" || undelivered));
+export const over = (item: ReturnType<typeof sql.latestTry.decode> | { status: ItemState }) =>
+  item.status === null ? item.record.disposition === "dismissed" || item.undelivered : ended.includes(item.status);
 
 /** The ticket at work in this project, if there is one. */
 export const openTicket = async (query: Tx["query"]) => (await query(sql.openTries)).find((found) => !over(found));
+
+export function readOpenIntake(ctx: ProjectContext): Promise<sql.Intake | undefined> {
+  return repository(ctx).run((tx) => openTicket(tx.query));
+}
 
 /** The tracker's tickets that the project works on, in one read. Unlike for a start, a delivered item is done here. */
 export async function ticketsAtWork(tx: Tx, connectorInstanceId: string): Promise<ReadonlyMap<string, string>> {
@@ -80,7 +91,8 @@ export async function ticketsAtWork(tx: Tx, connectorInstanceId: string): Promis
 
 /**
  * A project has at most one item at work. The first start stores the ticket, its intake and the start for the relay,
- * in one transaction. A second start of its ticket is stored as a duplicate, and its receipt names the item.
+ * in one transaction. A second start of its ticket with the same work type is stored as a duplicate, and its receipt
+ * names the item; one with another work type is refused with the name of the open item.
  * A start of another ticket is refused with the name of the open item, and one made from an earlier setup, too.
  * After the end of an item the next start is a new try with an item ID of its own.
  * `build` makes the start of one try. What it refuses becomes the receipt's refusal.
@@ -94,7 +106,7 @@ export async function submitIntake(
 ): Promise<CommandReceipt> {
   const source = structuredClone(input);
   const { projectId } = ctx;
-  const { connectorInstanceId, sourceObjectId, ticket, workType, setupDigest } = source;
+  const { connectorInstanceId, sourceObjectId, ticket, workType, setupDigest, releaseId } = source;
   if (!validateId(connectorInstanceId) || !validateId(sourceObjectId) || !validateId(workType))
     throw new Error("Invalid intake source");
   rejectNul(ticket);
@@ -103,8 +115,15 @@ export async function submitIntake(
     // Reading the ticket takes a while. The setup can't change any more now, because this holds the project's row.
     if (setupDigest !== undefined && (await tx.query(readSetup))[0]?.digest !== setupDigest)
       return { variant: "declined", decline: refuse(PROJECT_CHANGED) };
+    if (releaseId !== undefined) {
+      const release = await runtimeReleaseOf(tx);
+      if (release?.releaseId !== releaseId || release.revoked)
+        return { variant: "declined", decline: refuse(WORK_TYPE_RELEASE_MISMATCH) };
+    }
     const [last] = await tx.query(sql.latestTry, connectorInstanceId, sourceObjectId);
     const running = last !== undefined && !over(last);
+    if (running && last.workType !== workType)
+      return { variant: "declined", decline: refuse(`${WORK_TYPE_MISMATCH}:${last.itemId}`) };
     const open = running ? undefined : await openTicket(tx.query);
     if (open) return { variant: "declined", decline: refuse(`${OPEN_ITEM}:${open.itemId}`) };
     const tryNumber = (last?.tryNumber ?? 0) + 1;

@@ -87,9 +87,9 @@ export const fenceAttempt: StandIn<"session.fenceAttempt.v1"> = (world: World) =
   const run = world.runs.get(runId);
   if (input.variant !== "new_attempt") {
     const { fence } = world.known(run, `run ${runId}`);
-    return raise(world, runId, fence.attemptId, fence.generation + 1);
+    return raise(world, runId, fence.attemptId, fence.generation + 1, input.variant === "stop");
   }
-  return raise(world, runId, input.attemptId, (run?.fence.generation ?? 0) + 1);
+  return raise(world, runId, input.attemptId, (run?.fence.generation ?? 0) + 1, false);
 };
 
 function raise(
@@ -97,11 +97,12 @@ function raise(
   runId: RunRow["fence"]["runId"],
   attemptId: RunRow["fence"]["attemptId"],
   generation: number,
+  stopped: boolean,
 ) {
   const fence = { runId, attemptId, generation };
   const row = world.runs.get(runId);
-  if (row) row.fence = fence;
-  else world.runs.set(runId, { runId, fence, state: "requested", transitions: new Map() });
+  if (row) Object.assign(row, { fence, stopped });
+  else world.runs.set(runId, { runId, fence, stopped, state: "requested", transitions: new Map() });
   return fence;
 }
 
@@ -450,8 +451,8 @@ export const abandonTurn: StandIn<"session.abandonTurn.v1"> =
 
 export const recordSummary: StandIn<"context.recordSummary.v1"> =
   (world: World) =>
-  async ({ runId, outcome }) => {
-    world.known(world.runs.get(runId), `run ${runId}`).outcome = outcome.variant;
+  async ({ runId }) => {
+    world.known(world.runs.get(runId), `run ${runId}`);
     return { summaryId: `summary-${runId}` };
   };
 

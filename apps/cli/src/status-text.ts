@@ -226,11 +226,20 @@ function runningTold(facts: Facts, nobody: string): Told {
 
 /** A worker that is off records nothing. After this long it is more likely off than busy. */
 const BEGINS_WITHIN_MS = 5 * 60_000;
-function beginning({ lastTransitionAt: at }: Work, nobody: string): string {
-  if (at === undefined) return "the factory's worker takes it up.";
-  return Date.now() - Date.parse(at) < BEGINS_WITHIN_MS
-    ? `the factory's worker takes it up.${nobody}`
-    : "somebody has to check that the factory's worker runs. The work begins when the worker takes it up.";
+function beginning({ work, project }: Facts, nobody: string): Told {
+  const { lastTransitionAt: at } = work;
+  const waiting = "The ticket is accepted. The work on it has not begun yet.";
+  if (at === undefined || Date.now() - Date.parse(at) < BEGINS_WITHIN_MS)
+    return [waiting, `the factory's worker takes it up.${at === undefined ? "" : nobody}`];
+  if (work.status === "received")
+    return [
+      "The ticket is accepted. No progress is recorded.",
+      `check that the factory's worker runs. The factory may have stopped trying to start the item. If the workflow is missing and the start was never confirmed, cancel can end the item seven days after the last start attempt.\n  Request cancellation: ${commandLine(project, "cancel", work.itemId)}`,
+    ];
+  return [
+    waiting,
+    "somebody has to check that the factory's worker runs. The work begins when the worker takes it up.",
+  ];
 }
 
 function openTold(facts: Facts): Told {
@@ -241,7 +250,7 @@ function openTold(facts: Facts): Told {
     case "received":
     case "triaging":
     case "ready":
-      return ["The ticket is accepted. The work on it has not begun yet.", beginning(facts.work, nobody)];
+      return beginning(facts, nobody);
     case "awaiting_type":
       return ["The kind of work is not chosen yet.", "somebody has to choose it."];
     case "running":

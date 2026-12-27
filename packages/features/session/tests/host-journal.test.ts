@@ -4,6 +4,8 @@ import { once } from "node:events";
 import fs from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
+import { setTimeout } from "node:timers/promises";
+import { MockActivityEnvironment } from "@temporalio/testing";
 import { Refusal } from "../src/activities/host/index.ts";
 import { execution, fixtureHost } from "./host-fixture.ts";
 
@@ -20,25 +22,36 @@ const name = (part: string) => `journal-${part.repeat(64)}.json`;
 const spool = ({ root, options }: ReturnType<typeof fixtureHost>) => join(root, "usage", "pending", options.hostId);
 const terminal = { type: "turn.completed", stopReason: "end" } as const;
 
+function measuredTurn(f: ReturnType<typeof fixtureHost>) {
+  f.state.turn = async function* () {
+    yield { type: "session.started", nativeSessionId: "native", cliVersion: f.pins.cliVersion };
+    yield measurement;
+    yield terminal;
+  };
+}
+
 if (process.send) {
   const root = process.argv[2];
   assert.ok(root);
   test("run until the host is killed", async (t) => {
     const f = fixtureHost(t, root);
     if (process.argv[3] === "fail") assert.fail("stopped before the turn");
-    f.options.used = async () => {
-      process.send?.("published early");
-      return true;
+    f.options.used = () => {
+      process.send?.("sending");
+      return new Promise(() => {});
     };
-    f.state.turn = async function* () {
-      yield { type: "session.started", nativeSessionId: "native", cliVersion: f.pins.cliVersion };
-      yield measurement;
-      process.send?.("reported");
-      await new Promise(() => {});
-    };
+    if (process.argv[3] === "completed") measuredTurn(f);
+    else
+      f.state.turn = async function* () {
+        yield { type: "session.started", nativeSessionId: "native", cliVersion: f.pins.cliVersion };
+        yield measurement;
+        process.send?.("reported");
+        await new Promise(() => {});
+      };
     const host = await f.open();
     await host.ready();
     await host.run(execution);
+    await once(process, "message");
   });
 } else {
   test("a failed crash-test child leaves the parent folder alone and runs only its own test", async (t) => {
@@ -59,37 +72,40 @@ if (process.send) {
     assert.match(output, /tests 1\b/);
   });
 
-  test("a killed host recovers counts once even when the turn has no terminal event", {
-    timeout: 10_000,
-  }, async (t) => {
-    const f = fixtureHost(t);
-    const child = fork(new URL(import.meta.url), [f.root], {
-      execArgv: [],
-      stdio: ["ignore", "ignore", "inherit", "ipc"],
-    });
-    const exited = once(child, "exit");
-    t.after(async () => {
+  for (const phase of ["started", "completed"]) {
+    test(`a killed host recovers counts once and keeps the ${phase} turn`, { timeout: 10_000 }, async (t) => {
+      const f = fixtureHost(t);
+      const child = fork(new URL(import.meta.url), [f.root, phase], {
+        execArgv: [],
+        stdio: ["ignore", "ignore", "inherit", "ipc"],
+      });
+      const exited = once(child, "exit");
+      t.after(async () => {
+        child.kill("SIGKILL");
+        await exited;
+      });
+      const [message] = await Promise.race([once(child, "message"), exited]);
+      assert.equal(message, phase === "started" ? "reported" : "sending");
+      // Give the host time to seal the turn while the store is still silent.
+      if (phase === "completed") await setTimeout(500);
       child.kill("SIGKILL");
-      await exited;
+      assert.deepEqual(await exited, [null, "SIGKILL"]);
+      const recovered: unknown[] = [];
+      f.options.used = async (used) => {
+        recovered.push(used);
+        return true;
+      };
+      const host = await f.open(false);
+      const journal = await host.read();
+      assert.ok(journal.variant === "found");
+      assert.equal(journal.phase, phase);
+      if (phase === "completed") assert.deepEqual(await host.run(execution), journal.result);
+      await host.retryUsage();
+      assert.deepEqual(recovered, [counts]);
+      await (await f.open(false)).retryUsage();
+      assert.deepEqual(recovered, [counts]);
     });
-    const [message] = await Promise.race([once(child, "message"), exited]);
-    assert.equal(message, "reported");
-    child.kill("SIGKILL");
-    assert.deepEqual(await exited, [null, "SIGKILL"]);
-    const recovered: unknown[] = [];
-    f.options.used = async (used) => {
-      recovered.push(used);
-      return true;
-    };
-    const host = await f.open(false);
-    const journal = await host.read();
-    assert.ok(journal.variant === "found");
-    assert.equal(journal.phase, "started");
-    await host.retryUsage();
-    assert.deepEqual(recovered, [counts]);
-    await (await f.open(false)).retryUsage();
-    assert.deepEqual(recovered, [counts]);
-  });
+  }
 
   test("usage recovery starts in the background and retries only its snapshot after a network error", {
     timeout: 5_000,
@@ -161,6 +177,10 @@ if (process.send) {
     await fs.mkdir(dir, { recursive: true, mode: 0o700 });
     const file = join(dir, name("a"));
     await fs.writeFile(file, "null");
+    f.options.report = (code) => {
+      f.errors.push(code);
+      throw new Error("report failed");
+    };
     const { rm } = fs;
     t.mock.method(fs, "rm", async (...args: Parameters<typeof rm>) => {
       if (args[0] === file) throw new Error("unlink failed");
@@ -239,6 +259,57 @@ if (process.send) {
     assert.deepEqual(sent, []);
   });
 
+  for (const cause of ["stop", "deadline"]) {
+    test(`a late ${cause} leaves a clean turn sealed while the usage store is silent`, {
+      timeout: 5_000,
+    }, async (t) => {
+      const f = fixtureHost(t);
+      measuredTurn(f);
+      const sending = Promise.withResolvers<void>();
+      f.options.used = () => {
+        sending.resolve();
+        return new Promise(() => {});
+      };
+      const host = await f.open();
+      await host.ready();
+      const activity = new MockActivityEnvironment({ startToCloseTimeoutMs: cause === "deadline" ? 15_500 : 60_000 });
+      const result = activity.run(host.run, execution);
+      await sending.promise;
+      await setTimeout(600);
+      if (cause === "stop") activity.cancel();
+      assert.equal((await result).variant, "completed");
+      assert.ok(f.steps.includes("workspace"));
+      assert.deepEqual(await host.run(execution), await result);
+      assert.equal((await fs.readdir(spool(f))).length, 1);
+    });
+  }
+
+  test("a throwing reporter cannot lose a turn or prevent a live usage retry", async (t) => {
+    const f = fixtureHost(t);
+    measuredTurn(f);
+    const sent: unknown[] = [];
+    f.options.used = async (used) => {
+      sent.push(used);
+      if (sent.length === 1) throw new Error("unavailable");
+      return true;
+    };
+    f.options.report = (code) => {
+      f.errors.push(code);
+      throw new Error("report failed");
+    };
+    const host = await f.open();
+    await host.ready();
+    const result = await host.run(execution);
+    assert.equal(result.variant, "completed");
+    assert.deepEqual(f.errors, ["usage_store_failed"]);
+    assert.equal((await fs.readdir(spool(f))).length, 1);
+    assert.deepEqual(await host.run(execution), result);
+    assert.deepEqual(sent, [counts]);
+    await host.retryUsage();
+    assert.deepEqual(sent, [counts, counts]);
+    assert.deepEqual(await fs.readdir(spool(f)), []);
+  });
+
   const { inputTokens, cachedTokens, outputTokens, ...event } = measurement;
   const invalidCounts = {
     "missing cached input": { ...event, inputTokens, outputTokens },
@@ -254,10 +325,9 @@ if (process.send) {
       const sent: unknown[] = [];
       const reached = Promise.withResolvers<void>();
       const stopped = Promise.withResolvers<void>();
-      f.options.used = (used) => {
+      f.options.used = async (used) => {
         sent.push(used);
-        // Finished turns and cleanup do not wait for the control store.
-        return invalid ? Promise.resolve(true) : new Promise(() => {});
+        return true;
       };
       f.state.interrupted = stopped.resolve;
       f.state.turn = async function* () {
