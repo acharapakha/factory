@@ -3,11 +3,6 @@ import { readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
-import {
-  type InstanceProjects,
-  type RequestProjectInput,
-  validateRequestProjectInput,
-} from "@acharapakha/factory-contracts";
 import { operations } from "@acharapakha/factory-contracts/operations";
 import { ApiError, type CallOptions, createClient } from "@acharapakha/factory-contracts/sdk";
 import type { Outcome, Verb } from "./index.ts";
@@ -26,6 +21,8 @@ import {
 } from "./receipt-store.ts";
 
 export type Client = ReturnType<typeof createClient>;
+export type InstanceProjects = Awaited<ReturnType<Client["listInstanceProjects"]>>;
+type RequestProjectInput = Parameters<Client["requestProject"]>[0];
 type Receipt = Awaited<ReturnType<Client["getCommand"]>>;
 type Versions = Awaited<ReturnType<Client["getVersions"]>>;
 type Json = string | number | boolean | null | readonly Json[] | { readonly [key: string]: Json };
@@ -300,14 +297,8 @@ export function createCommands(
     /** Asks for one more project, and looks for a while what comes of it. */
     async addProject(input: Omit<RequestProjectInput, "requestId">): Promise<Outcome> {
       const body = { ...input, requestId: randomUUID() };
-      if (!validateRequestProjectInput(body))
-        return {
-          status: "refused",
-          code: "invalid_request",
-          sentence:
-            "Name the repository as owner/name or by its GitHub address, and the team by its key or its full name. A name for the project has small letters, digits and hyphens.",
-        };
       let sent = false;
+      let checked = false;
       try {
         const { client: makeClient } = await context();
         const { operations } = await instance(makeClient);
@@ -316,13 +307,14 @@ export function createCommands(
         const client = makeClient();
         const { closedBecause } = await client.listInstanceProjects(request);
         if (closedBecause) return { status: "refused", code: "projects_closed", sentence: CLOSED[closedBecause] };
-        const send = () => {
+        checked = true;
+        const submission = makeClient(undefined, async () => {
           sent = true;
-          return client.requestProject(body, request);
-        };
+        });
+        const send = () => submission.requestProject(body, request);
         // The same request can be sent twice, so a lost answer is no reason to leave the caller in doubt.
         const { name, state } = await send().catch((error: unknown) => {
-          if (error instanceof ApiError) throw error;
+          if (error instanceof ApiError || !sent) throw error;
           return send();
         });
         let row: InstanceProjects["projects"][number] = { name, state, ...input };
@@ -340,6 +332,14 @@ export function createCommands(
         const text = `${row.name}: ${now}${settled ? "" : ` Look again with "${commandLine(undefined, "project", "list")}".`}`;
         return { status: "ok", data: { project: { ...row, now }, settled }, text };
       } catch (error) {
+        // The client checks the form of a request before it sends it.
+        if (checked && !sent && error instanceof TypeError)
+          return {
+            status: "refused",
+            code: "invalid_request",
+            sentence:
+              "Name the repository as owner/name or by its GitHub address, and the team by its key or its full name. A name for the project has small letters, digits and hyphens.",
+          };
         return (
           knownFailure(error) ??
           (sent

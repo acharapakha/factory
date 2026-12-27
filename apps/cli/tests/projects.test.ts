@@ -7,9 +7,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import type { InstanceProjects } from "@acharapakha/factory-contracts";
+import type { createClient } from "@acharapakha/factory-contracts/sdk";
 import { toolClient } from "./tool-client.ts";
 
+type InstanceProjects = Awaited<ReturnType<ReturnType<typeof createClient>["listInstanceProjects"]>>;
 type Row = InstanceProjects["projects"][number];
 type Problem = NonNullable<Row["problem"]>;
 
@@ -141,10 +142,14 @@ test("a closed factory gets no request and says when to come back", async (t) =>
   assert.equal(status, 1);
   assert.match(stderr, /updated or backed up.*Ask again later/);
   assert.equal(sent.length, 0);
-  // What can't be a request isn't sent, and the caller learns its form.
-  const wrong = await run("project", "add", "docs", "--team", "Docs");
-  assert.equal(wrong.status, 1);
-  assert.match(wrong.stderr, /as owner\/name/);
+});
+
+test("what can't be a request isn't sent, and the caller learns its form", async (t) => {
+  const { run, sent } = await api(t, []);
+  const { status, stderr } = await run("project", "add", "docs", "--team", "Docs");
+  assert.equal(status, 1);
+  assert.match(stderr, /as owner\/name/);
+  assert.equal(sent.length, 0);
 });
 
 test("every reason has a sentence of its own that names what it is about", async (t) => {
