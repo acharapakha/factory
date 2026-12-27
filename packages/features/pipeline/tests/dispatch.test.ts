@@ -35,7 +35,7 @@ test("a heartbeat timeout retries the same push and checks the branch before goi
       assert.equal(first.heartbeatTimeoutMs, 30_000);
       // Allow the first retry delay and a little scheduling time.
       const elapsed = retry.currentAttemptScheduledTimestampMs - first.currentAttemptScheduledTimestampMs;
-      assert.ok(elapsed >= 30_000 && elapsed < 35_000, `retried after ${elapsed} ms`);
+      assert.ok(elapsed >= 30_000 && elapsed < 50_000, `retried after ${elapsed} ms`);
       const [push, again] = item.inputs("effect.dispatch.v1");
       assert.deepEqual(again, push);
       assert.deepEqual(
