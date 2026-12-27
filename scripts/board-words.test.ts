@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
+import { reasonText } from "../apps/cli/src/reason-text.ts";
 import { filesNamed, warningsIn } from "../apps/web/src/page/card-lines.ts";
 import { itemOf } from "../apps/web/src/page/view.ts";
 
@@ -180,6 +181,7 @@ function saysFor(waitsFor: object | undefined, stageId = "ship"): readonly [stri
 // Why: a wait that the board doesn't know stands there as "State unknown", although the factory knows it.
 test("the board has words of its own for every kind of wait that the factory gives", () => {
   const words: Readonly<Record<string, readonly [string, string]>> = {
+    workflow_missing: ["stuck", reasonText("workflow_missing")],
     run_slot: ["waiting", "Waits for a free run slot."],
     checks: ["waiting", "Waits for the checks on the pull request."],
     resume: [
