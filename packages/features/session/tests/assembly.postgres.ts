@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import {
   type AssemblyReceipt,
@@ -14,10 +15,14 @@ import {
   validateWorkTypePackEntry,
 } from "@acharapakha/factory-contracts";
 import { digest, digestBytes, verifyLaunchContent, verifyReviewAnswer } from "@acharapakha/factory-contracts/digest";
+import { deliveryTransition } from "@acharapakha/factory-domain/channel";
 import { filterAuthorizedTools } from "@acharapakha/factory-domain/policy";
 import {
+  bindBatch,
   fenceAttempt,
   openRepositories,
+  readRunEvidence,
+  readTogether,
   recordItemManifest,
   recordItemTransition,
   recordRuntimeRelease,
@@ -29,7 +34,8 @@ import {
 import { aFence, aLogicalTurn, aRelease, resolveTestSettings, testRunRules } from "@acharapakha/factory-testkit";
 import { liveProject } from "@acharapakha/factory-testkit/postgres";
 import { parse } from "yaml";
-import { type AssemblyHost, recordAssembly } from "../src/activities/index.ts";
+import { type AssemblyHost, recordAssembly, sessionActivities } from "../src/activities/index.ts";
+import { execution, fixtureHost } from "./host-fixture.ts";
 
 const now = "2026-01-01T00:00:00.000Z";
 const labels = { sensitive: false, untrusted: false, sSources: [], uSources: [] };
@@ -49,10 +55,28 @@ const withReview = checked(
 );
 const loaded = (name: string) =>
   aRelease().manifest.components.find((c) => c.kind === "work_type_pack" && c.family === name)?.digest ?? assert.fail();
+const researcher = checked(parse(read("packs/pack-core/roles/researcher.yaml")), validateRoleDefinition);
+const research = checked(
+  {
+    ...ticket,
+    definition: {
+      ...ticket.definition,
+      typeId: "research",
+      initialStage: "brief",
+      stages: [{ stageId: "brief" }],
+      permittedEffectClasses: [],
+      edges: [
+        { edgeId: "done", from: "brief", onOutcome: "passed", to: { variant: "terminate", outcomeId: "delivered" } },
+      ],
+    },
+    stageBindings: [{ ...ticket.stageBindings[0], stageId: "brief", primaryRole: "researcher", skills: [] }],
+  },
+  validateWorkTypePackEntry,
+);
 const packs = {
   common,
-  roles: [lead, validator],
-  workTypes: [ticket, withReview],
+  roles: [lead, validator, researcher],
+  workTypes: [ticket, withReview, research],
   digests: { core: loaded("core"), ticket: loaded("ticket") },
 };
 const { tools }: { tools: unknown[] } = JSON.parse(read("contracts/documents/mcp-catalogue.v1.json"));
@@ -65,6 +89,7 @@ const skills = [
     ...common.commonSkills,
     ...lead.skills,
     ...validator.skills,
+    ...researcher.skills,
     ...ticket.stageBindings.flatMap((s) => s.skills),
   ]),
 ];
@@ -86,7 +111,7 @@ interface Facts {
 async function setup(t: TestContext, facts: Facts = {}) {
   const { model = "model", image = "image", skill = "first", deny = unserved, servedTools = served } = facts;
   const [workType, stageId] = facts.at ?? [ticket.definition.typeId, "implement"];
-  const { projectId, actor, options } = await liveProject("assembly");
+  const { projectId, actor, options, asOwner } = await liveProject("assembly");
   const db = openRepositories(options);
   t.after(() => db.close());
   const scope = await db.resolveScope(actor, projectId);
@@ -237,7 +262,7 @@ async function setup(t: TestContext, facts: Facts = {}) {
       purpose: "standard",
     };
   };
-  return { context, host, files, current, attempt, assemble: recordAssembly(host).run };
+  return { context, asOwner, host, files, current, attempt, assemble: recordAssembly(host).run };
 }
 
 function assembled(result: AssemblyReceipt | AssemblyRefusal) {
@@ -410,4 +435,110 @@ test("packs other than those of the pinned release are refused by name", async (
     assert.ok(error.message.includes(other) && error.message.includes(packs.digests.core));
     return true;
   });
+});
+
+// Why: the owner must see only the result sealed for the active visit, even after a lost commit reply.
+test("a code researcher commits one sealed brief with its source and labels", async (t) => {
+  const { context, files, asOwner, attempt, assemble } = await setup(t, {
+    at: ["research", "brief"],
+    model: "claude-haiku-5-5",
+    deny: [],
+    start: { headRevision: "b".repeat(40), journalId: `journal-${"1".repeat(64)}` },
+  });
+  const request = await attempt("session");
+  await assert.rejects(assemble({ ...request, roleMode: "web" }), /code mode/);
+  const receipt = assembled(await assemble({ ...request, roleMode: "code" }));
+  const content = verifyLaunchContent(receipt, files.get(receipt.launchContentDigest));
+  assert.ok(content?.research);
+  assert.deepEqual(content.workspace, workspace);
+  const assembly = files.get(receipt.assemblyDigest);
+  assert.ok(validateSessionAssembly(assembly));
+  assert.deepEqual(assembly.toolDigests, []);
+
+  const { itemId, projectId, assignmentId, fence } = request;
+  const f = fixtureHost(t);
+  Object.assign(f.receipt, receipt);
+  Object.assign(f.launch, content);
+  f.options.projectId = projectId;
+  f.options.profiles = {
+    [request.profileId]: {
+      provider: "claude",
+      providerAccountRef: "account",
+      model: "claude-haiku-5-5",
+      effort: "high",
+    },
+  };
+  f.options.repository = async () => ({ path: f.workspace, hosts: ["example.org"] });
+  f.state.head = workspace.baseRevision;
+  f.state.reply = content.rules.split("\n").at(-1) ?? "";
+  const host = await f.open();
+  await host.ready();
+  let bytes = Buffer.alloc(0);
+  const control = sessionActivities({
+    context,
+    tokenLifetimeMs: 60000,
+    service: { instanceId: "local", actorId: "worker", build: "test" },
+    interruption: async () => undefined,
+    files: {
+      readJournal: async (id) => readFileSync(join(f.root, `${id}.json`), "utf8"),
+      readResult: async () => bytes,
+      readSummary: async () => assert.fail(),
+      readAnswer: async () => assert.fail(),
+    },
+  });
+  const logicalTurn = await control["session.reserveTurn.v1"]({ requestId: "reserve", projectId, assignmentId, fence });
+  const { batchId, objectiveRef, turnContentDigest } = execution;
+  await bindBatch(
+    context,
+    { logicalTurn, fence },
+    {
+      variant: "objective_only",
+      logicalTurn,
+      batchId,
+      objectiveRef,
+      possiblySeen: false,
+      refused: [],
+    },
+    { deliveryTransition },
+    turnContentDigest,
+  );
+  const result = await host.run({ ...execution, logicalTurn, fence });
+  assert.equal(result.variant, "completed");
+  assert.deepEqual(f.specs[0]?.tools, ["mcp__sandbox__read_file", "mcp__sandbox__search"]);
+  assert.deepEqual([f.sandboxes[0]?.workspace, f.sandboxes[0]?.env], ["read_only_clone", {}]);
+  const { journalDigest, journalRef } = result;
+  const command = await control["session.prepareCommit.v1"]({ logicalTurn, fence, batchId, journalDigest, journalRef });
+  const commit = () => control["session.commitTurn.v1"](command);
+  const stored = () => readTogether(context, (read) => read.researchBrief(itemId));
+  const text = f.kept[0] ?? assert.fail();
+  bytes = Buffer.from(text.replace("First approach", "Something else"));
+  await assert.rejects(commit(), { type: "IDEMPOTENCY_CONFLICT" });
+  assert.equal(await stored(), null);
+  bytes = Buffer.from(text);
+  // Even the whole, correctly sealed turn cannot answer a different launch.
+  const source = (baseRevision: string) =>
+    asOwner("update public.session_assemblies set launch_content=$2 where project_id=$1", [
+      projectId,
+      JSON.stringify({ ...content, workspace: { ...workspace, baseRevision } }),
+    ]);
+  await source("c".repeat(40));
+  await assert.rejects(commit(), { type: "invalid_request" });
+  await source(workspace.baseRevision);
+  const done = await commit();
+  bytes = Buffer.alloc(0);
+  assert.deepEqual(await commit(), done);
+  assert.equal(await stored(), null);
+  const artifacts = await readRunEvidence(context, fence, ({ artifacts, labels }) => ({ value: artifacts, labels }));
+  await asOwner(`update public.run_fences set run_state='{"tag":"completed"}' where project_id=$1 and run_id=$2`, [
+    projectId,
+    fence.runId,
+  ]);
+  const saved = await stored();
+  assert.ok(saved);
+  assert.ok(saved.labels.uSources.includes(command.checkpointId));
+  assert.equal(saved.resultDigest, digestBytes(Buffer.from(text)));
+  assert.deepEqual(
+    artifacts.map((a) => [a.id, a.digest, a.labels]),
+    [[command.checkpointId, saved.resultDigest, saved.labels]],
+  );
 });

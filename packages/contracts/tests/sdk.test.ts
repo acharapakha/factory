@@ -4,6 +4,7 @@ import { getEventListeners } from "node:events";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
+import research from "../fixtures/valid/work/WorkResult/brief.json" with { type: "json" };
 import waiting from "../fixtures/valid/work/WorkStatus/waiting.json" with { type: "json" };
 import { lintedSchemas } from "../scripts/generate.ts";
 import { catalogueOperations } from "../scripts/http.ts";
@@ -109,6 +110,19 @@ test("the work status client accepts new states and enforces omission rules", as
   await assert.rejects(client.getWorkStatus("item-1"), /Invalid API response/);
 });
 
+// Why: the outer item alone cannot vouch for the agent's text or its origin.
+test("a result refuses another item's brief and a brief marked as trusted", async (t) => {
+  const { result, ...scope } = research.value;
+  replies(
+    t,
+    Response.json({ ...scope, result: { ...result, brief: { ...result.brief, itemId: "other" } } }),
+    Response.json({ ...scope, result: { ...result, labels: { ...result.labels, untrusted: false, uSources: [] } } }),
+  );
+  const client = sdk.createClient(options);
+  await assert.rejects(client.getResult(scope.itemId), /Invalid API response/);
+  await assert.rejects(client.getResult(scope.itemId), /Invalid API response/);
+});
+
 // Why: each catalogued operation has a client method and discovery carries no credentials.
 test("catalogued routes are callable, with scoped paths, queries and one deprecation notice", async (t) => {
   const notices: string[] = [];
@@ -145,6 +159,7 @@ test("catalogued routes are callable, with scoped paths, queries and one depreca
     "getLeaseQueuePosition",
     "getMachineCommand",
     "getProjectCapabilities",
+    "getResult",
     "getSettingsChallenge",
     "getSpend",
     "getTicket",

@@ -142,8 +142,8 @@ export interface SessionHostOptions {
     mirrorPath: string,
     summaryDigest: Digest,
   ): Promise<void>;
-  /** Keeps a reviewer's checked answer in the project's file store. The journal covers its digest. */
-  keepAnswer(bytes: Uint8Array): Promise<void>;
+  /** Keeps a checked review or research brief in the project's file store. The journal covers its digest. */
+  keepArtifact(bytes: Uint8Array): Promise<void>;
   /** A live notice for the owner, separate from advice about the program. */
   progress(line: string): void;
   /** `next` tells the owner in plain words what happened and what to do. A failed check of the program always has it. */
