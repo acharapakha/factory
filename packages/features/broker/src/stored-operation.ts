@@ -49,8 +49,18 @@ export function isOperation(body: unknown): body is BrokerOperation {
     all(steps, ({ action, facts }) => text(action) && validateStepScopeFacts(facts)) &&
     all(
       attempts,
-      ({ request, receipt, answer }) =>
+      ({ request, receipt, answer, refusal }) =>
         record(request) &&
+        optional(
+          refusal,
+          (r) =>
+            record(r) &&
+            text(r.reason) &&
+            optional(
+              r.snapshot,
+              (s) => record(s) && validateStepScopeFacts(s.facts) && (s.live === null || record(s.live)),
+            ),
+        ) &&
         optional(
           receipt,
           (r) => record(r) && optional(r.prNumber, count) && optional(r.mergeCommitSha, (sha) => validateId(sha)),

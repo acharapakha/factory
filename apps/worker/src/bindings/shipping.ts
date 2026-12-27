@@ -1,17 +1,20 @@
 import { join } from "node:path";
-import { publishedTexts } from "@acharapakha/factory-connectors/github";
-import type {
-  ActorRef,
-  ChangeSummary,
-  ProjectId,
-  RoleDefinition,
-  WorkTypePackEntry,
+import { isGitObjectId, NON_FAST_FORWARD, publishedTexts } from "@acharapakha/factory-connectors/github";
+import {
+  ActivityContractError,
+  type ActorRef,
+  type AssignmentId,
+  type ChangeSummary,
+  type ProjectId,
+  type RoleDefinition,
+  validateAssignmentId,
+  validateDigest,
+  type WorkTypePackEntry,
 } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import {
   type BrokerResolver,
   host_unreadable,
-  type PullRequestText,
   publishedChange,
   pullRequestText,
 } from "@acharapakha/factory-features/broker/activities";
@@ -56,8 +59,14 @@ const plannedText = (itemId: string) =>
 const REQUIRED_CHECKS: string[] = [];
 /** The same name that the run was told to use. */
 const branchOf = (itemId: string) => `factory/${itemId}`;
+const record = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null;
 
 interface ForRuns {
+  /** The writer whose sealed change was pushed on this pass, before a possible join. */
+  writer(
+    scope: { itemId: string; traversalId: string },
+    read: Reads,
+  ): Promise<{ assignmentId: AssignmentId; headRevision: string; baseRevision: string } | null>;
   /** The change that the assignment finished in an earlier pass. Undefined on its first pass. */
   earlier(
     scope: { readonly itemId: string; readonly assignmentId: string; readonly traversalId: string },
@@ -83,7 +92,8 @@ export const writesIn =
   (workType, stageId) => {
     const type = workTypes.find(({ definition }) => definition.typeId === workType);
     const role = type?.stageBindings.find((binding) => binding.stageId === stageId)?.primaryRole;
-    return roles.find(({ roleId }) => roleId === role)?.writeAccess !== "none";
+    const access = roles.find(({ roleId }) => roleId === role)?.writeAccess;
+    return access === undefined || access === "task_branch";
   };
 
 /**
@@ -143,6 +153,7 @@ export function shipping({
       return {
         item,
         itemId,
+        assignmentId: run.assignmentId,
         ticket: named,
         ownSources,
         summary,
@@ -156,6 +167,54 @@ export function shipping({
     return null;
   }
   type Change = NonNullable<Awaited<ReturnType<typeof finishedChange>>>;
+
+  /** An owner return can change the next starting commit, but only an automatic return proves a push. */
+  async function lastPush(itemId: string, read: Reads) {
+    const history = await read.returns(itemId);
+    const last = history.findLast(({ kind }) => kind === "automatic_return");
+    if (!last) return null;
+    const body = (await read.shipRecord(last.kind, last.recordId))?.body;
+    if (
+      !record(body) ||
+      body.projectId !== projectId ||
+      body.itemId !== itemId ||
+      body.number !== last.number ||
+      body.approvalId !== last.approvalId ||
+      !validateAssignmentId(body.assignmentId) ||
+      !record(body.repo) ||
+      body.repo.owner !== repo.owner ||
+      body.repo.name !== repo.name ||
+      body.branch !== branchOf(itemId) ||
+      body.baseBranch !== baseRef ||
+      !isGitObjectId(body.baseRevision) ||
+      !isGitObjectId(body.headRevision) ||
+      typeof body.prNumber !== "number" ||
+      !Number.isSafeInteger(body.prNumber) ||
+      body.prNumber < 1 ||
+      !validateDigest(body.representationDigest)
+    )
+      throw new StorageRefusal("invalid_request", "the returned pull request does not match this item");
+    return {
+      assignmentId: body.assignmentId,
+      baseRevision: body.baseRevision,
+      headRevision: body.headRevision,
+      prNumber: body.prNumber,
+      representationDigest: body.representationDigest,
+      latest: last === history.at(-1),
+    };
+  }
+  async function targetOf(change: Change, read: Reads) {
+    const pushed = await lastPush(change.itemId, read);
+    if (!pushed) return { expectedOldRevision: null, openPr: null };
+    if (pushed.baseRevision !== change.baseRevision || pushed.assignmentId !== change.assignmentId)
+      throw new StorageRefusal("invalid_request", "the change does not match the returned work");
+    return {
+      expectedOldRevision: pushed.headRevision,
+      openPr: pushed.prNumber,
+      expectedPreviousRepresentationDigest: pushed.representationDigest,
+    };
+  }
+
   /** What ships: the finished change, or the last commit that joined it with a target branch that moved. */
   async function changeOf(
     itemId: string | undefined,
@@ -171,16 +230,19 @@ export function shipping({
     const mirrorPath = join(copiesOf(dataRoot, projectId), mirror);
     return { ...finished, summary, headRevision, baseRevision, mirrorPath };
   }
-  /**
-   * Read again each time, so the approval covers what is pushed. A failed read is no answer, also when the mirror
-   * can't be reached. The workflow asks again for two hours.
-   */
-  async function textsOf(change: Change, recorded: PullRequestText | undefined) {
-    const { itemId, ticket, headRevision, baseRevision, mirrorPath } = change;
+  /** Read the frozen mirror again each time, so the approval covers what is pushed. */
+  async function rangeOf(
+    change: Change,
+    pushed: string | null,
+    activity: "gate.planShip.v1" | "effect.propose.v1" | "effect.dispatch.v1",
+  ) {
+    const { headRevision, baseRevision, mirrorPath } = change;
     const texts = await publishedTexts({ mirrorPath, baseSha: baseRevision, headSha: headRevision });
     if (!texts.ok) throw new host_unreadable("The commits of the finished change can't be read now");
-    const { title, body } = recorded ?? pullRequestText(texts.value.commits);
-    return { title, body, published: publishedChange(texts.value, ticket, { title, body, branch: branchOf(itemId) }) };
+    // The complete intake..head range contains the pushed commit only if head descends from it.
+    if (pushed && (pushed === headRevision || !texts.value.commits.some(({ id }) => id === pushed)))
+      throw new ActivityContractError("invalid_request", activity, [NON_FAST_FORWARD]);
+    return texts.value;
   }
   async function settingsNow(read: Reads) {
     const settings = await read.settingsSnapshot(machineId);
@@ -207,16 +269,33 @@ export function shipping({
   });
 
   return {
+    async writer({ itemId, traversalId }, read) {
+      const change = await finishedChange(itemId, traversalId, read);
+      if (!change) return null;
+      const { assignmentId, headRevision, baseRevision } = change;
+      return { assignmentId, headRevision, baseRevision };
+    },
     async earlier({ itemId, assignmentId, traversalId }, read) {
-      const pass = await read.earlierPass(itemId, assignmentId, traversalId);
-      if (!pass) return undefined;
       const item = await read.item(itemId);
-      const change = item && (await changeIn(itemId, item, [pass], read));
+      const stage = item?.route.find((step) => step.traversalId === traversalId);
+      if (item && stage && !writes(item.workType, stage.stageId)) return undefined;
+      const pushed = await lastPush(itemId, read);
+      const pass = await read.earlierPass(itemId, assignmentId, traversalId);
+      if (!pass && !pushed) return undefined;
+      const change = pass && item && (await changeIn(itemId, item, [pass], read));
       // Begun anew it would lose the change that somebody wants corrected.
-      if (!change) throw new StorageRefusal("invalid_request", "the earlier change of this stage can't be found");
+      if (!change || (pushed && (pushed.assignmentId !== assignmentId || change.assignmentId !== assignmentId)))
+        throw new StorageRefusal("invalid_request", "the earlier change of this stage can't be found");
+      if (
+        pushed &&
+        (pushed.baseRevision !== change.baseRevision || (pushed.latest && pushed.headRevision !== change.headRevision))
+      )
+        throw new StorageRefusal("invalid_request", "an automatic return requires the writer's own commit and base");
       return { headRevision: change.headRevision, journalId: change.journalId };
     },
     async join({ itemId, traversalId }, read) {
+      if ((await read.returns(itemId)).some(({ kind }) => kind === "automatic_return"))
+        return { variant: "refused", reason: "base_moved_after_push" };
       const finished = await finishedChange(itemId, traversalId, read);
       if (!finished) return null;
       const { snapshot } = await settingsNow(read);
@@ -256,6 +335,9 @@ export function shipping({
       const change = await changeOf(itemId, traversalId, read);
       if (!change) return null;
       const { headRevision, baseRevision } = change;
+      const { expectedOldRevision, openPr } = await targetOf(change, read);
+      if (expectedOldRevision === headRevision) return null;
+      if (expectedOldRevision) await rangeOf(change, expectedOldRevision, "gate.planShip.v1");
       const checkedAt = new Date().toISOString();
       // The broker finds out what is true of the target, and nobody decides by these first words.
       const destination = (targetRef: string) => ({
@@ -275,9 +357,8 @@ export function shipping({
         baseBranch: baseRef,
         baseRevision,
         headRevision,
-        // An item is shipped once, so a branch or a pull request that is already there is not its own.
-        expectedOldRevision: null,
-        openPr: null,
+        expectedOldRevision,
+        openPr,
         mergeMethod: "merge",
         requiredChecks: REQUIRED_CHECKS,
         textVisibility: { branch: "public", title: "public", body: "public" },
@@ -285,7 +366,7 @@ export function shipping({
         destinations: { push: destination("branch"), pr: destination("pull-request"), merge: destination("base") },
       };
     },
-    async facts({ scope: { itemId, traversalId } }, source, read) {
+    async facts({ scope: { itemId, traversalId } }, source, read, firstFailedHead) {
       const change = await changeOf(itemId, traversalId, read);
       const { snapshot, snapshotId } = await settingsNow(read);
       const { values, policyVersion } = snapshot;
@@ -307,7 +388,7 @@ export function shipping({
         amendments: [],
         justifications: [],
         actor: service,
-        critical: current && (await criticalFacts(current, criticalPaths)),
+        critical: current && (await criticalFacts(current, criticalPaths, firstFailedHead)),
         evidence: current ? [evidenceOf(current.summary)] : [],
       };
     },
@@ -315,21 +396,30 @@ export function shipping({
       const change = await changeOf(itemId, traversalId, read);
       if (!change) throw new StorageRefusal("stale_revision", "the item has no finished change");
       const { headRevision, baseRevision, summary, mirrorPath } = change;
+      const target = await targetOf(change, read);
+      const texts = await rangeOf(
+        change,
+        target.expectedOldRevision,
+        recorded ? "effect.dispatch.v1" : "effect.propose.v1",
+      );
+      const { title, body } = recorded ?? pullRequestText(texts.commits);
+      const branch = branchOf(change.itemId);
       return {
         repo,
         // The project's own repository. What it may receive is decided by its visibility and its readers.
         destination: "inside",
-        branch: branchOf(change.itemId),
+        branch,
         headRevision,
         baseBranch: baseRef,
         baseRevision,
-        expectedOldRevision: null,
-        ...(await textsOf(change, recorded)),
+        ...target,
+        title,
+        body,
+        published: publishedChange(texts, change.ticket, { title, body, branch }),
         mergeMethod: "merge",
         requiredChecks: REQUIRED_CHECKS,
         labels: summary.labels,
         provenanceDigest: summary.diffDigest,
-        openPr: null,
         mirror: { path: mirrorPath, headSha: headRevision },
       };
     },

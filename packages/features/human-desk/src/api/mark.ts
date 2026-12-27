@@ -21,7 +21,7 @@ export async function markOf(read: Reads, { state, bundle }: Pick<StoredApproval
 /** Why the change is critical, in words. `quoted` keeps text from the change from passing for a line of the card. */
 export function hitLines({ mark }: Mark, quoted: (text: string) => string): string[] {
   return (mark?.hits ?? []).flatMap(({ rule, reason, subjects, subjectCount }) => [
-    `  ${rule}: ${reason}`,
+    rule === "changed_after_red_check" ? reason : `  ${rule}: ${reason}`,
     ...subjects.map((subject) => `    ${quoted(subject)}`),
     ...(subjectCount > subjects.length ? [`    and ${subjectCount - subjects.length} more`] : []),
   ]);

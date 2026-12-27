@@ -85,6 +85,7 @@ import { type Expansion, migrationPlan } from "../src/migrate.ts";
 import { openDirectory, openSetupRepositories } from "../src/provision.ts";
 import { authorities, declareForLiveProofOnly, recordAudit } from "../src/statements.ts";
 import { type TurnWrite, write } from "./kill-child.ts";
+import { openProject, startRun } from "./live-run.ts";
 import { rebuildFromLedger } from "./rebuild-items.ts";
 
 const [first, second] = aProjectPair();
@@ -3495,16 +3496,18 @@ test("step-up survives restart and refuses a regressing database clock", async (
   await assert.rejects(app.query("select snapshot from public.step_up_store"), { code: "42501" });
 });
 
-/** Queues the calls behind a held approval row in the given order, then lets them go. */
-async function raceOnApproval(
+/** Queues the calls behind a held approval or project label row in the given order, then lets them go. */
+async function raceAtDesk(
   owner: Client,
   projectId: string,
-  approvalId: string,
+  approvalId: string | null,
   calls: readonly (() => Promise<unknown>)[],
 ) {
   await owner.query("begin");
   await owner.query(`set local app.project_id='${projectId}'`);
-  await owner.query("select from public.approvals where approval_id=$1 for update", [approvalId]);
+  if (approvalId === null)
+    await owner.query("select from public.label_heads where project_id=$1 for update", [projectId]);
+  else await owner.query("select from public.approvals where approval_id=$1 for update", [approvalId]);
   const running = [];
   try {
     for (const call of calls) {
@@ -3512,7 +3515,7 @@ async function raceOnApproval(
       const waiting = "select count(*)::int as n from pg_locks where not granted";
       const deadline = Date.now() + 15_000;
       while ((await owner.query(waiting)).rows[0]?.n !== running.length)
-        assert.ok(Date.now() < deadline, "a racing call did not reach the approval");
+        assert.ok(Date.now() < deadline, "a racing call did not reach the lock");
     }
   } finally {
     await owner.query("commit");
@@ -3560,7 +3563,7 @@ test("approval storage locks in one order and lets one of two racing decisions w
     await write(issue);
     const close = () => write(async ({ area }) => ({ result: await area.close(id, "revoked") }));
     const answer = () => write(approve);
-    const [first, second] = await raceOnApproval(owner, p1, id, withdrawFirst ? [close, answer] : [answer, close]);
+    const [first, second] = await raceAtDesk(owner, p1, id, withdrawFirst ? [close, answer] : [answer, close]);
     assert.ok(first?.ok);
     if (withdrawFirst) assert.ok(!second?.ok && second?.error instanceof StorageRefusal);
     if (withdrawFirst && !second?.ok) assert.match(String(second?.error), /late_answer/);
@@ -3570,17 +3573,16 @@ test("approval storage locks in one order and lets one of two racing decisions w
   }
 });
 
-// Why: a return locks the item and then the labels, and an item's move the other way round. PostgreSQL ends one of two
-// that stop each other. The workflow repeats its move, but nobody types the owner's words a second time.
-test("a return and an item's move that stop each other are both kept", async (t) => {
+// A return and a move must queue on the labels before taking the item. Neither caller should have to retry.
+test("a return and an item's move take turns without a deadlock", async (t) => {
   const { client, owner, context } = await desk(t, "stuck-owner");
   const ctx = await context(p1);
   await owner.query(`set app.project_id='${p1}'`);
-  for (const [name, toState, ended, answer] of [
-    ["stuck-move", "stopping", "move", "denied"],
-    ["stuck-return", "paused", "return", "denied"],
+  for (const [name, toState, moveFirst, answer] of [
+    ["stuck-move", "stopping", false, "denied"],
+    ["stuck-return", "paused", true, "denied"],
     // The cancel is stored first, so the return comes too late, and the owner hears that.
-    ["stuck-late", "stopping", "return", "pending"],
+    ["stuck-late", "stopping", true, "pending"],
   ] as const) {
     const write = deskWrite(ctx, { ...client, sessionId: name });
     const scope = gateScope(name);
@@ -3594,29 +3596,22 @@ test("a return and an item's move that stop each other are both kept", async (t)
       await area.open({ scope, waiter: waitOf(name), bindingDigest });
       return { result: true };
     });
-    const held = Promise.withResolvers<void>();
-    const go = Promise.withResolvers<void>();
     let tries = 0;
-    const back = write(async ({ area, labelCursor }) => {
-      tries += 1;
-      await area.sendBack(
-        {
-          commandId: command(`back-${name}`),
-          approvalId: name,
-          expectedDigest: scope.scopeDigest,
-          decision: "deny",
-          citationRef: "words",
-        },
-        async () => true,
-      );
-      held.resolve();
-      await go.promise;
-      return { result: await labelCursor() };
-    }).then(ok, err<unknown>);
-    await Promise.race([
-      held.promise,
-      back.then((end) => assert.fail(`${name}: the return ended early: ${end.ok ? "ok" : end.error}`)),
-    ]);
+    const back = () =>
+      write(async ({ area, labelCursor }) => {
+        tries += 1;
+        await area.sendBack(
+          {
+            commandId: command(`back-${name}`),
+            approvalId: name,
+            expectedDigest: scope.scopeDigest,
+            decision: "deny",
+            citationRef: "words",
+          },
+          async () => true,
+        );
+        return { result: await labelCursor() };
+      });
     const move = () => {
       const fact = { ...observation, eventId: `moved-${name}` };
       const request = { projectId: ctx.projectId, itemId, workflowId: `wi/${itemId}`, effectSeq: 1 };
@@ -3627,31 +3622,12 @@ test("a return and an item's move that stop each other are both kept", async (t)
           : { causation: observation.causation };
       return recordItemTransition(ctx, { ...request, ...source, fromState: "running", toState }, {}, fact);
     };
-    const moving = outside(move).then(ok, err<unknown>);
-    let early = "still running";
-    void moving.then((end) => {
-      early = end.ok ? "stored" : String(end.error);
-    });
-    try {
-      const deadline = Date.now() + 15_000;
-      while (!(await owner.query("select from pg_locks where not granted")).rows.length)
-        assert.ok(Date.now() < deadline, `${name}: the move did not wait for the return, but is ${early}`);
-      // Each side looks for a circle once, a second after its own wait began, and the one that finds it is ended. So the
-      // return begins to wait half a second before the move looks, or half a second after.
-      await setTimeout(ended === "return" ? 1500 : 500);
-    } finally {
-      // Otherwise a failure leaves the return open, and the pool never closes.
-      go.resolve();
-    }
-    const [returned, moved] = await Promise.all([back, moving]);
-    assert.equal(tries, ended === "return" ? 2 : 1, name);
-    assert.equal(moved.ok, ended === "return", name);
-    if (!moved.ok) {
-      assert.ok(moved.error instanceof TransactionError && moved.error.code === "conflict");
-      await move();
-    }
-    assert.equal(returned.ok, answer === "denied", name);
-    if (!returned.ok) assert.match(String(returned.error), /stale_revision/);
+    const results = await raceAtDesk(owner, p1, null, moveFirst ? [move, back] : [back, move]);
+    const [returned, moved] = moveFirst ? results.reverse() : results;
+    assert.equal(tries, 1, name);
+    assert.ok(moved?.ok, name);
+    assert.equal(returned?.ok, answer === "denied", name);
+    if (returned && !returned.ok) assert.match(String(returned.error), /stale_revision/);
     assert.equal((await readItem(ctx, itemId))?.status, toState);
     assert.equal((await readApproval(ctx, name))?.state.tag, answer);
     const { rows } = await owner.query("select from public.ship_records where kind='sent_back' and subject_id=$1", [
@@ -3940,12 +3916,7 @@ test("approval reservations serialize per step and settle only on definite resul
     await desk(approve);
     const close = () => desk(async ({ area }) => ({ result: await area.close(approvalId, "item_cancelled") }));
     const take = () => reserve("first", false, racing);
-    const [first, second] = await raceOnApproval(
-      owner,
-      project,
-      approvalId,
-      withdrawFirst ? [close, take] : [take, close],
-    );
+    const [first, second] = await raceAtDesk(owner, project, approvalId, withdrawFirst ? [close, take] : [take, close]);
     assert.ok(first?.ok);
     if (withdrawFirst) assert.ok(!second?.ok && /invocation_conflict/.test(String(second?.error)));
     else assert.ok(second?.ok);
@@ -4668,6 +4639,28 @@ test("the end of a lost item withdraws its open approvals and signals nobody", a
 });
 
 // Session and channel storage
+
+// Under read committed, a second query could see a different return history for the same turn.
+test("a turn reads owner and automatic returns in one statement", async (t) => {
+  const project = await openProject(t);
+  const { itemId, logicalTurn, fence, assignmentId } = await startRun(project, "returns");
+  await keepShipRecord(project.context, "sent_back", "owner", async () => ({
+    subjectId: itemId,
+    body: { approvalId: "owner", number: 1, citationRef: "note" },
+  }));
+  await keepShipRecord(project.context, "automatic_return", "check", async () => ({
+    subjectId: itemId,
+    body: { approvalId: "check", number: 2, itemId, assignmentId, artifactId: "finding", digest: digest("check") },
+  }));
+  const queries = t.mock.method(Client.prototype, "query");
+  const sources = await session.readTurnSources(project.context, { logicalTurn, fence });
+  const reads = queries.mock.calls.filter(({ arguments: [query] }) =>
+    /ship_records/.test(typeof query === "string" ? query : query.text),
+  );
+  assert.equal(reads.length, 1);
+  assert.equal(sources.sentBack?.[0]?.citationRef, "note");
+  assert.equal(sources.returns?.[1]?.automatic?.artifactId, "finding");
+});
 
 async function setupRun(t: TestContext, name: string, projectId = p1) {
   const { db, owner } = await repositories(t);

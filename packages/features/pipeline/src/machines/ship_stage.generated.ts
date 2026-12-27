@@ -95,6 +95,7 @@ export type ShipStageTransitionId =
   | "dispatching.all_steps_verified.recording"
   | "awaiting_ci.wait_ended.dispatching"
   | "dispatching.wait_exhausted.escalated"
+  | "reassessing.sent_back.finding"
   | "reassessing.ci_failed.finding"
   | "reassessing.target_moved.finding"
   | "reassessing.denial_stands.escalated"
@@ -248,6 +249,9 @@ export function shipStageStep(
     case "reassessing":
       if (type === "runtime_revoked") {
         return { id: "reassessing.runtime_revoked.planning", to: "planning" };
+      }
+      if (type === "sent_back") {
+        return { id: "reassessing.sent_back.finding", to: "finding" };
       }
       if (type === "ci_failed") {
         return { id: "reassessing.ci_failed.finding", to: "finding" };

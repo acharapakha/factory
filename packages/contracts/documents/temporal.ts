@@ -185,6 +185,8 @@ import type { ItemExtensionRequest } from "../generated/types/settings/ItemExten
 import type { SettingsSnapshotActivatedEvent } from "../generated/types/settings/SettingsSnapshotActivatedEvent.ts";
 import type { SettingsSnapshotRequest } from "../generated/types/settings/SettingsSnapshotRequest.ts";
 import type { SettingsSnapshotResult } from "../generated/types/settings/SettingsSnapshotResult.ts";
+import type { AutomaticReturn } from "../generated/types/ship/AutomaticReturn.ts";
+import type { AutomaticReturnRequest } from "../generated/types/ship/AutomaticReturnRequest.ts";
 import type { BaseJoin } from "../generated/types/ship/BaseJoin.ts";
 import type { BaseJoinRequest } from "../generated/types/ship/BaseJoinRequest.ts";
 import type { GateAssessmentInput } from "../generated/types/ship/GateAssessmentInput.ts";
@@ -219,6 +221,7 @@ export const activityNames = [
   "gate.joinBase.v1",
   "gate.planShip.v1",
   "gate.recordAccepted.v1",
+  "gate.returnCi.v1",
   "humanDesk.checkInQuestion.v1",
   "humanDesk.notifyStep.v1",
   "humanDesk.observeStep.v1",
@@ -319,6 +322,7 @@ export const activities = {
   "gate.joinBase.v1": { kind: "activity", name: "gate.joinBase.v1", execution: "control" } as const,
   "gate.planShip.v1": { kind: "activity", name: "gate.planShip.v1", execution: "control" } as const,
   "gate.recordAccepted.v1": { kind: "activity", name: "gate.recordAccepted.v1", execution: "control" } as const,
+  "gate.returnCi.v1": { kind: "activity", name: "gate.returnCi.v1", execution: "control" } as const,
   "humanDesk.checkInQuestion.v1": {
     kind: "activity",
     name: "humanDesk.checkInQuestion.v1",
@@ -484,6 +488,7 @@ export interface AllActivities {
   readonly "gate.joinBase.v1": (input: BaseJoinRequest) => Promise<BaseJoin>;
   readonly "gate.planShip.v1": (input: StageRequest) => Promise<ShipPlan>;
   readonly "gate.recordAccepted.v1": (input: RecordAcceptedInput) => Promise<AcceptedRevision>;
+  readonly "gate.returnCi.v1": (input: AutomaticReturnRequest) => Promise<AutomaticReturn>;
   readonly "humanDesk.checkInQuestion.v1": (input: CheckInQuestionRequest) => Promise<CheckInQuestionReceipt>;
   readonly "humanDesk.notifyStep.v1": (input: StepNotificationRequest) => Promise<StepNotificationReceipt>;
   readonly "humanDesk.observeStep.v1": (input: HumanStepObservationRequest) => Promise<ExternalObservation>;

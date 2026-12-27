@@ -51,6 +51,7 @@ test("no package entry opens a transaction", () => {
     "readActiveRelease",
     "readApproval",
     "readApprovalChallenge",
+    "readApprovalResult",
     "readBinding",
     "readCapacityPools",
     "readChangeSummary",

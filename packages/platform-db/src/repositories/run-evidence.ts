@@ -8,14 +8,15 @@ import {
 } from "@acharapakha/factory-contracts/digest";
 import type { ProjectContext } from "../bindings.ts";
 import { StorageRefusal } from "../errors.ts";
+import { launchOf } from "../statements/assemblies.ts";
 import { binding, labelSources } from "../statements/channel.ts";
 import { byItem } from "../statements/citations.ts";
 import * as items from "../statements/items.ts";
 import * as sql from "../statements/run-evidence.ts";
-import { sentBack } from "../statements/ship.ts";
+import * as ship from "../statements/ship.ts";
 import type { Tx } from "../transaction.ts";
 import { recordActivityWith, repository } from "./activity.ts";
-import { raise } from "./evidence.ts";
+import { type Artifact, raise } from "./evidence.ts";
 import { conflict, invalid, superseded } from "./refusal.ts";
 import { assertFence, execution, json, key, reserved } from "./runs.ts";
 
@@ -115,9 +116,7 @@ export function readRunEvidence<T>(
 }
 
 const activity = recordActivityWith((tx, project) => ({
-  async hasRoom(itemId: C.ItemId) {
-    if (!(await contentWithin(tx, itemId, maxItemEvidence - 1))) invalid("the item has too many records");
-  },
+  itemText: (value: ItemText, cursor: number) => itemText(tx, value, cursor),
   async open(ctx: ProjectContext, turn: C.LogicalTurn, fence: C.Fence, most = maxItemEvidence, check?: Check) {
     await reserved(tx, project, turn, fence, { shared: true });
     const stored = await evidence(ctx, tx, fence.runId, check, most - 1);
@@ -238,7 +237,16 @@ export async function readTurnSources(ctx: ProjectContext, input: C.BatchRequest
     const stored = await evidence(ctx, tx, fence.runId);
     const [earlierPasses] = await tx.query(sql.earlierPasses, fence.runId);
     if (earlierPasses === undefined) throw new Error("Missing pass count");
-    return { evidence: stored, earlierPasses, sentBack: await tx.query(sentBack, stored.run.itemId) };
+    const [launch] = await tx.query(launchOf, ...execution(fence));
+    if (!launch) invalid("Missing launch for turn");
+    const reviewing = launch.review !== undefined;
+    const history = await tx.query(ship.returns, stored.run.itemId);
+    const sentBack = history.flatMap(({ kind, body }) => (kind === "sent_back" ? [ship.ownerReturn(body)] : []));
+    const returns = history.map(({ kind, number, body }) => {
+      const stored: Partial<Record<keyof ship.AutomaticReturnRecord, unknown>> = body;
+      return { kind, number, automatic: !reviewing && kind === "automatic_return" ? stored : undefined };
+    });
+    return { evidence: stored, earlierPasses, sentBack, returns, reviewing };
   });
 }
 
@@ -291,23 +299,17 @@ export async function recordTurnObjective(
   return { objectiveRef: stored.objectiveRef, digest: stored.digest };
 }
 
-/**
- * Registers text an item's turns are built from. `ticket_objective` is the ticket as intake quoted it.
- * `stage_finding` says why the stage behind `sourceObjectId`, an assignment, was sent back. The caller first puts
- * the bytes in the project's file store.
- */
-export async function recordItemText(
-  ctx: ProjectContext,
-  identity: { workflowId: string; effectSeq: number },
-  value: {
-    kind: "ticket_objective" | "stage_finding";
-    itemId: C.ItemId;
-    artifactId: string;
-    digest: C.Digest;
-    size: number;
-    provenance: C.Provenance;
-  },
-): Promise<string> {
+interface ItemText {
+  kind: "ticket_objective" | "stage_finding";
+  itemId: C.ItemId;
+  artifactId: string;
+  digest: C.Digest;
+  size: number;
+  provenance: C.Provenance;
+}
+
+/** Register in the caller's batch, with the project labels held for the evidence count. */
+export async function itemText(tx: Tx, value: ItemText, cursor: number): Promise<Artifact> {
   const { kind, itemId, provenance, ...text } = structuredClone(value);
   const { labels } = provenance;
   if (
@@ -317,29 +319,38 @@ export async function recordItemText(
   )
     invalid("item text");
   const aggregate = { kind: "item", id: itemId };
+  if (!(await contentWithin(tx, itemId, maxItemEvidence - 1))) invalid("the item has too many records");
+  return {
+    ...text,
+    contexts: [aggregate],
+    aggregate,
+    labels,
+    provenance,
+    inputs: [],
+    mediaKind: kind,
+    storageRef: text.digest,
+    labelCursor: cursor,
+  };
+}
+
+/**
+ * Registers text an item's turns are built from. `ticket_objective` is the ticket as intake quoted it.
+ * `stage_finding` says why the stage behind `sourceObjectId`, an assignment, was sent back. The caller first puts
+ * the bytes in the project's file store.
+ */
+export async function recordItemText(
+  ctx: ProjectContext,
+  identity: { workflowId: string; effectSeq: number },
+  value: ItemText,
+): Promise<string> {
+  const text = structuredClone(value);
   await activity(
     ctx,
-    { ...identity, operation: `messaging.${kind}.v1`, input: json({ kind, itemId, provenance, ...text }) },
-    async ({ area, labelCursor }) => {
-      const cursor = await labelCursor();
-      await area.hasRoom(itemId);
-      return {
-        result: text.artifactId,
-        artifacts: [
-          {
-            ...text,
-            contexts: [aggregate],
-            aggregate,
-            labels,
-            provenance,
-            inputs: [],
-            mediaKind: kind,
-            storageRef: text.digest,
-            labelCursor: cursor,
-          },
-        ],
-      };
-    },
+    { ...identity, operation: `messaging.${text.kind}.v1`, input: json(text) },
+    async ({ area, labelCursor }) => ({
+      result: text.artifactId,
+      artifacts: [await area.itemText(text, await labelCursor())],
+    }),
   );
   return text.artifactId;
 }

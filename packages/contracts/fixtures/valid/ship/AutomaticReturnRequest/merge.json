@@ -1,0 +1,12 @@
+{
+  "value": {
+    "projectId": "proj-1",
+    "itemId": "item-1",
+    "traversalId": "trv-1",
+    "stageId": "ship",
+    "requestId": "req-1",
+    "approvalId": "approval-1",
+    "operationId": "operation-1",
+    "dispatchAttemptId": "attempt-1"
+  }
+}

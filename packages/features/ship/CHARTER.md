@@ -7,7 +7,8 @@ imports: []
 external:
   - name: "@temporalio/activity"
     verdict: direct
-    reason: heartbeats of a join, which can take minutes
+    reason: Join heartbeats and the remaining attempts to read a check log
+  - { name: "@temporalio/testing", verdict: direct, dev: true, reason: Activity retries in the check log tests }
 entries: ["./activities"]
 tables:
   owns: [ship_records]
@@ -18,6 +19,7 @@ activities:
     - gate.joinBase.v1
     - gate.planShip.v1
     - gate.recordAccepted.v1
+    - gate.returnCi.v1
 ---
 
 # feature-ship (feature)
@@ -33,7 +35,7 @@ The broker renders and dispatches steps and checks their conditions again before
 
 ## Interface
 
-`./activities` exports `shipActivities(store, host)` and the storage types.
+`./activities` exports `shipActivities(store, host, ci?)` and the storage types.
 `shipStore(context, { source, join, facts, shipment })` is the store on the project's database.
 The app resolves the source and the remaining facts through the `read` it receives, and passes
 the broker's `readShipment` as `shipment`. The gate reads all of them on one snapshot.
@@ -43,7 +45,8 @@ a given item and traversal. It answers false on a miss and throws when storage f
 - `gate.planShip.v1` resolves a stage request to a push, a pull request creation or update,
   and a merge. The store pins the first answer per project and request, including the
   source behind the opaque target references. A missing head raises `stale_revision`.
-- `gate.joinBase.v1` joins the finished change with a target branch that moved before the push. The app
+- `gate.joinBase.v1` joins the finished change with a target branch that moved before the push. After an automatic
+  return the app refuses before a join starts, so the store writes no join record. Otherwise the app
   makes the commit after the reads; the store keeps the first result per number, with the summary of the
   joined commit. A second request with a used number is refused as `IDEMPOTENCY_CONFLICT`. An item that the owner
   stopped meanwhile keeps its join for the resume. `lastJoin(read, { itemId, traversalId })` gives the commit that ships instead of the finished one.
@@ -55,7 +58,9 @@ a given item and traversal. It answers false on a miss and throws when storage f
   scope for owner review. The stored findings name unresolved inputs. With the scope it
   stores whether the change is critical, by the rules of `domain/policy`, and the evidence
   that the approval covers names that mark. Once the owner sent a change of the item back, every
-  later one is critical (`sent_back`). A changed file that the rules did not see leaves
+  later one is critical (`sent_back`). After an automatic return, the gate asks the app to compare
+  the new head with the first failed head. A missing comparison prevents approval. The first hit
+  is `changed_after_red_check` even if the trees match. A changed file that the rules did not see leaves
   the inputs unresolved. `contentMatters` tells the app which files need their texts.
   The record also says whether the work type can take the change back (`mayReturn`, from the
   app). The desk offers that way only then.
@@ -63,6 +68,11 @@ a given item and traversal. It answers false on a miss and throws when storage f
   labels from the approved change and accepted first parent. An approval that a cancel
   voided still counts for the complete operation it was used for: the merge was sent before
   the cancel. Any other voided approval is refused.
+- `gate.returnCi.v1` checks the broker's denied merge and classifies the failed job against its
+  result on the pinned base. The worker supplies `CiReturns` to read the scanned log and commit
+  the finding for the writer. A failed read can retry. Only the last attempt records an unavailable
+  log. A repeat gets the first stored answer. Only a reference and ordinal or a
+  fixed refusal cross the activity boundary. Without this binding the gate answers `ci_evidence_unsupported`.
 
 ## State
 

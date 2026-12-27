@@ -9,7 +9,10 @@ export const approvalPending = (state: WorkItemSnapshot) => state.approval?.stat
  * A repository with its broker and gate. A test commits to it and moves its base; `ci` is what each ask for the
  * merge finds, the last one for good. An attempt has one answer, `lose` drops that many answers of a step.
  */
-export const codeHost = (ci: readonly ("pending" | "green" | "red")[], lose: Record<string, number> = {}) => {
+export const codeHost = (
+  ci: readonly ("pending" | "green" | "red" | "refused")[],
+  lose: Record<string, number> = {},
+) => {
   const host = { head: 1, base: 1, sent: [] as string[], checks: [...ci], lose };
   const answers = new Map<string, "observed" | "proposed" | "denied">();
   const approvals = new Map<string, string>();
@@ -22,6 +25,7 @@ export const codeHost = (ci: readonly ("pending" | "green" | "red")[], lose: Rec
       return "denied";
     }
     const check = host.checks.length > 1 ? host.checks.shift() : host.checks[0];
+    if (check === "refused") return "denied";
     if (check === "red") denied.set(operationKey, "ci_failed");
     return check === "pending" ? "proposed" : check === "red" ? "denied" : "observed";
   };
@@ -46,7 +50,8 @@ export const codeHost = (ci: readonly ("pending" | "green" | "red")[], lose: Rec
         host.lose[stepId] = (host.lose[stepId] ?? 0) - 1;
         throw new Error("connection lost");
       }
-      return { operationId, stepId, receiptState, observationRefs: [] };
+      const red = stepId === "merge" && receiptState === "denied" && denied.get(operationKey) === "ci_failed";
+      return { operationId, stepId, receiptState, observationRefs: [], ...(red && { recoveryRef: "ci_failed" }) };
     },
     "effect.probe.v1": async ({ stepId }) => {
       probes += 1;

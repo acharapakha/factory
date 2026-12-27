@@ -1,0 +1,4 @@
+{
+  "value": { "variant": "ineligible", "reason": "ci_evidence_changed", "extract": "step output" },
+  "rejectedBy": "schema"
+}

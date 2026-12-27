@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { approvalScopeDigest, digest, stepScopeDigest } from "@acharapakha/factory-contracts/digest";
+import { approvalScopeDigest, digest, type JsonValue, stepScopeDigest } from "@acharapakha/factory-contracts/digest";
 import { type ChecksSummary, host_unreadable } from "@acharapakha/factory-ports/code-host";
-import { brokerActivities } from "../src/activities/index.ts";
+import { brokerActivities, readFailedMerge } from "../src/activities/index.ts";
 import { base, fixture, head, old } from "./fakes.ts";
 
 // A single owner decision must cover the exact rendered change through a verified merge.
@@ -66,12 +66,20 @@ test("push, open, wait, merge and verify with one invocation per step", async ()
 // Updating an open PR must protect both the old branch tip and the previous PR text.
 test("a second pass updates the numbered PR under its previous digest", async () => {
   const f = fixture(true);
-  await f.ready();
   const previous = f.remote.bodyDigest;
+  await f.ready();
   f.host.openPr = async () => {
     throw new Error("must update the previous PR");
   };
   await f.send("push");
+  f.remote.prHead = old;
+  assert.partialDeepStrictEqual(await f.dispatch(f.request("pr")), {
+    receiptState: "proposed",
+    recoveryRef: "host_unreadable",
+  });
+  assert.equal(f.store.grant?.state.tag, "approved");
+  assert.equal(f.sends.length, 1);
+  f.remote.prHead = head;
   await f.send("pr");
   const [push, pr] = f.sends;
   assert.ok(push && "expectedOldSha" in push && push.expectedOldSha === old);
@@ -82,6 +90,78 @@ test("a second pass updates the numbered PR under its previous digest", async ()
       pr.expectedPreviousRepresentationDigest === previous,
   );
   assert.equal(f.store.op.verifiedPrNumber, 7);
+});
+
+test("a lagging pull request cannot hide a moved branch or an edit", async () => {
+  for (const change of [{ ref: base }, { bodyDigest: digest("edited") }]) {
+    const f = fixture(true);
+    await f.ready();
+    await f.send("push");
+    f.remote.prHead = old;
+    assert.equal((await f.dispatch(f.request("pr"))).receiptState, "proposed");
+    Object.assign(f.remote, change);
+    assert.equal((await f.dispatch(f.request("pr"))).receiptState, "denied");
+    assert.equal(f.store.grant?.state.tag, "voided");
+    assert.equal(f.sends.length, 1);
+  }
+});
+
+// A change since the failed check must not become the text a new approval lets the worker overwrite.
+test("every observation of the returned pull request must still match when proposing its update", async () => {
+  for (const action of ["git_push", "update_pr", "merge"]) {
+    const f = fixture(true);
+    const read = f.host.liveFacts;
+    f.host.liveFacts = async (target) => {
+      const result = await read(target);
+      if (target.effectClass !== action) return result;
+      assert.ok(result.ok && result.value.pr_state.status === "known");
+      const pr = { ...result.value.pr_state.pr, representationDigest: digest("edited") };
+      return { ok: true, value: { ...result.value, pr_state: { status: "known", pr } } };
+    };
+    await assert.rejects(f.propose(), /pr_representation_changed/);
+    assert.equal(f.store.operation, null);
+  }
+});
+
+// The gate needs a proposal to report a moved base, even if the pull request already shows the new commit.
+test("a refreshed pull request base reaches the gate and the live branch still stops the push", async () => {
+  const f = fixture(true);
+  f.remote.prBase = old;
+  assert.deepEqual((await f.propose()).permittedNextSteps, ["assess_gate"]);
+  f.store.approve();
+  f.remote.facts.base_ref = { status: "known", state: "present", sha: old };
+  const answer = await f.dispatch(f.request());
+  assert.deepEqual([answer.receiptState, answer.recoveryRef], ["denied", "base_moved"]);
+  assert.equal(f.sends.length, 0);
+});
+
+// Neither the old branch tip nor the previous text can be learned from the pull request being replaced.
+test("an update needs both the recorded lease and a valid previous digest", async () => {
+  for (const missing of ["lease", "digest", "malformed", "no PR"]) {
+    const f = fixture(missing !== "no PR");
+    const { source } = f.store;
+    if (missing === "lease") source.expectedOldRevision = null;
+    if (missing === "digest") delete source.expectedPreviousRepresentationDigest;
+    if (missing === "malformed") source.expectedPreviousRepresentationDigest = "sha256:bad";
+    if (missing === "no PR") source.expectedPreviousRepresentationDigest = f.remote.bodyDigest;
+    await assert.rejects(f.propose(), /invalid_target/, missing);
+    assert.equal(f.store.operation, null);
+  }
+});
+
+// Converting the pull request to a draft withdraws it even between approval and either write.
+test("a draft stops the proposal, push and update of a returned pull request", async () => {
+  const draft = fixture(true);
+  draft.remote.draft = true;
+  await assert.rejects(draft.propose(), /pr_representation_changed/);
+  for (const step of ["push", "pr"]) {
+    const f = fixture(true);
+    await f.ready();
+    if (step === "pr") await f.send("push");
+    f.remote.draft = true;
+    assert.equal((await f.dispatch(f.request(step))).receiptState, "denied");
+    assert.equal(f.sends.length, step === "pr" ? 1 : 0);
+  }
 });
 
 // A command replay must refresh facts without allowing a change of intent or a second operation.
@@ -511,20 +591,158 @@ test("a merge that the broker denies itself says why", async () => {
   }
 });
 
-// Why: the connector can see the failure when its time is already over. Its refusal has to say so as well.
-test("a check that fails too late just before the merge is named by the denial", async () => {
-  const f = await atMerge();
-  const ask = mergeAsker(f);
-  assert.deepEqual(await ask(0, "failed"), red);
-  f.host.mergePr = async () => {
-    f.remote.ci = "failed";
-    return {
-      ok: false,
-      error: { kind: "precondition_failed", reason: "ci_not_green_on_head", expected: "green", actual: "failed" },
-    };
-  };
-  assert.deepEqual(await ask(31, "green"), redForGood);
+const proofRequest = (operationId: string, dispatchAttemptId: string) => ({
+  projectId: "project",
+  itemId: "item",
+  traversalId: "pass",
+  operationId,
+  approvalId: "approval",
+  dispatchAttemptId,
 });
+
+// The writing pass needs the exact check identity. A waiting answer, even with the same reason, proves nothing.
+test("only the final denial proves which checks failed on the approved pull request", async (t) => {
+  const f = await atMerge();
+  const waiting = f.request("merge");
+  f.remote.ci = "failed";
+  await f.dispatch(waiting);
+  f.time.value += minutes(30);
+  const request = f.request("merge");
+  const { checks } = checksOf({
+    overall: "failed",
+    entries: [{ ...passedCheck("test / unit"), checkRunId: 12, suiteId: 23, appId: 34, conclusion: "failure" }],
+    failedSuites: [{ id: 23, conclusion: "failure" }],
+  });
+  f.remote.facts.checks_on_head = { status: "known", checks };
+  assert.equal((await f.dispatch(request)).receiptState, "denied");
+  const key = proofRequest(request.operationId, request.dispatchAttemptId);
+  const { op } = f.store;
+  assert.deepEqual(readFailedMerge(op, key), {
+    repo: f.store.source.repo,
+    branch: "factory/item",
+    headRevision: head,
+    baseBranch: "main",
+    baseRevision: base,
+    prNumber: 7,
+    representationDigest: f.remote.bodyDigest,
+    checks,
+    observedAt: new Date(f.time.value).toISOString(),
+    publicVisibility: false,
+  });
+  assert.equal(f.store.grant?.rows.length, 2);
+  assert.equal(readFailedMerge(op, { ...key, dispatchAttemptId: waiting.dispatchAttemptId }), null);
+  for (const field of Object.keys(key)) assert.equal(readFailedMerge(op, { ...key, [field]: "other" }), null, field);
+  // A second ask after the end is denied too, but did not end the operation.
+  const again = f.request("merge");
+  await f.dispatch(again);
+  assert.equal(readFailedMerge(f.store.op, proofRequest(again.operationId, again.dispatchAttemptId)), null);
+  assert.ok(readFailedMerge(f.store.op, key));
+  assert.equal(readFailedMerge({ ...op, verifiedPrNumber: 8 }, key), null);
+  assert.equal(readFailedMerge({ ...op, source: { ...op.source, baseRevision: old } }, key), null);
+  assert.equal(readFailedMerge({ ...op, plan: { ...op.plan, tag: "needs_owner" } }, key), null);
+  const late = structuredClone(op);
+  const prior = late.attempts.find((a) => a.request.dispatchAttemptId === waiting.dispatchAttemptId);
+  assert.ok(prior);
+  Object.assign(prior, { receipt: { prNumber: 7, mergeCommitSha: old } });
+  assert.equal(readFailedMerge(late, key), null);
+  assert.equal(readFailedMerge({ ...op, redSince: new Date(f.time.value).toISOString() }, key), null);
+  for (const [field, value] of Object.entries({
+    state: "closed",
+    merged: true,
+    draft: true,
+    headSha: old,
+    operationKey: "other",
+  })) {
+    await t.test(`rejects a mismatched ${field}`, () => {
+      const copy = structuredClone(op);
+      const attempt = copy.attempts.at(-1);
+      assert.ok(attempt?.check && attempt.snapshot);
+      const { check, snapshot } = attempt;
+      const pull = snapshot.live?.pr_state;
+      assert.ok(pull?.status === "known" && snapshot.facts.checks);
+      Object.assign(field === "operationKey" ? check : pull.pr, { [field]: value });
+      // Keep the evidence consistent so only the wrong field can invalidate the proof.
+      const factsRevision = digest([copy.proposal.operationKey, request.stepId, snapshot.live as JsonValue]);
+      snapshot.facts.checks.evidenceRef = factsRevision;
+      check.destination.factsRevision = factsRevision;
+      assert.equal(readFailedMerge(copy, key), null);
+    });
+  }
+  for (const step of op.plan.steps) {
+    const steps = op.plan.steps.map((s) => (s === step ? { ...s, receipt: { ...s.receipt, tag: "uncertain" } } : s));
+    assert.equal(readFailedMerge({ ...op, plan: { ...op.plan, steps } }, key), null);
+  }
+});
+
+// A red check can appear between reservation and the write. Only a host refusal counts as a call.
+for (const [reason, attempts] of [
+  ["ci_not_green_on_head", 0],
+  ["host_refused_merge", 1],
+] as const) {
+  test(`a late failure after ${reason} releases the merge and replays its denial`, async () => {
+    const f = await atMerge();
+    assert.deepEqual(await mergeAsker(f)(0, "failed"), red);
+    f.time.value += minutes(31);
+    f.remote.ci = "green";
+    f.host.mergePr = async () => {
+      f.remote.ci = "failed";
+      return { ok: false, error: { kind: "precondition_failed", reason, expected: "green", actual: "failed" } };
+    };
+    const request = f.request("merge");
+    const denied = await f.dispatch(request);
+    assert.deepEqual([denied.receiptState, denied.recoveryRef], redForGood);
+    f.remote.ci = "green";
+    assert.deepEqual(await f.dispatch(request), denied);
+    const { op, grant } = f.store;
+    const key = proofRequest(request.operationId, request.dispatchAttemptId);
+    assert.equal(readFailedMerge(op, key)?.checks.overall, "failed");
+    assert.equal(op.plan.tag, "superseded_by_route");
+    assert.partialDeepStrictEqual(op.plan.steps.at(-1)?.receipt, { tag: "denied", cause: "condition_unmet", attempts });
+    assert.deepEqual(
+      grant?.rows.map((r) => r.state),
+      ["consumed", "consumed", "released"],
+    );
+    assert.equal(grant?.state.tag, "approved");
+    assert.partialDeepStrictEqual(op.attempts.at(-1), {
+      check: { result: "allowed" },
+      snapshot: { facts: { checks: { status: "green" } } },
+      refusal: { reason, snapshot: { facts: { checks: { status: "red" } } } },
+    });
+  });
+}
+
+// A failure at the same time as a change of authority cannot stand in for the reason the merge stopped.
+for (const change of ["audience", "approval", "source", "access", "policy", "head"] as const) {
+  test(`a late red check cannot explain a refusal after a change of ${change}`, async () => {
+    const f = await atMerge();
+    const ask = mergeAsker(f);
+    assert.deepEqual(await ask(0, "failed"), red);
+    f.host.mergePr = async () => {
+      f.remote.ci = "failed";
+      if (change === "audience")
+        f.remote.facts.repo_visibility = {
+          status: "known",
+          visibility: "public",
+          ownerType: "Organization",
+          defaultBranch: "main",
+        };
+      if (change === "approval" && f.store.grant) f.store.grant.bindingDigest = digest("changed");
+      if (change === "source") f.store.source.body = "Changed";
+      if (change === "access") f.store.access.revocationClear = false;
+      if (change === "policy") f.store.access.policyRevision = "new";
+      if (change === "head") f.remote.checksHead = old;
+      return {
+        ok: false,
+        error: { kind: "precondition_failed", reason: "ci_not_green_on_head", expected: "green", actual: "failed" },
+      };
+    };
+    const reason =
+      change === "access" ? "access_withdrawn" : change === "policy" ? "policy_changed" : "approval_outdated";
+    assert.deepEqual(await ask(31, "green"), ["denied", reason]);
+    assert.equal(f.store.grant?.rows.at(-1)?.state, "released");
+    assert.notEqual(f.store.op.plan.tag, "superseded_by_route");
+  });
+}
 
 // Why: an ask can lie in the queue while the worker is off. The owner was told that nothing is merged after that time.
 test("a step whose time is over isn't sent, and may be asked for again", async () => {
@@ -833,8 +1051,8 @@ test("a merge refused too often goes to the owner", async () => {
   assert.deepEqual(answers, ["proposed", "proposed", "denied"]);
 });
 
-// Why: the owner needs the failed check's name also when no attempt is left, and only the broker still knows it.
-test("the last refusal of a merge names the failed check", async () => {
+// Even a final red cannot send the change back once the receipt needs its owner.
+test("a third host refusal exhausts dispatch even with a failed check", async () => {
   const f = await atMerge();
   f.host.mergePr = async () => {
     f.remote.ci = "failed";
@@ -844,7 +1062,11 @@ test("the last refusal of a merge names the failed check", async () => {
     };
   };
   const ask = mergeAsker(f);
-  for (const answer of [red, red, redForGood]) assert.deepEqual(await ask(1, "green"), answer);
+  assert.deepEqual(await ask(0, "green"), red);
+  assert.deepEqual(await ask(1, "green"), red);
+  assert.deepEqual(await ask(31, "green"), ["denied", "ci_dispatch_exhausted"]);
+  assert.equal(f.store.op.plan.tag, "needs_owner");
+  assert.equal(f.store.grant?.rows.at(-1)?.state, "released");
 });
 
 // The connector's own refusals come before the call. Three hiccups must not use up what was never tried.
