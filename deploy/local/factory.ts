@@ -1172,9 +1172,14 @@ export async function up(
         boot.clear();
       },
       onReady: (without, off) => {
-        if (existsSync(join(at.home, "project-requests", "hold.json"))) {
-          using _command = onlyMaintenance(at);
-          clearAdditionHold(at);
+        // A hold that must stay closes the queue for additions. It is no reason to stop a factory that works.
+        try {
+          if (existsSync(join(at.home, "project-requests", "hold.json"))) {
+            using _command = onlyMaintenance(at);
+            clearAdditionHold(at);
+          }
+        } catch (error) {
+          say(`Project additions stay closed. ${error instanceof Error ? error.message : String(error)}`);
         }
         if (maintenance) cancelResume(at);
         if (maintenance && !off.includes("recovery check")) {
