@@ -40,6 +40,11 @@ test("a program that doesn't fit gets the advice for what was seen", () => {
 test("every work-type refusal has words for the owner", () => {
   for (const code of ["review_weakened", "unsupported_work_type"]) assert.notEqual(reasonText(code), code);
   assert.match(reasonText(`${WORK_TYPE_MISMATCH}:item-1`), /another work type.*item-1/);
-  for (const words of [reasonText, boardReasonText])
-    assert.match(words("work_type_release_mismatch"), /selected work type.*active release/);
+  const releaseMismatch = reasonText("work_type_release_mismatch");
+  assert.match(
+    releaseMismatch,
+    /open ticket finish or cancel it.*pnpm factory:up again.*activate the installed version/,
+  );
+  assert.doesNotMatch(releaseMismatch, /selected work type/);
+  assert.equal(boardReasonText("work_type_release_mismatch"), releaseMismatch);
 });

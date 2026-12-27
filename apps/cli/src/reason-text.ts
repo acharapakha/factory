@@ -178,7 +178,10 @@ const REASONS = new Map<string, string>([
   ["outside_project", "The ticket belongs to a team outside this project."],
   ["not_found", "The tracker has no such ticket."],
   ["ticket_too_large", "The ticket and its comments are too long."],
-  ["work_type_release_mismatch", "The service does not have the selected work type from the project's active release."],
+  [
+    "work_type_release_mismatch",
+    "Let any open ticket finish or cancel it. Then stop the factory and run pnpm factory:up again so setup can activate the installed version.",
+  ],
   ["review_weakened", "This work type weakens the review that the project requires for a change."],
   ["work_type_mismatch", "This ticket is already at work under another work type. Wait for its end or cancel it."],
   ["unsupported_work_type", "Choose a ticket type with or without a validator."],

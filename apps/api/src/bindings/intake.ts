@@ -81,6 +81,8 @@ export function intakeBindings({ db, servingBuild, source }: Options): readonly 
               if (open.ticket.identifier === ticketRef) return decline(`${WORK_TYPE_MISMATCH}:${open.itemId}`);
               // A renamed ticket keeps its source ID.
               const ticket = await readTicket(reader, project, ticketRef);
+              if (!ticket.ok && NO_ANSWER.includes(ticket.error))
+                throw new OperationProblem("POLICY_STORE_UNAVAILABLE");
               if (ticket.ok && ticket.value.id === open.record.sourceObject.sourceObjectId)
                 return decline(`${WORK_TYPE_MISMATCH}:${open.itemId}`);
             }

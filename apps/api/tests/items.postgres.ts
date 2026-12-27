@@ -30,6 +30,7 @@ import {
   recordTurnUsage,
   relayOnce,
   reserveTurn,
+  revokeRuntimeRelease,
 } from "@acharapakha/factory-platform-db";
 import { clean, now, openProject, startRun } from "@acharapakha/factory-platform-db/live-run";
 import { aFence, aLogicalTurn, aRelease, testRunRules } from "@acharapakha/factory-testkit";
@@ -1026,6 +1027,12 @@ test("a start picks a released work type without weakening review or changing an
   const strictId = strictDefault.resultingRef?.id;
   assert.ok(strictDefault.resultingRef?.kind === "item" && validateItemId(strictId));
   assert.equal((await readItemIntake(strict.context, strictId))?.workType, "ticket_with_review");
+  const readsBeforeTimeout = await strict.trackerReads();
+  const tryDowngrade = () => strict.start("retry-downgrade", "EX-4", "owner", "ticket_without_validation");
+  await assert.rejects(tryDowngrade(), problem("POLICY_STORE_UNAVAILABLE"));
+  assert.deepEqual((await tryDowngrade()).decline?.recovery, { variant: "ref", recoveryRef: "review_weakened" });
+  assert.equal(await strict.trackerReads(), readsBeforeTimeout + 2);
+
   assert.deepEqual((await strict.start("downgrade", "EX-1", "owner", "ticket_without_validation")).decline?.recovery, {
     variant: "ref",
     recoveryRef: "review_weakened",
@@ -1037,6 +1044,21 @@ test("a start picks a released work type without weakening review or changing an
       { variant: "ref", recoveryRef: `work_type_mismatch:${strictId}` },
     );
   assert.equal(await storedCount(strict.asOwner), 1);
+});
+
+// Why: matching the installed packs is insufficient once the active release has been revoked.
+test("a default start refuses a revoked active release before reading the tracker", async (t) => {
+  const { context, release, start, trackerReads } = await setup(t);
+  await revokeRuntimeRelease(
+    context,
+    { workflowId: "revoke", effectSeq: 0 },
+    { releaseId: release.releaseId, reason: "broken", revokedAt: new Date().toISOString() },
+  );
+  assert.deepEqual((await start("revoked-release")).decline?.recovery, {
+    variant: "ref",
+    recoveryRef: "work_type_release_mismatch",
+  });
+  assert.equal(await trackerReads(), 0);
 });
 
 // Why: activation must wait for a start that already checked its release and is still storing the intake.

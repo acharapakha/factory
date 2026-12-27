@@ -257,66 +257,19 @@ test("give each try a stable item ID", async () => {
     assert(!buildWorkItemStart(project, entry, ticket.value, n).ok);
 });
 
-const reviewed: WorkTypePackEntry = {
-  ...entry,
-  humanInteraction: "gated",
-  mergePolicy: "human_only",
-  definition: {
-    ...entry.definition,
-    typeId: "ticket_with_review",
-    stages: [{ stageId: "implement" }, { stageId: "review" }, { stageId: "ship" }],
-    edges: [
-      { edgeId: "review", from: "implement", onOutcome: "passed", to: { variant: "stage", stageId: "review" } },
-      { edgeId: "ship", from: "review", onOutcome: "passed", to: { variant: "stage", stageId: "ship" } },
-      { edgeId: "done", from: "ship", onOutcome: "passed", to: { variant: "terminate", outcomeId: "done" } },
-    ],
-  },
-  stageBindings: [
-    ...entry.stageBindings,
-    ...entry.stageBindings.map((binding) => ({ ...binding, stageId: "review", primaryRole: "validator" as const })),
-    ...entry.stageBindings.map((binding) => ({ ...binding, stageId: "ship", gates: ["ship_gate" as const] })),
-  ],
-};
-
-test("refuse a new work type that can finish successfully without review or shipping", () => {
-  const skippingShip: WorkTypePackEntry = {
-    ...reviewed,
-    definition: {
-      ...reviewed.definition,
-      typeId: "skips_shipping",
-      edges: [
-        { edgeId: "fast", from: "implement", onOutcome: "passed", to: { variant: "terminate", outcomeId: "done" } },
-        { edgeId: "review", from: "implement", onOutcome: "local_fix", to: { variant: "stage", stageId: "review" } },
-        ...reviewed.definition.edges.filter(({ from }) => from !== "implement"),
-      ],
-    },
-  };
-  assert.deepEqual(chooseWorkType("ticket_with_review", [reviewed, skippingShip], "skips_shipping"), {
+test("refuse a selected type outside the supported list, even if it is in the pack", () => {
+  assert.deepEqual(chooseWorkType("ticket_with_review", [entry], entry.definition.typeId), {
     ok: false,
     error: "unsupported_work_type",
   });
 });
 
-test("refuse a new work type whose escalation returns to the same stage", () => {
-  const loopsOnEscalation: WorkTypePackEntry = {
+test("refuse a project type outside the supported list, even with a supported selection", () => {
+  const ticket: WorkTypePackEntry = {
     ...entry,
-    definition: {
-      ...entry.definition,
-      typeId: "escalation_loop",
-      edges: [
-        ...entry.definition.edges,
-        {
-          edgeId: "retry",
-          from: "implement",
-          onOutcome: "escalated",
-          to: { variant: "stage", stageId: "implement" },
-          cap: 1,
-          onCap: "done",
-        },
-      ],
-    },
+    definition: { ...entry.definition, typeId: "ticket_without_validation" },
   };
-  assert.deepEqual(chooseWorkType("ticket_with_review", [reviewed, loopsOnEscalation], "escalation_loop"), {
+  assert.deepEqual(chooseWorkType(entry.definition.typeId, [entry, ticket], ticket.definition.typeId), {
     ok: false,
     error: "unsupported_work_type",
   });
