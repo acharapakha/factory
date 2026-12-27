@@ -6,9 +6,10 @@ owner: core
 imports: []
 external:
   - { name: "@temporalio/activity", verdict: direct, reason: a retry at the end of a settle time }
+  - { name: "@temporalio/testing", verdict: direct, dev: true, reason: Dispatch heartbeat tests }
 entries: ["./activities", "./api"]
 activities:
-  imports: [contracts, kernel, domain-effects, domain-policy, platform-db, ports/code-host]
+  imports: [contracts, kernel, domain-effects, domain-policy, platform-db, platform-temporal, ports/code-host]
   implements:
     - effect.dispatch.v1
     - effect.probe.v1
@@ -43,7 +44,7 @@ allowed the call. A merge that runs out of attempts ends with `ci_dispatch_exhau
 waits for, after a failed check also until when. It reads the broker's own calls and probes, never the title or text of the change.
 
 - `effect.propose.v1` records a plan and refreshes facts while planned. Only gate assessment may follow.
-- `effect.dispatch.v1` checks one approved step and commits its reservation before calling the host. A push whose
+- `effect.dispatch.v1` sends heartbeats while it checks one approved step, commits its reservation and calls the host. A push whose
   approved lease and head are the same can succeed by reading that exact branch and commit without writing.
 - `effect.probe.v1` checks the recorded target. A matching observation verifies a reported success.
 - `effect.reconcile.v1` verifies an uncertain call using the broker's own matching probe evidence.
