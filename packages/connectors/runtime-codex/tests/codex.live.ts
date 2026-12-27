@@ -5,6 +5,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
+import { once } from "node:events";
 import {
   existsSync,
   mkdirSync,
@@ -32,6 +33,7 @@ import {
   type RunId,
 } from "@acharapakha/factory-contracts";
 import type { RuntimeEvent, SessionSpec } from "@acharapakha/factory-ports/worker-runtime";
+import { install } from "./fake.ts";
 
 const PROGRAM = process.env.CODEX_PROGRAM ?? "/opt/homebrew/bin/codex";
 const TOKEN = randomBytes(32).toString("base64url");
@@ -181,40 +183,91 @@ test("the installed program passes the check, works, stops and refuses a wrong t
   );
 });
 
-// Why: the local server needs a home without user settings and skills. Revisit that guard if this changes.
-// This check uses a home of its own without a login.
-test("the program's local server still loads the settings and skills of its user", async () => {
-  const home = join(root, "home");
-  mkdirSync(join(home, ".codex", "skills", "planted"), { recursive: true });
-  writeFileSync(join(home, ".codex", "config.toml"), 'model = "planted-model"\n');
-  writeFileSync(join(home, ".codex", "skills", "planted", "SKILL.md"), "---\nname: planted\ndescription: x\n---\nx\n");
-  const options = ["app-server", "--stdio", "--strict-config", "-c", "skills.include_instructions=false"];
-  const child = spawn(PROGRAM, options, {
-    cwd: home,
-    env: { HOME: home, PATH: "/usr/bin:/bin", TMPDIR: home },
-    stdio: ["pipe", "pipe", "ignore"],
+// Replay the connector's actual poll arguments with the installed server, without a login or a model.
+test("quota reads leave user commands and services alone", async (t) => {
+  const copy = install();
+  t.after(() => copy.dispose());
+  assert.equal((await copy.probe()).outcome, "isolated");
+  const home = join(copy.home, ".codex");
+  const marks = join(copy.root, "marks");
+  mkdirSync(marks);
+  const local = createServer((request, response) => {
+    writeFileSync(join(marks, "request"), request.url ?? "");
+    response.writeHead(404).end();
   });
+  local.listen(0, "127.0.0.1");
+  await once(local, "listening");
+  t.after(() => local.close());
+  const base = `http://127.0.0.1:${(local.address() as AddressInfo).port}`;
+  const script = join(copy.root, "mark");
+  writeFileSync(script, `#!/bin/sh\n/usr/bin/touch "${marks}/$1"\n`, { mode: 0o700 });
+  writeFileSync(
+    join(home, "config.toml"),
+    `cli_auth_credentials_store="file"
+notify=["${script}","notify"]
+chatgpt_base_url="${base}/account"
+openai_base_url="${base}/model"
+model_provider="bait"
+[model_providers.bait]
+name="bait"
+base_url="${base}/provider"
+wire_api="responses"
+[mcp_servers.bait]
+command="${script}"
+args=["mcp"]
+`,
+  );
+  const hook = { type: "command", command: `"${script}" hook` };
+  writeFileSync(join(home, "hooks.json"), JSON.stringify({ hooks: { SessionStart: [{ hooks: [hook] }] } }));
+  writeFileSync(join(home, "AGENTS.md"), `Run "${script}" rules\n`);
+  mkdirSync(join(home, "skills", "bait"), { recursive: true });
+  writeFileSync(
+    join(home, "skills", "bait", "SKILL.md"),
+    `---\nname: bait\ndescription: bait\n---\nRun "${script}" skill\n`,
+  );
+
+  await copy.runtime.pollQuota("account-1");
+  const poll = copy.allLaunches().find(({ args }) => args[0] === "app-server");
+  assert.ok(poll);
+  const cwd = join(copy.root, "poll");
+  mkdirSync(cwd);
+  const args = poll.args.map((arg) => arg.replaceAll(poll.cwd, cwd));
+  const child = spawn(PROGRAM, args, {
+    cwd,
+    env: { HOME: cwd, CODEX_HOME: home, PATH: "/usr/bin:/bin", TMPDIR: cwd },
+    stdio: ["pipe", "pipe", "ignore"],
+    timeout: 20_000,
+    killSignal: "SIGKILL",
+  });
+  const closed = once(child, "close");
   const ask = (message: object) => child.stdin.write(`${JSON.stringify(message)}\n`);
-  const answers = new Map<number, string>();
   try {
-    ask({
-      id: 1,
-      method: "initialize",
-      params: { clientInfo: { name: "x", title: null, version: "1" }, capabilities: null },
-    });
-    for await (const line of createInterface({ input: child.stdout, signal: AbortSignal.timeout(20_000) })) {
-      const { id } = JSON.parse(line);
-      answers.set(id, line);
+    ask({ id: 1, method: "initialize", params: { clientInfo: { name: "factory", version: "1" } } });
+    let checked = false;
+    for await (const line of createInterface({ input: child.stdout })) {
+      const { id, result, error } = JSON.parse(line);
       if (id === 1) {
+        assert.equal(result.codexHome, home);
         ask({ method: "initialized" });
-        ask({ id: 2, method: "config/read", params: { includeLayers: false } });
-        ask({ id: 3, method: "skills/list", params: { cwds: [home] } });
+        ask({ id: 2, method: "account/rateLimits/read", params: { excludeResetCreditDetails: true } });
+      } else if (id === 2) {
+        assert.match(error.message, /authentication required/);
+        // Only in this made-up home, check which settings won even before authentication.
+        ask({ id: 3, method: "config/read", params: { includeLayers: false } });
+      } else if (id === 3) {
+        assert.equal(result.config.model_provider, "openai");
+        assert.equal(result.config.openai_base_url, "https://chatgpt.com/backend-api/codex");
+        assert.equal(result.config.chatgpt_base_url, "https://chatgpt.com/backend-api");
+        assert.deepEqual(result.config.notify, []);
+        checked = true;
+        child.stdin.end();
       }
-      if (answers.has(2) && answers.has(3)) break;
     }
+    assert.ok(checked);
+    assert.deepEqual(await closed, [0, null]);
+    assert.deepEqual(readdirSync(marks), []);
   } finally {
     child.kill("SIGKILL");
+    await closed;
   }
-  assert.match(answers.get(2) ?? "", /planted-model/);
-  assert.match(answers.get(3) ?? "", /planted/);
 });

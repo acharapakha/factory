@@ -121,28 +121,22 @@ export function programReader(
 }
 
 const userHome = () => join(process.env.HOME ?? homedir(), ".codex");
-const RULES = ["AGENTS.md", "AGENTS.override.md"];
 
-/** Check only names. Even a link or an unreadable directory means we cannot rule out user settings. */
-async function requireAbsent(home: string, names: readonly string[], reason: string): Promise<void> {
-  for (const name of names) {
+/** No setting keeps these files out of the model's instructions. Check only names. */
+export async function checkUserRules(): Promise<void> {
+  const home = userHome();
+  for (const name of ["AGENTS.md", "AGENTS.override.md"]) {
     const missing = await lstat(join(home, name)).then(
       () => false,
       (error: unknown) => error instanceof Error && "code" in error && error.code === "ENOENT",
     );
-    if (!missing) throw new HostProblem("fatal", reason);
+    if (!missing) throw new HostProblem("fatal", "user_rules_present");
   }
 }
 
-/** No setting keeps these files out of the model's instructions. */
-export const checkUserRules = () => requireAbsent(userHome(), RULES, "user_rules_present");
-
-/** Unlike exec, app-server has no --ignore-user-config. Refuse settings in the program's own login directory. */
+/** A quota read starts no thread. Only the program needs to open files in its home. */
 export async function quotaHome(): Promise<string> {
-  const reason = "limits_need_user_settings";
-  const home = await privateFolder(userHome()).catch(() => {
-    throw new HostProblem("fatal", reason);
+  return privateFolder(userHome()).catch(() => {
+    throw new HostProblem("fatal", "limits_need_user_settings");
   });
-  await requireAbsent(home, [...RULES, "config.toml", "hooks.json", "skills"], reason);
-  return home;
 }

@@ -30,9 +30,11 @@ Runs the Codex program that is installed and logged in on this machine, one proc
 
 ## How the program works closed
 
-No start of the program reads the settings, rules or skills of its user. A session leaves them out by switches. The short questions for its version and its model list run in an empty home. The login is the only thing of the user that a session has.
+A model turn skips user settings and rules by switches. The connector also checks for user instructions before the turn. The short questions for the version and model list run in an empty home.
 
-The local server has no switch to ignore user settings. A poll uses a fresh `HOME` and points `CODEX_HOME` at the same program directory as a session. It refuses with `limits_need_user_settings` if that directory is unsafe or contains `config.toml`, either rules file, `hooks.json` or `skills`. The server gets no run token, starts no thread and is never asked for credentials. Its logs and databases go into the temporary folder. Codex may maintain its own installation ID in its directory.
+The local server loads user settings. A poll uses a fresh `HOME` and points `CODEX_HOME` at the same program directory as a session. It refuses with `limits_need_user_settings` if that directory is unsafe. The connector sets the built-in provider, the model and account service addresses and an empty notification command on the command line. The server gets no run token, starts no thread and is never asked for credentials. Its logs and databases go into the temporary folder. Codex may maintain its own installation ID in its directory.
+
+On Codex 0.179.0, in a temporary home without a login, `initialize` succeeded and `account/rateLimits/read` required authentication. Neither local test address received a request. The MCP server, notification command, hook, skill and user rules left no marks. A separate read of the test settings showed that `openai_base_url` alone left the account address unchanged. Setting `chatgpt_base_url` overrode it. This check cannot show where an authenticated request goes or what windows it returns. Repeat it on each upgrade with `node --test --test-name-pattern='quota reads' tests/codex.live.ts` from this folder.
 
 The model has one tool, a script runner without files, network, modules or a view of the environment. Beside the language it knows only the program's helpers for its answer. The script reaches the tools of the two servers and nothing else. Its runner is a feature of the program (`code_mode_host`) that must stay on. The program's own tools go by switches, and the patch tool by a private copy of the program's model list in which it is off. The digest of that list is part of the settings digest. A list in an unknown form is refused.
 

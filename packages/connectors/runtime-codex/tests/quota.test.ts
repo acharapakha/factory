@@ -1,6 +1,6 @@
 // The installed app server's schema, with made-up account data. Only the two subscription windows may come back.
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { checkRules, validateQuotaObservation } from "@acharapakha/factory-contracts";
@@ -61,7 +61,15 @@ test("one local read gives both windows and closes the server", async () => {
   assert.deepEqual(server.args.slice(0, 3), ["app-server", "--stdio", "--strict-config"]);
   for (const arg of ["hooks", "plugins", "daemon_auto_start", "daemon_updates"])
     assert.equal(server.args[server.args.indexOf(arg) - 1], "--disable");
-  for (const arg of ["analytics.enabled=false", "skills.bundled.enabled=false", 'history.persistence="none"'])
+  for (const arg of [
+    "analytics.enabled=false",
+    "skills.bundled.enabled=false",
+    'history.persistence="none"',
+    'model_provider="openai"',
+    'openai_base_url="https://chatgpt.com/backend-api/codex"',
+    'chatgpt_base_url="https://chatgpt.com/backend-api"',
+    "notify=[]",
+  ])
     assert.equal(server.args[server.args.indexOf(arg) - 1], "-c");
 });
 
@@ -115,8 +123,17 @@ test("a silent server that ignores the interrupt is gone before the poll returns
   assert.equal(existsSync(server.cwd), false);
 });
 
-// Why: the server has no switch for ignoring user settings. Recheck even after a pass.
-test("the server never starts with user settings, skills or an unchecked program", async (t) => {
+// Codex creates skills itself. A poll starts no thread, even if rules appeared since the check.
+test("a private home with settings, skills, hooks and rules still gives a quota", async () => {
+  const folder = join(fake.home, ".codex");
+  mkdirSync(join(folder, "skills"));
+  writeFileSync(join(folder, "config.toml"), 'model = "planted"');
+  writeFileSync(join(folder, "hooks.json"), "{}");
+  writeFileSync(join(folder, "AGENTS.md"), "planted");
+  assert.equal((await poll(reply({ primary }))).variant, "observed");
+});
+
+test("the server never starts with an unsafe home or an unchecked program", async (t) => {
   const copy = install();
   t.after(() => copy.dispose());
   const refused = (reason: string) =>
@@ -127,12 +144,9 @@ test("the server never starts with user settings, skills or an unchecked program
   await refused("check_missing");
   assert.equal((await copy.probe()).outcome, "isolated");
   const folder = join(copy.home, ".codex");
-  writeFileSync(join(folder, "config.toml"), 'model = "planted"');
+  chmodSync(folder, 0o777);
   await refused("limits_need_user_settings");
-  unlinkSync(join(folder, "config.toml"));
-  mkdirSync(join(folder, "skills"));
-  await refused("limits_need_user_settings");
-  rmdirSync(join(folder, "skills"));
+  chmodSync(folder, 0o700);
   copy.update("0.180.0");
   await refused("check_missing");
   assert.equal(servers(copy).length, 0);

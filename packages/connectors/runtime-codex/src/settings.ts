@@ -19,7 +19,7 @@ import {
 } from "@acharapakha/factory-platform/host-program";
 
 /** Changes when this connector starts or reads the program differently. */
-export const ADAPTER_VERSION = "codex-host-2";
+export const ADAPTER_VERSION = "codex-host-3";
 
 /** The program has two more. One hands work to other agents, the other goes on for a day: neither was checked. */
 export const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
@@ -99,6 +99,10 @@ export const quotaArguments = (folder: string): readonly string[] => [
   "--stdio",
   "--strict-config",
   ...CLOSED_ARGUMENTS,
+  // The server loads user settings. The account service has its own address, separate from openai_base_url.
+  ...setting("model_provider", '"openai"'),
+  ...setting("chatgpt_base_url", '"https://chatgpt.com/backend-api"'),
+  ...setting("notify", "[]"),
   "--log-dir",
   folder,
   ...setting("sqlite_home", JSON.stringify(folder)),
