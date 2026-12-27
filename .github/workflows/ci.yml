@@ -403,6 +403,7 @@ jobs:
       matrix:
         include:
           - { test: factory-up }
+          - { test: factory-up-tickets }
           - { test: runner-session }
           - { test: first-ticket, worker-dies: after the push }
           - { test: first-ticket, worker-dies: before the push }

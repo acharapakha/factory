@@ -345,4 +345,4 @@ For a separate owner login, run `login create desk --channel macos` or `login cr
 - Each project runs with one repository, a worker and a runner. If either process fails, its partner stops. Other projects keep running.
 - Finished turns leave files in `~/.factory/data`. Only the Git copies of ended tickets are removed.
 
-`scripts/factory-up.live.ts` proves this page from an empty home, with stand-ins for Claude, GitHub and Linear.
+`scripts/factory-up.live.ts` proves this page from an empty home, and `scripts/factory-up-tickets.live.ts` with open tickets, with stand-ins for Claude, GitHub and Linear.
