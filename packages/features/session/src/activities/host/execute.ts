@@ -165,7 +165,8 @@ export async function execute(
     usage.publish();
     signal.removeEventListener("abort", stop);
     await stopping;
-    await resources.step("handle_close_failed", () => handle.close());
+    resources.local.closeProgram = () => handle.close();
+    await resources.closeProgram();
     await resources.step("run_folder_failed", () => rm(runDir, { force: true, recursive: true }));
   }
 }

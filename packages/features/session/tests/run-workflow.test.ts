@@ -1853,19 +1853,78 @@ test("backs off when a deadline check still returns open", async () => {
   );
 });
 
-// Why: teardown failure must be visible without masking a final result.
-test("records a summary after failed teardown", async () => {
+// A lost reply can mean that the first worker finished cleanup. Its replacement can prove absence.
+test("retries cleanup twice before returning the completed run", async () => {
   const f = fixture();
-  f.fakes["session.teardown.v1"] = async () => {
-    throw ApplicationFailure.nonRetryable("unreachable");
+  const asked: string[] = [];
+  f.fakes["session.teardown.v1"] = async (request) => {
+    asked.push(JSON.stringify(request));
+    if (asked.length < 3) throw ApplicationFailure.nonRetryable("failed", "cleanup_failed");
+    return { sessionId: request.sessionId, disposition: "absent" };
   };
   const { histories, result } = await lab.run(f);
   assert.equal(result.variant, "completed");
-  assert.ok(
-    histories[0]?.events?.some(
-      (e) => e.activityTaskScheduledEventAttributes?.activityType?.name === "context.recordSummary.v1",
-    ),
+  assert.equal(asked.length, 3);
+  assert.equal(new Set(asked).size, 1);
+  assert.equal(f.commits.length, 1);
+  assert.equal(summarySchedules(histories[0] ?? {}).length, 1);
+});
+
+// Even a committed result cannot let a following stage start on a host that may still be occupied.
+for (const stalled of [false, true])
+  test(`a completed run reports unproved cleanup when teardown ${stalled ? "stalls" : "fails"}`, async () => {
+    const f = fixture();
+    let calls = 0;
+    f.fakes["session.teardown.v1"] = async () => {
+      calls++;
+      if (stalled) throw ApplicationFailure.create({ message: "offline", nextRetryDelay: "1 hour" });
+      throw ApplicationFailure.nonRetryable("failed", "cleanup_failed");
+    };
+    assert.deepEqual(await unproven(f), { variant: "completed", runId: f.start.runId, resultRef: "result" });
+    assert.equal(calls, stalled ? 1 : 3);
+    const { startTime, closeTime } = await lab.handle(f).describe();
+    assert.ok(closeTime && closeTime.getTime() - startTime.getTime() < 3 * 60_000);
+    await assertNoSummary(f);
+  });
+
+// An early resume must not skip the failed teardown of the session it replaces.
+test("persistent cleanup failure blocks a queued resume", async () => {
+  const f = fixture();
+  cutOff(f, "lost", () => command(f, "stop"));
+  f.hooks.transition = async ({ toState }) => {
+    if (toState === "stopped") await command(f, "resume");
+  };
+  f.fakes["session.teardown.v1"] = async () => {
+    throw ApplicationFailure.nonRetryable("failed", "cleanup_failed");
+  };
+  await assert.rejects(lab.run(f), endedWith("cleanup_failed", /cleanup/, true));
+  assert.equal(f.executions.length, 1);
+  const history = await lab.handle(f).fetchHistory();
+  assert.equal(
+    history.events?.filter((e) => e.activityTaskScheduledEventAttributes?.activityType?.name === "session.provision.v1")
+      .length,
+    1,
   );
+});
+
+// Recovery can keep its slot. That grant says nothing about the previous sandbox.
+test("recovery waits for cleanup of the lost attempt before provisioning again", async () => {
+  const f = fixture();
+  loseTurn(f);
+  const provision = f.fakes["session.provision.v1"];
+  assert.ok(provision);
+  const calls: string[] = [];
+  f.fakes["session.provision.v1"] = async (receipt) => {
+    calls.push("open");
+    return provision(receipt);
+  };
+  f.fakes["session.teardown.v1"] = async ({ sessionId }) => {
+    calls.push("close");
+    if (calls.length < 4) throw ApplicationFailure.nonRetryable("failed", "cleanup_failed");
+    return { sessionId, disposition: "removed" };
+  };
+  assert.equal((await lab.run(f)).result.variant, "completed");
+  assert.deepEqual(calls, ["open", "close", "close", "close", "open", "close"]);
 });
 
 // Why: the host can go away more than once. Asking again costs no recovery, and a seal still counts at the limit.

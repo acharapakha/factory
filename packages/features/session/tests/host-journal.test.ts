@@ -5,9 +5,10 @@ import fs from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
 import { setTimeout } from "node:timers/promises";
+import { err, ok } from "@acharapakha/factory-contracts/kernel";
 import { MockActivityEnvironment } from "@temporalio/testing";
 import { Refusal } from "../src/activities/host/index.ts";
-import { execution, fixtureHost } from "./host-fixture.ts";
+import { execution, fixtureHost, lookup, teardown } from "./host-fixture.ts";
 
 const measurement = { type: "usage", inputTokens: 10, cachedTokens: 7, outputTokens: 2, quality: "exact" } as const;
 const counts = {
@@ -30,12 +31,34 @@ function measuredTurn(f: ReturnType<typeof fixtureHost>) {
   };
 }
 
+function leftBehind(f: ReturnType<typeof fixtureHost>, operationId: string) {
+  const item = { operationId, projectId: f.options.projectId, name: "old", labels: {}, createdAtMs: 0 };
+  f.options.containers.listManaged = async () =>
+    ok({
+      containers: [{ ...item, id: "sandbox", kind: "sandbox" }],
+      networks: [{ ...item, id: "network", kind: "sandbox-network" }],
+    });
+}
+
 if (process.send) {
   const root = process.argv[2];
   assert.ok(root);
   test("run until the host is killed", async (t) => {
     const f = fixtureHost(t, root);
     if (process.argv[3] === "fail") assert.fail("stopped before the turn");
+    if (process.argv[3] === "cleanup") {
+      const host = await f.open();
+      await host.ready();
+      const operationId = f.sandboxes[0]?.operationId ?? "";
+      leftBehind(f, operationId);
+      f.options.containers.remove = async () => err({ kind: "unavailable", reason: "busy" });
+      await assert.rejects(host.end(), { type: "cleanup_failed" });
+      Object.assign(f.receipt, lookup.fence);
+      const refused = await host.calls["session.provision.v1"](f.receipt);
+      process.send?.({ steps: f.steps, errors: f.errors, result: refused.variant, operationId });
+      await once(process, "message");
+      return;
+    }
     f.options.used = () => {
       process.send?.("sending");
       return new Promise(() => {});
@@ -70,6 +93,35 @@ if (process.send) {
     assert.deepEqual(await closed, [1, null]);
     assert.ok((await fs.stat(f.root)).isDirectory());
     assert.match(output, /tests 1\b/);
+  });
+
+  // Recovery must still empty the folders after the agent's container is proved gone.
+  test("a killed host leaves both failed removals for the next worker before provision", {
+    timeout: 10_000,
+  }, async (t) => {
+    const f = fixtureHost(t);
+    const child = fork(new URL(import.meta.url), [f.root, "cleanup"], {
+      execArgv: [],
+      stdio: ["ignore", "ignore", "inherit", "ipc"],
+    });
+    const exited = once(child, "exit");
+    t.after(async () => {
+      child.kill("SIGKILL");
+      await exited;
+    });
+    const [message] = await Promise.race([once(child, "message"), exited]);
+    child.kill("SIGKILL");
+    assert.deepEqual(await exited, [null, "SIGKILL"]);
+    assert.equal(message.result, "provision_failed");
+    assert.deepEqual(message.errors, ["container_remove_failed", "container_remove_failed"]);
+    assert.deepEqual(message.steps, ["sandbox", "view"]);
+    assert.equal(typeof message.operationId, "string");
+    leftBehind(f, message.operationId);
+    const host = await f.open();
+    Object.assign(f.receipt, lookup.fence);
+    await host.ready();
+    assert.deepEqual(f.steps, ["remove-sandbox", "empty", "remove-empty", "network", "workspace", "sandbox"]);
+    await host.calls["session.teardown.v1"]({ ...teardown, fence: lookup.fence });
   });
 
   for (const phase of ["started", "completed"]) {

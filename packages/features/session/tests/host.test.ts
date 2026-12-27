@@ -880,7 +880,7 @@ test("all failures are reported without exception details", async (t) => {
       e.type === "cleanup_failed" &&
       ![f.root, email, raw].some((s) => JSON.stringify(e).includes(s)),
   );
-  assert.deepEqual(f.errors, ["container_remove_failed", "empty_folders_failed", "view_stop_failed"]);
+  assert.deepEqual(f.errors, ["container_remove_failed", "view_stop_failed"]);
 });
 
 // Only the verified bytes and executable bit go into a skill mount.
@@ -1144,6 +1144,74 @@ test("a completed turn keeps its result when the clean-up fails", async (t) => {
   f.options.containers.removeNetwork = removeNetwork;
   assert.equal((await a.end()).disposition, "absent");
   assert.ok(!existsSync(join(f.root, "active.json")));
+});
+
+// A stalled connector can hold the serial queue even after the workflow has given up.
+test("a stalled cleanup warns without letting the next session through", { timeout: 5000 }, async (t) => {
+  const f = fixtureHost(t);
+  const a = await f.open();
+  await a.ready();
+  const entered = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const { remove } = f.options.workspace;
+  f.options.workspace.remove = async (owner) => {
+    entered.resolve();
+    await resume.promise;
+    return remove(owner);
+  };
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const ending = a.end();
+  await entered.promise;
+  Object.assign(f.receipt, lookup.fence);
+  const next = a.ready();
+  t.mock.timers.tick(10 * 60_000);
+  await setImmediate();
+  assert.deepEqual(f.errors, ["cleanup_pending"]);
+  assert.match(f.advice[0] ?? "", /workspace/);
+  assert.ok(existsSync(join(f.root, "active.json")));
+  assert.equal(f.steps.filter((step) => step === "sandbox").length, 1);
+  resume.resolve();
+  await Promise.all([ending, next]);
+  await a.calls["session.teardown.v1"]({ ...teardown, fence: lookup.fence });
+});
+
+// A recovered disk plan knows nothing of live handles in the same worker.
+for (const resource of ["view", "program"])
+  test(`a failed ${resource} close blocks the next session until it succeeds`, async (t) => {
+    const f = fixtureHost(t);
+    let broken = true;
+    const close = async () => {
+      if (broken) throw new Error("busy");
+    };
+    if (resource === "view") f.options.view.stop = close;
+    else {
+      const create = f.options.createRuntime;
+      f.options.createRuntime = (options) => {
+        const runtime = create(options);
+        return { ...runtime, start: async (spec) => ({ ...(await runtime.start(spec)), close }) };
+      };
+    }
+    const host = await f.open();
+    await host.ready();
+    if (resource === "program") await assert.rejects(host.run(execution), { type: "turn_lost" });
+    await assert.rejects(host.end(), { type: "cleanup_failed" });
+    Object.assign(f.receipt, lookup.fence);
+    const refused = await host.calls["session.provision.v1"](f.receipt);
+    assert.equal(refused.variant === "provision_failed" && refused.failingCheck, "cleanup_failed");
+    assert.ok(existsSync(join(f.root, "active.json")));
+    broken = false;
+    await host.ready();
+    await host.calls["session.teardown.v1"]({ ...teardown, fence: lookup.fence });
+  });
+
+// Teardown may reach the host before a delayed provision. Its answer must survive a restart.
+test("an absent session cannot be opened by a late provision", async (t) => {
+  const f = fixtureHost(t);
+  const a = await f.open();
+  assert.equal((await a.end()).disposition, "absent");
+  const b = await f.open();
+  assert.equal((await b.calls["session.provision.v1"](f.receipt)).variant, "provision_failed");
+  assert.deepEqual(f.sandboxes, []);
 });
 
 // A killed worker leaves half a clone. Without its removal every later attempt of the run would be refused.

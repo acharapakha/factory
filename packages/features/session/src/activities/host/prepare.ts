@@ -168,7 +168,7 @@ export async function prepare(
     );
     resources.tools = tools;
     const view = take(await host.view.start(receipt), "view_failed");
-    resources.view = view;
+    resources.local.view = view;
     const ready = {
       variant: "ready",
       fence,

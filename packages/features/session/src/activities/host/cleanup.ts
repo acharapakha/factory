@@ -1,6 +1,6 @@
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
-import { type AssemblyReceipt, validateAssemblyReceipt } from "@acharapakha/factory-contracts";
+import { type AssemblyReceipt, type Fence, validateAssemblyReceipt } from "@acharapakha/factory-contracts";
 import {
   type SessionPreparationEventType,
   type SessionPreparationTag,
@@ -22,7 +22,7 @@ interface Plan {
   /** `started`: some may exist and nothing of the agent is in them. `made`: a container may have used them. */
   folders?: "started" | "made";
 }
-export function attemptPath(root: string, { runId, attemptId, generation }: AssemblyReceipt) {
+export function attemptPath(root: string, { runId, attemptId, generation }: Fence) {
   return join(root, `${hash(JSON.stringify([runId, attemptId, generation]))}.attempt`);
 }
 export class Resources {
@@ -33,7 +33,8 @@ export class Resources {
   network?: NetworkHandle;
   containerId?: string;
   tools?: WorkspaceToolsServer;
-  view?: ViewHandle;
+  /** A disk inventory cannot tell whether these handles are still open in this worker. */
+  local: { view?: ViewHandle; closeProgram?: () => Promise<void> } = {};
   state: SessionPreparationTag = "preparing";
   readonly errors: string[] = [];
   constructor(host: SessionHostOptions, plan: Plan) {
@@ -72,17 +73,38 @@ export class Resources {
     this.plan.folders = state;
     await this.save();
   }
+  #report(code: string, next?: string) {
+    try {
+      this.host.report(code, next);
+    } catch {
+      // A diagnostic must never interrupt cleanup.
+    }
+  }
   async step(code: string, action: () => Promise<void>) {
+    // A timeout cannot stop an engine call. Keep the queue closed until it settles.
+    const warning = setTimeout(() => {
+      const step = code.replace(/_failed$/, "").replaceAll("_", " ");
+      this.#report(
+        "cleanup_pending",
+        `Still waiting for ${step} for run ${this.scope.runId}. The host remains occupied.`,
+      );
+    }, 120_000).unref();
     try {
       await action();
     } catch {
       this.errors.push(code);
-      try {
-        this.host.report(code);
-      } catch {
-        /* The final failure also lists every step. */
-      }
+      this.#report(code);
+    } finally {
+      clearTimeout(warning);
     }
+  }
+  async closeProgram() {
+    const close = this.local.closeProgram;
+    if (close)
+      await this.step("handle_close_failed", async () => {
+        await close();
+        delete this.local.closeProgram;
+      });
   }
   async closeTools() {
     const tools = this.tools;
@@ -97,6 +119,7 @@ export class Resources {
     const { host, scope, plan } = this;
     const { containers, root } = host;
     this.move("cleanup");
+    await this.closeProgram();
     await this.closeTools();
     // A failed create may have reached the engine. A restarted worker has no handles.
     if (!this.network || !this.containerId)
@@ -122,14 +145,15 @@ export class Resources {
         const made = await containers.createNetwork({ operationId: this.operationId, scope: owner });
         this.network = take(made, "network_failed");
       });
-    const { containerId, network, view } = this;
+    const { containerId, network } = this;
     if (containerId)
       await this.step("container_remove_failed", async () => {
         take(await containers.remove(containerId, scope, { force: true }), "remove_failed");
       });
     /** The agent may have used the folders. They stay "made" until they are empty. */
-    const used = plan.folders === "made" && (containerId !== undefined || restarting);
-    if (network && used)
+    const uncertain = this.errors.includes("inventory_failed") || this.errors.includes("container_remove_failed");
+    const used = plan.folders === "made" && (containerId !== undefined || restarting || uncertain);
+    if (network && used && !uncertain)
       await this.step("empty_folders_failed", async () => {
         take(await emptyRunFolders(containers, { ...this.base, networkId: network.id }), "empty_failed");
         // A next try has nothing left to empty, and may find the folders gone.
@@ -152,7 +176,7 @@ export class Resources {
           );
         });
       // The next try to empty the folders needs the network.
-      if (!["container_remove_failed", "empty_folders_failed"].some((code) => this.errors.includes(code)))
+      if (!uncertain && !this.errors.includes("empty_folders_failed"))
         await this.step("network_remove_failed", async () => {
           take(await containers.removeNetwork(network.id, network.scope, { force: true }), "network_failed");
         });
@@ -165,7 +189,12 @@ export class Resources {
         delete plan.folders;
         if (this.errors.length) await this.save();
       });
-    if (view) await this.step("view_stop_failed", () => host.view.stop(view));
+    const { view } = this.local;
+    if (view)
+      await this.step("view_stop_failed", async () => {
+        await host.view.stop(view);
+        delete this.local.view;
+      });
     await this.step("run_folder_failed", () => rm(join(root, "turns"), { force: true, recursive: true }));
     if (!this.errors.length)
       await this.step("cleanup_marker_failed", () => rm(join(root, "active.json"), { force: true }));
@@ -188,11 +217,16 @@ function validPlan(p: unknown): p is Plan {
     (!("proxyHash" in p) || (typeof p.proxyHash === "string" && /^[a-f0-9]{64}$/.test(p.proxyHash)))
   );
 }
-export async function recover(host: SessionHostOptions) {
+export async function recover(host: SessionHostOptions, local?: Resources["local"]) {
   const data = await read(join(host.root, "active.json"));
-  if (data === undefined) return;
+  if (data === undefined) {
+    requireHost(!local, "cleanup_failed");
+    return;
+  }
   const plan: unknown = JSON.parse(data);
   requireHost(validPlan(plan) && plan.receipt.projectId === host.projectId, "cleanup_marker_invalid");
-  const errors = await new Resources(host, plan).cleanup(true);
+  const resources = new Resources(host, plan);
+  if (local) resources.local = local;
+  const errors = await resources.cleanup(true);
   requireHost(!errors.length, "cleanup_failed");
 }
