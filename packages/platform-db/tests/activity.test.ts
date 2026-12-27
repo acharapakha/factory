@@ -852,7 +852,7 @@ function lostItem(t: TestContext) {
       }
       if (sql.includes("for update nowait")) {
         if (state.locked === "run") throw busy();
-        if (state.refused === params[0]) throw Object.assign(new DatabaseError("refused", 7, "error"), { code: "23514" });
+        if (state.refused === params[0]) throw Object.assign(new DatabaseError("refused"), { code: "23514" });
         wrote(`lock ${params[0]}`);
         return [
           {
