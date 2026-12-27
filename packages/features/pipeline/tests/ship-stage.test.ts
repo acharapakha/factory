@@ -423,6 +423,7 @@ describe("the ship stage", () => {
 
     // The same before the approval, and when the gate is asked why a merge was denied.
     for (const [name, ci] of [
+      ["gate.planShip.v1", "green"],
       ["effect.propose.v1", "green"],
       ["gate.assess.v1", "green"],
       ["gate.assess.v1", "refused"],
@@ -437,10 +438,14 @@ describe("the ship stage", () => {
             late += 1;
             throw ApplicationFailure.nonRetryable("not now", "host_unreadable");
           };
-          const { "gate.assess.v1": assess } = fakes;
-          assert.ok(assess);
+          const { "gate.planShip.v1": plan, "gate.assess.v1": assess } = fakes;
+          assert.ok(plan && assess);
           const busy: Fakes = {
             ...fakes,
+            "gate.planShip.v1": async (request) => {
+              if (name === "gate.planShip.v1") hiccup();
+              return plan(request);
+            },
             "effect.propose.v1": async () => {
               if (name === "effect.propose.v1") hiccup();
               return { proposalId: "prop-1", operationId: "opn-1", disposition: "allowed", permittedNextSteps: [] };
@@ -459,6 +464,11 @@ describe("the ship stage", () => {
             else assert.equal((await item.result()).item.tag, "closed");
             assert.equal(item.inputs("approval.request.v1").length, back || ci === "refused" ? 1 : 0);
             if (back) assert.equal(late, 7);
+            if (name === "gate.planShip.v1") {
+              const plans = item.inputs(name);
+              assert.equal(plans.length, back ? 8 : 121);
+              for (const request of plans) assert.deepEqual(request, plans[0]);
+            }
           });
         });
       }
@@ -530,6 +540,23 @@ describe("the ship stage", () => {
           await endsWith(item, "base_moved");
           assert.equal(host.sent.length, before);
           assert.equal(item.inputs("approval.request.v1").length, 1);
+        });
+      });
+    }
+
+    // Both planning and proposal read the commit range. Only the proposal checks the pull request itself.
+    for (const [name, reason] of [
+      ["gate.planShip.v1", "non_fast_forward"],
+      ["effect.propose.v1", "non_fast_forward"],
+      ["effect.propose.v1", "pr_representation_changed"],
+      ["effect.propose.v1", "unknown_pr"],
+    ] as const) {
+      test(`${name} ends a returned change with ${reason} before approval`, async () => {
+        const refused = () => Promise.reject(ApplicationFailure.nonRetryable("refused", "invalid_request", reason));
+        await lab.item(given, { [name]: refused }, async (item) => {
+          await endsWith(item, reason);
+          assert.equal(item.inputs(name).length, 1);
+          assert.equal(item.inputs("approval.request.v1").length, 0);
         });
       });
     }

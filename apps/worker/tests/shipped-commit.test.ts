@@ -168,7 +168,7 @@ const CORRECTION = `
   import { digest } from "@acharapakha/factory-contracts/digest";
   import { shipping } from "./src/bindings/shipping.ts";
   const { root, journal, base, pushed, revised, final, amended, proof } = JSON.parse(readFileSync(0, "utf8"));
-  const repo = { owner: "org", name: "repo" };
+  const { repo } = proof;
   const resolver = shipping({
     projectId: "project", dataRoot: root, writes: () => true,
     repository: { repoId: "repo", baseRef: "main", connectorInstanceId: "host", place: { repo } },
@@ -199,9 +199,8 @@ const CORRECTION = `
   const ships = () => resolver.source(scope, read);
   const resolves = () => resolver.resolve({ scope }, read);
   const check = async () => {
-    const plan = await ships();
     const input = await resolves();
-    for (const answer of [plan, input]) {
+    for (const answer of [await ships(), input]) {
       assert.equal(answer.expectedOldRevision, pushed);
       assert.equal(answer.openPr, 7);
       assert.equal(answer.baseRevision, base);
@@ -225,7 +224,8 @@ const CORRECTION = `
     Object.assign(proof, saved);
   }
   for (head of [amended, pushed]) {
-    await assert.rejects(ships(), /non_fast_forward/);
+    if (head === pushed) assert.equal(await ships(), null);
+    else await assert.rejects(ships(), /non_fast_forward/);
     await assert.rejects(resolves(), /non_fast_forward/);
   }
   history.push({ kind: "sent_back", number: 2, recordId: "owner" });

@@ -83,12 +83,22 @@ export function failureOf(error: unknown): string | null {
 }
 
 /** The call's answer, or what ended it for good: a declared failure, or `unanswered`. */
-export async function orFailure<T>(call: Promise<T>): Promise<{ readonly answer: T } | { readonly failure: string }> {
+export async function orFailure<T>(
+  call: Promise<T>,
+): Promise<{ readonly answer: T } | { readonly failure: string; readonly detail?: unknown }> {
   try {
     return { answer: await call };
   } catch (error) {
     const failure = failureOf(error);
     if (failure === null) throw error;
+    if (
+      failure === "invalid_request" &&
+      error instanceof ActivityFailure &&
+      error.cause instanceof ApplicationFailure
+    ) {
+      const { details } = error.cause;
+      if (details?.length === 1) return { failure, detail: details[0] };
+    }
     return { failure };
   }
 }

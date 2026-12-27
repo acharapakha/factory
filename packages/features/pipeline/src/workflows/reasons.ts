@@ -19,6 +19,9 @@ const GATE: Gate = {
 const REASONS = [
   // Before the approval.
   "nothing_to_ship",
+  "non_fast_forward",
+  "pr_representation_changed",
+  "unknown_pr",
   "ship_not_planned",
   "proposal_not_allowed",
   "gate_not_assessed",

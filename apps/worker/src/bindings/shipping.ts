@@ -315,6 +315,7 @@ export function shipping({
       if (!change) return null;
       const { headRevision, baseRevision } = change;
       const { expectedOldRevision, openPr } = await targetOf(change, read);
+      if (expectedOldRevision === headRevision) return null;
       if (expectedOldRevision) await rangeOf(change, expectedOldRevision, "gate.planShip.v1");
       const checkedAt = new Date().toISOString();
       // The broker finds out what is true of the target, and nobody decides by these first words.

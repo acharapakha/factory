@@ -2918,6 +2918,18 @@
    "text": "The change could not be planned for shipping. (ship_not_planned)"
   },
   {
+   "code": "non_fast_forward",
+   "text": "The correction would replace a commit the factory already pushed. Check the branch history and put the correction on top of the pushed commit. (non_fast_forward)"
+  },
+  {
+   "code": "pr_representation_changed",
+   "text": "The pull request changed or was closed after the factory pushed it. Review its status, commits and edits before starting the ticket again. (pr_representation_changed)"
+  },
+  {
+   "code": "unknown_pr",
+   "text": "The factory could not find the earlier pull request. Check that it still exists and that the factory can read it before starting the ticket again. (unknown_pr)"
+  },
+  {
    "code": "proposal_not_allowed",
    "text": "The project's rules do not allow this change to ship. (proposal_not_allowed)"
   },
