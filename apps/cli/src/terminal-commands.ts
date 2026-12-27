@@ -10,6 +10,7 @@ import { listVerb } from "./list-verb.ts";
 import { itemOfApproval, openApprovals } from "./open-approvals.ts";
 import { commandLine, missingWorkflowCommand, PROGRAM } from "./program.ts";
 import { ID } from "./receipt-store.ts";
+import { resultVerb } from "./result.ts";
 import type { Review } from "./review-text.ts";
 import { returnsOf, sendBackVerb } from "./send-back.ts";
 import { type Progress, type Reason, type Usage, workText } from "./status-text.ts";
@@ -448,6 +449,7 @@ export function terminalVerbs(commands: Commands): readonly Verb[] {
     resumeVerb(commands),
     cancelVerb(commands),
     diffVerb(commands),
+    resultVerb(commands),
     decisionVerb(commands, "approve"),
     decisionVerb(commands, "reject"),
     sendBackVerb(commands),

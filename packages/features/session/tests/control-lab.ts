@@ -108,6 +108,7 @@ export function hostFiles() {
     files: {
       readJournal: async (id: string) => journals.get(id),
       readSummary: async (id: string) => summaries.get(id),
+      readResult: async () => undefined,
       readAnswer: async (id: string) => answers.get(id),
     },
   };

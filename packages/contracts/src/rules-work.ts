@@ -21,6 +21,7 @@ export const WORK_RULES = [
   "ship-acceptance",
   "intake-source-bound",
   "intake-disposition",
+  "work-result-bound",
   "work-status",
   "work-list",
   "work-refs-resolve",
@@ -987,6 +988,15 @@ function releaseWorkflowBound(node: Node, path: string): Violation[] {
   ];
 }
 
+function workResult({ itemId, result }: Node, path: string): Violation[] {
+  if (!isRecord(result) || result.variant !== "brief") return [];
+  if (isRecord(result.brief) && result.brief.itemId !== itemId)
+    return [{ rule: "work-result-bound", path: `${path}/result/brief/itemId`, what: "brief belongs to another item" }];
+  if (isRecord(result.labels) && result.labels.untrusted !== true)
+    return [{ rule: "work-result-bound", path: `${path}/result/labels`, what: "agent text must be untrusted" }];
+  return [];
+}
+
 /** A status describes a single item, with one row per assignment and steer and only measured spend. */
 function workStatus({ status, revision, tasks, openSteers, spend }: Node, path: string): Violation[] {
   const out: Violation[] = [];
@@ -1072,6 +1082,7 @@ export function workRules(
     ...shipAcceptance(node, path),
     ...intakeSourceBound(node, path),
     ...intakeDisposition(node, path),
+    ...(schemaId === "urn:factory:work:WorkResult:1" ? workResult(node, path) : []),
     ...(schemaId === "urn:factory:work:WorkStatus:1" ? workStatus(node, path) : []),
     ...(schemaId === "urn:factory:work:WorkList:1" ? workList(node, path) : []),
     ...workDefinition(node, path, meter),

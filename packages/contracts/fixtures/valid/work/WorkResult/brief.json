@@ -1,0 +1,29 @@
+{
+  "value": {
+    "itemId": "item-1",
+    "projectId": "proj-1",
+    "result": {
+      "variant": "brief",
+      "brief": {
+        "itemId": "item-1",
+        "projectId": "proj-1",
+        "kind": "brief",
+        "traversalId": "visit",
+        "runId": "run-1",
+        "sourceRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "body": {
+          "summary": "Two readers.",
+          "questions": ["Which one runs first?"],
+          "directions": ["Trace reads.", "Check the logs."]
+        }
+      },
+      "resultDigest": "sha256:990166e8016bfe2816a00706edb93105966b0e2d6e5f3206d55ac5422dd7625f",
+      "labels": {
+        "untrusted": true,
+        "uSources": ["agent"],
+        "sensitive": false,
+        "sSources": []
+      }
+    }
+  }
+}
