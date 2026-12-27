@@ -1473,12 +1473,13 @@ test("two named projects admit tickets together and resume without inheriting le
     const { calls, text } = await start(verb);
     assert.equal(calls.includes("project setup"), verb === "up");
     assert.equal(read("api").env.FACTORY_PROJECTS, projects.join(","));
+    assert.ok(calls.includes("FACTORY_PROXY_SETTINGS=/settings"));
     for (const [i, project] of projects.entries()) {
       const runner = read(`runner-${project}`);
       const file = i ? `${project}.json` : "settings.json";
       assert.deepEqual(parseHostSettings(runner).proxy?.hosts, []);
       assert.equal(runner.FACTORY_PROXY_SETTINGS, join(at.proxy, file));
-      assert.ok(calls.includes(`/settings/${file}`));
+      assert.ok(!calls.includes(`/settings/${file}`));
     }
     assert.deepEqual(read("admission").ready, projects, text);
   }

@@ -1,7 +1,8 @@
 import { lookup } from "node:dns/promises";
-import { readFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readFileSync } from "node:fs";
 import { createServer, STATUS_CODES } from "node:http";
 import { connect, type Socket } from "node:net";
+import { join } from "node:path";
 import type { Duplex } from "node:stream";
 import { isPublic } from "./addresses.ts";
 import { greetingReader } from "./greeting.ts";
@@ -24,7 +25,8 @@ export type Entry =
   | { readonly settings: "applied" | "refused"; readonly runs: number; readonly closed: number };
 
 export interface ProxyOptions {
-  readonly settingsFile: string | readonly string[];
+  /** Absolute path of a settings folder or a single settings file. */
+  readonly settingsFile: string;
   readonly host: string;
   readonly port: number;
   readonly log: (entry: Entry) => void;
@@ -49,8 +51,63 @@ interface Tunnel {
 
 const maxPerRun = 256;
 const maxConnections = 2048;
+const maxSettingsBytes = 1024 * 1024;
 const idleMs = 300_000;
 const pollMs = 500;
+const utf8 = new TextDecoder("utf-8", { fatal: true });
+
+/** Only the default file and `<uuid>.json` project files are read from a settings folder. */
+const isProjectFile = (name: string) =>
+  name === "settings.json" || /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.json$/.test(name);
+
+type Snapshot = readonly (readonly [string, string | undefined])[] | undefined;
+
+/** Reads one regular file without following links or blocking on pipes. Anything else fails closed. */
+function readRegularFile(path: string): string | undefined {
+  let fd: number;
+  try {
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  } catch {
+    return undefined;
+  }
+  try {
+    const info = fstatSync(fd);
+    if (!info.isFile() || info.size > maxSettingsBytes) return undefined;
+    const bytes = readFileSync(fd);
+    if (bytes.length > maxSettingsBytes) return undefined;
+    return utf8.decode(bytes);
+  } catch {
+    return undefined;
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** Reads either a settings folder (its project files only) or a single settings file, never following links. */
+function readSnapshot(path: string): Snapshot {
+  let info: ReturnType<typeof lstatSync>;
+  try {
+    info = lstatSync(path);
+  } catch {
+    return undefined;
+  }
+  if (info.isFile()) return [[path, readRegularFile(path)]];
+  if (!info.isDirectory()) return undefined;
+  try {
+    return readdirSync(path)
+      .filter(isProjectFile)
+      .sort()
+      .map((name) => [name, readRegularFile(join(path, name))] as const);
+  } catch {
+    return undefined;
+  }
+}
+
+function sameSnapshot(a: Snapshot | null, b: Snapshot): boolean {
+  if (a === null) return false;
+  if (a === undefined || b === undefined) return a === b;
+  return a.length === b.length && a.every(([name, text], i) => name === b[i]?.[0] && text === b[i]?.[1]);
+}
 
 const publicDns = async (host: string) => (await lookup(host, { all: true, family: 4 })).map(({ address }) => address);
 const dialTls = (address: string) => connect({ host: address, port: 443 });
@@ -58,25 +115,22 @@ const dialTls = (address: string) => connect({ host: address, port: 443 });
 export async function startProxy(options: ProxyOptions) {
   const { settingsFile, log, resolve = publicDns, dial = dialTls, openingMs = 15_000 } = options;
   const tunnels = new Set<Tunnel>();
-  const files = typeof settingsFile === "string" ? [settingsFile] : settingsFile;
-  let previous: readonly (string | undefined)[] = [];
+  let previous: Snapshot | null = null;
   let runs: readonly Run[] = [];
 
   /** Takes over changed settings and closes what they no longer allow. Unreadable settings allow nothing. */
   function refresh() {
-    const next = files.map((file) => {
-      try {
-        return readFileSync(file, "utf8");
-      } catch {
-        return undefined;
-      }
-    });
-    if (next.length === previous.length && next.every((text, i) => text === previous[i])) return;
+    const next = readSnapshot(settingsFile);
+    if (sameSnapshot(previous, next)) return;
     previous = next;
-    let settings: "applied" | "refused" = "applied";
-    runs = next.flatMap((text) => {
+    let settings: "applied" | "refused" = next === undefined ? "refused" : "applied";
+    runs = (next ?? []).flatMap(([, text]) => {
+      if (text === undefined) {
+        settings = "refused";
+        return [];
+      }
       try {
-        return readSettings(text ?? "");
+        return readSettings(text);
       } catch {
         settings = "refused";
         return [];

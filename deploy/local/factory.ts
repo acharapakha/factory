@@ -195,7 +195,6 @@ function programs(
 ) {
   const { logins, proxy, runner, data } = at;
   // The host serializes proxy settings updates within one process. Give each additional runner its own file.
-  const additional = projects.slice(1);
   const settings = (id: string) => (id === projects[0]?.projectId ? "settings.json" : `${id}.json`);
   const cwd = REPOSITORY;
   const plain = pick(env, PLAIN);
@@ -366,8 +365,7 @@ function programs(
         ...["--memory", "256m", "--pids-limit", "64"],
         ...mount(join(REPOSITORY, "apps/proxy"), "/app"),
         ...mount(proxy, "/settings"),
-        ...["--env", "FACTORY_PROXY_SETTINGS=/settings/settings.json", PROXY_IMAGE, "node", "/app/src/main.ts"],
-        ...additional.map(({ projectId }) => `/settings/${settings(projectId)}`),
+        ...["--env", "FACTORY_PROXY_SETTINGS=/settings", PROXY_IMAGE, "node", "/app/src/main.ts"],
       ] as [string, ...string[]],
       cwd,
       env: forDocker(env),

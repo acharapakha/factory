@@ -27,7 +27,7 @@ Not supported, and refused: plain HTTP, other ports, addresses in place of names
 
 ## Interface
 
-`pnpm start` listens on port 8080 of every address and reads `FACTORY_PROXY_SETTINGS`, the absolute path of a JSON file:
+`pnpm start` listens on port 8080 of every address and reads `FACTORY_PROXY_SETTINGS`, the absolute path of a settings folder or a single JSON file:
 
 ```json
 {
@@ -42,7 +42,7 @@ Not supported, and refused: plain HTTP, other ports, addresses in place of names
 }
 ```
 
-- When several runner processes share the proxy, each writes its own file. Pass additional absolute file paths as arguments after `src/main.ts`. An invalid file withdraws only its runs.
+- When `FACTORY_PROXY_SETTINGS` is a folder, the proxy reads every regular `settings.json` and `<project-uuid>.json` file in it and refuses symbolic links and any other name. An invalid, unreadable or removed file withdraws only its runs and closes its open connections.
 - Replace the file with a rename. The proxy looks at it before each new connection and twice a second. A connection that is no longer allowed is closed. A file that is missing or has anything unknown in it allows nothing.
 - The container gets `HTTPS_PROXY=http://<token>@<proxyAddress>:8080`. The token is the user name and the password is empty.
 - Each finished or refused connection is one JSON line on standard output with `host`, `sent`, `received` and `answer`. No header, content or token is logged. Any client chooses the host name in a refused line, so treat that name as untrusted text.

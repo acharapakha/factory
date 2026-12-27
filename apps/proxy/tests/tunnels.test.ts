@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { connect, createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -68,21 +68,28 @@ interface Message {
   readonly port?: number;
 }
 
+const projectFile = "00000000-0000-4000-8000-000000000002.json";
+
 async function setup(
   t: TestContext,
-  options: { second?: boolean; runs?: unknown; addresses?: Record<string, readonly string[]>; openingMs?: number } = {},
+  options: {
+    second?: boolean;
+    singleFile?: boolean;
+    settingsPath?: (folder: string) => string;
+    empty?: boolean;
+    runs?: unknown;
+    addresses?: Record<string, readonly string[]>;
+    openingMs?: number;
+  } = {},
 ) {
   const folder = mkdtempSync(join(tmpdir(), "proxy-"));
-  const settingsFile = join(folder, "settings.json");
-  const write = (runs: unknown) => {
-    writeFileSync(`${settingsFile}.new`, typeof runs === "string" ? runs : JSON.stringify({ version: 1, runs }));
-    renameSync(`${settingsFile}.new`, settingsFile);
+  const write = (runs: unknown, name = "settings.json") => {
+    const target = join(folder, name);
+    writeFileSync(`${target}.new`, typeof runs === "string" ? runs : JSON.stringify({ version: 1, runs }));
+    renameSync(`${target}.new`, target);
   };
-  write(options.runs ?? [run([host])]);
-
-  const second = join(folder, "second.json");
-  if (options.second)
-    writeFileSync(second, JSON.stringify({ version: 1, runs: [run([host], { tokenSha256: sha256("other") })] }));
+  if (!options.empty) write(options.runs ?? [run([host])]);
+  if (options.second) write([run([host], { tokenSha256: sha256("other") })], projectFile);
 
   const reached: Socket[] = [];
   const outside = createServer((socket) => {
@@ -96,6 +103,11 @@ async function setup(
   assert.ok(address !== null && typeof address === "object");
 
   const { addresses = {}, openingMs } = options;
+  const settingsFile = options.settingsPath
+    ? options.settingsPath(folder)
+    : options.singleFile
+      ? join(folder, "settings.json")
+      : folder;
   const child = spawn(
     process.execPath,
     [
@@ -103,7 +115,7 @@ async function setup(
       "--eval",
       program,
       JSON.stringify({
-        settingsFile: options.second ? [settingsFile, second] : settingsFile,
+        settingsFile,
         addresses,
         outside: address.port,
         ...(openingMs && { openingMs }),
@@ -145,8 +157,12 @@ async function setup(
       const found = lines().flatMap(({ answer }) => (answer === undefined ? [] : [answer]));
       return found.length >= count ? found : undefined;
     });
-  const line = (part: Readonly<Record<string, unknown>>) =>
-    reported(() => lines().find((entry) => Object.entries(part).every(([key, value]) => entry[key] === value)));
+  const line = (part: Readonly<Record<string, unknown>>, after = 0) =>
+    reported(() =>
+      lines()
+        .slice(after)
+        .find((entry) => Object.entries(part).every(([key, value]) => entry[key] === value)),
+    );
   const port = await reported(() => messages.find((message) => message.port !== undefined)?.port);
   const resolved = () => messages.flatMap((message) => message.resolved ?? []);
   const dialled = () => messages.flatMap((message) => message.dialled ?? []);
@@ -161,14 +177,14 @@ async function setup(
     return { socket, status: Number(/^HTTP\/1\.1 (\d+)/.exec(String(reply))?.[1]) };
   }
   /** A tunnel that is open and has carried the greeting both ways. */
-  async function tunnel() {
-    const { socket, status } = await ask();
+  async function tunnel(login = `${token}:`) {
+    const { socket, status } = await ask(undefined, login);
     assert.equal(status, 200);
     socket.write(await greeting(host));
     await once(socket, "data");
     return socket;
   }
-  return { ask, tunnel, write, answers, line, lines, dialled, resolved, reached, port };
+  return { ask, tunnel, write, folder, answers, line, lines, dialled, resolved, reached, port };
 }
 
 /** The greeting with one more extension, all lengths corrected. */
@@ -366,6 +382,14 @@ test("the process says why it doesn't start", () => {
   });
   assert.equal(stderr, "Proxy stopped: FACTORY_PROXY_SETTINGS must be an absolute path\n");
   assert.equal(status, 1);
+  const extra = spawnSync(process.execPath, ["src/main.ts", "/settings/other.json"], {
+    cwd: new URL("../", import.meta.url),
+    env: { FACTORY_PROXY_SETTINGS: "/settings" },
+    encoding: "utf8",
+    timeout: 5_000,
+  });
+  assert.equal(extra.stderr, "Proxy stopped: Unexpected arguments\n");
+  assert.equal(extra.status, 1);
 });
 
 // A run can fill its share without ever sending a request.
@@ -419,10 +443,126 @@ test("a greeting may span at most 16 TLS records", async (t) => {
   await once(allowed.socket, "data");
 });
 
-test("replacing one runner's settings leaves the other runner's connections available", async (t) => {
-  const { ask, write } = await setup(t, { second: true });
+// Why: one runner's broken, half-written, foreign or unreadable file must withdraw only its own runs and close only its tunnels.
+test("a broken, half-written, unreadable or foreign project file closes only its own tunnels", async (t) => {
+  const { ask, tunnel, write, folder, line, lines } = await setup(t, { second: true });
+  const peer = await tunnel();
+  const victim = await tunnel("other:");
+  const target = join(folder, projectFile);
+
+  // Half-written JSON closes the second project's open tunnel without disturbing the first.
+  const closed = once(victim, "close");
+  const mark = lines().length;
+  write('{"version":1,"runs":[{"tokenSha256":', projectFile);
+  await line({ settings: "refused", runs: 1, closed: 1 }, mark);
+  await closed;
+  assert.equal((await ask(undefined, "other:")).status, 407);
+  assert.equal(peer.destroyed, false);
   assert.equal((await ask()).status, 200);
-  write("{");
-  assert.equal((await ask()).status, 407);
+
+  // Foreign JSON content is refused for that project only.
+  write('{"projectId":"00000000-0000-4000-8000-000000000002"}', projectFile);
+  assert.equal((await ask(undefined, "other:")).status, 407);
+  assert.equal((await ask()).status, 200);
+
+  // Restoring the project file reopens it.
+  write([run([host], { tokenSha256: sha256("other") })], projectFile);
   assert.equal((await ask(undefined, "other:")).status, 200);
+
+  // Unreadable permissions (when non-root) and a non-regular entry both withdraw only that project.
+  if (process.getuid?.() !== 0) {
+    chmodSync(target, 0o000);
+    try {
+      assert.equal((await ask(undefined, "other:")).status, 407);
+      assert.equal((await ask()).status, 200);
+    } finally {
+      chmodSync(target, 0o600);
+    }
+    assert.equal((await ask(undefined, "other:")).status, 200);
+  }
+  unlinkSync(target);
+  mkdirSync(target);
+  assert.equal((await ask(undefined, "other:")).status, 407);
+  assert.equal(peer.destroyed, false);
+  assert.equal((await ask()).status, 200);
+});
+
+// Why: adding a project while the factory runs must open its host promptly, and removing its file must close its tunnels.
+test("a new project file opens its host within a second, and removing it closes its open tunnels", async (t) => {
+  const { ask, tunnel, write, folder, line, lines } = await setup(t);
+  const peer = await tunnel();
+
+  const beforeAdd = lines().length;
+  const started = Date.now();
+  write([run([host], { tokenSha256: sha256("added") })], projectFile);
+  await line({ settings: "applied", runs: 2, closed: 0 }, beforeAdd);
+  assert.ok(Date.now() - started < 1_000, "new project file took at least a second");
+  const added = await tunnel("added:");
+
+  const closed = once(added, "close");
+  const beforeRemove = lines().length;
+  unlinkSync(join(folder, projectFile));
+  await line({ settings: "applied", runs: 1, closed: 1 }, beforeRemove);
+  await closed;
+  assert.equal((await ask(undefined, "added:")).status, 407);
+  assert.equal(peer.destroyed, false);
+  assert.equal((await ask()).status, 200);
+});
+
+// Why: the folder is a trust boundary; symbolic links and non-project filenames must never open a host.
+test("symbolic links and names that aren't a project's file are refused", async (t) => {
+  const away = mkdtempSync(join(tmpdir(), "proxy-away-"));
+  t.after(() => rmSync(away, { recursive: true, force: true }));
+  const sneaky = JSON.stringify({ version: 1, runs: [run([host], { tokenSha256: sha256("sneaky") })] });
+  const linkedRun = JSON.stringify({ version: 1, runs: [run([host], { tokenSha256: sha256("linked") })] });
+  const outsideFile = join(away, "valid.json");
+  writeFileSync(outsideFile, linkedRun);
+
+  const { ask, folder, line, lines } = await setup(t);
+  for (const foreign of [
+    "other.json",
+    "00000000-0000-4000-8000-00000000000A.json",
+    `${projectFile}.partial`,
+    ".settings.json",
+  ]) {
+    writeFileSync(join(folder, foreign), sneaky);
+  }
+  assert.equal((await ask(undefined, "sneaky:")).status, 407);
+
+  const mark = lines().length;
+  symlinkSync(outsideFile, join(folder, projectFile));
+  await line({ settings: "refused", runs: 1, closed: 0 }, mark);
+  assert.equal((await ask(undefined, "linked:")).status, 407);
+  assert.equal((await ask()).status, 200);
+
+  // A symlinked settings folder itself is also refused.
+  const linked = await setup(t, {
+    settingsPath: (real) => {
+      const link = join(away, "folder-link");
+      symlinkSync(real, link);
+      return link;
+    },
+  });
+  await linked.line({ settings: "refused", runs: 0, closed: 0 });
+  assert.equal((await linked.ask()).status, 407);
+});
+
+// Why: standalone callers may still point FACTORY_PROXY_SETTINGS at a single file created after start.
+test("a single settings file created after start is applied when written and refused if replaced by a link", async (t) => {
+  const away = mkdtempSync(join(tmpdir(), "proxy-file-"));
+  t.after(() => rmSync(away, { recursive: true, force: true }));
+  const { ask, write, folder, line, lines } = await setup(t, { singleFile: true, empty: true });
+  await line({ settings: "refused", runs: 0, closed: 0 });
+  assert.equal((await ask()).status, 407);
+
+  const mark = lines().length;
+  write([run([host])]);
+  await line({ settings: "applied", runs: 1, closed: 0 }, mark);
+  assert.equal((await ask()).status, 200);
+
+  const outsideFile = join(away, "settings.json");
+  writeFileSync(outsideFile, JSON.stringify({ version: 1, runs: [run([host])] }));
+  unlinkSync(join(folder, "settings.json"));
+  symlinkSync(outsideFile, join(folder, "settings.json"));
+  assert.equal((await ask()).status, 407);
 });
