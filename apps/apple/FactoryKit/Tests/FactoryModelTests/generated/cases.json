@@ -3085,7 +3085,7 @@
   },
   {
    "code": "workflow_missing",
-   "text": "The workflow server does not know this item, though it was at work less than seven days ago. Nothing was ended. Check that the factory uses the right server, and that the server's data was not deleted. (workflow_missing)"
+   "text": "The workflow server does not know this item. Nothing was ended. Check that the factory uses the right server and that its data is intact. Try to cancel again seven days after the last sign of work or, for an unconfirmed start, the last start attempt. (workflow_missing)"
   },
   {
    "code": "source_update_failed",
@@ -3128,12 +3128,20 @@
    "text": "The ticket and its comments are too long. (ticket_too_large)"
   },
   {
+   "code": "work_type_release_mismatch",
+   "text": "Let any open ticket finish or cancel it. Then stop the factory and run pnpm factory:up again so setup can activate the installed version. (work_type_release_mismatch)"
+  },
+  {
+   "code": "review_weakened",
+   "text": "This work type weakens the review that the project requires for a change. (review_weakened)"
+  },
+  {
    "code": "work_type_mismatch",
-   "text": "This project uses another work type. (work_type_mismatch)"
+   "text": "This ticket is already at work under another work type. Wait for its end or cancel it. (work_type_mismatch)"
   },
   {
    "code": "unsupported_work_type",
-   "text": "The project's work type needs steps that are not supported yet. (unsupported_work_type)"
+   "text": "Choose a ticket type with or without a validator. (unsupported_work_type)"
   },
   {
    "code": "plan_rejected_x",
