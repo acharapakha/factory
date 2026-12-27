@@ -57,7 +57,12 @@ async function live(): Promise<number> {
   if (lines.length > 0) {
     // Its end is what the program was seen to give: 1 before a session, 3 after a failed one.
     const { result } = JSON.parse(lines.at(-1) ?? "{}");
-    process.stdout.write(`${lines.join("\n")}\n`);
+    const output = Buffer.from(`${lines.join("\n")}\n`, control.latin ? "latin1" : "utf8");
+    for (const part of control.split ? output : [output]) {
+      await new Promise((next) => process.stdout.write(typeof part === "number" ? Uint8Array.of(part) : part, next));
+      await new Promise((next) => setImmediate(next));
+    }
+    if (control.exit !== undefined) return control.exit;
     if (control.complaint !== undefined) {
       process.stderr.write(control.complaint);
       return 3;
@@ -66,6 +71,7 @@ async function live(): Promise<number> {
     if (result === undefined && control.scenario === "empty-answers") await delay(60_000);
     return result?.status === "ERROR" ? (result.conversation_id === "" ? 1 : 3) : 0;
   }
+  if (control.scenario === "silent") await delay(60_000);
   const id = "5f1c0000-0000-4000-8000-00000000000b";
   await print({ event: "init", conversation_id: id, init: { tools: [] } });
   const end = (more: object) =>

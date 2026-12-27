@@ -12,8 +12,6 @@ external: []
 
 Runs the Antigravity program (`agy`) that is installed and logged in on this machine, one process per turn. The program's own tools are off, so it can act only through the two tool servers of the run. It may start only after a check has shown this for exactly this program and these start settings.
 
-This is not a runtime yet. The parts are here; what offers them to a worker through the port comes later, and until then nothing in the factory starts this program.
-
 ## Boundary
 
 - **Owns** the start arguments and environment, the files in the private folder of a turn, the search for programs of the user, the meaning of the program's output, and the check. The process, the turn, the folder itself and what the checks of the connectors have in common are of `platform-host-program`.
@@ -22,11 +20,21 @@ This is not a runtime yet. The parts are here; what offers them to a worker thro
 
 ## Interface
 
+`agyRuntime(options)` gives the port's runtime for one program, one profile and one list of tools.
+
+- `pins` says what is installed, and `probe` checks exactly that. A pass is held in memory for this program, its settings and its tools. A newer request, another program or a tool of the host that answered in a turn takes it back.
+- `start` refuses without a pass, with another profile, or with a tool that wasn't checked. The program and the pass are looked at again directly before the program starts.
+- `probe` first looks for hooks, tool servers and plugins of the user, because the user can remove them at once.
+- `pollQuota(account)` also needs the pass.
+- `resume` is refused: every turn is a new conversation.
+
+It is made of these parts, which the entry point also gives to the tests:
+
 - `fixSettings(profile, tools)` fixes one model, one effort and one list of tools, and gives their digest. Only models whose names begin with `gemini-` are taken: the others draw on another allowance.
 - `programReader(launcher, settings, timeoutMs)` gives the installed program: its version and its digest. The package manager puts a small script before the program, so the digest covers both files. A script in an unknown form is refused.
 - `checkUserPrograms` and `checkAbove` refuse a start, see below.
 - `runCheck(input)` gives the evidence, and `outcomeOf` the verdict. A cause such as `login_refused` or `provider_limit` is thrown.
-- `openSession(plan)` gives a handle for one turn. The caller supplies the checked program and takes its pass back when `onHostTool` is called. There is no resume.
+- `openSession(plan)` gives a handle for one turn. The caller supplies the checked program and takes its pass back when `onHostTool` is called.
 - `readQuota(account, program, home, timeoutMs)` asks the program once for what is left of the plan. It gives the weekly and the five-hour window of the Gemini models. A window that is missing, and not switched off, or an answer in another form gives `unavailable`.
 
 ## How the program works closed

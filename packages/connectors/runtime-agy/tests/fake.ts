@@ -14,6 +14,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import {
+  type AgyRuntimeOptions,
+  agyRuntime,
   fixSettings,
   type Program,
   programReader,
@@ -29,6 +31,12 @@ export interface Control {
   scenario: string;
   /** Lines to print instead of a recording. */
   lines?: readonly string[] | undefined;
+  /** Gives the lines one byte at a time. */
+  split?: boolean;
+  /** Gives the lines one byte for each character, which isn't UTF-8 beyond ASCII. */
+  latin?: boolean;
+  /** Ends with this instead of what the lines call for. */
+  exit?: number | undefined;
   /** Printed to standard error after the lines, with exit code 3. */
   complaint?: string | undefined;
   usage?: unknown;
@@ -87,6 +95,7 @@ export function install() {
   set({});
   const lines = (path: string) => (existsSync(path) ? readFileSync(path, "utf8").split("\n").slice(0, -1) : []);
   const program = (): Promise<Program> => programReader(launcher, settings, 20_000)();
+  const launches = () => lines(`${file}.launches`).map((line): Launch => JSON.parse(line));
   return {
     root,
     home: join(root, "home"),
@@ -94,7 +103,18 @@ export function install() {
     set,
     update,
     program,
-    launches: () => lines(`${file}.launches`).map((line): Launch => JSON.parse(line)),
+    launches,
+    /** Every start for a turn of a run. */
+    turns: () => launches().filter(({ cwd }) => cwd.startsWith(join(root, "runs"))),
+    runtime: (options: Partial<AgyRuntimeOptions> = {}) =>
+      agyRuntime({
+        program: launcher,
+        profile: PROFILE,
+        tools: TOOLS,
+        checkFolder: join(root, "checks"),
+        runToken: async () => TOKEN,
+        ...options,
+      }),
     check: async (signal = AbortSignal.timeout(60_000)) =>
       runCheck({
         program: await program(),
