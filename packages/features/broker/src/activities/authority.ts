@@ -29,7 +29,7 @@ import {
 import { redUntil } from "../stored-operation.ts";
 import { laggingHead, unread } from "./facts.ts";
 import { move, Refusal, receipt, required, step } from "./records.ts";
-import type { Attempt, BrokerAccess, BrokerApproval, BrokerOperation, Snapshot } from "./types.ts";
+import type { Attempt, BrokerAccess, BrokerApproval, BrokerOperation, BrokerTransaction, Snapshot } from "./types.ts";
 
 /** A check still runs. */
 export const CI_PENDING = "ci_pending";
@@ -51,6 +51,17 @@ function change(grant: BrokerApproval, event: ApprovalEvent) {
 
 export function invalidate(grant: BrokerApproval, cause: VoidCause) {
   if (grant.state.tag === "approved") change(grant, { type: cause });
+}
+
+/**
+ * Whether the approval that the operation was started with was never taken back: by no owner, no changed setting and no
+ * moved target. The end of the item closes every approval, which says nothing about what was approved.
+ */
+export async function approvalStands(tx: BrokerTransaction, op: BrokerOperation) {
+  if (op.approvalId === undefined) return false;
+  const state = (await tx.lockApproval(op.approvalId))?.state;
+  if (state?.tag === "voided") return state.cause === "item_cancelled";
+  return state?.tag === "approved" || state?.tag === "consumed";
 }
 
 export function covers(op: BrokerOperation, grant: BrokerApproval, attempt: Attempt) {

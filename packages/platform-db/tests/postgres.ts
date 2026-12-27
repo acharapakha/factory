@@ -7967,7 +7967,10 @@ test("archive distinguishes verified effects from uncertain calls, reservations 
   await raw.query(`update public.steps set receipt=receipt||'{"handled":"by_hand"}'`);
   await raw.query(`update public.operations set body=jsonb_set(body,'{plan,steps}',
     (select jsonb_agg(jsonb_build_object('stepKey',step_id,'receipt',receipt) order by ordinal) from public.steps))`);
+  assert.deepEqual(await inspect(), blockedOperation);
+  await raw.query(`update public.operations set body=body||'{"pushAnswer":{"answer":"by-hand"}}'`);
   assert.deepEqual(await inspect(), []);
+  await raw.query("update public.operations set body=body-'pushAnswer'");
   await observe({ variant: "absent", authoritative: true });
   await receipt("denied", "not_applied");
   // The host answered after a probe had already released the invocation.

@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { ProjectContext } from "@acharapakha/factory-platform-db";
+import { approvalStands } from "./authority.ts";
 import { type Probes, readProbe, recover, settle } from "./probe.ts";
 import { move, Refusal, receipt, required } from "./records.ts";
 import { recoveryStore } from "./store.ts";
@@ -31,8 +32,6 @@ function seenLast(op: BrokerOperation, stepId: string) {
   return last && "variant" in last.result && last.result.variant !== "absent" ? commitOf(last) : null;
 }
 
-type Waiting = NonNullable<ReturnType<typeof waiting>>;
-
 /** The push that waits for an answer. One that is still under way belongs to the ordinary check. */
 function waiting(op: BrokerOperation) {
   const stepId = op.steps.find(({ action }) => action === "git_push")?.facts.stepId;
@@ -44,17 +43,12 @@ function waiting(op: BrokerOperation) {
   return commit === null ? null : { stepId, state, commit };
 }
 
-/**
- * A commit counts as approved only under the approval that the push was sent with, and only if nothing took that back:
- * no owner, no changed setting, no moved target. A denied push had a rule against it. The end of the ticket closes every
- * approval, which says nothing about the commit.
- */
-async function isApproved(tx: BrokerTransaction, op: BrokerOperation, { state: { tag }, commit }: Waiting) {
-  if (tag === "denied" || commit !== op.source.headRevision || op.approvalId === undefined) return false;
-  const state = (await tx.lockApproval(op.approvalId))?.state;
-  if (state?.tag === "voided") return state.cause === "item_cancelled";
-  return state?.tag === "approved" || state?.tag === "consumed";
-}
+/** Only the approved commit can be accepted. A denied push had a rule against it, whatever became of its approval. */
+const isApproved = async (
+  tx: BrokerTransaction,
+  op: BrokerOperation,
+  { state, commit }: NonNullable<ReturnType<typeof waiting>>,
+) => state.tag !== "denied" && commit === op.source.headRevision && (await approvalStands(tx, op));
 
 /** Where the operation of an ended item stands, and the found push that waits for its owner, if one does. */
 export function readRecovery(
@@ -98,9 +92,9 @@ export function answerFoundPush(
 
     const { stepId, state } = found;
     const { observation, type } = await readProbe(deps, op, stepId, state);
-    const { result } = observation;
-    if (!("variant" in result)) return "unreadable";
-    if (accepted ? type !== "probe_present_matching" : result.variant !== "absent" && commitOf(observation) !== commit)
+    if (!("variant" in observation.result)) return "unreadable";
+    // The branch can be back at the commit it had before. That proves the push absent, and it isn't the named commit either.
+    if (accepted ? type !== "probe_present_matching" : ![commit, null].includes(commitOf(observation)))
       return "changed";
 
     const decisionRef = randomUUID();

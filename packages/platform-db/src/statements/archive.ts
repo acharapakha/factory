@@ -13,7 +13,7 @@ import { OPEN_WORK } from "./releases.ts";
 const settled = `case
   when o.state='planned' then s.receipt @> '{"tag":"proposed","attempts":0,"applied":"not_applied"}'
   when s.receipt->>'tag'='verified' then s.receipt->>'how' in ('probe','owner_adopted')
-  when s.${HANDLED} then true
+  when s.${HANDLED} then o.body->'pushAnswer'->>'answer'='by-hand'
   when o.state='complete' then false
   else s.receipt->>'applied'='not_applied' and not calls.succeeded and not seen.present and (
     s.receipt->>'tag' in ('proposed','authorized','denied')
