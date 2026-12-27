@@ -157,7 +157,15 @@ export async function createSessionHost(options: SessionHostOptions) {
       if (p.resources.state === "binding_token") p.resources.move("bound");
       p.resources.move("start");
       const usage = attemptUsage(host, request, record.journalId, send);
-      const events = await execute(host, p, request, text, signal, usage, observe);
+      const endTrace = p.resources.trace((tracing) =>
+        tracing.start({ logicalTurn: { ...logicalTurn }, fence: { ...fence } }, p.receipt.provider, p.content.model),
+      );
+      let events: Awaited<ReturnType<typeof execute>> | undefined;
+      try {
+        events = await execute(host, p, request, text, signal, usage, observe);
+      } finally {
+        p.resources.trace(() => endTrace?.(events === undefined));
+      }
       // A call can outlive the program that made it, and what its output shows decides about the turn.
       await p.tools.endCalls();
       interrupted(signal);

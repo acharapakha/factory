@@ -79,6 +79,7 @@ export async function prepare(
   });
   const { scope, operationId } = resources;
   try {
+    if (proxyToken) resources.protect(proxyToken);
     await resources.save();
     await privateParent(join(root, "turns"));
     const network = made(
@@ -121,6 +122,7 @@ export async function prepare(
     await resources.issued();
     const token = randomBytes(32).toString("base64url");
     const tokenHash = hash(token);
+    resources.protect(token, tokenHash.slice("sha256:".length));
     resources.move("issue");
     const sink = host.output(structuredClone(receipt));
     /** Aborted once an output held a protected value. The agent has it, so the turn ends as failed for good. */
