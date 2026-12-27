@@ -177,6 +177,16 @@ export interface BrokerOperation {
   attempts: Attempt[];
   observations: Observation[];
   resolution?: { owner: ActorRef; decisionRef: string; evidenceRef?: string };
+  /** What the owner said about a push that was found after it had been given up. It is said once. */
+  pushAnswer?: {
+    answer: "accept" | "by-hand";
+    commit: string;
+    owner: ActorRef;
+    /** An RFC 3339 instant. */
+    at: string;
+    decisionRef: string;
+    evidenceRef: string;
+  };
   /** The approval that started this operation. */
   approvalId?: string;
   /** When a check of the merge was first read as failed. It stays, so no later run starts the time again. */

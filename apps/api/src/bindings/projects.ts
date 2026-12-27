@@ -360,8 +360,9 @@ function provisionMessage({ code, subject }: ProvisionError): string {
     return (
       `Cannot archive while these remain unresolved: ${subject}.` +
       (/\b(operation|turn) /.test(subject ?? "")
-        ? " An operation or turn that stays here after its ticket has ended can't be settled yet. " +
-          "The project then can't be archived. Nothing is lost."
+        ? " If an operation stays here after its ticket has ended, look at it with " +
+          "node deploy/local/factory.ts project recheck <project UUID> <operation>. It says whether you can settle it. " +
+          "A turn that stays can't be settled yet. The project then can't be archived. Nothing is lost."
         : "")
     );
   if (code === "ticket_open")

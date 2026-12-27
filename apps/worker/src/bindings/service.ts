@@ -199,7 +199,8 @@ export async function serve(config: WorkerConfig, report: (line: string) => void
             clean: () => hostClean(root),
             canAbandon,
             async probe(id) {
-              if ((await recoverShipment(probes, id)) === "needs_owner") report(`Operation ${id} needs an owner check`);
+              if ((await recoverShipment(probes, id)) === "needs_owner")
+                report(`Operation ${id} needs an owner check. Use project recheck ${projectId} ${id}`);
             },
           }).catch(() => report("Stage turn inspection unavailable. Will retry."));
           await delay(60_000, undefined, { signal }).catch(() => {});
