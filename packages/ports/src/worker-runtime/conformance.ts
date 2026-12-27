@@ -87,18 +87,6 @@ export interface RuntimeCase {
   run(): Promise<void>;
 }
 
-/** Longest a case waits for a turn to settle. */
-const SETTLE_MS = 2_000;
-
-/** Rejects when `work` does not settle in time. */
-function within<T>(work: Promise<T>, what: string): Promise<T> {
-  let timer: NodeJS.Timeout | undefined;
-  const late = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`${what} did not settle in ${SETTLE_MS} ms`)), SETTLE_MS);
-  });
-  return Promise.race([work, late]).finally(() => clearTimeout(timer));
-}
-
 interface Outcome<V extends RuntimeValues> {
   readonly events: RuntimeEvent<V>[];
   /** Set when the turn threw, which only a {@link RuntimeFault} may. */
@@ -216,8 +204,22 @@ function withoutSessionIds<V extends RuntimeValues>(events: readonly RuntimeEven
   return events.map((event) => (event.type === "session.started" ? { ...event, nativeSessionId: "" } : event));
 }
 
-/** The cases every worker-runtime connector must pass, so a failing connector can be checked case by case. */
-export function workerRuntimeCases<V extends RuntimeValues>(open: OpenRuntime<V>): readonly RuntimeCase[] {
+/**
+ * The cases every worker-runtime connector must pass, so a failing connector can be checked case by case. `settleMs`
+ * only has to end a hang. A busy machine needs seconds to start a program.
+ */
+export function workerRuntimeCases<V extends RuntimeValues>(
+  open: OpenRuntime<V>,
+  settleMs = 15_000,
+): readonly RuntimeCase[] {
+  /** Rejects when `work` does not settle in time. */
+  function within<T>(work: Promise<T>, what: string): Promise<T> {
+    let timer: NodeJS.Timeout | undefined;
+    const late = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`${what} did not settle in ${settleMs} ms`)), settleMs);
+    });
+    return Promise.race([work, late]).finally(() => clearTimeout(timer));
+  }
   const define = (name: string, why: string, body: (under: ConformanceRuntime<V>) => Promise<void>): RuntimeCase => ({
     name,
     why,
