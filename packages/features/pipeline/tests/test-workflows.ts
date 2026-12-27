@@ -44,6 +44,7 @@ async function ends({ runId, assignmentId }: RunStart, profileId: string, proof:
   });
   if (profileId === "checks_in") await condition(() => released);
   if (profileId === "moves") return { variant: "superseded", runId, cause: "failover_decided" };
+  if (profileId === "brief_withheld") throw ApplicationFailure.nonRetryable("withheld", "brief_withheld");
   if (profileId === "journal_unread") throw ApplicationFailure.nonRetryable("unread", "journal_unread");
   if (profileId === "breaks") throw ApplicationFailure.nonRetryable("the run broke");
   if (profileId === "shows") throw ApplicationFailure.nonRetryable("shown", "protected_value_shown");

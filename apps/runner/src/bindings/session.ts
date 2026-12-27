@@ -8,7 +8,7 @@ import { dockerRuntime } from "@acharapakha/factory-connectors/container-docker"
 import { claudeRuntime } from "@acharapakha/factory-connectors/runtime-claude";
 import { codexRuntime } from "@acharapakha/factory-connectors/runtime-codex";
 import { workspaceClone } from "@acharapakha/factory-connectors/workspace-clone";
-import { type ProjectId, registerActivities, toolCatalogue } from "@acharapakha/factory-contracts";
+import { type Digest, type ProjectId, registerActivities, toolCatalogue } from "@acharapakha/factory-contracts";
 import { canonicalJson, digestBytes, type JsonValue } from "@acharapakha/factory-contracts/digest";
 import { err, ok } from "@acharapakha/factory-contracts/kernel";
 import { contentReaders } from "@acharapakha/factory-features/messaging/activities/host";
@@ -16,6 +16,7 @@ import {
   createSessionHost,
   liveAnswers,
   parseAccountEmails,
+  profileCheck,
   removeEndedMirrors,
 } from "@acharapakha/factory-features/session/activities/host";
 import { MIN_VALUE_BYTES, openScanner } from "@acharapakha/factory-platform/scan";
@@ -63,6 +64,46 @@ export async function runnerStopped(live: HostSettings["live"], projectIds: read
   return new Error(why);
 }
 
+/** Send replacements in order. A retry or a late ready callback must never restore a withdrawn pass. */
+export async function checkReports(
+  live: HostSettings["live"],
+  ids: readonly ProjectId[],
+  report: (line: string) => void,
+) {
+  const key = await runnerKey(live.keyFile);
+  function project(projectId: ProjectId) {
+    const passed = new Map<string, Digest>();
+    let pending = Promise.resolve();
+    async function send(deadline: number) {
+      for (let attempt = 1; attempt <= 2; attempt++) {
+        try {
+          const answers = liveAnswers({ url: live.url, key, projectId, timeoutMs: 1_000 });
+          await answers.checked({ projectId, passed: [...passed.values()] });
+          return;
+        } catch {
+          if (attempt === 2 || performance.now() + 1_100 >= deadline) break;
+          await pause(100);
+        }
+      }
+      report(
+        `Could not report program checks for ${projectId} to the API. Restart the factory before starting a ticket with role choices.`,
+      );
+    }
+    function publish(deadline = Infinity) {
+      pending = pending.then(() => send(deadline));
+      return pending;
+    }
+    function clear() {
+      passed.clear();
+      return publish();
+    }
+    return { passed, publish, clear };
+  }
+  return new Map(ids.map((id) => [id, project(id)]));
+}
+
+export type CheckReports = Awaited<ReturnType<typeof checkReports>>;
+
 /**
  * Opens the session host of one project on this machine and checks each configured profile before any work is taken.
  * The values that no output may contain are the run's token with its digest, the runner's key and all account
@@ -73,6 +114,7 @@ export async function openSessionHost(
   projectId: ProjectId,
   hostId: string,
   report: (line: string) => void,
+  checks?: CheckReports,
 ) {
   const { dataRoot, live, proxy, image, claude } = settings;
   const accounts = parseAccountEmails(
@@ -83,6 +125,8 @@ export async function openSessionHost(
   const key = await runnerKey(live.keyFile);
   if (key.length < MIN_VALUE_BYTES) throw new Error(`${live.keyFile} must hold at least ${MIN_VALUE_BYTES} bytes`);
   const answers = liveAnswers({ url: live.url, key, projectId });
+  const reports = checks?.get(projectId);
+  const passed = reports?.passed ?? new Map<string, Digest>();
   const root = join(dataRoot, projectId, "host");
   const files = fsArtifactStore({ root: join(dataRoot, "artifacts") });
   const stored = await files.health();
@@ -129,6 +173,9 @@ export async function openSessionHost(
     hostId,
     projectId,
     profiles,
+    onInvalidated(id) {
+      if (passed.delete(id)) void reports?.publish();
+    },
     accountKind: "cli_login",
     accountEmails: accounts.value,
     gatewayUrl: settings.toolsUrl,
@@ -195,7 +242,7 @@ export async function openSessionHost(
       await put(Buffer.from(canonicalJson(value)));
       await put(diff);
     },
-    keepAnswer: put,
+    keepArtifact: put,
     progress: report,
     report(code, next) {
       if (next) advice?.push(next);
@@ -205,11 +252,11 @@ export async function openSessionHost(
 
   // Each connector keeps its own pass in memory. A failed check rules out just that profile.
   const probe = registerActivities(host.activities)["session.probe.v1"];
-  let usable = false;
   for (const [profileId, { provider }] of Object.entries(profiles)) {
     try {
+      const pins = await host.pins(profileId);
       const result = await probe({
-        ...(await host.pins(profileId)),
+        ...pins,
         requestId: `start-${randomUUID()}`,
         projectId,
         profileId,
@@ -217,7 +264,7 @@ export async function openSessionHost(
         trigger: "probe_started",
       });
       if (result.outcome === "isolated") {
-        usable = true;
+        passed.set(profileId, profileCheck(profileId, pins));
         continue;
       }
     } catch {
@@ -225,7 +272,7 @@ export async function openSessionHost(
     }
     report(`Profile ${profileId} (${provider}) did not pass the check of its closed settings.`);
   }
-  if (!usable)
+  if (!passed.size)
     throw new ProgramCheckFailed(
       `The configured profiles did not pass the check. ${[...new Set(advice)].join(" ")} No agent runs until a profile passes at startup.`,
     );

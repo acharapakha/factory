@@ -58,7 +58,15 @@ async function readSetup(context: ProjectContext, { projectId, hostId, buildId }
   const place = repo && githubRepository(repo);
   if (!repo || !place || others.length > 0) throw new Error(`Project ${projectId} must name one repository on GitHub`);
   const providers = release.manifest.profiles.map(({ provider }) => provider);
-  return { repoId: repo.repoId, baseRef: repo.baseRef, connectorInstanceId: repo.codeHostInstanceId, place, providers };
+  const codex = stored.snapshot?.values["machine.providers.codex"].adapter === "codex";
+  return {
+    repoId: repo.repoId,
+    baseRef: repo.baseRef,
+    connectorInstanceId: repo.codeHostInstanceId,
+    place,
+    codex,
+    providers,
+  };
 }
 
 /** Serves one project until a shutdown signal, or until something it can't work without is gone. */
@@ -105,7 +113,7 @@ export async function serve(config: WorkerConfig, report: (line: string) => void
       passthrough,
       build: buildId,
       packs,
-      defaults: machineDefaults({ image, dataRoot }, packs),
+      defaults: machineDefaults({ image, dataRoot, codex: repository.codex }, packs),
       files,
       scanner: scanner.value,
       report,

@@ -393,6 +393,8 @@ async function inventoryProof(t: TestContext) {
   const pending = {
     projectId: a,
     lifecycle: "active",
+    endedItemIds: [],
+    endedRunIds: [],
     intakes: [{ intakeId: "fresh", itemId: "ticket" }],
     items: [],
     runs: [],
@@ -417,6 +419,8 @@ async function inventoryProof(t: TestContext) {
     projectId: b,
     lifecycle: "suspended",
     intakes: [],
+    endedItemIds: ["ticket"],
+    endedRunIds: ["over"],
     items: [{ itemId: "active", status: "delivered", revision: 4 }],
     runs: [
       { runId: "new", itemId: null, phase: "requested", revision: 0 },
@@ -446,6 +450,37 @@ async function inventoryProof(t: TestContext) {
   const complete = inventory();
   assert.equal(complete.status, 0);
   assert.deepEqual(JSON.parse(complete.stdout), report);
+
+  // The owner's summary must also name work found only in the evaluation project.
+  const client = proofChannels("inventory");
+  await enrol(owner, client.actor, [
+    [instance, "owner"],
+    [a, "owner"],
+    [b, "owner"],
+  ]);
+  const directory = openDirectory({
+    ...connection,
+    password: config.password("factory_migrator"),
+    max: 1,
+    ready: { open: true },
+  });
+  t.after(() => directory.close());
+  const summary = await directory.inventory(client);
+  assert.deepEqual(summary.openKinds.sort(), [
+    "approvals",
+    "deliveries",
+    "effects",
+    "intakes",
+    "items",
+    "runs",
+    "turns",
+  ]);
+  assert.deepEqual(
+    summary.projects.map((p) => [...p.openKinds].sort()),
+    [["deliveries", "intakes"]],
+  );
+  await owner.query("delete from public.project_grants where principal_id=decode($1,'hex')", [key(client.actor)]);
+  await owner.query("delete from public.principals where id=decode($1,'hex')", [key(client.actor)]);
 
   // Commit a new project and an item in the second project between the two reads.
   const { wire, at } = await relay(t);

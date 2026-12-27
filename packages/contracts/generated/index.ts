@@ -490,6 +490,7 @@ export type { LineageGrant } from "./types/work/LineageGrant.ts";
 export type { LinkedOutcome } from "./types/work/LinkedOutcome.ts";
 export type { OutcomeInputs } from "./types/work/OutcomeInputs.ts";
 export type { PauseWork } from "./types/work/PauseWork.ts";
+export type { ResearchBrief } from "./types/work/ResearchBrief.ts";
 export type { ResumeWork } from "./types/work/ResumeWork.ts";
 export type { RunPhase } from "./types/work/RunPhase.ts";
 export type { StageStatus } from "./types/work/StageStatus.ts";
@@ -501,6 +502,7 @@ export type { WorkList } from "./types/work/WorkList.ts";
 export type { WorkListInput } from "./types/work/WorkListInput.ts";
 export type { WorkProgress } from "./types/work/WorkProgress.ts";
 export type { WorkReason } from "./types/work/WorkReason.ts";
+export type { WorkResult } from "./types/work/WorkResult.ts";
 export type { WorkReview } from "./types/work/WorkReview.ts";
 export type { WorkStatus } from "./types/work/WorkStatus.ts";
 export {
@@ -1054,6 +1056,7 @@ export {
   validateLinkedOutcome,
   validateOutcomeInputs,
   validatePauseWork,
+  validateResearchBrief,
   validateResumeWork,
   validateRunPhase,
   validateStageStatus,
@@ -1065,6 +1068,7 @@ export {
   validateWorkListInput,
   validateWorkProgress,
   validateWorkReason,
+  validateWorkResult,
   validateWorkReview,
   validateWorkStatus,
 } from "./validators/work.js";

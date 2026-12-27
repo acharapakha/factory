@@ -81,12 +81,14 @@ export interface SessionHostOptions {
   accountEmails: readonly string[];
   gatewayUrl: string;
   factoryTools: readonly string[];
+  onInvalidated?(profileId: string): void;
   createRuntime(options: {
     provider: string;
     profile: SessionProfile;
     providerAccountRef: string;
     tools: readonly string[];
     checkFolder: string;
+    onHostTool(): void;
     /** Wait for the binding, then run the local program check to release the token. */
     runToken(fence: Fence, signal: AbortSignal): Promise<() => Promise<string>>;
   }): HostRuntime;
@@ -140,8 +142,8 @@ export interface SessionHostOptions {
     mirrorPath: string,
     summaryDigest: Digest,
   ): Promise<void>;
-  /** Keeps a reviewer's checked answer in the project's file store. The journal covers its digest. */
-  keepAnswer(bytes: Uint8Array): Promise<void>;
+  /** Keeps a checked review or research brief in the project's file store. The journal covers its digest. */
+  keepArtifact(bytes: Uint8Array): Promise<void>;
   /** A live notice for the owner, separate from advice about the program. */
   progress(line: string): void;
   /** `next` tells the owner in plain words what happened and what to do. A failed check of the program always has it. */

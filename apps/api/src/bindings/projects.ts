@@ -5,11 +5,9 @@ import { LoginError } from "@acharapakha/factory-connectors/client-auth-file";
 import { githubCodeHost } from "@acharapakha/factory-connectors/github";
 import { claudeRuntime } from "@acharapakha/factory-connectors/runtime-claude";
 import { codexRuntime } from "@acharapakha/factory-connectors/runtime-codex";
-import { fileSecretStore } from "@acharapakha/factory-connectors/secrets-file";
 import { showsText } from "@acharapakha/factory-connectors/workspace-clone";
-import { type ActorRef, type Digest, validateDigest, validateId } from "@acharapakha/factory-contracts";
+import { type Digest, validateDigest, validateId } from "@acharapakha/factory-contracts";
 import {
-  checkRunner,
   checkWorkType,
   githubRepository,
   machineDefaults,
@@ -27,28 +25,25 @@ import {
 import { WORKSPACE_TOOL_NAMES } from "@acharapakha/factory-features/session/activities/host";
 import { DamagedPacks, loadPacks } from "@acharapakha/factory-platform/packs";
 import { ensureProjectNamespace } from "@acharapakha/factory-platform/temporal";
-import { ProvisionError, readiness } from "@acharapakha/factory-platform-db";
-import { openDirectory, openSetupRepositories } from "@acharapakha/factory-platform-db/provision";
+import { ProvisionError } from "@acharapakha/factory-platform-db";
+import { openSetupRepositories } from "@acharapakha/factory-platform-db/provision";
 import { Connection } from "@temporalio/client";
 import { StartError } from "./database.ts";
-import { clientAuth, logins, operatorError } from "./logins.ts";
+import { operatorError } from "./logins.ts";
+import {
+  type Env,
+  openProjectDatabase,
+  ownerLogin,
+  projectOperator,
+  SetupProblem,
+  setting,
+} from "./project-operator.ts";
 import { linearTracker, namesLinear, type OpenTracker } from "./project-source.ts";
 import { accountEmails } from "./scan.ts";
 
+export { WorkOpen } from "./project-operator.ts";
+
 const MAX_FILE = 64 * 1024;
-
-/**
- * Name projects, profiles and open tickets by ID. Never quote a login, a driver or raw file text.
- */
-class SetupProblem extends Error {}
-
-type Env = Readonly<Record<string, string | undefined>>;
-
-function setting(env: Env, name: string, fallback?: string): string {
-  const value = env[name]?.trim() || fallback;
-  if (!value) throw new SetupProblem(`Set ${name}.`);
-  return value;
-}
 
 async function readProjectFile(path: string): Promise<string> {
   try {
@@ -72,21 +67,6 @@ async function dataRoot(env: Env): Promise<string> {
   )
     throw new SetupProblem("FACTORY_DATA_ROOT must be an absolute folder of this user with mode 0700, without links.");
   return path;
-}
-
-/** The person at this terminal, by the same login their clients use. */
-async function ownerLogin(env: Env): Promise<ActorRef> {
-  const token = setting(env, "FACTORY_TOKEN");
-  const login = await clientAuth(token).authenticate();
-  if (!login.ok) {
-    // Throws when the folder or the store is the reason, or nobody has logged in yet.
-    await logins.list();
-    throw new SetupProblem("FACTORY_TOKEN is no valid login. Create one with: login create <device>");
-  }
-  const { actor, verifiedOwnerChannel, origin } = login.value;
-  if (actor.kind !== "human" || !verifiedOwnerChannel || origin !== "human" || actor.via || actor.onBehalfOf)
-    throw new SetupProblem("Only the owner's own login can set up a project, not a delegated one.");
-  return actor;
 }
 
 type Repository = NonNullable<ReturnType<typeof githubRepository>>;
@@ -188,12 +168,8 @@ async function askTracker(tracker: OpenTracker, connectorInstanceId: string, all
 type Defaults = ReturnType<typeof machineDefaults>;
 /** Everything that the file alone can show to be wrong. */
 function readProject(text: string, defaults: Defaults, { roles, workTypes }: Packs, env?: Env) {
-  // Check diversity across both connectors, even though the runner only serves Claude. Neither the file
-  // check nor the pack's role definitions should change the defaults that identify stored snapshots.
-  const providers = { ...defaults.host.providers, codex: { adapter: "codex", image: "check" } };
   const parsed = parseProjectFile(text, {
     ...defaults,
-    host: { ...defaults.host, providers },
     pack: { ...defaults.pack, roles, workTypes },
   });
   if (!parsed.ok) {
@@ -211,7 +187,6 @@ function readProject(text: string, defaults: Defaults, { roles, workTypes }: Pac
         "with the name as it stands in Linear's addresses.",
     );
   const project = parsed.value;
-  if (env) checkRunner(project);
   const required = new Set<string>();
   const readers = Object.entries(project.storedProfiles).map(([id, profile]) => {
     required.add(profile.provider);
@@ -241,7 +216,7 @@ export interface Outside {
 
 async function setUp(file: string, env: Env, { namespace, copy, mergeRule, tracker }: Outside) {
   const text = await readProjectFile(file);
-  const owner = await ownerLogin(env);
+  const { actor: owner } = await ownerLogin(env);
   const folder = await dataRoot(env);
   const image = setting(env, "FACTORY_SANDBOX_IMAGE");
   const sandboxImageDigest = imageDigest(image);
@@ -254,32 +229,20 @@ async function setUp(file: string, env: Env, { namespace, copy, mergeRule, track
   if (!/^[0-9A-Za-z][0-9A-Za-z.+_-]{0,63}$/.test(workflowBuild))
     throw new SetupProblem("FACTORY_WORKFLOW_BUILD must be a version of letters, digits, dots, plus, hyphens.");
   const { catalogue, presets, shippedPacks, ...packs } = await loadPacks();
-  const defaults = machineDefaults({ image, dataRoot: folder }, { common: packs.common, presets });
-  const { project, tracker: linear, pins, required } = readProject(text, defaults, packs, env);
+  const machine = { image, dataRoot: folder };
+  const pack = { common: packs.common, presets };
+  const { project, tracker: linear, pins, required } = readProject(text, machineDefaults(machine, pack), packs, env);
+  // Only projects choosing Codex need different defaults. These values identify stored snapshots.
+  const codex = Object.values(project.bindings).some(
+    ({ chain: [id] }) => id && project.profiles[id]?.provider === "codex",
+  );
+  const defaults = machineDefaults({ ...machine, codex }, pack);
   const addresses = await accountEmails(accountFile, required);
 
-  const secrets = fileSecretStore({ root: setting(env, "FACTORY_SECRETS_ROOT") });
-  const database = async (role: "factory_app" | "factory_migrator") => {
-    const password = await secrets.get(`postgres/${role}`);
-    if (!password.ok) throw new SetupProblem(`FACTORY_SECRETS_ROOT holds no usable postgres/${role}.`);
-    return {
-      host: setting(env, "PGHOST"),
-      port: Number(setting(env, "PGPORT", "5432")),
-      database: setting(env, "PGDATABASE"),
-      password: password.value,
-    };
-  };
-  const service = await database("factory_app");
-  const operator = await database("factory_migrator");
-  const ready = readiness("factory_app");
-  const closing: (() => Promise<unknown>)[] = [async () => ready.close()];
+  await using closing = new AsyncDisposableStack();
+  const { directory, service } = await openProjectDatabase(env, closing);
+  const repositories = openSetupRepositories(service);
   try {
-    if (!(await ready.selfCheck(service)))
-      throw new SetupProblem("The database isn't reachable, or its schema isn't current. Run the migrations first.");
-    const directory = openDirectory({ ...operator, max: 1, ready });
-    closing.push(directory.close);
-    const repositories = openSetupRepositories({ ...service, max: 1, ready });
-    closing.push(repositories.close);
     const notes: string[] = [];
     const host: SetupHost = {
       directory,
@@ -330,7 +293,7 @@ async function setUp(file: string, env: Env, { namespace, copy, mergeRule, track
     notes.push(...[...new Set(lacking)].flatMap(listed));
     return { projectId: project.projectId, kept, image, notes };
   } finally {
-    for (const close of closing.reverse()) await close().catch(() => {});
+    await repositories.close().catch(() => {});
   }
 }
 
@@ -357,8 +320,6 @@ const refusals: Record<SetupRefused["code"], string> = {
   needs_validator:
     "This work type needs a validator whose report is stored for the later stages, and that isn't supported yet.",
   repository_ids: "Two repository IDs differ only in upper and lower case.",
-  runner_profile:
-    "This runner can only run the primary Claude profile and its default review. Remove the role bindings for now.",
   model_profile: "The profile ID, its model or its effort isn't valid.",
 };
 const provisions: Record<Exclude<ProvisionError["code"], "ticket_open" | "fixed_part" | "loosened">, string> = {
@@ -485,10 +446,11 @@ export async function projectCommand(
   outside: Partial<Outside> = {},
 ): Promise<string> {
   const [verb, file] = args;
+  if ((verb === "inventory" || verb === "idle") && args.length === 1) return projectOperator(verb, env);
   if (verb === "archive" || verb === "delete")
     throw new SetupProblem("Archiving or deleting a project isn't supported yet.");
   if ((verb !== "setup" && verb !== "check") || !file || args.length !== 2)
-    throw new SetupProblem("Use: project setup <file>, or project check <file>");
+    throw new SetupProblem("Use: project setup <file>, project check <file>, project inventory or project idle");
   if (verb === "check") {
     const { common, presets, roles, workTypes } = await loadPacks();
     // The machine's own values don't decide whether the file is well formed.

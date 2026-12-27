@@ -310,7 +310,6 @@ export function createProcessTerminal(
       }
       const setRawMode = input.setRawMode.bind(input);
       const wasRaw = Boolean(input.isRaw);
-      output.write(prompt);
       return new Promise<string>((resolve, reject) => {
         let buffer = "";
         let escapeState: "none" | "esc" | "csi" = "none";
@@ -372,6 +371,7 @@ export function createProcessTerminal(
 
         try {
           setRawMode(true);
+          output.write(prompt);
           input.setEncoding("utf8");
           input.on("data", onData);
           input.on("end", onEnd);

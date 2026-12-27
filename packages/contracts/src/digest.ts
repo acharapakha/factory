@@ -7,6 +7,7 @@ import type {
   AssemblyReceipt,
   LaunchContent,
   PackManifest,
+  ResearchBrief,
   ReviewAnswer,
   TurnContent,
   TurnExecution,
@@ -36,6 +37,7 @@ import {
 import { validatePackManifest, validateWorkTypePackEntry } from "../generated/validators/packs.js";
 import { validateApprovalScope, validateApprovalStepScope } from "../generated/validators/security.js";
 import { validateLaunchContent, validateReviewAnswer, validateTurnContent } from "../generated/validators/session.js";
+import { validateResearchBrief } from "../generated/validators/work.js";
 import { canonicalJson, type JsonValue, plainJson, sortSet } from "./canonical.ts";
 import { checkRules } from "./rules.ts";
 import { declaredFiles, type PackFile } from "./rules-pack.ts";
@@ -96,6 +98,21 @@ export function verifyReviewAnswer({ workspace, review }: LaunchContent, answer:
     )
     ? snapshot
     : undefined;
+}
+
+/** The exact canonical bytes the host seals. The worker and owner both check the stored file before use. */
+export function readResearchBrief(bytes: Uint8Array, expected: Digest): ResearchBrief | undefined {
+  if (bytes.length > 65_536 || digestBytes(bytes) !== expected) return undefined;
+  try {
+    const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+    const value = contentSnapshot(JSON.parse(text));
+    if (!validateResearchBrief(value) || canonicalJson(value) !== text) return undefined;
+    const { summary, questions, directions } = value.body;
+    if (![summary, ...questions, ...directions].some((s) => s.includes("\0"))) return value;
+  } catch {
+    // Never pass on a parser's quotation of an agent's text.
+  }
+  return undefined;
 }
 
 /** Check the final presentation, including message order, before passing text to the runtime. */

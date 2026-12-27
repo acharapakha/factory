@@ -94,6 +94,13 @@ function journalFiles({ dataRoot, projectId, files }: ControlOptions): JournalFi
     },
     readSummary: (_journalId, digest) => stored(digest),
     readAnswer: stored,
+    async readResult(digest) {
+      const found = await files.get(projectId, digest);
+      if (found.ok) return found.value;
+      if (found.error.kind === "not_found") return undefined;
+      if (found.error.kind === "digest_mismatch") return new Uint8Array();
+      throw new Error("The result file cannot be read");
+    },
   };
 }
 

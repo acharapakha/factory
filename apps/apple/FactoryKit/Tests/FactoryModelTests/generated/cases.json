@@ -3034,6 +3034,10 @@
    "text": "The agent met a value that must stay secret, such as a login or the address of your account. The output was withheld, and the work was stopped. Find out how the value got into the repository or the commands before you start the ticket again. (protected_value_shown)"
   },
   {
+   "code": "brief_withheld",
+   "text": "The factory withheld the research brief and stopped the run. The secret scan found a possible secret or could not finish. Check the source files and the scanner before you try again. (brief_withheld)"
+  },
+  {
    "code": "journal_unread",
    "text": "After five minutes the factory still could not read how the agent's last turn ended. Check the runner and the agent's work before you start the ticket again. (journal_unread)"
   },
@@ -3236,6 +3240,14 @@
   {
    "code": "project_changed",
    "text": "The project got another file while the ticket was read. Start the ticket again. (project_changed)"
+  },
+  {
+   "code": "profile_missing",
+   "text": "The release lacks the chosen profile. Check the program and run project setup again. (profile_missing)"
+  },
+  {
+   "code": "profile_not_checked",
+   "text": "The runner has no matching check for the chosen profile. Check the runner log and restart the factory. (profile_not_checked)"
   },
   {
    "code": "project_not_set_up",
