@@ -288,6 +288,11 @@ export function readRequest(file: string): ProjectRequest | undefined {
   return request;
 }
 
+export function encodeState(state: ProjectRequestState): string | undefined {
+  const text = JSON.stringify(state);
+  return Buffer.byteLength(text) <= stateLimit && isState(JSON.parse(text)) ? text : undefined;
+}
+
 export function readState(file: string): ProjectRequestState | undefined {
   if (!/^[0-9a-f]{64}\.state\.json$/.test(basename(file))) throw new Error("Invalid project request state file name.");
   return readRecord(file, isState, stateLimit);
