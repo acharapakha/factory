@@ -163,7 +163,7 @@ export function assessBoundGate(facts: BoundGateFacts): GateFinding {
     addBlock("B6", "out_of_scope", outOfScope.unjustified, collectIds(facts.evidenceRefs, facts.scope.evidenceRefs));
   }
 
-  // Owner-review rules in table order: O1..O8.
+  // Owner-review rules in table order: O1..O9.
   if (facts.policy !== "two_way_auto" || facts.mergePolicy === "human_only") {
     addOwner("O1", "policy_always_ask", [], topRefs);
   }
@@ -209,6 +209,9 @@ export function assessBoundGate(facts: BoundGateFacts): GateFinding {
   if (outOfScope.justified.length > 0) {
     addOwner("O8", "out_of_scope_justified", outOfScope.justified, outOfScope.justificationRefs);
   }
+
+  if (facts.review === "ask_owner") addOwner("O9", "unfavourable", [], topRefs);
+  else if (facts.review && facts.review !== "approve") addOwner("O9", "abstention", [facts.review], topRefs);
 
   const questions = shipQuestions(o4, o5);
   if (firstBlockingCode !== undefined) {

@@ -64,14 +64,15 @@ const WATCHED = new Map([
     ["approveWithoutOwner", "mayApprove", "nothingCritical", "ownerInput", "projectActive"],
   ],
   ["packages/platform-db/src/repositories/projects.ts", ["projectActive"]],
+  ["packages/platform-db/src/statements/assemblies.ts", ["lastReview", "selectedRun"]],
   ["packages/platform-db/src/repositories/activity.ts", ["actsFor", "grantee", "isOwner", "sponsor"]],
   ["packages/features/broker/src/activities/authority.ts", ["approverConfigured", "approverEligible"]],
   ["packages/features/broker/src/activities/dispatch.ts", ["approval_not_usable"]],
   ["packages/features/ship/src/activities/assess.ts", ["mark", "markEvidence", "markOf"]],
-  ["packages/features/ship/src/activities/bind.ts", ["critical", "markInputs", "ownerInput"]],
+  ["packages/features/ship/src/activities/bind.ts", ["critical", "markInputs", "ownerInput", "review", "reviewer"]],
   [
     "packages/features/ship/src/activities/store.ts",
-    ["critical", "ownerInput", "sentBack", "takenBack", "ticketNamed"],
+    ["critical", "ownerInput", "review", "reviewer", "sentBack", "takenBack", "ticketNamed"],
   ],
   ["packages/features/session/src/activities/host/push.ts", ["leadsToOne", "protectedPaths", "unnamed", "unsafeLink"]],
   ["packages/features/projects/src/api/index.ts", ["approvalCode", "criticalPathsOf", "passthrough", "passthroughOf"]],
@@ -132,7 +133,10 @@ const codeOf = (part: string) => (part.startsWith("/") ? " " : /^["'].* /.test(p
 function piecesWith(name: string, text = ""): string {
   const code = text.replace(NOTES, codeOf).replace(/\s+/g, " ");
   const named = new RegExp(`\\b${name}\\b`);
-  const pieces = code.split(/[;,{}]/).map((piece) => piece.trim());
+  // A statement's SQL and decoder both decide what counts, even when neither repeats its name.
+  const pieces = code
+    .split(name === "lastReview" || name === "selectedRun" ? /\bexport / : /[;,{}]/)
+    .map((piece) => piece.trim());
   return JSON.stringify(pieces.filter((piece) => named.test(piece)).sort());
 }
 const decisionsTouched = ({ path, before, after }: ChangedFile) =>

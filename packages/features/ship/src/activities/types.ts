@@ -21,6 +21,7 @@ import type {
 } from "@acharapakha/factory-contracts";
 import type { GateFacts } from "@acharapakha/factory-domain/decisions";
 import type { ApprovalState, ChangedFile } from "@acharapakha/factory-domain/policy";
+import type { Reads } from "@acharapakha/factory-platform-db";
 import type { CodeHostRepo, MergeMethod } from "@acharapakha/factory-ports/code-host";
 
 /** Immutable inputs behind the proposal's target references. Null denotes a confirmed absence. */
@@ -60,6 +61,8 @@ export interface ShipSnapshot {
   policy: { version: string; protectedPaths: string[]; oneWayPaths: string[] } | null;
   settings: { snapshotId: string; policy: GateFacts["policy"]; mergePolicy: GateFacts["mergePolicy"] } | null;
   validation: GateFacts["validation"];
+  /** Null only on a route without a review stage. */
+  reviewer: { traversalId: string; run: Awaited<ReturnType<Reads["review"]>> } | null;
   declaredScope: { globs: string[]; contractTests: string[]; evidenceRefs: string[] } | null;
   /** All owner citations on the item, including those received in earlier passes. */
   ownerInput: (
@@ -88,7 +91,10 @@ export interface ShipSnapshot {
   evidence: ApprovalEvidenceBundle["items"];
 }
 
-export type AssessmentFacts = GateFacts & Pick<ShipSnapshot, "ownerInput">;
+export type AssessmentFacts = GateFacts &
+  Pick<ShipSnapshot, "ownerInput"> & {
+    reviewedChange?: { traversalId: string; runId: string | null; headRevision: string; diffDigest: Digest };
+  };
 
 export interface AssessmentRecord {
   assessment: GateAssessment;

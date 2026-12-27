@@ -44,6 +44,7 @@
           "reservedTenant": { "const": true },
           "stepUp": { "enum": ["optional", "required"] },
           "binaryUpload": { "const": true },
+          "plainJson": { "const": true },
           "draft": { "const": true },
           "pending": { "const": true },
           "noStore": { "const": true }
