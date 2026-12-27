@@ -1,12 +1,16 @@
 // Run the service with a synthetic tracker and database, and move its clock minute by minute.
+import { readFileSync } from "node:fs";
 import { mock } from "node:test";
 import { setTimeout as pause, setImmediate as settle } from "node:timers/promises";
 import * as auth from "@acharapakha/factory-connectors/client-auth-file";
 import * as linear from "@acharapakha/factory-connectors/linear-agent";
+import { validateCommandId } from "@acharapakha/factory-contracts";
+import { createClient } from "@acharapakha/factory-contracts/sdk";
 import { loadPacks } from "@acharapakha/factory-platform/packs";
 import * as scan from "@acharapakha/factory-platform/scan";
 import * as database from "@acharapakha/factory-platform-db";
 import type { QueueTicket, WorkSource } from "@acharapakha/factory-ports/work-source";
+import { principal } from "../fixtures/client-sessions.ts";
 
 const first = "11111111-aaaa-4111-8111-111111111111";
 const second = "22222222-aaaa-4222-8222-222222222222";
@@ -67,6 +71,15 @@ mock.module("@acharapakha/factory-platform-db", {
       close: () => record("closed"),
     }),
     isProjectActive: async () => true,
+    isOwner: () => true,
+    changeAdmission: async (...args: Parameters<typeof database.changeAdmission>) => {
+      const [{ projectId }, { commandId, operationName, originalSchemaId, payload }, resultingRef] = args;
+      record(`${operationName} ${JSON.stringify(payload)}`);
+      Object.assign(admission, payload);
+      const file = "../../../../packages/contracts/fixtures/valid/commands/CommandReceipt/applied.json";
+      const { value } = JSON.parse(readFileSync(new URL(file, import.meta.url), "utf8"));
+      return { ...value, projectId, commandId, operationName, originalSchemaId, resultingRef };
+    },
     readAdmission: async ({ projectId }: database.ProjectContext) => ({
       ...admission,
       activeItemIds: [...(atWork.get(projectId)?.keys() ?? [])],
@@ -109,10 +122,16 @@ mock.module("@acharapakha/factory-platform-db", {
   },
 });
 mock.module("@acharapakha/factory-platform/scan", {
-  exports: { ...scan, openScanner: async () => ({ ok: true, value: {} }) },
+  exports: { ...scan, openScanner: async () => ({ ok: true, value: { scan: async () => ({ ok: true, value: [] }) } }) },
 });
 mock.module("@acharapakha/factory-connectors/client-auth-file", {
-  exports: { ...auth, deviceLogins: () => ({ owner: async () => undefined, clientAuth: {} }) },
+  exports: {
+    ...auth,
+    deviceLogins: () => ({
+      owner: async () => undefined,
+      clientAuth: () => ({ authenticate: async () => ({ ok: true, value: principal("owner") }) }),
+    }),
+  },
 });
 const revealText = () => "synthetic@example.com";
 const fileSecretStore = () => ({
@@ -197,8 +216,24 @@ async function minutes(count: number) {
   }
 }
 
-async function play() {
-  if (mode === "closed") {
+/** The owner's command, over HTTP as a client sends it. */
+async function switchOn(baseUrl: string) {
+  const commandId = "switch-on";
+  if (!validateCommandId(commandId)) throw new Error("Invalid command ID");
+  await createClient({ baseUrl, token: "synthetic-owner", projectId: first }).setAdmission({
+    commandId,
+    schemaId: "urn:factory:intake:SetAdmission:1",
+    payload: { mode: "auto", maxOpen: 1 },
+  });
+}
+
+async function play(baseUrl: string) {
+  if (mode === "switched") {
+    Object.assign(admission, { mode: "manual" });
+    await minutes(1);
+    await switchOn(baseUrl);
+    await minutes(1);
+  } else if (mode === "closed") {
     mock.timers.tick(59_999);
     await settle();
     admission.mode = "manual";
@@ -228,6 +263,7 @@ async function play() {
 
 const write = process.stdout.write.bind(process.stdout);
 process.stdout.write = ((...args: Parameters<typeof write>) => {
-  if (String(args[0]).startsWith("Listening on")) setImmediate(play);
+  const [, baseUrl] = /^Listening on (\S+)/.exec(String(args[0])) ?? [];
+  if (baseUrl) setImmediate(play, baseUrl);
   return write(...args);
 }) as typeof write;

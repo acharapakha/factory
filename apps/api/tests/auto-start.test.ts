@@ -76,6 +76,13 @@ test("one look starts the most urgent ready ticket that is not at work, and only
   assert.deepEqual(lines, [started("EX-1")]);
 });
 
+test("once the owner switches it on over HTTP, the next look starts a ready ticket", async (t) => {
+  const { events, lines } = await run(t, "switched");
+  const command = `SetAdmission ${JSON.stringify({ mode: "auto", maxOpen: 1 })}`;
+  assert.deepEqual(events, ["minute", command, "minute", "queue", "submit EX-1", ...end]);
+  assert.deepEqual(lines, [started("EX-1")]);
+});
+
 test("manual mode, a drain, a full project and a working agent leave the tracker alone", async (t) => {
   const { events, lines } = await run(t, "closed");
   // The queue is read only in the fifth minute, when nothing is in the way any more.
