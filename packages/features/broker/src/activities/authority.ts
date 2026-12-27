@@ -27,7 +27,7 @@ import {
   unreadForNow,
 } from "@acharapakha/factory-ports/code-host";
 import { redUntil } from "../stored-operation.ts";
-import { unread } from "./facts.ts";
+import { laggingHead, unread } from "./facts.ts";
 import { move, Refusal, receipt, required, step } from "./records.ts";
 import type { Attempt, BrokerAccess, BrokerApproval, BrokerOperation, Snapshot } from "./types.ts";
 
@@ -138,10 +138,10 @@ function targetFacts(op: BrokerOperation, planned: Snapshot, current: Snapshot):
       !pr.merged &&
       !pr.draft &&
       pr.headRef === source.branch &&
-      pr.headSha === head &&
       pr.baseRef === source.baseBranch &&
       pr.baseSha === source.baseRevision &&
-      pr.representationDigest === text
+      pr.representationDigest === text &&
+      (laggingHead(current) ? null : pr.headSha === head)
     );
   };
   return [

@@ -835,6 +835,7 @@ test("the page has the terminal's own words for a change, a reason and what was 
   for (const [web, cli] of [
     ["../src/change-text.ts", "../../cli/src/change-text.ts"],
     ["../src/page/reason-text.ts", "../../cli/src/reason-text.ts"],
+    ["../src/page/generated/en.json", "../../cli/src/generated/en.json"],
     ["../src/page/usage-text.ts", "../../cli/src/usage-text.ts"],
   ] as const) {
     const [ours, theirs] = [web, cli].map((path) => readFileSync(join(import.meta.dirname, path), "utf8"));

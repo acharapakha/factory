@@ -42,6 +42,16 @@ test("the terminal and board explain known beginnings and keep the full reason c
   }
 });
 
+// A later pass may already have updated the pull request before the target branch moved.
+test("a move after a push tells the owner to review the pull request", () => {
+  const words = reasonText("base_moved_after_push");
+  assert.match(
+    words,
+    /moved after a push\. Nothing was merged\. Review the pull request before starting the ticket again\./,
+  );
+  assert.equal(boardReasonText("base_moved_after_push"), words);
+});
+
 // Why: the owner needs to know which part of the run the factory could not check.
 test("a journal outage explains the missing end of the last turn", () => {
   const words = reasonText("journal_unread");
@@ -58,6 +68,27 @@ test("the end of an item without a workflow has words, and names the operation t
   assert.equal(commandFor("p", "cancel", "i", "2", true), expected);
   assert.match(reasonText(`${WORKFLOW_END_UNPROVEN}:operation-1`), /may still.*repository.*operation-1/);
   assert.match(reasonText(`${GONE_WHILE_SHIPPING}:operation-1`), /may be merged.*operation-1/);
+});
+
+// Why: the source repeats these two texts, and an edit of only some copies would give the same cause different advice.
+test("details with the same cause share one text", () => {
+  // The sentence ends with its code, which differs.
+  const shared = (...details: string[]) =>
+    new Set(details.map((detail) => reasonText(`program_mismatch:${detail}`).replace(/ \([^()]*\)$/, ""))).size;
+  assert.equal(
+    shared(
+      "hook_ran",
+      "commands_or_skills_loaded",
+      "permission_mode_mismatch",
+      "tool_server_mismatch",
+      "tool_list_mismatch",
+    ),
+    1,
+  );
+  assert.equal(
+    shared("program_version_mismatch", "program_version_unknown", "host_tool_answered", "subagent_started"),
+    1,
+  );
 });
 
 // Why: each of these asks something else of the owner, and only the detail tells them apart.

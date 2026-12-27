@@ -115,6 +115,7 @@ function fakeHost(branch: string, tip: Tip, lateMerge?: string, pushed?: string)
   let landed: ReturnType<typeof digest> | null = null;
   let isMerged = false;
   const checks = { failed: false, at };
+  const pull = { head: pushed };
   const absent = (probe: "ref_equals_sha" | "pr_exists_matching" | "pr_merged_at_sha") =>
     ({
       ok: true,
@@ -186,7 +187,7 @@ function fakeHost(branch: string, tip: Tip, lateMerge?: string, pushed?: string)
                   merged: isMerged,
                   draft: false,
                   headRef: branch,
-                  headSha: ref ?? tip.head,
+                  headSha: pull.head ?? ref ?? tip.head,
                   baseRef: "main",
                   baseSha: tip.base,
                   title: pr.title,
@@ -285,7 +286,7 @@ function fakeHost(branch: string, tip: Tip, lateMerge?: string, pushed?: string)
   const landPush = () => {
     ref = tip.head;
   };
-  return { host, sent, land, landPush, checks };
+  return { host, sent, land, landPush, checks, pull };
 }
 
 function shipSource(branch: string, tip: Tip): ShipSource {
@@ -413,7 +414,7 @@ async function factory(t: TestContext, itemId: string, lateMerge?: string, looku
     { scope: { projectId: service.projectId }, applyPoint: "next_session" },
     resolveTestSettings,
   );
-  const { host, sent, land, landPush, checks } = fakeHost(branch, tip, lateMerge, lookup?.pushed);
+  const { host, sent, land, landPush, checks, pull } = fakeHost(branch, tip, lateMerge, lookup?.pushed);
   // Runs after a commit of the broker, where a crash or another writer can come in between.
   // `body` stands in for an operation record that no longer decodes.
   // `waited` moves the clock of the broker on.
@@ -610,7 +611,7 @@ async function factory(t: TestContext, itemId: string, lateMerge?: string, looku
       gate,
       gateStore,
     },
-    ...{ host, joins, tip, checks, comparison },
+    ...{ host, joins, tip, checks, pull, comparison },
     ...{ mergeStepId, operation, operationId, probe, proposal, ready, request, sent, service, verdict },
   };
 }
@@ -1312,7 +1313,14 @@ test("a fresh approval updates the returned pull request under its proved lease 
     reason: f.joins.refusal,
   });
   assert.deepEqual(await readTogether(f.service, (read) => read.shipRecords("joined", itemId)), []);
-  await shipToMerge(f);
+  await f.approve();
+  await f.dispatch("push");
+  await f.probe("push", "observed");
+  assert.partialDeepStrictEqual(await f.dispatch("pr"), { receiptState: "proposed", recoveryRef: "host_unreadable" });
+  assert.deepEqual(f.sent, ["push"]);
+  f.pull.head = corrected;
+  await f.dispatch("pr");
+  await settle(f, "pr");
   assert.deepEqual(f.sent, ["push", "update"]);
 });
 
