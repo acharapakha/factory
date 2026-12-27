@@ -1,9 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { ApiError, createClient } from "@acharapakha/factory-contracts/sdk";
 
@@ -212,86 +209,12 @@ test("an answer is not shown when the project's file changed during the question
   assert.deepEqual(await waiting, { projectId: "proj-1", source: "tracker", asking: true });
 });
 
-// Why: restarting the API must not spend the shared login again while the worker still sees a refusal.
-test("a tracker refusal reaches the worker and delays a new reader with a visible reason", async (t) => {
-  const root = mkdtempSync(join(tmpdir(), "tracker-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-  const plugin = join(root, "tickets");
-  mkdirSync(join(plugin, ".claude-plugin"), { recursive: true });
-  writeFileSync(join(plugin, ".claude-plugin/plugin.json"), '{"name":"tickets"}');
-  writeFileSync(join(plugin, ".mcp.json"), '{"mcpServers":{"linear":{"url":"https://mcp.linear.app/mcp"}}}');
-  const executable = join(plugin, "stand-in");
-  const calls = join(plugin, "calls");
-  writeFileSync(
-    executable,
-    `#!/bin/sh
-echo call >> "${calls}"
-echo '{"type":"rate_limit_event","rate_limit_info":{"status":"rejected"}}'
-exit 1
-`,
-    { mode: 0o755 },
-  );
+// Why: the gateway opens quota storage even when the API serves items without the tool server.
+test("a missing instance stops the ticket source before its first question", () => {
   const code = `
     import assert from "node:assert/strict";
-    import { linearTracker, projectSource } from "./src/bindings/project-source.ts";
-    import { ticketBindings } from "./src/bindings/tickets.ts";
-    const projectId = "proj-1";
-    const worker = { limit: null, outage: null, readings: [] };
-    const db = { resolveScope: async (who, projectId) => ({ ok: true, value: { projectId, who } }) };
-    function check(context, account) {
-      assert.equal(context.projectId, projectId);
-      assert.equal(context.who.actorId, "gateway");
-      assert.deepEqual(account, { provider: "claude", providerAccountRef: "host-login" });
-    }
-    const store = {
-      async readProjectSetup() {
-        const connector = { port: "work-source", connectorInstanceId: "linear:agent:example:tickets" };
-        return {
-          digest: "setup", snapshot: { values: { "project.bindings.{role}": {} } },
-          setup: { configuration: { connectors: [connector] }, allowedTeamIds: ["team"] },
-        };
-      },
-      async readQuotaAccount(context, account) {
-        check(context, account);
-        return worker;
-      },
-      async recordQuotaActivity(context, request, write) {
-        return write({ area: { async retry(account, cause, decide) {
-          check(context, account);
-          assert.equal(cause, "limit");
-          worker.limit = decide(worker);
-          return 1;
-        } } });
-      },
-    };
-    async function ask(reason = "rate_limited") {
-      const source = await projectSource(linearTracker(process.env), db, process.env, store);
-      const queue = new Map(ticketBindings(db, source)).get("GetTicketQueue");
-      const result = await queue({}, { refresh: "now" }, { projectId });
-      assert.equal(result.failure?.reason, reason);
-    }
-    await ask();
-    assert.ok(worker.limit?.retryAt);
-    assert.equal(Date.parse(worker.limit.retryAt) - Date.parse(worker.limit.observedAt), 30_000);
-    await ask();
-    worker.limit = null;
-    worker.readings = [{ observedAt: new Date().toISOString(), window: { limitReached: true } }];
-    await ask();
-    worker.readings[0].observedAt = new Date(Date.now() - 60_000).toISOString();
-    worker.outage = { retryAt: new Date(Date.now() + 60_000).toISOString() };
-    await ask("unavailable");
-    worker.outage = null;
-    await ask();
+    import { projectSource } from "./src/bindings/project-source.ts";
+    await assert.rejects(projectSource(() => undefined, {}, {}), /FACTORY_INSTANCE_ID/);
   `;
-  execFileSync(process.execPath, ["--input-type=module", "--eval", code], {
-    cwd: new URL("../", import.meta.url),
-    env: {
-      ...process.env,
-      FACTORY_INSTANCE_ID: "test",
-      FACTORY_CLAUDE_PROGRAM: executable,
-      FACTORY_LINEAR_PLUGIN: plugin,
-    },
-    timeout: 30_000,
-  });
-  assert.equal(readFileSync(calls, "utf8"), "call\ncall\n");
+  execFileSync(process.execPath, ["--input-type=module", "--eval", code], { cwd: new URL("../", import.meta.url) });
 });

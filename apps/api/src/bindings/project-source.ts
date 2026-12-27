@@ -2,12 +2,12 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { linearAgentCalls, linearAgentWorkSource } from "@acharapakha/factory-connectors/linear-agent";
 import { loadPacks } from "@acharapakha/factory-platform/packs";
-import * as storage from "@acharapakha/factory-platform-db";
+import { type ProjectContext, readProjectSetup } from "@acharapakha/factory-platform-db";
 import type { WorkSource } from "@acharapakha/factory-ports/work-source";
 import type { Repositories } from "./commands.ts";
 import { gateway, StartError } from "./database.ts";
 import type { IntakeSource } from "./intake.ts";
-import { type TrackerStorage, trackerQuota } from "./tracker-quota.ts";
+import { trackerQuota } from "./tracker-quota.ts";
 
 /** The owner's workspace: `linear:agent:<organization ID>:<name in Linear's addresses>`. */
 const LINEAR = /^linear:agent:([A-Za-z0-9_-]{1,64}):([A-Za-z0-9_-]{1,64})$/;
@@ -17,7 +17,10 @@ export interface Tracker {
   readonly allowedTeamIds: readonly string[];
 }
 /** Reads a project's tickets and says whether its login can. */
-export type TicketReader = IntakeSource["reader"] & Pick<WorkSource, "health" | "listQueue">;
+export type TicketReader = IntakeSource["reader"] &
+  Pick<WorkSource, "health" | "listQueue"> & {
+    dispose?(): Promise<void>;
+  };
 /** The reader of a project's tickets, or undefined when nothing on this machine can read them. */
 export type OpenTracker = (tracker: Tracker, calls?: ReturnType<typeof linearAgentCalls>) => TicketReader | undefined;
 /** Whether this names an organization of Linear in the form that the reader needs. */
@@ -56,19 +59,22 @@ export function linearTracker(env: NodeJS.ProcessEnv): OpenTracker {
 }
 
 /** Finds what a start needs to know of its project in what the setup stored. */
-export async function projectSource(
-  tracker: OpenTracker,
-  db: Repositories,
-  env: NodeJS.ProcessEnv,
-  store: TrackerStorage = storage,
-) {
+export async function projectSource(tracker: OpenTracker, db: Repositories, env: NodeJS.ProcessEnv) {
+  const principal = gateway(env);
   const { workTypes, shippedPacks } = await loadPacks();
   const readers = new Map<
     string,
-    { digest: string; reader: TicketReader; calls: ReturnType<typeof linearAgentCalls> }
+    { calls: ReturnType<typeof linearAgentCalls>; current?: { digest: string; reader: TicketReader } }
   >();
-  return async (context: storage.ProjectContext): Promise<(IntakeSource & { reader: TicketReader }) | undefined> => {
-    const stored = await store.readProjectSetup(context);
+  return async (context: ProjectContext): Promise<(IntakeSource & { reader: TicketReader }) | undefined> => {
+    const stored = await readProjectSetup(context);
+    const { projectId } = context;
+    const known = readers.get(projectId);
+    // A changed file may remove the tracker or allow other teams. Keep the queue across replacements.
+    if (known?.current && (!stored?.snapshot || known.current.digest !== stored.digest)) {
+      void known.current.reader.dispose?.();
+      delete known.current;
+    }
     if (!stored?.snapshot) return undefined;
     const { values } = stored.snapshot;
     const bindings = values["project.bindings.{role}"];
@@ -76,23 +82,20 @@ export async function projectSource(
     const connector = configuration.connectors.find(({ port }) => port === "work-source");
     if (!connector) return undefined;
     const { connectorInstanceId } = connector;
-    // A changed file may allow other teams. Both readers still share the same login and queue.
     const { digest } = stored;
-    const { projectId } = context;
-    const known = readers.get(projectId);
     // The cached reader outlives the caller who first asked for tickets.
     const calls =
       known?.calls ??
       linearAgentCalls(
-        trackerQuota(store, async () => {
-          const scope = await db.resolveScope(gateway(env), projectId);
+        trackerQuota(async () => {
+          const scope = await db.resolveScope(principal, projectId);
           if (!scope.ok) throw new Error("Cannot open the tracker account");
           return scope.value;
         }),
       );
-    const reader = known?.digest === digest ? known.reader : tracker({ connectorInstanceId, allowedTeamIds }, calls);
+    const reader = known?.current?.reader ?? tracker({ connectorInstanceId, allowedTeamIds }, calls);
     if (!reader) return undefined;
-    readers.set(projectId, { digest, reader, calls });
+    readers.set(projectId, { calls, current: { digest, reader } });
     return {
       reader,
       workTypes,
