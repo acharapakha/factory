@@ -81,6 +81,8 @@ async function setup(
     runs?: unknown;
     addresses?: Record<string, readonly string[]>;
     openingMs?: number;
+    closedAddresses?: readonly string[];
+    closedNetworks?: readonly string[];
   } = {},
 ) {
   const folder = mkdtempSync(join(tmpdir(), "proxy-"));
@@ -103,7 +105,7 @@ async function setup(
   const address = outside.address();
   assert.ok(address !== null && typeof address === "object");
 
-  const { addresses = {}, openingMs } = options;
+  const { addresses = {}, openingMs, closedAddresses, closedNetworks } = options;
   const settingsFile = options.settingsPath
     ? options.settingsPath(folder)
     : options.singleFile
@@ -120,6 +122,8 @@ async function setup(
         addresses,
         outside: address.port,
         ...(openingMs && { openingMs }),
+        closedAddresses,
+        closedNetworks,
       }),
     ],
     { cwd: new URL("../", import.meta.url), env: {}, stdio: ["ignore", "ignore", "inherit", "ipc"] },
@@ -481,6 +485,37 @@ test("idle connections count against the run before CONNECT", { timeout: 30_000 
     asked.socket.destroy();
   }
 });
+
+// More callers than a run has places, and each with a login that would wait in the queue on a run's address.
+for (const [what, closed] of [
+  ["to a closed address", { closedAddresses: ["127.0.0.1"] }],
+  ["from a closed network", { closedNetworks: ["127.0.0.0/8"] }],
+] as const)
+  test(`a connection ${what} ends at once, without an answer, a log line or a place`, {
+    timeout: 30_000,
+  }, async (t) => {
+    const { port, lines, changed, write } = await setup(t, closed);
+    const before = lines().length;
+    const login = Buffer.from("unknown:").toString("base64");
+    const received = await Promise.all(
+      Array.from({ length: 300 }, async () => {
+        const socket = connect(port, "127.0.0.1");
+        t.after(() => socket.destroy());
+        let bytes = 0;
+        socket.on("data", (part) => {
+          bytes += part.length;
+        });
+        socket.on("error", () => {});
+        socket.write(`CONNECT ${host}:443 HTTP/1.1\r\nProxy-Authorization: Basic ${login}\r\n\r\n`);
+        await new Promise((done) => socket.once("close", done));
+        return bytes;
+      }),
+    );
+    assert.deepEqual(new Set(received), new Set([0]));
+    // Anything said about them comes before this line.
+    const last = await changed(() => write([]));
+    assert.deepEqual(lines().slice(before), [last]);
+  });
 
 // Even a valid greeting can be split into thousands of tiny records.
 test("a greeting may span at most 16 TLS records", async (t) => {

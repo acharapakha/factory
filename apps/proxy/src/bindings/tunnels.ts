@@ -1,7 +1,7 @@
 import { lookup } from "node:dns/promises";
 import { closeSync, constants, fstatSync, lstatSync, opendirSync, openSync, readSync } from "node:fs";
 import { createServer, STATUS_CODES } from "node:http";
-import { connect, type Socket } from "node:net";
+import { BlockList, connect, type Socket } from "node:net";
 import { join } from "node:path";
 import type { Duplex } from "node:stream";
 import { isPublic } from "./addresses.ts";
@@ -32,6 +32,8 @@ export interface ProxyOptions {
   readonly log: (entry: Entry) => void;
   /** Own addresses where no run can arrive. A connection to one is closed at once and takes no place. */
   readonly closedAddresses?: readonly string[];
+  /** IPv4 networks, as `address/prefix`, where no run is. A connection from one is closed the same way. */
+  readonly closedNetworks?: readonly string[];
   readonly resolve?: (host: string) => Promise<readonly string[]>;
   readonly dial?: (address: string) => Socket;
   /** How long a connection may take until it is open. */
@@ -277,9 +279,15 @@ export async function startProxy(options: ProxyOptions) {
   server.maxConnections = maxConnections;
   server.setTimeout(5_000); // Also close sockets that never send a first byte.
   const connections = new Map<string, number>();
+  const closedNetworks = new BlockList();
+  for (const network of options.closedNetworks ?? []) {
+    const [address = "", prefix] = network.split("/");
+    closedNetworks.addSubnet(address, Number(prefix));
+  }
   server.on("connection", (socket) => {
-    const address = socket.localAddress;
-    if (!address || options.closedAddresses?.includes(address)) return socket.destroy();
+    const { localAddress: address, remoteAddress: caller } = socket;
+    if (!address || !caller || options.closedAddresses?.includes(address) || closedNetworks.check(caller))
+      return socket.destroy();
     const count = connections.get(address) ?? 0;
     if (count >= maxPerRun) {
       socket.pause();
