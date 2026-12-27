@@ -5,6 +5,7 @@ import type { AssemblyReceipt, Fence, ProvisionDisposition } from "@acharapakha/
 import { verifyLaunchContent } from "@acharapakha/factory-contracts/digest";
 import { isCurrent } from "@acharapakha/factory-domain/runs";
 import type { ContainerRuntimeResult } from "@acharapakha/factory-ports/container-runtime";
+import { validAddress } from "./accounts.ts";
 import type { SessionHostOptions } from "./bindings.ts";
 import { attemptPath, Resources } from "./cleanup.ts";
 import { author, localSource, stageSkills } from "./materialize.ts";
@@ -41,7 +42,7 @@ export async function prepare(
   requireHost(projectId === host.projectId && receipt.provider === "claude", "provider_unsupported");
   account(host.accountKind);
   requireHost(
-    typeof host.accountEmail === "string" && /^[^\s@]+@[^\s@]+$/.test(host.accountEmail),
+    Array.isArray(host.accountEmails) && host.accountEmails.length > 0 && host.accountEmails.every(validAddress),
     "account_email_required",
   );
   const binding = await host.readLaunch(structuredClone(receipt));
@@ -119,7 +120,7 @@ export async function prepare(
     const exposed = new AbortController();
     const values = (proxy: boolean) => ({
       provider: [],
-      accountEmail: Buffer.from(host.accountEmail),
+      accountEmails: host.accountEmails,
       rotated: [...sink.rotated(), ...(proxy && proxyToken ? [Buffer.from(proxyToken)] : [])],
       runToken: Buffer.from(token),
     });

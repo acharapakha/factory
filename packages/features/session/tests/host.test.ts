@@ -19,7 +19,19 @@ import { RuntimeFault } from "@acharapakha/factory-ports/worker-runtime";
 import { aRelease } from "@acharapakha/factory-testkit";
 import { ApplicationFailure, CancelledFailure } from "@temporalio/activity";
 import { MockActivityEnvironment } from "@temporalio/testing";
-import { callTool, email, execution, fixtureHost, hash, lookup, raw, scope, teardown, turn } from "./host-fixture.ts";
+import {
+  callTool,
+  email,
+  execution,
+  fixtureHost,
+  hash,
+  lookup,
+  raw,
+  scope,
+  secondEmail,
+  teardown,
+  turn,
+} from "./host-fixture.ts";
 
 function lost(reason: string) {
   return (error: unknown) =>
@@ -139,7 +151,7 @@ for (const [kind, code] of [
   test(`closed start: ${code}`, async (t) => {
     const f = fixtureHost(t);
     f.options.accountKind = kind;
-    if (kind === "cli_login") f.options.accountEmail = "";
+    if (kind === "cli_login") f.options.accountEmails = [];
     const a = await f.open(false);
     const result = await a.calls["session.provision.v1"](f.receipt);
     assert.equal(result.variant === "provision_failed" && result.failingCheck, code);
@@ -358,8 +370,13 @@ test("a whole journal of another turn, attempt, batch or content is refused", as
 
 // The scanner still knows private settings and earlier bearers with no provider credentials. The agent has the value,
 // so another try would only show it again.
-for (const secret of [email, "previous-bearer", "current"])
-  test(`withhold ${secret === email ? "account address" : secret}`, async (t) => {
+for (const [name, secret] of [
+  ["account address", email],
+  ["second account address", secondEmail.toUpperCase()],
+  ["previous bearer", "previous-bearer"],
+  ["current bearer", "current"],
+] as const)
+  test(`withhold ${name}`, async (t) => {
     const f = fixtureHost(t);
     f.state.turn = async function* () {
       yield { type: "session.started", nativeSessionId: "native", cliVersion: f.pins.cliVersion };
@@ -797,6 +814,7 @@ for (const end of ["waits", "fails"])
 test("an answer with a protected value ends the turn, and the proxy's login is only withheld", async (t) => {
   for (const [printed, ends] of [
     [() => email, true],
+    [() => Buffer.from(secondEmail).toString("base64"), true],
     [(env: Record<string, string>) => JSON.stringify(env), false],
     // The middle is dropped, so the two ends are checked one by one.
     [(env: Record<string, string>) => `${JSON.stringify(env)}${"x ".repeat(500_000)}${email}`, true],
@@ -965,10 +983,10 @@ test("a fixed code of the connector is the reason of the loss", async (t) => {
 });
 
 // The result goes into the workflow's history, so what the checks report is scanned too.
-test("a private value in a failure observation withholds the result", async (t) => {
+test("another account address in a failure observation withholds the result", async (t) => {
   const f = fixtureHost(t);
   const { logicalTurn } = execution;
-  const targetId = "previous-bearer";
+  const targetId = secondEmail;
   f.options.facts = async () => ({
     stagedRequests: [],
     failureObservations: [{ logicalTurn, checkId: "tests", targetId, failureClass: "failed", resultRef: "result" }],

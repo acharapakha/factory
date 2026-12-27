@@ -1,6 +1,7 @@
 import { err, type Result } from "@acharapakha/factory-contracts/kernel";
 import { EXACT_LIMITS, scanExact } from "@acharapakha/factory-platform/scan";
 import { SECRET_NAME, type SecretStore } from "@acharapakha/factory-ports/secret-store";
+import { validAddress } from "./accounts.ts";
 
 export type ScanReason = "values_unavailable" | "scan_failed" | "exact_match";
 
@@ -10,7 +11,7 @@ export interface ScanHost<R extends string> {
   /** Trusted snapshot at release, including every value replaced during this output interval. */
   activeValues(): {
     readonly provider: readonly Uint8Array[];
-    readonly accountEmail?: Uint8Array;
+    readonly accountEmails?: readonly string[];
     readonly rotated: readonly Uint8Array[];
     readonly runToken: Uint8Array;
   };
@@ -18,7 +19,9 @@ export interface ScanHost<R extends string> {
   contain(reason: R): Promise<void>;
 }
 
-function check(bytes: Uint8Array, values: readonly Uint8Array[]): ScanReason | undefined {
+type Value = Uint8Array | { readonly asciiCaseInsensitive: string };
+
+function check(bytes: Uint8Array, values: readonly Value[]): ScanReason | undefined {
   try {
     const result = scanExact(bytes, values);
     if (!result.ok) return result.error.kind === "too-many-findings" ? "exact_match" : "scan_failed";
@@ -39,32 +42,45 @@ export async function scan(
     const prefix = `contained/${projectId}/`;
     const names = await store.list();
     if (names.ok !== true || !Array.isArray(names.value)) return "values_unavailable";
-    const batch: Uint8Array[] = [];
-    function add(value: Uint8Array): ScanReason | undefined {
-      if (!(value instanceof Uint8Array) || value.byteLength === 0) return "values_unavailable";
+    const batch: Value[] = [];
+    function add(value: Value): ScanReason | undefined {
       batch.push(value);
       if (batch.length < EXACT_LIMITS.maxValues) return undefined;
       const failure = check(bytes, batch);
       batch.length = 0;
       return failure;
     }
+    function addSecret(value: Uint8Array) {
+      if (!(value instanceof Uint8Array) || !value.length) return "values_unavailable";
+      return add(value);
+    }
     for (const name of names.value) {
       if (typeof name !== "string" || !SECRET_NAME.test(name)) return "values_unavailable";
       if (!name.startsWith(prefix)) continue;
       const secret = await store.get(name);
       if (secret.ok !== true) return "values_unavailable";
-      const failure = add(secret.value.reveal());
+      const failure = addSecret(secret.value.reveal());
       if (failure) return failure;
     }
 
-    const { provider, rotated, runToken, accountEmail } = host.activeValues();
-    if (!Array.isArray(provider) || (provider.length === 0 && !accountEmail) || !Array.isArray(rotated))
+    const { provider, rotated, runToken, accountEmails = [] } = host.activeValues();
+    if (
+      !Array.isArray(provider) ||
+      !Array.isArray(rotated) ||
+      !Array.isArray(accountEmails) ||
+      (provider.length === 0 && accountEmails.length === 0)
+    )
       return "values_unavailable";
-    for (const values of [provider, rotated, [runToken], accountEmail ? [accountEmail] : []]) {
+    for (const values of [provider, rotated, [runToken]]) {
       for (const value of values) {
-        const failure = add(value);
+        const failure = addSecret(value);
         if (failure) return failure;
       }
+    }
+    for (const address of accountEmails) {
+      if (!validAddress(address)) return "values_unavailable";
+      const failure = add({ asciiCaseInsensitive: address });
+      if (failure) return failure;
     }
     return batch.length === 0 ? undefined : check(bytes, batch);
   } catch {
