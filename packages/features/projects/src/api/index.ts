@@ -19,7 +19,7 @@ import { isMap, isNode, isScalar, stringify } from "yaml";
 import { profilesKey, readProfiles } from "../profiles.ts";
 import { mapping, readProjectYaml } from "../project-yaml.ts";
 import { fileIdentity, gatedChanges } from "../store.ts";
-import { criticalPathsOf, isAllowedHost, passthroughOf } from "../switches.ts";
+import { criticalPathsOf, helpersOf, isAllowedHost, passthroughOf } from "../switches.ts";
 import { changeFile, type ProjectFileChange } from "./change.ts";
 
 export type { ProjectChange } from "@acharapakha/factory-domain/policy";
@@ -33,6 +33,7 @@ export {
   type RuntimeFacts,
   repositoryPath,
   SERVED_TOOLS,
+  servedTools,
   usedProviders,
 } from "../release.ts";
 export {
@@ -69,6 +70,7 @@ const fields = [
   "criticalPaths",
   "allowedHosts",
   "passthrough",
+  "helpers",
 ];
 const bindingsKey = "project.bindings.{role}";
 
@@ -139,6 +141,8 @@ export function parseProjectFileWithLaunch(text: string, defaults: ResolutionInp
   if (typeof approvalCode !== "boolean") return fail("invalid_approval_code", "approvalCode");
   const passthrough = passthroughOf(input);
   if (passthrough === undefined || (passthrough && approvalCode)) return fail("invalid_passthrough", "passthrough");
+  const helpers = helpersOf(input);
+  if (helpers === undefined) return fail("invalid_helpers", "helpers");
   const criticalPaths = criticalPathsOf(input);
   if (!criticalPaths) return fail("invalid_critical_paths", "criticalPaths");
   if (allowedHosts !== undefined && (!Array.isArray(allowedHosts) || !allowedHosts.every(isAllowedHost)))
@@ -162,8 +166,6 @@ export function parseProjectFileWithLaunch(text: string, defaults: ResolutionInp
   if (secrets >= 0) return fail("project_secrets", "configuration", "connectors", String(secrets), "port");
   const violation = checkRules(configuration)[0];
   if (violation) return fail(violation.rule, "configuration", ...violation.path.split("/").slice(1));
-  if (mapping(settings) && Object.hasOwn(settings, "project.delegation"))
-    return fail("delegation_unavailable", "settings", "project.delegation");
   if (!validateSettingsPatchForProject(settings))
     return schemaError("settings", validateSettingsPatchForProject.errors?.[0]);
   const key = "project.configuration";
@@ -270,6 +272,7 @@ export function parseProjectFileWithLaunch(text: string, defaults: ResolutionInp
     launch: {
       approvalCode,
       passthrough,
+      helpers,
       criticalPaths,
       allowedHosts,
       ...(tracker &&

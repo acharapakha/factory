@@ -80,7 +80,15 @@ async function main(): Promise<void> {
   const folder = join(cache, `gitleaks-${GITLEAKS.version}`);
   const binary = join(folder, "gitleaks");
   const archivePath = join(folder, pin.archive);
-  for (const path of [cache, folder]) if (!existsNoLink(path, "folder")) mkdirSync(path, { mode: 0o700 });
+  for (const path of [cache, folder]) {
+    if (existsNoLink(path, "folder")) continue;
+    try {
+      mkdirSync(path, { mode: 0o700 });
+    } catch (error) {
+      // Another start may have made it since. Anything else in its place is refused here.
+      if (!existsNoLink(path, "folder")) throw error;
+    }
+  }
 
   const hasArchive = existsNoLink(archivePath, "file");
   if (existsNoLink(binary, "file") && sha256(readNoLink(binary)) === pin.binarySha256) {

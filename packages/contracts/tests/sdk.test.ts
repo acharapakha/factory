@@ -281,6 +281,7 @@ test("catalogued routes are callable, with scoped paths, queries and one depreca
     "resumeWork",
     "retireResource",
     "sendBackApproval",
+    "setAdmission",
     "stopWork",
     "submitApprovalDecision",
     "submitAttachInstruction",

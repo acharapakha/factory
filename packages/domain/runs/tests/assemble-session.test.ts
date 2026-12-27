@@ -169,6 +169,10 @@ test("only writers and code researchers receive the released checkpoint tool", (
       .map(({ family }) => family);
   assert.deepEqual(names(defaultTools), ["checkpoint"]);
   assert.deepEqual(names({ ...request, hardDeny: ["tool:checkpoint"] }), []);
+  // A session that began without the tool keeps its own set. One that has it keeps it.
+  const without = assembled({ ...defaultTools, hardDeny: ["tool:checkpoint"] });
+  assert.deepEqual(names({ ...defaultTools, resumeFrom: without }), []);
+  assert.deepEqual(names({ ...defaultTools, resumeFrom: assembled(defaultTools) }), ["checkpoint"]);
   assert.deepEqual(names({ ...request, delegation: { stageId: request.stageBinding.stageId, role: "helper" } }), []);
   for (const roleId of ["validator", "researcher"] as const) {
     const role: AssemblyInput["role"] = {

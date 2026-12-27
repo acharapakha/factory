@@ -28,6 +28,8 @@ export interface PromotionHost {
     identity: { workflowId: string; effectSeq: number },
     request: SettingsSnapshotRequest,
   ): Promise<SettingsSnapshotResult>;
+  /** Whether the writers of this project may ask for helpers. */
+  readonly helpers?: boolean;
 }
 
 function refuse(message: string, type = "invalid_request"): never {
@@ -79,7 +81,7 @@ async function resolveItemManifest({ context, workTypes }: PromotionHost, scope:
   return stored(recordItemManifest(context, scope, item));
 }
 
-async function resolveRuntime({ context, snapshot }: PromotionHost, scope: ResolutionScope) {
+async function resolveRuntime({ context, snapshot, helpers }: PromotionHost, scope: ResolutionScope) {
   const { projectId, itemId, traversalId } = scope;
   const prior = await stored(readStageRuntime(context, itemId, traversalId));
   const key = `runtime/${itemId}/${traversalId}`;
@@ -92,13 +94,14 @@ async function resolveRuntime({ context, snapshot }: PromotionHost, scope: Resol
       )
     ).snapshotRef.id;
   // A revoked release fails here. "Parked" would leave the run waiting for a release that can't come.
-  return stored(
+  const resolution = await stored(
     recordStageRuntime(context, scope, {
       stageRuntimeRef: `runtime-${digest(key).slice(7)}`,
       settingsSnapshotRef,
       pinnedAt: new Date().toISOString(),
     }),
   );
+  return helpers && resolution.variant === "resolved" ? { ...resolution, helpers } : resolution;
 }
 
 export function promotionActivities(host: PromotionHost) {

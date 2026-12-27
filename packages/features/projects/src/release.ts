@@ -17,7 +17,6 @@ import type { ModelProfileMap, ResolutionInputs } from "@acharapakha/factory-dom
 type Repository = Pick<ProjectConfiguration["repos"][number], "codeHostInstanceId" | "externalRepoId">;
 
 /** The factory tools a run can call. Every other tool the packs name is denied to the project. */
-// Add delegate here and in the runner only for projects that opt in.
 export const SERVED_TOOLS: readonly string[] = [
   "checkpoint",
   "evidence_read",
@@ -25,6 +24,10 @@ export const SERVED_TOOLS: readonly string[] = [
   "pipeline_read",
   "record_evidence",
 ];
+
+/** Only a project whose file switches helpers on gets their tool. Every other release keeps its ID. */
+export const servedTools = (helpers: boolean): readonly string[] =>
+  helpers ? ["delegate", ...SERVED_TOOLS] : SERVED_TOOLS;
 
 export interface Packs {
   readonly common: CommonPackDefaults;
@@ -88,7 +91,7 @@ export class ProgramFailure extends Error {
 
 /** The same facts give the same release ID. */
 export function runtimeManifest(
-  project: { profileId: string; storedProfiles: ModelProfileMap },
+  project: { profileId: string; storedProfiles: ModelProfileMap; helpers: boolean },
   facts: RuntimeFacts,
   catalogue: readonly ToolCatalogueEntry[],
   needed?: RuntimeManifest,
@@ -103,7 +106,7 @@ export function runtimeManifest(
       provenanceRef: "project-setup",
       contractRefs,
     }) satisfies ComponentRef;
-  const tools = SERVED_TOOLS.map((name) => {
+  const tools = servedTools(project.helpers).map((name) => {
     const entry = catalogue.find((tool) => tool.name === name);
     if (!entry) throw new Error("A served tool is missing from the catalogue");
     const bytes = digest({ ...entry } satisfies Record<string, unknown> as JsonValue);

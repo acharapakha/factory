@@ -607,6 +607,156 @@
         }
       }
     },
+    "/v1/projects/{projectId}/admission/policy": {
+      "post": {
+        "operationId": "SetAdmission",
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "schema": { "$ref": "#/components/schemas/ProjectId_v1" }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Accepted",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CommandReceipt_v1" } } }
+          },
+          "400": {
+            "description": "invalid_request, unsupported_version",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "quarantined",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "access_denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "IDEMPOTENCY_CONFLICT",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "client_too_old",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "POLICY_STORE_UNAVAILABLE, login_unavailable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "scan_timeout",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-factory-actors": ["owner"],
+        "x-factory-scope": "project",
+        "x-factory-idempotency": "C",
+        "x-factory-problems": [
+          "unauthenticated",
+          "invalid_request",
+          "access_denied",
+          "unsupported_version",
+          "client_too_old",
+          "IDEMPOTENCY_CONFLICT",
+          "POLICY_STORE_UNAVAILABLE",
+          "quarantined",
+          "scan_timeout",
+          "login_unavailable"
+        ],
+        "x-factory-result": { "$ref": "#/components/schemas/Admission_v1" },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CommandOfSetAdmission_v1",
+                "properties": { "expectedRevision": false }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/projects/{projectId}/tickets": {
       "get": {
         "operationId": "GetTicketQueue",
@@ -11342,6 +11492,17 @@
         "required": ["draining"],
         "properties": { "draining": { "type": "boolean" } }
       },
+      "SetAdmission_v1": {
+        "title": "SetAdmission",
+        "description": "Choose whether ready tickets start by themselves, and how many may be open at once. A lower limit leaves existing work alone. A drain stays as it was.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["mode", "maxOpen"],
+        "properties": {
+          "mode": { "type": "string", "enum": ["manual", "auto"] },
+          "maxOpen": { "type": "integer", "minimum": 1, "maximum": 2147483647 }
+        }
+      },
       "SubmitIntake_v1": {
         "title": "SubmitIntake",
         "$comment": "lifecycle: draft.",
@@ -11745,6 +11906,7 @@
           "ResumeWork",
           "RetireResource",
           "SendBackApproval",
+          "SetAdmission",
           "StopWork",
           "SubmitApprovalDecision",
           "SubmitAttachInstruction",
@@ -16413,6 +16575,23 @@
           "expectedRevision": { "$ref": "#/components/schemas/Id_v1" },
           "supersedesCommandId": { "$ref": "#/components/schemas/CommandId_v1" },
           "payload": { "$ref": "#/components/schemas/DrainAdmission_v1" }
+        }
+      },
+      "CommandOfSetAdmission_v1": {
+        "title": "CommandOfSetAdmission",
+        "description": "A project command: one logical intent, identified by commandId within the caller's principal scope. A template: an operation instantiates it as x-factory-generic { of: Command, arg: <payload schema> }. The caller never supplies an actor, project, generation, label or approval; those come from the authenticated context. supersedesCommandId names an earlier accepted command this one corrects, never itself (rule command-supersedes-other).",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["commandId", "schemaId", "payload"],
+        "properties": {
+          "commandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "schemaId": {
+            "description": "The schema the client encoded the payload in; recorded on the receipt as originalSchemaId.",
+            "const": "urn:factory:intake:SetAdmission:1"
+          },
+          "expectedRevision": { "$ref": "#/components/schemas/Id_v1" },
+          "supersedesCommandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "payload": { "$ref": "#/components/schemas/SetAdmission_v1" }
         }
       },
       "CommandOfSubmitDirection_v1": {

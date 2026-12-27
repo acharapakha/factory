@@ -80,7 +80,7 @@ test("queue shows what is ready, what waits for what, and how old and complete t
   assert.equal(
     await queue(t, "pending"),
     `Tickets in tracker, as of 3 h 0 min ago. Ask again now with: node apps/cli/src/main.ts queue --refresh
-Order: by priority, then the oldest first. The factory starts none of them by itself.
+Order: by priority, then the oldest first. The factory takes them by itself only if the owner switched that on.
 The list is not complete. The tracker has more tickets than are shown here, or it changed while it was read.
 Ready: 1
   EX-1: "Fix\\u001b[2J it\\nReady: None"

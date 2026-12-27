@@ -3,8 +3,10 @@
 // by the other stand-in, so a session starts only after the same check as with the real program. What to change is in
 // the control file's `work`, and in its `corrected` once the prompt holds what the owner wrote. It repeats safely: what an earlier turn already did is not done again.
 
-import { readFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { text } from "node:stream/consumers";
+import { setTimeout as pause } from "node:timers/promises";
 import type { Control } from "./fake.ts";
 
 /** The one change this program can make. */
@@ -14,6 +16,10 @@ export interface Work {
   readonly new_text: string;
   /** The message of the commit, without a quote character. */
   readonly message: string;
+}
+export interface Helpers {
+  readonly folder: string;
+  readonly scenario: "replay" | "restart" | "scope" | "timeout" | "cancel" | "limit";
 }
 type Json = Record<string, unknown>;
 const isJson = (value: unknown): value is Json => typeof value === "object" && value !== null && !Array.isArray(value);
@@ -28,12 +34,15 @@ if (args[0] === "--version" || args.includes("--no-session-persistence") || proc
 else await act();
 
 async function act(): Promise<void> {
-  const control: Control & { readonly work: Work; readonly corrected?: Work & { readonly when: string } } = JSON.parse(
-    readFileSync(controlFile, "utf8"),
-  );
-  const prompt = `${readFileSync(option("--append-system-prompt-file"), "utf8")}\n${await text(process.stdin)}`;
+  const control: Control & {
+    readonly helpers?: Helpers;
+    readonly work: Work;
+    readonly corrected?: Work & { readonly when: string };
+  } = JSON.parse(readFileSync(controlFile, "utf8"));
+  const input = await text(process.stdin);
+  const prompt = `${readFileSync(option("--append-system-prompt-file"), "utf8")}\n${input}`;
   const { corrected } = control;
-  const { path, old_text, new_text, message } = corrected && prompt.includes(corrected.when) ? corrected : control.work;
+  let work = corrected && prompt.includes(corrected.when) ? corrected : control.work;
   const session_id = option("--session-id") || option("--resume");
   const say = (frame: Json) => process.stdout.write(`${JSON.stringify({ ...frame, session_id })}\n`);
 
@@ -99,6 +108,7 @@ async function act(): Promise<void> {
   // A run that reviews names the command that shows the change, and the form of the answer.
   const [, show] = /^(git diff [0-9a-f]+ [0-9a-f]+)$/m.exec(prompt) ?? [];
   if (show !== undefined) {
+    const { path, new_text } = work;
     if ([...tools.keys()].some((name) => name.startsWith("mcp__factory__"))) throw new Error("a review got a tool");
     await use("mcp__sandbox__run", { command: "touch new-file" }, true);
     const seen = await use("mcp__sandbox__run", { command: show });
@@ -111,6 +121,57 @@ async function act(): Promise<void> {
   const [itemId] = /\bitem-[0-9a-f]{64}\b/.exec(prompt) ?? [];
   if (itemId === undefined) throw new Error("neither the prompt nor the turn names the work item");
   await use("mcp__factory__get_work_context", { itemId, depth: "summary" });
+  const { helpers } = control;
+  if (helpers) {
+    const { folder, scenario } = helpers;
+    const mark = (what: string) => appendFileSync(join(folder, "agents"), `${what}\n`);
+    const frame: { message: { content: { text: string }[] } } = JSON.parse(input);
+    const objective = frame.message.content.find(({ text }) => text.startsWith("Objective:"))?.text ?? "";
+    const quoted = () => objective.trim().split("\n").at(-1) ?? "";
+    const delegate = "mcp__factory__delegate";
+    if (objective.includes("All helper parts have ended.")) {
+      mark("closing");
+      writeFileSync(join(folder, "outcomes"), quoted());
+      const head = await use("mcp__sandbox__run", { command: "git rev-parse HEAD" });
+      if (!head.includes(JSON.parse(quoted()).headRevision)) throw new Error("closing on a different commit");
+      writeFileSync(join(folder, "closing.ready"), "");
+      while (existsSync(join(folder, "closing"))) await pause(100);
+      return end("Keep the finished change.");
+    }
+    if (objective.includes("Your delegation request was refused")) {
+      mark("alone");
+      if (tools.has(delegate)) throw new Error("a refused writer can delegate again");
+      writeFileSync(join(folder, "refusal"), quoted());
+    } else if (objective.includes("You are a helper working on one part")) {
+      if (tools.has(delegate)) throw new Error("a helper got a writer tool");
+      const { partIndex } = JSON.parse(quoted());
+      mark(`helper ${partIndex + 1}`);
+      if (partIndex === 2) return end("The wording is clear.");
+      if (partIndex === 1) {
+        const first = await use("mcp__sandbox__read_file", { path: work.path });
+        if (!first.includes(work.new_text)) throw new Error("missing the first helper's change");
+        writeFileSync(join(folder, "second.ready"), "");
+        while (scenario === "timeout" || scenario === "cancel" || existsSync(join(folder, "second"))) await pause(100);
+        work =
+          scenario === "scope"
+            ? { ...work, old_text: work.new_text, new_text: "Unwanted greeting", message: "Replace the greeting" }
+            : { path: "farewell.txt", old_text: "Bye", new_text: "Goodbye", message: "Say goodbye" };
+      }
+    } else {
+      mark("writer");
+      const parts = [
+        { objective: "Extend the greeting", paths: [work.path] },
+        { objective: "Improve the farewell", paths: ["farewell.txt"] },
+      ];
+      if (scenario === "scope") parts.push({ objective: "Check the wording", paths: ["notes"] });
+      if (scenario === "limit")
+        for (const path of ["notes", "guide", "examples"]) parts.push({ objective: "Read the text", paths: [path] });
+      const answer = await use(delegate, { parts });
+      if (!answer.includes("staged")) throw new Error("the plan was not staged");
+      return end("Finish after the helpers.");
+    }
+  }
+  const { path, old_text, new_text, message } = work;
   const before = await use("mcp__sandbox__read_file", { path });
   if (!before.includes(JSON.stringify(new_text).slice(1, -1)))
     await use("mcp__sandbox__edit_file", { path, old_text, new_text });
@@ -122,7 +183,7 @@ async function act(): Promise<void> {
     basis: { variant: "unverified", verifyBy: "Read the commit." },
     evidence: [{ variant: "command", command, exitCode: 0, excerpt: "" }],
   });
-  end("Done.");
+  end(helpers ? `Changed ${path}.` : "Done.");
 }
 
 /** Opens one tool server the way the program does. A reply is one JSON text or a stream of events. */

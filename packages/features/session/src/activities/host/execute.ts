@@ -189,7 +189,6 @@ export async function execute(
     live?.stop();
     observation?.interrupt();
     progress.end("failed");
-    usage.publish();
     signal.removeEventListener("abort", stop);
     await stopping;
     // Only now: until a stop has ended, a preparation could still go on to the start.

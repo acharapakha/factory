@@ -30,6 +30,7 @@ import {
   readBinding,
 } from "./channel.ts";
 import { type Artifact, raise } from "./evidence.ts";
+import { intakeOf } from "./intakes.ts";
 import { conflict, invalid, superseded } from "./refusal.ts";
 import { assertFence, execution, json, key, reserved } from "./runs.ts";
 
@@ -404,7 +405,8 @@ export function readWorkPath(ctx: ProjectContext, itemId: C.ItemId): Promise<C.W
   if (!owner || !ownerChannel) invalid("Owner login required");
   return snapshot(async (tx) => {
     const [item] = await tx.query(items.item, itemId);
-    if (!item) return;
+    // A ticket that just started has no transition yet, and so no visit.
+    if (!item) return (await intakeOf(tx, itemId)) && { projectId: ctx.projectId, itemId, passes: [] };
     const stages = new Map(item.route.map(({ traversalId, stageId }) => [traversalId, stageId]));
     const times = await tx.query(visits, itemId);
     if (times.some(({ traversalId }) => !stages.has(traversalId))) {

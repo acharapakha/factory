@@ -227,7 +227,9 @@ export async function openSessionHost(
     accountKind: "cli_login",
     accountEmails: accounts.value,
     gatewayUrl: settings.toolsUrl,
-    factoryTools: toolCatalogue.flatMap(({ name }) => (SERVED_TOOLS.includes(name) ? [name] : [])),
+    factoryTools: toolCatalogue.flatMap(({ name }) =>
+      SERVED_TOOLS.includes(name) || (settings.helpers && name === "delegate") ? [name] : [],
+    ),
     createRuntime(options) {
       if (options.provider === "claude") return claudeRuntime({ ...options, program: claude.program });
       if (options.provider === "codex" && settings.codexProgram)

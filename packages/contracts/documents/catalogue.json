@@ -997,6 +997,12 @@
       "major": 1,
       "digest": "sha256:cde7f11df492d0c36412b21ed87ed47518b164a021462e96124c52d7da00b4fb"
     },
+    "urn:factory:intake:SetAdmission:1": {
+      "family": "intake",
+      "name": "SetAdmission",
+      "major": 1,
+      "digest": "sha256:dde97569efb7ac317a0dcc60325d4e7361f461f5ed90cc391d5e716133253d83"
+    },
     "urn:factory:intake:SourceEvent:1": {
       "family": "intake",
       "name": "SourceEvent",
@@ -1475,7 +1481,7 @@
       "family": "projects",
       "name": "ProjectOperationId",
       "major": 1,
-      "digest": "sha256:575271ef1b2650ce7fb83875bb7cb85c9799a181299bb245731e5015e9ffec8a"
+      "digest": "sha256:f451b7619e1b1e77021918dba35504992adc180da4efaae9b0e8302e7e0a803c"
     },
     "urn:factory:projects:ProjectRepository:1": {
       "family": "projects",
@@ -1787,7 +1793,7 @@
       "family": "releases",
       "name": "RuntimeResolution",
       "major": 1,
-      "digest": "sha256:1f2dacd220f94756c144a22f4f8dcddbc09793d7d6e9c8173967d8fa8eee98d7"
+      "digest": "sha256:f097e26c636bc6b288bfd9ef6fa9e0a559d375ed5054fde1b54501edb8245963"
     },
     "urn:factory:releases:SelectionCommit:1": {
       "family": "releases",
@@ -2723,7 +2729,13 @@
       "family": "ship",
       "name": "ChangeSummary",
       "major": 1,
-      "digest": "sha256:49f43ad6ff5f4fee1ab869095e44349dcee46f3812fbc4bb0c3521c922951941"
+      "digest": "sha256:80ad110f640080e546cc88e76446ca0a25414a42aa9df13859d61ec35d1707e8"
+    },
+    "urn:factory:ship:CheckEnd:1": {
+      "family": "ship",
+      "name": "CheckEnd",
+      "major": 1,
+      "digest": "sha256:daad2837b27447eec850a53f648928c372118a07191375b53bc6ff68366b57f0"
     },
     "urn:factory:ship:CriticalMark:1": {
       "family": "ship",
@@ -4942,7 +4954,7 @@
       "inputDigest": "sha256:1626f477be9906f57390760575930a7f07d337686faebf0552f3ea10cb62ebe6",
       "output": ["urn:factory:releases:RuntimeResolution:1"],
       "outputDigests": {
-        "urn:factory:releases:RuntimeResolution:1": "sha256:1f2dacd220f94756c144a22f4f8dcddbc09793d7d6e9c8173967d8fa8eee98d7"
+        "urn:factory:releases:RuntimeResolution:1": "sha256:f097e26c636bc6b288bfd9ef6fa9e0a559d375ed5054fde1b54501edb8245963"
       },
       "identity": "workflowEffectSeq",
       "authority": "workflowControl",
@@ -7968,6 +7980,34 @@
       "outputSchemaId": "urn:factory:commands:CommandReceipt:1",
       "inputDigest": "sha256:55aff8e1148c4e4ebe16da42e7c7a35318ed1043ae9fb0cbc38e336056277254",
       "outputDigest": "sha256:1ba61c42494cce854bade8f05872776c9ef9ab532b786ddf5841450776befde6"
+    },
+    {
+      "operationId": "SetAdmission",
+      "method": "POST",
+      "path": "/v1/projects/{projectId}/admission/policy",
+      "actors": ["owner"],
+      "scope": "project",
+      "idempotency": "C",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "IDEMPOTENCY_CONFLICT",
+        "POLICY_STORE_UNAVAILABLE",
+        "quarantined",
+        "scan_timeout",
+        "login_unavailable"
+      ],
+      "payloadRevision": true,
+      "status": 202,
+      "inputSchemaId": "urn:factory:intake:SetAdmission:1",
+      "outputSchemaId": "urn:factory:commands:CommandReceipt:1",
+      "resultSchemaId": "urn:factory:intake:Admission:1",
+      "inputDigest": "sha256:dde97569efb7ac317a0dcc60325d4e7361f461f5ed90cc391d5e716133253d83",
+      "outputDigest": "sha256:1ba61c42494cce854bade8f05872776c9ef9ab532b786ddf5841450776befde6",
+      "resultDigest": "sha256:291898d330f65fec0b8f9230c85955ac3f255300979f9117746530e9c0b31988"
     },
     {
       "operationId": "StopWork",

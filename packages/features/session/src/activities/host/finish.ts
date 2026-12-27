@@ -14,6 +14,7 @@ import type { SessionHostOptions } from "./bindings.ts";
 import type { execute } from "./execute.ts";
 import { head } from "./materialize.ts";
 import { mirrorPath } from "./mirrors.ts";
+import { failedChecks, type NamedChecks, runNamedChecks } from "./named-checks.ts";
 import type { Prepared } from "./prepare.ts";
 import { hash, Refusal, requireHost, take } from "./private.ts";
 import { checkPush, type PushInput } from "./push.ts";
@@ -176,6 +177,7 @@ async function freeze(
   id: string,
   revision: string,
   scope?: PushInput["scope"],
+  checks?: NamedChecks,
 ) {
   const { resources, content, folders } = p;
   requireHost(
@@ -187,7 +189,8 @@ async function freeze(
   const checked = await checkPush(
     {
       ...p.output,
-      stage: async (summary, diff) => {
+      stage: async (checked, diff) => {
+        const summary = { ...checked, ...(checks && { checks }) };
         summaryDigest = hash(canonicalJson(JSON.parse(JSON.stringify(summary))));
         await host.stage(id, summary, diff, mirrorPath(host.root, id), summaryDigest);
       },
@@ -208,16 +211,16 @@ async function freeze(
   return summaryDigest;
 }
 
-export async function finish(
+type Events = Awaited<ReturnType<typeof execute>>;
+
+/** Where the turn stands after the agent's program has ended. */
+async function standing(
   host: SessionHostOptions,
-  p: Prepared,
+  { resources, content, box }: Prepared,
   request: TurnExecution,
-  journalId: string,
-  { end, quota, lastMessage }: Awaited<ReturnType<typeof execute>>,
+  end: Events["end"],
 ) {
-  const { resources, content, box, output } = p;
   requireHost(!resources.errors.length, "turn_cleanup_failed");
-  const { logicalTurn, fence } = request;
   const facts = end.type === "turn.completed" ? await host.facts(request) : undefined;
   const turnOutcome =
     facts?.waiting || (end.type === "turn.completed" && end.stopReason === "waiting")
@@ -226,18 +229,9 @@ export async function finish(
         ? "result"
         : "continue";
   const final = turnOutcome === "result";
-  if (final) {
-    await resources.closeTools();
-    requireHost(!resources.errors.length, "tools_close_failed");
-  }
   const isHelper = content.delegation?.variant === "helper";
   const delegating = final && !isHelper && (facts?.stagedRequests.length ?? 0) > 0;
   let wipCommit: string | undefined;
-  let summaryDigest: Digest | undefined;
-  let answerDigest: Digest | undefined;
-  let resultDigest: Digest | undefined;
-  let reportDigest: Digest | undefined;
-  let helperReport: string | undefined;
   let helperStartHead: string | undefined;
   if (content.workspace) {
     const { baseRevision: base, start, continueFrom } = content.workspace;
@@ -263,7 +257,53 @@ export async function finish(
       wipCommit = revision;
     } else if (final && resources.plan.workspace === "isolated_clone") host.report("no_commit");
   }
+  return { end, facts, turnOutcome, final, isHelper, delegating, wipCommit, helperStartHead } as const;
+}
+
+export async function finish(
+  host: SessionHostOptions,
+  p: Prepared,
+  request: TurnExecution,
+  journalId: string,
+  first: Events,
+  objective: string,
+  /** Ends the checks and the second go early enough to seal the first commit. */
+  extra: AbortSignal,
+  /** Gives the turn to the writer once more, with this added to its objective. Nothing comes back if that failed. */
+  again: (note: string) => Promise<Events | undefined>,
+) {
+  const { resources, content, box, output } = p;
+  const { logicalTurn, fence } = request;
+  let { quota, lastMessage } = first;
+  let now = await standing(host, p, request, first.end);
+  // The agent's program and its calls have ended, so nothing changes the workspace meanwhile.
+  const check = async ({ final, isHelper, delegating, wipCommit: revision }: typeof now) =>
+    final && revision && content.workspace && !isHelper && !delegating
+      ? await runNamedChecks(box, objective, { baseRevision: content.workspace.baseRevision, revision }, extra)
+      : undefined;
+  let checks = await check(now);
+  const note = checks && failedChecks(checks);
+  if (note) {
+    const second = await again(note);
+    quota = second?.quota ?? quota;
+    // After a limit or an error the sandbox may be gone, and the first commit counts anyway.
+    const next = second?.end.type === "turn.completed" ? await standing(host, p, request, second.end) : undefined;
+    if (second && next?.final && (next.wipCommit || next.delegating)) {
+      if (next.wipCommit !== now.wipCommit || next.delegating) checks = await check(next);
+      ({ lastMessage } = second);
+      now = next;
+    }
+    // Otherwise the first commit is still the finished work. The seal reads it by its ID.
+  }
+  const { end, facts, turnOutcome, final, isHelper, wipCommit, helperStartHead } = now;
+  let summaryDigest: Digest | undefined;
+  let answerDigest: Digest | undefined;
+  let resultDigest: Digest | undefined;
+  let reportDigest: Digest | undefined;
+  let helperReport: string | undefined;
   if (final) {
+    await resources.closeTools();
+    requireHost(!resources.errors.length, "tools_close_failed");
     if (content.research) resultDigest = await keepResearch(host, p, lastMessage);
     const stopped = take(await host.containers.stop(box.containerId, box.scope, { timeoutMs: 0 }), "stop_failed");
     requireHost(stopped.exitCode !== null, "stop_unconfirmed");
@@ -278,6 +318,7 @@ export async function finish(
         isHelper && helperStartHead && content.delegation?.variant === "helper"
           ? { startHead: helperStartHead, allowedPaths: content.delegation.allowedPaths }
           : undefined,
+        checks,
       );
     if (content.review) answerDigest = await keepAnswer(host, p, lastMessage);
   }

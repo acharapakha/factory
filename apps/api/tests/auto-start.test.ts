@@ -1,0 +1,134 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { type TestContext, test } from "node:test";
+import { PROGRAM_LIMIT_MS } from "./fixtures/programs.ts";
+import "@acharapakha/factory-testkit/leftovers";
+
+const first = "11111111-aaaa-4111-8111-111111111111";
+const second = "22222222-aaaa-4222-8222-222222222222";
+const boot = "33333333-aaaa-4333-8333-333333333333";
+
+/** Runs the service until it stopped. Gives what the stand-in noted and the lines about automatic starts. */
+async function run(t: TestContext, mode: string, projects = [first]) {
+  const folder = mkdtempSync(join(tmpdir(), "auto-start-"));
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  mkdirSync(join(folder, ".claude-plugin"));
+  writeFileSync(join(folder, ".claude-plugin/plugin.json"), '{"name":"tickets"}');
+  writeFileSync(join(folder, ".mcp.json"), '{"mcpServers":{"linear":{"url":"https://mcp.linear.app/mcp"}}}');
+  const readiness = join(folder, "readiness.json");
+  writeFileSync(readiness, JSON.stringify({ bootId: boot, served: projects, ready: projects }), { mode: 0o600 });
+  const child = spawn(
+    process.execPath,
+    ["--experimental-test-module-mocks", "--import", "./tests/stand-ins/auto-start.ts", "src/main.ts"],
+    {
+      cwd: new URL("../", import.meta.url),
+      env: { MODE: mode, FACTORY_LINEAR_PLUGIN: folder, FACTORY_BOOT_ID: boot, FACTORY_READINESS_FILE: readiness },
+      timeout: PROGRAM_LIMIT_MS,
+      killSignal: "SIGKILL",
+    },
+  );
+  const closed = once(child, "close");
+  const output = child.stdout.setEncoding("utf8").toArray();
+  const errors = child.stderr.setEncoding("utf8").toArray();
+  assert.deepEqual(await closed, [0, null], (await errors).join(""));
+  const stderr = (await errors).join("");
+  assert.doesNotMatch(stderr, /Secret/);
+  return {
+    events: (await output)
+      .join("")
+      .split("\n")
+      .flatMap((line) => (line.startsWith("event ") ? [line.slice(6)] : [])),
+    lines: stderr.split("\n").filter((line) => /automatic|tickets to start/.test(line)),
+  };
+}
+
+const started = (key: string) => `Started ticket ${key} automatically as item item-${key}.`;
+const refused = (projectId: string, reason: string) => `No automatic start for ${projectId} (${reason}).`;
+const end = ["disposed", "closed"];
+/** The minute in which each event of this name came. */
+function minutesOf(events: string[], name: string) {
+  let minute = 0;
+  return events.flatMap((event) => {
+    if (event === "minute") minute++;
+    return event === name ? [minute] : [];
+  });
+}
+
+test("one look starts the most urgent ready ticket that is not at work, and only that one", async (t) => {
+  const { events, lines } = await run(t, "urgent");
+  assert.deepEqual(events, [
+    "minute",
+    "queue",
+    "submit EX-1",
+    JSON.stringify({
+      sourceObjectId: "id-EX-1",
+      setupDigest: "setup",
+      releaseId: "release",
+      blockerIds: [],
+      account: { provider: "claude", providerAccountRef: "account" },
+    }),
+    ...end,
+  ]);
+  assert.deepEqual(lines, [started("EX-1")]);
+});
+
+test("once the owner switches it on over HTTP, the next look starts a ready ticket", async (t) => {
+  const { events, lines } = await run(t, "switched");
+  const command = `SetAdmission ${JSON.stringify({ mode: "auto", maxOpen: 1 })}`;
+  assert.deepEqual(events, ["minute", command, "minute", "queue", "submit EX-1", ...end]);
+  assert.deepEqual(lines, [started("EX-1")]);
+});
+
+test("manual mode, a drain, a full project and a working agent leave the tracker alone", async (t) => {
+  const { events, lines } = await run(t, "closed");
+  // The queue is read only in the fifth minute, when nothing is in the way any more.
+  assert.deepEqual(events, [...Array(5).fill("minute"), "queue", "submit EX-1", ...end]);
+  assert.deepEqual(lines, [started("EX-1")]);
+});
+
+test("after a refusal about one ticket the next one starts from the same read of the queue", async (t) => {
+  const { events, lines } = await run(t, "earlier");
+  assert.deepEqual(events, ["minute", "queue", "submit EX-1", "submit EX-2", ...end]);
+  assert.deepEqual(lines, [refused(first, "earlier_try"), started("EX-2")]);
+});
+
+test("a ticket that cannot be read is named as a reason and leaves the next one its turn", async (t) => {
+  const { events, lines } = await run(t, "unreadable");
+  assert.deepEqual(events, ["minute", "queue", "submit EX-2", ...end]);
+  assert.deepEqual(lines, [refused(first, "malformed_payload"), started("EX-2")]);
+});
+
+test("a ticket with an open dependency is not started", async (t) => {
+  const { events, lines } = await run(t, "blocked");
+  assert.deepEqual(events, ["minute", "queue", "submit EX-2", ...end]);
+  assert.deepEqual(lines, [started("EX-2")]);
+});
+
+test("with nothing ready the queue is read again after five minutes and not before", async (t) => {
+  const { events, lines } = await run(t, "nothing");
+  assert.deepEqual(minutesOf(events, "queue"), [1, 6, 11]);
+  assert.deepEqual(lines, []);
+});
+
+test("a failing tracker is reported once, leaves other projects their turn and is asked again", async (t) => {
+  const { events, lines } = await run(t, "failure", [first, second]);
+  // The second project starts its two tickets, is full then and is not asked again.
+  assert.deepEqual(minutesOf(events, "queue"), [1, 1, 6, 6, 11, 16]);
+  assert.deepEqual(minutesOf(events, "submit EX-1"), [1, 16]);
+  assert.deepEqual(lines, [refused(first, "unavailable"), started("EX-1"), started("EX-2"), started("EX-1")]);
+});
+
+test("no second look starts while one is still running", async (t) => {
+  const { events } = await run(t, "slow");
+  assert.deepEqual(minutesOf(events, "queue"), [1, 8]);
+});
+
+test("a stop during a look waits for that look and looks at no further project", async (t) => {
+  const { events, lines } = await run(t, "stop", [first, second]);
+  assert.deepEqual(events, ["minute", "queue", "submit EX-1", "committed", ...end]);
+  assert.deepEqual(lines, [started("EX-1")]);
+});
