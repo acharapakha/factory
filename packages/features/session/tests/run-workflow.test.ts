@@ -2130,25 +2130,27 @@ test("a resumed run that gets no sandbox ends with that reason and gives its slo
 });
 
 // Why: nothing can read this limit again, so waiting for its end would hold the item for ever.
-test("ends when no reading can end a plan limit", async () => {
-  const f = fixture();
-  limitTurn(f);
-  let polls = 0;
-  f.fakes["session.pollQuota.v1"] = async ({ provider, providerAccountRef }) => {
-    polls++;
-    return { variant: "unavailable", provider, providerAccountRef, observedAt: at };
-  };
-  f.fakes["usage.observe.v1"] = async () => ({ variant: "accepted", revision: 0 });
-  const quota = f.fakes["usage.quotaState.v1"];
-  assert.ok(quota);
-  f.fakes["usage.quotaState.v1"] = async (i) => ({
-    ...(await quota(i)),
-    freshness: "unknown",
-    availability: "unknown",
+for (const freshness of ["unknown", "stale"] as const)
+  test(`ends when the poll is unavailable and stored quota is ${freshness}`, async () => {
+    const f = fixture();
+    limitTurn(f);
+    let polls = 0;
+    f.fakes["session.pollQuota.v1"] = async ({ provider, providerAccountRef }) => {
+      polls++;
+      return { variant: "unavailable", provider, providerAccountRef, observedAt: at };
+    };
+    f.fakes["usage.observe.v1"] = async () => ({ variant: "accepted", revision: 0 });
+    const quota = f.fakes["usage.quotaState.v1"];
+    assert.ok(quota);
+    f.fakes["usage.quotaState.v1"] = async (i) => ({
+      ...(await quota(i)),
+      // End an unexpected second poll so the count below catches it without a timeout.
+      freshness: polls > 1 ? "unknown" : freshness,
+      availability: "unknown",
+    });
+    await assert.rejects(lab.run(f), endedWith("quota_unreadable", /plan limit/));
+    assert.equal(polls, 1);
   });
-  await assert.rejects(lab.run(f), endedWith("quota_unreadable", /plan limit/));
-  assert.equal(polls, 1);
-});
 
 for (const repeat of [false, true])
   test(`retries a reported reset without polling${repeat ? " up to the retry limit" : ""}`, async () => {
