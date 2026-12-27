@@ -19,7 +19,7 @@ struct Answer: Equatable {
   }
 
   /// Nil when nothing was sent and nothing can be. `isListed` says that the factory would take something.
-  init?(_ command: CommandController, offers: [FactoryCommand.Kind], isListed: Bool) {
+  init?(_ command: CommandController, offers: Set<FactoryCommand.Kind>, isListed: Bool) {
     if let sent = Answer(sent: command) {
       self = sent
     } else if !offers.isEmpty {
@@ -43,7 +43,7 @@ struct Answer: Equatable {
     let isDecision = if case .approval = controller.state.command?.action.subject { true } else { false }
     let it = isDecision ? "answer" : "request"
     let before =
-      controller.state.command?.action.isAbout(digest) == false ? "It was about what this asked before. " : ""
+      digest != nil && controller.state.command?.action.digest != digest ? "It was about what this asked before. " : ""
     switch controller.state {
     case .ready: return nil
     case .sending:
@@ -135,16 +135,6 @@ struct Answer: Equatable {
   }
 }
 
-extension FactoryCommand.Action {
-  /// Nil for what is not about a request, or when no digest is given.
-  fileprivate func isAbout(_ digest: Digest?) -> Bool? {
-    switch self {
-    case .approve(_, let own, _), .reject(_, let own, _), .withdraw(_, let own): digest.map { $0 == own }
-    case .start, .resume, .cancel: nil
-    }
-  }
-}
-
 /// The only place to send something from. When its words need more room than there is, they scroll and the buttons stay.
 struct AnswerBar: View {
   @Environment(\.factoryTheme) private var theme
@@ -155,9 +145,8 @@ struct AnswerBar: View {
   @State private var words = ""
   @FocusState private var isWriting: Bool
 
-  private var confirming: Confirmation? { desk.confirming?.place == place ? desk.confirming : nil }
-  private var approval: ApprovalController? {
-    if case .approval(let id) = place { desk.decision(id)?.controller } else { nil }
+  private var confirming: Confirmation? {
+    desk.core.confirmation?.subject == place ? desk.core.confirmation : nil
   }
   private func asking(_ what: Confirmation.What) -> Asking {
     switch what {
@@ -193,7 +182,13 @@ struct AnswerBar: View {
       if let confirming {
         let text = asking(confirming.what)
         heading(text.title, text.tone ?? .attention)
-        if confirming.what == .command(.approve), let card = approval?.card.state.value { ApprovalInShort(card: card) }
+        if confirming.what == .command(.approve), case .request(_, let lines) = confirming.facts {
+          VStack(alignment: .leading, spacing: FactorySpacing.xs) {
+            ForEach(Array(lines.enumerated()), id: \.offset) {
+              Words($1.text, .detail, tone: $1.isWarning ? .danger : nil)
+            }
+          }
+        }
         Words(text.consequence)
       } else {
         heading(answer.title, answer.tone)
@@ -204,12 +199,12 @@ struct AnswerBar: View {
   @ViewBuilder private var input: some View {
     switch confirming?.what {
     case .command(.approve):
-      if confirming?.isPrepared == false {
-        Words("Asking the factory how to confirm it", .detail)
-      } else if let problem = approval?.questionProblem {
+      switch confirming?.readiness {
+      case .asking: Words("Asking the factory how to confirm it", .detail)
+      case .failed(let problem):
         Words("The factory can't be asked to confirm it. Nothing was sent. \(problem.textOnce)", tone: .danger)
-      } else if approval?.question == .code {
-        field("One-time code from your authenticator") { SecureField("", text: $words) }
+      case .ready(needsCode: true): field("One-time code from your authenticator") { SecureField("", text: $words) }
+      case .ready, nil: EmptyView()
       }
     case .command(.reject): field("Why (needed)") { reason }
     case .command(.cancel): field("Why (if you want to say it)") { reason }
@@ -240,18 +235,18 @@ struct AnswerBar: View {
 
   @ViewBuilder private var buttons: some View {
     if let confirming {
-      Button("Go back", action: desk.goBack).buttonStyle(DeskButton()).keyboardShortcut(.cancelAction)
-      if confirming.what == .command(.approve), confirming.isPrepared, approval?.questionProblem != nil {
-        Button("Ask again") { desk.confirm(.command(.approve), about: place) }.buttonStyle(DeskButton())
+      Button("Go back", action: desk.core.goBack).buttonStyle(DeskButton()).keyboardShortcut(.cancelAction)
+      if case .failed = confirming.readiness {
+        Button("Ask again") { desk.core.confirm(confirming.what, about: place) }.buttonStyle(DeskButton())
       } else {
         let text = asking(confirming.what)
-        let typed = words.trimmingCharacters(in: .whitespacesAndNewlines)
+        let typed = words
         // It takes two keys, so that a key pressed twice confirms nothing.
         DeskAction(text.confirm, key: .return, .command, tone: text.tone, isMain: text.tone == nil) {
           words = ""
-          Task { await desk.carryOut(confirming.id, typed) }
+          Task { await desk.core.carryOut(confirming.id, typed) }
         }
-        .disabled(!isComplete(confirming, typed))
+        .disabled(!confirming.isComplete(typed))
       }
     } else {
       ForEach(FactoryCommand.Kind.allCases.filter { answer.offers.contains(.command($0)) }, id: \.self) { kind in
@@ -261,11 +256,11 @@ struct AnswerBar: View {
         DeskAction("Ask again", key: "r") { Task { await command.ask() } }
       }
       if answer.offers.contains(.giveUp) { ask(.giveUp) }
-      if answer.offers.contains(.openAnew), case .approval(let id) = place, let decision = desk.decision(id) {
-        DeskAction("Open what it asks now", key: "o", isMain: true) { Task { await desk.openAnew(decision) } }
+      if answer.offers.contains(.openAnew), case .approval(let id) = place, let approval = desk.core.approval(id) {
+        DeskAction("Open what it asks now", key: "o", isMain: true) { Task { await desk.openAnew(approval) } }
       }
       if answer.offers.contains(.understood) {
-        DeskAction("OK", key: .return, [], isMain: true) { desk.understood(place) }
+        DeskAction("OK", key: .return, [], isMain: true) { command.dismiss() }
       }
       Button(answer.offers.contains(.command(.reject)) ? "Leave it" : "Close", action: desk.leave)
         .buttonStyle(DeskButton()).keyboardShortcut(.cancelAction)
@@ -274,15 +269,7 @@ struct AnswerBar: View {
   private func ask(_ what: Confirmation.What, isMain: Bool = false) -> some View {
     let text = asking(what)
     return DeskAction(text.button, key: text.key, tone: what == .giveUp ? nil : text.tone, isMain: isMain) {
-      desk.confirm(what, about: place)
-    }
-  }
-  private func isComplete(_ confirming: Confirmation, _ typed: String) -> Bool {
-    switch confirming.what {
-    case .command(.approve):
-      confirming.isPrepared && approval?.question != nil && (approval?.question == .yes || !typed.isEmpty)
-    case .command(.reject): !typed.isEmpty
-    case .command(.withdraw), .command(.start), .command(.resume), .command(.cancel), .giveUp: true
+      desk.core.confirm(what, about: place)
     }
   }
 }

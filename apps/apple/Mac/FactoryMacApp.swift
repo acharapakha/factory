@@ -14,7 +14,7 @@ struct FactoryMacApp: App {
   @State private var session = FactorySession(service: "com.example.factory.mac")
   #if DEBUG
     /// The made-up factory, when the app is started with `-scenario <name>`.
-    private let standIn = Scenario.fromLaunch.map { StandInSource($0) }
+    @State private var standIn = Scenario.fromLaunch.map { FactoryDesk(StandInSource($0)) }
   #endif
   @AppStorage("theme") private var theme = FactoryThemeID.solarizedDark
   @AppStorage("textSize") private var textSize = 0
@@ -46,20 +46,20 @@ struct FactoryMacApp: App {
   /// The only place that knows which factory the screens show.
   @ViewBuilder private var screens: some View {
     #if DEBUG
-      if let standIn { DeskWindow(source: standIn) } else { real }
+      if let standIn { DeskWindow(standIn) } else { real }
     #else
       real
     #endif
   }
   private var real: some View {
-    FactoryGate(session) { DeskWindow(source: $0) }
+    FactoryGate(session) { DeskWindow($0) }
   }
 }
 
-/// The screens of one source. Whoever signs in anew gets a new desk, on which nothing of the old one lies.
+/// The screens of one sign-in. Whoever signs in anew gets a new desk, on which nothing of the old one lies.
 struct DeskWindow: View {
   @State private var desk: Desk
-  init(source: any FactorySource) { _desk = State(initialValue: Desk(source)) }
+  init(_ core: FactoryDesk) { _desk = State(initialValue: Desk(core)) }
   var body: some View { DeskView(desk: desk) }
 }
 

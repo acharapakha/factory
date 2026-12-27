@@ -6,34 +6,34 @@ import SwiftUI
 struct DecisionPage: View {
   @Environment(\.factoryTheme) private var theme
   let desk: Desk
-  let decision: Desk.Decision
+  let approval: ApprovalController
 
   var body: some View {
-    AnsweredPage(desk: desk, place: .approval(decision.id)) {
+    AnsweredPage(desk: desk, place: .approval(approval.id)) {
       heading
-      if let card = decision.controller.card.state.value {
-        if case .stale(_, let readAt, _) = decision.controller.card.state {
-          StaleNotice(readAt: readAt, note: decision.controller.card.state.staleNote) {
-            Task { await decision.controller.card.refresh() }
+      if let card = approval.card.state.value {
+        if case .stale(_, let readAt, _) = approval.card.state {
+          StaleNotice(readAt: readAt, note: approval.card.state.staleNote) {
+            Task { await approval.card.refresh() }
           }
         }
         // What was opened stays on the page only as long as it is what the request asks for.
-        if card.digest == decision.controller.digest { parts(card) }
+        if card.digest == approval.digest { parts(card) }
       }
     }
-    .task { await decision.controller.run() }
-    .task { await decision.detail?.run() }
+    .task { await approval.run() }
+    .task { await desk.detail?.run() }
   }
 
   private var heading: some View {
-    let critical = decision.summary?.critical ?? decision.controller.card.state.value?.critical
-    let item = decision.summary.flatMap { desk.board.state.value?.item($0.item) }
+    let critical = approval.listed?.critical ?? approval.card.state.value?.critical
+    let item = approval.listed.flatMap { desk.board.state.value?.item($0.item) }
     return VStack(alignment: .leading, spacing: FactorySpacing.sm) {
       if let critical { FactoryStateChip(critical.word, tone: critical == .notCritical ? .neutral : .danger) }
-      Text(verbatim: decision.title).factoryFont(.h2).foregroundStyle(theme.textStrong)
+      Text(verbatim: approval.title).factoryFont(.h2).foregroundStyle(theme.textStrong)
         .fixedSize(horizontal: false, vertical: true)
         .accessibilityAddTraits(.isHeader)
-      if let summary = decision.summary { Words("Asked \(Clock.short(summary.askedAt))", .detail) }
+      if let summary = approval.listed { Words("Asked \(Clock.short(summary.askedAt))", .detail) }
       if let item {
         Button("Item \(item.ticket.rawValue)") { desk.open(.item(item.id)) }
           .buttonStyle(.link).factoryFont(.bodyStrong).foregroundStyle(theme.link)
@@ -66,7 +66,7 @@ struct DecisionPage: View {
       }
     }
     ChecksCard(card: card)
-    if let detail = decision.detail {
+    if let detail = desk.detail {
       Answered(controller: detail) { ReviewCard(review: $0.review, decides: card.change) }
     }
     ChangeCard(change: card.change)

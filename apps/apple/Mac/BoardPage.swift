@@ -19,7 +19,7 @@ struct BoardPage: View {
           if board.hasOlder { Words("Only the newest \(board.items.count) items are shown.", .detail) }
           TicketNotice(desk: desk)
         }
-        BoardPicture(board: board, queue: desk.queue.state, hold: desk.hold, open: desk.open)
+        BoardPicture(board: board, queue: desk.queue.state, hold: desk.core.startHold, open: desk.open)
       }
       .padding([.horizontal, .top], FactorySpacing.xl)
     }
@@ -54,7 +54,7 @@ private struct TicketNotice: View {
       } else {
         Words("The tracker has never answered, so no tickets are shown.", .detail, tone: .attention)
       }
-      if let note = trackerNote(queue, hold: desk.hold) { Words(note, .detail, tone: .attention) }
+      if let note = trackerNote(queue, hold: desk.core.startHold) { Words(note, .detail, tone: .attention) }
       // Otherwise the board has said already why nothing newer comes.
       if desk.board.state.isFresh, case .stale(_, _, let problem?) = desk.queue.state {
         Words(problem.text, .detail, tone: .attention)

@@ -16,15 +16,15 @@ struct ItemPage: View {
           FactoryEmptyState(title: "Not on the board", message: "The factory's newest items no longer hold this one.")
         }
       }
-      if let detail = desk.errands[.item(id)]?.detail {
+      if let detail = desk.detail {
         Answered(controller: detail) { detail in
           ReviewCard(review: detail.review)
           UsageCard(usage: detail.usage)
         }
       }
     }
-    .task { await desk.errands[.item(id)]?.detail?.run() }
-    .task { await desk.command(.item(id))?.run() }
+    .task { await desk.detail?.run() }
+    .task { await desk.core.command(.item(id))?.run() }
   }
 
   @ViewBuilder private func facts(_ item: WorkItem, at now: Date) -> some View {

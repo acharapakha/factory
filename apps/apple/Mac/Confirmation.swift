@@ -1,27 +1,6 @@
 import FactoryModel
 import FactoryTheme
-import Foundation
 import SwiftUI
-
-/// The question for one yes. It belongs to one decision and to the facts that it showed.
-struct Confirmation: Equatable, Identifiable {
-  enum What: Hashable {
-    case command(FactoryCommand.Kind)
-    case giveUp
-  }
-  enum Facts: Equatable {
-    case request(Digest)
-    case item(ItemRecord)
-    case ticket(TicketQueue.Ticket)
-    case sent(FactoryCommand.ID)
-  }
-  let id = UUID()
-  let what: What
-  let place: Desk.Place
-  let facts: Facts
-  /// An approval waits here until the factory has said how this one has to be confirmed.
-  var isPrepared: Bool
-}
 
 /// The words around one command: on its button, on its confirmation and what can't be undone.
 struct Asking {
@@ -72,37 +51,5 @@ struct Asking {
     title = "Stop asking about this?"
     consequence =
       "\(action.map { "\($0.text). " } ?? "")This doesn't cancel it: the factory may have done it or still do it. This device forgets it, and if you send it again, it can be done twice."
-  }
-}
-
-/// What an approval lets the factory do and what speaks against it, in short: the page above can be scrolled anywhere.
-struct ApprovalInShort: View {
-  let card: ApprovalCard
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: FactorySpacing.xs) {
-      ForEach(Array(card.warningsInShort.enumerated()), id: \.offset) { Words($1, .detail, tone: .danger) }
-      ForEach(Array(card.inShort.enumerated()), id: \.offset) { Words($1, .detail) }
-    }
-  }
-}
-extension ApprovalCard {
-  var warningsInShort: [String] {
-    let critical =
-      switch critical {
-      case .critical(let hits): hits.map { "Critical: \($0.reason)" }
-      case .unknown: ["Nobody can say whether this is critical."]
-      case .notCritical: [String]()
-      }
-    return critical + warnings.map(\.text)
-  }
-  /// Each step with where it is done, and what is checked before the merge. The factory's own lines say it best.
-  var inShort: [String] { operations.isEmpty ? stepsInShort : operations }
-  private var stepsInShort: [String] {
-    steps.enumerated().map { index, step in
-      let place = [step.target, step.revision, step.commit.map { "commit \($0.prefix(12))" }].compactMap(\.self)
-      let checked = step.conditions.isEmpty ? "" : ", if \(step.conditions.joined(separator: " and "))"
-      return "\(index + 1). \(step.action): \(place.joined(separator: ", "))\(checked)"
-    }
   }
 }

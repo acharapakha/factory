@@ -10,8 +10,8 @@ struct TicketPage: View {
 
   var body: some View {
     AnsweredPage(desk: desk, place: .ticket(key)) {
-      if let ticket = desk.ticket(key) {
-        let hold = desk.hold(on: key)
+      if let ticket = desk.core.ticket(key) {
+        let hold = desk.core.startHold(of: key)
         VStack(alignment: .leading, spacing: FactorySpacing.sm) {
           HStack(spacing: FactorySpacing.md) {
             if desk.listed(key) != nil { FactoryStateChip(hold.word, tone: hold == nil ? .success : .neutral) }
@@ -43,7 +43,7 @@ struct TicketPage: View {
       }
     }
     .task { await desk.queue.run() }
-    .task { await desk.command(.ticket(key))?.run() }
+    .task { await desk.core.command(.ticket(key))?.run() }
   }
 
   private func facts(_ ticket: TicketQueue.Ticket) -> some View {

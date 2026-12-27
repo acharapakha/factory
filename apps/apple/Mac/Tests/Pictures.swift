@@ -36,7 +36,8 @@
     @Test(arguments: FactoryCommand.Kind.allCases, [FactoryTheme.solarizedDark, .paper])
     func confirming(_ kind: FactoryCommand.Kind, _ theme: FactoryTheme) async throws {
       for text in [DynamicTypeSize.large, .accessibility5] {
-        let desk = Desk(StandInSource(kind == .approve ? .code : kind == .start ? .nothingOpen : .everyday, pace: 0.2))
+        let desk = Desk(
+          FactoryDesk(StandInSource(kind == .approve ? .code : kind == .start ? .nothingOpen : .everyday, pace: 0.2)))
         await desk.board.refresh()
         await desk.queue.refresh()
         let board = try #require(desk.board.state.value)
@@ -47,49 +48,50 @@
           case .start: .ticket(try #require(desk.queue.state.value?.answer?.tickets.first(where: board.canStart)).key)
           }
         desk.open(place)
-        let approval = desk.decision("approval-41")?.controller
+        let approval = desk.core.approval("approval-41")
         await approval?.card.refresh()
         if kind == .withdraw {
           try await say(.approve, at: place, desk)
-          desk.understood(place)
+          desk.core.command(place)?.dismiss()
           await approval?.card.refresh()
         }
         let name = "\(kind)-\(theme.id)-\(text)"
         if text == .large {
           try await save(DeskView(desk: desk), "before-\(name)", theme, text, CGSize(width: 1_180, height: 900))
         }
-        desk.confirm(.command(kind), about: place)
+        desk.core.confirm(.command(kind), about: place)
         try await save(DeskView(desk: desk), "confirm-\(name)", theme, text, CGSize(width: 1_180, height: 900))
         guard text == .large else { continue }
-        await desk.carryOut(try #require(desk.confirming?.id), kind == .approve ? "123456" : "No longer needed")
+        await desk.core.carryOut(
+          try #require(desk.core.confirmation?.id), kind == .approve ? "123456" : "No longer needed")
         try await save(DeskView(desk: desk), "after-\(name)", theme, text, CGSize(width: 1_180, height: 900))
       }
     }
 
     /// Something was sent, no answer came, and the owner is about to stop asking.
     @Test(arguments: [FactoryTheme.solarizedDark, .paper]) func givingUp(_ theme: FactoryTheme) async throws {
-      let desk = Desk(StandInSource(.answerLost))
+      let desk = Desk(FactoryDesk(StandInSource(.answerLost)))
       await desk.board.refresh()
       desk.open(.item("item-38"))
-      desk.confirm(.command(.cancel), about: .item("item-38"))
-      await desk.carryOut(try #require(desk.confirming?.id))
-      desk.confirm(.giveUp, about: .item("item-38"))
+      desk.core.confirm(.command(.cancel), about: .item("item-38"))
+      await desk.core.carryOut(try #require(desk.core.confirmation?.id))
+      desk.core.confirm(.giveUp, about: .item("item-38"))
       try await save(
         DeskView(desk: desk), "confirm-giveUp-\(theme.id)", theme, .large, CGSize(width: 1_180, height: 900))
     }
     private func say(_ kind: FactoryCommand.Kind, at place: Desk.Place, _ desk: Desk) async throws {
-      desk.confirm(.command(kind), about: place)
-      for _ in 0..<300 where kind == .approve && desk.confirming?.isPrepared != true {
+      desk.core.confirm(.command(kind), about: place)
+      for _ in 0..<300 where kind == .approve && desk.core.confirmation?.readiness == .asking {
         try await Task.sleep(for: .milliseconds(10))
       }
-      await desk.carryOut(try #require(desk.confirming?.id))
+      await desk.core.carryOut(try #require(desk.core.confirmation?.id))
     }
 
     /// The pages before the screens, with a login store and settings that end with the test.
     @Test(arguments: [FactoryTheme.solarizedDark, .paper]) func theGate(_ theme: FactoryTheme) async throws {
       let settings = try #require(UserDefaults(suiteName: "pictures-\(UUID().uuidString)"))
       let session = FactorySession(logins: NoLogins(), settings: settings, folder: .temporaryDirectory)
-      let gate = FactoryGate(session) { DeskWindow(source: $0) }
+      let gate = FactoryGate(session) { DeskWindow($0) }
       let size = CGSize(width: 1_180, height: 780)
       try await save(gate, "gate-start-\(theme.id)", theme, .large, size)
       await session.signIn(address: "http://127.0.0.1:9", login: "made-up")
@@ -122,14 +124,14 @@
         return
       }
       let size = CGSize(width: 1_180, height: 900)
-      try await save(FactoryGate(session) { DeskWindow(source: $0) }, "gate-open", .solarizedDark, .large, size)
+      try await save(FactoryGate(session) { DeskWindow($0) }, "gate-open", .solarizedDark, .large, size)
 
       let desk = Desk(source)
       await desk.board.refresh()
       let place = Desk.Place.approval("appr-2")
       desk.open(place)
-      let decision = try #require(desk.decision("appr-2"))
-      await decision.controller.card.refresh()
+      let decision = try #require(desk.core.approval("appr-2"))
+      await decision.card.refresh()
       try await save(DeskView(desk: desk).environment(session), "real-before", .solarizedDark, .large, size)
       try await say(.approve, at: place, desk)
       #expect(desk.answer(place)?.title == "You approved this")
@@ -144,8 +146,9 @@
       size: CGSize = CGSize(width: 1_180, height: 1_000)
     ) async throws {
       let desk = Desk(
-        StandInSource(
-          scenario, pace: scenario == .slow ? 10 : [.answerLost, .accepted].contains(scenario) ? 0.4 : 0.05))
+        FactoryDesk(
+          StandInSource(
+            scenario, pace: scenario == .slow ? 10 : [.answerLost, .accepted].contains(scenario) ? 0.4 : 0.05)))
       if scenario != .slow { await desk.board.refresh() }
       switch shown {
       case .start: break
@@ -157,10 +160,9 @@
         desk.open(.ticket("LIB-45"))
       case .board: desk.page = .board
       }
-      if let decision = desk.decision("approval-41"), [.answerLost, .accepted, .refused].contains(scenario) {
-        await decision.controller.card.refresh()
-        await decision.controller.prepare()
-        await decision.controller.approve()
+      if let decision = desk.core.approval("approval-41"), [.answerLost, .accepted, .refused].contains(scenario) {
+        await decision.card.refresh()
+        try await say(.approve, at: .approval("approval-41"), desk)
       }
       try await save(DeskView(desk: desk), "\(scenario)-\(shown)-\(theme.id)-\(text)", theme, text, size)
     }

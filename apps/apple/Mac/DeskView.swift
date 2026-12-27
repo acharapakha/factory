@@ -39,8 +39,7 @@ struct DeskView: View {
     .onChange(of: desk.page, initial: true, arrange)
     .onChange(of: desk.place, arrange)
     .onChange(of: isNarrow && textSize.isAccessibilitySize, arrange)
-    .task { await desk.board.run() }
-    .task { await desk.follow() }
+    .task { await desk.core.run() }
     .focusedSceneValue(desk)
   }
 
@@ -57,8 +56,8 @@ struct DeskView: View {
     } else {
       switch desk.place {
       case .approval(let id):
-        if let decision = desk.decision(id) {
-          DecisionPage(desk: desk, decision: decision).id(ObjectIdentifier(decision))
+        if let approval = desk.core.approval(id) {
+          DecisionPage(desk: desk, approval: approval).id(ObjectIdentifier(approval))
         }
       case .item(let id): ItemPage(desk: desk, id: id).id(id)
       case .ticket(let key): TicketPage(desk: desk, key: key).id(key)
@@ -86,12 +85,12 @@ struct AnsweredPage<Content: View>: View {
     GeometryReader { window in
       VStack(spacing: 0) {
         Document { content }.frame(minHeight: window.size.height * 0.4)
-        if let note = desk.note {
+        if let note = desk.core.note {
           Words(note, tone: .attention).padding(.horizontal, FactorySpacing.xl).padding(.vertical, FactorySpacing.sm)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(theme.surface)
         }
-        if let answer = desk.answer(place), let command = desk.command(place) {
+        if let answer = desk.answer(place), let command = desk.core.command(place) {
           AnswerBar(desk: desk, place: place, answer: answer, command: command).layoutPriority(1)
         } else {
           // There is always a way out, also when nothing can be sent and the queue is not in sight.
@@ -102,6 +101,6 @@ struct AnsweredPage<Content: View>: View {
         }
       }
     }
-    .onChange(of: desk.isConfirmationValid) { desk.checkConfirmation() }
+    .onChange(of: desk.core.isConfirmationValid) { desk.core.checkConfirmation() }
   }
 }
