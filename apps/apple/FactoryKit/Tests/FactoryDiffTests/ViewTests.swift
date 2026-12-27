@@ -172,8 +172,9 @@ private func lines(_ count: Int, _ text: (Int) -> String) -> String {
   await controller.load(short)
   await first.value
   #expect(controller.change?.bytes == short)
-  let cancelled = Task { await controller.load(long) }
-  while controller.loads < 3 { await Task.yield() }
+  // It runs up to its reading at once, so on a busy Mac it can't finish before it is cancelled.
+  let cancelled = Task.immediate { await controller.load(long) }
+  #expect(controller.loads == 3)
   cancelled.cancel()
   await cancelled.value
   #expect(controller.change == nil)
