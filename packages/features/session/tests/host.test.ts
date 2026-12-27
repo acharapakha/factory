@@ -530,6 +530,23 @@ test("the owner can clear what a short command left during a turn", async (t) =>
   assert.equal((await host.end()).disposition, "absent");
 });
 
+// Why: a capped ticket stops at a turn whose tokens nobody knows. Only the turn's handle knows that nothing was started.
+for (const started of [false, true])
+  test(`a turn that failed ${started ? "at" : "before"} the start of its program says so in its journal`, async (t) => {
+    const f = fixtureHost(t);
+    failingTurn(f, async () => {
+      if (!started) throw new HostProblem("transient", "tool_server_unavailable");
+      return { program: assert.fail as never, command: { path: "/nowhere", args: [], env: {}, cwd: f.root } };
+    });
+    const host = await f.open();
+    await host.ready();
+    await assert.rejects(host.run(execution), { type: "turn_lost" });
+    const journal = await host.read();
+    assert.ok(journal.variant === "found" && journal.phase === "lost");
+    assert.equal(journal.loss?.submissionPhase, started ? "unknown" : "before_input");
+    await host.end();
+  });
+
 for (const interruption of ["none", "stop", "deadline"])
   test(`a folder left during turn preparation survives restart (${interruption})`, async (t) => {
     const f = fixtureHost(t);

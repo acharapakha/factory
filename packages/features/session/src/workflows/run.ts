@@ -1024,12 +1024,14 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
   function judge(lost: UnreadTurn, journal: wire.JournalRef | undefined) {
     const matches = (attemptId: string, logicalTurn: wire.LogicalTurn) =>
       attemptId === lost.attemptId && logicalTurn.logicalTurnSeq === lost.logicalTurn.logicalTurnSeq;
-    // Only a missing journal leaves the host's before-input report uncontested.
+    const agrees = journal?.variant === "found" && journal.loss?.submissionPhase === "before_input";
+    // The host's before-input report stands only without a journal, or if the journal says the same.
     if (
       turn?.notLaunched &&
       matches(turn.state.fence.attemptId, turn.state.turn) &&
       journal?.variant !== "missing" &&
-      patched("check-launch-against-journal")
+      patched("check-launch-against-journal") &&
+      !(agrees && patched("trust-unsent-journal"))
     )
       turn.notLaunched = false;
     if (handed && matches(handed.attemptId, handed.logicalTurn)) handed = undefined;
