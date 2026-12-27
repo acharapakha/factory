@@ -1355,8 +1355,7 @@ test("a program's yes is judged again in the moment it is stored", async (t) => 
       () => "approved",
       (error: unknown) => error,
     );
-    for (let waits = false; !waits; )
-      waits = (await admin.query("select 1 from pg_locks where not granted")).rows.length > 0;
+    await waiting(admin, 1);
     const { rowCount } = await admin.query(change, [name === "stopping" ? asked.itemId : asked.approvalId]);
     assert.equal(rowCount, 1);
     await admin.query("commit");
@@ -1509,8 +1508,7 @@ test("the owner takes an approval back until its first step is sent", async (t) 
     () => "taken back",
     (error: unknown) => error,
   );
-  for (let waits = false; !waits; )
-    waits = (await admin.query("select 1 from pg_locks where not granted")).rows.length > 0;
+  await waiting(admin, 1);
   await admin.query("commit");
   assert.ok(refused("stale_revision")(await late));
   assert.equal(await state(sent), "approved");
