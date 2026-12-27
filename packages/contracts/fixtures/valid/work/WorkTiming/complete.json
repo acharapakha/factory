@@ -1,0 +1,43 @@
+{
+  "value": {
+    "projectId": "proj-1",
+    "itemId": "item-1",
+    "startedAt": "2026-01-02T03:04:05.000Z",
+    "endedAt": "2026-01-02T03:10:23.000Z",
+    "status": "delivered",
+    "totalMs": 378000,
+    "buckets": [
+      {
+        "kind": "slot",
+        "ms": 12000
+      },
+      {
+        "kind": "approval",
+        "ms": 40000
+      },
+      {
+        "kind": "preparation",
+        "ms": 16000
+      },
+      {
+        "kind": "model",
+        "ms": 134000
+      },
+      {
+        "kind": "tool",
+        "ms": 65000
+      },
+      {
+        "kind": "ci",
+        "ms": 103000
+      },
+      {
+        "kind": "other",
+        "ms": 8000
+      }
+    ],
+    "toolCalls": 21,
+    "coverage": "complete",
+    "gaps": []
+  }
+}

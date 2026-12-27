@@ -16,6 +16,7 @@ import { programReach } from "./program-reach.ts";
 import { type OpenTracker, projectSource } from "./project-source.ts";
 import type { ProjectReadiness } from "./readiness.ts";
 import { resultBindings } from "./result.ts";
+import { runnerSettings } from "./runner.ts";
 import { openChecks } from "./scan.ts";
 import { spendBindings } from "./spend.ts";
 import { readApprovalCode } from "./step-up.ts";
@@ -23,6 +24,7 @@ import { stepBindings } from "./steps.ts";
 import { talkBindings } from "./talk.ts";
 import { ticketBindings } from "./tickets.ts";
 import { trackerDelivery } from "./tracker-updates.ts";
+import { watchBindings } from "./watch.ts";
 import { workBindings } from "./work.ts";
 
 const servingBuild = "api";
@@ -85,6 +87,7 @@ export async function openItems(
     else passes.delete(projectId);
     return true;
   };
+  const runner = runnerSettings(env);
   const { db: opened, close } = await openDatabase(login, 8);
   const database = chatReach(opened, logins.owner);
   const db = servedProjects(database, served);
@@ -103,6 +106,7 @@ export async function openItems(
     ...intakeBindings({ db, servingBuild, source, ready, passed, researchAvailable: !!files }),
     ...workBindings(db, servingBuild),
     ...talkBindings(db, servingBuild),
+    ...(runner ? watchBindings(db, runner.activity) : []),
     ...spendBindings(db),
     ...stepBindings(db, servingBuild),
     ...commandBindings(approving),
@@ -137,11 +141,15 @@ export async function openItems(
   ];
   // Clients choose among these. A project has no stored name, so its ID stands in for one.
   const visibleProjects: VisibleProjects = async (caller) =>
-    (await approving.listProjects(caller)).map((projectId) => ({ projectId, name: `project-${projectId}` }));
+    (await approving.listProjects(caller)).map((projectId) => ({
+      projectId,
+      name: `project-${projectId}`,
+    }));
   return {
     bindings,
     checks,
     checked,
+    runner,
     visibleProjects,
     delivery,
     stopReads: source.stopReads,
