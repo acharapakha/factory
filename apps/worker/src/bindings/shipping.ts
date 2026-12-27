@@ -20,7 +20,7 @@ import {
 } from "@acharapakha/factory-features/broker/activities";
 import type { githubRepository } from "@acharapakha/factory-features/projects/api";
 import type { AssemblyHost } from "@acharapakha/factory-features/session/activities";
-import { joinedMirrors, lastJoin, type ShipResolver } from "@acharapakha/factory-features/ship/activities";
+import { joinedMirrors, joinLabels, lastJoin, type ShipResolver } from "@acharapakha/factory-features/ship/activities";
 import { type Reads, StorageRefusal } from "@acharapakha/factory-platform-db";
 import { approverStillCounts, criticalFacts } from "./critical.ts";
 import { copies, copiesOf, type JoiningOptions, joinChange } from "./joining.ts";
@@ -215,6 +215,14 @@ export function shipping({
     };
   }
 
+  /** Follow the writer's starts even when a later join replaced its head. Leave the sealed summaries alone. */
+  async function withEarlierLabels(change: Change, writerHead: string, read: Reads): Promise<Change> {
+    const earlier = await read.earlierLabels(change.itemId, writerHead);
+    if (!earlier.length) return change;
+    const { summary } = change;
+    return { ...change, summary: { ...summary, labels: earlier.reduce(joinLabels, summary.labels) } };
+  }
+
   /** What ships: the finished change, or the last commit that joined it with a target branch that moved. */
   async function changeOf(
     itemId: string | undefined,
@@ -222,13 +230,14 @@ export function shipping({
     read: Reads,
   ): Promise<Change | null> {
     const finished = await finishedChange(itemId, traversalId, read);
-    const joined = finished && traversalId ? await lastJoin(read, { itemId: finished.itemId, traversalId }) : null;
-    if (!finished || !joined) return finished;
+    if (!finished || !traversalId) return null;
+    const joined = await lastJoin(read, { itemId: finished.itemId, traversalId });
+    if (!joined) return withEarlierLabels(finished, finished.headRevision, read);
     const { from, baseRevision, headRevision, mirror } = joined;
     const summary = await read.changeSummary(finished.itemId, headRevision);
     if (from !== finished.headRevision || summary?.baseRevision !== baseRevision) return null;
     const mirrorPath = join(copiesOf(dataRoot, projectId), mirror);
-    return { ...finished, summary, headRevision, baseRevision, mirrorPath };
+    return withEarlierLabels({ ...finished, summary, headRevision, baseRevision, mirrorPath }, from, read);
   }
   /** Read the frozen mirror again each time, so the approval covers what is pushed. */
   async function rangeOf(

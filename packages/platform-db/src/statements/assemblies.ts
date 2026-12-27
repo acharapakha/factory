@@ -276,6 +276,29 @@ export const summary = declare<[string, string], C.ChangeSummary>(
   },
 );
 
+// A return replaces the route. The writer's launch keeps the actual starting commit, even after another return.
+// UNION visits a head only once. A named start without its summary must fail the read.
+export const earlierLabels = declare<[item: string, head: string], C.Labels>(
+  "callback",
+  `with recursive changes(project_id,item_id,head) as (
+   select project_id,item_id,head_revision::text from public.visible_change_summaries
+   where item_id=$1 and head_revision=$2
+   union
+   select c.project_id,c.item_id,v.launch_content->'workspace'->'start'->>'headRevision'
+   from changes c join public.runs r using(project_id,item_id)
+   join public.session_assemblies a using(project_id,run_id)
+   join public.visible_launch_content v using(project_id,session_id)
+   where r.head_revision=c.head and v.launch_content->'workspace'->'start' is not null
+ )
+ select s.body->'labels' as labels from changes c
+ left join public.visible_change_summaries s on (s.project_id,s.item_id,s.head_revision)=(c.project_id,c.item_id,c.head)
+ where c.head<>$2`,
+  ({ labels }) => {
+    if (!C.validateLabels(labels) || C.checkRules(labels).length) throw new Error("Invalid earlier change labels");
+    return labels;
+  },
+);
+
 export const direction = declare<[string], C.SubmitDirection & { commandKey: string }>(
   "callback",
   "select traversal_id,result_digest,choice,command_key from public.research_directions where item_id=$1",
