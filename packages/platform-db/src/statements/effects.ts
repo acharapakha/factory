@@ -18,6 +18,9 @@ export const MAY_HAVE_APPLIED = `(s.receipt->>'applied'='not_applied' and (
   (s.receipt->>'tag' in ('needs_owner','abandoned')
    and s.receipt->>'cause' in ('retry_budget_spent','absent_past_budget')))) is not true`;
 
+/** The owner dealt with a found write themselves. What it did stays unknown, but it holds nothing up any more. */
+export const HANDLED = `receipt @> '{"tag":"abandoned","handled":"by_hand"}'`;
+
 interface Saved {
   operationId: string;
   proposal: EffectProposal;

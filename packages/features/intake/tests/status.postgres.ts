@@ -10,7 +10,12 @@ import {
   submitIntake,
 } from "@acharapakha/factory-platform-db";
 import { clean, openProject, untrusted } from "@acharapakha/factory-platform-db/live-run";
-import { observeTrackerUpdate, type TrackerObservation, trackerUpdates } from "../src/api/index.ts";
+import {
+  observeTrackerUpdate,
+  settleDisabledUpdates,
+  type TrackerObservation,
+  trackerUpdates,
+} from "../src/api/index.ts";
 
 const read = {
   connectorInstanceId: "tracker",
@@ -203,6 +208,90 @@ test("a late miss settles a replacement pending update but cannot clear a later 
   assert.equal((await next()).desired, "unstarted");
   await observeTrackerUpdate(context, pending, "not_found");
   await owner("issue_changed", "unstarted");
+});
+
+test("switching off drops an unclaimed update through restart, but the next status can go out", async (t) => {
+  const { context, projectId, admit, next, projectItem, asOwner } = await setup(t);
+  await admit("first");
+  const waiting = await next();
+  assert.deepEqual(await settleDisabledUpdates(context, () => false), []);
+  assert.equal(await observeTrackerUpdate(context, waiting, read), undefined);
+  assert.deepEqual(await trackerUpdates(context), []);
+  assert.deepEqual(
+    await asOwner("select state,claims,target_state_id,reason from public.tracker_updates where project_id=$1", [
+      projectId,
+    ]),
+    [{ state: "superseded", claims: 0, target_state_id: null, reason: "status_updates_off" }],
+  );
+  await projectItem();
+  const end = await next();
+  assert.equal(end.desired, "unstarted");
+  await observeTrackerUpdate(context, end, read);
+  assert.equal(await readTrackerVersion(context), 1);
+});
+
+for (const state of ["sending", "verifying", "pending"]) {
+  test(`two deliverers switch off a claimed ${state} update once`, async (t) => {
+    const { context, admit, next, projectItem, owner, asOwner, projectId } = await setup(t);
+    await admit("first");
+    await observeTrackerUpdate(context, await next(), read);
+    const sent = await next();
+    if (state === "verifying") await observeTrackerUpdate(context, sent, null);
+    if (state === "pending") {
+      await projectItem("stopping");
+      await observeTrackerUpdate(context, sent, read);
+    }
+    assert.deepEqual(
+      await asOwner("select state,claims from public.tracker_updates where project_id=$1", [projectId]),
+      [{ state, claims: 1 }],
+    );
+    const off = () => settleDisabledUpdates(context, () => false);
+    assert.deepEqual((await Promise.all([off(), off()])).flat(), [
+      { itemId: sent.itemId, desired: "started", reason: "status_updates_off" },
+    ]);
+    await owner("status_updates_off");
+    if (state === "sending") {
+      assert.equal(await observeTrackerUpdate(context, sent, { ...read, stateId: "working" }), undefined);
+      await owner("status_updates_off_target_seen");
+      assert.equal(await readTrackerVersion(context), 0);
+    }
+  });
+}
+
+test("a late miss after switch-off stays with its claim when the next status is already queued", async (t) => {
+  const { context, admit, next, projectItem, asOwner, projectId } = await setup(t);
+  await admit("first");
+  await observeTrackerUpdate(context, await next(), read);
+  const sent = await next();
+  await settleDisabledUpdates(context, () => false);
+  await projectItem();
+  const end = await next();
+  assert.equal(await observeTrackerUpdate(context, sent, "not_found"), undefined);
+  assert.deepEqual(await next(), end);
+  assert.deepEqual(
+    await asOwner("select reason from public.tracker_updates where project_id=$1 and desired='started'", [projectId]),
+    [{ reason: "status_updates_off_issue_changed" }],
+  );
+});
+
+test("switching off leaves another team, confirmed updates and earlier owner decisions untouched", async (t) => {
+  const { context, projectId, admit, next, projectItem, asOwner } = await setup(t);
+  await admit("first");
+  const rows = () =>
+    asOwner("select xmin::text,desired,state from public.tracker_updates where project_id=$1 order by desired", [
+      projectId,
+    ]);
+  const pending = await next();
+  const before = await rows();
+  await settleDisabledUpdates(context, (source) => source.teamId === read.teamId);
+  assert.deepEqual(await rows(), before);
+  await observeTrackerUpdate(context, pending, { ...read, stateId: "working" });
+  await projectItem();
+  await observeTrackerUpdate(context, await next(), "not_found");
+  const settled = await rows();
+  assert.equal(settled.length, 2);
+  assert.deepEqual(await settleDisabledUpdates(context, () => false), []);
+  assert.deepEqual(await rows(), settled);
 });
 
 test("a team without permission requires manual correction", async (t) => {

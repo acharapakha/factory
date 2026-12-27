@@ -46,8 +46,18 @@ async function events(t: TestContext, mode: string, messages?: string[]) {
     .flatMap((line) => (line.startsWith("event ") ? [line.slice(6)] : []));
 }
 
-test("without a launch permission the API never scans for tracker updates", async (t) => {
+test("without a launch setting recovery leaves tracker updates alone", async (t) => {
   assert.deepEqual(await events(t, "off"), ["closed"]);
+});
+
+test("switching off a team, the last permission or the tracker settles only disabled updates without Linear", async (t) => {
+  const logged = ["claimed should be started. Check Linear (status_updates_off)."];
+  const settled = ["waiting superseded", "claimed needs_owner"];
+  assert.deepEqual(await events(t, "partial", logged), [...settled, "scan", "scan", "scan", "disposed", "closed"]);
+  assert.deepEqual(await events(t, "unavailable", logged), [...settled, "closed"]);
+  assert.deepEqual(await events(t, "removed", logged), [...settled, "enabled superseded", "closed"]);
+  // With no permission, retry while inactive and stop after the first successful settlement.
+  assert.deepEqual(await events(t, "disabled", logged), ["wait 1", ...settled, "enabled superseded", "closed"]);
 });
 
 test("only authorized changes are sent, restart reads back and shutdown waits for the active write", async (t) => {

@@ -7960,6 +7960,30 @@ test("archive distinguishes verified effects from uncertain calls, reservations 
     await observe({ variant: "absent", authoritative: true });
     assert.deepEqual(await inspect(), []);
   }
+  // Nobody can say what a found write did, but the owner can have dealt with it.
+  await observe({ variant: "present_conflicting" });
+  await receipt("abandoned");
+  assert.deepEqual(await inspect(), blockedOperation);
+  await raw.query(`update public.steps set receipt=receipt||'{"handled":"by_hand","decisionRef":"mine"}'`);
+  await raw.query(`update public.operations set body=jsonb_set(body,'{plan,steps}',
+    (select jsonb_agg(jsonb_build_object('stepKey',step_id,'receipt',receipt) order by ordinal) from public.steps))`);
+  assert.deepEqual(await inspect(), blockedOperation);
+  for (const [answer, decisionRef, left] of [
+    ["accept", "mine", blockedOperation],
+    ["by-hand", "another", blockedOperation],
+    ["by-hand", "mine", []],
+  ] as const) {
+    await raw.query("update public.operations set body=body||jsonb_build_object('pushAnswer',$1::jsonb)", [
+      JSON.stringify({ answer, decisionRef }),
+    ]);
+    assert.deepEqual(await inspect(), left);
+  }
+  await state("complete");
+  assert.deepEqual(await inspect(), blockedOperation);
+  await state("abandoned");
+  await raw.query("update public.operations set body=body-'pushAnswer'");
+  await observe({ variant: "absent", authoritative: true });
+  await receipt("denied", "not_applied");
   // The host answered after a probe had already released the invocation.
   await raw.query(`update public.operations set body=jsonb_set(body,'{attempts,0,receipt}','{}')`);
   assert.deepEqual(await inspect(), blockedOperation);
@@ -8403,7 +8427,7 @@ test("conversation links the selected option and supplies the gate only the owne
 test("turn decisions and usage detail are scoped to their complete keys", async (t) => {
   const project = await openProject(t);
   const { projectId, asOwner } = project;
-  const { runId, fence, logicalTurn } = await startRun(project, "meter");
+  const { itemId, runId, fence, logicalTurn } = await startRun(project, "meter");
   const { generation, attemptId } = fence;
   const turn = logicalTurn.logicalTurnSeq;
   const [snapshot] = await asOwner("select snapshot_id from public.settings_snapshots");
@@ -8419,7 +8443,16 @@ test("turn decisions and usage detail are scoped to their complete keys", async 
   await assert.rejects(decide(attemptId, snapshot.snapshot_id, "other"), { code: "23514" });
   await decide(attemptId, snapshot.snapshot_id, "allow");
   await assert.rejects(decide(attemptId, snapshot.snapshot_id, "spend_limit"), { code: "23505" });
+  const attempts = () => session.readTogether(project.context, (read) => read.itemSpendAttempts(itemId));
+  assert.equal((await attempts()).length, 1);
   await asOwner("update public.turn_meter set not_launched=true");
+  const empty = await startRun(project, "empty", { item: "meter" });
+  await session.abandonTurn(
+    project.context,
+    { logicalTurn: empty.logicalTurn, fence: empty.fence, event: "nothing_presented" },
+    runRules,
+  );
+  assert.deepEqual(await attempts(), []);
   await assert.rejects(asOwner("update public.turn_meter set decision='spend_unknown'"), { code: "23514" });
   await assert.rejects(
     asOwner("insert into public.turn_usage_detail values ($1,$2,$3,$4,0,clock_timestamp())", [

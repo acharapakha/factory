@@ -1,0 +1,13 @@
+{
+  "value": {
+    "projectId": "proj-1",
+    "itemId": "item-1",
+    "traversalId": "trv-1",
+    "assignmentId": "writer",
+    "writerRunId": "run-1",
+    "round": 1,
+    "helpers": 2,
+    "remainingMs": 60000,
+    "part": { "index": 0, "runId": "run-2", "outcome": "done" }
+  }
+}

@@ -66,6 +66,8 @@ import type { BoundIntakeSignal } from "../generated/types/pipeline/BoundIntakeS
 import type { CheckInAdviceAcceptedSignal } from "../generated/types/pipeline/CheckInAdviceAcceptedSignal.ts";
 import type { CheckInAnsweredSignal } from "../generated/types/pipeline/CheckInAnsweredSignal.ts";
 import type { CheckInTurnClosedSignal } from "../generated/types/pipeline/CheckInTurnClosedSignal.ts";
+import type { DelegationNext } from "../generated/types/pipeline/DelegationNext.ts";
+import type { DelegationProgress } from "../generated/types/pipeline/DelegationProgress.ts";
 import type { DirectionReceived } from "../generated/types/pipeline/DirectionReceived.ts";
 import type { LinkedOutcomeSignal } from "../generated/types/pipeline/LinkedOutcomeSignal.ts";
 import type { MigrationRequiredSignal } from "../generated/types/pipeline/MigrationRequiredSignal.ts";
@@ -252,6 +254,7 @@ export const activityNames = [
   "messaging.redirect.v1",
   "messaging.resolveWait.v1",
   "messaging.scanMailbox.v1",
+  "pipeline.advanceDelegation.v1",
   "pipeline.assessStage.v1",
   "pipeline.readOperationDecision.v1",
   "pipeline.recordTransition.v1",
@@ -366,6 +369,11 @@ export const activities = {
   "messaging.redirect.v1": { kind: "activity", name: "messaging.redirect.v1", execution: "control" } as const,
   "messaging.resolveWait.v1": { kind: "activity", name: "messaging.resolveWait.v1", execution: "control" } as const,
   "messaging.scanMailbox.v1": { kind: "activity", name: "messaging.scanMailbox.v1", execution: "control" } as const,
+  "pipeline.advanceDelegation.v1": {
+    kind: "activity",
+    name: "pipeline.advanceDelegation.v1",
+    execution: "control",
+  } as const,
   "pipeline.assessStage.v1": { kind: "activity", name: "pipeline.assessStage.v1", execution: "control" } as const,
   "pipeline.readOperationDecision.v1": {
     kind: "activity",
@@ -529,6 +537,7 @@ export interface AllActivities {
   readonly "messaging.redirect.v1": (input: RedirectRequest) => Promise<DeliveryDisposition>;
   readonly "messaging.resolveWait.v1": (input: ResolveWaitRequest) => Promise<WaitDisposition>;
   readonly "messaging.scanMailbox.v1": (input: MailboxScanRequest) => Promise<MailboxScanDisposition>;
+  readonly "pipeline.advanceDelegation.v1": (input: DelegationProgress) => Promise<DelegationNext>;
   readonly "pipeline.assessStage.v1": (input: StageRequest) => Promise<StageAssessment>;
   readonly "pipeline.readOperationDecision.v1": (input: OperationDecisionRequest) => Promise<OperationDecision>;
   readonly "pipeline.recordTransition.v1": (input: TransitionRecordRequest) => Promise<TransitionRecordReceipt>;

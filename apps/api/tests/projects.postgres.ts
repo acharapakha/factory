@@ -38,6 +38,7 @@ import {
 } from "@acharapakha/factory-contracts";
 import { approvalScopeDigest, digest, digestBytes, stepScopeDigest } from "@acharapakha/factory-contracts/digest";
 import { gatewayStore } from "@acharapakha/factory-features/gateway/api";
+import { settleDisabledUpdates } from "@acharapakha/factory-features/intake/api";
 import {
   machineDefaults,
   parseProjectFileWithLaunch,
@@ -1010,7 +1011,7 @@ test("recheck settles a rejected step without a GitHub read", async () => {
     encoding: "utf8",
     timeout: 30000,
   });
-  assert.equal(result.trim(), "settled");
+  assert.equal(result.trim(), "Settled.");
 });
 
 // Why: a project could never get other settings or another work type after its first ticket.
@@ -2617,6 +2618,22 @@ test("permanent archive rechecks work after confirmation, replays offline and ke
   );
   assert.equal(await lifecycle(projectId), 2);
   await within(projectId, "update public.approvals set state='denied'");
+  await within(
+    projectId,
+    `insert into public.intakes values
+    ('${projectId}','start','tracker','issue',1,'finished','task','{"disposition":"admitted"}','{"tracker":{"teamId":"team","stateId":"todo"}}',null,null,now());
+    insert into public.tracker_updates values ('${projectId}','finished','start','started','todo','working','verifying',null,1,null)`,
+  );
+  assert.match((await attempt()).output, /tracker_update finished/);
+  const { db, scope } = await open("gateway", projectId);
+  try {
+    assert.ok(scope.ok);
+    assert.deepEqual(await settleDisabledUpdates(scope.value, () => false), [
+      { itemId: "finished", desired: "started", reason: "status_updates_off" },
+    ]);
+  } finally {
+    await db.close();
+  }
   const next = start(args, { env, terminal: true });
   next.child.stdin.end(`${code()}\n`);
   const { ok, output } = await next.ended;

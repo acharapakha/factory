@@ -22,6 +22,8 @@ const socketPath =
 // biome-ignore lint/suspicious/noUndeclaredEnvVars: this test runs directly, not as a cached task
 const image = process.env.SANDBOX_BASE ?? "sandbox-base:local";
 const nodeImage = "node:26-trixie-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e";
+/** Its shell can set a route. */
+const routeImage = "node:26-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33";
 const registry = "registry.npmjs.org";
 const docker = (...args: string[]) =>
   execFileSync("docker", args, {
@@ -229,6 +231,22 @@ test("a caller on the default network gets no answer while a run still gets thro
     socket.on("close", () => { console.log("closed", got); process.exit(); });
     socket.setTimeout(3000, () => { console.log("open", got); process.exit(); });`;
   assert.equal(docker("run", "--rm", nodeImage, "node", "-e", call, address), "connected\nclosed 0");
+  // One that may set its own routes reaches a run's address over the default network, too. Even more connections than a
+  // run has places leave all of them to the run.
+  const many = `const { connect } = require("net");
+    const one = () => new Promise((done) => { let got = 0; const socket = connect(8080, process.argv[1]);
+      socket.on("data", (part) => { got += part.length; }).on("error", () => {});
+      socket.on("close", () => done("closed " + got)).setTimeout(3000, () => done("open " + got)); });
+    Promise.all(Array.from({ length: 300 }, one)).then((all) => { console.log([...new Set(all)].join()); process.exit(); });`;
+  const detour = [
+    "sh",
+    "-c",
+    `ip route add "$2/32" via "$1" && exec node -e "$0" "$2"`,
+    many,
+    address,
+    one.proxyAddress,
+  ];
+  assert.equal(docker("run", "--rm", "--cap-add", "NET_ADMIN", routeImage, ...detour), "closed 0");
   assert.equal(await asked(one, one.proxyAddress, one.token, registry), "open true");
 });
 

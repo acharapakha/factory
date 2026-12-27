@@ -89,9 +89,11 @@ export function queueText(
   const { tickets, complete, backlog } = answer.list;
   const todo = tickets.filter(({ state }) => state === "unstarted");
   const ready = todo.filter(({ ready }) => ready);
+  // A refresh refused as too early, or one already under way, leaves nothing to ask for now.
+  const offer = refreshFrom === undefined && !asking ? ` Ask again now with: ${again} --refresh` : "";
   return [
     ...lines,
-    `Tickets in ${source}, as of ${age(answer.at)} ago. Ask again now with: ${again} --refresh`,
+    `Tickets in ${source}, as of ${age(answer.at)} ago.${offer}`,
     "Order: by priority, then the oldest first. The factory starts none of them by itself.",
     ...(complete
       ? []

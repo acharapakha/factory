@@ -1,6 +1,8 @@
+import { HANDLED } from "./effects.ts";
+
 // A verified step can still carry applied=unknown.
 const pending = `coalesce(receipt->>'tag','') not in ('proposed','authorized','denied','verified','abandoned')
-  or (receipt->>'applied'='unknown' and receipt->>'tag'<>'verified')
+  or (receipt->>'applied'='unknown' and receipt->>'tag'<>'verified' and not ${HANDLED})
   or exists(select from public.step_invocations i where (i.operation_id,i.step_id)=(s.operation_id,s.step_id)
     and i.state not in ('released','consumed'))`;
 const unfinished = "state not in ('complete','refused','compensated','superseded_by_route','abandoned')";

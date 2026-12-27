@@ -99,7 +99,7 @@ export async function openItems(
   const database = chatReach(opened, logins.owner);
   const db = servedProjects(database, () => [...(served?.() ?? []), ...archived]);
   const { tickets, delivery } = await projectSource(tracker, db, env)
-    .then((tickets) => ({ tickets, delivery: trackerDelivery(env, db, tickets) }))
+    .then((tickets) => ({ tickets, delivery: trackerDelivery(env, db, tickets, readiness.configured) }))
     .catch(async (error: unknown) => {
       await close();
       throw error;

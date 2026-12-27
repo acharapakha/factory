@@ -1,7 +1,8 @@
 import { lookup } from "node:dns/promises";
 import { closeSync, constants, fstatSync, lstatSync, opendirSync, openSync, readSync } from "node:fs";
 import { createServer, STATUS_CODES } from "node:http";
-import { connect, type Socket } from "node:net";
+import { BlockList, connect, type Socket } from "node:net";
+import { networkInterfaces } from "node:os";
 import { join } from "node:path";
 import type { Duplex } from "node:stream";
 import { isPublic } from "./addresses.ts";
@@ -139,6 +140,21 @@ function sameSnapshot(a: Snapshot | null, b: Snapshot): boolean {
 
 const publicDns = async (host: string) => (await lookup(host, { all: true, family: 4 })).map(({ address }) => address);
 const dialTls = (address: string) => connect({ host: address, port: 443 });
+
+/**
+ * Whether the caller is in the network of this address of ours. Linux takes a connection to any of its addresses on
+ * every interface, so a container on another network can reach it, too, with a route and even a source of its own choice.
+ * One that claims an address in this network gets no connection, because the replies go there.
+ */
+function sameNetwork(address: string, caller: string): boolean {
+  const own = Object.values(networkInterfaces()).flatMap((all = []) => all.filter((each) => each.address === address));
+  return own.some(({ cidr }) => {
+    if (!cidr) return false;
+    const network = new BlockList();
+    network.addSubnet(address, Number(cidr.split("/")[1]));
+    return network.check(caller);
+  });
+}
 
 export async function startProxy(options: ProxyOptions) {
   const { settingsFile, log, resolve = publicDns, dial = dialTls, openingMs = 15_000 } = options;
@@ -278,8 +294,9 @@ export async function startProxy(options: ProxyOptions) {
   server.setTimeout(5_000); // Also close sockets that never send a first byte.
   const connections = new Map<string, number>();
   server.on("connection", (socket) => {
-    const address = socket.localAddress;
-    if (!address || options.closedAddresses?.includes(address)) return socket.destroy();
+    const { localAddress: address, remoteAddress: caller } = socket;
+    if (!address || !caller || options.closedAddresses?.includes(address) || !sameNetwork(address, caller))
+      return socket.destroy();
     const count = connections.get(address) ?? 0;
     if (count >= maxPerRun) {
       socket.pause();

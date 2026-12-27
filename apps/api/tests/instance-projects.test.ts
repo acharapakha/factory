@@ -149,6 +149,8 @@ async function setup(t: TestContext, extra: NodeJS.ProcessEnv = {}) {
   return {
     folder,
     publish,
+    /** As while the launcher's file can't be read. */
+    unpublish: () => rmSync(env.FACTORY_READINESS_FILE),
     as,
     files,
     ask: (who: string, fields: object = {}) => as(who).requestProject({ requestId: randomUUID(), ...docs, ...fields }),
@@ -211,6 +213,27 @@ test("the same request gives the same answer, also while the queue is closed, an
 });
 
 // Why: a request can stand in line behind others. Whoever withdraws a login meanwhile must not find a project added.
+// Why: without the launcher's word a finished project can be running. "down" would send its owner after a fault.
+test("a finished request isn't called down while the launcher's word is missing", async (t) => {
+  const { ask, publish, unpublish, progress, endLauncher } = await setup(t);
+  const requestId = randomUUID();
+  await ask("chat", { requestId });
+  progress("docs", { state: "ready", projectId: second });
+  publish({ open: true }, { served: [first, second] });
+  assert.equal((await ask("chat", { requestId })).state, "ready");
+  unpublish();
+  await assert.rejects(ask("chat", { requestId }), problem("POLICY_STORE_UNAVAILABLE"));
+  // How far an unfinished one has come is in its own file.
+  progress("docs", { state: "setting_up", projectId: second });
+  assert.equal((await ask("chat", { requestId })).state, "setting_up");
+  // What the launcher started can outlive it.
+  progress("docs", { state: "ready", projectId: second });
+  await endLauncher();
+  await assert.rejects(ask("chat", { requestId }), problem("POLICY_STORE_UNAVAILABLE"));
+  publish({ open: true });
+  assert.equal((await ask("chat", { requestId })).state, "down");
+});
+
 test("a login withdrawn after its request began asks for nothing and learns nothing", async (t) => {
   const { ask, files } = await setup(t);
   await assert.rejects(ask("leaving"), problem("unauthenticated"));
