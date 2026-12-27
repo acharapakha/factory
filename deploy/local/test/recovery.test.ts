@@ -1,6 +1,6 @@
 // The start after an outage: the real launcher in a disposable checkout, with small programs in place of the real ones.
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -569,7 +569,7 @@ test("a racing admission defers backup and an explicit stop cancels the pending 
 
 // A copy failure must still allow recovery. Readiness consumes the request before the next owner stop.
 test("maintenance resumes the original pair once after a failed copy", async (t) => {
-  const { start, local, put, healthy, path, run, data } = await managedHome(t);
+  const { at, start, local, put, healthy, path, run, data } = await managedHome(t);
   let result: ReturnType<typeof local> | undefined;
   await start("up", () => {
     put("partial", healthy);
@@ -578,6 +578,8 @@ test("maintenance resumes the original pair once after a failed copy", async (t)
   assert.ok(result);
   assert.match(result.stderr, /Maintenance command failed/);
   assert.ok(existsSync(path("resume")));
+  // The backup can also have been killed. Its command has ended since.
+  writePrivate(at.running, JSON.stringify([{ name: "backup", pid: process.pid, since: "yesterday", group: true }]));
   let pending = true;
   const { calls } = await start(
     "resume",
@@ -591,6 +593,94 @@ test("maintenance resumes the original pair once after a failed copy", async (t)
   assert.equal(pending, false);
   assert.equal(run("resume", "--maintenance").stdout, "");
 });
+
+// Why: a copy that outlives its killed command still reads the database and the data. A start would write to both.
+for (const [program, action, kind] of [
+  ["maintenance", "backup", "backup"],
+  ["update", "stopped", "update"],
+] as const)
+  test(`a start waits for the command that a killed ${kind} left running`, async (t) => {
+    const { at, root, env, start, local, run, put } = await managedHome(t);
+    await start("up");
+    const lasts = "setTimeout(() => {}, 60_000);";
+    put("helper", lasts);
+    put(
+      "copy",
+      `const { pid } = require("node:child_process").spawn(process.execPath, ["helper"], { stdio: "ignore" });
+      require("node:fs").writeFileSync("pids.next", JSON.stringify([process.pid, pid]));
+      require("node:fs").renameSync("pids.next", "pids"); ${lasts}`,
+    );
+    const pids = join(root, "pids");
+    /** Kills the command's owner as soon as this file is there. */
+    const killAt = async (name: string) => {
+      const child = spawn(process.execPath, [`deploy/local/${program}.ts`, action, process.execPath, "copy"], {
+        cwd: root,
+        env,
+        stdio: "ignore",
+      });
+      const ended = once(child, "exit");
+      for (let i = 0; i < 800 && !existsSync(join(root, name)); i++) await pause(25);
+      child.kill("SIGKILL");
+      assert.deepEqual(await ended, [null, "SIGKILL"]);
+      assert.ok(existsSync(join(root, name)));
+    };
+    // Before the command is on record nothing may run, because nobody could name it.
+    put("bin/ps", `#!/bin/sh\n: > "${join(root, "asked")}"\nsleep 1\necho today\n`);
+    await killAt("asked");
+    await pause(1500);
+    assert.ok(!existsSync(pids));
+    put("bin/ps", '#!/bin/sh\nexec /bin/ps "$@"\n');
+    await killAt("pids");
+    const [copy, helper]: number[] = JSON.parse(readFileSync(pids, "utf8"));
+    assert.ok(copy && helper);
+    const left = new Set([copy, helper]);
+    t.after(() => {
+      for (const pid of left)
+        try {
+          process.kill(pid, "SIGKILL");
+        } catch {}
+    });
+    const named = `The command of an earlier ${kind} still runs (process ${copy}). Wait until it has ended`;
+    const refused = (hint: string) => {
+      const next = run("up");
+      assert.equal(next.status, 1);
+      assert.ok(next.stderr.includes(named + hint), next.stderr);
+      const again = local(program, action, "true");
+      assert.ok(again.stderr.includes(named + hint), again.stderr);
+      const add = ["project", "settings", "add", PROJECT, "policy.protected_paths", "docs/**"];
+      const settings = spawnSync(process.execPath, ["deploy/local/factory.ts", ...add], {
+        cwd: root,
+        env: { ...env, FACTORY_TOKEN: "owner" },
+        encoding: "utf8",
+      });
+      assert.match(settings.stderr, /being started, updated or backed up/);
+    };
+    // Also beside a launcher that crashed before.
+    const record = readFileSync(at.running, "utf8");
+    const crashed = { name: "factory:up", pid: copy, since: "yesterday" };
+    writePrivate(at.running, JSON.stringify([crashed, ...JSON.parse(record)]));
+    refused(`, or stop it with: kill -- -${copy}`);
+    writePrivate(at.running, record);
+    // The helper can still write after the program that leads the group has ended. Its start time isn't on record.
+    process.kill(copy, "SIGKILL");
+    left.delete(copy);
+    await pause(100);
+    refused(`. See what is left of it with: pgrep -lg ${copy}`);
+    process.kill(helper, "SIGKILL");
+    left.delete(helper);
+    await pause(100);
+    const again = local(program, action, "true");
+    assert.equal(again.status, 0, again.stderr);
+    assert.equal(readFileSync(at.running, "utf8"), "[]");
+    if (kind === "update") {
+      // Such a launcher must not be forgotten, or a pending resume would take its stop for a clean one.
+      const before = JSON.stringify([crashed]);
+      writePrivate(at.running, before);
+      assert.equal(local(program, action, "true").status, 0);
+      assert.equal(readFileSync(at.running, "utf8"), before);
+    }
+    await start("up");
+  });
 
 // An unmanaged installation can still check for late work, but cannot take the database offline.
 test("stopped without init inspects work but refuses a command on the live stack", (t) => {
