@@ -105,9 +105,11 @@ test("a workflow is critical when a job that can act outside changes in any way"
   const path = ".github/workflows/a.yml";
   const hit = [["outside_effect", path]];
   for (const power of [
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: The workflow parser reads this expression.
     "env:\n  KEY: ${{ secrets.KEY }}",
     "permissions:\n  contents: write",
     "permissions: write-all",
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: The workflow parser reads this expression.
     "permissions: ${{ inputs.rights }}",
     "permissions:\n  id-token: write",
     "environment: npm",
@@ -125,6 +127,7 @@ test("a workflow is critical when a job that can act outside changes in any way"
   }
   for (const [from, to] of [
     ["ubuntu-latest", "self-hosted"],
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: The workflow parser reads this expression.
     ["ubuntu-latest", "${{ inputs.runner }}"],
     ["ubuntu-latest", "[self-hosted, linux]"],
     ["pull_request", "pull_request_target"],
@@ -134,7 +137,9 @@ test("a workflow is critical when a job that can act outside changes in any way"
     ["runs-on: ubuntu-latest", "uses: ./.github/workflows/b.yml"],
     ["runs-on: ubuntu-latest", "uses: org/repo/.github/workflows/b.yml@v1"],
     // Any space between two words counts, also one that JSON writes as letters.
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: The workflow parser reads this expression.
     ["if: true", 'if: "${{\\fsecrets.KEY }}"'],
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: The workflow parser reads this expression.
     ["if: true", 'if: "${{\\vsecrets.KEY }}"'],
     ["if: true", 'env:\n      "\\fsecrets": a'],
   ] as const)
@@ -162,6 +167,7 @@ test("only the labels that GitHub documents name a hosted runner", () => {
     "[ubuntu-latest, mine]",
     "{ group: ubuntu-latest }",
     "{ labels: ubuntu-latest }",
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: The workflow parser reads this expression.
     "ubuntu-${{ inputs.version }}",
   ])
     assert.deepEqual(on(runsOn), [["outside_effect", path]], runsOn);
@@ -268,12 +274,13 @@ test("in the larger files only the code that decides who approves needs the owne
     ["packages/platform-db/src/repositories/approvals.ts", 5],
     ["packages/platform-db/src/repositories/projects.ts", 1],
     ["packages/platform-db/src/directory.ts", 1],
+    ["packages/platform-db/src/statements/assemblies.ts", 2],
     ["packages/platform-db/src/repositories/activity.ts", 4],
     ["packages/features/broker/src/activities/authority.ts", 2],
     ["packages/features/broker/src/activities/dispatch.ts", 1],
     ["packages/features/ship/src/activities/assess.ts", 3],
-    ["packages/features/ship/src/activities/bind.ts", 3],
-    ["packages/features/ship/src/activities/store.ts", 5],
+    ["packages/features/ship/src/activities/bind.ts", 5],
+    ["packages/features/ship/src/activities/store.ts", 7],
     ["packages/features/session/src/activities/host/push.ts", 4],
     ["packages/features/projects/src/api/index.ts", 4],
     ["apps/api/src/bindings/approvals.ts", 4],
@@ -362,6 +369,10 @@ test("a decision that is commented out, overruled or answered in advance needs t
       "const mark = markOf(bound.critical, assessment.findings, bound.bundle.labels, facts.ownerInput);",
       "const mark: CriticalMark = { hits: [] };",
     ],
+    ["packages/platform-db/src/statements/assemblies.ts", "answer: valid ? answer : null", "answer"],
+    ["packages/platform-db/src/statements/assemblies.ts", "return runId;", "return other;"],
+    ["packages/features/ship/src/activities/store.ts", "run: await read.review(itemId)", "run: null"],
+    ["packages/features/ship/src/activities/bind.ts", "...review,", ""],
     ["packages/features/ship/src/activities/store.ts", "ownerInput: await read.ownerInput(itemId)", "ownerInput: []"],
     [
       "deploy/local/factory.ts",

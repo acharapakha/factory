@@ -68,6 +68,7 @@ async function ends({ runId, assignmentId }: RunStart, profileId: string, proof:
   if (profileId === "stays_down_late") await condition(() => told === "cancel");
   if (profileId.startsWith("stays_down"))
     throw ApplicationFailure.nonRetryable("no session", "provision_failed", null, proof);
+  if (profileId === "quota_reset_too_far") throw ApplicationFailure.nonRetryable("limit", profileId, null, proof);
   if (profileId === "gives_up") return { variant: "failed", runId, cause: "recovery_exhausted" };
   if (profileId === "held") await condition(() => told !== null);
   if (profileId === "lingers") await condition(() => told === "finish");

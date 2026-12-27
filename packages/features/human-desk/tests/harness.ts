@@ -19,6 +19,7 @@ import {
   validateHumanStepStart,
   type WithdrawWaiterResult,
 } from "@acharapakha/factory-contracts";
+import { temporalLog } from "@acharapakha/factory-testkit/temporal-log";
 import { TestWorkflowEnvironment } from "@temporalio/testing";
 import { bundleWorkflowCode, Worker, type WorkflowBundleWithSourceMap } from "@temporalio/worker";
 import { ApplicationFailure } from "@temporalio/workflow";
@@ -209,6 +210,7 @@ let env: TestWorkflowEnvironment;
 let bundle: WorkflowBundleWithSourceMap;
 export async function setup() {
   bundle = await bundleWorkflowCode({
+    logger: temporalLog,
     workflowsPath: fileURLToPath(new URL("../src/workflows/index.ts", import.meta.url)),
     workflowInterceptorModules: [fileURLToPath(new URL("./suggest.ts", import.meta.url))],
   });

@@ -196,7 +196,6 @@ function programs(
 ) {
   const { logins, proxy, runner, data } = at;
   // The host serializes proxy settings updates within one process. Give each additional runner its own file.
-  const additional = projects.slice(1);
   const settings = (id: string) => (id === projects[0]?.projectId ? "settings.json" : `${id}.json`);
   const cwd = REPOSITORY;
   const plain = pick(env, PLAIN);
@@ -370,12 +369,11 @@ function programs(
         ...["--memory", "256m", "--pids-limit", "64"],
         ...mount(join(REPOSITORY, "apps/proxy"), "/app"),
         ...mount(proxy, "/settings"),
-        ...["--env", "FACTORY_PROXY_SETTINGS=/settings/settings.json", PROXY_IMAGE, "node", "/app/src/main.ts"],
-        ...additional.map(({ projectId }) => `/settings/${settings(projectId)}`),
+        ...["--env", "FACTORY_PROXY_SETTINGS=/settings", PROXY_IMAGE, "node", "/app/src/main.ts"],
       ] as [string, ...string[]],
       cwd,
       env: forDocker(env),
-      ready: /"runs":/,
+      ready: /"ready":true/,
       withinMs: 300_000,
     } satisfies Program,
     worker: (project: Project): Program => ({
@@ -636,6 +634,9 @@ export function prepare(at: Places, { passwords }: Pick<Stack, "passwords">): vo
   if (!existsSync(proxy)) mkdirSync(proxy);
   if (realpathSync(proxy) !== proxy) throw new Error(`${proxy} must be a real folder, not a link`);
   chmodSync(proxy, 0o755);
+  // Under the start lock, discard grants even for removed projects and a new first project.
+  for (const name of readdirSync(proxy))
+    if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.json$/.test(name)) rmSync(join(proxy, name));
   clearProxy(join(proxy, "settings.json"));
 }
 
@@ -1109,7 +1110,6 @@ export async function up(
   }
   if (!continueStartup()) return;
   prepare(at, stack);
-  for (const { projectId } of projects.slice(1)) clearProxy(join(at.proxy, `${projectId}.json`));
   const { token, boardToken } = await startLogins(at, env, say, !resume);
 
   const stop = new AbortController();
