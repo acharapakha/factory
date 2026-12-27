@@ -259,8 +259,7 @@ export function decodeTeamSearch(value: unknown) {
   const team = object({ id: ticketId, key: text, name: text, url: text });
   const { page, teams } = object({ page: PAGE, teams: array(team) })(value, "result");
   checkPage(page, teams, "result");
-  if (page.hasMore || page.offset !== 0) throw malformed("cut team list");
-  return teams;
+  return { page, teams };
 }
 export const decodeMembers = (value: unknown) => {
   const shape = {

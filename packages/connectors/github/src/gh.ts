@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import childProcess from "node:child_process";
 import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import type { CodeHostHealth, CodeHostRepo, CodeHostResult } from "@acharapakha/factory-ports/code-host";
@@ -27,11 +27,27 @@ export interface GhLogin {
   readonly exec?: GhExec;
 }
 
+export function ghResponse(stdout: string) {
+  const headers = /^HTTP\/\d+(?:\.\d+)? (\d{3})\b[^\r\n]*\r?\n(?:[^:\s]+:[^\r\n]*\r?\n)*\r?\n/.exec(stdout);
+  if (!headers) return;
+  return {
+    status: headers[1],
+    scopes: /^x-oauth-scopes:([^\r\n]*)/im.exec(headers[0])?.[1] ?? null,
+    body: stdout.slice(headers[0].length),
+  };
+}
+
 export const run: GhExec = ({ file, args, options }) =>
   new Promise((resolve, reject) => {
-    execFile(file, args, options, (error, stdout, stderr) => {
+    childProcess.execFile(file, args, options, (error, stdout, stderr) => {
       if (error && args.includes("--include")) {
-        reject({ status: /^HTTP\/\d+\.\d+ (\d{3})\b/.exec(stdout)?.[1] });
+        const reply = error.code === 1 && !options.signal.aborted ? ghResponse(stdout) : undefined;
+        // GraphQL can report a resolver error with HTTP 200 and a failing CLI exit.
+        reject({
+          status: reply?.status,
+          scopes: reply?.scopes,
+          body: reply?.status === "200" ? reply.body : undefined,
+        });
       } else if (error) reject({ code: error.code, stderr });
       else resolve(stdout);
     });

@@ -1,11 +1,22 @@
-import { entity, matchesFullName } from "./facts.ts";
-import { type GhExec, ghBase, ghOptions, pushScope, run } from "./gh.ts";
+import { validateId } from "@acharapakha/factory-contracts";
+import { matchesFullName } from "./facts.ts";
+import { type GhExec, ghBase, ghOptions, ghResponse, pushScope, run } from "./gh.ts";
 import { record, validRepo } from "./http.ts";
 import { branch, sha } from "./pr-read.ts";
 
 const hostname = "github.com";
 const failed = { ok: false, code: "github_login" } as const;
 const missing = { ok: false, code: "repository_not_found" } as const;
+const readOnly = { ok: false, code: "no_push_access" } as const;
+const empty = { ok: false, code: "repository_empty" } as const;
+
+const lookup = `query($owner: String!, $name: String!) {
+  viewer { login }
+  repository(owner: $owner, name: $name, followRenames: false) {
+    nameWithOwner visibility isArchived isDisabled isEmpty viewerPermission
+    defaultBranchRef { name target { oid } }
+  }
+}`;
 
 // Ask gh to omit even the masked token and diagnostics before writing to stdout.
 const accounts = '.hosts["github.com"] | map({host, active, state, login})';
@@ -29,47 +40,109 @@ function activeAccount(value: unknown) {
   return found;
 }
 
+function sameLogin(value: unknown, account: string) {
+  return record(value) && typeof value.login === "string" && value.login.toLowerCase() === account.toLowerCase();
+}
+
+function missingRepository(scopes: unknown) {
+  return pushScope(typeof scopes === "string" ? scopes : null, "private") ? missing : readOnly;
+}
+
 /** All requests use the CLI's own authentication. No credential is requested from it. */
 export async function findGitHubRepository(repository: string, exec: GhExec = run) {
-  const [, owner, name] = /^(?:https:\/\/github\.com\/)?([^/]+)\/([^/]+)$/.exec(repository) ?? [];
-  if (!owner || !name || owner.length > 39 || name.length > 100 || !validRepo(owner, name)) return missing;
-  const repo = { owner, name };
-  const path = `repos/${owner}/${name}`;
+  const [, owner, pastedName] = /^(?:https:\/\/github\.com\/)?([^/]+)\/([^/]+)\/?$/.exec(repository) ?? [];
+  const name = pastedName?.replace(/\.git$/i, "");
+  if (
+    !owner ||
+    !name ||
+    owner.length > 39 ||
+    name.length > 100 ||
+    !/^[a-z0-9]+(?:-[a-z0-9]+)*$/i.test(owner) ||
+    /\.git$/i.test(name) ||
+    !validRepo(owner, name) ||
+    !validateId(`${owner}:${name}`)
+  )
+    return missing;
   const options = ghOptions(AbortSignal.timeout(30_000), 10_000, 128 * 1024);
   const gh = (...args: string[]) => exec({ file: "gh", args: [...args, "--hostname", hostname], options });
   try {
     const account = activeAccount(JSON.parse(await gh("auth", "status", "--json", "hosts", "--jq", accounts)));
-    if (!account || account.length > 39 || !ghBase({ hostname, account, allowedRepos: [repo] }).ok) return failed;
-    const reply = await gh("api", path, "--include");
-    const headers = /^HTTP\/\d+\.\d+ 200\b[^\n]*\n(?:[^\r\n]+\r?\n)*\r?\n/.exec(reply);
-    if (!headers) return failed;
-    const body: unknown = JSON.parse(reply.slice(headers[0].length));
+    if (!account || account.length > 39 || !ghBase({ hostname, account, allowedRepos: [{ owner, name }] }).ok)
+      return failed;
+    if (!sameLogin(JSON.parse(await gh("api", "user", "--jq", "{login}")), account)) return failed;
+    const reply = await gh(
+      "api",
+      "graphql",
+      "--include",
+      "-f",
+      `query=${lookup}`,
+      "-f",
+      `owner=${owner}`,
+      "-f",
+      `name=${name}`,
+    ).then(
+      (stdout) => ({ ...ghResponse(stdout), exitedWithError: false }),
+      (error: unknown) => {
+        const { status, scopes, body } = record(error) ? error : {};
+        return { status, scopes, body, exitedWithError: true };
+      },
+    );
+    if (reply.status === "404") return missingRepository(reply.scopes);
+    if (reply.status !== "200" || typeof reply.body !== "string") return failed;
+    const result: unknown = JSON.parse(reply.body);
+    if (!record(result) || !record(result.data) || !sameLogin(result.data.viewer, account)) return failed;
+    const body = result.data.repository;
+    if (body === null && Array.isArray(result.errors) && result.errors.length === 1) {
+      const error: unknown = result.errors[0];
+      if (
+        record(error) &&
+        error.type === "NOT_FOUND" &&
+        Array.isArray(error.path) &&
+        error.path.length === 1 &&
+        error.path[0] === "repository"
+      )
+        return missingRepository(reply.scopes);
+    }
+    if (reply.exitedWithError || !record(body) || result.errors !== undefined || typeof body.nameWithOwner !== "string")
+      return failed;
+    const [canonicalOwner, canonicalName, extra] = body.nameWithOwner.split("/");
+    if (!canonicalOwner || !canonicalName || extra !== undefined || !validRepo(canonicalOwner, canonicalName))
+      return failed;
+    if (!matchesFullName(body.nameWithOwner, owner, name)) return missing;
+    const { isArchived, isDisabled, isEmpty, visibility, viewerPermission, defaultBranchRef } = body;
     if (
-      !entity(body, `https://api.github.com/${path}`, "") ||
-      !matchesFullName(body.full_name, owner, name) ||
-      !record(body.permissions) ||
-      typeof body.permissions.pull !== "boolean" ||
-      typeof body.permissions.push !== "boolean"
+      typeof isArchived !== "boolean" ||
+      typeof isDisabled !== "boolean" ||
+      typeof isEmpty !== "boolean" ||
+      (visibility !== "PUBLIC" && visibility !== "PRIVATE" && visibility !== "INTERNAL")
     )
       return failed;
-    const scopes = /^x-oauth-scopes:([^\r\n]*)/im.exec(headers[0])?.[1] ?? null;
-    if (!body.permissions.pull || !body.permissions.push || !pushScope(scopes, body.visibility))
-      return { ok: false, code: "no_push_access" } as const;
-    const baseBranch = body.default_branch;
-    if (baseBranch === null || baseBranch === "") return { ok: false, code: "repository_empty" } as const;
-    if (!branch(baseBranch) || baseBranch.length > 255) return failed;
-
-    // An empty repository can already have a default branch name.
-    const branches: unknown = JSON.parse(await gh("api", `${path}/branches?per_page=1`));
-    if (!Array.isArray(branches) || branches.length > 1) return failed;
-    if (!branches.length) return { ok: false, code: "repository_empty" } as const;
-    const first: unknown = branches[0];
-    if (!record(first) || !record(first.commit) || !sha(first.commit.sha)) return failed;
-    const user: unknown = JSON.parse(await gh("api", "user", "--jq", "{login}"));
-    if (!record(user) || typeof user.login !== "string" || user.login.toLowerCase() !== account.toLowerCase())
+    if (
+      viewerPermission !== "ADMIN" &&
+      viewerPermission !== "MAINTAIN" &&
+      viewerPermission !== "WRITE" &&
+      viewerPermission !== "TRIAGE" &&
+      viewerPermission !== "READ" &&
+      viewerPermission !== null
+    )
       return failed;
-    return { ok: true, hostname, account, repo, baseBranch } as const;
-  } catch (error) {
-    return record(error) && error.status === "404" ? missing : failed;
+    const scopes = typeof reply.scopes === "string" ? reply.scopes : null;
+    if (
+      isArchived ||
+      isDisabled ||
+      viewerPermission === "TRIAGE" ||
+      viewerPermission === "READ" ||
+      viewerPermission === null ||
+      !pushScope(scopes, visibility.toLowerCase())
+    )
+      return readOnly;
+    if (isEmpty) return empty;
+    if (!record(defaultBranchRef) || !record(defaultBranchRef.target) || !sha(defaultBranchRef.target.oid))
+      return failed;
+    const baseBranch = defaultBranchRef.name;
+    if (!branch(baseBranch) || baseBranch.length > 255) return failed;
+    return { ok: true, hostname, account, repo: { owner: canonicalOwner, name: canonicalName }, baseBranch } as const;
+  } catch {
+    return failed;
   }
 }
