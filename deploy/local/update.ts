@@ -21,7 +21,8 @@ import {
   readStack,
   type Stack,
 } from "./factory.ts";
-import { offline, runLocked, selected } from "./maintenance.ts";
+import { offline, selected } from "./maintenance.ts";
+import { verifiedStorage } from "./recovery.ts";
 
 const run = promisify(execFile);
 const hour = 3_600_000;
@@ -176,9 +177,8 @@ async function main(env: NodeJS.ProcessEnv) {
   if (!action || !["drain", "legacy", "stopped", "abort"].includes(action) || (command.length && action !== "stopped"))
     throw new Refused("Usage: update.ts drain|legacy|stopped [COMMAND [ARG...]]|abort");
   const home = places();
-  using _held = action === "stopped" ? onlyStart(home) : undefined;
-  const { at, env: chosen, volume, config: managed } = selected(home, env, "deploy/local");
-  const projects = servedProjects(at, env);
+  if (command.length) return offline(home, env, command, "update");
+  const projects = servedProjects(home, env);
   let owner: Owner | undefined;
   if (action === "abort" || action === "drain") {
     owner = { baseUrl: `http://127.0.0.1:${addresses(env).api}`, token: env.FACTORY_TOKEN ?? "" };
@@ -191,6 +191,8 @@ async function main(env: NodeJS.ProcessEnv) {
       return;
     }
   }
+  using _held = action === "stopped" ? onlyStart(home) : undefined;
+  const { at, env: chosen, config: managed } = selected(home, env, "deploy/local");
   if (action === "stopped") {
     const found = await previousStart(at, env, "stopped");
     if (found.length) throw new Refused(found.join("\n"));
@@ -206,18 +208,20 @@ async function main(env: NodeJS.ProcessEnv) {
       })
     ).stdout;
   const stack = readStack(config);
-  const inspect = () =>
-    waitForUpdate(owner, projects, () => blockers(at, stack, projects), action === "stopped" ? 0 : hour);
-  if (managed && command.length) await offline(at, settings, managed, inspect);
-  else await inspect();
-  runLocked(at, settings, command, volume);
+  await waitForUpdate(
+    owner,
+    projects,
+    () => {
+      if (managed) verifiedStorage(at, managed, settings, "running");
+      return blockers(at, stack, projects);
+    },
+    action === "stopped" ? 0 : hour,
+  );
 }
 
 if (import.meta.main) {
-  try {
-    await main(process.env);
-  } catch (error) {
+  void main(process.env).catch((error: unknown) => {
     console.error(error instanceof Refused ? error.message : "Could not verify admission or outstanding work.");
     process.exitCode = 1;
-  }
+  });
 }

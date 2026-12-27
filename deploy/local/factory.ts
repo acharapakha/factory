@@ -641,6 +641,10 @@ const portFree = (port: number, host = LOOPBACK) =>
 const startOf = (pid: number) => ask("ps", ["-o", "lstart=", "-p", String(pid)], pick(process.env, ["PATH"]));
 
 type Started = { readonly name: string; readonly pid: number; readonly since?: string | undefined };
+export async function liveLauncher({ name, pid, since }: Started) {
+  return name === SELF && !!since && (await startOf(pid)) === since;
+}
+
 async function leftOver({ running }: Places, problems?: string[]): Promise<Started[]> {
   if (!existsSync(running)) return [];
   const known: Started[] = JSON.parse(readFileSync(running, "utf8"));
@@ -912,8 +916,11 @@ export async function up(
   at = choice.at;
   env = choice.env;
   const temporary = kind === "maintenance";
-  const requested = () => choice.pair && restartRequested(at, choice.pair);
-  if (temporary && !requested()) return;
+  const continueStartup = () => !temporary || (!!choice.pair && restartRequested(at, choice.pair));
+  if (!continueStartup()) return;
+  // A crash can leave a request behind after acknowledging a pause but before finishing teardown.
+  if (temporary && (!existsSync(at.running) || readFileSync(at.running, "utf8") !== "[]"))
+    throw new Refused("The last start did not stop cleanly. Check it before resuming manually.");
   const resume = kind === "resume" || temporary;
   const afterUpdate = kind === "after-update";
   const mode = resume ? "resume" : "start";
@@ -932,21 +939,32 @@ export async function up(
   const stop = new AbortController();
   const maintenance = choice.pair ? randomUUID() : undefined;
   let unwatch: (() => void) | undefined;
+  let cancellationFailed = false;
   const ownerStop = () => {
     stop.abort();
-    if (maintenance) cancelResume(at);
+    try {
+      if (maintenance) cancelResume(at);
+    } catch (error) {
+      cancellationFailed = true;
+      console.error(error instanceof Error ? error.message : String(error));
+    }
   };
   const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
   for (const signal of signals) process.on(signal, ownerStop);
+  const launcher = { name: SELF, pid: process.pid, since: await startOf(process.pid) };
+  let known: Started[] = [];
+  const publish = () =>
+    writePrivate(
+      at.running,
+      JSON.stringify([{ ...launcher, maintenance: unwatch ? maintenance : undefined }, ...known]),
+    );
   const save = async (programs: readonly Started[]) => {
-    const all = [{ name: SELF, pid: process.pid, maintenance }, ...programs];
-    const known = await Promise.all(all.map(async (each) => ({ ...each, since: await startOf(each.pid) })));
-    writePrivate(at.running, JSON.stringify(known));
+    known = await Promise.all(programs.map(async (each) => ({ ...each, since: await startOf(each.pid) })));
+    publish();
   };
   let ready = false;
   try {
-    if (temporary && !requested()) return;
-    await save([]);
+    publish();
     await supervise({
       programs: startup(
         plan(at, stack, machine, env, { stackRuns: state === "up", token, boardToken, afterUpdate }),
@@ -958,13 +976,19 @@ export async function up(
       signal: stop.signal,
       report: say,
       running: save,
+      continueStartup,
+      onStopping: () => {
+        unwatch?.();
+        if (!ready && !stop.signal.aborted) ownerStop();
+        else stop.abort();
+      },
       onReady: (without, off) => {
-        if (temporary && !requested()) return stop.abort();
-        ready = true;
+        if (maintenance) cancelResume(at);
         if (maintenance && !off.includes("recovery check")) {
-          cancelResume(at);
           unwatch = acceptPause(at, maintenance, stop);
+          publish();
         }
+        ready = true;
         if (off.includes("recovery check")) without = "proxy, runner and worker";
         else if (off.includes("runner")) without = without ? `runner and ${without}` : "runner";
         say(
@@ -980,9 +1004,9 @@ export async function up(
     if (afterUpdate && !ready) throw new Error("Startup after the update was interrupted.");
     say("The factory is stopped.");
   } finally {
-    unwatch?.();
     for (const signal of signals) process.off(signal, ownerStop);
-    writePrivate(at.running, "[]");
+    // A restart request that could not be removed must never count as a clean pause.
+    if (!cancellationFailed) writePrivate(at.running, "[]");
   }
 }
 

@@ -1,6 +1,7 @@
 // The selection and the incident register stay outside the data being replaced.
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { once } from "node:events";
 import { lstatSync, mkdirSync, readFileSync, renameSync, rmSync, unwatchFile, watchFile, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
@@ -8,6 +9,7 @@ import { isDeepStrictEqual } from "node:util";
 import {
   fileProblem,
   folderProblem,
+  liveLauncher,
   onlyStart,
   type Places,
   places,
@@ -170,8 +172,8 @@ export function cancelResume(at: Places) {
 export function acceptPause(at: Places, id: string, stop: AbortController) {
   const request = join(directory(at), id);
   const accept = () => {
-    if (stop.signal.aborted || !present(request)) return;
     try {
+      if (stop.signal.aborted || !present(request)) return;
       renameSync(request, pending(at));
       stop.abort();
     } catch {
@@ -199,8 +201,14 @@ async function pauseRunning(at: Places, pair: Pair, id: string) {
     const until = Date.now() + 360_000;
     while (Date.now() < until) {
       const current = JSON.parse(readFileSync(at.running, "utf8"))[0];
-      if (!current && restartRequested(at, pair)) return;
-      if (current?.maintenance !== id || (!present(request) && !present(pending(at)))) break;
+      if (!current && restartRequested(at, pair)) {
+        // The launcher clears running.json just before releasing the lock.
+        try {
+          return onlyStart(at);
+        } catch (error) {
+          if (!(error instanceof Refused)) throw error;
+        }
+      } else if (current?.maintenance !== id || (!present(request) && !present(pending(at)))) break;
       await pause(250);
     }
     throw new Refused("The maintenance stop was cancelled or timed out.");
@@ -209,21 +217,60 @@ async function pauseRunning(at: Places, pair: Pair, id: string) {
   }
 }
 
-export function runLocked(at: Places, env: NodeJS.ProcessEnv, command: string[], volume?: string) {
-  const [file, ...args] = command;
-  if (!file) return;
-  const result = spawnSync(file, args, {
-    env: { ...env, FACTORY_DATA_ROOT: at.data, FACTORY_POSTGRES_VOLUME: volume },
-    stdio: "inherit",
-  });
-  if (result.status !== 0) throw new Refused("Maintenance command failed.");
+// Keep the lock through inspection, shutdown and the last process in the command's group.
+async function runLocked(
+  at: Places,
+  env: NodeJS.ProcessEnv,
+  command: string[],
+  volume: string,
+  prepare: () => Promise<void>,
+) {
+  const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+  let pid: number | undefined;
+  let interrupted = false;
+  let timer: NodeJS.Timeout | undefined;
+  const group = (signal: NodeJS.Signals | 0) => {
+    if (!pid) return false;
+    try {
+      return process.kill(-pid, signal);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ESRCH") return false;
+      throw error;
+    }
+  };
+  const stop = () => {
+    interrupted = true;
+    if (!timer && group("SIGTERM")) timer = setTimeout(() => group("SIGKILL"), 5000);
+  };
+  for (const signal of signals) process.on(signal, stop);
+  try {
+    await prepare();
+    const [file, ...args] = command;
+    if (interrupted || !file) throw new Refused("Maintenance interrupted.");
+    const child = spawn(file, args, {
+      env: { ...env, FACTORY_DATA_ROOT: at.data, FACTORY_POSTGRES_VOLUME: volume },
+      stdio: "inherit",
+      detached: true,
+    });
+    pid = child.pid;
+    const [code] = await once(child, "exit").catch(() => [null]);
+    // The foreground command can exit while a helper is still writing.
+    if (group(0)) stop();
+    while (group(0)) await pause(50);
+    if (interrupted || code !== 0) throw new Refused("Maintenance command failed.");
+  } finally {
+    clearTimeout(timer);
+    for (const signal of signals) process.off(signal, stop);
+  }
 }
 
-async function backup(home: Places, settings: NodeJS.ProcessEnv, command: string[]) {
+export async function offline(home: Places, input: NodeJS.ProcessEnv, command: string[], kind: "backup" | "update") {
+  const { FACTORY_TOKEN: _token, ...settings } = input;
+  const backup = kind === "backup";
   const { at, env, config, volume, pair } = selected(home, settings, "deploy/local");
   if (!pair || !config || !volume) throw new Refused("No managed installation.");
-  if (present(pending(at))) throw new Refused("Resume the previous maintenance stop first.");
-  const { blockers, servedProjects } = await import("./update.ts");
+  if (backup && present(pending(at))) throw new Refused("Resume the previous maintenance stop first.");
+  const { blockers, servedProjects, waitForUpdate } = await import("./update.ts");
   const projects = servedProjects(at, env);
   const stack = readStack(config);
   const idle = async () => {
@@ -240,20 +287,22 @@ async function backup(home: Places, settings: NodeJS.ProcessEnv, command: string
     )
       throw new Refused("Backup requires the clean checkout of the last successful setup.");
   };
-  const known = present(at.running) ? JSON.parse(readFileSync(at.running, "utf8")) : [];
+  const known = backup && present(at.running) ? JSON.parse(readFileSync(at.running, "utf8")) : [];
   if (known.length) {
+    if (!(await liveLauncher(known[0]))) throw new Refused("Cannot identify the running launcher.");
     await verify(verifiedStorage(at, config, env, "running"));
     await idle();
-    await pauseRunning(at, pair, known[0].maintenance);
   }
-  using _lock = onlyStart(at);
-  await stopped(at, env);
-  if (selected(home, settings, "deploy/local").config !== config) throw new Refused("The installation changed.");
-  await offline(at, env, config, idle, verify);
-  runLocked(at, env, command, volume);
+  using _lock = known.length ? await pauseRunning(at, pair, known[0].maintenance) : onlyStart(at);
+  await runLocked(at, env, command, volume, async () => {
+    await stopped(at, env);
+    if (selected(home, settings, "deploy/local").config !== config) throw new Refused("The installation changed.");
+    const inspect = backup ? idle : () => waitForUpdate(undefined, projects, () => blockers(at, stack, projects), 0);
+    await inspectOffline(at, env, config, inspect, backup ? verify : undefined);
+  });
 }
 
-export async function offline(
+async function inspectOffline(
   at: Places,
   env: NodeJS.ProcessEnv,
   config: string,
@@ -286,7 +335,7 @@ async function main() {
     const { FACTORY_TOKEN: _token, ...env } = process.env;
     if (action === "init" && !command.length) await adopt(at, env);
     else if (action === "stop" && !command.length) cancelResume(at);
-    else if (action === "backup" && command.length) await backup(at, env, command);
+    else if (action === "backup" && command.length) await offline(at, env, command, "backup");
     else throw new Refused("Usage: maintenance.ts init|stop|backup COMMAND [ARG...]");
   } catch (error) {
     console.error(error instanceof Error ? error.message : "Maintenance failed.");

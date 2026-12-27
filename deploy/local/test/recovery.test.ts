@@ -1,22 +1,28 @@
 // The start after an outage: the real launcher in a disposable checkout, with small programs in place of the real ones.
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import {
+  chmodSync,
   copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { type TestContext, test } from "node:test";
+import { setTimeout as pause } from "node:timers/promises";
 import { places } from "../factory.ts";
 
 const repository = realpathSync(join(import.meta.dirname, "../../.."));
@@ -244,7 +250,7 @@ esac
       encoding: "utf8",
       timeout: 30_000,
     });
-  return { at, run, start, local, check, put, putJson, snapshot, volumes, containers, healthy, compose };
+  return { at, root, env, run, start, local, check, put, putJson, snapshot, volumes, containers, healthy, compose };
 }
 
 // Why: an ordinary start can change open work. A recovery must wait for Postgres, skip setup and let the
@@ -627,7 +633,9 @@ async function managedHome(t: TestContext) {
     '#!/bin/sh\ncd "$HOME/checkout" || exit 1\nif test "$1" = up; then echo db > mounted; else : > mounted; : > partial; fi\n',
   );
   put("volume", "selected-db");
-  return { ...home, path, data };
+  const requestResume = () =>
+    writeFileSync(path("resume"), JSON.stringify({ ...record["x-factory"], volume: "selected-db" }), { mode: 0o600 });
+  return { ...home, path, data, requestResume };
 }
 
 // Both startup modes and updates must fail closed even if an earlier setup is still readable.
@@ -734,4 +742,216 @@ test("maintenance resumes the original pair once after a failed copy", async (t)
   assert.doesNotMatch(calls, /project setup|migrate/);
   assert.equal(pending, false);
   assert.equal(run("resume", "--maintenance").stdout, "");
+});
+
+// An unmanaged installation can still check for late work, but cannot take the database offline.
+test("stopped without init inspects work but refuses a command on the live stack", (t) => {
+  const { local } = recoveryHome(t);
+  const check = local("update", "stopped");
+  assert.equal(check.status, 0, check.stderr);
+  const copy = local("update", "stopped", "echo", "copied");
+  assert.doesNotMatch(copy.stdout, /copied/);
+  assert.match(copy.stderr, /No managed installation/);
+});
+
+// The supervisor gives the reopen step only the API settings, even with a custom Compose project.
+test("abort reopens admission without Docker on a managed installation", async (t) => {
+  const { root, env, put } = await managedHome(t);
+  put("bin/docker", "#!/bin/sh\nexit 1\n");
+  let closed = true;
+  const server = createServer((request, response) => {
+    response.setHeader("content-type", "application/json");
+    if (request.url === "/v1/capabilities")
+      return response.end(
+        JSON.stringify({ versions: { bootstrap: 1, families: [] }, authorizedChoices: [PROJECT], operations: [] }),
+      );
+    if (request.method === "POST") {
+      closed = false;
+      return response.destroy();
+    }
+    response.end(
+      JSON.stringify({
+        projectId: PROJECT,
+        mode: "manual",
+        maxOpen: 1,
+        revision: 2,
+        draining: closed,
+        activeItemIds: [],
+      }),
+    );
+  });
+  t.after(() => server.close());
+  await once(server.listen(0, "127.0.0.1"), "listening");
+  const address = server.address();
+  assert.ok(address && typeof address === "object");
+  const child = spawn(process.execPath, ["deploy/local/update.ts", "abort"], {
+    cwd: root,
+    env: { ...env, FACTORY_PORT: String(address.port), FACTORY_TOKEN: "owner" },
+    timeout: 10_000,
+  });
+  const [code] = await once(child, "close");
+  assert.equal(code, 0);
+  assert.equal(closed, false);
+});
+
+// A direct stack start can put an idle database on the right port while the selected one has work.
+test("managed updates verify the live mount before inventory", async (t) => {
+  const { start, local, put, putJson, containers, root } = await managedHome(t);
+  await start("up");
+  put("mounted", "db");
+  assert.equal(local("update", "stopped").status, 0);
+  putJson(
+    "containers",
+    containers.map((c) => ({ ...c, Mounts: [] })),
+  );
+  put("calls", "");
+  for (const action of ["stopped", "legacy"]) assert.equal(local("update", action).status, 1);
+  assert.doesNotMatch(readFileSync(join(root, "calls"), "utf8"), /inventory/);
+});
+
+// A timeout can target only the wrapper. Even a command that exits successfully on TERM needs time to finish.
+test("a signal during offline work keeps the lock until the command stops", async (t) => {
+  const { start, local, put } = await managedHome(t);
+  await start("up");
+  put(
+    "copy",
+    `
+    const { DatabaseSync } = require("node:sqlite");
+    let stopping = false;
+    process.on("SIGTERM", () => { stopping = true; });
+    process.kill(Number(process.argv[2]) || process.ppid, "SIGTERM");
+    setTimeout(() => {
+      const lock = new DatabaseSync(process.env.HOME + "/.factory/start.lock");
+      try { lock.exec("BEGIN EXCLUSIVE"); }
+      catch { console.log(stopping ? "stopping under lock" : "missed signal"); }
+    }, 500);
+  `,
+  );
+  // This group leader exits on TERM while its helper is still writing.
+  put(
+    "wrapper",
+    'require("node:child_process").spawn(process.execPath, ["copy", String(process.ppid)], { stdio: "inherit" });',
+  );
+  for (const [program, action, file] of [
+    ["maintenance", "backup", "copy"],
+    ["update", "stopped", "wrapper"],
+  ] as const) {
+    const result = local(program, action, process.execPath, file);
+    assert.match(result.stdout, /stopping under lock/);
+    assert.equal(result.status, 1);
+  }
+});
+
+// The launcher clears its list just before it releases the start lock. Let a backup poll between the two.
+test("backup waits for the paused launcher to release the lock", async (t) => {
+  const { start, path, put, healthy, at, root, env } = await managedHome(t);
+  await start("up");
+  put("partial", healthy);
+  put("mounted", "db");
+  const id = randomUUID();
+  const launcher = { name: "factory:up", pid: process.pid, since: "today", maintenance: id };
+  writeFileSync(at.running, JSON.stringify([launcher]));
+  using lock = new DatabaseSync(join(at.home, "start.lock"));
+  lock.exec("BEGIN EXCLUSIVE");
+  const child = spawn(process.execPath, ["deploy/local/maintenance.ts", "backup", "true"], {
+    cwd: root,
+    env,
+    timeout: 15_000,
+  });
+  const result = once(child, "close");
+  const until = Date.now() + 10_000;
+  while (!existsSync(path(id)) && Date.now() < until && child.exitCode === null) await pause(25);
+  renameSync(path(id), path("resume"));
+  writeFileSync(at.running, "[]");
+  await pause(750);
+  lock.close();
+  assert.deepEqual(await result, [0, null]);
+});
+
+// A PID reused since a crash and a recovery that sat out cannot answer a pause request.
+test("backup refuses a stale launcher and degraded recovery never advertises pause", async (t) => {
+  const { start, at, local, put, healthy } = await managedHome(t);
+  await start("up");
+  put("partial", healthy);
+  put("mounted", "db");
+  const launcher = { name: "factory:up", pid: process.pid, since: "yesterday", maintenance: randomUUID() };
+  writeFileSync(at.running, JSON.stringify([launcher]));
+  assert.match(local("maintenance", "backup", "true").stderr, /Cannot identify the running launcher/);
+  writeFileSync(at.running, "[]");
+  put("fail", "inventory unavailable");
+  let advertised: unknown;
+  const { text } = await start("resume", () => {
+    advertised = JSON.parse(readFileSync(at.running, "utf8"))[0].maintenance;
+  });
+  assert.match(text, /without its proxy/);
+  assert.equal(advertised, undefined);
+});
+
+// A worker crash starts teardown. A pause arriving while the board shuts down cannot authorize a restart.
+test("a crashing launcher stops accepting pauses before teardown", async (t) => {
+  const { put, path, run } = await managedHome(t);
+  put("apps/worker/src/main.ts", 'console.log("Worker ready here"); setTimeout(() => process.exit(1), 1000)');
+  put(
+    "apps/web/src/main.ts",
+    `
+    import { readFileSync, writeFileSync } from "node:fs";
+    process.on("SIGTERM", () => {
+      const [launcher] = JSON.parse(readFileSync("../.factory/running.json", "utf8"));
+      writeFileSync("../.factory/maintenance/" + launcher.maintenance, "pause");
+      console.log("pause requested");
+      setTimeout(() => process.exit(), 750);
+    });
+    console.log("Board ready: loopback");
+    setInterval(() => {}, 1000);
+  `,
+  );
+  const result = run("up");
+  assert.match(result.stdout, /The factory runs.*Stopping board.*pause requested/s);
+  assert.match(result.stderr, /worker ended/);
+  assert.equal(existsSync(path("resume")), false);
+});
+
+// Stop in the last recovery step, leaving no time for a polling watcher before the API starts.
+test("an owner stop during recovery prevents maintenance from starting services", async (t) => {
+  const { start, path, put, root, env, run, at, requestResume } = await managedHome(t);
+  await start("up");
+  requestResume();
+  // A killed launcher may have left the same request without ever finishing a clean pause.
+  writeFileSync(at.running, JSON.stringify([{ name: "factory:up", pid: process.pid, since: "yesterday" }]));
+  assert.match(run("resume", "--maintenance").stderr, /did not stop cleanly/);
+  writeFileSync(at.running, "[]");
+  const inventory = "apps/migrate/src/main.ts";
+  put(
+    inventory,
+    readFileSync(join(root, inventory), "utf8") +
+      `
+    import { execFileSync } from "node:child_process";
+    execFileSync(process.execPath, ["deploy/local/maintenance.ts", "stop"], { env: { HOME: ${JSON.stringify(env.HOME)} } });
+  `,
+  );
+  const result = run("resume", "--maintenance");
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /Recovery check: consistent/);
+  assert.equal(existsSync(path("resume")), false);
+  assert.doesNotMatch(result.stdout, /Starting (API|board|proxy|runner|worker)/);
+});
+
+// A damaged maintenance directory must not turn Ctrl-C into an abrupt launcher exit.
+test("owner stop still tears down the factory if cancellation fails", async (t) => {
+  const { path, put, run, requestResume } = await managedHome(t);
+  requestResume();
+  put(
+    "apps/migrate/src/main.ts",
+    `
+    import { chmodSync } from "node:fs";
+    chmodSync(${JSON.stringify(path(""))}, 0o755);
+    process.kill(process.ppid, "SIGINT");
+    setTimeout(() => {}, 1000);
+  `,
+  );
+  const result = run("up");
+  assert.match(result.stderr, /maintenance/);
+  assert.match(result.stdout, /Undoing local stack.*The factory is stopped/s);
+  chmodSync(path(""), 0o700);
+  assert.match(run("resume", "--maintenance").stderr, /did not stop cleanly/);
 });
