@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import type { ProjectAdditions } from "../../apps/api/src/bindings/project-requests.ts";
 import { uuid } from "../../packages/contracts/src/formats.ts";
-import type { LocalProject, Programs } from "./factory.ts";
+import type { Claims, LocalProject, Programs } from "./factory.ts";
 import { type installation, resumeChecks } from "./recovery.ts";
 import type { Program, ProgramStage, StartupProgress } from "./supervisor.ts";
 
@@ -11,7 +11,15 @@ import type { Program, ProgramStage, StartupProgress } from "./supervisor.ts";
 const CONFIRM_MS = 30_000;
 
 const lifecycles = ["active", "archived", "provisioning", "provisioning_failed", "suspended"] as const;
-type Stored = { readonly lifecycle: (typeof lifecycles)[number]; readonly step?: string };
+type Stored = {
+  readonly lifecycle: (typeof lifecycles)[number];
+  readonly step?: string;
+  readonly claims?: Partial<Claims>;
+  /** Its setup failed, and it was never active and has no work. */
+  readonly unused?: boolean;
+};
+
+const stopped = (state: Stored["lifecycle"] | undefined) => state === "archived" || state === "suspended";
 
 /** The operator checks owner access to every project and never returns a partial list. */
 export function inventory(
@@ -24,9 +32,14 @@ export function inventory(
       try {
         const { projects }: { projects: (Stored & { projectId: string })[] } = JSON.parse(out);
         const states = new Map<string, Stored>();
-        for (const { projectId, lifecycle, step } of projects) {
+        for (const { projectId, lifecycle, step, claims, unused } of projects) {
           if (!uuid(projectId) || !lifecycles.includes(lifecycle) || states.has(projectId)) throw new Error();
-          states.set(projectId, { lifecycle, ...(typeof step === "string" && { step }) });
+          states.set(projectId, {
+            lifecycle,
+            ...(typeof step === "string" && { step }),
+            ...(claims && { claims }),
+            unused: unused === true,
+          });
         }
         resolve(states);
       } catch {
@@ -62,6 +75,8 @@ export function launch(
   write: (path: string, text: string) => void,
   say: (line: string) => void,
   check: (projects: readonly LocalProject[]) => void,
+  /** Holds additions until admission is open again, and names the projects of the update. */
+  updateSet: () => readonly string[],
   { afterUpdate, managed }: { readonly afterUpdate: boolean; readonly managed: boolean },
 ) {
   const bootId = randomUUID();
@@ -92,16 +107,19 @@ export function launch(
   let selected = restored ?? projects;
   /** Projects that should serve after this start. Admission stays closed unless every one of them can. */
   let expected = selected.length;
+  /** Projects of the update without a project file. */
+  let lost: readonly string[] = [];
+  let states = new Map<string, Stored>();
   let reopened = false;
   const setup: ProgramStage = async () => {
-    const states = await inventory(rehearse(jobs.inventory));
+    states = await inventory(rehearse(jobs.inventory));
     for (const [id, { lifecycle }] of states)
       if (lifecycle === "active" && !projects.some((p) => p.projectId === id))
         say(`Project ${id} has no project file. It cannot start tickets.`);
     selected = projects.filter((p) => {
       if (several) say(`${p.label}: ${p.projectId}`);
       const state = states.get(p.projectId)?.lifecycle;
-      if (state !== "archived" && state !== "suspended") return true;
+      if (!stopped(state)) return true;
       idle.add(p.projectId);
       say(`Project ${p.projectId} is ${state}. Skipping setup.`);
       return false;
@@ -132,7 +150,13 @@ export function launch(
     served = selected.map((p) => p.projectId);
     publish([]);
     const api = jobs.api(selected, recoveryOnly);
-    const start = afterUpdate && selected.length ? [rehearse(jobs.close(selected))] : [];
+    const start: Program[] = [];
+    if (afterUpdate && selected.length) {
+      lost = updateSet().filter(
+        (id) => !projects.some((p) => p.projectId === id) && !stopped(states.get(id)?.lifecycle),
+      );
+      start.push(rehearse(jobs.close(selected)));
+    }
     start.push(rehearse({ ...api, env: { ...api.env, FACTORY_BOOT_ID: bootId, FACTORY_READINESS_FILE: file } }));
     if (!selected[0]) return start;
     start.push(...jobs.board(selected[0]).map(rehearse));
@@ -210,7 +234,8 @@ export function launch(
   };
   // One gate covers the installation. If a project cannot serve yet, the owner reopens admission after the repair.
   const reopen: ProgramStage = () => {
-    if (!expected || ready.length !== expected) return [];
+    if (lost.length) say(`Projects of the update without a project file: ${lost.join(", ")}.`);
+    if (!expected || ready.length !== expected || lost.length) return [];
     reopened = true;
     return [rehearse(jobs.reopen(selected))];
   };
@@ -295,6 +320,12 @@ export function launch(
         signal.removeEventListener("abort", no);
         waits.delete(id);
       }
+    },
+    /** Takes back that it is ready. Its programs end next. */
+    withdraw(id: string) {
+      selected = selected.filter((p) => p.projectId !== id);
+      ready = ready.filter((other) => other !== id);
+      publish(ready);
     },
     /** False if its runner said something else than that it serves this project on this machine. */
     admit(project: LocalProject, { ready: lines }: Pick<StartupProgress, "ready">) {

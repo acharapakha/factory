@@ -20,10 +20,12 @@ import {
   recordItemTransition,
   recordReproduction,
   StorageError,
+  takeStageTurn,
 } from "@acharapakha/factory-platform-db";
 import { ApplicationFailure } from "@temporalio/activity";
 
 export { readInterruption } from "./interruption.ts";
+export { workflowTiming } from "./timing.ts";
 
 export interface PipelineOptions {
   /** The one project this worker serves. */
@@ -93,10 +95,14 @@ export function pipelineActivities({
       .digest("hex")}`;
     const causation = commandKey === undefined ? request.causation : await commandCause(commandKey);
     if (!causation) return fail("invalid_request", "the transition names no cause");
+    // Keep the queue decision out of the stored route.
+    const entry = request.enteredStage;
     const receipt = await recordItemTransition(
       context,
       request,
-      {},
+      entry?.turnKind === undefined
+        ? {}
+        : { turnKind: entry.turnKind, enter: { stageId: entry.stageId, traversalId: entry.traversalId } },
       {
         eventId,
         contexts: [{ kind: "item", id: itemId }],
@@ -254,6 +260,10 @@ export function pipelineActivities({
     implementActivity("pipeline.recordTransition.v1", (request) => {
       own(request);
       return settle(record(request));
+    }),
+    implementActivity("pipeline.takeTurn.v1", (request) => {
+      own(request);
+      return settle(takeStageTurn(context, request));
     }),
     implementActivity("pipeline.assessStage.v1", (request) => {
       own(request);

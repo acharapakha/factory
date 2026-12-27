@@ -117,7 +117,19 @@ const WATCHED = new Map([
   // Decides which project joins the running ones.
   [
     "deploy/local/addition-effects.ts",
-    ["admit", "checkFile", "compatible", "confirmed", "idle", "passthrough", "served", "unchanged"],
+    [
+      "admit",
+      "checkFile",
+      "claims",
+      "compatible",
+      "confirmed",
+      "idle",
+      "passthrough",
+      "sameBuild",
+      "served",
+      "unchanged",
+      "unused",
+    ],
   ],
   [
     "deploy/local/projects.ts",

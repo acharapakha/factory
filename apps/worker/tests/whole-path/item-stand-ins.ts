@@ -84,6 +84,12 @@ export const recordTransition: StandIn<"pipeline.recordTransition.v1"> = (world:
   return { itemId: input.itemId, revision: world.record(row, input), recordedAt: AT };
 };
 
+export const takeTurn: StandIn<"pipeline.takeTurn.v1"> = (world: World) => async (input) => {
+  world.traversal(input);
+  world.must(world.lastTraversal(input.itemId) === input.traversalId, `traversal ${input.traversalId} is over`);
+  return "granted";
+};
+
 export const assessStage: StandIn<"pipeline.assessStage.v1"> = (world: World) => async (input) => {
   const { requestId: _, ...stage } = input;
   const row = world.traversal(input);

@@ -13,6 +13,7 @@ tables:
       edge_counter_projection,
       stage_outputs,
       stage_turns,
+      work_intervals,
       research_directions,
       untrusted_reproductions,
     ]
@@ -45,6 +46,7 @@ activities:
   implements:
     - pipeline.assessStage.v1
     - pipeline.recordTransition.v1
+    - pipeline.takeTurn.v1
 workflow:
   imports:
     - kernel
@@ -73,6 +75,7 @@ workflow:
       - lease.release.v1
       - pipeline.assessStage.v1
       - pipeline.recordTransition.v1
+      - pipeline.takeTurn.v1
       - releases.checkMigration.v1
       - releases.resolveItemManifest.v1
       - releases.resolveRuntime.v1
@@ -107,7 +110,7 @@ workflow:
 
 ## Boundary
 
-- **Owns:** the workflow and its state, the owner-command Update, the task runs and human-step waits of a stage, the ship stage, continue-as-new at a stage boundary, and the two activities that store what the workflow decided and check what a stage left behind.
+- **Owns:** the workflow and its state, the owner-command Update, the task runs and human-step waits of a stage, the ship stage, continue-as-new at a stage boundary, and the activities that store transitions, claim turns and check what a stage left behind.
 - **Does not own:** transition rules (`domain-work`, `domain-effects`), any other activity, the run and human-step workflows, or API command dispatch.
 - **May import:** `kernel`, `contracts`, `domain-work`, `domain-effects` and `@temporalio/workflow` in the workflow; `contracts`, `platform-db` and `@temporalio/activity` in the activities; `@temporalio/testing` and `@temporalio/worker` in tests.
 
@@ -126,10 +129,15 @@ workflow:
 
 ## Interface
 
+The pipeline owns `work_intervals`, which holds workflow timing by item and traversal. The intervals are observations
+with fixed kinds and carry no turn content or decision evidence.
+
 - `./workflows` exports `WorkItemWorkflow`, its input, result and query types, and `decisions` for tests.
 - `./activities` exports `pipelineActivities({ context, producer, servingBuild, isAccepted?, writes? })` for one project's control worker.
+- `./activities` exports `workflowTiming(context, namespace)` for the control worker. Its `timing.run` sink queues writes to `work_intervals` without waiting for storage.
 - `readInterruption(context, { runId, commandKey, causeRef })` of `./activities` says whether a run was stopped, let go on or cancelled: by the owner's stored command, or by its own item that gave it up. A declined command, a command for another item or run, and any other cause get no answer, and the session refuses the transition. Two things can't be checked in storage, and there the workflow is trusted: the item of a run whose first session isn't assembled yet, and the causes `workflow_failed`, `unfinishable` and `stage_time_over`, because an item stores what follows only after its runs have closed.
   - `pipeline.recordTransition.v1` stores a transition once and answers with its number. A repeat gets the same number. An owner command is named by its delivery key and must be stored. That the stored command is of this item and of this kind is not checked: the workflow is trusted.
+  - `pipeline.takeTurn.v1` claims the turn queued by the stage entry. A ship gate needs a delivery turn, other stages an agent turn. The workflow keeps one claim ID through retries and revocations. The claim covers one traversal. Returned work goes first. Agent stages may run in parallel. Deliveries take turns. A stage change requires settled shipments. An outcome can leave a claim until the worker confirms cleanup.
   - `pipeline.assessStage.v1` passes a stage of agents when the run that began last in each assignment is completed and committed a change with its summary. An earlier run doesn't count. Of a stage that `writes` says changes nothing, such as a review, it asks only for the completed run. Otherwise it answers with the finding `no_change_summary`. The answer isn't stored under its request ID: a repeat judges the stored facts again, and it is refused once the item has left the traversal. A shipped stage passes when `isAccepted` finds the stored acceptance. Without that function, or without the acceptance, it goes to a person.
 - Update `pipeline.ownerCommand.v1`: pause, resume, stop, cancel and request_migration; stop, cancel and resume may name one run. A resume of a run that the owner has not stopped is refused, and so is one for an item that is being cancelled. A stop or resume of one run raises the item's revision before the run hears of it, so a resume decided before the stop and a cancel decided before the resume are stale. The run records its own phase separately, usually after it chooses a runtime. Until then a read can still show a stopped run with the new revision, and a cancel with that revision can succeed. The item gets no acknowledgement of that phase change, so waiting for signal delivery would leave the same gap. A resumed run that gets no sandbox ends the item with `run_not_resumed:<why>`. A key runs once, also for concurrent Updates. approve is refused: an approval counts only as the desk's signal. steer, extend, confirm_type and resolve_operation are refused until this workflow carries them out.
 - Signals: intake received, approval resolved, human step requested and closed, runtime revoked, migration required, check-in due, successor requested.
@@ -176,7 +184,7 @@ workflow:
   | can't show it                                           | an error                                                  | the item ends with `run_end_unproven`                                   |
 
 - **A shown protected value is always the reason that an item ends with**, also when the owner cancels the item meanwhile or its workflow fails, and whatever another run of the stage ends with. It is noted when the run closes, before any job.
-- **A stage may have a time limit** (`timeLimitMs` of its plan). It runs from the moment the first task may start, also while the item is paused, and a revocation doesn't start it again. When it is over, the stage is given up with the cause `stage_time_over`. If the item is busy with a job at that moment, such as a pause that waits for storage, its runs are told to end one minute later all the same, and the rest follows after the job. The item goes on only once the runs have closed, which the session feature limits to minutes.
+- **A stage may have a time limit** (`timeLimitMs` of its plan). It runs from the grant of the stage turn, also while the item is paused, and a revocation doesn't start it again. When it is over, the stage is given up with the cause `stage_time_over`. If the item is busy with a job at that moment, such as a pause that waits for storage, its runs are told to end one minute later all the same, and the rest follows after the job. The item goes on only once the runs have closed, which the session feature limits to minutes.
 - **An item ends with the exact reason**, such as `ci_failed`, not with the name of the outcome. Every reason is listed in `reasons.ts`, and the command line has words for each. It is stored with the end, and it is in the state query and in the result. A workflow that fails before its item has an outcome stores `workflow_failed` once its runs have closed, also when it never ran, because an open item keeps the next one from starting. If storage refuses that end, too, the failure of the workflow says so and the item stays open until the owner cancels it.
 - **Never terminate the workflow of an item by hand.** It would store no end. The item then keeps its last status, and every other start of the project is refused with `open_item` until the owner cancels the item. The relay stores that end once the workflow and its runs are confirmed as gone. What was sent is not proved any more. If the workflow of a run was terminated, too, the runner still holds its session and refuses the next run with `host_busy` until it is restarted. Use `cancel` first.
 - A cancel that leaves a ship operation behind has that as its reason.

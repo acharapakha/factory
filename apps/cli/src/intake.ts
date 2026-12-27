@@ -1,10 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { quoted } from "./change-text.ts";
+import { PROGRAM, quoted, reasonText } from "@acharapakha/factory-contracts/words";
 import type { Client, createCommands } from "./commands.ts";
 import type { Verb } from "./index.ts";
 import { ticketPreviewRefusal } from "./preview-refusal.ts";
-import { PROGRAM } from "./program.ts";
-import { reasonText } from "./reason-text.ts";
 import { DIGEST, ID } from "./receipt-store.ts";
 
 type Preview = Awaited<ReturnType<Client["getTicket"]>>;
@@ -35,12 +33,16 @@ export function ticketVerb(commands: ReturnType<typeof createCommands>): Verb {
       const [key] = args;
       if (args.length !== 1 || !key || !ID.test(key))
         return { status: "usage", message: `use ${PROGRAM} ticket <ticket>` };
-      return commands.read(project, ["GetTicket"], async ({ client }, call) => {
+      const outcome = await commands.read(project, ["GetTicket"], async ({ client }, call) => {
         const preview = await client.getTicket(key, call);
         if (preview.answer.variant === "refusal")
           return { status: "refused", code: preview.answer.reason, ticketPreview: true };
         return { status: "ok", data: preview, text: lines(preview).join("\n") };
       });
+      if (outcome.status !== "refused" || outcome.code !== "quarantined") return outcome;
+      const sentence =
+        "The ticket or a comment holds something that looks like a login or a private value, so a chat login can't read it. The owner can remove it in the tracker.";
+      return { ...outcome, sentence };
     },
   };
 }

@@ -2,7 +2,7 @@
 kind: app
 name: web
 purpose: "The board of a project in the browser, with a small server of its own."
-imports: [contracts/sdk]
+imports: [contracts/sdk, contracts/words]
 external:
   - { name: "@astryxdesign/core", verdict: direct, reason: "the components of the page" }
   - { name: "@stylexjs/stylex", verdict: direct, reason: "the styles that the components need at run time" }
@@ -23,7 +23,7 @@ Purpose: The board of a project in the browser, with a small server of its own.
 
 ## Boundary
 
-A client of the factory. It shows and changes nothing. Of the workspace it imports only the generated client, `contracts/sdk`. `src/page/` runs in the browser and asks only this app's server. Everything else runs in that server, which alone holds the factory's login: no answer and no page ever contains it.
+A client of the factory. It shows and changes nothing. Of the workspace it imports only the generated client (`contracts/sdk`) and shared text (`contracts/words`). `src/page/` runs in the browser and asks only this app's server. Everything else runs in that server, which alone holds the factory's login: no answer and no page ever contains it.
 
 What isn't known is said to be unknown. An answer older than a minute, or one that the last question didn't renew, is shown as old, and then nothing says that nobody is needed.
 
@@ -33,9 +33,7 @@ A request for an approval is shown only while the board's last answer has it wit
 
 Every command on a page is made in `src/page/commands.ts`. It takes nothing but IDs of the contracts' form, whether they come from an answer or from the page's address, and gives no command otherwise. A file's name never gets into an address: links to files hold numbers.
 
-`src/page/card-lines.ts` lists the lines of a request that are harmless. Every other line of the factory stands in the box that the owner reads before a decision. `scripts/board-words.test.ts` holds the list against the code that writes the lines.
-
-`src/change-text.ts`, `src/page/reason-text.ts`, `src/page/status-sentence.ts` and `src/page/usage-text.ts` are the terminal's own files, copied, because a client app may not import another app. A test keeps them the same.
+`contracts/words` lists the lines of a request that are harmless. Every other line of the factory stands in the box that the owner reads before a decision. `scripts/board-words.test.ts` holds the list against the code that writes the lines.
 
 ## Interface
 

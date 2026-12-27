@@ -23,6 +23,7 @@ import { fileSecretStore } from "@acharapakha/factory-connectors/secrets-file";
 import {
   type ClientPrincipal,
   type CommandReceipt,
+  type EffectProposal,
   type ProjectId,
   type SettingsValues,
   validateContract,
@@ -347,7 +348,15 @@ test("project commands distinguish idle, open work and an incomplete check", asy
   };
   assert.match(read("idle", 0, "Client"), /idle.*closes nothing.*admission/);
   const { rows } = await operator.query("select version from public.projects where id=$1", [projectId]);
-  const stored = { projectId, lifecycle: "active", version: rows[0]?.version, openWork: false, openKinds: [] };
+  const claims = { repositories: ["github.com/octo/widget"], teams: [] };
+  const stored = {
+    projectId,
+    lifecycle: "active",
+    version: rows[0]?.version,
+    openWork: false,
+    openKinds: [],
+    claims,
+  };
   assert.deepEqual(JSON.parse(read("inventory", 0)), { projects: [stored], idle: true, openKinds: [] });
 
   await within(
@@ -554,7 +563,7 @@ test("a failed step is named, keeps the project closed and can be repeated", asy
     const inventory = await start(["inventory"]).ended;
     assert.ok(inventory.ok, inventory.output);
     assert.partialDeepStrictEqual(JSON.parse(inventory.output).projects, [
-      { projectId, lifecycle: "provisioning_failed", step },
+      { projectId, lifecycle: "provisioning_failed", step, unused: true },
     ]);
     const { db, scope } = await open("worker", projectId);
     assert.equal(scope.ok, false);
@@ -576,6 +585,40 @@ test("a failed step is named, keeps the project closed and can be repeated", asy
     assert.equal(scope.ok, opens);
     await db.close();
   }
+});
+
+// Another project may take the repository of one that never came to life, but not of one that has worked.
+test("an interrupted setup can be given up, and one that was active before still counts", async () => {
+  const { projectId, write, run, refused } = project("given-up");
+  const command = async (...args: string[]) => {
+    const { ok, output } = await start(args).ended;
+    assert.ok(ok, output);
+    return output;
+  };
+  const inventory = async () => {
+    const { projects }: { projects: { projectId: string; version: number }[] } = JSON.parse(await command("inventory"));
+    const found = projects.find((each) => each.projectId === projectId);
+    assert.ok(found);
+    const { version: _, ...row } = found;
+    return row;
+  };
+  await refused({ fail: "copy" });
+  await operator.query("update public.projects set lifecycle=1 where id=$1", [projectId]);
+  await within(projectId, "update public.project_setups set failed_step=null");
+  const claims = { repositories: ["github.com/octo/widget"], teams: [] };
+  const row = { projectId, openWork: false, openKinds: [], claims };
+  assert.deepEqual(await inventory(), { ...row, lifecycle: "provisioning" });
+  for (let again = 0; again < 2; again++) {
+    await command("abandon", projectId);
+    assert.deepEqual(await inventory(), { ...row, lifecycle: "provisioning_failed", step: "access", unused: true });
+  }
+  // The owner can still finish it.
+  await run();
+  await command("abandon", projectId);
+  assert.deepEqual(await inventory(), { ...row, lifecycle: "active" });
+  write("project.parallelism.max_sessions: 2");
+  await refused({ fail: "copy" });
+  assert.deepEqual(await inventory(), { ...row, lifecycle: "provisioning_failed", step: "repository_copy" });
 });
 
 // A crash leaves the rows without the rest, and an impatient operator starts the command twice.
@@ -914,6 +957,39 @@ for (const holds of ["author", "file"] as const)
     assert.equal(await lifecycle(projectId), 5);
   });
 
+// A refused write has no uncertain result. The real owner command can give up the operation offline.
+test("recheck settles a rejected step without a GitHub read", async () => {
+  const { projectId, run } = project("recheck");
+  await run();
+  const fixture = <T>(path: string) => {
+    const file = new URL(`../../../packages/contracts/fixtures/valid/effects/${path}.json`, import.meta.url);
+    return (JSON.parse(readFileSync(file, "utf8")) as { value: T }).value;
+  };
+  const proposal = fixture<EffectProposal>("EffectProposal/one-step");
+  proposal.scope.projectId = projectId;
+  const { operationKey, inputDigest } = proposal;
+  const facts = { ...fixture<object>("StepScopeFacts/merge"), operationKey, stepId: "s-1" };
+  const rejected = { attempts: 3, applied: "not_applied", lastDispatchAt: 1, invocation: "released" };
+  const receipt = { ...rejected, tag: "needs_owner", cause: "retry_budget_spent", stepKey: "s-1" };
+  const plan = { ...proposal, tag: "needs_owner", waitingFor: "step_owner", steps: [{ stepKey: "s-1", receipt }] };
+  const source = { repo: { owner: "octo", name: "widget" }, openPr: null };
+  const stored = { source, attempts: [], observations: [], bindingDigest: inputDigest };
+  const body = { ...stored, operationId: "old", proposal, plan, steps: [{ action: "merge", facts }] };
+  await within(
+    projectId,
+    `insert into public.items_projection values ('${projectId}','item-1','task','failed',0,'{"variant":"stable"}',null,'[]',1,'origin');
+    insert into public.operations values ('${projectId}','old','${operationKey}','${inputDigest}','${JSON.stringify(proposal)}','needs_owner','${inputDigest}','${JSON.stringify(body)}');
+    insert into public.steps values ('${projectId}','old','s-1',0,'${JSON.stringify(facts)}','${JSON.stringify(receipt)}')`,
+  );
+  const result = execFileSync(process.execPath, ["deploy/local/recheck.ts", projectId, "old"], {
+    cwd: new URL("../../..", import.meta.url),
+    env: environment(),
+    encoding: "utf8",
+    timeout: 30000,
+  });
+  assert.equal(result.trim(), "settled");
+});
+
 // Why: a project could never get other settings or another work type after its first ticket.
 test("a project takes a changed file once its tickets have ended, but keeps its repository", async (t) => {
   const { projectId, file, write, run, refused } = project("changing");
@@ -953,7 +1029,8 @@ test("a project takes a changed file once its tickets have ended, but keeps its 
   assert.deepEqual(await rows(projectId), before);
   await within(
     projectId,
-    `insert into public.items_projection values ('${projectId}','item-7','ticket_without_validation','closed',0,'{"variant":"stable"}','manifest','[]',1,'origin')`,
+    `update public.outbox set state=2,attempt_count=1 where target_ref='item-7';
+     insert into public.items_projection values ('${projectId}','item-7','ticket_without_validation','closed',0,'{"variant":"stable"}','manifest','[]',1,'origin')`,
   );
 
   const own = readFileSync(file, "utf8");

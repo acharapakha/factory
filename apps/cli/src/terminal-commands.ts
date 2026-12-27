@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { ApiError, type StepUpOptions } from "@acharapakha/factory-contracts/sdk";
+import { commandLine, missingWorkflowCommand, PROGRAM } from "@acharapakha/factory-contracts/words";
 import { approvalCard } from "./approval-card.ts";
 import type { Client, createCommands } from "./commands.ts";
 import { criticalOf, criticalRefusal } from "./critical.ts";
@@ -8,7 +9,6 @@ import type { Outcome, Verb } from "./index.ts";
 import { startVerb, ticketVerb } from "./intake.ts";
 import { listVerb } from "./list-verb.ts";
 import { itemOfApproval, openApprovals } from "./open-approvals.ts";
-import { commandLine, missingWorkflowCommand, PROGRAM } from "./program.ts";
 import { ID } from "./receipt-store.ts";
 import { directionVerb, resultVerb } from "./result.ts";
 import type { Review } from "./review-text.ts";
@@ -347,15 +347,19 @@ function readStatus(
     }
     // A resumed writer may be idle while its question is still open. Members can read status alone.
     const talk =
-      (work.status === "running" || work.status === "paused") && operations.includes("GetWriterConversation")
-        ? await client.getWriterConversation(id, call).catch((error: unknown) => {
-            if (!(error instanceof ApiError)) throw error;
-            return error.problem.code === "access_denied" ? undefined : null;
-          })
-        : undefined;
+      work.status !== "running" && work.status !== "paused"
+        ? undefined
+        : operations.includes("GetWriterConversation")
+          ? await client.getWriterConversation(id, call).catch((error: unknown) => {
+              if (!(error instanceof ApiError)) throw error;
+              return null;
+            })
+          : null;
     const question = talk?.entries.find(
       (entry) => entry.variant === "question" && entry.state === "open" && entry.runId === talk.runId,
     );
+    // Null when the conversation could not be read, and undefined when the item can have no question.
+    const openQuestion = talk ? question !== undefined : talk;
     let step: string | undefined;
     if (
       !json &&
@@ -406,6 +410,7 @@ function readStatus(
         ...reason,
         ...progress,
         ...review,
+        openQuestion,
         openQuestionId: talk === null ? null : question?.id,
         waitingApprovals: approvals?.map(({ approvalId }) => approvalId) ?? null,
         returns: [...returns.values()],
@@ -415,7 +420,7 @@ function readStatus(
       text: [
         workText({
           work,
-          openQuestion: talk === null ? null : question !== undefined,
+          openQuestion,
           step,
           reason,
           progress,

@@ -59,6 +59,30 @@ test("C3 is unavailable when there is no source to cruise", () => {
   });
 });
 
+// A client can format an answer without gaining access to server entries in the same package.
+test("a client may import the contracts SDK and words but not digests", () => {
+  withTree("fx-client-to-core", (dir) => {
+    const contracts = join(dir, "packages/contracts");
+    const manifest = join(contracts, "package.json");
+    const entries: Record<string, string> = { "./kernel": "./kernel/src/index.ts" };
+    for (const name of ["sdk", "words", "digest"]) {
+      entries[`./${name}`] = `./${name}.ts`;
+      writeFileSync(join(contracts, `${name}.ts`), "export {};\n");
+    }
+    writeFileSync(manifest, JSON.stringify({ name: "@fixture/contracts", exports: entries }));
+    const run = (...names: string[]) => {
+      const imports = names.map((name) => `import "@fixture/contracts/${name}";`);
+      writeFileSync(join(dir, "apps/cli/src/main.ts"), imports.join("\n"));
+      return boundaries("check", "--only", "C3", "--root", dir);
+    };
+    const allowed = run("sdk", "words");
+    assert.equal(allowed.status, 0, allowed.stdout);
+    const refused = run("digest");
+    assert.equal(refused.status, 1);
+    assert.match(refused.stdout, /client-contracts-only .*digest\.ts/);
+  });
+});
+
 // Why: the workflow zone's contracts allowance is exact: `.` type-only and `./temporal` at
 // run time pass, so a workflow can use declared names without reaching validators or digests.
 test("a workflow may import contracts types from . and names from ./temporal", () => {

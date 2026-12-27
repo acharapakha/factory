@@ -186,8 +186,8 @@ try {
       };
       // These reach nothing but the factory's own database and services.
       const own = [
-        ...["local stack", "database migration", "project inventory", "close admission", "reopen admission"],
-        ...["board", "proxy", "runner"],
+        ...["local stack", "database migration", "project inventory", "project abandon"],
+        ...["close admission", "reopen admission", "board", "proxy", "runner"],
       ];
       // biome-ignore lint/suspicious/noUndeclaredEnvVars: The live proof sets this for its child process.
       const build = process.env.FIRST_TICKET_BUILD;

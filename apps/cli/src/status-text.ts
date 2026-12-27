@@ -1,9 +1,18 @@
+import {
+  commandLine,
+  isMerged,
+  minute,
+  missingWorkflowCommand,
+  type Progress,
+  type Reason,
+  span,
+  statusSentence,
+  usageLines,
+  type Work,
+} from "@acharapakha/factory-contracts/words";
 import type { Client } from "./commands.ts";
-import { commandLine, missingWorkflowCommand } from "./program.ts";
 import { type Review, reviewLines } from "./review-text.ts";
 import type { Returns } from "./send-back.ts";
-import { isMerged, minute, type Progress, type Reason, statusSentence, type Work } from "./status-sentence.ts";
-import { span, usageLines } from "./usage-text.ts";
 
 export type { Progress, Reason, Work };
 export type Usage = Awaited<ReturnType<Client["getSpend"]>>;

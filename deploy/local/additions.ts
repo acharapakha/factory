@@ -24,6 +24,7 @@ import {
   readRequest,
   readState,
   requestPaths,
+  stateFor,
 } from "../../apps/api/src/bindings/project-requests.ts";
 import { type Digest, digestBytes } from "../../packages/contracts/src/digest.ts";
 import { type ProjectId, validateProjectId } from "../../packages/contracts/src/index.ts";
@@ -37,16 +38,19 @@ type Inventory = {
   step?: string;
 };
 
+/** The checkout isn't the build that runs any more, so none of its programs may get the owner's login. */
+export class FactoryChanged extends Error {}
+
 export type AdditionEffects = {
   /** Write a durable private draft on success. A rejected promise means the child failed. */
   find(
     work: Work,
     signal: AbortSignal,
   ): Promise<{ found: ProjectRequestFound } | { problem: ProjectRequestProblem } | "stopped">;
-  /** A project file has this ID and still names the requested repository. */
-  filed(projectId: ProjectId, request: ProjectRequest): Promise<boolean>;
   checkSet(work: Prepared, signal: AbortSignal): Promise<ProjectRequestProblem | undefined>;
   setup(work: Prepared, signal: AbortSignal): Promise<undefined | "stopped">;
+  /** Mark a setup that stays in provisioning as failed. Repeating it changes nothing. */
+  abandon(work: Work, signal: AbortSignal): Promise<undefined | "stopped">;
   /** Undefined means a successful inventory with no row. Reject if inventory is unavailable. */
   inventory(projectId: ProjectId, signal: AbortSignal): Promise<Inventory | undefined>;
   /** Compare exact bytes against draftDigest. Only commit can link an absent file and return created after sync.
@@ -110,15 +114,13 @@ function readDraft(file: string): Digest {
 
 // The draft or its place was refused. No setup step is to blame.
 const checkFailed: ProjectRequestProblem = { code: "setup_failed", step: "checking" };
-export const repository = (name: string) =>
-  name
-    .replace(/^https:\/\/github\.com\//, "")
-    .replace(/(?:\.git)?\/?$/i, "")
-    .toLowerCase();
-
-const unfinished = ({ state }: ProjectRequestState) => ["checking", "setting_up", "starting"].includes(state);
-
 /** One consumer per launcher. Poll after ordinary startup and on the launcher's folder timer. */
+function newId(): ProjectId {
+  const id = randomUUID();
+  if (!validateProjectId(id)) throw new Error("Cannot generate a project ID.");
+  return id;
+}
+
 export function additions({
   folder,
   projectsFolder,
@@ -145,10 +147,10 @@ export function additions({
   let busy = false;
   const reported = new Set<string>();
   const retried = new Set<string>();
+  /** Setups that this launcher has run. */
+  const tried = new Set<string>();
   const local = new Map<string, "placed" | "started">();
   const retryAt = new Map<string, number>();
-  /** Requests past their week that this launcher doesn't look at again. */
-  const kept = new Set<string>();
   const reportOnce = (line: string) => {
     if (reported.has(line)) return;
     reported.add(line);
@@ -186,7 +188,7 @@ export function additions({
         const request = readRequest(path);
         if (!request || request.instanceId !== instanceId) continue;
         path = paths.state;
-        list.push({ request, paths, state: readState(path) });
+        list.push({ request, paths, state: stateFor(request, readState(path)) });
       } catch {
         reportOnce(`Cannot read project addition ${path}.`);
       }
@@ -194,12 +196,19 @@ export function additions({
     return list.sort((a, b) => Date.parse(a.request.since) - Date.parse(b.request.since));
   }
 
-  function save(entry: Entry, state: ProjectRequestState) {
+  function save(entry: Entry, next: ProjectRequestState) {
+    let state: ProjectRequestState = { ...next, requestedAt: entry.request.since };
     let text = encodeState(state);
     if (!text) {
       // Bad child output must not replace a readable journal or reach setup.
       if (entry.state?.state === "checking") {
-        state = { projectId: state.projectId, since: time(), state: "refused", problem: checkFailed };
+        state = {
+          projectId: state.projectId,
+          since: time(),
+          requestedAt: entry.request.since,
+          state: "refused",
+          problem: checkFailed,
+        };
       } else {
         // A later failure reason may push a previously valid discovery over the size limit.
         const { found: _found, ...rest } = state;
@@ -213,49 +222,14 @@ export function additions({
     return state;
   }
 
-  /** The project belongs to this request now, so an earlier one no longer stands for it. */
-  function retireClaims(entry: Entry) {
-    for (const other of entries()) {
-      const { state, paths } = other;
-      if (!state || paths.state === entry.paths.state || state.projectId !== entry.state?.projectId) continue;
-      if (state.state === "refused") continue;
-      reportOnce(`A later request took over project ${state.projectId} of ${other.paths.request}.`);
-      save(other, { problem: checkFailed, ...state, state: "refused", since: time() });
-    }
-  }
-
-  async function begin(entry: Entry, list: Entry[]) {
-    const id = randomUUID();
-    if (!validateProjectId(id)) throw new Error("Cannot generate a project ID.");
-    let projectId: ProjectId = id;
-    for (const { request, state: prior } of list.toReversed()) {
-      if (
-        !prior?.draftDigest ||
-        repository(request.repository) !== repository(entry.request.repository) ||
-        request.linearTeam !== entry.request.linearTeam ||
-        list.some(({ state }) => state?.projectId === prior.projectId && unfinished(state))
-      )
-        continue;
-      const row = await effects.inventory(prior.projectId, signal);
-      if (signal.aborted) return;
-      // An active one keeps its repository and team even without a file. A second project would work on both.
-      if (row?.lifecycle === "provisioning_failed" || row?.lifecycle === "active") {
-        // One with its file is served, not free to take. Under an ID of its own, the request learns who has the repository.
-        if (!(await effects.filed(prior.projectId, entry.request))) projectId = prior.projectId;
-        if (signal.aborted) return;
-        break;
-      }
-    }
-    save(entry, { state: "checking", projectId, since: time() });
-  }
-
   async function find(work: Work, file: string) {
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
         rmSync(work.draft, { force: true });
         return await effects.find(work, signal);
-      } catch {
+      } catch (error) {
         if (signal.aborted) return;
+        if (error instanceof FactoryChanged) throw error;
       }
     }
     reportOnce(`Project discovery failed for ${file}.`);
@@ -272,7 +246,11 @@ export function additions({
     };
     const finish = (next: "ready" | "down" | "refused", problem?: ProjectRequestProblem) => {
       const { problem: _previous, ...rest } = state;
-      save(entry, { ...rest, state: next, since: time(), ...(problem && { problem }) });
+      // A project without a file has the name that it was asked for by.
+      const subject =
+        problem?.subjectId && entries().find((e) => e.state?.projectId === problem.subjectId)?.request.name;
+      const named = problem && { ...(subject && { subject }), ...problem };
+      save(entry, { ...rest, state: next, since: time(), ...(named && { problem: named }) });
     };
     const parkIfStopped = (result: unknown): result is "stopped" => {
       if (result !== "stopped") return false;
@@ -281,13 +259,17 @@ export function additions({
     };
 
     const runSetup = async (prepared: Prepared) => {
-      if (draftDigest(prepared.draft) !== prepared.draftDigest) {
-        finish("refused", checkFailed);
-        return false;
-      }
+      tried.add(paths.request);
       // The exit says nothing about whether activation committed.
-      const result = await effects.setup(prepared, signal).catch(() => {});
+      const result = await effects.setup(prepared, signal).catch((error: unknown) => {
+        if (error instanceof FactoryChanged) throw error;
+      });
       return !parkIfStopped(result) && !signal.aborted;
+    };
+    /** Refuses what can't be finished. A setup left in provisioning would hold up updates and recovery. */
+    const giveUp = async (row: Inventory | undefined, problem: ProjectRequestProblem) => {
+      if (row?.lifecycle === "provisioning" && parkIfStopped(await effects.abandon(work, signal))) return;
+      if (!signal.aborted) finish("refused", problem);
     };
     if (state.state === "checking") {
       const result = await find(work, paths.request);
@@ -318,8 +300,9 @@ export function additions({
         let row: Inventory | undefined;
         try {
           row = await effects.inventory(work.projectId, signal);
-        } catch {
+        } catch (error) {
           if (!signal.aborted) {
+            if (error instanceof FactoryChanged) throw error;
             reportOnce(`Cannot read project inventory for ${paths.request}. Will try again.`);
             retryAt.set(paths.request, now() + retryDelay);
             if (!state.problem) save(entry, { ...state, problem: { code: "database_unavailable", step: "checking" } });
@@ -333,14 +316,17 @@ export function additions({
           state = save(entry, rest);
         }
         const active = row?.lifecycle === "active";
-        const commit = active && draftDigest(paths.draft) === prepared.draftDigest;
+        const intact = draftDigest(paths.draft) === prepared.draftDigest;
+        const commit = active && intact;
         // A lost draft cannot be linked, but a previous link can still be verified.
         const placed = await effects.place(prepared, commit ? "commit" : "compare", signal);
         if (!commit && signal.aborted) return;
         if (typeof placed === "object") {
           if (signal.aborted) return;
-          // The project stays set up without a file. The next request for the same repository and team takes it up.
-          reportOnce(`Project ${request.name} is set up but not served: ${placed.code}.`);
+          // It keeps its repository and team. Only the owner can still serve it, with a file of theirs.
+          reportOnce(
+            `Project ${request.name} is set up but not served: ${placed.code}. Its file would be ${work.draft}.`,
+          );
           return finish("refused", placed);
         }
         if (placed === "matched" && (row?.lifecycle === "suspended" || row?.lifecycle === "archived")) {
@@ -350,11 +336,8 @@ export function additions({
         }
         if (placed === "conflict" || (!active && placed === "matched")) {
           reportOnce(`Cannot use project file ${work.destination} for draft ${work.draft}.`);
-          return finish(active ? "down" : "refused", {
-            step: "checking",
-            code: "name_in_use",
-            subject: request.name,
-          });
+          const problem = { step: "checking", code: "name_in_use", subject: request.name } as const;
+          return active ? finish("down", problem) : await giveUp(row, problem);
         }
         if (active) {
           if (placed === "absent") {
@@ -365,7 +348,6 @@ export function additions({
             return finish("down");
           }
           if (placed === "created") local.set(paths.request, "placed");
-          retireClaims(entry);
           await effects.record(prepared);
           if (local.has(paths.request)) await effects.publish(prepared, "starting");
           state = {
@@ -378,20 +360,21 @@ export function additions({
           save(entry, state);
           break;
         }
-        if (!row) return finish("refused", checkFailed);
-        if (row.lifecycle === "provisioning_failed") {
+        // Without a row, the last launcher ended before its setup began. One that ran here and left none has failed.
+        if (!row && tried.has(paths.request)) return finish("refused", checkFailed);
+        if (row?.lifecycle === "provisioning_failed") {
           const problem = { code: "setup_failed", step: row.step };
           if (isProjectRequestProblem(problem)) return finish("refused", problem);
           reportOnce(`Setup of ${paths.request} failed at an unknown step: ${row.step}.`);
           return finish("refused", checkFailed);
         }
-        if (row.lifecycle !== "provisioning") return finish("refused", checkFailed);
-        if (retried.has(paths.request)) {
+        if (!intact || (row && row.lifecycle !== "provisioning")) return await giveUp(row, checkFailed);
+        if (row && retried.has(paths.request)) {
           // No problem to show: the request is fine, and the closed queue says that a restart is needed.
           retryAt.set(paths.request, Infinity);
           return;
         }
-        retried.add(paths.request);
+        if (row) retried.add(paths.request);
         if (!(await runSetup(prepared))) return;
       }
     }
@@ -405,26 +388,12 @@ export function additions({
     if (!signal.aborted) finish(result);
   }
 
-  /** Drops refused requests after a week. One whose project is active is the only word on what that works on. */
-  async function withoutExpired(list: Entry[]) {
-    const left: Entry[] = [];
-    for (const entry of list) {
-      const { state, paths } = entry;
-      const expired = state?.state === "refused" && now() - Date.parse(state.since) >= refusedRetention;
-      if (!expired || kept.has(paths.request)) {
-        left.push(entry);
-        continue;
-      }
-      if (state.draftDigest) {
-        const row = await effects.inventory(state.projectId, signal).catch(() => "unknown" as const);
-        if (signal.aborted) break;
-        if (row === "unknown" || row?.lifecycle === "active") {
-          kept.add(paths.request);
-          left.push(entry);
-          continue;
-        }
-      }
+  /** Drops refused requests after a week. The database still knows what a set up project works on. */
+  function withoutExpired(list: Entry[]) {
+    return list.filter(({ state, paths }) => {
+      if (state?.state !== "refused" || now() - Date.parse(state.since) < refusedRetention) return true;
       const { request, state: journal, ...outputs } = paths;
+      // The journal goes last: without it the request would run again.
       for (const file of [...Object.values(outputs), request, journal]) {
         try {
           rmSync(file, { force: true });
@@ -433,16 +402,15 @@ export function additions({
           break;
         }
       }
-    }
-    return left;
+      return false;
+    });
   }
 
   async function drain() {
     // A restart closes admission. Already queued requests may still be independent.
     const current = status();
     if (now() >= until || (!current.open && current.because === "maintenance")) return;
-    const list = await withoutExpired(entries());
-    if (signal.aborted) return;
+    const list = withoutExpired(entries());
     const due = (e: Entry) => now() >= (retryAt.get(e.paths.request) ?? 0);
     // Only an unresolved setup can hide a claim from the next project's file checks.
     const entry =
@@ -453,15 +421,28 @@ export function additions({
     const { paths } = entry;
     busy = true;
     try {
-      if (!entry.state) await begin(entry, list);
-      if (!signal.aborted && entry.state) await advance(entry, entry.state);
+      // Always an ID of its own. Only the same request goes on with its project after a crash.
+      await advance(entry, entry.state ?? save(entry, { state: "checking", projectId: newId(), since: time() }));
       if (entry.state && ["ready", "down", "refused"].includes(entry.state.state)) {
         retryAt.delete(paths.request);
         retried.delete(paths.request);
+        tried.delete(paths.request);
         local.delete(paths.request);
       }
-    } catch {
-      if (!signal.aborted) {
+    } catch (error) {
+      if (signal.aborted) return;
+      if (error instanceof FactoryChanged) {
+        const { state } = entry;
+        if (state?.state === "checking")
+          save(entry, {
+            ...state,
+            state: "refused",
+            since: time(),
+            problem: { step: "checking", code: "factory_outdated" },
+          });
+        // It is half made. The next start finishes it, and the closed queue says that one is needed.
+        else retryAt.set(paths.request, Infinity);
+      } else {
         reportOnce(`Could not advance project addition ${paths.state} using ${paths.draft}. Will try again.`);
         if (retryAt.get(paths.request) !== Infinity) retryAt.set(paths.request, now() + retryDelay);
       }

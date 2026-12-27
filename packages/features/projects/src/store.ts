@@ -11,6 +11,7 @@ import {
   validateSettingsPatchForUser,
 } from "@acharapakha/factory-contracts";
 import { digest, type JsonValue } from "@acharapakha/factory-contracts/digest";
+import type { ProjectId } from "@acharapakha/factory-contracts/kernel";
 import {
   applyLayerPatch,
   diff,
@@ -452,6 +453,24 @@ async function planSlots({ project, machineId: hostId }: SetupInput, ctx: Projec
  */
 export async function setUpProject(input: SetupInput, host: SetupHost): Promise<readonly ReleaseChange[] | undefined> {
   return host.directory.exclusively((held) => runSteps(input, host, held));
+}
+
+/**
+ * Marks an interrupted setup as failed once nobody will finish it. A project left in provisioning would hold up every
+ * update and recovery. One in any other state stays as it is.
+ */
+export async function abandonSetup(
+  { projectId, owner, instanceId }: { projectId: ProjectId; owner: ActorRef; instanceId: string },
+  directory: SetupHost["directory"],
+) {
+  await directory.exclusively(async (held) => {
+    await held();
+    const identities = { projectId, owner, services: Object.values(serviceIdentities(instanceId)) };
+    // Nobody knows how far it came. The last step is the one that it surely didn't finish.
+    await directory.move(identities, (position) =>
+      position.tag === "provisioning" ? advance({ type: "self_check_failed", step: "access" })(position) : position,
+    );
+  });
 }
 
 /** The project when it has an open ticket. A project that isn't open yet has none. */

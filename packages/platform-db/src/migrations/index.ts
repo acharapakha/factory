@@ -34,6 +34,7 @@ import { talk } from "./talk.ts";
 import { trackerUpdates } from "./tracker-updates.ts";
 import { turnMeter } from "./turn-meter.ts";
 import { turnUsage } from "./turn-usage.ts";
+import { watchTiming } from "./watch-timing.ts";
 
 export const migrations: readonly Expansion[] = [
   platform,
@@ -72,4 +73,5 @@ export const migrations: readonly Expansion[] = [
   reproductions,
   projectChanges,
   evidenceInputs,
+  watchTiming,
 ];

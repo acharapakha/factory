@@ -5,10 +5,10 @@ import { join, resolve } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import { operations } from "@acharapakha/factory-contracts/operations";
 import { ApiError, type CallOptions, createClient } from "@acharapakha/factory-contracts/sdk";
+import { commandLine } from "@acharapakha/factory-contracts/words";
 import type { Outcome, Verb } from "./index.ts";
 import { InputCancelled, NoTerminal } from "./input-errors.ts";
-import { commandLine } from "./program.ts";
-import { CLOSED, projectText } from "./project-text.ts";
+import { CLOSED, shownProject } from "./project-text.ts";
 import {
   digest,
   ID,
@@ -19,10 +19,12 @@ import {
   receiptStore,
   StoreUnavailable,
 } from "./receipt-store.ts";
+import { refusalMessage } from "./refusal-message.ts";
 
 export type Client = ReturnType<typeof createClient>;
 export type InstanceProjects = Awaited<ReturnType<Client["listInstanceProjects"]>>;
 type RequestProjectInput = Parameters<Client["requestProject"]>[0];
+type ProjectRequest = Omit<RequestProjectInput, "requestId"> & { readonly requestId?: string | undefined };
 type Receipt = Awaited<ReturnType<Client["getCommand"]>>;
 type Versions = Awaited<ReturnType<Client["getVersions"]>>;
 type Json = string | number | boolean | null | readonly Json[] | { readonly [key: string]: Json };
@@ -95,24 +97,19 @@ export function chatLoginCheck(): CheckLogin {
   async function inspect(client: ClientFor, call: CallOptions) {
     const { operations, authorizedChoices, versions } = await client().getCapabilities(call);
     if (!supportsPublicV1(versions)) throw new Refusal("unsupported_version");
-    if (!operations.every(chatOperation)) return { allowed: false, remember: true };
+    if (!operations.every(chatOperation)) return false;
+    // Only a project's operations tell an owner from a chat. The instance can give both the same answer.
+    if (!authorizedChoices.length) throw new Refusal("agent_login_unproven");
     const projects = await Promise.all(authorizedChoices.map((id) => client(id).getProjectCapabilities(call)));
-    return {
-      allowed: projects.every(({ operations }) => operations.every(chatOperation)),
-      // With no visible projects, the instance may give an owner the same answer it gives a chat.
-      remember: projects.length > 0,
-    };
+    return projects.every(({ operations }) => operations.every(chatOperation));
   }
 
   return async (binding, client, call) => {
-    let result = checked;
-    if (result?.binding.baseUrl !== binding.baseUrl || result.binding.token !== binding.token) {
+    if (checked?.binding.baseUrl !== binding.baseUrl || checked.binding.token !== binding.token) {
       checked = undefined;
-      const { allowed, remember } = await inspect(client, call);
-      result = { binding, allowed };
-      if (remember) checked = result;
+      checked = { binding, allowed: await inspect(client, call) };
     }
-    if (!result.allowed) throw new Refusal("agent_login_required");
+    if (!checked.allowed) throw new Refusal("agent_login_required");
   };
 }
 
@@ -276,7 +273,7 @@ export function createCommands(
           : undefined;
         if (instanceList) {
           const { projects, acceptsProjects, closedBecause } = instanceList;
-          const rows = projects.map((row) => ({ ...row, now: projectText(row, closedBecause) }));
+          const rows = projects.map((row) => shownProject(row, projects, closedBecause));
           const text = rows.map(({ projectId = "-", name, now }) => `${projectId}  ${JSON.stringify(name)}  ${now}`);
           if (!rows.length) text.push("This login opens no project.");
           if (closedBecause) text.push(CLOSED[closedBecause]);
@@ -294,19 +291,28 @@ export function createCommands(
         return knownFailure(error) ?? unreachable(error) ?? { status: "refused", code: "request_failed" };
       }
     },
-    /** Asks for one more project, and looks for a while what comes of it. */
-    async addProject(input: Omit<RequestProjectInput, "requestId">): Promise<Outcome> {
-      const body = { ...input, requestId: randomUUID() };
+    /**
+     * Asks for one more project, and looks for a while what comes of it. With the `requestId` of an earlier call it asks
+     * for the same request again, which the factory stores only once.
+     */
+    async addProject({ requestId: earlier, ...input }: ProjectRequest): Promise<Outcome> {
+      const body = { ...input, requestId: earlier ?? randomUUID() };
+      const { requestId } = body;
       let sent = false;
       let checked = false;
+      // Whether an attempt without an answer may have stored the request already.
+      let doubt = earlier !== undefined;
       try {
         const { client: makeClient } = await context();
         const { operations } = await instance(makeClient);
         if (!["RequestProject", "ListInstanceProjects"].every((operation) => operations.includes(operation)))
           throw new Refusal("operation_unavailable");
         const client = makeClient();
-        const { closedBecause } = await client.listInstanceProjects(request);
-        if (closedBecause) return { status: "refused", code: "projects_closed", sentence: CLOSED[closedBecause] };
+        // A request that the factory already has is answered even while it takes no new ones, or can't list any.
+        if (!earlier) {
+          const { closedBecause } = await client.listInstanceProjects(request);
+          if (closedBecause) return { status: "refused", code: "projects_closed", sentence: CLOSED[closedBecause] };
+        }
         checked = true;
         const submission = makeClient(undefined, async () => {
           sent = true;
@@ -315,22 +321,44 @@ export function createCommands(
         // The same request can be sent twice, so a lost answer is no reason to leave the caller in doubt.
         const { name, state } = await send().catch((error: unknown) => {
           if (error instanceof ApiError || !sent) throw error;
+          doubt = true;
           return send();
         });
+
+        // From here on the factory has the request. A look that fails changes nothing about it.
         let row: InstanceProjects["projects"][number] = { name, state, ...input };
+        let rows: InstanceProjects["projects"] = [];
         const end = Date.now() + projectMs;
-        while (!["ready", "down", "refused"].includes(row.state) && Date.now() < end) {
-          await pause(1_000, undefined, { signal });
-          // The request is stored. A look that fails changes nothing about it.
-          const list = await client.listInstanceProjects(request).catch(() => undefined);
-          row = list?.projects.find((each) => each.requestId === body.requestId) ?? row;
+        const left = () => (signal?.aborted ? 0 : end - Date.now());
+        const over = () => ["ready", "down", "refused"].includes(row.state);
+        async function look() {
+          const timeoutMs = Math.min(requestMs, left());
+          if (timeoutMs <= 0) return;
+          const list = await client.listInstanceProjects({ timeoutMs }).catch(() => undefined);
+          rows = list?.projects ?? rows;
+          row = rows.find((each) => each.requestId === requestId) ?? row;
         }
-        const now = projectText(row);
-        if (row.state === "refused" || row.state === "down")
+        // The answer to a repeated request can be final, but only the list says why.
+        if (over()) await look();
+        while (!over() && left() > 0) {
+          await pause(Math.min(1_000, left()), undefined, { signal }).catch(() => {});
+          await look();
+        }
+        const project = shownProject(row, rows);
+        const { now } = project;
+        if (row.state === "refused")
+          return { status: "refused", code: row.problem?.code ?? "project_refused", sentence: now };
+        if (row.state === "down")
           return { status: "refused", code: row.problem?.code ?? "project_down", sentence: now };
-        const settled = row.state === "ready";
-        const text = `${row.name}: ${now}${settled ? "" : ` Look again with "${commandLine(undefined, "project", "list")}".`}`;
-        return { status: "ok", data: { project: { ...row, now }, settled }, text };
+        if (row.state !== "ready")
+          return {
+            status: "project_request",
+            state: "pending",
+            requestId,
+            project,
+            message: `The factory has the request. ${now}`,
+          };
+        return { status: "ok", data: { project, settled: true }, text: `${row.name}: ${now}` };
       } catch (error) {
         // The client checks the form of a request before it sends it.
         if (checked && !sent && error instanceof TypeError)
@@ -340,12 +368,26 @@ export function createCommands(
             sentence:
               "Name the repository as owner/name or by its GitHub address, and the team by its key or its full name. A name for the project has small letters, digits and hyphens.",
           };
-        return (
-          knownFailure(error) ??
-          (sent
-            ? { status: "refused", code: "project_request_unknown" }
-            : (unreachable(error) ?? { status: "refused", code: "request_failed" }))
-        );
+        const code = error instanceof ApiError ? error.problem.code : undefined;
+        const unavailable = code === "POLICY_STORE_UNAVAILABLE" || code === "login_unavailable";
+        const known = knownFailure(error);
+        // Without the launcher's word no project is served, so a login that was good before can't be told apart now.
+        const unproven = error instanceof Refusal && error.code === "agent_login_unproven";
+        // These two judge the request itself. Any other refusal of a repeat says nothing about the attempt before it.
+        const judged = code === "IDEMPOTENCY_CONFLICT" || code === "invalid_request";
+        if (!sent && (!doubt || (known && !unavailable && !unproven)))
+          return known ?? unreachable(error) ?? { status: "refused", code: "request_failed" };
+        if (sent && known && (judged || !(doubt || code === "POLICY_STORE_UNAVAILABLE"))) return known;
+        const why =
+          code === undefined || unavailable
+            ? "It did not answer, or it takes no new projects now."
+            : refusalMessage(code);
+        return {
+          status: "project_request",
+          state: "unknown",
+          requestId,
+          message: `It is not known whether the factory has the request. ${why}`,
+        };
       }
     },
     async read(

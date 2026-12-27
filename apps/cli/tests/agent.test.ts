@@ -171,7 +171,7 @@ for (const { instance, projects, refused } of [
   { instance: ["UpdateMachineSettings"], projects: {}, refused: true },
   { instance: [], projects: { "proj-1": [], "proj-2": ["UploadEnrollmentSecret"] }, refused: true },
   { instance: ["FutureOperation"], projects: {}, refused: true },
-  { instance: ["RequestProject"], projects: {}, refused: false },
+  { instance: ["RequestProject"], projects: { "proj-1": [] }, refused: false },
 ] as const) {
   const projectOperations: Readonly<Record<string, readonly string[]>> = projects;
   const authorizedChoices = Object.keys(projectOperations);
@@ -195,10 +195,15 @@ for (const { instance, projects, refused } of [
   });
 }
 
-test("the login is checked again when a project becomes visible", async (t) => {
+// Why: without a project an owner's login looks like a chat's. The tool would ask for projects as the owner.
+test("a login that opens no project is refused, and checked again when it opens one", async (t) => {
   let projects: CapabilityLists["projects"] = {};
   const { call, json } = await capabilityServer(t, () => ({ instance: ["GetCapabilities", "GetVersions"], projects }));
-  assert.deepEqual((await json("projects")).projects, []);
+  assert.equal((await json("projects")).code, "agent_login_unproven");
+  // A repeat of an earlier request keeps its ID, because that request may be stored all the same.
+  const requestId = "00000000-0000-4000-8000-00000000000a";
+  const repeated = await json("project_add", { repository: "octo/docs", team: "Docs", requestId });
+  assert.deepEqual([repeated.status, repeated.requestId], ["unknown", requestId]);
   projects = { "proj-1": ["SubmitApprovalDecision"] };
   // An unsent receipt has no discovery of its own.
   const result = await call("status", { commandId: "unsent" });
@@ -287,6 +292,18 @@ test("status JSON skips the terminal's steps and summary", async (t) => {
   assert.doesNotMatch(status.next, /Nobody has to/);
 });
 
+// Why: a chat passes "nobody has to act" on to the owner, whose answer the writer may be waiting for.
+test("the tool says that a question is unknown when the conversation can't be read", async (t) => {
+  const { env } = await agent(t, "talk-denied");
+  const status = await (await connect(t, env)).json("status", { item: "item-1" });
+  assert.equal(status.openQuestion, null);
+  assert.doesNotMatch(status.next, /Nobody has to/);
+  const { env: readable } = await agent(t, "agent-at-work");
+  const checked = await (await connect(t, readable)).json("status", { item: "item-1" });
+  assert.equal(checked.openQuestion, false);
+  assert.match(checked.next, /Nobody has to/);
+});
+
 // Why: discovery can still dispatch a start after its caller gives up.
 test("cancelling a start closes only its own discovery request", { timeout: 10000 }, async (t) => {
   const server = createServer().listen(0, "127.0.0.1");
@@ -317,7 +334,7 @@ test("cancelling a start closes only its own discovery request", { timeout: 1000
   nextResponse
     .writeHead(200, { "content-type": "application/json" })
     .end(JSON.stringify({ versions, authorizedChoices: [], operations: ["GetCapabilities", "GetVersions"] }));
-  assert.equal((await other).status, "unknown");
+  assert.equal((await other).code, "agent_login_unproven", "the second call got its own answer");
 });
 
 // Why: the server inherits the owner's environment. With the owner's login a chat could do everything the owner can.
@@ -338,7 +355,7 @@ test("the command uses the login file first and says what it can't read", async 
   const { status, stdout, stderr } = await run("waiting");
   assert.equal(status, 0, stderr);
   assert.match(stdout, /^Approval appr-1 of item-1: .* Critical: unknown$/m);
-  assert.match(stdout, /^Unknown, because it can't be read: questions, steps\.$/m);
+  assert.match(stdout, /^Unknown, because it can't be read: steps\.$/m);
   const denied = JSON.parse((await run("--project", "unopened", "queue", "--json")).stderr);
   assert.equal(denied.code, "access_denied");
   assert.match(denied.message, /A chat login can read and start tickets/);

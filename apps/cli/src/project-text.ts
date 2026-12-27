@@ -32,7 +32,7 @@ function problemText({ name, repository, linearTeam }: Row, { code, step, subjec
     case "repository_in_use":
       return `The repository ${repository} already belongs to ${other}.`;
     case "name_in_use":
-      return `The name ${subject ?? name} is already taken. Ask again with another name.`;
+      return `The name ${name} is already taken. Ask again with another name.`;
     case "too_many_projects":
       return "The factory already serves as many projects as it can.";
     case "passthrough_on":
@@ -48,7 +48,7 @@ function problemText({ name, repository, linearTeam }: Row, { code, step, subjec
   }
 }
 
-export function projectText(row: Row, closedBecause?: InstanceProjects["closedBecause"]): string {
+function projectText(row: Row, closedBecause?: InstanceProjects["closedBecause"]): string {
   if (row.problem) return problemText(row, row.problem);
   switch (row.state) {
     case "checking":
@@ -72,8 +72,24 @@ export function projectText(row: Row, closedBecause?: InstanceProjects["closedBe
   }
 }
 
+/** A row as it is given out: without private paths, and without the name of a project that `rows` doesn't open. */
+export function shownProject(
+  { found, problem, ...row }: Row,
+  rows: readonly Row[],
+  closedBecause?: InstanceProjects["closedBecause"],
+) {
+  const { skippedPaths: _, ...facts } = found ?? {};
+  const { subject, ...reason } = problem ?? {};
+  const named = rows.some(({ projectId, name }) => projectId !== undefined && name === subject);
+  const shown = {
+    ...row,
+    ...(problem && { problem: { ...reason, ...(named && { subject }) } as Problem }),
+  };
+  return { ...shown, ...(found && { found: facts }), now: projectText(shown, closedBecause) };
+}
+
 export const CLOSED = {
   maintenance: "The factory is being updated or backed up, so it takes no new projects now. Ask again later.",
-  restart_needed: "The factory takes no new projects until the owner starts it again.",
+  restart_needed: "New projects can't be added right now. The owner has to update or restart the factory.",
   launcher_gone: "The factory's launcher does not run, so nobody would set the project up. The owner has to start it.",
 } as const;

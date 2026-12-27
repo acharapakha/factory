@@ -20,6 +20,10 @@ const MESSAGES = new Map<string, string>([
     "agent_login_required",
     "This tool needs a chat login. Ask the owner to run login create <device> --chats and put that login in the file named by FACTORY_TOKEN_FILE.",
   ],
+  [
+    "agent_login_unproven",
+    'This login opens no project, so the tool can\'t tell a chat\'s login from the owner\'s and does nothing. If the factory is starting, try again in a minute. Otherwise the owner runs node deploy/local/factory.ts project inventory. It lists every stored project, also archived ones, which are not served. Only if it lists none, the owner sets up the first one as deploy/local/README.md says under "Write the project file" and "Start".',
+  ],
   ["project_required", "Choose a project with --project."],
   ["unroutable", "The request has no eligible route."],
   ["client_too_old", "Upgrade the client to continue."],
@@ -109,10 +113,7 @@ const MESSAGES = new Map<string, string>([
     "no_stopped_run",
     "The item has no such stopped run, so there is nothing to let go on. The status command says what happens now.",
   ],
-  [
-    "project_request_unknown",
-    "The factory did not answer, so it may or may not have the request. The list of projects shows it if it has. Asking again adds nothing twice.",
-  ],
+  ["project_refused", "The factory refused the request. The list of projects says why."],
   ["request_failed", "The API request failed."],
 ]);
 

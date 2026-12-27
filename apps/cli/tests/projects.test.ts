@@ -5,9 +5,12 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PassThrough, Readable } from "node:stream";
+import { text } from "node:stream/consumers";
 import { type TestContext, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import type { createClient } from "@acharapakha/factory-contracts/sdk";
+import { createCommands, createRegistry } from "../src/index.ts";
 import { toolClient } from "./tool-client.ts";
 
 type InstanceProjects = Awaited<ReturnType<ReturnType<typeof createClient>["listInstanceProjects"]>>;
@@ -18,6 +21,7 @@ const source = (name: string) => fileURLToPath(new URL(`../src/${name}`, import.
 const versions = { bootstrap: 1, families: [{ family: "public", majors: [1], current: 1, deprecated: [] }] };
 const asked = { repository: "octo/docs", linearTeam: "Docs" };
 const projectId = "00000000-0000-4000-8000-000000000001" as NonNullable<Row["projectId"]>;
+const EARLIER = "00000000-0000-4000-8000-00000000000a";
 const since = "2026-01-02T03:04:05.000Z" as NonNullable<Row["since"]>;
 
 /** An API that keeps the last request. Each look at the list takes the next of `steps`, and the last one stays. */
@@ -28,27 +32,61 @@ async function api(
     closedBecause,
     lose = 0,
     listed = [],
-  }: { closedBecause?: InstanceProjects["closedBecause"]; lose?: number; listed?: readonly Partial<Row>[] } = {},
+    stored = "checking",
+    silent = false,
+    repeat,
+    down,
+  }: {
+    closedBecause?: InstanceProjects["closedBecause"];
+    lose?: number;
+    listed?: readonly Partial<Row>[];
+    /** The state in the answer to a request. */
+    stored?: Row["state"];
+    /** After a request the list never answers. */
+    silent?: boolean;
+    /** The code that refuses every attempt after the lost ones. */
+    repeat?: string;
+    /** The address that only ever answers 503. */
+    down?: string;
+  } = {},
 ) {
   const sent: { requestId: string; name?: string }[] = [];
   let looks = 0;
+  let polls = 0;
   const server = createServer(async (request, response) => {
     const answer = (body: object, status = 200) =>
       response.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
+    const refuse = (code: string) =>
+      response.writeHead(503, { "content-type": "application/problem+json" }).end(
+        JSON.stringify({
+          type: `urn:factory:problem:${code}`,
+          title: "Refused",
+          status: 503,
+          code,
+          retryable: true,
+          correlationId: EARLIER,
+        }),
+      );
+    if (request.method === "GET" && request.url === down) return refuse("POLICY_STORE_UNAVAILABLE");
     if (request.url === "/versions") return answer(versions);
     if (request.url === "/v1/capabilities")
       return answer({
         versions,
-        authorizedChoices: [],
+        authorizedChoices: [projectId],
         operations: ["GetCapabilities", "GetVersions", "ListInstanceProjects", "RequestProject"],
       });
+    if (request.url === `/v1/projects/${projectId}/capabilities`)
+      return answer({ projectId, versions, name: "one", operations: ["GetTicket", "SubmitIntake"], channels: [] });
     if (request.method === "POST") {
       const body = JSON.parse(Buffer.concat(await request.toArray()).toString());
       sent.push(body);
       if (sent.length <= lose) return response.destroy();
-      return answer({ requestId: body.requestId, name: "docs", state: "checking", since }, 202);
+      if (repeat) return refuse(repeat);
+      return answer({ requestId: body.requestId, name: "docs", state: stored, since }, 202);
     }
     const last = sent.at(-1);
+    if (last) polls += 1;
+    if (last && silent) return;
     const step = last && steps[Math.min(looks++, steps.length - 1)];
     const rows = last ? [{ requestId: last.requestId, ...step }] : listed;
     return answer({
@@ -87,7 +125,19 @@ async function api(
       await client.close();
     }
   }
-  return { run, call, sent };
+  /** The command in this process, with a shorter time to look what comes of the request. */
+  async function brief(requestId?: string) {
+    const { FACTORY_API_URL: baseUrl, FACTORY_STATE_DIR: stateDir } = env;
+    const commands = createCommands(() => ({ baseUrl, stateDir, token: "synthetic-chat" }), { projectMs: 1_500 });
+    const registry = createRegistry();
+    registry.add({ name: "add", summary: "", run: () => commands.addProject({ ...asked, requestId }) });
+    const [out, err] = [new PassThrough(), new PassThrough()];
+    const status = await registry.run(["add", "--json"], { input: Readable.from([]), out, err });
+    out.end();
+    err.end();
+    return { status, json: JSON.parse((await text(out)) || (await text(err))) };
+  }
+  return { run, call, sent, brief, polls: () => polls };
 }
 
 const add = ["project", "add", asked.repository, "--team", asked.linearTeam];
@@ -136,6 +186,111 @@ test("a lost answer is asked for again under the same ID", async (t) => {
   assert.equal(new Set(sent.map(({ requestId }) => requestId)).size, 1);
 });
 
+// Why: with a new ID the repeat would be a second request. The first may be stored although nobody said so.
+test("an unknown outcome names the request's ID, and a repeat with it is the same request", async (t) => {
+  const { run, call, sent } = await api(t, [{ state: "ready", projectId }], { lose: 4, closedBecause: undefined });
+  const lost = await run(...add, "--json");
+  assert.equal(lost.status, 3);
+  const { status, requestId } = JSON.parse(lost.stdout);
+  assert.equal(status, "unknown");
+  assert.equal(requestId, sent[0]?.requestId);
+
+  const input = { repository: asked.repository, team: "Docs", requestId };
+  const again = await call("project_add", input);
+  assert.deepEqual([again.isError, again.json.status, again.json.requestId], [false, "unknown", requestId]);
+  assert.equal((await call("project_add", input)).json.settled, true);
+  assert.equal((await run(...add, "--request-id", String(requestId))).status, 0);
+  assert.deepEqual([sent.length, new Set(sent.map((each) => each.requestId)).size], [6, 1]);
+});
+
+// Why: the first attempt may be stored although its repeat was refused, for example because the factory closed meanwhile.
+test("a refused repeat leaves the outcome unknown, and a refused first attempt doesn't", async (t) => {
+  const repeat = "login_unavailable";
+  assert.equal((await (await api(t, [], { lose: 1, repeat })).brief()).json.status, "unknown");
+  assert.equal((await (await api(t, [], { repeat: "POLICY_STORE_UNAVAILABLE" })).brief()).json.status, "unknown");
+  const first = await (await api(t, [], { repeat })).brief();
+  assert.deepEqual([first.status, first.json.code], [1, repeat]);
+});
+
+test("a request that the factory has is asked for again while it takes no new ones", async (t) => {
+  const { run, sent } = await api(t, [{ state: "ready", projectId }], { closedBecause: "restart_needed" });
+  const refused = await run(...add);
+  assert.match(refused.stderr, /can't be added right now\. The owner has to update or restart/);
+  assert.equal(sent.length, 0);
+  assert.equal((await run(...add, "--request-id", EARLIER)).status, 0);
+  assert.equal(sent[0]?.requestId, EARLIER);
+});
+
+// Why: the caller was told to repeat with this ID. "Refused" would make them give up or ask with a new one.
+test("a repeat keeps its ID while the factory can't list its projects or answers nothing", async (t) => {
+  const known = await api(t, [], { down: "/v1/instance/projects" });
+  assert.deepEqual((await known.brief(EARLIER)).json.status, "pending");
+  assert.equal(known.sent.length, 1);
+  const early = await api(t, [], { down: "/v1/capabilities" });
+  const { status, json } = await early.brief(EARLIER);
+  assert.deepEqual([status, json.status, json.requestId, early.sent.length], [3, "unknown", EARLIER, 0]);
+});
+
+// Why: "done" would send the agent on to a project that isn't there.
+test("a request that isn't settled in time is pending, also when the list doesn't answer", {
+  timeout: 10_000,
+}, async (t) => {
+  for (const silent of [false, true]) {
+    const { brief, sent, polls } = await api(t, [{ state: "setting_up", projectId }], { silent });
+    const { status, json } = await brief();
+    assert.deepEqual([status, json.status, json.requestId], [3, "pending", sent[0]?.requestId]);
+    assert.match(json.message, /^The factory has the request\./);
+    assert.ok(polls() > 0, "the list was asked");
+  }
+});
+
+test("a repeated request that was refused says why, or at least that it was refused", async (t) => {
+  const problem = { step: "checking", code: "repository_empty" } as const;
+  const known = await (await api(t, [{ state: "refused", problem }], { lose: 1, stored: "refused" })).brief();
+  assert.deepEqual([known.status, known.json.code], [1, "repository_empty"]);
+  const silent = await (await api(t, [], { lose: 1, stored: "refused", silent: true })).brief();
+  assert.deepEqual([silent.status, silent.json.code], [1, "project_refused"]);
+});
+
+// Why: a chat passes on what it reads, and the source project's paths and other projects' names are not its business.
+test("the list keeps private paths and the names of projects that the login doesn't open", async (t) => {
+  const found = {
+    repository: asked.repository,
+    account: "octo",
+    baseBranch: "main",
+    team: { key: "DOC", name: "Docs" },
+    profile: "writer",
+    model: "model-1",
+    effort: "high",
+    workType: "ticket",
+    allowedHosts: [],
+    skippedPaths: ["private/plan.md"],
+  } as unknown as NonNullable<Row["found"]>;
+  const inUse = (subject: string) => ({ step: "checking", code: "repository_in_use", subject }) as unknown as Problem;
+  const { call, run } = await api(t, [], {
+    listed: [
+      { name: "site", projectId, state: "ready", found },
+      { state: "refused", problem: inUse("hidden-one") },
+      { state: "refused", problem: inUse("site") },
+      { state: "refused", problem: { ...inUse("hidden-one"), code: "name_in_use" } },
+      { name: "hidden-two", state: "refused", problem: inUse("hidden-two") },
+      { state: "refused", problem: { ...inUse("site"), code: "name_in_use" } },
+    ],
+  });
+  const { json } = await call("projects");
+  for (const said of [
+    JSON.stringify(json),
+    (await run("project", "list", "--json")).stdout,
+    (await run("project", "list")).stdout,
+  ])
+    assert.doesNotMatch(said, /private\/plan|hidden-one/);
+  assert.match(json.projects[1].now, /already belongs to another project\.$/);
+  assert.match(json.projects[2].now, /already belongs to the project site\.$/);
+  // The caller's own word for the refused project doesn't confirm that another one has this name.
+  assert.match(json.projects[4].now, /already belongs to another project\.$/);
+  assert.match(json.projects[5].now, /^The name docs is already taken/);
+});
+
 test("a closed factory gets no request and says when to come back", async (t) => {
   const { run, sent } = await api(t, [], { closedBecause: "maintenance" });
   const { status, stderr } = await run(...add);
@@ -164,8 +319,6 @@ test("every reason has a sentence of its own that names what it is about", async
       { step: "checking", code: "team_not_found", ...(matches && { matches }) },
       /"Docs"\. Similar.*T9 \("Team"\), and 2 more/,
     ],
-    [{ step: "checking", code: "team_in_use" }, /"Docs" already belongs to another project\./],
-    [{ step: "checking", code: "repository_in_use" }, /octo\/docs already belongs to another project\.$/],
     [{ step: "checking", code: "team_in_use", subject: "site" as NonNullable<Problem["subject"]> }, /"Docs".*site/],
     [
       { step: "checking", code: "repository_in_use", subject: "site" as NonNullable<Problem["subject"]> },
@@ -181,7 +334,8 @@ test("every reason has a sentence of its own that names what it is about", async
     [{ step: "checking", code: "factory_outdated" }, /changed since it started/],
     [{ step: "repository_copy", code: "setup_failed" }, /repository_copy/],
   ];
-  const listed = reasons.map(([problem]) => ({ state: "refused", problem }) as const);
+  const site = { name: "site", state: "ready", projectId } as const;
+  const listed = [...reasons.map(([problem]) => ({ state: "refused", problem }) as const), site];
   const { call, run } = await api(t, [], { listed });
   const { projects } = (await call("projects")).json;
   for (const [index, [{ code }, says]] of reasons.entries()) assert.match(projects[index].now, says, code);

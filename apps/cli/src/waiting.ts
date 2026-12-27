@@ -1,9 +1,8 @@
 import { ApiError, type CallOptions } from "@acharapakha/factory-contracts/sdk";
-import { quoted } from "./change-text.ts";
+import { commandLine, PROGRAM, quoted } from "@acharapakha/factory-contracts/words";
 import type { Client, createCommands } from "./commands.ts";
 import { criticalOf } from "./critical.ts";
 import type { Verb } from "./index.ts";
-import { commandLine, PROGRAM } from "./program.ts";
 
 interface Scope {
   readonly client: Client;
