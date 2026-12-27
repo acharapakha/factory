@@ -80,7 +80,7 @@ test("a resolved input cannot give the caller authority", () => {
 test("the gate reports each missing schema and only ready operations are published", () => {
   const r = spawnSync(process.execPath, [CLI, "check", "--only", "http"], { encoding: "utf8" });
   assert.equal(r.status, 0, r.stdout + r.stderr);
-  assert.equal(rows.length, 93);
+  assert.equal(rows.length, 94);
   const pending = rows.filter((row) => row.includes("pending: true"));
   assert.equal(pending.length, 11);
   for (const row of pending) {
