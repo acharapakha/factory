@@ -69,6 +69,10 @@ export async function openItems(
   ];
   // Clients choose among these. A project has no stored name, so its ID stands in for one.
   const visibleProjects: VisibleProjects = async (caller) =>
-    (await approving.listProjects(caller)).map((projectId) => ({ projectId, name: `project-${projectId}` }));
+    (await approving.listProjects(caller)).map((projectId) => ({
+      projectId,
+      name: `project-${projectId}`,
+      unavailable: runner && !runner.projectIds.includes(projectId) ? ["GetRunActivity"] : [],
+    }));
   return { bindings, checks, checked, runner, visibleProjects, close };
 }

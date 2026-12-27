@@ -392,7 +392,9 @@ test("live activity checks the login and owner grant again for each read", async
   const other = await openProject(t);
   await grant(1, other.projectId);
   await startRun(other, "watch");
-  await assert.rejects(client(undefined, other.projectId).getRunActivity(runId), denied);
+  const unserved = client(undefined, other.projectId);
+  assert.ok(!(await unserved.getProjectCapabilities()).operations.includes("GetRunActivity"));
+  await assert.rejects(unserved.getRunActivity(runId), denied);
   const program = await asProgram();
   const desk = client((await devices.create("desk"))());
   await publish();
@@ -447,6 +449,12 @@ test("live activity follows the stored phase and only the current reservation ac
   assert.deepEqual(await read(restarted.owner), { ...current, ...empty });
   await publish();
   assert.deepEqual((await read(restarted.owner)).rows, rows);
+  // The turn can commit before the workflow leaves in_turn.
+  const setReserved = (reserved: boolean) =>
+    asOwner("update public.turns set reserved=$2 where run_id=$1", [runId, reserved]);
+  await setReserved(false);
+  assert.deepEqual(await read(restarted.owner), { ...header, phase: "in_turn", turn: null, ...empty });
+  await setReserved(true);
   await phase("in_turn", 99);
   assert.deepEqual(await read(restarted.owner), { ...header, phase: "in_turn", turn: null, ...empty });
   await phase("idle");
