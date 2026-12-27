@@ -161,25 +161,31 @@ class Turn<P, E> {
     return true;
   }
 
-  async stop(reason: Stop): Promise<void> {
+  stop(reason: Stop): Promise<void> {
     const unused = this.#state === "prepared";
     if (this.#step("stop")) {
       this.#stopped ??= reason;
       this.#preparing.abort();
       if (unused) this.#cleaned.resolve();
-      // The reader may have paused, so this doesn't wait for it to get to the end.
-      if (this.#running !== undefined) return this.#leaveNothing(this.#running);
     }
+    // A paused reader need not finish. Only preparation can still acquire a new resource.
+    if (this.#running || this.#state === "failed") return this.#leaveNothing(this.#running);
     return this.#cleaned.promise;
   }
 
-  /** Runs once, so that it can't remove the folder of a later run in the same place. */
+  /** Share an attempt and never remove a later turn's folder after a successful removal. */
   #leaveNothing(running: Running | undefined): Promise<void> {
     this.#nothingLeft ??= (async () => {
       const folder = this.#folder;
       const left: unknown[] = [];
       // One step that fails doesn't keep the next from its work.
-      for (const step of [() => running?.stop(), () => folder && removeFolder(folder)])
+      for (const step of [
+        () => running?.stop(),
+        async () => {
+          if (folder) await removeFolder(folder);
+          this.#folder = undefined;
+        },
+      ])
         try {
           await step();
         } catch (error) {
@@ -188,7 +194,11 @@ class Turn<P, E> {
         }
       if (left.length > 1) throw new HostProblem("fatal", "run_left_behind");
       if (left.length > 0) throw left[0];
-    })();
+      if (this.#left) throw this.#left;
+    })().catch((error: unknown) => {
+      this.#nothingLeft = undefined;
+      throw error;
+    });
     return this.#nothingLeft;
   }
 

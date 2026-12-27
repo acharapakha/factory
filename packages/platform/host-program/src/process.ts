@@ -1,7 +1,7 @@
 // One run of the program in its own process group, so that stopping it reaches every process it started.
 
 import { once } from "node:events";
-import { setTimeout as delay } from "node:timers/promises";
+import timers from "node:timers/promises";
 import { HostProblem } from "./problem.ts";
 import type { Environment } from "./settings.ts";
 import { watched } from "./watch.ts";
@@ -106,7 +106,7 @@ export async function runBounded(command: Command, timeoutMs: number, maxBytes: 
 /** Whether `work` settles in time. Its own failure is left to whoever awaits it. */
 export async function settles(work: Promise<unknown>, ms: number): Promise<boolean> {
   const timer = new AbortController();
-  const late = delay(ms, false, { signal: timer.signal }).catch(() => false);
+  const late = timers.setTimeout(ms, false, { signal: timer.signal }).catch(() => false);
   const done = work.then(
     () => true,
     () => true,
@@ -128,6 +128,7 @@ export async function launch(command: Omit<Command, "input"> & { readonly input:
   });
 
   let over = false;
+  let handedOff = false;
   const ended = (async (): Promise<number | null> => {
     if (child.exitCode === null && child.signalCode === null) await once(child, "exit");
     over = true;
@@ -135,10 +136,11 @@ export async function launch(command: Omit<Command, "input"> & { readonly input:
     const deadline = Date.now() + GONE_MS;
     while (signalGroup(id, "SIGKILL")) {
       if (Date.now() > deadline) {
+        handedOff = true;
         finish(false);
         throw new HostProblem("fatal", "process_left_behind");
       }
-      await delay(5);
+      await timers.setTimeout(5);
     }
     finish(true);
     if (lost.aborted) throw new HostProblem("transient", "watcher_lost");
@@ -153,6 +155,8 @@ export async function launch(command: Omit<Command, "input"> & { readonly input:
   let stopping: Promise<void> | undefined;
   const stop = async (): Promise<void> => {
     try {
+      // The watcher took over. Only check for absence now, since a new group could reuse the ID.
+      if (handedOff && !signalGroup(id, 0)) return;
       if (!over) signalGroup(id, command.killOnStop ? "SIGKILL" : "SIGINT");
       if (!(await settles(ended, GRACE_MS))) {
         if (!over) signalGroup(id, "SIGKILL");
@@ -178,7 +182,7 @@ export async function launch(command: Omit<Command, "input"> & { readonly input:
   const watch = async () => {
     await ended.catch(() => {});
     for (let quiet = 0; quiet < GONE_MS && !stdout.destroyed && !stdout.readableEnded; ) {
-      await delay(WATCH_MS, undefined, { ref: false });
+      await timers.setTimeout(WATCH_MS, undefined, { ref: false });
       quiet = reading ? quiet + WATCH_MS : 0;
     }
     if (stdout.destroyed || stdout.readableEnded) return;
@@ -216,7 +220,10 @@ export async function launch(command: Omit<Command, "input"> & { readonly input:
     },
     ended,
     stop: () => {
-      stopping ??= stop();
+      stopping ??= stop().catch((error: unknown) => {
+        stopping = undefined;
+        throw error;
+      });
       return stopping;
     },
   };

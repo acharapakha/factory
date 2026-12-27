@@ -14,7 +14,13 @@ import { publish } from "./proxy.ts";
 import { EMPTY_FOLDERS } from "./workspace-tools/empty.ts";
 import { emptyRunFolders, type WorkspaceToolsServer } from "./workspace-tools/index.ts";
 
+function leftBehind(reason: unknown) {
+  return reason === "process_left_behind" || reason === "run_folder_left_behind" || reason === "run_left_behind";
+}
+
 interface Plan {
+  /** A failed start gave us no handle to retry. An inventory cannot prove this resource gone. */
+  leftBehind?: string;
   receipt: AssemblyReceipt;
   workspace: SandboxCreateSpec["workspace"];
   image: string;
@@ -66,12 +72,12 @@ export class Resources {
   issued() {
     return replace(attemptPath(this.host.root, this.plan.receipt), "issued");
   }
-  save() {
-    return replace(join(this.host.root, "active.json"), JSON.stringify(this.plan));
+  save(plan = this.plan) {
+    return replace(join(this.host.root, "active.json"), JSON.stringify(plan));
   }
   async folders(state: NonNullable<Plan["folders"]>) {
+    await this.save({ ...this.plan, folders: state });
     this.plan.folders = state;
-    await this.save();
   }
   #report(code: string, next?: string) {
     try {
@@ -98,12 +104,39 @@ export class Resources {
       clearTimeout(warning);
     }
   }
+  async startFailed(reason: string) {
+    if (!leftBehind(reason)) return;
+    this.plan.leftBehind = reason;
+    await this.step("cleanup_marker_failed", () => this.save());
+  }
   async closeProgram() {
+    const reason = this.plan.leftBehind;
+    if (reason) {
+      this.errors.push(reason);
+      this.#report(
+        reason,
+        "The program failed to clean up before start. Check the host before clearing its cleanup marker.",
+      );
+    }
     const close = this.local.closeProgram;
     if (close)
       await this.step("handle_close_failed", async () => {
         await close();
         delete this.local.closeProgram;
+      });
+  }
+  async retryWithoutMarker() {
+    if (this.local.closeProgram || this.local.view)
+      this.#report("cleanup_marker_missing", "The cleanup marker is gone. Retrying open handles on this worker.");
+    await this.closeProgram();
+    await this.closeView();
+  }
+  async closeView() {
+    const { view } = this.local;
+    if (view)
+      await this.step("view_stop_failed", async () => {
+        await this.host.view.stop(view);
+        delete this.local.view;
       });
   }
   async closeTools() {
@@ -184,17 +217,14 @@ export class Resources {
     // The host could delete some of the folders and fail on a private one. The next try then couldn't mount them.
     if (plan.folders && !(used && plan.folders === "made"))
       await this.step("workspace_remove_failed", async () => {
+        // Even an unused workspace can be partly removed when the worker dies.
+        if (plan.folders === "made") await this.folders("started");
         take(await host.workspace.remove(scope), "workspace_failed");
         // Folders that are gone can't be mounted, so a next try must not empty them.
         delete plan.folders;
-        if (this.errors.length) await this.save();
+        await this.save();
       });
-    const { view } = this.local;
-    if (view)
-      await this.step("view_stop_failed", async () => {
-        await host.view.stop(view);
-        delete this.local.view;
-      });
+    await this.closeView();
     await this.step("run_folder_failed", () => rm(join(root, "turns"), { force: true, recursive: true }));
     if (!this.errors.length)
       await this.step("cleanup_marker_failed", () => rm(join(root, "active.json"), { force: true }));
@@ -207,6 +237,7 @@ function validPlan(p: unknown): p is Plan {
   return (
     !!p &&
     typeof p === "object" &&
+    (!("leftBehind" in p) || leftBehind(p.leftBehind)) &&
     "receipt" in p &&
     validateAssemblyReceipt(p.receipt) &&
     "workspace" in p &&
@@ -217,16 +248,17 @@ function validPlan(p: unknown): p is Plan {
     (!("proxyHash" in p) || (typeof p.proxyHash === "string" && /^[a-f0-9]{64}$/.test(p.proxyHash)))
   );
 }
-export async function recover(host: SessionHostOptions, local?: Resources["local"]) {
+export async function recover(host: SessionHostOptions, pending?: Resources) {
   const data = await read(join(host.root, "active.json"));
-  if (data === undefined) {
-    requireHost(!local, "cleanup_failed");
-    return;
-  }
-  const plan: unknown = JSON.parse(data);
+  const plan: unknown = data === undefined ? pending?.plan : JSON.parse(data);
+  if (!pending && data === undefined) return;
   requireHost(validPlan(plan) && plan.receipt.projectId === host.projectId, "cleanup_marker_invalid");
   const resources = new Resources(host, plan);
-  if (local) resources.local = local;
-  const errors = await resources.cleanup(true);
-  requireHost(!errors.length, "cleanup_failed");
+  if (pending) {
+    resources.local = pending.local;
+    if (pending.plan.leftBehind) resources.plan.leftBehind = pending.plan.leftBehind;
+  }
+  if (data === undefined) await resources.retryWithoutMarker();
+  else await resources.cleanup(true);
+  requireHost(!resources.errors.length, "cleanup_failed");
 }

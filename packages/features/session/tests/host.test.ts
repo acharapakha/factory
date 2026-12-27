@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import {
+  chmodSync,
   copyFileSync,
   existsSync,
   mkdirSync,
@@ -402,10 +403,29 @@ for (const [stage, reason, expected] of [
     await host.ready();
     const run = assert.rejects(host.run(execution), expected);
     const signal = await checking.promise;
-    await Promise.all([host.end(), run]);
+    const end = host.end();
+    await Promise.all([reason === "process_left_behind" ? assert.rejects(end, { type: "cleanup_failed" }) : end, run]);
     assert.ok(signal?.aborted);
     assert.equal(f.state.token, undefined);
   });
+
+// A failed start gives the host no handle with which to prove that the program cleaned up.
+test("a folder left by start blocks teardown and recovery even after restart", async (t) => {
+  const f = fixtureHost(t);
+  const create = f.options.createRuntime;
+  f.options.createRuntime = (options) => ({
+    ...create(options),
+    async start() {
+      throw new RuntimeFault("fatal", "run_folder_left_behind");
+    },
+  });
+  const host = await f.open();
+  await host.ready();
+  await assert.rejects(host.run(execution), lost("run_folder_left_behind"));
+  await assert.rejects(host.end(), { type: "cleanup_failed" });
+  await assert.rejects(f.open(), { type: "host_recovery_failed" });
+  assert.equal(f.errors.at(-1), "run_folder_left_behind");
+});
 
 // Neither a stale attempt nor an uncommitted token may reach the program.
 test("binding, generation and presentation are checked before start", async (t) => {
@@ -1199,10 +1219,37 @@ for (const resource of ["view", "program"])
     const refused = await host.calls["session.provision.v1"](f.receipt);
     assert.equal(refused.variant === "provision_failed" && refused.failingCheck, "cleanup_failed");
     assert.ok(existsSync(join(f.root, "active.json")));
+
+    // Losing the marker cannot reopen the slot while this worker still owns a handle.
+    rmSync(join(f.root, "active.json"));
+    f.errors.length = 0;
+    await assert.rejects(host.end(), { type: "cleanup_failed" });
+    assert.deepEqual(f.errors, [
+      "cleanup_marker_missing",
+      resource === "view" ? "view_stop_failed" : "handle_close_failed",
+    ]);
     broken = false;
+    f.errors.length = 0;
     await host.ready();
+    assert.deepEqual(f.errors, ["cleanup_marker_missing"]);
     await host.calls["session.teardown.v1"]({ ...teardown, fence: lookup.fence });
   });
+
+// Marker removal can fail even though all handles are closed.
+test("a missing marker with no open handles confirms absence", async (t) => {
+  const f = fixtureHost(t);
+  const marker = join(f.root, "active.json");
+  f.options.view.stop = async () => {
+    rmSync(marker);
+    mkdirSync(marker);
+  };
+  const host = await f.open();
+  await host.ready();
+  await assert.rejects(host.end(), { type: "cleanup_failed" });
+  assert.deepEqual(f.errors, ["cleanup_marker_failed"]);
+  rmSync(marker, { recursive: true });
+  assert.equal((await host.end()).disposition, "absent");
+});
 
 // Teardown may reach the host before a delayed provision. Its answer must survive a restart.
 test("an absent session cannot be opened by a late provision", async (t) => {
@@ -1231,13 +1278,51 @@ test("a worker killed while it cloned leaves no folder", async (t) => {
   assert.deepEqual(f.steps, ["workspace"]);
 });
 
+// No container used these folders. A restart during or after removal must never try to mount them.
+for (const during of [true, false])
+  test(`failed preparation recovers ${during ? "during workspace removal" : "after a later cleanup failure"}`, async (t) => {
+    const f = fixtureHost(t);
+    const host = await f.open();
+    const turns = join(f.root, "turns");
+    f.options.containers.createSandbox = async () => err({ kind: "unavailable", reason: "busy" });
+    const removed = Promise.withResolvers<void>();
+    f.options.workspace.remove = async () => {
+      rmSync(join(f.root, "skills"), { recursive: true });
+      removed.resolve();
+      if (during) return new Promise(() => {});
+      writeFileSync(join(turns, "file"), "");
+      chmodSync(turns, 0o500);
+      return ok(undefined);
+    };
+    const provisioning = host.calls["session.provision.v1"](f.receipt);
+    await removed.promise;
+    if (!during) {
+      await provisioning;
+      chmodSync(turns, 0o700);
+      assert.ok(f.errors.includes("run_folder_failed"));
+    }
+    let removals = 0;
+    f.options.workspace.remove = async () => {
+      removals++;
+      return ok(undefined);
+    };
+    await f.open();
+    assert.equal(removals, during ? 1 : 0);
+  });
+
 // Folders of a run that this worker did not make are not its own to delete.
 test("folders that were there before are refused and stay", async (t) => {
   const f = fixtureHost(t);
   f.options.workspace.prepare = async () => err({ kind: "already_prepared" });
+  const { removeNetwork } = f.options.containers;
+  f.options.containers.removeNetwork = async (...args) => {
+    await removeNetwork(...args);
+    return err({ kind: "unavailable", reason: "busy" });
+  };
   const a = await f.open();
   const result = await a.calls["session.provision.v1"](f.receipt);
   assert.equal(result.variant === "provision_failed" && result.failingCheck, "already_prepared");
+  await f.open();
   assert.deepEqual(f.steps, ["network"]);
 });
 
@@ -1412,6 +1497,23 @@ test("a failed emptying can be repeated", async (t) => {
   assert.deepEqual(f.steps, ["empty", "remove-empty", "network", "workspace"]);
   assert.deepEqual(live, { network: "", container: "" });
   assert.ok(!existsSync(join(f.root, "active.json")));
+});
+
+// A worker can die while the disk still says that recovery must mount these folders.
+test("folders stay until the host can save that they are empty", async (t) => {
+  const f = fixtureHost(t);
+  engine(f);
+  const host = await f.open();
+  await host.ready();
+  chmodSync(f.root, 0o500);
+  try {
+    await assert.rejects(host.end(), { type: "cleanup_failed" });
+  } finally {
+    chmodSync(f.root, 0o700);
+  }
+  assert.ok(!f.steps.includes("workspace"));
+  await f.open();
+  assert.equal(f.steps.at(-1), "workspace");
 });
 
 // The run's network may well be there. A second one would be refused, and the folders are not empty yet.

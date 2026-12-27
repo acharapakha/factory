@@ -150,3 +150,42 @@ test("a silent watcher times out without letting the program start", { timeout: 
   await until(() => children.every((child) => child.signalCode || child.exitCode !== null), "process stayed at gate");
   assert.ok(!existsSync(join(cwd, "started")));
 });
+
+// Reach both deadlines before Node can deliver the real child's exit.
+test("a stop that timed out can confirm the program's later exit", async (t) => {
+  const running = await launch({ path: "/bin/cat", args: [], env: {}, cwd: "/", input: null });
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    const stopped = assert.rejects(running.stop(), { reason: "process_left_behind" });
+    t.mock.timers.tick(1000);
+    await new Promise<void>((resolve) => process.nextTick(resolve));
+    t.mock.timers.tick(10_000);
+    await stopped;
+  } finally {
+    t.mock.timers.reset();
+  }
+  await running.ended;
+  await running.stop();
+});
+
+// When the leader exits first, the watcher may finish clearing its group after the runner's deadline.
+test("a later stop can confirm the group disappeared after the leader exited", async (t) => {
+  const running = await launch({
+    path: "/bin/sh",
+    args: ["-c", "read go; /bin/sleep 2 &"],
+    env: {},
+    cwd: "/",
+    input: null,
+  });
+  let now = Date.now();
+  const clock = t.mock.method(Date, "now", () => (now += 6000));
+  running.send("go\n");
+  running.send(null);
+  try {
+    await assert.rejects(running.ended, { reason: "process_left_behind" });
+  } finally {
+    clock.mock.restore();
+  }
+  await delay(100);
+  await running.stop();
+});

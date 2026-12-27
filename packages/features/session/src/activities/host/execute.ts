@@ -82,8 +82,11 @@ export async function execute(
       possiblySeen = true;
       return runtime.start(spec);
     })
-    .catch((error: unknown) => {
-      if (error instanceof RuntimeFault) throw new RuntimeLoss(error.errorClass, error.reason);
+    .catch(async (error: unknown) => {
+      if (error instanceof RuntimeFault) {
+        await resources.startFailed(error.reason);
+        throw new RuntimeLoss(error.errorClass, error.reason);
+      }
       throw new Refusal("start_failed");
     });
   const input: TurnInput<Values> = {

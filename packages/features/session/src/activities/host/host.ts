@@ -79,10 +79,10 @@ export async function createSessionHost(options: SessionHostOptions) {
   const { retry: retryUsage, send } = await recoverUsage(host);
   const resumable = ({ receipt: { sessionId }, check }: Prepared) =>
     check.sessions?.refs.has(sessionId) && { resumeRef: sessionId };
-  let pending: Resources["local"] | undefined;
+  let pending: Resources | undefined;
   async function cleanup(p: Prepared) {
     active = undefined;
-    pending = p.resources.local;
+    pending = p.resources;
     const errors = await p.resources.cleanup();
     if (!errors.length) pending = undefined;
     return errors;

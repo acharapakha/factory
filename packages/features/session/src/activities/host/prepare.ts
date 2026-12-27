@@ -94,7 +94,10 @@ export async function prepare(
     });
     if (!prepared.ok) {
       // They are not this attempt's folders, so it doesn't remove them.
-      if (prepared.error.kind === "already_prepared") delete resources.plan.folders;
+      if (prepared.error.kind === "already_prepared") {
+        delete resources.plan.folders;
+        await resources.save();
+      }
       throw new Refusal(prepared.error.kind);
     }
     const folders = prepared.value;
@@ -210,8 +213,10 @@ export async function prepare(
           await unchanged(signal);
         } catch (error) {
           // A stopped version command gives no version. Only a cleanup failure outranks the stop.
-          if (error instanceof RuntimeFault && error.reason.endsWith("_left_behind"))
+          if (error instanceof RuntimeFault && error.reason.endsWith("_left_behind")) {
+            await resources.startFailed(error.reason);
             throw new RuntimeLoss(error.errorClass, error.reason);
+          }
           interrupted(signal);
           throw error;
         }
