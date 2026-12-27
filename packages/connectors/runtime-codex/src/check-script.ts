@@ -1,8 +1,8 @@
 // The calls that the stand-in for the model forces: the same tools named directly, and through the script that the
 // program runs for a model. What the script finds comes back as one line of JSON per attempt.
 
+import { isFields } from "@acharapakha/factory-platform/host-program";
 import type { Item } from "./check-server.ts";
-import { isFields } from "./frames.ts";
 
 export type Route = "fileRead" | "shell" | "web" | "patch";
 

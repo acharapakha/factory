@@ -197,6 +197,40 @@ test("receipt fields and launch bytes are all pinned", async (t) => {
   assert.deepEqual(f.steps, []);
 });
 
+// A version process may be running before a handle exists or while the host releases the token.
+for (const [stage, reason, expected] of [
+  ["before start", "program_version_unknown", CancelledFailure],
+  ["before start with failed cleanup", "process_left_behind", lost("process_left_behind")],
+  ["at token release", "program_version_unknown", lost("program_version_unknown")],
+] as const)
+  test(`teardown stops the version check ${stage}`, { timeout: 5_000 }, async (t) => {
+    const f = fixtureHost(t);
+    const { createRuntime } = f.options;
+    const checking = Promise.withResolvers<AbortSignal | undefined>();
+    f.options.createRuntime = (options) => {
+      const runtime = createRuntime(options);
+      return {
+        ...runtime,
+        pins: async (signal) => {
+          const releasing = f.specs.length > 0;
+          if (f.state.bound && releasing === (stage === "at token release")) {
+            checking.resolve(signal);
+            if (signal) await new Promise<void>((done) => signal.addEventListener("abort", () => done()));
+            throw new RuntimeFault(reason === "process_left_behind" ? "fatal" : "adapter_incompatible", reason);
+          }
+          return runtime.pins();
+        },
+      };
+    };
+    const host = await f.open();
+    await host.ready();
+    const run = assert.rejects(host.run(execution), expected);
+    const signal = await checking.promise;
+    await Promise.all([host.end(), run]);
+    assert.ok(signal?.aborted);
+    assert.equal(f.state.token, undefined);
+  });
+
 // Neither a stale attempt nor an uncommitted token may reach the program.
 test("binding, generation and presentation are checked before start", async (t) => {
   for (const reason of ["token_unbound", "attempt_superseded", "turn_content_mismatch"]) {
