@@ -1508,6 +1508,7 @@ test("the progress of an item says that a stopped run waits to be let go on", as
 });
 
 const accepting: RelayTargets = {
+  canAbandon: async () => true,
   check: async () => "absent",
   dispatch: async () => "delivered",
   inspect: async () => ({ state: "open" }),
@@ -1763,6 +1764,7 @@ for (const expired of ["before", "after"] as const)
     const closed = async () => ({ state: "closed", runs: [fence.runId] }) as const;
     await cancel("end", expired === "before" ? acceptMissing(id) : undefined);
     assert.equal((await relay(expired === "before" ? missing : closed))?.state, "delivered");
+    assert.equal((await readRunState(context, fence.runId))?.turn, null);
     const sweep = async (clean: boolean) => {
       await recoverStageTurns(context, {
         signal: new AbortController().signal,

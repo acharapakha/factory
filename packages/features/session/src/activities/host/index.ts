@@ -4,6 +4,7 @@ export type { HostRuntime, LaunchBinding, Pins, Resume, SessionHostOptions, Turn
 export { hostClean, REPRODUCTIONS } from "./cleanup.ts";
 export { createSessionHost } from "./host.ts";
 export { type Join, type JoinRequest, joinBase } from "./join.ts";
+export { canAbandonTurn } from "./journal.ts";
 export { liveAnswers } from "./live.ts";
 export { removeEndedMirrors, removeMirrors } from "./mirrors.ts";
 export { turnObservation } from "./observation.ts";
