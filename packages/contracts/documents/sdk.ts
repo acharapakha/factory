@@ -41,6 +41,7 @@ import type {
   UpdateProjectSettings,
   UpdateUserSettings,
   VerifySettingsChallenge,
+  WatchAccessInput,
   WithdrawApproval,
   WorkContext,
   WorkListInput,
@@ -87,6 +88,7 @@ import {
   validateProjectLifecycleCommand,
 } from "../generated/validators/projects.js";
 import { validateSubmitApprovalDecision } from "../generated/validators/security.js";
+import { validateRunActivity, validateWatchAccess, validateWatchAccessInput } from "../generated/validators/session.js";
 import {
   validateEnrollmentControl,
   validateInstanceSettingsChallenge,
@@ -130,6 +132,7 @@ import {
   validateWorkReason,
   validateWorkReview,
   validateWorkStatus,
+  validateWorkTiming,
 } from "../generated/validators/work.js";
 import type { Command, MachineCommand } from "../src/generics.ts";
 import {
@@ -278,6 +281,18 @@ export function createClient(options: ClientOptions) {
         (result) => result.itemId === id,
         undefined,
         { schemaId: "urn:factory:work:WorkReview:1" },
+      );
+    },
+    async getWorkTiming(id: string, call?: CallOptions) {
+      return request(
+        `/v1/projects/${segment(projectId)}/work/${segment(id)}/timing`,
+        "GET",
+        200,
+        validateWorkTiming,
+        call,
+        (result) => result.itemId === id,
+        undefined,
+        { schemaId: "urn:factory:work:WorkTiming:1", noStore: true },
       );
     },
     async getWorkContext(id: string, depth: WorkContext["depth"], call?: CallOptions) {
@@ -876,6 +891,38 @@ export function createClient(options: ClientOptions) {
           result.operationName === "HumanReport",
         body,
         { schemaId: "urn:factory:commands:CommandReceipt:1" },
+      );
+    },
+    async getRunActivity(id: string, call?: CallOptions) {
+      return request(
+        `/v1/projects/${segment(projectId)}/runs/${segment(id)}/activity`,
+        "GET",
+        200,
+        validateRunActivity,
+        call,
+        (result) => result.runId === id,
+        undefined,
+        { schemaId: "urn:factory:session:RunActivity:1", noStore: true },
+      );
+    },
+    async getWatchAccess(filters: WatchAccessInput, call?: CallOptions) {
+      if (!validateWatchAccessInput(filters)) throw new TypeError("Invalid request");
+      const query = new URLSearchParams();
+      for (const [name, value] of Object.entries(filters)) {
+        if (value !== undefined) query.set(name, String(value));
+      }
+      return request(
+        `/v1/projects/${segment(projectId)}/watch-access${query.size ? `?${query.toString()}` : ""}`,
+        "GET",
+        200,
+        validateWatchAccess,
+        call,
+        (result) =>
+          result.runId === query.get("runId") &&
+          result.viewerId === query.get("viewerId") &&
+          result.state === query.get("state"),
+        undefined,
+        { schemaId: "urn:factory:session:WatchAccess:1", noStore: true },
       );
     },
     async getAttachInstructions(id: string, call?: CallOptions) {

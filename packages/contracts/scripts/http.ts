@@ -466,6 +466,7 @@ function build(root: string, report: (line: string) => void = () => {}) {
       path: o.path,
       scope: o.scope,
       status: o.status,
+      noStore: o.noStore,
       input: inputMetadata(o, byId),
     }))
     .sort((a, b) => (a.operationId < b.operationId ? -1 : 1));

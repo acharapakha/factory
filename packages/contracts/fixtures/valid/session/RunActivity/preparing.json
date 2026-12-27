@@ -1,0 +1,14 @@
+{
+  "value": {
+    "projectId": "proj-1",
+    "runId": "run-1",
+    "attemptId": "attempt-1",
+    "generation": 1,
+    "phase": "provisioning",
+    "turn": null,
+    "role": null,
+    "startedAt": null,
+    "freshness": "absent",
+    "rows": []
+  }
+}

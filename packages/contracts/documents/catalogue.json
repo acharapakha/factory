@@ -1373,7 +1373,7 @@
       "family": "projects",
       "name": "ProjectOperationId",
       "major": 1,
-      "digest": "sha256:bd0b59c35f311dfc088829236a231cb642f1dd526c96f6924ca91d3728614900"
+      "digest": "sha256:a0310c158c43089399f84c48a2caef73a95726cf5e7e732f7150ad6c561026d4"
     },
     "urn:factory:publication:Publication:1": {
       "family": "publication",
@@ -2047,6 +2047,12 @@
       "major": 1,
       "digest": "sha256:4d5a3351ee1dccce1706ce19c3dc9d3a43f5c3c1e7ac992b1c14478310113a7e"
     },
+    "urn:factory:session:ActivityRow:1": {
+      "family": "session",
+      "name": "ActivityRow",
+      "major": 1,
+      "digest": "sha256:d3196f5580be6cae14ac1afc211dfb6ff2a97bc1e4168e269e3bb18b7ed9f62c"
+    },
     "urn:factory:session:AssemblyReceipt:1": {
       "family": "session",
       "name": "AssemblyReceipt",
@@ -2160,6 +2166,12 @@
       "name": "ReviewAnswer",
       "major": 1,
       "digest": "sha256:4677f881678c09f186512ca2fb532629464acd4f7126b01d73c7111a188c9e09"
+    },
+    "urn:factory:session:RunActivity:1": {
+      "family": "session",
+      "name": "RunActivity",
+      "major": 1,
+      "digest": "sha256:5e15895731eea122a4a96f3c07118fef75e2d755c3a16ef514296888257362c8"
     },
     "urn:factory:session:RunCommandSignal:1": {
       "family": "session",
@@ -2286,6 +2298,18 @@
       "name": "TurnReservationRequest",
       "major": 1,
       "digest": "sha256:d8de47731cb24c56d3db17affd9b542c6023a55745f87e54b67a33b9d3e1ae86"
+    },
+    "urn:factory:session:WatchAccess:1": {
+      "family": "session",
+      "name": "WatchAccess",
+      "major": 1,
+      "digest": "sha256:17f8bf3a988660adc074e7c6ade70615cf606dc8937c204892b91eb07021fbb7"
+    },
+    "urn:factory:session:WatchAccessInput:1": {
+      "family": "session",
+      "name": "WatchAccessInput",
+      "major": 1,
+      "digest": "sha256:b5b8c9afd1af61e15eb0a69a3d539b84215d4fa942ac5d7541191ede2de93e71"
     },
     "urn:factory:settings:EffectiveSettings:1": {
       "family": "settings",
@@ -3012,6 +3036,12 @@
       "name": "WorkStatus",
       "major": 1,
       "digest": "sha256:1b8d9649f1bd9aa499287b3d5540126fb82c7a9497805aeb110c974f3d1877cd"
+    },
+    "urn:factory:work:WorkTiming:1": {
+      "family": "work",
+      "name": "WorkTiming",
+      "major": 1,
+      "digest": "sha256:4282762ef62972a83b7703746559383c8bdeebc0bdf005b71beff4c4ab1346b5"
     }
   },
   "declarations": [
@@ -6477,6 +6507,27 @@
       "outputDigest": "sha256:a573f257b77f369ed674fe4b2ec444d1af0442ee7d5837dc6eb5d06606850b94"
     },
     {
+      "operationId": "GetRunActivity",
+      "method": "GET",
+      "path": "/v1/projects/{projectId}/runs/{id}/activity",
+      "actors": ["owner"],
+      "scope": "project",
+      "idempotency": "R",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "POLICY_STORE_UNAVAILABLE",
+        "login_unavailable"
+      ],
+      "status": 200,
+      "outputSchemaId": "urn:factory:session:RunActivity:1",
+      "noStore": true,
+      "outputDigest": "sha256:5e15895731eea122a4a96f3c07118fef75e2d755c3a16ef514296888257362c8"
+    },
+    {
       "operationId": "GetSettingsChallenge",
       "draft": true,
       "method": "GET",
@@ -6550,6 +6601,29 @@
       "status": 200,
       "outputSchemaId": "urn:factory:bootstrap:VersionsResponse:1",
       "outputDigest": "sha256:88cb9fa70bea52f2c86c7c5414cf3e62ac00fc870018d73ece105919b82a8963"
+    },
+    {
+      "operationId": "GetWatchAccess",
+      "method": "GET",
+      "path": "/v1/projects/{projectId}/watch-access",
+      "actors": ["owner"],
+      "scope": "project",
+      "idempotency": "R",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "POLICY_STORE_UNAVAILABLE",
+        "login_unavailable"
+      ],
+      "status": 200,
+      "inputSchemaId": "urn:factory:session:WatchAccessInput:1",
+      "outputSchemaId": "urn:factory:session:WatchAccess:1",
+      "noStore": true,
+      "inputDigest": "sha256:b5b8c9afd1af61e15eb0a69a3d539b84215d4fa942ac5d7541191ede2de93e71",
+      "outputDigest": "sha256:17f8bf3a988660adc074e7c6ade70615cf606dc8937c204892b91eb07021fbb7"
     },
     {
       "operationId": "GetWorkContext",
@@ -6653,6 +6727,27 @@
       "status": 200,
       "outputSchemaId": "urn:factory:work:WorkStatus:1",
       "outputDigest": "sha256:1b8d9649f1bd9aa499287b3d5540126fb82c7a9497805aeb110c974f3d1877cd"
+    },
+    {
+      "operationId": "GetWorkTiming",
+      "method": "GET",
+      "path": "/v1/projects/{projectId}/work/{id}/timing",
+      "actors": ["owner"],
+      "scope": "project",
+      "idempotency": "R",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "POLICY_STORE_UNAVAILABLE",
+        "login_unavailable"
+      ],
+      "status": 200,
+      "outputSchemaId": "urn:factory:work:WorkTiming:1",
+      "noStore": true,
+      "outputDigest": "sha256:4282762ef62972a83b7703746559383c8bdeebc0bdf005b71beff4c4ab1346b5"
     },
     {
       "operationId": "HumanReport",

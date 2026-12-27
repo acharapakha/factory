@@ -1,0 +1,67 @@
+{
+  "silence": {
+    "projectId": "proj-1",
+    "runId": "run-1",
+    "attemptId": "attempt-1",
+    "generation": 1,
+    "phase": "in_turn",
+    "turn": 1,
+    "role": "reviewer",
+    "startedAt": "2026-01-02T03:04:05.000Z",
+    "freshness": "running",
+    "rows": []
+  },
+  "gap": {
+    "projectId": "proj-1",
+    "runId": "run-1",
+    "attemptId": "attempt-1",
+    "generation": 1,
+    "phase": "in_turn",
+    "turn": 1,
+    "role": "reviewer",
+    "startedAt": "2026-01-02T03:04:05.000Z",
+    "freshness": "running",
+    "rows": [
+      {
+        "sequence": 1,
+        "elapsedMs": 0,
+        "turn": 1,
+        "role": "reviewer",
+        "phase": "turn",
+        "tool": null,
+        "status": "working",
+        "callCount": 0
+      },
+      {
+        "sequence": 3,
+        "elapsedMs": 3200,
+        "turn": 1,
+        "role": "reviewer",
+        "phase": "tool",
+        "tool": "read_file",
+        "status": "finished",
+        "callCount": 1
+      }
+    ]
+  },
+  "replacement": {
+    "projectId": "proj-1",
+    "runId": "run-1",
+    "attemptId": "attempt-2",
+    "generation": 2,
+    "phase": "provisioning",
+    "turn": null,
+    "role": null,
+    "startedAt": null,
+    "freshness": "absent",
+    "rows": []
+  },
+  "denial": {
+    "type": "urn:factory:problem:access_denied",
+    "title": "Access denied",
+    "code": "access_denied",
+    "status": 404,
+    "retryable": false,
+    "correlationId": "corr-1"
+  }
+}

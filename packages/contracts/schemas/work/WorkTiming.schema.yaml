@@ -1,0 +1,41 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:work:WorkTiming:1
+title: WorkTiming
+description: >-
+  Elapsed time for one item. The buckets divide totalMs without overlap. Model time is estimated.
+  Other includes time that cannot be attributed. When coverage is none, no timing was recorded.
+type: object
+additionalProperties: false
+required:
+  [
+    projectId,
+    itemId,
+    totalMs,
+    slotMs,
+    approvalMs,
+    preparationMs,
+    modelMs,
+    toolMs,
+    ciMs,
+    otherMs,
+    toolCalls,
+    coverage,
+    gaps,
+  ]
+properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
+  itemId: { $ref: "urn:factory:common:ItemId:1" }
+  totalMs: { type: integer, minimum: 0, maximum: 9007199254740991 }
+  slotMs: { type: integer, minimum: 0, maximum: 9007199254740991 }
+  approvalMs: { type: integer, minimum: 0, maximum: 9007199254740991 }
+  preparationMs: { type: integer, minimum: 0, maximum: 9007199254740991 }
+  modelMs: { type: integer, minimum: 0, maximum: 9007199254740991 }
+  toolMs: { type: integer, minimum: 0, maximum: 9007199254740991 }
+  ciMs: { type: integer, minimum: 0, maximum: 9007199254740991 }
+  otherMs: { type: integer, minimum: 0, maximum: 9007199254740991 }
+  toolCalls: { type: integer, minimum: 0, maximum: 9007199254740991 }
+  coverage: { type: string, enum: [none, partial, complete] }
+  gaps:
+    type: array
+    uniqueItems: true
+    items: { type: string, enum: [clock, missing_sample, incomplete, conflict, ambiguous_lineage] }

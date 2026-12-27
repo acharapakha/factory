@@ -1,0 +1,17 @@
+{
+  "value": {
+    "projectId": "proj-1",
+    "itemId": "item-1",
+    "totalMs": 12000,
+    "slotMs": 0,
+    "approvalMs": 0,
+    "preparationMs": 0,
+    "modelMs": 0,
+    "toolMs": 0,
+    "ciMs": 0,
+    "otherMs": 12000,
+    "toolCalls": 0,
+    "coverage": "none",
+    "gaps": []
+  }
+}

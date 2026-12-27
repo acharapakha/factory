@@ -1,0 +1,17 @@
+{
+  "value": {
+    "projectId": "proj-1",
+    "itemId": "item-1",
+    "totalMs": 378000,
+    "slotMs": 12000,
+    "approvalMs": 40000,
+    "preparationMs": 16000,
+    "modelMs": 134000,
+    "toolMs": 65000,
+    "ciMs": 103000,
+    "otherMs": 8000,
+    "toolCalls": 21,
+    "coverage": "complete",
+    "gaps": []
+  }
+}

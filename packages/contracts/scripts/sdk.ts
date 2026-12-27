@@ -154,6 +154,8 @@ export function renderSdk(rows: readonly Operation[], schemas: readonly Authored
         if (input === "InstanceSettingsExplainRequest")
           bindings.push("result.key === filters.key", "result.member === filters.member");
         if (o.path.endsWith("/work/{id}/conversation")) bindings.push("result.runId === filters.runId");
+        if (input === "WatchAccessInput")
+          for (const { name } of fields) bindings.push(`result.${name} === query.get("${name}")`);
         setup = `const query = new URLSearchParams();
           for (const [name, value] of Object.entries(filters)) {
             if (value !== undefined) query.set(name, String(value));

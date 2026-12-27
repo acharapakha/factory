@@ -255,6 +255,7 @@ export const operations = [
     path: "/v1/projects/{projectId}/runs/{id}/attach",
     scope: "project",
     status: 200,
+    noStore: true,
     input: null,
   },
   {
@@ -402,6 +403,15 @@ export const operations = [
     input: null,
   },
   {
+    operationId: "GetRunActivity",
+    method: "GET",
+    path: "/v1/projects/{projectId}/runs/{id}/activity",
+    scope: "project",
+    status: 200,
+    noStore: true,
+    input: null,
+  },
+  {
     operationId: "GetSettingsChallenge",
     method: "GET",
     path: "/v1/projects/{projectId}/settings/challenges/{challengeId}",
@@ -430,6 +440,23 @@ export const operations = [
     },
   },
   { operationId: "GetVersions", method: "GET", path: "/versions", scope: "bootstrap", status: 200, input: null },
+  {
+    operationId: "GetWatchAccess",
+    method: "GET",
+    path: "/v1/projects/{projectId}/watch-access",
+    scope: "project",
+    status: 200,
+    noStore: true,
+    input: {
+      kind: "fields",
+      schemaId: "urn:factory:session:WatchAccessInput:1",
+      fields: [
+        { name: "runId", in: "query", integer: false },
+        { name: "viewerId", in: "query", integer: false },
+        { name: "state", in: "query", integer: false },
+      ],
+    },
+  },
   {
     operationId: "GetWorkContext",
     method: "GET",
@@ -468,6 +495,15 @@ export const operations = [
     path: "/v1/projects/{projectId}/work/{id}",
     scope: "project",
     status: 200,
+    input: null,
+  },
+  {
+    operationId: "GetWorkTiming",
+    method: "GET",
+    path: "/v1/projects/{projectId}/work/{id}/timing",
+    scope: "project",
+    status: 200,
+    noStore: true,
     input: null,
   },
   {

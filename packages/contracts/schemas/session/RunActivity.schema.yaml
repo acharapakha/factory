@@ -1,0 +1,27 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:session:RunActivity:1
+title: RunActivity
+description: >-
+  The run's stored phase and the latest observations of its current turn, oldest first.
+  Before and between turns there are no rows. A stale producer can resume with newer observations.
+type: object
+additionalProperties: false
+required: [projectId, runId, attemptId, generation, phase, turn, role, startedAt, freshness, rows]
+properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
+  runId: { $ref: "urn:factory:common:RunId:1" }
+  attemptId: { $ref: "urn:factory:common:AttemptId:1" }
+  generation: { type: integer, minimum: 0, maximum: 9007199254740991 }
+  phase: { $ref: "urn:factory:work:RunPhase:1" }
+  turn: { type: [integer, "null"], minimum: 0, maximum: 9007199254740991 }
+  role: { type: [string, "null"], enum: [writer, reviewer, null] }
+  startedAt:
+    description: When execution of this turn began, if known.
+    type: [string, "null"]
+    format: date-time
+    pattern: ^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$
+  freshness: { type: string, enum: [absent, running, stale, finished] }
+  rows:
+    type: array
+    maxItems: 200
+    items: { $ref: "urn:factory:session:ActivityRow:1" }

@@ -31,14 +31,17 @@ enum:
   - GetInboxEntry
   - GetLeaseQueuePosition
   - GetProjectCapabilities
+  - GetRunActivity
   - GetSettingsChallenge
   - GetSpend
   - GetTicketQueue
+  - GetWatchAccess
   - GetWorkContext
   - GetWorkProgress
   - GetWorkReason
   - GetWorkReview
   - GetWorkStatus
+  - GetWorkTiming
   - HumanReport
   - IssueApprovalChallenge
   - IssueSettingsChallenge

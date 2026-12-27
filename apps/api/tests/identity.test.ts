@@ -27,7 +27,7 @@ async function open(t: TestContext, bodyTimeout = 200) {
     const { clientAuth, retire } = sessions();
     const server = await startHttp(
       { host: "127.0.0.1", port: 0, loginTimeout: 250, bodyTimeout: ${bodyTimeout}, clientAuth },
-      [["RetireResource", retire]],
+      [["RetireResource", retire], ["GetWatchAccess", (_, input) => input]],
     );
     process.send("http://127.0.0.1:" + server.address().port);
   `,
@@ -72,6 +72,18 @@ async function expectProblem(response: Response, status: number, code: string, r
   assert.equal(body.retryable, retryable);
   return body;
 }
+
+test("the watch read cannot be cached and accepts just one viewer", { timeout: PROGRAM_LIMIT_MS }, async (t) => {
+  const { base } = await open(t);
+  const filters = { runId: "run-1", viewerId: "12345678-1234-4321-8123-123456789abc", state: "opening" };
+  const url = `${base}/v1/projects/project-1/watch-access?${new URLSearchParams(filters)}`;
+  const headers = { authorization: "Bearer synthetic-alice" };
+  const read = await fetch(url, { headers });
+  assert.equal(read.status, 200);
+  assert.equal(read.headers.get("cache-control"), "no-store");
+  assert.deepEqual(await read.json(), filters);
+  await expectProblem(await fetch(`${url}&viewerId=${filters.viewerId}`, { headers }), 400, "invalid_request");
+});
 
 test("login precedes version, and version precedes target and input", { timeout: PROGRAM_LIMIT_MS }, async (t) => {
   const { base, observed, send } = await open(t);

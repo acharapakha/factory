@@ -276,6 +276,7 @@ export async function startHttp(
     if (!segments) return problem(request, response, "invalid_request");
     const route = match(request.method ?? "", segments);
     if (!route) return problem(request, response, "access_denied");
+    if ("noStore" in route && route.noStore) response.setHeader("Cache-Control", "no-store");
     const params = Object.fromEntries(route.parameters.map(({ name, index }) => [name, segments[index] ?? ""]));
     if (!Object.values(params).every(validateId)) return problem(request, response, "invalid_request");
 

@@ -1,0 +1,11 @@
+{
+  "value": {
+    "projectId": "proj-1",
+    "runId": "run-1",
+    "attemptId": "attempt-1",
+    "generation": 1,
+    "viewerId": "12345678-1234-4321-8123-123456789abc",
+    "state": "opening",
+    "available": true
+  }
+}

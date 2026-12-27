@@ -1,0 +1,11 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:session:WatchAccessInput:1
+title: WatchAccessInput
+description: The viewer reports its own state when checking access. Its random ID confers no authority.
+type: object
+additionalProperties: false
+required: [runId, viewerId, state]
+properties:
+  runId: { $ref: "urn:factory:common:RunId:1" }
+  viewerId: { type: string, format: uuid }
+  state: { type: string, enum: [opening, opened, closed] }
