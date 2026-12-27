@@ -110,6 +110,14 @@ export function freezeUpdate(at: Places, projects: readonly string[]) {
   writePrivate(file, JSON.stringify({ kind: "update", since: new Date().toISOString(), projects }));
 }
 
+/** The set of the update under way. Without a drain, the start that closes admission freezes its own. */
+export function updateSet(at: Places, projects: readonly string[]) {
+  const set = frozen(holdFile(at))?.projects;
+  if (set) return set;
+  freezeUpdate(at, projects);
+  return projects;
+}
+
 export function clearAdditionHold(at: Places) {
   const file = holdFile(at);
   if (readHold(file)) rmSync(file);

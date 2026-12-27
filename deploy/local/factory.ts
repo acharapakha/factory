@@ -41,6 +41,7 @@ import {
   requireClear,
   restartRequested,
   selected,
+  updateSet,
   watchIncident,
 } from "./maintenance.ts";
 import { readProjects } from "./projects.ts";
@@ -1168,7 +1169,12 @@ export async function up(
     }
   };
   const jobs = programs(at, stack, machine, env, { stackRuns: state === "up", ...logins }, projects);
-  const boot = launch(at.home, projects, jobs, binding, restored, rehearse, writePrivate, say, check, {
+  const updates = () =>
+    updateSet(
+      at,
+      projects.map((p) => p.projectId),
+    );
+  const boot = launch(at.home, projects, jobs, binding, restored, rehearse, writePrivate, say, check, updates, {
     afterUpdate,
     managed: !!choice.pair,
   });

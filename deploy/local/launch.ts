@@ -13,6 +13,8 @@ const CONFIRM_MS = 30_000;
 const lifecycles = ["active", "archived", "provisioning", "provisioning_failed", "suspended"] as const;
 type Stored = { readonly lifecycle: (typeof lifecycles)[number]; readonly step?: string };
 
+const stopped = (state: Stored["lifecycle"] | undefined) => state === "archived" || state === "suspended";
+
 /** The operator checks owner access to every project and never returns a partial list. */
 export function inventory(
   { command: [file, ...args], cwd, env }: Program,
@@ -62,6 +64,8 @@ export function launch(
   write: (path: string, text: string) => void,
   say: (line: string) => void,
   check: (projects: readonly LocalProject[]) => void,
+  /** Holds additions until admission is open again, and names the projects of the update. */
+  updateSet: () => readonly string[],
   { afterUpdate, managed }: { readonly afterUpdate: boolean; readonly managed: boolean },
 ) {
   const bootId = randomUUID();
@@ -92,16 +96,19 @@ export function launch(
   let selected = restored ?? projects;
   /** Projects that should serve after this start. Admission stays closed unless every one of them can. */
   let expected = selected.length;
+  /** Projects of the update without a project file. */
+  let lost: readonly string[] = [];
+  let states = new Map<string, Stored>();
   let reopened = false;
   const setup: ProgramStage = async () => {
-    const states = await inventory(rehearse(jobs.inventory));
+    states = await inventory(rehearse(jobs.inventory));
     for (const [id, { lifecycle }] of states)
       if (lifecycle === "active" && !projects.some((p) => p.projectId === id))
         say(`Project ${id} has no project file. It cannot start tickets.`);
     selected = projects.filter((p) => {
       if (several) say(`${p.label}: ${p.projectId}`);
       const state = states.get(p.projectId)?.lifecycle;
-      if (state !== "archived" && state !== "suspended") return true;
+      if (!stopped(state)) return true;
       idle.add(p.projectId);
       say(`Project ${p.projectId} is ${state}. Skipping setup.`);
       return false;
@@ -132,7 +139,13 @@ export function launch(
     served = selected.map((p) => p.projectId);
     publish([]);
     const api = jobs.api(selected, recoveryOnly);
-    const start = afterUpdate && selected.length ? [rehearse(jobs.close(selected))] : [];
+    const start: Program[] = [];
+    if (afterUpdate && selected.length) {
+      lost = updateSet().filter(
+        (id) => !projects.some((p) => p.projectId === id) && !stopped(states.get(id)?.lifecycle),
+      );
+      start.push(rehearse(jobs.close(selected)));
+    }
     start.push(rehearse({ ...api, env: { ...api.env, FACTORY_BOOT_ID: bootId, FACTORY_READINESS_FILE: file } }));
     if (!selected[0]) return start;
     start.push(...jobs.board(selected[0]).map(rehearse));
@@ -210,7 +223,8 @@ export function launch(
   };
   // One gate covers the installation. If a project cannot serve yet, the owner reopens admission after the repair.
   const reopen: ProgramStage = () => {
-    if (!expected || ready.length !== expected) return [];
+    if (lost.length) say(`Projects of the update without a project file: ${lost.join(", ")}.`);
+    if (!expected || ready.length !== expected || lost.length) return [];
     reopened = true;
     return [rehearse(jobs.reopen(selected))];
   };
