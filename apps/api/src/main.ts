@@ -24,10 +24,14 @@ function stopCause(error: unknown): string {
 const args = process.argv.slice(2);
 try {
   if (args[0] === "project") await project(args.slice(1));
-  else if (args.length) await operator(args);
+  else if (args[0] === "incident") {
+    const { incidentCommand } = await import("./bindings/incident.ts");
+    await incidentCommand(args.slice(1), process.env);
+  } else if (args.length) await operator(args);
   else await serve(process.env);
 } catch (error) {
-  process.stderr.write(args.length ? `${operatorError(error)}\n` : `API stopped.${stopCause(error)}\n`);
+  if (args[0] === "incident") process.stderr.write("Incident confirmation refused.\n");
+  else process.stderr.write(args.length ? `${operatorError(error)}\n` : `API stopped.${stopCause(error)}\n`);
   // Not by exit code alone: what was opened before the failure would keep the process alive.
   process.exit(1);
 }

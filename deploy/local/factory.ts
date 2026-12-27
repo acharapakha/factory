@@ -25,7 +25,7 @@ import { readProfiles, type WorkerProfiles } from "../../packages/features/proje
 import { mapping, readProjectYaml } from "../../packages/features/projects/src/project-yaml.ts";
 import { criticalPathsOf, passthroughOf } from "../../packages/features/projects/src/switches.ts";
 import { parseAccountEmails } from "../../packages/features/session/src/activities/host/accounts.ts";
-import { acceptPause, cancelResume, restartRequested, selected } from "./maintenance.ts";
+import { acceptPause, cancelResume, requireClear, restartRequested, selected, watchIncident } from "./maintenance.ts";
 import { installation, localReport, startup } from "./recovery.ts";
 import { type Program, supervise } from "./supervisor.ts";
 
@@ -917,7 +917,11 @@ export async function up(
   at = choice.at;
   env = choice.env;
   const temporary = kind === "maintenance";
-  const continueStartup = () => !temporary || (!!choice.pair && restartRequested(at, choice.pair));
+  const continueStartup = () => {
+    const requested = !temporary || (!!choice.pair && restartRequested(at, choice.pair));
+    requireClear(at);
+    return requested;
+  };
   if (!continueStartup()) return;
   // A crash can leave a request behind after acknowledging a pause but before finishing teardown.
   if (temporary && (!existsSync(at.running) || readFileSync(at.running, "utf8") !== "[]"))
@@ -934,6 +938,7 @@ export async function up(
   const binding = installation(at, config, env, { machine, commit }, own.host, PROXY_IMAGE, writePrivate, unchanged);
   if (resume) await binding.check(state === "up");
   else if (choice.pair) binding.checkStack(state === "up");
+  if (!continueStartup()) return;
   prepare(at, stack);
   const { token, boardToken } = await startLogins(at, env, say, !resume);
 
@@ -964,6 +969,7 @@ export async function up(
     publish();
   };
   let ready = false;
+  const endWatch = watchIncident(at, ownerStop);
   try {
     publish();
     await supervise({
@@ -1004,7 +1010,9 @@ export async function up(
     });
     if (afterUpdate && !ready) throw new Error("Startup after the update was interrupted.");
     say("The factory is stopped.");
+    requireClear(at);
   } finally {
+    endWatch();
     for (const signal of signals) process.off(signal, ownerStop);
     // A restart request that could not be removed must never count as a clean pause.
     if (!cancellationFailed) writePrivate(at.running, "[]");

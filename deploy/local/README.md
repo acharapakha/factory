@@ -214,6 +214,18 @@ The private `maintenance/selection.json` in the factory home selects the data fo
 
 Both commands pass `FACTORY_DATA_ROOT`, `FACTORY_POSTGRES_VOLUME` and `COMPOSE_FILE` to the offline program. Keep it in the foreground and keep its helpers in the same process group. On interruption the launcher waits for the group to stop before releasing the lock. The helper supplies no archive format or verification.
 
+## Stop for a suspected secret
+
+From the installed checkout run `node deploy/local/incident.ts stop PROJECT DETECTION ENTRY...` with lowercase UUIDs. Supply the project, a fresh detection ID and the affected entry IDs. Use `empty` in place of the entries if there are none. **Never supply the value, a log line or a description.** Keep the detection ID for the owner.
+
+The command records the incident outside project data before it waits for the launcher to stop. It needs no login, network service or database. It cancels pending restarts and stops the local Compose stack, including a stack running before the launcher started. If it reports that starts are blocked but cannot verify shutdown, check the remaining programs and Docker. Repeat the stop with the same IDs. Keep the private register in `maintenance/register.json` (or `incident.json` before adopting maintenance).
+
+Only the owner can answer in a terminal, with their own `FACTORY_TOKEN`. These commands start only the existing Postgres service for ownership and challenge checks and stop it again. A missing database leaves the installation blocked. Each question expires after five minutes.
+
+- For a false alarm run `node deploy/local/incident.ts false-positive DETECTION`. After the last false alarm is cleared, start manually.
+- Otherwise revoke the credential at its issuer. Run `node deploy/local/incident.ts rotation DETECTION TIME REFERENCE` with the UTC time in `YYYY-MM-DDTHH:mm:ss.sssZ` form and a UUID pointing to the evidence. Only the digest of that pair goes into the register. Both this and the false alarm command ask for the approval code, or for `yes` with `approvalCode: false`.
+- Check a single removal target with `node deploy/local/incident.ts confirm DETECTION ENTRY`, or use `empty` for an explicitly empty set. This always requires an authenticator code. This check changes no entries and grants no reusable approval. A real incident stays blocked pending remediation.
+
 ## When something changed while a ticket is open
 
 A ticket keeps the versions it started with. Claude updates itself, so a start can find another one. The factory then starts anyway, and the line `Open tickets keep what they started with …` says what is different and how to go back.

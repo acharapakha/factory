@@ -21,7 +21,7 @@ import {
   readStack,
   type Stack,
 } from "./factory.ts";
-import { offline, selected } from "./maintenance.ts";
+import { offline, requireClear, selected } from "./maintenance.ts";
 import { verifiedStorage } from "./recovery.ts";
 
 const run = promisify(execFile);
@@ -134,10 +134,13 @@ export async function waitForUpdate(
   projects: readonly string[],
   inspect: () => Promise<string[]>,
   withinMs = hour,
+  home?: Places,
 ) {
   const end = Date.now() + withinMs;
+  if (home) requireClear(home);
   let gates = owner ? await change(owner, projects, true) : [];
   for (;;) {
+    if (home) requireClear(home);
     const active = gates.flatMap((gate) => gate.activeItemIds);
     let pending = active.length ? active : await inspect();
     if (!pending.length && owner) {
@@ -150,7 +153,10 @@ export async function waitForUpdate(
       }
       pending = gates.flatMap((gate) => gate.activeItemIds);
     }
-    if (!pending.length) return;
+    if (!pending.length) {
+      if (home) requireClear(home);
+      return;
+    }
     const remaining = end - Date.now();
     if (remaining <= 0) throw new Refused(`Update timed out. Still waiting for ${pending.join(", ")}.`);
     console.error(`Waiting for ${pending.join(", ")}.`);
@@ -181,12 +187,15 @@ async function main(env: NodeJS.ProcessEnv) {
   const projects = servedProjects(home, env);
   let owner: Owner | undefined;
   if (action === "abort" || action === "drain") {
+    requireClear(home);
     owner = { baseUrl: `http://127.0.0.1:${addresses(env).api}`, token: env.FACTORY_TOKEN ?? "" };
     const { authorizedChoices } = await createClient(owner).getCapabilities(call);
     if (authorizedChoices.length !== projects.length || !authorizedChoices.every((id) => projects.includes(id)))
       throw new Refused("The owner's visible projects differ from FACTORY_PROJECTS.");
     if (action === "abort") {
+      requireClear(home);
       await reopen(owner, projects);
+      requireClear(home);
       console.log("Admission is open.");
       return;
     }
@@ -216,6 +225,7 @@ async function main(env: NodeJS.ProcessEnv) {
       return blockers(at, stack, projects);
     },
     action === "stopped" ? 0 : hour,
+    home,
   );
 }
 

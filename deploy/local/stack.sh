@@ -12,6 +12,9 @@ esac
 shift
 [[ ${COMPOSE_PROJECT_NAME-unset} != "" ]] || fail "empty COMPOSE_PROJECT_NAME"
 command -v docker >/dev/null || fail "the docker program is not installed"
+if [[ $cmd == up ]]; then
+  node maintenance.ts check-incident || fail "check the incident register"
+fi
 unreadable="Docker Compose can't read the stack's settings. Its message is above."
 # An overlay's name can hide an empty project name from an env file.
 if [[ -f .env || -n ${COMPOSE_ENV_FILES:-} ]]; then docker compose -f compose.yaml config -q || fail "$unreadable"; fi
@@ -75,7 +78,14 @@ is_job() {
 start() {
   docker compose up "$@" &
   pid=$!
-  if ! wait "$pid"; then
+  local status=0
+  wait "$pid" || status=$?
+  pid=
+  if ! node maintenance.ts check-incident; then
+    docker compose down --remove-orphans
+    fail "check the incident register"
+  fi
+  if (( status != 0 )); then
     docker compose ps -a --format '{{.Service}}|{{.State}}|{{.ExitCode}}|{{.Health}}' |
       while IFS='|' read -r service state code health; do
         if is_job "$service"; then
@@ -87,7 +97,6 @@ start() {
       done
     fail "startup failed for $project. See pnpm stack:logs"
   fi
-  pid=
 }
 
 case "$cmd" in
