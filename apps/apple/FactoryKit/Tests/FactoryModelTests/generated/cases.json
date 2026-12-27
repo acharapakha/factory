@@ -48,7 +48,7 @@
     }
    },
    "now": "A check on the pull request failed.",
-   "next": "somebody has to run the failed check again at the code host. The factory waits for a new run to begin. Without one, nothing is merged and the item ends. The change is merged when all checks are green.",
+   "next": "you can rerun the check at the code host. The factory waits for a new run to begin. If the check still fails, the factory may send the change back to the agent. A new commit needs your approval.",
    "offers": [
     "cancel"
    ]
@@ -65,7 +65,7 @@
     "waitUntil": "2030-01-02T13:30:00.000Z"
    },
    "now": "A check on the pull request failed.",
-   "next": "somebody has to run the failed check again at the code host. The factory waits until 2030-01-02 13:30 UTC for a new run to begin. Without one, nothing is merged and the item ends. The change is merged when all checks are green.",
+   "next": "you can rerun the check at the code host. The factory waits until 2030-01-02 13:30 UTC for a new run to begin. If the check still fails, the factory may send the change back to the agent. A new commit needs your approval.",
    "offers": [
     "cancel"
    ]
@@ -81,7 +81,7 @@
     }
    },
    "now": "A check on the pull request failed: unit, linux.",
-   "next": "somebody has to run the failed check again at the code host. The factory waits for a new run to begin. Without one, nothing is merged and the item ends. The change is merged when all checks are green.",
+   "next": "you can rerun the check at the code host. The factory waits for a new run to begin. If the check still fails, the factory may send the change back to the agent. A new commit needs your approval.",
    "offers": [
     "cancel"
    ]
@@ -98,7 +98,7 @@
     "waitUntil": "2030-01-02T13:30:00.000Z"
    },
    "now": "A check on the pull request failed: unit, linux.",
-   "next": "somebody has to run the failed check again at the code host. The factory waits until 2030-01-02 13:30 UTC for a new run to begin. Without one, nothing is merged and the item ends. The change is merged when all checks are green.",
+   "next": "you can rerun the check at the code host. The factory waits until 2030-01-02 13:30 UTC for a new run to begin. If the check still fails, the factory may send the change back to the agent. A new commit needs your approval.",
    "offers": [
     "cancel"
    ]
@@ -540,7 +540,7 @@
     ]
    },
    "now": "The step for the change is under way. What its agent does is unknown.",
-   "next": "the factory checks the change and asks for an approval. Nobody has to do anything now.",
+   "next": "Unknown.",
    "offers": []
   },
   {
@@ -717,7 +717,7 @@
     ]
    },
    "now": "The step for the validation of the change is under way. What its agent does is unknown.",
-   "next": "an approval is asked for, or the change is fixed first. Nobody has to do anything now.",
+   "next": "Unknown.",
    "offers": []
   },
   {
@@ -894,7 +894,7 @@
     ]
    },
    "now": "The step for the review of the change is under way. What its agent does is unknown.",
-   "next": "an approval is asked for, whatever the review says. Nobody has to do anything now.",
+   "next": "Unknown.",
    "offers": []
   },
   {
@@ -1071,7 +1071,7 @@
     ]
    },
    "now": "The step for the step \"measure\" is under way. What its agent does is unknown.",
-   "next": "what follows depends on the result. Nobody has to do anything now.",
+   "next": "Unknown.",
    "offers": []
   },
   {
@@ -1261,7 +1261,7 @@
     }
    },
    "now": "A check on the pull request failed.",
-   "next": "somebody has to run the failed check again at the code host. The factory waits for a new run to begin. Without one, nothing is merged and the item ends. The change is merged when all checks are green.",
+   "next": "you can rerun the check at the code host. The factory waits for a new run to begin. If the check still fails, the factory may send the change back to the agent. A new commit needs your approval.",
    "offers": [
     "cancel"
    ]
@@ -1278,7 +1278,7 @@
     "waitUntil": "2030-01-02T13:30:00.000Z"
    },
    "now": "A check on the pull request failed.",
-   "next": "somebody has to run the failed check again at the code host. The factory waits until 2030-01-02 13:30 UTC for a new run to begin. Without one, nothing is merged and the item ends. The change is merged when all checks are green.",
+   "next": "you can rerun the check at the code host. The factory waits until 2030-01-02 13:30 UTC for a new run to begin. If the check still fails, the factory may send the change back to the agent. A new commit needs your approval.",
    "offers": [
     "cancel"
    ]
@@ -1294,7 +1294,7 @@
     }
    },
    "now": "A check on the pull request failed: unit, linux.",
-   "next": "somebody has to run the failed check again at the code host. The factory waits for a new run to begin. Without one, nothing is merged and the item ends. The change is merged when all checks are green.",
+   "next": "you can rerun the check at the code host. The factory waits for a new run to begin. If the check still fails, the factory may send the change back to the agent. A new commit needs your approval.",
    "offers": [
     "cancel"
    ]
@@ -1311,7 +1311,7 @@
     "waitUntil": "2030-01-02T13:30:00.000Z"
    },
    "now": "A check on the pull request failed: unit, linux.",
-   "next": "somebody has to run the failed check again at the code host. The factory waits until 2030-01-02 13:30 UTC for a new run to begin. Without one, nothing is merged and the item ends. The change is merged when all checks are green.",
+   "next": "you can rerun the check at the code host. The factory waits until 2030-01-02 13:30 UTC for a new run to begin. If the check still fails, the factory may send the change back to the agent. A new commit needs your approval.",
    "offers": [
     "cancel"
    ]
@@ -1753,7 +1753,7 @@
     ]
    },
    "now": "The step for the change is under way. What its agent does is unknown.",
-   "next": "the factory checks the change and asks for an approval.",
+   "next": "Unknown.",
    "offers": []
   },
   {
@@ -1930,7 +1930,7 @@
     ]
    },
    "now": "The step for the validation of the change is under way. What its agent does is unknown.",
-   "next": "an approval is asked for, or the change is fixed first.",
+   "next": "Unknown.",
    "offers": []
   },
   {
@@ -2107,7 +2107,7 @@
     ]
    },
    "now": "The step for the review of the change is under way. What its agent does is unknown.",
-   "next": "an approval is asked for, whatever the review says.",
+   "next": "Unknown.",
    "offers": []
   },
   {
@@ -2284,7 +2284,7 @@
     ]
    },
    "now": "The step for the step \"measure\" is under way. What its agent does is unknown.",
-   "next": "what follows depends on the result.",
+   "next": "Unknown.",
    "offers": []
   },
   {
@@ -2429,6 +2429,46 @@
   },
   {
    "facts": {
+    "status": "failed",
+    "endReason": "something_new",
+    "openApprovals": 0
+   },
+   "now": "Failed. something_new",
+   "next": "nothing more happens with this item. A new start of the ticket makes a new one.",
+   "offers": []
+  },
+  {
+   "facts": {
+    "status": "failed",
+    "endReason": "something_new",
+    "openApprovals": null
+   },
+   "now": "Failed. something_new",
+   "next": "nothing more happens with this item. A new start of the ticket makes a new one.",
+   "offers": []
+  },
+  {
+   "facts": {
+    "status": "cancelled",
+    "endReason": "something_new",
+    "openApprovals": 0
+   },
+   "now": "Cancelled. something_new",
+   "next": "nothing more happens with this item. A new start of the ticket makes a new one.",
+   "offers": []
+  },
+  {
+   "facts": {
+    "status": "cancelled",
+    "endReason": "something_new",
+    "openApprovals": null
+   },
+   "now": "Cancelled. something_new",
+   "next": "nothing more happens with this item. A new start of the ticket makes a new one.",
+   "offers": []
+  },
+  {
+   "facts": {
     "status": "running",
     "stage": "implement",
     "openApprovals": 0,
@@ -2536,7 +2576,7 @@
     ]
    },
    "now": "The step for the change is under way. What its agent does is unknown.",
-   "next": "the factory checks the change and asks for an approval. Nobody has to do anything now.",
+   "next": "Unknown.",
    "offers": []
   },
   {
@@ -2552,7 +2592,7 @@
     ]
    },
    "now": "The step for the change is under way. What its agent does is unknown.",
-   "next": "the factory checks the change and asks for an approval. Nobody has to do anything now.",
+   "next": "Unknown.",
    "offers": []
   },
   {
@@ -2642,7 +2682,7 @@
     }
    },
    "now": "A check on the pull request failed: unit, lint.",
-   "next": "somebody has to run the failed check again at the code host. The factory waits for a new run to begin. Without one, nothing is merged and the item ends. The change is merged when all checks are green.",
+   "next": "you can rerun the check at the code host. The factory waits for a new run to begin. If the check still fails, the factory may send the change back to the agent. A new commit needs your approval.",
    "offers": [
     "cancel"
    ]
@@ -2658,11 +2698,37 @@
     },
     "waitUntil": "2030-01-02T11:30:00.000Z"
    },
-   "now": "A check on the pull request failed: unit.",
-   "next": "somebody has to run the failed check again at the code host. The factory waits until 2030-01-02 11:30 UTC for a new run to begin. Without one, nothing is merged and the item ends. The change is merged when all checks are green.",
-   "offers": [
-    "cancel"
-   ]
+   "now": "The time to wait for the checks or for the code host was over at 2030-01-02 11:30 UTC. Nothing newer is recorded.",
+   "next": "the item ends by itself. If it doesn't, somebody has to check that the factory's worker runs.",
+   "offers": []
+  },
+  {
+   "facts": {
+    "status": "running",
+    "stage": "implement",
+    "openApprovals": 0,
+    "waitsFor": {
+     "kind": "checks"
+    },
+    "waitUntil": "2030-01-02T11:30:00.000Z"
+   },
+   "now": "The time to wait for the checks or for the code host was over at 2030-01-02 11:30 UTC. Nothing newer is recorded.",
+   "next": "the item ends by itself. If it doesn't, somebody has to check that the factory's worker runs.",
+   "offers": []
+  },
+  {
+   "facts": {
+    "status": "running",
+    "stage": "implement",
+    "openApprovals": 1,
+    "waitsFor": {
+     "kind": "code_host"
+    },
+    "waitUntil": "2030-01-02T11:30:00.000Z"
+   },
+   "now": "The time to wait for the checks or for the code host was over at 2030-01-02 11:30 UTC. Nothing newer is recorded.",
+   "next": "the item ends by itself. If it doesn't, somebody has to check that the factory's worker runs.",
+   "offers": []
   },
   {
    "facts": {
@@ -2795,7 +2861,7 @@
     ]
    },
    "now": "The step for the change is under way. What its agent does is unknown.",
-   "next": "the factory checks the change and asks for an approval. Nobody has to do anything now.",
+   "next": "Unknown.",
    "offers": []
   },
   {
@@ -2829,7 +2895,63 @@
  "reasons": [
   {
    "code": "ci_wait_exhausted",
-   "text": "The time for the checks and the merge was over. Nothing was merged. (ci_wait_exhausted)"
+   "text": "Time ran out before the checks and merge finished. Check the pull request before starting the ticket again. (ci_wait_exhausted)"
+  },
+  {
+   "code": "ci_returns_exhausted",
+   "text": "Checks failed after the ticket used both returns. Review the open pull request and fix the remaining failure there. (ci_returns_exhausted)"
+  },
+  {
+   "code": "ci_return_unconfirmed",
+   "text": "The factory could not confirm whether it saved the failed check for the agent. Check the pull request and the worker before starting again. (ci_return_unconfirmed)"
+  },
+  {
+   "code": "ci_evidence_changed",
+   "text": "The factory could not match the failed check to the approved change. Check the latest commit and runs on the pull request. (ci_evidence_changed)"
+  },
+  {
+   "code": "ci_evidence_unsupported",
+   "text": "The factory could not identify a supported GitHub Actions failure. Review the failed checks on the pull request. (ci_evidence_unsupported)"
+  },
+  {
+   "code": "ci_joined_head_unsupported",
+   "text": "The failed commit includes a change to the target branch or differs from the agent's commit. Review the pull request and start again from the current target branch. (ci_joined_head_unsupported)"
+  },
+  {
+   "code": "ci_startup_failure",
+   "text": "The check could not start. Check the workflow configuration in GitHub Actions and run it again. (ci_startup_failure)"
+  },
+  {
+   "code": "ci_cancelled",
+   "text": "The check was cancelled. Look for a newer run or rerun the check on the pull request. (ci_cancelled)"
+  },
+  {
+   "code": "ci_timed_out",
+   "text": "The check ran out of time. Check the job log for a stalled step before running it again. (ci_timed_out)"
+  },
+  {
+   "code": "ci_base_failed",
+   "text": "The same job also failed on the base commit. Fix the failure on the target branch before starting the ticket again. (ci_base_failed)"
+  },
+  {
+   "code": "ci_base_unknown",
+   "text": "The factory could not verify that the same job passed on the base commit. Check the runs for that commit in GitHub Actions. (ci_base_unknown)"
+  },
+  {
+   "code": "ci_no_failed_step",
+   "text": "The job failed, but the factory could not identify a failed step. Review the job log in GitHub Actions. (ci_no_failed_step)"
+  },
+  {
+   "code": "ci_log_withheld",
+   "text": "The factory could not safely share the failed check's log with the agent. Review it in GitHub Actions and keep sensitive details out of the ticket. (ci_log_withheld)"
+  },
+  {
+   "code": "ci_log_unavailable",
+   "text": "The factory could not read the failed check's log. Check that the log is still available and the factory has access to GitHub Actions. (ci_log_unavailable)"
+  },
+  {
+   "code": "ci_dispatch_exhausted",
+   "text": "The factory used its last merge attempt. Nothing was merged. Check the pull request and the repository's merge rules. (ci_dispatch_exhausted)"
   },
   {
    "code": "ci_never_started",
@@ -2870,6 +2992,10 @@
   {
    "code": "base_moved",
    "text": "The target branch has moved since the work began, so the change no longer fits it. Nothing was merged. Start the ticket again. (base_moved)"
+  },
+  {
+   "code": "base_moved_after_push",
+   "text": "The target branch moved after a push. Nothing was merged. Review the pull request before starting the ticket again. (base_moved_after_push)"
   },
   {
    "code": "base_clash",
@@ -2946,6 +3072,18 @@
   {
    "code": "ship_not_planned",
    "text": "The change could not be planned for shipping. (ship_not_planned)"
+  },
+  {
+   "code": "non_fast_forward",
+   "text": "The correction would replace a commit the factory already pushed. Check the branch history and put the correction on top of the pushed commit. (non_fast_forward)"
+  },
+  {
+   "code": "pr_representation_changed",
+   "text": "The pull request changed or was closed after the factory pushed it. Review its status, commits and edits before starting the ticket again. (pr_representation_changed)"
+  },
+  {
+   "code": "unknown_pr",
+   "text": "The factory could not find the earlier pull request. Check that it still exists and that the factory can read it before starting the ticket again. (unknown_pr)"
   },
   {
    "code": "proposal_not_allowed",

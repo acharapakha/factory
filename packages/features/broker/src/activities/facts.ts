@@ -6,6 +6,7 @@ import {
   type EffectStepPlan,
   type StepScopeFacts,
   validateContract,
+  validateDigest,
 } from "@acharapakha/factory-contracts";
 import { digest, type JsonValue } from "@acharapakha/factory-contracts/digest";
 import {
@@ -46,6 +47,7 @@ export function listed(deps: BrokerDependencies, source: Pick<ShipSource, "repo"
 
 export function sourceProblem(deps: BrokerDependencies, source: ShipSource) {
   const { repo, branch, headRevision, baseBranch, baseRevision, mirror, expectedOldRevision, openPr } = source;
+  const previous = source.expectedPreviousRepresentationDigest;
   if (!listed(deps, source)) return "repository_not_allowed";
   if (
     branch === baseBranch ||
@@ -59,7 +61,8 @@ export function sourceProblem(deps: BrokerDependencies, source: ShipSource) {
     !GIT_OBJECT_ID.test(headRevision) ||
     !GIT_OBJECT_ID.test(baseRevision) ||
     (expectedOldRevision !== null && !GIT_OBJECT_ID.test(expectedOldRevision)) ||
-    (openPr !== null && (!Number.isSafeInteger(openPr) || openPr < 1))
+    (openPr !== null && (!Number.isSafeInteger(openPr) || openPr < 1)) ||
+    (openPr === null ? previous !== undefined : expectedOldRevision === null || !validateDigest(previous))
   )
     return "invalid_target";
   if (!mirror || !isAbsolute(mirror.path) || mirror.headSha !== headRevision) return "mirror_not_on_host";
@@ -97,13 +100,24 @@ function paths(
 
 const CHECK_STATUS = { green: "green", failed: "red", pending: "running", none: "missing" } as const;
 
+/** After a push the pull request can still name the old commit even though the branch proves the new one. */
+export function laggingHead({ action, facts, live }: Snapshot) {
+  return (
+    action === "update_pr" &&
+    facts.branchHead === facts.artifactRevision &&
+    live?.pr_state.status === "known" &&
+    live.pr_state.pr.headSha !== facts.branchHead
+  );
+}
+
 /**
  * Whether a fact the step depends on couldn't be read. That says nothing about the target: it is neither a change nor a
  * reason to refuse. Who sees the repository may stay unknown as it was when the owner approved. The jobs may be
  * unknown for a lasting reason. Whether that is still what the owner approved is decided with the other changes.
  */
-export function unread({ live, action }: Snapshot, planned: Snapshot) {
-  if (!live) return true;
+export function unread(current: Snapshot, planned: Snapshot) {
+  const { live, action } = current;
+  if (!live || laggingHead(current)) return true;
   const { repo_visibility, ref_state, headIncludesBase, pr_state, checks_on_head } = live;
   const needed = [
     repo_visibility,

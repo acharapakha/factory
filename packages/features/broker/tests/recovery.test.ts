@@ -370,6 +370,7 @@ test("a matching SHA on a different ref cannot satisfy an already-current push",
   await f.ready();
   f.remote.target = "refs/heads/other";
   assert.equal((await f.dispatch(f.request())).receiptState, "denied");
+  assert.equal(f.store.op.plan.steps[0]?.receipt.attempts, 0);
   assert.equal((await f.dispatch(f.request("pr"))).receiptState, "denied");
   assert.deepEqual(f.sends, []);
 });

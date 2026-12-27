@@ -2503,6 +2503,18 @@
       "major": 1,
       "digest": "sha256:3cb0e9bdd477cf61e8334355071984045bf98315602351d1a64d694085a352e5"
     },
+    "urn:factory:ship:AutomaticReturn:1": {
+      "family": "ship",
+      "name": "AutomaticReturn",
+      "major": 1,
+      "digest": "sha256:939ba8a05e300571f3aa653cd3e8e8945a18e3138ef83e370c53acf0ef16cd05"
+    },
+    "urn:factory:ship:AutomaticReturnRequest:1": {
+      "family": "ship",
+      "name": "AutomaticReturnRequest",
+      "major": 1,
+      "digest": "sha256:0949e8e0b0c7d92e90122c059fd17b12df2f345df0ad094a55e9dfa12d0e6b34"
+    },
     "urn:factory:ship:BaseJoin:1": {
       "family": "ship",
       "name": "BaseJoin",
@@ -3296,6 +3308,26 @@
       "authority": "policyDecision",
       "evidence": ["RevisionAccepted"],
       "failures": ["invalid_request", "IDEMPOTENCY_CONFLICT", "POLICY_STORE_UNAVAILABLE"],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "gate.returnCi.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "ship",
+      "callers": ["pipeline.WorkItemWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:ship:AutomaticReturnRequest:1",
+      "inputDigest": "sha256:0949e8e0b0c7d92e90122c059fd17b12df2f345df0ad094a55e9dfa12d0e6b34",
+      "output": ["urn:factory:ship:AutomaticReturn:1"],
+      "outputDigests": {
+        "urn:factory:ship:AutomaticReturn:1": "sha256:939ba8a05e300571f3aa653cd3e8e8945a18e3138ef83e370c53acf0ef16cd05"
+      },
+      "identity": "requestIdentity",
+      "authority": "workflowControl",
+      "evidence": ["AutomaticReturn"],
+      "failures": ["invalid_request", "access_denied", "IDEMPOTENCY_CONFLICT"],
       "lifecycle": "draft",
       "version": "1.0.0"
     },

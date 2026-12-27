@@ -299,8 +299,8 @@ interface Props {
   readonly now: number;
 }
 /** One item and its approval. The board says what still waits, and a request is shown only as long as it does. */
-export function ItemPage({ itemId, board, approvals: askedByKey, usage, fresh, now }: Props) {
-  const { card, step, cancel, mergedAs, open } = itemOf(board, itemId, now);
+export function ItemPage({ itemId, board, approvals: askedByKey, usage, fresh, now: live }: Props) {
+  const { card, step, cancel, mergedAs, open, now } = itemOf(board, itemId, live, fresh);
   const { approvals, allApprovals, projectId } = board;
   const name = card?.ticket ?? itemId;
   const heading = useRef<HTMLHeadingElement>(null);
@@ -351,7 +351,9 @@ export function ItemPage({ itemId, board, approvals: askedByKey, usage, fresh, n
         </h1>
         {card ? (
           <>
-            {card.says && <p>{card.says}</p>}
+            <p>{card.says}</p>
+            {card.next && (card.way !== "workflow_missing" || cancel) && <p>Next: {card.next}</p>}
+            {card.note && <p>{card.note}</p>}
             {card.way === "resume" && fresh && (
               <>
                 <p>To let it go on, run this in the factory's repository:</p>
@@ -360,13 +362,13 @@ export function ItemPage({ itemId, board, approvals: askedByKey, usage, fresh, n
             )}
             {cancel && fresh && (
               <>
-                <p>
-                  {card.way === "workflow_missing"
-                    ? "Only if you accept this risk, run this in the factory's repository."
-                    : card.way === "resume"
+                {card.way !== "workflow_missing" && (
+                  <p>
+                    {card.way === "resume"
                       ? "To end the item instead, at once and for good:"
                       : "To request cancellation, run this in the factory's repository."}
-                </p>
+                  </p>
+                )}
                 <Line command={cancel} />
               </>
             )}

@@ -119,6 +119,7 @@ async function change(
     if (protection.status !== "known" || protection.protected) return violation("poc_pr_to_protected_forbidden");
   }
   let marker: string;
+  let prHead: string | undefined;
   if (opening) {
     marker = operationMarker(req.operationId);
     const existing = await history(s, repo, head, base, marker);
@@ -131,17 +132,19 @@ async function change(
     if (
       pr.state !== "open" ||
       pr.merged ||
+      pr.draft ||
       pr.headRef !== head ||
-      pr.headSha !== expectedHeadSha ||
       pr.baseRef !== base ||
       pr.representationDigest !== req.expectedPreviousRepresentationDigest
     )
       return precondition("pr_representation_changed");
     marker = result.value.marker;
+    prHead = pr.headSha;
   }
   const live = await lookupBranchRef(s, head);
   if (live.state !== "present") return unreadable();
   if (live.sha !== expectedHeadSha) return precondition("head_sha_moved");
+  if (prHead !== undefined && prHead !== live.sha) return unreadable();
   const { title, body } = normalizePrText(req);
   const payload = { title, body: body + marker };
   const response = opening

@@ -91,10 +91,11 @@ extension ItemStatus {
     let parts = reason?.split(separator: ":", omittingEmptySubsequences: false).map(String.init) ?? []
     switch facts.waitsFor?.kind {
     case .known(.runSlot): return ("slot", .waiting, [:])
+    case .known(.checks) where isOver, .known(.codeHost) where isOver: break
     case .known(.checks) where parts.first == "ci_failed":
       let names = parts.dropFirst()
       values["names"] = names.joined(separator: ", ")
-      return ("checkFailed\(names.isEmpty ? "" : ".named")\(until)", isOver ? .stuck : .needsYou, values)
+      return ("checkFailed\(names.isEmpty ? "" : ".named")\(until)", .needsYou, values)
     case .known(.checks):
       let named = parts.dropFirst().joined(separator: ":")
       values["names"] = named

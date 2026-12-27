@@ -23,6 +23,35 @@ test("every reason an item can end with has words for the owner", () => {
   );
 });
 
+// Why: a newer factory may send a detail or a whole code that the clients have never seen.
+test("the terminal and board explain known beginnings and keep the full reason code", () => {
+  for (const [code, text] of [
+    ["ci_failed:unit:linux", "CI failed. Nothing was merged."],
+    ["dispatch_new", "The factory does not know whether a step of shipping was sent. Check the repository."],
+    ["operation_new", "A step of shipping was refused, or its result could not be proved. Check the repository."],
+    ["ship_plan_new", "The plan for shipping was not usable."],
+    ["plan_rejected_new:detail", "The plan for the work was not usable."],
+    ["route_to_new", "The plan leads to something that is not supported yet."],
+  ] as const) {
+    assert.equal(reasonText(code), `${text} (${code})`);
+    assert.equal(boardReasonText(code), reasonText(code));
+  }
+  for (const code of ["unknown_reason", "new:dispatch_new", "constructor"]) {
+    assert.equal(reasonText(code), code);
+    assert.equal(boardReasonText(code), code);
+  }
+});
+
+// A later pass may already have updated the pull request before the target branch moved.
+test("a move after a push tells the owner to review the pull request", () => {
+  const words = reasonText("base_moved_after_push");
+  assert.match(
+    words,
+    /moved after a push\. Nothing was merged\. Review the pull request before starting the ticket again\./,
+  );
+  assert.equal(boardReasonText("base_moved_after_push"), words);
+});
+
 // Why: the owner needs to know which part of the run the factory could not check.
 test("a journal outage explains the missing end of the last turn", () => {
   const words = reasonText("journal_unread");
@@ -39,6 +68,27 @@ test("the end of an item without a workflow has words, and names the operation t
   assert.equal(commandFor("p", "cancel", "i", "2", true), expected);
   assert.match(reasonText(`${WORKFLOW_END_UNPROVEN}:operation-1`), /may still.*repository.*operation-1/);
   assert.match(reasonText(`${GONE_WHILE_SHIPPING}:operation-1`), /may be merged.*operation-1/);
+});
+
+// Why: the source repeats these two texts, and an edit of only some copies would give the same cause different advice.
+test("details with the same cause share one text", () => {
+  // The sentence ends with its code, which differs.
+  const shared = (...details: string[]) =>
+    new Set(details.map((detail) => reasonText(`program_mismatch:${detail}`).replace(/ \([^()]*\)$/, ""))).size;
+  assert.equal(
+    shared(
+      "hook_ran",
+      "commands_or_skills_loaded",
+      "permission_mode_mismatch",
+      "tool_server_mismatch",
+      "tool_list_mismatch",
+    ),
+    1,
+  );
+  assert.equal(
+    shared("program_version_mismatch", "program_version_unknown", "host_tool_answered", "subagent_started"),
+    1,
+  );
 });
 
 // Why: each of these asks something else of the owner, and only the detail tells them apart.

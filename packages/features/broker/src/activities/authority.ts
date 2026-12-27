@@ -27,7 +27,7 @@ import {
   unreadForNow,
 } from "@acharapakha/factory-ports/code-host";
 import { redUntil } from "../stored-operation.ts";
-import { unread } from "./facts.ts";
+import { laggingHead, unread } from "./facts.ts";
 import { move, Refusal, receipt, required, step } from "./records.ts";
 import type { Attempt, BrokerAccess, BrokerApproval, BrokerOperation, Snapshot } from "./types.ts";
 
@@ -121,7 +121,6 @@ function targetFacts(op: BrokerOperation, planned: Snapshot, current: Snapshot):
   // An earlier push can land after its absence was proved. The host then refuses this one, and a probe adopts that one.
   const landed = receipt(op, planned.facts.stepId).attempts > 0 && facts.branchHead === source.headRevision;
   const head = action === "git_push" && !landed ? source.expectedOldRevision : source.headRevision;
-  const before = planned.live?.pr_state;
   // The merge moves the target branch and closes the pull request itself. The connector then sends nothing.
   const own = mergedBefore(op, planned, live);
   if (own !== false) return [own];
@@ -132,17 +131,17 @@ function targetFacts(op: BrokerOperation, planned: Snapshot, current: Snapshot):
     if (pr_state.status !== "known") return false;
     const { pr } = pr_state;
     const merge = action === "merge";
-    const text = merge ? planned.rendered?.digest : before?.status === "known" && before.pr.representationDigest;
+    const text = merge ? planned.rendered?.digest : source.expectedPreviousRepresentationDigest;
     return (
       pr.prNumber === (merge ? op.verifiedPrNumber : source.openPr) &&
       pr.state === "open" &&
       !pr.merged &&
-      !(merge && pr.draft) &&
+      !pr.draft &&
       pr.headRef === source.branch &&
-      pr.headSha === head &&
       pr.baseRef === source.baseBranch &&
       pr.baseSha === source.baseRevision &&
-      pr.representationDigest === text
+      pr.representationDigest === text &&
+      (laggingHead(current) ? null : pr.headSha === head)
     );
   };
   return [
@@ -214,7 +213,13 @@ export function awaitedChecks(op: BrokerOperation, { facts, live }: Snapshot): s
 /** Which checks of a merge failed, for the answer that denies it. */
 export function failedChecks({ facts, live }: Snapshot): string | undefined {
   const fact = live?.checks_on_head;
-  if (facts.action !== "merge" || fact?.status !== "known" || fact.checks.overall !== "failed") return undefined;
+  if (
+    facts.checks?.status !== "red" ||
+    facts.action !== "merge" ||
+    fact?.status !== "known" ||
+    fact.checks.overall !== "failed"
+  )
+    return undefined;
   return fact.checks.awaited ?? CI_FAILED;
 }
 
@@ -232,17 +237,19 @@ function changes(op: BrokerOperation, planned: Snapshot, current: Snapshot) {
 }
 
 /**
- * Whether a refused write may be asked for again under the same approval, and what for. The connector's own refusals
- * came before anything was sent. The host's refusal has no reason we could trust, so only awaited checks explain it.
+ * What the fresh read explains about a refusal. A final failure needs the same unchanged target, representation
+ * and audience as a wait. The host's refusal by itself says nothing about the checks.
  */
-export function waitAfterRefusal(op: BrokerOperation, planned: Snapshot, current: Snapshot, reason: string) {
-  if (targetChanged(op, planned, current)) return null;
-  if (unread(current, planned)) return HOST_UNREADABLE;
-  if (Object.values(changes(op, planned, current)).includes(false)) return null;
+export function afterRefusal(op: BrokerOperation, planned: Snapshot, current: Snapshot, reason: string) {
+  if (targetChanged(op, planned, current)) return {};
+  if (unread(current, planned)) return { awaited: HOST_UNREADABLE };
+  if (Object.values(changes(op, planned, current)).includes(false)) return {};
   const awaited = awaitedChecks(op, current);
-  if (awaited || reason === HOST_REFUSED_MERGE) return awaited;
-  if (reason === HOST_UNREADABLE) return reason;
-  return current.facts.checks?.status === "green" ? CI_PENDING : null;
+  if (awaited) return { awaited };
+  if (failedChecks(current)) return { failed: current };
+  if (reason === HOST_REFUSED_MERGE) return {};
+  if (reason === HOST_UNREADABLE) return { awaited: reason };
+  return current.facts.checks?.status === "green" ? { awaited: CI_PENDING } : {};
 }
 
 /** Gate approval is compulsory even where the per-effect minimum is lower. */

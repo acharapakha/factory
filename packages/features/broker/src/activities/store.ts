@@ -1,8 +1,17 @@
-import type { EffectProposal, Scope, StepDispatchRequest } from "@acharapakha/factory-contracts";
+import { isDeepStrictEqual } from "node:util";
+import {
+  type EffectProposal,
+  type Scope,
+  type StepDispatchRequest,
+  validateFinalCheck,
+  validateStepScopeFacts,
+} from "@acharapakha/factory-contracts";
+import { finalCheckEvent } from "@acharapakha/factory-domain/effects";
 import type { Decision } from "@acharapakha/factory-domain/policy";
 import { effectTransaction, type ProjectContext, type Reads, StorageError } from "@acharapakha/factory-platform-db";
-import { isOperation } from "../stored-operation.ts";
-import { Refusal } from "./records.ts";
+import { isOperation, redUntil } from "../stored-operation.ts";
+import { fingerprint } from "./facts.ts";
+import { answered, Refusal } from "./records.ts";
 import type { PullRequestText } from "./request-text.ts";
 import { ticketNamed } from "./ticket-named.ts";
 import type { BrokerAccess, BrokerOperation, BrokerStore, ShipSource } from "./types.ts";
@@ -77,5 +86,120 @@ export function readShipment(body: unknown) {
             firstParent: merge.firstParentSha,
           }
         : null,
+  };
+}
+
+interface FailedMergeRequest {
+  projectId: string;
+  itemId: string;
+  traversalId: string;
+  operationId: string;
+  approvalId: string;
+  dispatchAttemptId: string;
+}
+
+/** Only the attempt that ended the operation can establish a failed merge. A later gate read cannot. */
+export function readFailedMerge(body: unknown, request: FailedMergeRequest) {
+  if (!isOperation(body)) return null;
+  const { plan, proposal, source, verifiedPrNumber: prNumber } = body;
+  const { projectId, itemId, traversalId, operationId, approvalId, dispatchAttemptId } = request;
+  if (
+    body.operationId !== operationId ||
+    body.approvalId !== approvalId ||
+    !isDeepStrictEqual(proposal.scope, { projectId, itemId, traversalId }) ||
+    plan.tag !== "superseded_by_route" ||
+    plan.partial?.unresolved?.length !== 0 ||
+    !prNumber
+  )
+    return null;
+
+  const [push, pr, merge] = proposal.steps;
+  if (
+    proposal.steps.length !== 3 ||
+    push?.actionContract !== "git_push" ||
+    (pr?.actionContract !== "open_pr" && pr?.actionContract !== "update_pr") ||
+    merge?.actionContract !== "merge"
+  )
+    return null;
+  const receiptOf = (id: string) => plan.steps.find((s) => s.stepKey === id)?.receipt;
+  const receipt = receiptOf(merge.stepId);
+  if (
+    receiptOf(push.stepId)?.tag !== "verified" ||
+    receiptOf(pr.stepId)?.tag !== "verified" ||
+    receipt?.tag !== "denied" ||
+    receipt.cause !== "condition_unmet" ||
+    receipt.applied !== "not_applied" ||
+    answered(body, merge.stepId)
+  )
+    return null;
+
+  const attempt = body.attempts.find((a) => a.request.dispatchAttemptId === dispatchAttemptId);
+  if (
+    attempt?.request.stepId !== merge.stepId ||
+    attempt.request.operationId !== operationId ||
+    attempt.request.operationKey !== proposal.operationKey ||
+    attempt.request.approval?.approvalId !== approvalId ||
+    !isDeepStrictEqual(attempt.request.scope, proposal.scope) ||
+    attempt.answer?.receiptState !== "denied" ||
+    attempt.answer.authStateRef !== dispatchAttemptId ||
+    attempt.reason !== "final_check_condition_unmet"
+  )
+    return null;
+
+  const { snapshot, check } = attempt.refusal ?? attempt;
+  if (
+    !validateFinalCheck(check) ||
+    finalCheckEvent(check) !== "final_check_condition_unmet" ||
+    check.approvalId !== approvalId ||
+    check.operationId !== operationId ||
+    check.operationKey !== proposal.operationKey ||
+    check.stepId !== merge.stepId ||
+    check.evidenceRef !== dispatchAttemptId ||
+    (attempt.refusal && (attempt.check?.result !== "allowed" || attempt.authorization?.tag !== "allowed"))
+  )
+    return null;
+  const fact = snapshot?.live?.checks_on_head;
+  const pull = snapshot?.live?.pr_state;
+  const visibility = snapshot?.live?.repo_visibility;
+  const until = redUntil(body);
+  const { repo, branch, headRevision, baseBranch, baseRevision } = source;
+  const representationDigest = body.steps.find((s) => s.facts.stepId === pr.stepId)?.rendered?.digest;
+  if (
+    !snapshot ||
+    !validateStepScopeFacts(snapshot.facts) ||
+    snapshot.facts.stepId !== merge.stepId ||
+    snapshot.facts.observedAt !== check.destination.checkedAt ||
+    snapshot.facts.checks?.evidenceRef !== check.destination.factsRevision ||
+    snapshot.facts.checks?.status !== "red" ||
+    fact?.status !== "known" ||
+    fact.checks?.overall !== "failed" ||
+    fact.checks.headSha !== headRevision ||
+    until === undefined ||
+    Date.parse(snapshot.facts.observedAt) < until ||
+    snapshot.facts.checks.evidenceRef !== fingerprint([proposal.operationKey, merge.stepId, snapshot.live]) ||
+    pull?.status !== "known" ||
+    pull.pr?.prNumber !== prNumber ||
+    pull.pr.state !== "open" ||
+    pull.pr.merged !== false ||
+    pull.pr.draft !== false ||
+    pull.pr.headRef !== branch ||
+    pull.pr.headSha !== headRevision ||
+    pull.pr.baseRef !== baseBranch ||
+    pull.pr.baseSha !== baseRevision ||
+    !representationDigest ||
+    pull.pr.representationDigest !== representationDigest
+  )
+    return null;
+  return {
+    repo,
+    branch,
+    headRevision,
+    baseBranch,
+    baseRevision,
+    prNumber,
+    representationDigest,
+    checks: fact.checks,
+    observedAt: snapshot.facts.observedAt,
+    publicVisibility: visibility?.status === "known" && visibility.visibility === "public",
   };
 }
