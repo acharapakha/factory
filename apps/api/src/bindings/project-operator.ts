@@ -1,6 +1,6 @@
 import { deviceLogins } from "@acharapakha/factory-connectors/client-auth-file";
 import { fileSecretStore } from "@acharapakha/factory-connectors/secrets-file";
-import { validateProjectId, validateSettingsKey } from "@acharapakha/factory-contracts";
+import { formats, validateProjectId, validateSettingsKey } from "@acharapakha/factory-contracts";
 import { abandonSetup, claimsOf, readProjectSetting } from "@acharapakha/factory-features/projects/api";
 import { loadPacks } from "@acharapakha/factory-platform/packs";
 import { ProvisionError, readiness } from "@acharapakha/factory-platform-db";
@@ -63,7 +63,7 @@ export async function openProjectDatabase(env: Env, closing: AsyncDisposableStac
 export class WorkOpen extends SetupProblem {}
 
 export async function projectOperator(verb: "inventory" | "idle", env: Env, ticketOf?: string): Promise<string> {
-  if (ticketOf !== undefined && !validateProjectId(ticketOf))
+  if (ticketOf !== undefined && !(validateProjectId(ticketOf) && formats.uuid(ticketOf)))
     throw new SetupProblem("Use: project inventory [project ID]");
   const owner = await ownerLogin(env);
   await using closing = new AsyncDisposableStack();
