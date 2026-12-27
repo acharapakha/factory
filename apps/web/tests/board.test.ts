@@ -78,6 +78,7 @@ async function setup(t: TestContext, withQueue = false) {
   };
   return {
     port,
+    apiUrl,
     address: `http://factory.localhost:${port}`,
     folder: env.FACTORY_BOARD_ROOT,
     start,
@@ -195,6 +196,110 @@ test("only the page itself, opened with a one-time code, gets the project's data
   assert.deepEqual(await closed, [0, null]);
   await board.start();
   assert.equal((await read(signedIn)).status, 200);
+
+  // Sign-out revokes one pair on the server, even if the caller ignores the cookie deletion.
+  const second = await enter(newCode());
+  const other = {
+    ...own,
+    Cookie: second.headers["set-cookie"]?.[0]?.split(";")[0] ?? "",
+    "X-Board-Key": JSON.parse(second.body).key,
+  };
+  const logout = (headers: Record<string, string> = {}) =>
+    send(port, "POST", "/logout", { ...login, ...signedIn, ...headers }, "{}");
+  assert.equal((await send(port, "GET", "/logout", { ...login, ...signedIn })).status, 405);
+  assert.equal((await logout({ Origin: "http://factory.localhost:1" })).status, 403);
+  assert.equal((await logout({ "Sec-Fetch-Site": "same-site" })).status, 403);
+  assert.equal((await logout({ "Content-Type": "text/plain" })).status, 403);
+  assert.equal((await logout({ "X-Board-Key": other["X-Board-Key"] })).status, 401);
+  assert.equal((await read(signedIn)).status, 200);
+  const left = await logout();
+  assert.equal(left.status, 200);
+  assert.match(String(left.headers["set-cookie"]), new RegExp(`^board-${port}=; .*Path=/; Max-Age=0$`));
+  assert.equal((await read(signedIn)).status, 401);
+  assert.equal((await read(other)).status, 200);
+});
+
+// The login can expire between reading the items and reading the inbox, a mark or the change.
+test("only a login or project refusal invalidates the shared board, even on an item read", {
+  timeout: 60_000,
+}, async (t) => {
+  const { port, address, apiUrl, start, newCode } = await setup(t);
+  let deny = /\/inbox$/;
+  let missing: RegExp | undefined;
+  let unavailable = false;
+  const held = Promise.withResolvers<ServerResponse>();
+  let holdBoard = false;
+  const proxy = createHttpServer(({ url, headers }, response) => {
+    const path = new URL(url ?? "/", apiUrl);
+    if (holdBoard && path.pathname.endsWith("/work")) return held.resolve(response);
+    if (unavailable && (deny.test(path.pathname) || path.pathname.endsWith("/work")))
+      return response.writeHead(500).end();
+    if (missing?.test(path.pathname)) path.pathname = path.pathname.replace("/proj-1/", "/missing/");
+    else if (deny.test(path.pathname)) delete headers.authorization;
+    request(path, { headers: { ...headers, host: path.host } }, (reply) => {
+      response.writeHead(reply.statusCode ?? 500, reply.headers);
+      reply.pipe(response);
+    }).end();
+  }).listen(0, "127.0.0.1");
+  t.after(() => proxy.close());
+  await once(proxy, "listening");
+  const at = proxy.address();
+  assert.ok(at && typeof at === "object");
+  await start({ FACTORY_API_URL: `http://127.0.0.1:${at.port}` });
+  const own = { Host: `factory.localhost:${port}`, "Sec-Fetch-Site": "same-origin" };
+  const login = { ...own, Origin: address, "Content-Type": "application/json" };
+  const entered = await send(port, "POST", "/login", login, JSON.stringify({ code: newCode() }));
+  const Cookie = entered.headers["set-cookie"]?.[0]?.split(";")[0] ?? "";
+  const read = (path: string) =>
+    send(port, "GET", `/data/${path}`, { ...own, Cookie, "X-Board-Key": JSON.parse(entered.body).key });
+  for (const [part, path] of [
+    [/\/work$/, "board"],
+    [/\/inbox$/, "board"],
+    [/\/mark$/, "board"],
+    [/\/approvals\/appr-2$/, "approvals/appr-2"],
+    [/\/evidence\//, "approvals/appr-2"],
+    [/\/spend$/, "usage/item-2"],
+    [/\/tickets$/, "queue"],
+  ] as const) {
+    deny = part;
+    if (path !== "board") assert.equal((await read("board")).status, 200);
+    const { status, body } = await read(path);
+    assert.deepEqual([status, JSON.parse(body)], [502, { problem: "login_refused" }], part.source);
+    // A reload starts with the board. It must wait until project access is confirmed.
+    unavailable = true;
+    const reload = await read("board");
+    assert.equal(reload.status, 502, part.source);
+    assert.deepEqual(JSON.parse(reload.body), { problem: "login_refused" });
+    unavailable = false;
+  }
+  // A concurrent board read is shared with other tabs. Cancel it at the factory, too.
+  deny = /\/spend$/;
+  holdBoard = true;
+  const reading = read("board");
+  const pending = await held.promise;
+  const closed = once(pending, "close");
+  assert.equal((await read("usage/item-2")).status, 502);
+  assert.deepEqual(JSON.parse((await reading).body), { problem: "login_refused" });
+  await closed;
+
+  // The login works again, but the original item and some approval details are still out of reach.
+  holdBoard = false;
+  missing = /\/spend$|\/mark$|\/evidence\//;
+  const restored = await read("board");
+  assert.equal(restored.status, 200);
+  assert.equal(JSON.parse(restored.body).approvals[0].critical.state, "unknown");
+  assert.equal(JSON.parse((await read("approvals/appr-2")).body).change.state, "unreadable");
+  for (const path of ["usage/item-2", "approvals/missing"]) {
+    assert.deepEqual(JSON.parse((await read(path)).body), { problem: "no_answer" });
+    assert.equal((await read("board")).status, 200);
+  }
+
+  // The same missing item must uncover lost project access even with a cached board.
+  missing = /\/spend$|\/work$/;
+  assert.deepEqual(JSON.parse((await read("usage/item-2")).body), { problem: "login_refused" });
+  assert.deepEqual(JSON.parse((await read("board")).body), { problem: "login_refused" });
+  missing = /\/spend$/;
+  assert.equal((await read("board")).status, 200);
 });
 
 // Why: a slow factory would get slower with every open tab, if each of them started a question of its own.
@@ -254,8 +359,8 @@ const answered = (page: Page): Promise<Answered> =>
   });
 
 /** The board in the installed browser, signed in: a download of one would cost more than all the rest. */
-async function opened(t: TestContext) {
-  const board = await setup(t);
+async function opened(t: TestContext, withQueue = false) {
+  const board = await setup(t, withQueue);
   await board.start();
   const browser: Browser = await chromium.launch({ channel: "chrome" });
   t.after(() => browser.close());
@@ -270,6 +375,102 @@ async function opened(t: TestContext) {
   };
   return { board, browser, context, page, clean };
 }
+
+async function checkBackwardFocus(page: Page, label: string) {
+  const stops = page.locator("main a:visible, main button:enabled:visible, main summary:visible");
+  await stops.last().focus();
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+  for (let i = await stops.count(); i > 1; i--) {
+    await page.keyboard.press("Shift+Tab");
+    const gap = await page.locator("main :focus").evaluate((el) => {
+      const banner = document.querySelector(".old");
+      if (!banner) throw new Error("Missing notice");
+      const style = getComputedStyle(el);
+      return (
+        el.getBoundingClientRect().top -
+        banner.getBoundingClientRect().bottom -
+        parseFloat(style.outlineOffset) -
+        parseFloat(style.outlineWidth)
+      );
+    });
+    assert.ok(gap >= 0, `${label}, stop ${i}, gap ${gap}`);
+  }
+}
+
+async function checkDecisionText(page: Page, label: string) {
+  const body = await page.locator("body").evaluate((el) => getComputedStyle(el).fontSize);
+  const sizes = await page.evaluate(() => {
+    const style = (selector: string) => {
+      const el = document.querySelector(selector);
+      if (!el) throw new Error(selector);
+      return getComputedStyle(el);
+    };
+    return {
+      prose: style(".lines.prose").fontSize,
+      diff: style(".lines:not(.prose) [data-file]").fontSize,
+      paragraph: parseFloat(style("main p:not(.since)").maxWidth),
+      warnings: parseFloat(style(".points").maxWidth),
+      lists: [style(".points li").listStyleType, style(".subjects li").listStyleType],
+      title: style("h1").fontSize,
+      key: style("h1 code").fontSize,
+    };
+  });
+  assert.equal(sizes.prose, body, label);
+  assert.ok(parseFloat(sizes.diff) < parseFloat(body), label);
+  assert.equal(sizes.key, sizes.title, label);
+  // About 70 ordinary letters at half an em each.
+  assert.ok(sizes.paragraph <= 35 * parseFloat(body), label);
+  assert.equal(sizes.warnings, sizes.paragraph, label);
+  assert.deepEqual(sizes.lists, ["disc", "disc"], label);
+}
+
+// The notice wraps differently with the window width and the reason the board stopped answering.
+test("the stale notice leaves keyboard focus and file destinations in view", async (t) => {
+  const { board, page } = await opened(t, true);
+  await page.goto(board.address);
+  await page.getByLabel("One-time code").fill(board.newCode());
+  await page.keyboard.press("Enter");
+  await page.getByRole("button", { name: "Ask Linear now" }).waitFor();
+  await page.route("**/data/board", (route) => route.abort());
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  const notice = page.getByText(/^The board doesn't answer/);
+  await notice.waitFor();
+
+  for (const item of [false, true]) {
+    if (item) {
+      await page.getByRole("link", { name: "EX-2 Drop the old audit columns" }).click();
+      await page.getByText(/^End of the change: /).waitFor();
+    }
+    for (const theme of ["Solarized Dark", "Paper"]) {
+      await page.getByRole("radio", { name: theme }).click();
+      for (const width of [400, 1440]) {
+        await page.setViewportSize({ width, height: 800 });
+        const label = `${theme} ${width} ${item ? "item" : "board"}`;
+        const body = await page.locator("body").evaluate((el) => getComputedStyle(el).fontSize);
+        assert.equal(await notice.evaluate((el) => getComputedStyle(el).fontSize), body, label);
+        for (const radio of await page.getByRole("radio").all())
+          assert.ok(
+            (await radio.evaluate((el) => el.getBoundingClientRect().height)) >= tokens.sizePx.controlMin,
+            label,
+          );
+
+        await checkBackwardFocus(page, label);
+        if (item) {
+          await page.locator(".files a").first().press("Enter");
+          const target = await page.locator(":target").evaluate((el) => el.getBoundingClientRect().top);
+          const bottom = await page.locator(".old").evaluate((el) => el.getBoundingClientRect().bottom);
+          assert.ok(target >= bottom && target < 800, `${label}, file at ${target}, notice ends at ${bottom}`);
+        } else {
+          const mark = await page
+            .locator("summary")
+            .first()
+            .evaluate((el) => getComputedStyle(el, "::before").fontSize);
+          assert.ok(parseFloat(mark) > parseFloat(body), label);
+        }
+      }
+    }
+  }
+});
 
 // Why: the server may have restarted with new page assets.
 test("Load the page again requests a new document", async (t) => {
@@ -303,9 +504,105 @@ test("a 401 from the board, usage, approval or queue returns the page to sign-in
       else location.hash = path === "/data/queue" ? "#/" : "#/items/item-2";
     }, path);
     await page.getByLabel("One-time code").waitFor({ timeout: 3_000 });
+    assert.ok(await page.getByText("Your session has ended.").isVisible());
     assert.equal(await page.getByText("proj-1", { exact: true }).count(), 0);
     assert.equal(await page.title(), "Factory board");
   }
+});
+
+test("a refused queue or item read leaves only the login notice and sign-out", async (t) => {
+  const { board, page } = await opened(t, true);
+  for (const path of ["queue", "usage/item-2", "approvals/appr-2"]) {
+    await page.goto(board.address);
+    await page.getByLabel("One-time code").fill(board.newCode());
+    await page.keyboard.press("Enter");
+    const refresh = page.getByRole("button", { name: "Ask Linear now" });
+    await refresh.waitFor();
+    const route = path === "queue" ? /\/data\/queue(\/now)?$/ : `**/data/${path}`;
+    await page.route(route, (request) => request.fulfill({ status: 502, json: { problem: "login_refused" } }));
+    if (path === "queue") await refresh.click();
+    else await page.getByRole("link", { name: "EX-2 Drop the old audit columns" }).click();
+    await page.getByText("The factory no longer accepts the board's login.").waitFor();
+    assert.doesNotMatch(await page.locator("body").innerText(), /proj-1|EX-|Drop the old|Agent time|approval/i);
+    assert.equal(await page.locator("a, pre").count(), 0);
+    assert.equal(await page.title(), "Factory board");
+    await page.getByRole("button", { name: "Sign out" }).click();
+    await page.getByLabel("One-time code").waitFor();
+    await page.unroute(route);
+  }
+});
+
+test("the board recovers from a refused login even when the item's usage stays unavailable", async (t) => {
+  const { board, page, context } = await opened(t);
+  await page.goto(`${board.address}/#/items/missing`);
+  await page.getByLabel("One-time code").fill(board.newCode());
+  // The tab still knows an item that the factory no longer has.
+  const answer = sampleBoard({ asOf: new Date().toISOString(), approvals: [] });
+  const [row] = answer.items;
+  assert.ok(row);
+  const items = [{ ...row, status: { ...row.status, itemId: "missing" } }];
+  await page.route("**/data/board", (route) => route.fulfill({ json: { ...answer, items } }));
+  await page.route(
+    "**/data/usage/missing",
+    (route) => route.fulfill({ status: 502, json: { problem: "login_refused" } }),
+    { times: 1 },
+  );
+  await page.keyboard.press("Enter");
+  await page.getByText("The factory no longer accepts the board's login.").waitFor();
+  await page.getByText("Agent time and tokens: Unknown.").waitFor({ timeout: 15_000 });
+  assert.equal(await page.title(), "EX-1 · Factory board");
+  const other = await context.newPage();
+  await other.goto(board.address);
+  await other.getByText("Critical change", { exact: true }).waitFor();
+});
+
+test("the header signs out from the board and an item, keeping the address", async (t) => {
+  const { board, page, context } = await opened(t);
+  await page.goto(board.address);
+  const code = page.getByLabel("One-time code");
+  await code.waitFor();
+  assert.equal(await page.getByText("Your session has ended.").count(), 0);
+  for (const hash of ["", "#/items/item-2"]) {
+    await page.goto(`${board.address}/${hash}`);
+    await code.fill(board.newCode());
+    await page.keyboard.press("Enter");
+    await page.getByText("proj-1", { exact: true }).waitFor();
+    const leave = page.locator("header").getByRole("button", { name: "Sign out" });
+    assert.ok(await leave.isVisible());
+    await leave.click();
+    await code.waitFor();
+    assert.equal(page.url(), `${board.address}/${hash}`);
+    assert.equal(await page.getByText("proj-1", { exact: true }).count(), 0);
+    assert.equal(await page.evaluate(() => localStorage.getItem("board-key")), null);
+    assert.equal((await context.cookies()).length, 0);
+  }
+});
+
+test("a failed start needs the owner and counts today even when nothing else ended", async (t) => {
+  const { board, page } = await opened(t);
+  const answer = sampleBoard({ approvals: [] });
+  await page.clock.setFixedTime(new Date(answer.asOf));
+  await page.goto(board.address);
+  await page.getByLabel("One-time code").fill(board.newCode());
+  const [, , row, closed] = answer.items;
+  assert.ok(row && closed);
+  const delivered = { ...closed, status: { ...closed.status, lastTransitionAt: answer.asOf } };
+  const failed = {
+    ...row,
+    startedAt: answer.asOf,
+    status: { ...row.status, status: "failed", lastTransitionAt: undefined },
+    reason: { ...row.reason, endReason: "start_not_delivered" },
+  };
+  await page.route("**/data/board", (route) => route.fulfill({ json: { ...answer, items: [failed] } }));
+  await page.keyboard.press("Enter");
+  const look = page.locator("section").filter({ hasText: "Needs you for something else" });
+  await look.getByText("The start could not be delivered.").waitFor();
+  assert.equal(await page.title(), "(1) Factory board");
+  await page.getByText("Today: 0 delivered, 1 failed", { exact: true }).waitFor();
+  await page.route("**/data/board", (route) => route.fulfill({ json: { ...answer, items: [failed, delivered] } }));
+  await page.reload();
+  await page.locator("summary").getByText("Today: 1 delivered, 1 failed", { exact: true }).waitFor();
+  assert.equal(await page.locator("details").getByText("EX-3").count(), 0);
 });
 
 // Why: the owner decides by what this page says. It must name what waits for them, and must never say that nothing
@@ -342,22 +639,16 @@ test("the page shows what waits for the owner, and says so when it no longer kno
   // Two approvals, two items that need the owner for something else, and one that is stuck.
   assert.equal(await page.title(), "(5) Factory board");
   const look = region("Needs you for something else");
-  await look
-    .filter({ hasText: "EX-4" })
-    .getByText(/^The agent has a question\. It can't be answered here/)
-    .waitFor();
+  const question = look.getByRole("listitem").filter({ hasText: "EX-4" });
+  await question.getByText("The agent has a question.", { exact: true }).waitFor();
+  await question.getByText("It can't be answered here or in the terminal yet.").waitFor();
   const { items } = await answered(page);
   const until = new Date(items.find(({ ticket }) => ticket.key === "EX-6")?.reason.ciWaitUntil ?? "");
-  const [day, time] = [
-    until.toDateString() === new Date().toDateString()
-      ? ""
-      : `${until.toLocaleDateString("en-GB", { day: "numeric", month: "short" })}, `,
-    until.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" }),
-  ];
-  const last = `You can rerun it at the code host by ${day}${time}. If it still fails, the factory may send the change back to the agent. A new commit needs your approval.`;
-  await look.getByText(`A check failed: unit_test. ${last}`, { exact: true }).waitFor();
-  await look.getByText("No progress is recorded. The terminal in which pnpm factory:up runs says").waitFor();
-  await region("Under way").getByText("An agent works on the change.").waitFor();
+  const time = until.toISOString().slice(0, 16).replace("T", " ");
+  await look.getByText("A check on the pull request failed: unit_test.", { exact: true }).waitFor();
+  await look.getByText(`Next: you can rerun the check at the code host. The factory waits until ${time} UTC`).waitFor();
+  await look.getByText("The ticket is accepted. No progress is recorded.").waitFor();
+  await region("Under way").getByText("An agent is working on the change.").waitFor();
   await region("State unknown").getByText("EX-9").waitFor();
   // A title is text, whatever is in it.
   await region("Under way").getByText("<img src=x onerror=alert(1)>").waitFor();
@@ -401,6 +692,8 @@ test("the page shows what waits for the owner, and says so when it no longer kno
   assert.equal(await slept.getByText(/^This is how it was at /).count(), 0);
   await slept.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
   await slept.getByText(/^This is how it was at .*\d\d:\d\d\.$/).waitFor();
+  await slept.getByText("Started 34 min ago, last step 4 min ago", { exact: true }).waitFor();
+  await slept.getByText("A check on the pull request failed: unit_test.", { exact: true }).waitFor();
   await asleep.close();
 
   await board.answers("no-inbox");
@@ -418,8 +711,8 @@ test("the page shows what waits for the owner, and says so when it no longer kno
   await page.getByText("No approval waits for you.").waitFor();
   await board.answers("revoked");
   await page.getByText("The factory no longer accepts the board's login.").waitFor();
-  await page.getByText("None was waiting then. Whether one waits now is unknown.").waitFor();
-  assert.equal(await page.getByText("No approval waits for you.").count(), 0);
+  assert.equal(await page.locator("header, section").count(), 0);
+  assert.ok(await page.getByRole("button", { name: "Sign out" }).isVisible());
   await clean();
 });
 
@@ -433,8 +726,9 @@ test("an item shows the exact change its approval is about, and no command once 
   await page.goto(board.address);
   await page.getByLabel("One-time code").fill(board.newCode());
   await page.keyboard.press("Enter");
-  // By keyboard alone, past the theme switch to the first card and into it.
+  // By keyboard alone, past the theme switch and sign-out to the first card and into it.
   await page.getByRole("link", { name: "EX-2 Drop the old audit columns" }).waitFor();
+  await page.keyboard.press("Tab");
   await page.keyboard.press("Tab");
   await page.keyboard.press("Tab");
   await page.keyboard.press("Enter");
@@ -651,7 +945,9 @@ test("an item shows the exact change its approval is about, and no command once 
   await board.answers("usual");
   await copy.waitFor();
   await board.answers("revoked");
-  await page.getByText("Whether this still waits is unknown at the moment").waitFor();
+  await page.getByText("The factory no longer accepts the board's login.").waitFor();
+  assert.equal(await page.getByText("The exact change").count(), 0);
+  assert.equal(await page.getByText("Drop the old audit columns").count(), 0);
   assert.equal(await copy.count(), 0);
 
   // A run that was stopped can go on. Both commands are there, but only as long as that is known.
@@ -666,15 +962,15 @@ test("an item shows the exact change its approval is about, and no command once 
   await copy.press("Enter");
   await page.getByText("Copied.").waitFor();
   assert.equal(await page.evaluate(() => navigator.clipboard.readText()), await resume?.textContent());
-  await board.answers("revoked");
-  await page.getByText("The factory no longer accepts the board's login.").waitFor();
+  await board.answers("no-work-list");
+  await page.getByText(/^The factory stopped answering/).waitFor();
   assert.equal(await page.getByText("its work so far is lost.").count(), 1);
   assert.deepEqual([await resume?.count(), await cancel?.count()], [0, 0]);
 
   // A question can't be answered from here, so the page says that and how to end the item.
   await board.answers("usual");
   await page.goto(`${board.address}/#/items/item-4`);
-  await page.getByText("It can't be answered here or in the terminal yet.").waitFor();
+  await page.getByText("Next: it can't be answered in the terminal, on the board or in an app yet.").waitFor();
   await page
     .getByText("node apps/cli/src/main.ts --project proj-1 cancel item-4 --revision 1", { exact: true })
     .waitFor();
@@ -831,10 +1127,12 @@ test("no command holds anything but IDs, wherever they come from", { timeout: 12
 });
 
 // Why: the terminal and the page must show the same change alike. A client app can't import the other one's file.
-test("the page has the terminal's own words for a change, a reason and what was used", () => {
+test("the page has the terminal's own words for a change, a reason, a status and what was used", () => {
   for (const [web, cli] of [
     ["../src/change-text.ts", "../../cli/src/change-text.ts"],
     ["../src/page/reason-text.ts", "../../cli/src/reason-text.ts"],
+    ["../src/page/status-sentence.ts", "../../cli/src/status-sentence.ts"],
+    ["../src/page/generated/en.json", "../../cli/src/generated/en.json"],
     ["../src/page/usage-text.ts", "../../cli/src/usage-text.ts"],
   ] as const) {
     const [ours, theirs] = [web, cli].map((path) => readFileSync(join(import.meta.dirname, path), "utf8"));
@@ -1051,9 +1349,11 @@ test("the theme switch changes between Solarized dark and Paper, survives a relo
   await page.setViewportSize({ width: 1280, height: 900 });
   await page.getByRole("link", { name: "EX-2 Drop the old audit columns" }).click();
   await page.getByText(/^End of the change: /).waitFor();
+  await checkDecisionText(page, "item solarized-dark 1280");
   await checkA11yAndContrast("item solarized-dark 1280");
   await page.setViewportSize({ width: 400, height: 800 });
   assert.equal(await sidewaysScroll(page), 0);
+  await checkDecisionText(page, "item solarized-dark 400");
   await checkA11yAndContrast("item solarized-dark 400");
 
   // Switch to Paper from the header on the item page, check both widths, then return to the board.
@@ -1067,9 +1367,11 @@ test("the theme switch changes between Solarized dark and Paper, survives a relo
     themeColor: "#ffffff",
     background: "rgb(255, 255, 255)",
   });
+  await checkDecisionText(page, "item paper 1280");
   await checkA11yAndContrast("item paper 1280");
   await page.setViewportSize({ width: 400, height: 800 });
   assert.equal(await sidewaysScroll(page), 0);
+  await checkDecisionText(page, "item paper 400");
   await checkA11yAndContrast("item paper 400");
 
   await page.setViewportSize({ width: 1280, height: 900 });
@@ -1095,14 +1397,14 @@ test("the theme switch changes between Solarized dark and Paper, survives a relo
   // Also check the sticky warning banner in Paper and Solarized dark.
   await page.setViewportSize({ width: 1280, height: 900 });
   expecting502 = true;
-  await board.answers("revoked");
-  await page.getByText("The factory no longer accepts the board's login.").waitFor();
+  await board.answers("no-work-list");
+  await page.getByText(/^The factory stopped answering/).waitFor();
   await checkA11yAndContrast("stale banner paper");
   await darkOption.click();
   await checkA11yAndContrast("stale banner solarized-dark");
   await paperOption.click();
   await board.answers("usual");
-  await page.getByText("The factory no longer accepts the board's login.").waitFor({ state: "detached" });
+  await page.getByText(/^The factory stopped answering/).waitFor({ state: "detached" });
   expecting502 = false;
 
   // Reload while holding the React bundle: first paint (HTML + /theme.js + CSS) must already be Paper, with no flash.

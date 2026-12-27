@@ -264,6 +264,21 @@ test("a timeout still fails startup when the stopped worker exits 75", async (t)
   assert.deepEqual(noted, ["start worker"]);
 });
 
+test("a project timeout stops its partner and allows the next project to start", async (t) => {
+  const { result, reported, noted } = await run(
+    t,
+    (log) => [
+      { ...lasting("worker", log), project: "one" },
+      { ...lasting("runner", log), project: "one", ready: /^never$/, withinMs: 300 },
+      { ...lasting("next", log), project: "two" },
+    ],
+    { onProjectFailure: (id) => id === "one" },
+  );
+  assert.equal(result, "stopped");
+  assert.ok(reported.some((line) => line.includes("runner was not ready in 0.3 s")));
+  assert.ok(noted.includes("stop worker") && noted.includes("start next"));
+});
+
 // Why: a planner that fails still has to clear readiness and stop the programs it relied on.
 test("a throwing stage runs the stopping hook and tears down earlier programs", async (t) => {
   let log: string;
@@ -773,13 +788,12 @@ test("only the setup gets the owner's login, and the programs agree on what the 
 });
 
 // Why: the first upgrade creates an open policy. Even a brief API start before closing it would admit work.
-test("an update closes all served projects before the API listens and reopens only after the runner", async (t) => {
-  const projects = `${PROJECT},22222222-aaaa-4222-8222-222222222222`;
+test("an update closes the project before the API listens and reopens only after the runner", async (t) => {
   const programs = plan(
     places(home(t)),
     readStack(config),
     machine,
-    { FACTORY_PROJECTS: projects },
+    {},
     {
       stackRuns: true,
       token: "owner",
@@ -788,7 +802,7 @@ test("an update closes all served projects before the API listens and reopens on
     },
   );
   const gates = ["close admission", "API", "reopen admission"];
-  for (const name of gates) assert.equal(programs.find((p) => p.name === name)?.env.FACTORY_PROJECTS, projects);
+  for (const name of gates) assert.equal(programs.find((p) => p.name === name)?.env.FACTORY_PROJECTS, PROJECT);
   const { noted } = await run(t, (log) =>
     programs.map(({ name, ready, maySitOut }) => {
       if (name === "worker") return { ...lasting(name, log, "process.exit(75)"), maySitOut: !!maySitOut };
@@ -1176,7 +1190,7 @@ test("a missing Codex program is left to setup but the second account address is
   assert.equal(factory("secrets", user).status, 0);
   const at = places(join(user, ".factory"));
   writeFileSync(join(at.runner, "account"), "owner@example.com", { mode: 0o600 });
-  writeFileSync(join(at.home, "project.yaml"), reviewWithCodex());
+  writeFileSync(join(at.home, "project.yaml"), reviewWithCodex(), { mode: 0o600 });
   const { stderr } = factory("up", user, "/bin:/usr/bin");
   assert.match(stderr, /one e-mail address per provider/);
   assert.doesNotMatch(stderr, /FACTORY_CODEX_PROGRAM/);
@@ -1320,7 +1334,7 @@ test("a start asks for the code's setup only where the project file wants a code
   assert.equal(factory("secrets", user).status, 0);
   const example = readFileSync(join(repository, "deploy/local/project.example.yaml"), "utf8").replace(/<[^>]*>/g, "x");
   const said = (text: string) => {
-    writeFileSync(join(user, ".factory/project.yaml"), text);
+    writeFileSync(join(user, ".factory/project.yaml"), text, { mode: 0o600 });
     return factory("up", user, "/bin:/usr/bin").stderr;
   };
   assert.doesNotMatch(said(example), /stepup enroll/);
@@ -1356,7 +1370,7 @@ test("the update check reports missing prerequisites while the installed factory
     .replace("<uuid>", PROJECT)
     .replace(/<[^>]*>/g, "value")
     .replace("effort: high", "effort: bogus");
-  writeFileSync(join(at.home, "project.yaml"), project);
+  writeFileSync(join(at.home, "project.yaml"), project, { mode: 0o600 });
   const tools = join(user, "tools");
   mkdirSync(tools);
   writeFileSync(join(tools, "docker"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
@@ -1592,14 +1606,14 @@ function projectLauncher(t: TestContext) {
 test -z "$FACTORY_TOKEN" || exit 1
 case "$1" in
   compose) echo '{"services":{"postgres":{"environment":{"POSTGRES_DB":"demo"},"ports":[{"published":5543}]},"temporal":{"ports":[{"published":7233}]},"postgres-bootstrap":{"environment":{}}}}' ;;
-  image) touch "$HOME/inspected" ;;
+  image) touch "$HOME/inspected"; echo "sandbox-base@sha256:${"a".repeat(64)}" ;;
   *) exit 1 ;;
 esac`,
     { mode: 0o700 },
   );
   const run = `
     import { places, runProject } from "./deploy/local/factory.ts";
-    process.exitCode = await runProject([process.argv[2]], places(process.env.HOME), process.env, process.argv[1]);
+    process.exitCode = await runProject(process.argv.slice(2), places(process.env.HOME), process.env, process.argv[1]);
   `;
   const env = { HOME: user, PATH: `${user}:${process.env.PATH}`, FACTORY_TOKEN: "synthetic", OTHER: "unrelated" };
   const operator = join(user, "operator.mjs");
@@ -1653,4 +1667,61 @@ test("the project launcher forwards the terminal and exit status", (t) => {
     timeout: 15_000,
   });
   assert.equal(result.status, 2, result.stderr || result.stdout);
+});
+
+// Why: a setting added after the backup of an update would silently go with a rollback.
+test("a setting is added only under the start lock or while the factory runs", (t) => {
+  const { user, operator, env, args } = projectLauncher(t);
+  const at = places(user);
+  writeFileSync(
+    operator,
+    `import { DatabaseSync } from "node:sqlite";
+    const lock = new DatabaseSync(${JSON.stringify(join(at.home, "start.lock"))}, { timeout: 0 });
+    try { lock.exec("BEGIN EXCLUSIVE"); console.log("free"); } catch { console.log("held"); }`,
+  );
+  const settings = (verb: string, ...more: string[]) =>
+    spawnSync(process.execPath, [...args, "settings", verb, crypto.randomUUID(), "policy.protected_paths", ...more], {
+      cwd: repository,
+      env,
+      encoding: "utf8",
+      timeout: 15_000,
+    });
+  assert.equal(settings("add", "tools/**").stdout, "held\n");
+  assert.equal(settings("history").stdout, "free\n");
+  const lock = new DatabaseSync(join(at.home, "start.lock"));
+  t.after(() => lock.close());
+  lock.exec("BEGIN EXCLUSIVE");
+  const refused = settings("add", "tools/**");
+  assert.notEqual(refused.status, 0);
+  assert.equal(refused.stdout, "");
+  assert.match(refused.stderr, /started, updated or backed up\. Nothing was changed/);
+  // The launcher itself holds the lock, and its API is up.
+  const since = execFileSync("ps", ["-o", "lstart=", "-p", String(process.pid)], { encoding: "utf8" }).trim();
+  writeFileSync(at.running, JSON.stringify([{ name: "API", pid: process.pid, since }]));
+  assert.equal(settings("add", "tools/**").stdout, "held\n");
+});
+
+// Explain needs the exact defaults used at setup. A missing image must never hide project history.
+test("settings explain and add receive the setup image and data root", (t) => {
+  const { user, operator, env, args } = projectLauncher(t);
+  writeFileSync(operator, `console.log(JSON.stringify({args: process.argv.slice(2), env: process.env}));`);
+  for (const verb of ["history", "explain", "add"]) {
+    const command = ["settings", verb, crypto.randomUUID(), "policy.protected_paths"];
+    if (verb === "add") command.push("tools/**", "--command-id", "retry");
+    const { status, stderr, stdout } = spawnSync(process.execPath, [...args, ...command], {
+      cwd: repository,
+      env,
+      encoding: "utf8",
+      timeout: 15_000,
+    });
+    assert.equal(status, 0, stderr);
+    const received = JSON.parse(stdout);
+    assert.deepEqual(received.args, ["project", ...command]);
+    assert.equal(existsSync(join(user, "inspected")), verb !== "history");
+    assert.equal(received.env.FACTORY_DATA_ROOT, verb !== "history" ? join(user, "data") : undefined);
+    assert.equal(
+      received.env.FACTORY_SANDBOX_IMAGE,
+      verb !== "history" ? `sandbox-base@sha256:${"a".repeat(64)}` : undefined,
+    );
+  }
 });

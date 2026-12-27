@@ -1,0 +1,66 @@
+# Overlay on the research defaults for tests only.
+schemaVersion: 1
+description: Triage the ticket, reproduce the bug and prepare a local fix.
+definition:
+  schemaVersion: 1
+  typeId: bug
+  version: 0.1.0
+  initialStage: triage
+  stages:
+    - stageId: triage
+    - stageId: reproduce
+    - stageId: implement
+  edges:
+    - edgeId: classified
+      from: triage
+      onOutcome: passed
+      to: { variant: stage, stageId: reproduce }
+    - edgeId: reproduced
+      from: reproduce
+      onOutcome: passed
+      to: { variant: stage, stageId: implement }
+    - edgeId: written
+      from: implement
+      onOutcome: passed
+      to: { variant: terminate, outcomeId: delivered }
+  requiredOutputs:
+    - { outputId: triage, stageId: triage }
+    - { outputId: test, stageId: reproduce }
+  humanCheckpoints: []
+  permittedEffectClasses: []
+  completionPredicates:
+    - { variant: output_committed, outputId: triage }
+    - { variant: output_committed, outputId: test }
+  terminationOutcomes:
+    - { outcomeId: delivered, successful: true }
+  linkedAdmissionRules: []
+  lineageRules: { maximumDepth: 0 }
+  limits: { maxTransitions: 2 }
+stageBindings:
+  - stageId: triage
+    primaryRole: researcher
+    allowedDetourRoles: []
+    parallelism: single
+    gates: []
+    hostedCiPolicy: none
+    skills: []
+    tools: []
+    permittedEffectClasses: []
+  - stageId: reproduce
+    primaryRole: researcher
+    allowedDetourRoles: []
+    parallelism: single
+    gates: []
+    hostedCiPolicy: none
+    skills: []
+    tools: []
+    permittedEffectClasses: []
+  - stageId: implement
+    primaryRole: lead
+    allowedDetourRoles: []
+    parallelism: single
+    gates: []
+    hostedCiPolicy: none
+    skills: []
+    tools: []
+    permittedEffectClasses: []

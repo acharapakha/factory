@@ -59,12 +59,22 @@ test("the project command names what is missing and refuses what it can't do", (
 });
 
 // A read covers the entire installation. Reject a program or revoked device before opening the database.
-test("project reads require a current direct owner login", (t) => {
+test("project commands require a current direct owner login", (t) => {
   const { env, token, login } = loggedIn(t);
   const delegated = login("create", "bot", "--via", "bridge");
   login("revoke", "laptop");
-  for (const verb of ["inventory", "idle"]) {
-    const read = (FACTORY_TOKEN: string) => command([verb], { ...env, FACTORY_TOKEN });
+  const stored = [crypto.randomUUID(), "policy.protected_paths"];
+  const add = ["settings", "add", ...stored, "tools/**"];
+  const board = login("create", "board", "--channel", "web");
+  assert.match(command(add, { ...env, FACTORY_TOKEN: board }), /terminal login/);
+  for (const args of [
+    ["inventory"],
+    ["idle"],
+    ["settings", "explain", ...stored],
+    ["settings", "history", ...stored],
+    add,
+  ]) {
+    const read = (FACTORY_TOKEN: string) => command(args, { ...env, FACTORY_TOKEN });
     assert.match(read(delegated), /not a delegated one/);
     assert.match(read(token), /no valid login/);
   }
@@ -171,6 +181,16 @@ const bound = second.replace(
 const withAgy = bound.replace("codex, model: test", "agy, model: gemini-test");
 const invalid = /model or its effort isn't valid/;
 for (const [name, text, reason] of [
+  [
+    "research default",
+    review.replace("workType: ticket_with_review", "workType: research"),
+    /research.*individual ticket/,
+  ],
+  [
+    "research default with profiles",
+    second.replace("workType: ticket_with_review", "workType: research"),
+    /research.*individual ticket/,
+  ],
   ["primary model", review.replace(/^model: .*/m, "model: NOT_A_MODEL"), invalid],
   ["primary effort", review.replace("effort: high", "effort: turbo"), invalid],
   ["duplicate primary", second.replace("second:", "main:"), /already names/],

@@ -10,7 +10,13 @@ const PROBLEMS: Readonly<Record<string, string>> = {
     "The board doesn't answer. The terminal in which pnpm factory:up runs says why. If it doesn't run, start it.",
 };
 
-export function SignIn({ signIn }: { readonly signIn: (code: string) => Promise<SignInResult> }) {
+export function SignIn({
+  signIn,
+  ended,
+}: {
+  readonly signIn: (code: string) => Promise<SignInResult>;
+  readonly ended: boolean;
+}) {
   const [code, setCode] = useState("");
   const [problem, setProblem] = useState<string>();
   const [sending, setSending] = useState(false);
@@ -26,6 +32,7 @@ export function SignIn({ signIn }: { readonly signIn: (code: string) => Promise<
   return (
     <main className="alone">
       <h1>Factory board</h1>
+      {ended && <p role="status">Your session has ended. Sign in to pick up where you left off.</p>}
       <p>
         Make a one-time code in the folder of the factory's repository and enter it here. With browser storage enabled,
         you stay signed in for 30 days.

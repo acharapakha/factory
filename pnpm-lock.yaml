@@ -269,6 +269,9 @@ importers:
       '@acharapakha/factory-platform':
         specifier: workspace:*
         version: link:../../packages/platform
+      '@acharapakha/factory-ports':
+        specifier: workspace:*
+        version: link:../../packages/ports
 
   apps/web:
     dependencies:

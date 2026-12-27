@@ -170,6 +170,39 @@ operations:
     status: 200
     outputSchemaId: urn:factory:work:WorkReview:1
 
+  - operationId: SubmitDirection
+    method: POST
+    path: /v1/projects/{projectId}/items/{id}/direction
+    actors: [owner]
+    scope: project
+    idempotency: C
+    problems:
+      [
+        unauthenticated,
+        invalid_request,
+        access_denied,
+        unsupported_version,
+        client_too_old,
+        IDEMPOTENCY_CONFLICT,
+        stale_revision,
+        POLICY_STORE_UNAVAILABLE,
+        quarantined,
+      ]
+    status: 202
+    inputSchemaId: urn:factory:work:SubmitDirection:1
+    outputSchemaId: urn:factory:commands:CommandReceipt:1
+
+  - operationId: GetResearchResult
+    method: GET
+    path: /v1/projects/{projectId}/items/{id}/research
+    actors: [owner]
+    scope: project
+    idempotency: R
+    problems:
+      [unauthenticated, invalid_request, access_denied, unsupported_version, client_too_old, POLICY_STORE_UNAVAILABLE]
+    status: 200
+    outputSchemaId: urn:factory:work:ResearchResult:1
+
   - operationId: GetResult
     method: GET
     path: /v1/projects/{projectId}/items/{id}/result

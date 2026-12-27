@@ -16,6 +16,7 @@ export interface WorkspaceRepository {
 }
 
 export interface WorkspaceSpec {
+  readonly signal?: AbortSignal;
   readonly scope: WorkspaceScope;
   /** Without one, the run gets no workspace folder. */
   readonly repository?: WorkspaceRepository;

@@ -31,6 +31,7 @@ export type ChangeHint = "board" | "queue" | "all" | "signed_out";
 export interface FactorySource {
   read<Q extends ReadQuery>(query: Q, signal: AbortSignal): Promise<ReadResult<Q["kind"]>>;
   signIn(code: string, signal: AbortSignal): Promise<SignInResult>;
+  endSession(signal: AbortSignal): Promise<boolean>;
   /** Subscribes to refresh hints until the returned function is called. */
   changes(onHint: (hint: ChangeHint) => void): () => void;
 }

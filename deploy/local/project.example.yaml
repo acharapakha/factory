@@ -57,3 +57,7 @@ configuration:
 
 settings:
   project.parallelism.max_sessions: 1
+
+# For starts that read a set of project files, list sandbox network destinations as plain lowercase hostnames.
+# An empty list allows no network. If the list is absent, only the legacy project.yaml can inherit FACTORY_ALLOWED_HOSTS.
+# allowedHosts: [registry.npmjs.org]

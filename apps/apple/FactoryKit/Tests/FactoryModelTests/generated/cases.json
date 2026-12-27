@@ -437,8 +437,10 @@
     ]
    },
    "now": "The agent has a question.",
-   "next": "somebody has to answer it. Then the agent goes on.",
-   "offers": []
+   "next": "it can't be answered in the terminal, on the board or in an app yet. You can wait or end the item.",
+   "offers": [
+    "cancel"
+   ]
   },
   {
    "facts": {
@@ -453,8 +455,10 @@
     ]
    },
    "now": "The agent asks for permission.",
-   "next": "somebody has to give or refuse it. Then the agent goes on.",
-   "offers": []
+   "next": "it can't be answered in the terminal, on the board or in an app yet. You can wait or end the item.",
+   "offers": [
+    "cancel"
+   ]
   },
   {
    "facts": {
@@ -536,7 +540,7 @@
     ]
    },
    "now": "The step for the change is under way. What its agent does is unknown.",
-   "next": "the factory checks the change and asks for an approval. Nobody has to do anything now.",
+   "next": "Unknown.",
    "offers": []
   },
   {
@@ -610,8 +614,10 @@
     ]
    },
    "now": "The agent has a question.",
-   "next": "somebody has to answer it. Then the agent goes on.",
-   "offers": []
+   "next": "it can't be answered in the terminal, on the board or in an app yet. You can wait or end the item.",
+   "offers": [
+    "cancel"
+   ]
   },
   {
    "facts": {
@@ -626,8 +632,10 @@
     ]
    },
    "now": "The agent asks for permission.",
-   "next": "somebody has to give or refuse it. Then the agent goes on.",
-   "offers": []
+   "next": "it can't be answered in the terminal, on the board or in an app yet. You can wait or end the item.",
+   "offers": [
+    "cancel"
+   ]
   },
   {
    "facts": {
@@ -709,7 +717,7 @@
     ]
    },
    "now": "The step for the validation of the change is under way. What its agent does is unknown.",
-   "next": "an approval is asked for, or the change is fixed first. Nobody has to do anything now.",
+   "next": "Unknown.",
    "offers": []
   },
   {
@@ -783,8 +791,10 @@
     ]
    },
    "now": "The agent has a question.",
-   "next": "somebody has to answer it. Then the agent goes on.",
-   "offers": []
+   "next": "it can't be answered in the terminal, on the board or in an app yet. You can wait or end the item.",
+   "offers": [
+    "cancel"
+   ]
   },
   {
    "facts": {
@@ -799,8 +809,10 @@
     ]
    },
    "now": "The agent asks for permission.",
-   "next": "somebody has to give or refuse it. Then the agent goes on.",
-   "offers": []
+   "next": "it can't be answered in the terminal, on the board or in an app yet. You can wait or end the item.",
+   "offers": [
+    "cancel"
+   ]
   },
   {
    "facts": {
@@ -882,7 +894,7 @@
     ]
    },
    "now": "The step for the review of the change is under way. What its agent does is unknown.",
-   "next": "an approval is asked for, whatever the review says. Nobody has to do anything now.",
+   "next": "Unknown.",
    "offers": []
   },
   {
@@ -956,8 +968,10 @@
     ]
    },
    "now": "The agent has a question.",
-   "next": "somebody has to answer it. Then the agent goes on.",
-   "offers": []
+   "next": "it can't be answered in the terminal, on the board or in an app yet. You can wait or end the item.",
+   "offers": [
+    "cancel"
+   ]
   },
   {
    "facts": {
@@ -972,8 +986,10 @@
     ]
    },
    "now": "The agent asks for permission.",
-   "next": "somebody has to give or refuse it. Then the agent goes on.",
-   "offers": []
+   "next": "it can't be answered in the terminal, on the board or in an app yet. You can wait or end the item.",
+   "offers": [
+    "cancel"
+   ]
   },
   {
    "facts": {
@@ -1055,7 +1071,23 @@
     ]
    },
    "now": "The step for the step \"measure\" is under way. What its agent does is unknown.",
-   "next": "what follows depends on the result. Nobody has to do anything now.",
+   "next": "Unknown.",
+   "offers": []
+  },
+  {
+   "facts": {
+    "status": "running",
+    "stage": "brief",
+    "openApprovals": 0,
+    "tasks": [
+     {
+      "state": "done",
+      "phase": "completed"
+     }
+    ]
+   },
+   "now": "The research brief is ready.",
+   "next": "somebody has to read it in the terminal and choose a direction there, or decline.",
    "offers": []
   },
   {
@@ -1165,10 +1197,10 @@
   {
    "facts": {
     "status": "failed",
-    "endReason": "something_new",
+    "endReason": "no_route",
     "openApprovals": 0
    },
-   "now": "Failed. something_new",
+   "now": "Failed. The plan has no way on from this result. (no_route)",
    "next": "nothing more happens with this item. A new start of the ticket makes a new one.",
    "offers": []
   },
@@ -1184,10 +1216,10 @@
   {
    "facts": {
     "status": "cancelled",
-    "endReason": "something_new",
+    "endReason": "no_route",
     "openApprovals": 0
    },
-   "now": "Cancelled. something_new",
+   "now": "Cancelled. The plan has no way on from this result. (no_route)",
    "next": "nothing more happens with this item. A new start of the ticket makes a new one.",
    "offers": []
   },
@@ -1636,8 +1668,10 @@
     ]
    },
    "now": "The agent has a question.",
-   "next": "somebody has to answer it. Then the agent goes on.",
-   "offers": []
+   "next": "it can't be answered in the terminal, on the board or in an app yet. You can wait or end the item.",
+   "offers": [
+    "cancel"
+   ]
   },
   {
    "facts": {
@@ -1652,8 +1686,10 @@
     ]
    },
    "now": "The agent asks for permission.",
-   "next": "somebody has to give or refuse it. Then the agent goes on.",
-   "offers": []
+   "next": "it can't be answered in the terminal, on the board or in an app yet. You can wait or end the item.",
+   "offers": [
+    "cancel"
+   ]
   },
   {
    "facts": {
@@ -1735,7 +1771,7 @@
     ]
    },
    "now": "The step for the change is under way. What its agent does is unknown.",
-   "next": "the factory checks the change and asks for an approval.",
+   "next": "Unknown.",
    "offers": []
   },
   {
@@ -1809,8 +1845,10 @@
     ]
    },
    "now": "The agent has a question.",
-   "next": "somebody has to answer it. Then the agent goes on.",
-   "offers": []
+   "next": "it can't be answered in the terminal, on the board or in an app yet. You can wait or end the item.",
+   "offers": [
+    "cancel"
+   ]
   },
   {
    "facts": {
@@ -1825,8 +1863,10 @@
     ]
    },
    "now": "The agent asks for permission.",
-   "next": "somebody has to give or refuse it. Then the agent goes on.",
-   "offers": []
+   "next": "it can't be answered in the terminal, on the board or in an app yet. You can wait or end the item.",
+   "offers": [
+    "cancel"
+   ]
   },
   {
    "facts": {
@@ -1908,7 +1948,7 @@
     ]
    },
    "now": "The step for the validation of the change is under way. What its agent does is unknown.",
-   "next": "an approval is asked for, or the change is fixed first.",
+   "next": "Unknown.",
    "offers": []
   },
   {
@@ -1982,8 +2022,10 @@
     ]
    },
    "now": "The agent has a question.",
-   "next": "somebody has to answer it. Then the agent goes on.",
-   "offers": []
+   "next": "it can't be answered in the terminal, on the board or in an app yet. You can wait or end the item.",
+   "offers": [
+    "cancel"
+   ]
   },
   {
    "facts": {
@@ -1998,8 +2040,10 @@
     ]
    },
    "now": "The agent asks for permission.",
-   "next": "somebody has to give or refuse it. Then the agent goes on.",
-   "offers": []
+   "next": "it can't be answered in the terminal, on the board or in an app yet. You can wait or end the item.",
+   "offers": [
+    "cancel"
+   ]
   },
   {
    "facts": {
@@ -2081,7 +2125,7 @@
     ]
    },
    "now": "The step for the review of the change is under way. What its agent does is unknown.",
-   "next": "an approval is asked for, whatever the review says.",
+   "next": "Unknown.",
    "offers": []
   },
   {
@@ -2155,8 +2199,10 @@
     ]
    },
    "now": "The agent has a question.",
-   "next": "somebody has to answer it. Then the agent goes on.",
-   "offers": []
+   "next": "it can't be answered in the terminal, on the board or in an app yet. You can wait or end the item.",
+   "offers": [
+    "cancel"
+   ]
   },
   {
    "facts": {
@@ -2171,8 +2217,10 @@
     ]
    },
    "now": "The agent asks for permission.",
-   "next": "somebody has to give or refuse it. Then the agent goes on.",
-   "offers": []
+   "next": "it can't be answered in the terminal, on the board or in an app yet. You can wait or end the item.",
+   "offers": [
+    "cancel"
+   ]
   },
   {
    "facts": {
@@ -2254,7 +2302,23 @@
     ]
    },
    "now": "The step for the step \"measure\" is under way. What its agent does is unknown.",
-   "next": "what follows depends on the result.",
+   "next": "Unknown.",
+   "offers": []
+  },
+  {
+   "facts": {
+    "status": "running",
+    "stage": "brief",
+    "openApprovals": null,
+    "tasks": [
+     {
+      "state": "done",
+      "phase": "completed"
+     }
+    ]
+   },
+   "now": "The research brief is ready.",
+   "next": "somebody has to read it in the terminal and choose a direction there, or decline.",
    "offers": []
   },
   {
@@ -2364,10 +2428,10 @@
   {
    "facts": {
     "status": "failed",
-    "endReason": "something_new",
+    "endReason": "no_route",
     "openApprovals": null
    },
-   "now": "Failed. something_new",
+   "now": "Failed. The plan has no way on from this result. (no_route)",
    "next": "nothing more happens with this item. A new start of the ticket makes a new one.",
    "offers": []
   },
@@ -2383,10 +2447,10 @@
   {
    "facts": {
     "status": "cancelled",
-    "endReason": "something_new",
+    "endReason": "no_route",
     "openApprovals": null
    },
-   "now": "Cancelled. something_new",
+   "now": "Cancelled. The plan has no way on from this result. (no_route)",
    "next": "nothing more happens with this item. A new start of the ticket makes a new one.",
    "offers": []
   },
@@ -2396,6 +2460,46 @@
     "openApprovals": null
    },
    "now": "Cancelled. The reason is unknown.",
+   "next": "nothing more happens with this item. A new start of the ticket makes a new one.",
+   "offers": []
+  },
+  {
+   "facts": {
+    "status": "failed",
+    "endReason": "something_new",
+    "openApprovals": 0
+   },
+   "now": "Failed. something_new",
+   "next": "nothing more happens with this item. A new start of the ticket makes a new one.",
+   "offers": []
+  },
+  {
+   "facts": {
+    "status": "failed",
+    "endReason": "something_new",
+    "openApprovals": null
+   },
+   "now": "Failed. something_new",
+   "next": "nothing more happens with this item. A new start of the ticket makes a new one.",
+   "offers": []
+  },
+  {
+   "facts": {
+    "status": "cancelled",
+    "endReason": "something_new",
+    "openApprovals": 0
+   },
+   "now": "Cancelled. something_new",
+   "next": "nothing more happens with this item. A new start of the ticket makes a new one.",
+   "offers": []
+  },
+  {
+   "facts": {
+    "status": "cancelled",
+    "endReason": "something_new",
+    "openApprovals": null
+   },
+   "now": "Cancelled. something_new",
    "next": "nothing more happens with this item. A new start of the ticket makes a new one.",
    "offers": []
   },
@@ -2508,7 +2612,7 @@
     ]
    },
    "now": "The step for the change is under way. What its agent does is unknown.",
-   "next": "the factory checks the change and asks for an approval. Nobody has to do anything now.",
+   "next": "Unknown.",
    "offers": []
   },
   {
@@ -2524,7 +2628,7 @@
     ]
    },
    "now": "The step for the change is under way. What its agent does is unknown.",
-   "next": "the factory checks the change and asks for an approval. Nobody has to do anything now.",
+   "next": "Unknown.",
    "offers": []
   },
   {
@@ -2630,11 +2734,37 @@
     },
     "waitUntil": "2030-01-02T11:30:00.000Z"
    },
-   "now": "A check on the pull request failed: unit.",
-   "next": "you can rerun the check at the code host. The factory waits until 2030-01-02 11:30 UTC for a new run to begin. If the check still fails, the factory may send the change back to the agent. A new commit needs your approval.",
-   "offers": [
-    "cancel"
-   ]
+   "now": "The time to wait for the checks or for the code host was over at 2030-01-02 11:30 UTC. Nothing newer is recorded.",
+   "next": "the item ends by itself. If it doesn't, somebody has to check that the factory's worker runs.",
+   "offers": []
+  },
+  {
+   "facts": {
+    "status": "running",
+    "stage": "implement",
+    "openApprovals": 0,
+    "waitsFor": {
+     "kind": "checks"
+    },
+    "waitUntil": "2030-01-02T11:30:00.000Z"
+   },
+   "now": "The time to wait for the checks or for the code host was over at 2030-01-02 11:30 UTC. Nothing newer is recorded.",
+   "next": "the item ends by itself. If it doesn't, somebody has to check that the factory's worker runs.",
+   "offers": []
+  },
+  {
+   "facts": {
+    "status": "running",
+    "stage": "implement",
+    "openApprovals": 1,
+    "waitsFor": {
+     "kind": "code_host"
+    },
+    "waitUntil": "2030-01-02T11:30:00.000Z"
+   },
+   "now": "The time to wait for the checks or for the code host was over at 2030-01-02 11:30 UTC. Nothing newer is recorded.",
+   "next": "the item ends by itself. If it doesn't, somebody has to check that the factory's worker runs.",
+   "offers": []
   },
   {
    "facts": {
@@ -2710,8 +2840,10 @@
     ]
    },
    "now": "The agent has a question.",
-   "next": "somebody has to answer it. Then the agent goes on.",
-   "offers": []
+   "next": "it can't be answered in the terminal, on the board or in an app yet. You can wait or end the item.",
+   "offers": [
+    "cancel"
+   ]
   },
   {
    "facts": {
@@ -2765,7 +2897,7 @@
     ]
    },
    "now": "The step for the change is under way. What its agent does is unknown.",
-   "next": "the factory checks the change and asks for an approval. Nobody has to do anything now.",
+   "next": "Unknown.",
    "offers": []
   },
   {
@@ -3046,6 +3178,58 @@
    "text": "The agent met a value that must stay secret, such as a login or the address of your account. The output was withheld, and the work was stopped. Find out how the value got into the repository or the commands before you start the ticket again. (protected_value_shown)"
   },
   {
+   "code": "invalid_bug_result",
+   "text": "The triage finding or test is missing, invalid or from another run. (invalid_bug_result)"
+  },
+  {
+   "code": "bug_result_withheld",
+   "text": "The secret scan withheld the triage finding or test. (bug_result_withheld)"
+  },
+  {
+   "code": "triage_duplicate",
+   "text": "The triage agent reported a duplicate. (triage_duplicate)"
+  },
+  {
+   "code": "triage_feature_request",
+   "text": "The triage agent classified this as a feature request. (triage_feature_request)"
+  },
+  {
+   "code": "triage_insufficient_information",
+   "text": "The triage agent needs more information. (triage_insufficient_information)"
+  },
+  {
+   "code": "triage_non_bug",
+   "text": "The triage agent found no bug. (triage_non_bug)"
+  },
+  {
+   "code": "triage_systemic_cause",
+   "text": "The triage agent found a systemic cause that needs separate work. (triage_systemic_cause)"
+  },
+  {
+   "code": "reproduction_refused",
+   "text": "The test did not yield a usable failure report from untrusted code. Check the finding before retrying. (reproduction_refused)"
+  },
+  {
+   "code": "bug_shipping_unavailable",
+   "text": "The writer finished. Shipping bug fixes is unavailable. (bug_shipping_unavailable)"
+  },
+  {
+   "code": "invalid_brief",
+   "text": "The research brief is missing or invalid. (invalid_brief)"
+  },
+  {
+   "code": "invalid_report",
+   "text": "The research report is missing, incomplete or has an invalid repository reference. (invalid_report)"
+  },
+  {
+   "code": "direction_declined",
+   "text": "The owner declined further research. (direction_declined)"
+  },
+  {
+   "code": "report_withheld",
+   "text": "The factory withheld the report because the secret scan found a possible secret or could not finish. (report_withheld)"
+  },
+  {
    "code": "brief_withheld",
    "text": "The factory withheld the research brief and stopped the run. The secret scan found a possible secret or could not finish. Check the source files and the scanner before you try again. (brief_withheld)"
   },
@@ -3266,6 +3450,10 @@
    "text": "The project got another file while the ticket was read. Start the ticket again. (project_changed)"
   },
   {
+   "code": "project_not_ready",
+   "text": "Nothing started. Check the project file and wait for its worker and runner to be ready. (project_not_ready)"
+  },
+  {
    "code": "profile_missing",
    "text": "The release lacks the chosen profile. Check the program and run project setup again. (profile_missing)"
   },
@@ -3318,12 +3506,32 @@
    "text": "The plan for the work was not usable. (plan_rejected_x)"
   },
   {
-   "code": "not_known",
-   "text": "not_known"
-  },
-  {
    "code": "ci_failed:unit",
    "text": "CI failed. Nothing was merged. (ci_failed:unit)"
+  },
+  {
+   "code": "invalid_request",
+   "text": "The request is invalid. (invalid_request)"
+  },
+  {
+   "code": "unroutable",
+   "text": "The request has no eligible route. (unroutable)"
+  },
+  {
+   "code": "quarantined",
+   "text": "Remove credentials, key-like examples and repeated encoding. Try again with plain text. (quarantined)"
+  },
+  {
+   "code": "scan_timeout",
+   "text": "The secret scan timed out. Try again. (scan_timeout)"
+  },
+  {
+   "code": "IDEMPOTENCY_CONFLICT",
+   "text": "This command ID was already used for something else. Run the command again with a new --command-id, or without one. (IDEMPOTENCY_CONFLICT)"
+  },
+  {
+   "code": "ambiguous_uncertain",
+   "text": "Linear gave no answer. Nothing was started. (ambiguous_uncertain)"
   }
  ],
  "changes": [
@@ -3383,11 +3591,18 @@
    "binaryFiles": 0
   },
   {
-   "bytes": "ZGlmZiAtLWdpdCBhL2IucG5nIGIvYi5wbmcKR0lUIGJpbmFyeSBwYXRjaApsaXRlcmFsIDMKS2NtWlF6VQoKbGl0ZXJhbCAwCkhjbVY/ZDAwMDAxCgpkaWZmIC0tZ2l0IGEvYyBiL2MKK2MK",
+   "bytes": "ZGlmZiAtLWdpdCBhL2IucG5nIGIvYi5wbmcKbmV3IGZpbGUgbW9kZSAxMDA2NDQKaW5kZXggMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMC4uZGViYWVjZDI0MzhjYjA4OGZiZjVmNDc0MGM1YjQxNmEwZWFlY2ViY2QzMmRhOWJhNDM4MjgxMzFhNjMwMGE3MgpHSVQgYmluYXJ5IHBhdGNoCmxpdGVyYWwgMwpLY21aUWJPYWNHX0NqaTYlCgpsaXRlcmFsIDAKSGNtVj9kMDAwMDEKCmRpZmYgLS1naXQgYS9jIGIvYwpuZXcgZmlsZSBtb2RlIDEwMDY0NAppbmRleCAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwLi4yYWJlMTA3ZTNiMWI2MThlZmFmYTBkZjVlNWYxMTE4ZTViZjg2Njk0ZWI4YzE4NTc0MWU2Nzc5NWFlMzE0YWE0Ci0tLSAvZGV2L251bGwKKysrIGIvYwpAQCAtMCwwICsxIEBACitjCg==",
    "lines": [
     "diff --git a/b.png b/b.png",
+    "new file mode 100644",
+    "index 0000000000000000000000000000000000000000000000000000000000000000..debaecd2438cb088fbf5f4740c5b416a0eaecebcd32da9ba43828131a6300a72",
     "BINARY FILE: Git takes this file as binary. ITS CONTENT IS NOT SHOWN.",
     "diff --git a/c b/c",
+    "new file mode 100644",
+    "index 0000000000000000000000000000000000000000000000000000000000000000..2abe107e3b1b618efafa0df5e5f1118e5bf86694eb8c185741e67795ae314aa4",
+    "--- /dev/null",
+    "+++ b/c",
+    "@@ -0,0 +1 @@",
     "+c"
    ],
    "writtenOut": 0,

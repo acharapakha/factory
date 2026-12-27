@@ -56,27 +56,12 @@ const withReview = checked(
 const loaded = (name: string) =>
   aRelease().manifest.components.find((c) => c.kind === "work_type_pack" && c.family === name)?.digest ?? assert.fail();
 const researcher = checked(parse(read("packs/pack-core/roles/researcher.yaml")), validateRoleDefinition);
-const research = checked(
-  {
-    ...ticket,
-    definition: {
-      ...ticket.definition,
-      typeId: "research",
-      initialStage: "brief",
-      stages: [{ stageId: "brief" }],
-      permittedEffectClasses: [],
-      edges: [
-        { edgeId: "done", from: "brief", onOutcome: "passed", to: { variant: "terminate", outcomeId: "delivered" } },
-      ],
-    },
-    stageBindings: [{ ...ticket.stageBindings[0], stageId: "brief", primaryRole: "researcher", skills: [] }],
-  },
-  validateWorkTypePackEntry,
-);
+const research = checked(parse(read("packs/pack-ticket/work-types/research.yaml")), validateWorkTypePackEntry);
+const bug = checked({ ...research, ...parse(read("features/pipeline/tests/bug.yaml")) }, validateWorkTypePackEntry);
 const packs = {
   common,
   roles: [lead, validator, researcher],
-  workTypes: [ticket, withReview, research],
+  workTypes: [ticket, withReview, research, bug],
   digests: { core: loaded("core"), ticket: loaded("ticket") },
 };
 const { tools }: { tools: unknown[] } = JSON.parse(read("contracts/documents/mcp-catalogue.v1.json"));
@@ -593,4 +578,14 @@ test("a code researcher commits one sealed brief with its source and labels", as
     artifacts.map((a) => [a.id, a.digest, a.labels]),
     [[command.checkpointId, saved.resultDigest, saved.labels]],
   );
+});
+
+// A role or route error must fail before a writable clone is issued.
+test("bug triage is read-only and the writer requires the committed test and untrusted red report", async (t) => {
+  const triage = await setup(t, { at: ["bug", "triage"], model: "claude-haiku-5-5", deny: [] });
+  const receipt = assembled(await triage.assemble({ ...(await triage.attempt("session")), roleMode: "code" }));
+  const content = verifyLaunchContent(receipt, triage.files.get(receipt.launchContentDigest));
+  assert.equal(content?.research?.kind, "triage");
+  const writer = await setup(t, { at: ["bug", "implement"] });
+  await assert.rejects(writer.assemble(await writer.attempt("writer")), /Missing committed bug evidence/);
 });

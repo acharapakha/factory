@@ -92,6 +92,7 @@ async function startBeside(
   made: Parameters<typeof machine>[1],
   projects = [PROJECT],
   broken = false,
+  separate = false,
 ) {
   const { env, data } = machine(t, made);
   if (broken) {
@@ -106,6 +107,11 @@ async function startBeside(
     reports.push(`${projectId}=${passed.length}`);
     return true;
   });
+  if (separate) {
+    const host = { profileId: "main", model: "test", effort: "low", extraProfiles: {}, allowedHosts: [] };
+    env.FACTORY_PROJECT_HOSTS = JSON.stringify(Object.fromEntries(projects.map((id) => [id, host])));
+    for (const key of ["FACTORY_PROFILE_ID", "FACTORY_CLAUDE_MODEL", "FACTORY_CLAUDE_EFFORT"]) delete env[key];
+  }
   const child = spawn(process.execPath, ["src/main.ts"], {
     cwd: new URL("../", import.meta.url),
     env: { ...env, FACTORY_PROJECTS: projects.join(","), FACTORY_RUNNER_URL: url },
@@ -290,4 +296,44 @@ test("killing the runner ends a stuck version question", async (t) => {
     const id = pid();
     if (id > 1 && alive(id)) process.kill(id, "SIGKILL");
   }
+});
+
+// A project whose model fails the probe must not keep another host from connecting.
+test("only the project with a failed program check sits out", (t) => {
+  const { env, home } = machine(t);
+  const wrapper = join(home, "check");
+  writeFileSync(
+    wrapper,
+    `#!/bin/sh
+case "$*" in *bad-model*) exit 1 ;; esac
+exec '${env.FACTORY_CLAUDE_PROGRAM}' "$@"
+`,
+    { mode: 0o700 },
+  );
+  const { FACTORY_CLAUDE_MODEL: model, FACTORY_CLAUDE_EFFORT: effort, FACTORY_PROFILE_ID: profileId, ...common } = env;
+  const host = { profileId, model, effort, extraProfiles: {}, allowedHosts: [] };
+  const hosts = { [PROJECT]: { ...host, model: "bad-model" }, [second]: host };
+  const run = (input: object) =>
+    start({
+      ...common,
+      FACTORY_CLAUDE_PROGRAM: wrapper,
+      FACTORY_PROJECTS: `${PROJECT},${second}`,
+      FACTORY_PROJECT_HOSTS: JSON.stringify(input),
+    });
+  const output = run(hosts);
+  assert.ok(output.includes(`Runner skipped project ${PROJECT}`), output);
+  assert.match(output, /Runner stopped: .*(connect|transport)/i);
+  for (const invalid of [
+    { [PROJECT]: host },
+    { ...hosts, other: host },
+    { ...hosts, [second]: { ...host, program: "untrusted" } },
+    { ...hosts, [second]: { ...host, allowedHosts: ["a.example,b.example"] } },
+  ])
+    assert.equal(run(invalid), "Runner stopped: Invalid FACTORY_PROJECT_HOSTS\n");
+});
+
+test("when every project fails its program check the last line explains how to fix it", async (t) => {
+  const { code, last } = await startBeside(t, () => false, { loggedOut: true }, [PROJECT, second], false, true);
+  assert.equal(code, 1, last);
+  assert.match(last, /Runner stopped: .*Claude is not logged in/);
 });

@@ -13,11 +13,12 @@ import type {
   RunStart,
   TransitionRecordRequest,
 } from "@acharapakha/factory-contracts";
-import type { RunId } from "@acharapakha/factory-contracts/kernel";
+import type { AssignmentId, RunId } from "@acharapakha/factory-contracts/kernel";
 import { activityInfo } from "@temporalio/activity";
+import { Worker } from "@temporalio/worker";
 import { ApplicationFailure } from "@temporalio/workflow";
 import { WORK_ITEM_CURSOR_QUERY, type WorkflowCursor, type WorkItemSnapshot } from "../src/workflows/index.ts";
-import type { Fakes } from "./contract-checks.ts";
+import { contractChecked, type Fakes } from "./contract-checks.ts";
 import {
   ANOTHER_RUNTIME,
   AT,
@@ -28,6 +29,7 @@ import {
   PROJECT,
   RELEASED,
   resolved,
+  shippedType,
   stage,
   task,
 } from "./harness.ts";
@@ -56,6 +58,153 @@ describe("WorkItemWorkflow", () => {
     lab = await Lab.open();
   });
   after(() => lab.env.teardown());
+
+  // A signal only prompts a read. The stored choice must still reach the next stage if its signal is lost.
+  test("research checks on signal and recovers a lost direction signal without shipping", async () => {
+    const { entry } = shippedType("research");
+    const plan = (id: string) =>
+      stage({ taskId: id as AssignmentId, provider: "claude", profileId: "default", roleMode: "code" });
+    let pending = 0;
+    let chosen = false;
+    await lab.item(
+      {
+        workDefinition: entry.definition,
+        stagePlans: { brief: plan("one"), investigate: plan("two") },
+        historySoftLimit: 1,
+      },
+      {
+        "pipeline.assessStage.v1": async ({ requestId, ...scope }) => {
+          if (!chosen) return { variant: "pending", evidenceRef: `brief-${++pending}` };
+          const brief = scope.stageId === "brief";
+          return {
+            variant: "passed",
+            evidence: {
+              ...scope,
+              assessmentRef: requestId,
+              outputs: [{ outputId: brief ? "brief" : "report", outputRef: requestId }],
+              checkpoints: brief ? [{ checkpointId: "direction", evidenceRef: "decision" }] : [],
+            },
+          };
+        },
+      },
+      async (item) => {
+        await item.until("direction", (s) => s.awaitedEvidence === "brief-1");
+        const visit = records(item).at(-1)?.enteredStage;
+        assert.ok(visit);
+        await item.signal("pipeline.directionReceived.v1", {
+          projectId: PROJECT,
+          itemId: item.itemId,
+          traversalId: visit.traversalId,
+        });
+        await item.until("reread on signal", (s) => s.awaitedEvidence === "brief-2");
+        await lab.env.sleep("9 minutes");
+        assert.equal(item.inputs("pipeline.assessStage.v1").length, 2);
+        chosen = true;
+        await item.sleep("1 minute");
+        await item.called("pipeline.assessStage.v1", 3);
+        const result = await item.result();
+        assert.equal(result.item.tag, "closed");
+        assert.equal(result.continuedRuns, 1);
+        assert.deepEqual(
+          records(item).flatMap((r) => r.stageEvidence?.outputs.map((o) => o.outputId) ?? []),
+          ["brief", "report"],
+        );
+        assert.equal(item.inputs("gate.planShip.v1").length, 0);
+      },
+    );
+  });
+
+  // The host runs between two assessments. Only its matching report may open the writer stage.
+  for (const end of ["non_bug", "refused", "red"] as const)
+    test(`bug route ends after ${end} without shipping`, async () => {
+      const { entry } = shippedType("bug");
+      const plan = (id: string) =>
+        stage({ taskId: id as AssignmentId, provider: "claude", profileId: "default", roleMode: "code" });
+      let calls = 0;
+      const host = await Worker.create({
+        connection: lab.env.nativeConnection,
+        taskQueue: "run.fixture",
+        activities: contractChecked({
+          "session.reproduce.v1": async ({ resultDigest }) => {
+            calls++;
+            return {
+              resultDigest,
+              outcome:
+                end === "red"
+                  ? {
+                      variant: "red",
+                      name: "sum",
+                      path: "tests/sum.test.mjs",
+                      baseRevision: "a".repeat(40),
+                      line: 2,
+                      column: 3,
+                      testDigest: DIGEST,
+                      runnerDigest: DIGEST,
+                    }
+                  : { variant: "refused", reason: "already_passes" },
+            };
+          },
+        }),
+      });
+      await host.runUntil(() =>
+        lab.item(
+          {
+            workDefinition: entry.definition,
+            stagePlans: { triage: plan("triage"), reproduce: plan("test"), implement: stage(task("writer")) },
+          },
+          {
+            "pipeline.assessStage.v1": async ({ requestId, untrustedReproduction, ...scope }) => {
+              const reject = (reasonRef: string) =>
+                ({ variant: "finding", findingId: requestId, kind: "rejected", reasonRef }) as const;
+              if (end === "non_bug") return reject("triage_non_bug");
+              if (scope.stageId === "implement") return reject("bug_shipping_unavailable");
+              if (scope.stageId === "reproduce") {
+                if (!untrustedReproduction)
+                  return {
+                    variant: "pending",
+                    evidenceRef: "test",
+                    reproduction: {
+                      itemId: scope.itemId,
+                      projectId: scope.projectId,
+                      traversalId: scope.traversalId,
+                      hostId: "fixture",
+                      repository: "repo",
+                      resultDigest: DIGEST,
+                    },
+                  };
+                if (untrustedReproduction.outcome.variant !== "red") return reject("reproduction_refused");
+              }
+              return {
+                variant: "passed",
+                evidence: {
+                  ...scope,
+                  assessmentRef: requestId,
+                  outputs: [{ outputId: scope.stageId === "triage" ? "triage" : "test", outputRef: requestId }],
+                  checkpoints: [],
+                },
+              };
+            },
+          },
+          async (item) => {
+            assert.equal((await item.result()).item.tag, "failed");
+            assert.equal(calls, end === "non_bug" ? 0 : 1);
+            assert.deepEqual(
+              (await item.runStarts()).map((r) => r.assignmentId),
+              ["triage", "test", "writer"].slice(0, end === "non_bug" ? 1 : end === "refused" ? 2 : 3),
+            );
+            assert.equal(item.inputs("gate.planShip.v1").length, 0);
+            assert.equal(
+              records(item).at(-1)?.reasonRef,
+              end === "non_bug"
+                ? "triage_non_bug"
+                : end === "refused"
+                  ? "reproduction_refused"
+                  : "bug_shipping_unavailable",
+            );
+          },
+        ),
+      );
+    });
 
   describe("intake", () => {
     // Why: a held record must not start work, and its next signal must be able to admit it.

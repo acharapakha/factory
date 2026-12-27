@@ -11,7 +11,7 @@ import {
   validateSettingsSnapshotResult,
 } from "@acharapakha/factory-contracts";
 import type { ProjectId } from "@acharapakha/factory-contracts/kernel";
-import { grantKind, instanceProject, lifecycle, live, projectKind } from "../directory.ts";
+import { grantKind, instanceProject, lifecycle, live, projectKind, setupLock } from "../directory.ts";
 import { declare } from "./declare.ts";
 import { OPEN_WORK } from "./releases.ts";
 
@@ -89,6 +89,7 @@ function stored(row: Readonly<Record<string, unknown>>): StoredSetup {
     ownerLayer: ownerLayer ?? undefined,
   };
 }
+
 export const readSetup = declare<[], StoredSetup>("callback", read, stored);
 
 // Both inventories start with the whole directory, even when setup never finished.
@@ -152,6 +153,7 @@ export const installationClaimed = declare<[], boolean>(
 );
 
 // Only the operator's entry runs the following statements.
+export const lockSetup = declare<[], void>("private", `select pg_advisory_xact_lock(${setupLock})`, () => {});
 export const lockDirectory = declare<[], void>(
   "private",
   "select pg_advisory_xact_lock(hashtextextended('project-directory', 1))",
@@ -231,5 +233,18 @@ export const finishStep = declare<[string | null, string | null, string | null],
   `update public.project_setups set failed_step=$1,snapshot=coalesce($2::jsonb,snapshot),
      owner_layer=coalesce($3::jsonb,owner_layer),updated_at=clock_timestamp()
    returning true`,
+  () => true,
+);
+
+export const insertChange = declare<
+  [string, string, string, string, string, number, number, string | null, string | null, string, string],
+  boolean
+>(
+  "private",
+  `insert into public.project_changes
+   (project_id,command_key,actor_id,changed_at,operation,old_revision,new_revision,
+    old_snapshot_id,new_snapshot_id,challenge_id,subject_digest)
+   values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,decode($11,'hex'))
+   on conflict (project_id,challenge_id) do nothing returning true`,
   () => true,
 );

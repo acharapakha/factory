@@ -22,6 +22,7 @@ import {
   SetupRefused,
   SetupStepFailed,
   setUpProject,
+  usedProviders,
 } from "@acharapakha/factory-features/projects/api";
 import { WORKSPACE_TOOL_NAMES } from "@acharapakha/factory-features/session/activities/host";
 import { DamagedPacks, loadPacks } from "@acharapakha/factory-platform/packs";
@@ -31,13 +32,16 @@ import { openSetupRepositories } from "@acharapakha/factory-platform-db/provisio
 import { Connection } from "@temporalio/client";
 import { StartError } from "./database.ts";
 import { operatorError } from "./logins.ts";
+import { addPath } from "./project-add.ts";
 import {
   type Env,
   openProjectDatabase,
   ownerLogin,
   projectOperator,
+  projectSettings,
   SetupProblem,
   setting,
+  settingsUsage,
 } from "./project-operator.ts";
 import { linearTracker, namesLinear, type OpenTracker } from "./project-source.ts";
 import { accountEmails } from "./scan.ts";
@@ -243,9 +247,7 @@ async function setUp(file: string, env: Env, { namespace, copy, mergeRule, track
   const pack = { common: packs.common, presets };
   const { project, tracker: linear, pins, required } = readProject(text, machineDefaults(machine, pack), packs, env);
   // Only projects choosing another program need different defaults. These values identify stored snapshots.
-  const used = new Set(
-    Object.values(project.bindings).flatMap(({ chain: [id] }) => listed(id && project.profiles[id]?.provider)),
-  );
+  const used = usedProviders(project.bindings, project.profiles);
   const defaults = machineDefaults({ ...machine, used }, pack);
   const addresses = await accountEmails(accountFile, required);
 
@@ -327,6 +329,7 @@ const fileProblems: Record<string, string> = {
 const refusals: Record<SetupRefused["code"], string> = {
   owner_proof: "This setting loosens a protection and needs the owner's proof. Setup doesn't support that yet.",
   unknown_work_type: "No shipped pack has this workType.",
+  ticket_only: "Choose a ticket type for the project. You can select research when starting an individual ticket.",
   needs_validator:
     "This work type needs a validator whose report is stored for the later stages, and that isn't supported yet.",
   repository_ids: "Two repository IDs differ only in upper and lower case.",
@@ -460,11 +463,14 @@ export async function projectCommand(
   outside: Partial<Outside> = {},
 ): Promise<string> {
   const [verb, file] = args;
+  if (verb === "settings") return (file === "add" ? addPath : projectSettings)(args.slice(1), env);
   if ((verb === "inventory" || verb === "idle") && args.length === 1) return projectOperator(verb, env);
   if (verb === "archive" || verb === "delete")
     throw new SetupProblem("Archiving or deleting a project isn't supported yet.");
   if ((verb !== "setup" && verb !== "check") || !file || args.length !== 2)
-    throw new SetupProblem("Use: project setup <file>, project check <file>, project inventory or project idle");
+    throw new SetupProblem(
+      `Use: project setup <file>, project check <file>, project inventory, project idle or ${settingsUsage}`,
+    );
   if (verb === "check") {
     const { common, presets, roles, workTypes } = await loadPacks();
     // The machine's own values don't decide whether the file is well formed.

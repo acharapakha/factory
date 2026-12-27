@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { createHmac, randomBytes } from "node:crypto";
 import { once } from "node:events";
 import {
   appendFileSync,
@@ -44,6 +45,7 @@ import {
   readProjectSetup,
   readRuntimeRelease,
   readSettingsLayer,
+  readTogether,
   recordItemTransition,
   recordRuntimeRelease,
   recordSettingsLayer,
@@ -77,7 +79,11 @@ const command = `
   import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
   import { once } from "node:events";
   import { projectCommand, setupMessage } from "./src/bindings/projects.ts";
-  const { args, fail, wait, live, tracker, holds, rule } = JSON.parse(process.argv[1]);
+  const { args, fail, wait, live, tracker, holds, rule, terminal } = JSON.parse(process.argv[1]);
+  if (terminal) {
+    process.stdin.isTTY = process.stdout.isTTY = true;
+    process.stdin.setRawMode = () => {};
+  }
   const pause = async () => {
     process.stdout.write("waiting\\n");
     process.stdin.resume();
@@ -125,6 +131,7 @@ const command = `
     process.exitCode = 1;
   }`;
 interface Conditions {
+  terminal?: boolean;
   fail?: "copy" | "namespace";
   /** What the target branch lacks on GitHub, or a read that fails. */
   rule?: string;
@@ -528,7 +535,7 @@ test("a retry keeps every stored protection, and denies what the settings add an
   assert.ok(instance.ok);
   const additions: ["user" | "machine", string, Partial<SettingsValues>][] = [
     ["user", actor.actorId, { "session.tools": ["extra_tool"] }],
-    ["machine", "second-mac", { "machine.capabilities": ["gpu"] }],
+    ["machine", "second-mac", { "machine.capabilities": ["gpu"], "artifacts.root": data }],
   ];
   for (const [layer, subjectId, added] of additions) {
     const current = await readSettingsLayer(instance.value, { layer, subjectId });
@@ -544,8 +551,27 @@ test("a retry keeps every stored protection, and denies what the settings add an
       },
     );
   }
-  await setup.close();
   await run({ env });
+  // A later machine edit cannot supply the explanation of an earlier setup.
+  await recordSettingsLayer(
+    instance.value,
+    { workflowId: "machine-edit", effectSeq: 0 },
+    {
+      layer: "machine",
+      subjectId: "second-mac",
+      expectedRevision: 1,
+      values: { "machine.capabilities": ["other"] },
+      effectiveFrom: new Date().toISOString(),
+    },
+  );
+  await setup.close();
+  const machine = await setting(projectId, "explain", "machine.capabilities");
+  assert.deepEqual(machine.contributors.at(-1), { layer: "machine", revision: 1, value: ["gpu"] });
+  // The machine masks a changed host default, even from the snapshot hash and provenance.
+  const masked = await setting(projectId, "explain", "artifacts.root", { FACTORY_DATA_ROOT: root });
+  assert.equal(masked.status, "cannot_reconstruct");
+  assert.equal(masked.value, data);
+  assert.equal(masked.overridden, undefined);
   const stored = async () => {
     const { db, scope } = await open("worker", projectId);
     assert.ok(scope.ok);
@@ -878,7 +904,7 @@ async function pauseStart(t: TestContext, caller: ClientPrincipal, projectId: Pr
         return { ok: true, value: { ...value, ...own } };
       },
     }), db, { FACTORY_INSTANCE_ID: "local" });
-    const submit = new Map(intakeBindings({ db, servingBuild: "test", source })).get("SubmitIntake");
+    const submit = new Map(intakeBindings({ db, servingBuild: "test", source, ready: () => true })).get("SubmitIntake");
     const start = (commandId) =>
       submit(
         caller,
@@ -1352,6 +1378,8 @@ test("setup warns about a changed program or model list used by the validator", 
 `,
   );
   await run({ env: installCodex("1.0.0", ["test"]) });
+  const provider = await setting(projectId, "explain", "machine.providers.codex");
+  assert.equal(provider.contributors[0].value.adapter, "codex");
   await within(
     projectId,
     `insert into public.items_projection values ('${projectId}','item','ticket_with_review','running',0,'{"variant":"stable"}','manifest','[]',1,'origin')`,
@@ -1369,6 +1397,9 @@ test("setup names Antigravity when an open ticket needs its earlier version", as
     "profiles:\n  second: { provider: agy, model: gemini-test, effort: high, modelClass: coding }\n",
   );
   await run({ env: installAgy("1.6.1") });
+  // The reader of the settings has to resolve them as setup did, or it can't explain any.
+  const provider = await setting(projectId, "explain", "machine.providers.agy");
+  assert.equal(provider.contributors[0].value.adapter, "agy");
   await within(
     projectId,
     `insert into public.items_projection values ('${projectId}','item','ticket_without_validation','running',0,'{"variant":"stable"}','manifest','[]',1,'origin')`,
@@ -1613,4 +1644,323 @@ test("a legacy review keeps its digest and ticket until the owner applies explic
     (await readRuntimeRelease(context))?.manifest.profiles.map((p) => p.profileId),
     ["main", "main-review"],
   );
+});
+
+// A code spent on a project change must also be spent for approvals, even in another session.
+test("project confirmation and approvals share the owner's codes and lockout", async (t) => {
+  const { projectId, run } = project("confirmation");
+  await run();
+  const { rows } = await operator.query("select version from public.projects where id=$1", [projectId]);
+  // The next test with this fixture owner must not inherit the lockout.
+  t.after(() =>
+    within(
+      "00000000-0000-4000-8000-000000000000",
+      `delete from public.step_up_store where owner_id=(
+        select principal_id from public.project_grants where target_project_id='${projectId}' and grant_kind=1)`,
+    ),
+  );
+  const program = `
+    import assert from "node:assert/strict";
+    import { createHmac, randomBytes } from "node:crypto";
+    import { mkdirSync, writeFileSync } from "node:fs";
+    import { join } from "node:path";
+    import { localStepUp } from "@acharapakha/factory-connectors/stepup-local";
+    import { openRepositories, readProjectSetup, stepUpStore } from "@acharapakha/factory-platform-db";
+    import { ownerLogin } from "./src/bindings/project-operator.ts";
+    import { proveProjectChange } from "./src/bindings/project-proof.ts";
+
+    const { FACTORY_SECRETS_ROOT: root, FACTORY_APP_PASSWORD, POSTGRES_PORT } = process.env;
+    const projectId = process.argv[1];
+    const principal = await ownerLogin(process.env);
+    const db = openRepositories({
+      host: "127.0.0.1", port: Number(POSTGRES_PORT), database: "factory",
+      password: { revealText: () => FACTORY_APP_PASSWORD }, max: 1, ready: { open: true },
+    });
+    try {
+      const project = await db.resolveScope(principal, projectId);
+      const { digest: setupDigest, snapshot } = await readProjectSetup(project.value);
+      const { snapshotRef, layerRevisionRefs } = snapshot;
+      const change = {
+        projectId, principal, projectVersion: Number(process.argv[2]), setupDigest, snapshotRef, layerRevisionRefs,
+        expectedRevision: Number(layerRevisionRefs.at(-1).revision), commandId: "protect",
+        operation: "add_protected_path", path: "tools/**", prior: [], effective: snapshot.values["policy.protected_paths"],
+      };
+      let output = "";
+      const terminal = {
+        isTTY: true,
+        write(text) { output += text; },
+        async readHidden() {
+          assert.match(output, /tools.*protect/s);
+          return code;
+        },
+      };
+      const prove = () => proveProjectChange(change, db, process.env, terminal);
+      await assert.rejects(prove, /stepup enroll/);
+      assert.equal(output, "");
+      const seed = randomBytes(20);
+      mkdirSync(join(root, "stepup"), { mode: 0o700 });
+      const record = { version: 1, seedHex: seed.toString("hex"), recoveryHashes: ["a".repeat(64)] };
+      writeFileSync(join(root, "stepup/owner"), JSON.stringify(record), { mode: 0o600 });
+      const counter = Buffer.alloc(8);
+      counter.writeBigUInt64BE(BigInt(Math.floor(Date.now() / 30000)));
+      const mac = createHmac("sha1", seed).update(counter).digest();
+      const digits = (mac.readUInt32BE(mac.readUInt8(19) & 15) & 0x7fffffff) % 1000000;
+      const code = String(digits).padStart(6, "0");
+      const proof = await prove();
+      assert.equal(proof.proof.method, "totp");
+      assert.ok(!output.replace(projectId, "").includes(code) && !output.includes(record.seedHex));
+
+      const other = await db.resolveScope({ ...principal, sessionId: "other" }, "_instance");
+      const approval = localStepUp({ ...stepUpStore(other.value), seed, recoveryHashes: [] });
+      const challenge = await approval.challenge("approval", "digest");
+      for (let left = 4; left > 0; left--)
+        assert.deepEqual(await approval.verify(challenge.value, code, "digest"),
+          { ok: false, error: { kind: "invalid_code", attemptsLeft: left } });
+      await assert.rejects(prove, /locked/);
+      assert.equal((await approval.challenge("another", "digest")).error.kind, "locked");
+      output = "";
+      await assert.rejects(prove, /locked/);
+      assert.equal(output, "");
+    } finally {
+      await db.close();
+    }
+  `;
+  const result = spawnSync(
+    process.execPath,
+    ["--input-type=module", "--eval", program, projectId, String(rows[0]?.version)],
+    {
+      cwd: new URL("../", import.meta.url),
+      env: { ...environment(), FACTORY_SECRETS_ROOT: root },
+      encoding: "utf8",
+      timeout: 30_000,
+    },
+  );
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, "");
+});
+
+const protectedPaths = "policy.protected_paths";
+async function setting(
+  projectId: string,
+  verb: "explain" | "history",
+  key = protectedPaths,
+  env?: Record<string, string>,
+) {
+  const { ok, output } = await start(["settings", verb, projectId, key], env && { env }).ended;
+  assert.ok(ok, output);
+  return JSON.parse(output);
+}
+
+// Neither the owner's latest profile nor a layer appended after setup describes the snapshot in use.
+test("settings explain follows the setup revisions and withholds an explanation when defaults change", async (t) => {
+  const { projectId, write, run } = project("pinned");
+  await run();
+  for (const path of ["release", "publish"]) {
+    write(`policy.protected_paths: [${path}/**]`);
+    await run();
+  }
+  const other = project("replacement");
+  other.write(undefined, undefined, "claude-test-2");
+  await other.run();
+
+  const { db, scope } = await open("worker", projectId);
+  t.after(() => db.close());
+  assert.ok(scope.ok);
+  const stored = await readProjectSetup(scope.value);
+  assert.ok(stored?.snapshot);
+  const { values, provenance } = stored.snapshot;
+  const layer = await readSettingsLayer(scope.value, { layer: "project", subjectId: projectId });
+  assert.ok(layer);
+  await recordSettingsLayer(
+    scope.value,
+    { workflowId: "newer", effectSeq: 0 },
+    {
+      layer: "project",
+      subjectId: projectId,
+      expectedRevision: 3,
+      effectiveFrom: new Date().toISOString(),
+      values: { ...layer.values, [protectedPaths]: ["newer/**"] },
+    },
+  );
+  const before = await rows(projectId);
+  const explanation = await setting(projectId, "explain");
+  assert.deepEqual(explanation.value, values[protectedPaths]);
+  assert.deepEqual(explanation.contributors.at(-1), {
+    layer: "project",
+    revision: 3,
+    value: ["publish/**", "release/**"],
+  });
+  const profiles = await setting(projectId, "explain", "user.model_profiles.{id}");
+  assert.equal(
+    profiles.members.find(({ path }: { path: { member: string } }) => path.member === "main").value.model,
+    "claude-test-1",
+  );
+  const changed = await setting(projectId, "explain", protectedPaths, {
+    FACTORY_SANDBOX_IMAGE: `example/sandbox@sha256:${"a".repeat(64)}`,
+  });
+  assert.deepEqual(changed, {
+    key: protectedPaths,
+    status: "cannot_reconstruct",
+    value: values[protectedPaths],
+    provenance: provenance[protectedPaths],
+  });
+  assert.deepEqual(await setting(projectId, "explain", protectedPaths, { FACTORY_SANDBOX_IMAGE: "" }), changed);
+  assert.deepEqual(await rows(projectId), before);
+
+  // The values still match, but the revision claiming credit for them no longer does.
+  await within(
+    projectId,
+    `update public.project_setups set snapshot=jsonb_set(snapshot,
+    '{provenance,policy.protected_paths,revision}', '1')`,
+  );
+  const mismatch = await setting(projectId, "explain");
+  assert.equal(mismatch.status, "cannot_reconstruct");
+  assert.equal(mismatch.contributors, undefined);
+});
+
+// The first file omits this key. Old layer additions must never be reported as effective defaults or terminal edits.
+test("settings history lists only this key's additions and links terminal snapshots", async (t) => {
+  const { projectId, write, run } = project("history");
+  await run();
+  for (const path of ["release", "publish", "deploy"]) {
+    write(`policy.protected_paths: [${path}/**]`);
+    await run();
+  }
+  const { db, scope } = await open("worker", projectId);
+  t.after(() => db.close());
+  assert.ok(scope.ok);
+  const stored = await readProjectSetup(scope.value);
+  assert.ok(stored?.ownerLayer && stored.snapshot);
+  const command = crypto.randomUUID();
+  await within(
+    projectId,
+    `insert into public.command_receipts values
+    ('${projectId}','owner','one','${command}',sha256('one'),'{}');
+    insert into public.project_changes
+    (project_id,command_key,actor_id,changed_at,operation,old_revision,new_revision,
+     old_snapshot_id,new_snapshot_id,challenge_id,subject_digest)
+    select project_id,'${command}','owner',now(),'add_protected_path',3,4,snapshot_id,
+      '${stored.snapshot.snapshotRef.id}','proof',sha256('subject')
+    from public.settings_snapshots where revision=3`,
+  );
+  await operator.query("update public.projects set lifecycle=4 where id=$1", [projectId]);
+  const { changes } = await setting(projectId, "history", protectedPaths, { FACTORY_SANDBOX_IMAGE: "" });
+  const snapshots = {
+    before: digest({ project: projectId, machine: "mac", revision: 3 }),
+    after: stored.snapshot.snapshotRef.id,
+  };
+  assert.deepEqual(
+    changes.map(({ time, writer, ...change }: { time: string; writer: string }) => {
+      assert.equal(new Date(time).toISOString(), time);
+      assert.equal(writer, stored.ownerLayer?.subjectId);
+      return change;
+    }),
+    [
+      { revision: 4, source: "terminal", snapshots, additions: ["deploy/**"] },
+      { revision: 3, source: "layer", additions: ["publish/**"] },
+      { revision: 2, source: "layer", additions: ["release/**"] },
+    ],
+  );
+
+  const grant = "update public.project_grants set state=$2 where target_project_id=$1 and grant_kind=1";
+  for (const target of [projectId, "00000000-0000-4000-8000-000000000000"]) {
+    await operator.query(grant, [target, 2]);
+    try {
+      const denied = await start(["settings", "history", projectId, protectedPaths]).ended;
+      assert.ok(!denied.ok);
+      assert.match(denied.output, /login of its owner/);
+    } finally {
+      await operator.query(grant, [target, 1]);
+    }
+  }
+});
+
+// A terminal addition has to survive the same setup file, including its generated denies and file-only protections.
+test("settings add confirms one new path and recovers its receipt after restart", async (t) => {
+  const { projectId, write, run } = project("addition");
+  write("policy.protected_paths: [tools/old/**]\n  project.parallelism.max_sessions: 1");
+  await run();
+  const { db, scope } = await open("worker", projectId);
+  t.after(() => db.close());
+  assert.ok(scope.ok);
+  const context = scope.value;
+  const before = await readProjectSetup(context);
+  assert.ok(before?.snapshot);
+  const path = "tools/new/**";
+  const args = ["settings", "add", projectId, protectedPaths, path];
+  const secrets = mkdtempSync(join(root, "confirmation-"));
+  const env = { FACTORY_SECRETS_ROOT: secrets };
+  for (const dir of ["postgres", "stepup"]) mkdirSync(join(secrets, dir), { mode: 0o700 });
+  const seed = randomBytes(20);
+  const record = { version: 1, seedHex: seed.toString("hex"), recoveryHashes: ["b".repeat(64)] };
+  assert.ok(process.env.FACTORY_MIGRATOR_PASSWORD);
+  writeFileSync(join(secrets, "postgres/factory_app"), password, { mode: 0o600 });
+  writeFileSync(join(secrets, "postgres/factory_migrator"), process.env.FACTORY_MIGRATOR_PASSWORD, { mode: 0o600 });
+  writeFileSync(join(secrets, "stepup/owner"), JSON.stringify(record), { mode: 0o600 });
+  const attempt = (words: string[], extra?: Record<string, string>) =>
+    start(words, { env: { ...env, ...extra } }).ended;
+  const refused = async (words: string[], why: RegExp, extra?: Record<string, string>) => {
+    const { ok, output } = await attempt(words, extra);
+    assert.ok(!ok);
+    assert.match(output, why);
+  };
+  await refused(args, /interactive terminal/);
+  await refused(args, /cannot be reconstructed/, { FACTORY_SANDBOX_IMAGE: "other" });
+
+  const { child, ended } = start(args, { env, terminal: true });
+  const counter = Buffer.alloc(8);
+  counter.writeBigUInt64BE(BigInt(Math.floor(Date.now() / 30000)));
+  const mac = createHmac("sha1", seed).update(counter).digest();
+  const code = String((mac.readUInt32BE(mac.readUInt8(19) & 15) & 0x7fffffff) % 1000000).padStart(6, "0");
+  child.stdin.end(`${code}\n`);
+  const { ok, output } = await ended;
+  assert.ok(ok, output);
+  assert.ok(!output.includes(record.seedHex));
+  const commandId = output.match(/Command (\S+)\nAuthenticator code \(hidden\): \n/)?.[1];
+  assert.ok(commandId && output.includes(path), output);
+  const receipt = JSON.parse(output.slice(output.indexOf("{")));
+  assert.equal(receipt.commandId, commandId);
+  assert.equal(receipt.disposition, "applied");
+  const after = await readProjectSetup(context);
+  assert.ok(after?.snapshot);
+  assert.deepEqual(after.snapshot.snapshotRef, receipt.resultingRef);
+  assert.equal(after.digest, before.digest);
+  assert.deepEqual(after.snapshot.values, {
+    ...before.snapshot.values,
+    [protectedPaths]: [...before.snapshot.values[protectedPaths], path].sort(),
+  });
+  // Terminal snapshots have no setup activity recording the defaults.
+  const explanation = await setting(projectId, "explain", "project.parallelism.max_sessions");
+  assert.equal(explanation.contributors[0].layer, "installed_defaults");
+  assert.deepEqual(explanation.overridden, [explanation.contributors[0]]);
+  const { changes } = await setting(projectId, "history");
+  assert.partialDeepStrictEqual(changes[0], {
+    source: "terminal",
+    additions: [path],
+    revision: 2,
+    snapshots: { before: before.snapshot.snapshotRef.id, after: receipt.resultingRef.id },
+  });
+
+  const saved = await rows(projectId);
+  await run();
+  // The push check reads the latest project layer. The gate reads it together with the machine snapshot.
+  const current = await readTogether(context, async (read) => ({
+    layer: await read.settingsLayer({ layer: "project", subjectId: projectId }),
+    latest: await read.settingsSnapshot("mac"),
+  }));
+  assert.deepEqual(current.layer?.values[protectedPaths], [path, "tools/old/**"]);
+  assert.equal(current.latest?.snapshotId, receipt.resultingRef.id);
+  assert.deepEqual(current.latest?.snapshot.values, after.snapshot.values);
+  await refused(args, /already be protected/);
+  const retry = ["--command-id", commandId];
+  await refused([...args.slice(0, -1), "different", ...retry], /different input/);
+  await within(
+    projectId,
+    `insert into public.items_projection values ('${projectId}','item','ticket_with_review','running',0,'{"variant":"stable"}','manifest','[]',1,'origin')`,
+  );
+  await refused([...args.slice(0, -1), "other"], /ticket is still open/);
+  const replay = await attempt([...args, ...retry], { FACTORY_SANDBOX_IMAGE: "" });
+  assert.ok(replay.ok, replay.output);
+  assert.deepEqual(JSON.parse(replay.output), receipt);
+  assert.deepEqual(await rows(projectId), saved);
 });

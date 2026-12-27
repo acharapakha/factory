@@ -159,7 +159,9 @@ export function dockerProfile(options: DockerProfileOptions) {
     const quota = limits(requested);
     if (!quota.ok) return quota;
     const run = `runs/${scope.runId}`;
-    const paths = [{ path: `${run}/home/${scope.assignmentId}`, target: "/home/sandbox", readOnly: false }];
+    const paths = spec.temporaryHome
+      ? []
+      : [{ path: `${run}/home/${scope.assignmentId}`, target: "/home/sandbox", readOnly: false }];
     if (spec.workspace !== "none")
       paths.unshift({
         path: `${run}/workspace`,
@@ -198,7 +200,10 @@ export function dockerProfile(options: DockerProfileOptions) {
         CapDrop: [...profile.capDrop],
         CapAdd: [],
         ReadonlyRootfs: profile.readOnlyRootFilesystem,
-        Tmpfs: Object.fromEntries(profile.tmpfs.map((m) => [m.target, m.options])),
+        Tmpfs: {
+          ...Object.fromEntries(profile.tmpfs.map((m) => [m.target, m.options])),
+          ...(spec.temporaryHome && { "/home/sandbox": "rw,nosuid,nodev,size=16m,uid=10001,gid=10001,mode=0700" }),
+        },
         SecurityOpt: ["no-new-privileges:true", `seccomp=${seccomp}`],
         MaskedPaths: [...profile.runtimeMounts.masked],
         ReadonlyPaths: [...profile.runtimeMounts.readOnly],
