@@ -4,7 +4,7 @@
 
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
-import { createHash, createHmac, randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -15,6 +15,7 @@ import { type Program, supervise } from "../deploy/local/supervisor.ts";
 import { blockers, waitForUpdate } from "../deploy/local/update.ts";
 import {
   ACCOUNT,
+  codeOf,
   emptyHome,
   inRepository,
   installClaude,
@@ -27,14 +28,6 @@ import {
 
 const run = promisify(execFile);
 const repo = { owner: "octo", name: "widget", defaultBranch: "main" };
-
-/** The code that an authenticator shows for this secret now. */
-function codeOf(seed: Buffer): string {
-  const counter = Buffer.alloc(8);
-  counter.writeBigUInt64BE(BigInt(Math.floor(Date.now() / 30_000)));
-  const mac = createHmac("sha1", seed).update(counter).digest();
-  return String((mac.readUInt32BE(mac.readUInt8(19) & 15) & 0x7fffffff) % 1_000_000).padStart(6, "0");
-}
 
 /** When the worker is killed. After the push is the hardest moment: it went out, and nothing here knows. */
 const moment = process.env.FIRST_TICKET_WORKER_DIES ?? "after the push";

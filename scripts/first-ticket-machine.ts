@@ -2,7 +2,7 @@
 // programs and services outside. Shared by the live runs of the whole factory.
 
 import { spawn } from "node:child_process";
-import { randomBytes, randomInt, randomUUID } from "node:crypto";
+import { createHmac, randomBytes, randomInt, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:net";
@@ -108,6 +108,14 @@ export function ownerSteps(at: Places) {
       );
     },
   };
+}
+
+/** The code that an authenticator shows for this secret now. */
+export function codeOf(seed: Buffer): string {
+  const counter = Buffer.alloc(8);
+  counter.writeBigUInt64BE(BigInt(Math.floor(Date.now() / 30_000)));
+  const mac = createHmac("sha1", seed).update(counter).digest();
+  return String((mac.readUInt32BE(mac.readUInt8(19) & 15) & 0x7fffffff) % 1_000_000).padStart(6, "0");
 }
 
 /** What the owner writes when they send the first change back. */

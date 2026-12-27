@@ -30,7 +30,7 @@ test("the job for the apps starts for the fixtures that their tests read, not fo
 for (const job of ["ui-tests", "behavior-tests"])
   test(`the steps on the simulator time out before the job ${job}`, () => {
     const ios = readFileSync(new URL("../.github/workflows/ios.yml", import.meta.url), "utf8");
-    const block = ios.split(`\n  ${job}:`)[1]?.split(/\n  \w/)[0] ?? "";
+    const block = ios.split(`\n  ${job}:`)[1]?.split(/\n {2}\w/)[0] ?? "";
     const [limit = 0, ...steps] = [...block.matchAll(/timeout-minutes: (\d+)/g)].map(([, minutes]) => Number(minutes));
     assert.equal(steps.length, 2);
     assert.ok(steps.reduce((sum, minutes) => sum + minutes) < limit);
