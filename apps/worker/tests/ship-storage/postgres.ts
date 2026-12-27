@@ -321,6 +321,11 @@ before(async () => {
       "sent-back",
       "rejected",
       "ci-replay",
+      "ci-full",
+      "ci-finding",
+      "ci-open",
+      "ci-existing",
+      "ci-closed",
       "ci-cancel",
       "ci-first",
       "ci-owner",
@@ -1462,6 +1467,58 @@ async function failedMerge(t: TestContext, itemId: string) {
   return { f, request, finding, proof, mergeUse, write, history, approval };
 }
 
+test("an invalid proof still rules out a return when the allowance is spent", async (t) => {
+  const { f, request, finding } = await failedMerge(t, "ci-full");
+  for (const number of [1, 2]) {
+    const approvalId = `earlier-${number}`;
+    await keepShipRecord(f.service, "sent_back", approvalId, async () => ({
+      subjectId: request.itemId,
+      body: { approvalId, citationRef: "note", number },
+    }));
+  }
+  const changed = { variant: "ineligible", reason: "ci_evidence_changed" };
+  assert.deepEqual(await recordAutomaticReturn(f.service, request, finding, async () => null), changed);
+  assert.deepEqual(await readAutomaticReturn(f.service, request), changed);
+});
+
+test("an automatic return stores the finding even when the caller keeps only the result", async (t) => {
+  const { f, request, finding, proof } = await failedMerge(t, "ci-finding");
+  const ref = digest(["automatic_return", request.itemId, request.traversalId]);
+  const number = await f.atDesk(async ({ area }) => {
+    const { result } = await area.automaticReturn(request, ref, 2, finding, async () => proof);
+    return { result };
+  });
+  assert.equal(number, 1);
+  assert.deepEqual(await asOperator("select media_kind from public.artifacts where id=$1", [ref]), [
+    { media_kind: "stage_finding" },
+  ]);
+});
+
+test("opening an approval prevents locking an existing approval after the item", async (t) => {
+  const existing = await factory(t, "ci-existing");
+  await existing.approve();
+  const f = await factory(t, "ci-open");
+  await assert.rejects(
+    f.atDesk(async ({ area }) => {
+      const waiter = { kind: "item", itemId: f.request.itemId } as const;
+      await area.open({ scope: f.verdict.approvalScope, waiter, bindingDigest: digest("binding") });
+      return { result: await area.close(existing.approvalId, "revoked") };
+    }),
+    { code: "lock_order" },
+  );
+});
+
+test("closing an approval prevents locking the operation afterwards", async (t) => {
+  const { f, request, finding, proof } = await failedMerge(t, "ci-closed");
+  await assert.rejects(
+    f.atDesk(async ({ area }) => {
+      await area.close(request.approvalId, "digest_changed");
+      return area.automaticReturn(request, "late", 2, finding, async () => proof);
+    }),
+    { code: "lock_order" },
+  );
+});
+
 // The artifact is appended after the approval and record. A bad append must leave the entire request retryable.
 test("an automatic return rolls back with its finding and replays once after a lost reply", async (t) => {
   const { f, request, finding, proof, mergeUse, write, history, approval } = await failedMerge(t, "ci-replay");
@@ -1586,8 +1643,17 @@ for (const automaticFirst of [true, false]) {
 test("a denied merge still needs current proof, protected evidence, a free merge use and time to return", async (t) => {
   for (const item of ["ci-late", "ci-moved", "ci-reserved", "ci-proof", "ci-private"]) {
     const { f, request, finding, mergeUse, write, history, approval } = await failedMerge(t, item);
-    if (item === "ci-late")
+    if (item === "ci-late") {
       await asOperator("update public.items_projection set ci_wait_until=now() where item_id=$1", [item]);
+      // An expired request must still get its answer when no more evidence fits.
+      await asOperator(
+        `with source as (insert into public.provenance_records values ($1,'earlier',$3) returning *)
+         insert into public.content_nodes
+         select project_id,'artifact','earlier-'||n,1,sha256('text'),record->'labels',provenance_id,last_id,'item',$2,'[]'
+         from source join public.label_heads using(project_id), generate_series(1,5000) n`,
+        [projectId, item, { ...finding.provenance, provenanceId: "earlier" }],
+      );
+    }
     if (item === "ci-private") {
       finding.provenance.labels.sensitive = false;
       finding.provenance.labels.sSources = [];
