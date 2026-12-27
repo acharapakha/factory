@@ -12,7 +12,7 @@ import {
   WorkflowNotFoundError,
   WorkflowUpdateRPCTimeoutOrCancelledError,
 } from "@temporalio/client";
-import { getGrpcStatusDetails, rethrowKnownErrorTypes, trimGrpcTypeUrl } from "@temporalio/client/lib/helpers";
+import type { Timestamp } from "@temporalio/common";
 
 import { type ContractKind, type StartName, verifyContract } from "./places.ts";
 import {
@@ -151,6 +151,32 @@ function isClosedStatus(status: WorkflowExecutionStatusName): status is ClosedWo
   return CLOSED.has(status);
 }
 
+// Only the listed protobuf tags are valid here. All fields are singular and length-delimited
+// except google.rpc.Status.code, which must agree with the NOT_FOUND transport code.
+function detailFields(bytes: Buffer, ...tags: number[]) {
+  const fields = new Map<number, Buffer>();
+  for (let offset = 0; offset < bytes.length; ) {
+    const tag = bytes.readUInt8(offset++);
+    if (!tags.includes(tag) || fields.has(tag)) throw new Error("Unexpected gRPC detail field");
+    if (tag === 8) {
+      if (bytes.readUInt8(offset++) !== 5) throw new Error("Conflicting gRPC status");
+      fields.set(tag, bytes.subarray(offset - 1, offset));
+      continue;
+    }
+    let length = 0;
+    for (let shift = 0; ; shift += 7) {
+      const byte = bytes.readUInt8(offset++);
+      if (shift === 28 && byte > 15) throw new Error("Invalid gRPC detail length");
+      length += (byte & 127) * 2 ** shift;
+      if (byte < 128) break;
+    }
+    if (offset + length > bytes.length) throw new Error("Truncated gRPC detail");
+    fields.set(tag, bytes.subarray(offset, offset + length));
+    offset += length;
+  }
+  return fields;
+}
+
 /** NOT_FOUND is shared by namespaces and executions. Never treat conflicting details as either. */
 export function missingTarget(error: unknown, namespace: string): "namespace" | "execution" | "ambiguous" | undefined {
   const cause = error instanceof ServiceError ? error.cause : error;
@@ -162,15 +188,34 @@ export function missingTarget(error: unknown, namespace: string): "namespace" | 
   if (!values.length) return "execution";
   if (values.length !== 1 || !Buffer.isBuffer(values[0])) return "ambiguous";
   try {
-    const details = getGrpcStatusDetails(cause);
-    if (details?.length !== 1) return "ambiguous";
-    const type = trimGrpcTypeUrl(details[0]?.type_url);
-    if (type === "temporal.api.errordetails.v1.NotFoundFailure") return "execution";
-    if (type === "temporal.api.errordetails.v1.NamespaceNotFoundFailure") rethrowKnownErrorTypes(cause);
-  } catch (decoded) {
-    if (decoded instanceof NamespaceNotFoundError && decoded.namespace === namespace) return "namespace";
+    const detail = detailFields(values[0], 8, 18, 26).get(26); // Status.details
+    if (!detail) return "ambiguous";
+    const entry = detailFields(detail, 10, 18);
+    const type = entry
+      .get(10)
+      ?.toString()
+      .replace(/^type\.googleapis\.com\//, "");
+    const value = entry.get(18);
+    if (type === "temporal.api.errordetails.v1.NotFoundFailure") {
+      if (value) detailFields(value, 10, 18);
+      return "execution";
+    }
+    if (type === "temporal.api.errordetails.v1.NamespaceNotFoundFailure" && value) {
+      if (detailFields(value, 10).get(10)?.toString() === namespace) return "namespace";
+    }
+  } catch {
+    return "ambiguous";
   }
   return "ambiguous";
+}
+
+// Round up so that a fractional millisecond cannot make a run look expired early.
+function positiveMillis(time: Timestamp | null | undefined) {
+  const seconds = time?.seconds?.toNumber();
+  const nanos = time?.nanos ?? 0;
+  if (!seconds || seconds < 0 || !Number.isSafeInteger(seconds)) return;
+  if (!Number.isInteger(nanos) || nanos < 0 || nanos >= 1_000_000_000) return;
+  return seconds * 1000 + Math.ceil(nanos / 1_000_000);
 }
 
 const deliveryIdentity = (id: string) => `outbox/${id}`;
@@ -201,11 +246,12 @@ export function scopedClient(
     return client.withDeadline(deadline, () => client.withAbortSignal(limit.signal, send));
   }
 
-  const checkRoute = (route: WorkflowRoute): void => {
-    verifyRoute(route);
+  const checkRoute = (route: WorkflowRoute) => {
+    const target = verifyRoute(route);
     if (route.projectId !== projectId) {
       throw new RouteMismatchError(`route projectId "${route.projectId}" does not match "${projectId}"`);
     }
+    return target;
   };
   const check = (route: WorkflowRoute, kind: ContractKind, name: string, payload: unknown): void => {
     checkRoute(route);
@@ -225,10 +271,12 @@ export function scopedClient(
     workflowId: string,
     latest: WorkflowExecutionDescription,
     limit?: DeliveryLimit,
+    acceptExpired = false,
   ): Promise<ChildHistory> {
     const started: string[] = [];
     const seen = new Set<string>();
     let successor: string | undefined;
+    let successorStart: Timestamp | null | undefined;
     if (!latest.runId) throw new Error("Missing execution run ID");
     for (let runId: string = latest.runId; runId; ) {
       limit?.signal.throwIfAborted();
@@ -239,7 +287,16 @@ export function scopedClient(
         if (successor && missingTarget(error, namespace) === "execution") return null;
         throw error;
       });
-      if (!history) return { started, missingPredecessor: runId };
+      if (!history) {
+        // The predecessor closed no later than its successor's first event.
+        const start = positiveMillis(successorStart);
+        if (acceptExpired && start !== undefined) {
+          const { config } = await connection.workflowService.describeNamespace({ namespace });
+          const retention = positiveMillis(config?.workflowExecutionRetentionTtl);
+          if (retention !== undefined && Date.now() - start > retention) return { started };
+        }
+        return { started, missingPredecessor: runId };
+      }
       const events = history.events ?? [];
       const start = events[0]?.workflowExecutionStartedEventAttributes;
       if (!start) throw new Error("Missing workflow start");
@@ -261,6 +318,7 @@ export function scopedClient(
         started.push(id);
       }
       successor = runId;
+      successorStart = events[0]?.eventTime;
       runId = start.continuedExecutionRunId ?? "";
     }
     return { started };
@@ -432,7 +490,7 @@ export function scopedClient(
           }
           return "registered";
         },
-        updateTimeoutMs,
+        limit ? options.updateTimeoutMs : updateTimeoutMs,
       );
     },
 
@@ -475,12 +533,12 @@ export function scopedClient(
             tokens.add(token);
           } while (nextPageToken.length > 0);
         },
-        updateTimeoutMs,
+        limit ? options.updateTimeoutMs : updateTimeoutMs,
       );
     },
 
     async inspect(route, limit) {
-      checkRoute(route);
+      const target = checkRoute(route);
       const { workflowId } = route;
       return rpc(
         limit,
@@ -488,7 +546,7 @@ export function scopedClient(
           const latest = await describeLatest(workflowId);
           if (!latest) return { state: "missing" };
           if (!isClosedStatus(latest.status.name)) return { state: "open" };
-          return { state: "closed", ...(await childHistory(workflowId, latest, limit)) };
+          return { state: "closed", ...(await childHistory(workflowId, latest, limit, target.kind === "work_item")) };
         },
         updateTimeoutMs,
       );
@@ -518,7 +576,7 @@ export function scopedClient(
             ? { state: "closed", status, ...details }
             : { state: "open", status, ...details };
         },
-        updateTimeoutMs,
+        limit ? options.updateTimeoutMs : updateTimeoutMs,
       );
     },
 

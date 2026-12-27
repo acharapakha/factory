@@ -901,6 +901,7 @@ test("a signal to a missing namespace does not say that its workflow is missing"
   const answers = [];
   for (const error of [
     notFound(),
+    notFound([field(3, field(1, "type.googleapis.com/temporal.api.errordetails.v1.NotFoundFailure"))]),
     missingNamespace(),
     notFound([field(2, "unknown")]),
     new NamespaceNotFoundError("other"),
@@ -910,7 +911,7 @@ test("a signal to a missing namespace does not say that its workflow is missing"
     });
     answers.push(await outboxSink(clientFor(connection, P1)).dispatch(row));
   }
-  assert.deepEqual(answers, ["target_not_found", "target_rejected", "target_rejected", "target_rejected"]);
+  assert.deepEqual(answers, ["target_not_found", "target_not_found", ...Array(3).fill("target_rejected")]);
 });
 
 const described = (status: number, length = 1) => ({
@@ -986,11 +987,47 @@ test("a closed item names every run that it started, also before it continued as
   });
 });
 
+// The first retained start bounds the missing run's close time, even if the latest run just started.
+const day = 86_400;
+const timestamp = (seconds: number) => ({ seconds: { toNumber: () => seconds } });
+function inspectWithGap(retentionDays?: number) {
+  const { connection } = recordingConnection(({ method, request }) => {
+    if (method === "describeWorkflowExecution") return described(5);
+    if (method === "describeNamespace") {
+      if (retentionDays === undefined) return {};
+      return { config: { workflowExecutionRetentionTtl: timestamp(retentionDays * day) } };
+    }
+    const run = valueAt(request, "execution.runId");
+    if (run === "missing") throw notFound();
+    const now = Math.floor(Date.now() / 1000);
+    const events =
+      run === "earlier"
+        ? [{ ...startEvent("missing"), eventTime: timestamp(now - 2 * day) }, startedChild("run/known"), continued]
+        : [{ ...startEvent("earlier"), eventTime: timestamp(now) }];
+    return { history: { events } };
+  });
+  return outboxSink(clientFor(connection, P1)).inspect({ kind: "work_item", itemId: "i1" });
+}
+
+test("cancel can use the retained runs after a predecessor expires", async () => {
+  assert.deepEqual(await inspectWithGap(1), { state: "closed", runs: ["known"] });
+});
+
+test("cancel cannot rely on a gap inside namespace retention", async () => {
+  await assert.rejects(inspectWithGap(3), /Incomplete item history/);
+});
+
+test("cancel cannot assume expiry when retention is unreadable or zero", async () => {
+  await assert.rejects(inspectWithGap(), /Incomplete item history/);
+  await assert.rejects(inspectWithGap(0), /Incomplete item history/);
+});
+
 // Why: a child absent from the database can be discovered only from the item's history.
-test("the outbox refuses a closed item with a truncated history or missing predecessor", async () => {
+test("the outbox refuses truncated history or a missing predecessor of unknown age", async () => {
   for (const gap of ["latest", "earlier", "missing"]) {
     const { connection } = recordingConnection(({ method, request }) => {
       if (method === "describeWorkflowExecution") return described(5, 2);
+      if (method === "describeNamespace") return { config: { workflowExecutionRetentionTtl: timestamp(day) } };
       if (gap === "latest") return { history: { events: [startEvent()] } };
       if (valueAt(request, "execution.runId") === "earlier") {
         if (gap === "missing") throw notFound();
@@ -1131,6 +1168,9 @@ describe("inspection", () => {
       notFound([missingNamespaceDetail("other")]),
       notFound([field(2, "errordetails.v1.NamespaceNotFound")]),
       notFound([Buffer.concat([detail, missingNamespaceDetail("other")])]),
+      notFound([Buffer.concat([Buffer.from([8, 7]), detail])]),
+      notFound([Buffer.concat([Buffer.from([24]), detail.subarray(1)])]),
+      notFound([Buffer.concat([Buffer.from([26, detail.length - 1]), detail.subarray(2)])]),
       notFound([detail, detail]),
       notFound(),
       failing(14),
@@ -1263,7 +1303,7 @@ describe("inspection", () => {
 
   // Why: a caller can edit a stored route while inspection connects. Every RPC must still read the checked route.
   test("inspectTemporal snapshots stored routes and uses only read RPCs under the shared limit", async (t) => {
-    const limit = { signal: new AbortController().signal, deadline: Date.now() + 5_000 };
+    const limit = { signal: new AbortController().signal, deadline: Date.now() + 60_000 };
     const live = recordingConnection(({ method }) => {
       if (method === "describeWorkflowExecution") return described(1);
       if (method === "getWorkflowExecutionHistory")
