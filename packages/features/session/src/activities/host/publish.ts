@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { type ActivityBatch, BATCH_SIZE, type TimingSample, WINDOW_SIZE } from "../../samples.ts";
 import { liveAnswers } from "./live.ts";
 import type { TurnObservation } from "./observer.ts";
@@ -43,7 +44,13 @@ export function publishTurns(options: { url: string; key: string; projectId: str
   }
 
   return ({ logicalTurn, fence, startedAtMs, role, rows, timing: final }: TurnObservation) => {
-    if (!turn || finished || turn.startedAtMs !== startedAtMs) {
+    if (
+      !turn ||
+      finished ||
+      turn.startedAtMs !== startedAtMs ||
+      !isDeepStrictEqual(turn.logicalTurn, logicalTurn) ||
+      !isDeepStrictEqual(turn.fence, fence)
+    ) {
       turn = { logicalTurn, fence, startedAtMs, role, rows: [], batch: 0 };
       finished = false;
     }
