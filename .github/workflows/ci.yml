@@ -264,7 +264,7 @@ jobs:
       - uses: $/.github/actions/setup
         with:
           mode: restore
-      - run: node --test deploy/local/test/factory.test.ts deploy/local/test/projects.test.ts deploy/local/test/project-requests.test.ts deploy/local/test/additions.test.ts deploy/local/test/recovery.test.ts deploy/local/test/stack.test.ts deploy/local/test/bootstrap.test.ts deploy/local/test/compose-rendered.test.ts deploy/local/test/trace-gate.test.mjs
+      - run: node --test deploy/local/test/factory.test.ts deploy/local/test/projects.test.ts deploy/local/test/project-requests.test.ts deploy/local/test/additions.test.ts deploy/local/test/recovery.test.ts deploy/local/test/late-projects.test.ts deploy/local/test/stack.test.ts deploy/local/test/bootstrap.test.ts deploy/local/test/compose-rendered.test.ts deploy/local/test/trace-gate.test.mjs
         timeout-minutes: 5
 
   trace-storage:

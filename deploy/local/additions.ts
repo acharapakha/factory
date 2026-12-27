@@ -354,7 +354,7 @@ export function additions({
     if (!current.open && current.because === "maintenance") return;
     const list = entries().filter(({ state, paths }) => {
       if (state?.state !== "refused" || now() - Date.parse(state.since) < refusedRetention) return true;
-      for (const file of [paths.draft, paths.request, paths.state]) {
+      for (const file of [paths.draft, paths.found, paths.request, paths.state]) {
         try {
           rmSync(file, { force: true });
         } catch {

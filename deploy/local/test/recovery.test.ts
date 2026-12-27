@@ -607,7 +607,7 @@ test("drain waits for its hold, freezes a just-added project, and abort releases
   const readiness = join(at.home, "readiness.json");
   const hold = holdPath(at.home);
   const earlier = "2020-01-01T00:00:00.000Z";
-  mkdirSync(dirname(hold), { mode: 0o700 });
+  mkdirSync(dirname(hold), { mode: 0o700, recursive: true });
   writePrivate(hold, JSON.stringify({ kind: "update", since: earlier, projects: [PROJECT] }));
   const closed = new Set<string>();
   const projects = [PROJECT, id(2)];
@@ -819,7 +819,7 @@ test("unfinished additions block update, backup and recovery even outside the se
   const { at, start, put, putJson, snapshot, check, local } = await managedHome(t);
   await start("up");
   const file = join(dirname(holdPath(at.home)), `${"a".repeat(64)}.state.json`);
-  mkdirSync(dirname(file), { mode: 0o700 });
+  mkdirSync(dirname(file), { mode: 0o700, recursive: true });
   const request = { projectId: id(2), since: new Date().toISOString(), draftDigest: `sha256:${"f".repeat(64)}` };
   for (const state of ["provisioning", "setting_up", "starting", "invalid"]) {
     const lifecycle = state === "provisioning" ? state : "active";
@@ -995,6 +995,11 @@ async function pausedBackup(t: TestContext, change?: (home: Awaited<ReturnType<t
   const id = randomUUID();
   const launcher = { name: "factory:up", pid: process.pid, since: "today", maintenance: id };
   writeFileSync(at.running, JSON.stringify([launcher]));
+  // What a launcher after a resume says while it runs. The file has the last word of the one that stopped.
+  writePrivate(
+    join(at.home, "readiness.json"),
+    JSON.stringify({ served: [], ready: [], additions: { open: false, because: "restart_needed" } }),
+  );
   using lock = new DatabaseSync(join(at.home, "start.lock"));
   lock.exec("BEGIN EXCLUSIVE");
   const child = spawn(process.execPath, ["deploy/local/maintenance.ts", "backup", "true"], {
@@ -1382,8 +1387,10 @@ test("only a project with setup, worker and registered host is admitted", async 
   assert.match(bootId, /^[a-f0-9-]{36}$/);
   assert.equal(statSync(join(at.home, "readiness.json")).mode & 0o777, 0o600);
   const served = [PROJECT, id(3), id(4), id(6)];
-  assert.deepEqual(initial, { bootId, served, ready: [] });
-  assert.deepEqual(read("admission"), { bootId, served, ready: [id(4)] });
+  const names = { [PROJECT]: "factory", [id(3)]: "repo3", [id(4)]: "repo4", [id(6)]: "repo6" };
+  const additions = { open: false, because: "maintenance" };
+  assert.deepEqual(initial, { bootId, served, ready: [], names, additions });
+  assert.deepEqual({ ...read("admission"), additions }, { bootId, served, ready: [id(4)], names, additions });
   assert.deepEqual(read("stop"), initial);
   projectFile(4);
   put("mounted", "");

@@ -53,11 +53,14 @@ export function recoveryHome(t: TestContext) {
     "incident.ts",
     "launch.ts",
     "projects.ts",
+    "additions.ts",
+    "addition-effects.ts",
   ])
     copyFileSync(join(import.meta.dirname, "..", name), file(`deploy/local/${name}`));
   for (const path of [
     "apps/api/src/bindings/incident-case.ts",
     "apps/api/src/bindings/project-requests.ts",
+    "packages/connectors",
     "packages/features",
     "packages/contracts",
     "packages/domain",

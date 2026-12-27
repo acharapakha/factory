@@ -1,0 +1,398 @@
+// Projects that are asked for while the factory runs: the real launcher, queue and files, with small programs in place
+// of the real ones. A request is stored as the API stores it.
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { type TestContext, test } from "node:test";
+import { setTimeout as pause } from "node:timers/promises";
+import {
+  type ProjectAdditions,
+  type ProjectRequest,
+  type ProjectRequestState,
+  readState,
+  requestKey,
+  requestPaths,
+  store,
+} from "../../../apps/api/src/bindings/project-requests.ts";
+import { deviceLogins } from "../../../packages/connectors/client-auth-file/src/index.ts";
+import { fileSecretStore } from "../../../packages/connectors/secrets-file/src/index.ts";
+import { writePrivate } from "../factory.ts";
+import { id, PROJECT, recoveryHome } from "./home.ts";
+
+interface Readiness {
+  readonly served: string[];
+  readonly ready: string[];
+  readonly names: Record<string, string>;
+  readonly additions: ProjectAdditions;
+}
+
+/** `once("crash-x")` is true one time if the test left that file. A program then takes the launcher away. */
+const helpers = `
+  import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+  const env = process.env;
+  const once = (name) => existsSync(name) && (rmSync(name), true);
+  const kill = () => process.kill(process.ppid, "SIGKILL");
+  const added = env.FACTORY_PROJECTS !== "${PROJECT}";
+  const last = (line) => { console.log(line); setInterval(() => {}, 1000); };`;
+
+const api = `${helpers}
+  const [, , command, verb, request, , projectId] = process.argv;
+  const rows = () => JSON.parse(readFileSync("rows", "utf8"));
+  if (command === "login") console.log(verb === "list" ? "[]" : "token");
+  else if (verb === "inventory") {
+    console.log(JSON.stringify({ projects: rows() }));
+    if (rows().length > 1 && once("crash-inventory")) kill();
+  } else if (verb === "find") {
+    const beside = (name, text) => writeFileSync(request.replace("request.json", name), text, { mode: 0o600 });
+    const team = { key: "DOC", name: "Docs" };
+    if (existsSync("not-found"))
+      beside("found.json", JSON.stringify({ ok: false, code: "team_not_found", matches: [team] }));
+    else {
+      beside("draft.yaml", readFileSync("draft", "utf8").replace("${id(2)}", projectId));
+      beside("found.json", JSON.stringify({ ok: true, repository: "octo/repo2", account: "octo", baseBranch: "main",
+        team, profile: "main", model: "claude-test", workType: "ticket_with_review", allowedHosts: [],
+        skippedPaths: [] }));
+      if (once("crash-find")) kill();
+    }
+  } else if (verb === "setup" && added) {
+    appendFileSync("setups", env.FACTORY_PROJECTS + "\\n");
+    while (existsSync("slow-setup")) await new Promise((done) => setTimeout(done, 20));
+    const failed = existsSync("fail-setup");
+    const row = { projectId: env.FACTORY_PROJECTS, lifecycle: failed ? "provisioning_failed" : "active",
+      ...(failed && { step: "repository_copy" }) };
+    writeFileSync("rows", JSON.stringify([...rows().filter((r) => r.projectId !== row.projectId), row]));
+    if (once("crash-setup")) kill();
+    // The activation is what counts, not how the program ends after it.
+    if (failed || existsSync("late-failure")) process.exit(1);
+  } else if (!command) {
+    writeFileSync("api", JSON.stringify(env));
+    last("Listening on loopback");
+  }`;
+
+const program = (role: "Worker" | "Runner") => `${helpers}
+  const role = "${role.toLowerCase()}";
+  appendFileSync("started", role + " " + env.FACTORY_PROJECTS + " " + process.pid + "\\n");
+  if (added && once("crash-" + role)) kill();
+  if (added && role === "runner") {
+    writeFileSync("runner-served", readFileSync(env.HOME + "/.factory/readiness.json"));
+    writeFileSync("runner-proxy", env.FACTORY_PROXY_SETTINGS);
+    setInterval(() => {
+      if (!once("end-runner")) return;
+      writeFileSync(env.FACTORY_PROXY_SETTINGS, '{"version":1,"runs":["a grant"]}');
+      process.exit(3);
+    }, 20);
+  }
+  if (!added && role === "worker") setInterval(() => { if (once("end-first")) process.exit(4); }, 20);
+  last("${role} ready for " + env.FACTORY_PROJECTS + " on host local-29570");`;
+
+async function until(done: () => boolean, what: () => string) {
+  const end = Date.now() + 20_000;
+  while (!done()) {
+    if (Date.now() > end) assert.fail(`Waited too long.\n${what()}`);
+    await pause(20);
+  }
+}
+
+async function factory(t: TestContext) {
+  const home = recoveryHome(t);
+  const { at, root, env, put, putJson, projectFile } = home;
+  // These tests run beside the ones of the recovery.
+  env.FACTORY_PORT = "29570";
+  const logins = deviceLogins(at.logins, fileSecretStore);
+  await logins.create("test");
+  const instanceId = (await logins.owner())?.instanceId;
+  assert.ok(instanceId);
+  put("bin/ps", '#!/bin/sh\nexec /bin/ps "$@"\n');
+  /** What a lookup makes of the first project's file. */
+  const draft = (change = (text: string) => text) => {
+    projectFile(2, change);
+    const folder = join(at.home, "projects");
+    put("draft", readFileSync(join(folder, "repo2.yaml"), "utf8"));
+    rmSync(folder, { recursive: true });
+  };
+  draft();
+  putJson("rows", [{ projectId: PROJECT, lifecycle: "active" }]);
+  put("apps/api/src/main.ts", api);
+  put("apps/worker/src/main.ts", program("Worker"));
+  put("apps/runner/src/main.ts", program("Runner"));
+  // The check of the draft asks Git, and the record after the new file asks Docker.
+  for (const [name, effect, evidence] of [
+    ["git", "checkSet", "project-requests/*.draft.yaml"],
+    ["docker", "place", "projects/*.yaml"],
+  ]) {
+    const crash = `if test -f crash-${effect} && ls "$HOME"/.factory/${evidence} >/dev/null 2>&1; then
+  rm crash-${effect}; kill -9 $PPID; exit 1
+fi`;
+    put(`bin/${name}`, readFileSync(join(root, `bin/${name}`), "utf8").replace("|| exit 1\n", `|| exit 1\n${crash}\n`));
+  }
+
+  const lines = (name: string) =>
+    existsSync(join(root, name)) ? readFileSync(join(root, name), "utf8").split("\n").filter(Boolean) : [];
+  const readiness = (): Readiness => JSON.parse(readFileSync(join(at.home, "readiness.json"), "utf8"));
+
+  /** After a crash the programs live on. The owner ends them before the next start. */
+  async function clean() {
+    const recorded: { pid: number }[] = existsSync(at.running) ? JSON.parse(readFileSync(at.running, "utf8")) : [];
+    for (const { pid } of recorded)
+      for (const target of [-pid, pid])
+        try {
+          process.kill(target, "SIGKILL");
+        } catch {
+          // It is gone.
+        }
+    await pause(100);
+  }
+  t.after(clean);
+
+  async function launch(verb = "up") {
+    const child = spawn(process.execPath, [join(root, "deploy/local/factory.ts"), verb], { cwd: root, env });
+    let text = "";
+    for (const stream of [child.stdout, child.stderr])
+      stream.on("data", (chunk) => {
+        text += chunk;
+      });
+    const closed = once(child, "exit");
+    const ended = () => child.exitCode !== null || child.signalCode !== null;
+    await until(
+      () => ended() || text.includes("The factory runs"),
+      () => text,
+    );
+    return {
+      text: () => text,
+      ended,
+      async stop() {
+        child.kill("SIGINT");
+        const [code] = await closed;
+        assert.equal(code, 0, text);
+      },
+    };
+  }
+
+  async function ask(more: Partial<ProjectRequest> = {}) {
+    const request: ProjectRequest = {
+      instanceId: instanceId ?? "",
+      principalScopeId: "owner",
+      requestId: randomUUID(),
+      repository: "octo/repo2",
+      linearTeam: "Docs",
+      name: "docs",
+      since: new Date().toISOString(),
+      ...more,
+    };
+    const folder = join(at.home, "project-requests");
+    await store(folder, request);
+    const { state: file } = requestPaths(folder, requestKey(request));
+    return {
+      read: () => readState(file),
+      async to(wanted: ProjectRequestState["state"], text: () => string) {
+        await until(
+          () => readState(file)?.state === wanted,
+          () => `${JSON.stringify(readState(file))}\n${text()}`,
+        );
+        const reached = readState(file);
+        assert.ok(reached);
+        return reached;
+      },
+    };
+  }
+  const files = () => (existsSync(join(at.home, "projects")) ? readdirSync(join(at.home, "projects")) : []);
+  const stored = () => (home.read("rows") as { projectId: string }[]).map(({ projectId }) => projectId);
+  const remove = (name: string) => rmSync(join(root, name));
+  return { ...home, draft, lines, readiness, clean, launch, ask, files, stored, remove };
+}
+
+const running = (started: readonly string[]) => {
+  for (const line of started) process.kill(Number(line.split(" ")[2]), 0);
+};
+
+// Why: this is what the queue is for. The owner asks once, and nobody edits a file or starts anything again.
+test("a request becomes a served project while the open one goes on, and a resume accepts both", async (t) => {
+  const { at, put, putJson, snapshot, lines, readiness, launch, ask, files, read } = await factory(t);
+  put("late-failure", "");
+  const up = await launch();
+  await until(() => readiness().additions.open, up.text);
+  assert.equal(read("api").FACTORY_PROJECT_REQUESTS, join(at.home, "project-requests"));
+  assert.deepEqual(readiness().names, { [PROJECT]: "factory" });
+  const before = lines("started");
+  const foreign = await ask({ instanceId: "local", name: "foreign" });
+  const { projectId, found } = await (await ask()).to("ready", up.text);
+  assert.equal(found?.repository, "octo/repo2");
+  assert.deepEqual(readiness().ready, [PROJECT, projectId]);
+  assert.deepEqual(readiness().names, { [PROJECT]: "factory", [projectId]: "docs" });
+  // Its runner asks the API before it is ready, so the API must serve the project by then.
+  const early: Readiness = read("runner-served");
+  assert.deepEqual([early.served, early.ready], [[PROJECT, projectId], [PROJECT]]);
+  const after = lines("started").map((line) => line.split(" ").slice(0, 2).join(" "));
+  assert.deepEqual(after.slice(2), [`worker ${projectId}`, `runner ${projectId}`]);
+  running(before);
+  assert.equal(foreign.read(), undefined, "a request of another installation was taken");
+  assert.deepEqual(files(), ["docs.yaml"]);
+  await up.stop();
+  assert.deepEqual(readiness().ready, []);
+  assert.deepEqual(readiness().additions, { open: false, because: "maintenance" });
+
+  // The record names both projects now. A resume has no login for a setup, so it leaves a request alone.
+  put("mounted", "");
+  putJson("inventory", {
+    state: "complete",
+    projects: [PROJECT, projectId].flatMap((each) => snapshot({ projectId: each }).projects),
+  });
+  const resumed = await launch("resume");
+  assert.deepEqual(readiness().ready.toSorted(), [PROJECT, projectId].toSorted(), resumed.text());
+  assert.deepEqual(readiness().additions, { open: false, because: "restart_needed" });
+  const waiting = await ask({ name: "later" });
+  await pause(700);
+  assert.equal(waiting.read(), undefined);
+  await resumed.stop();
+  assert.deepEqual(lines("setups"), [projectId]);
+});
+
+// Why: a crash can come between any two steps. The queue must finish what it began, under the ID it chose first.
+for (const effect of ["find", "checkSet", "setup", "inventory", "place", "worker", "runner"])
+  test(`a launcher killed at ${effect} leaves one project after the next start`, async (t) => {
+    const { put, lines, readiness, clean, launch, ask, files, stored, remove } = await factory(t);
+    const up = await launch();
+    put(`crash-${effect}`, "");
+    const request = await ask();
+    await until(up.ended, up.text);
+    const chosen = request.read()?.projectId;
+    assert.ok(chosen, up.text());
+    assert.throws(() => remove(`crash-${effect}`), up.text());
+    await clean();
+    put("started", "");
+    const next = await launch();
+    const { projectId } = await request.to("ready", next.text);
+    assert.equal(projectId, chosen);
+    assert.deepEqual(files(), ["docs.yaml"]);
+    assert.deepEqual(stored(), [PROJECT, projectId]);
+    assert.deepEqual(readiness().served, [PROJECT, projectId]);
+    assert.deepEqual(readiness().ready, [PROJECT, projectId]);
+    assert.equal(lines("started").filter((line) => line.startsWith(`worker ${projectId}`)).length, 1);
+    await next.stop();
+  });
+
+// Why: a refusal is an answer, not a half-made project that the next start would trip over.
+test("a refused request leaves no project, and the next one is taken", async (t) => {
+  const { at, put, draft, lines, readiness, launch, ask, files, stored, remove } = await factory(t);
+  const up = await launch();
+  const record = () => readFileSync(join(at.home, "installation.json"), "utf8");
+  const before = record();
+  const refused = async (code: string, more: object = {}, request: Partial<ProjectRequest> = {}) => {
+    const { problem } = await (await ask(request)).to("refused", up.text);
+    assert.deepEqual(problem, { step: "checking", code, ...more });
+  };
+  put("not-found", "");
+  await refused("team_not_found", { matches: [{ key: "DOC", name: "Docs" }] });
+  remove("not-found");
+  await refused("name_in_use", { subject: "factory" }, { name: "factory" });
+  draft((text) => text.replace("team2", "team1"));
+  await refused("team_in_use", { subject: "factory" });
+  draft((text) => text.replace("passthrough: false", "passthrough: true"));
+  await refused("passthrough_on");
+  draft();
+  put("head", "b".repeat(40));
+  await refused("factory_outdated");
+  put("head", "a".repeat(40));
+  assert.deepEqual(lines("setups"), [], "a refused request reached setup");
+  assert.deepEqual(stored(), [PROJECT]);
+
+  put("fail-setup", "");
+  const failed = await (await ask()).to("refused", up.text);
+  assert.deepEqual(failed.problem, { step: "repository_copy", code: "setup_failed" });
+  assert.deepEqual(files(), []);
+  assert.equal(record(), before);
+  assert.deepEqual(readiness().served, [PROJECT]);
+  assert.equal(lines("started").length, 2);
+
+  remove("fail-setup");
+  const { projectId } = await (await ask()).to("ready", up.text);
+  assert.equal(projectId, failed.projectId, "the second try made a second project");
+  await up.stop();
+});
+
+// Why: an update or a backup looks at a set of projects and must not get another one meanwhile.
+test("a held queue says so and takes nothing until the hold is gone", async (t) => {
+  const { at, readiness, launch, ask } = await factory(t);
+  const up = await launch();
+  const since = new Date().toISOString();
+  const hold = join(at.home, "project-requests/hold.json");
+  writePrivate(hold, JSON.stringify({ kind: "update", since, projects: [PROJECT] }));
+  const request = await ask();
+  const held = JSON.stringify({ open: false, because: "maintenance", busy: false, holdSince: since });
+  await until(() => JSON.stringify(readiness().additions) === held, up.text);
+  await pause(700);
+  assert.equal(request.read(), undefined);
+  rmSync(hold);
+  await request.to("ready", up.text);
+  await up.stop();
+});
+
+// Why: setup can take a quarter of an hour. A stop may neither wait for it nor leave its program behind.
+test("a stop ends a running setup and leaves its request to the next start", async (t) => {
+  const { put, lines, readiness, launch, ask, files, remove } = await factory(t);
+  put("slow-setup", "");
+  const up = await launch();
+  const request = await ask();
+  await until(() => lines("setups").length === 1, up.text);
+  assert.deepEqual(readiness().additions, { open: true });
+  await up.stop();
+  assert.match(up.text(), /\nThe factory is stopped\./);
+  assert.deepEqual([readiness().ready, files()], [[], []]);
+  assert.equal(request.read()?.state, "setting_up");
+  remove("slow-setup");
+  // The stopped setup had not claimed the project yet, so nothing of it is left to finish.
+  const next = await launch();
+  assert.equal((await request.to("refused", next.text)).problem?.code, "setup_failed");
+  await (await ask()).to("ready", next.text);
+  await next.stop();
+});
+
+// Why: a new project is the least proven one. Its end may cost its own readiness and its grants, nothing else.
+test("the end of a later runner withdraws its project and its grants, and the factory goes on", async (t) => {
+  const { put, lines, readiness, launch, ask, root } = await factory(t);
+  const up = await launch();
+  const { projectId } = await (await ask()).to("ready", up.text);
+  put("end-runner", "");
+  await until(() => !readiness().ready.includes(projectId), up.text);
+  assert.deepEqual([readiness().served, readiness().ready], [[PROJECT, projectId], [PROJECT]]);
+  const grants = readFileSync(join(root, "runner-proxy"), "utf8");
+  assert.ok(grants.endsWith(`/${projectId}.json`));
+  assert.deepEqual(JSON.parse(readFileSync(grants, "utf8")), { version: 1, runs: [] });
+  await pause(300);
+  assert.equal(up.ended(), false, up.text());
+  running(lines("started").slice(0, 2));
+  await up.stop();
+});
+
+// Why: with one project at the start, its end used to be the end of the factory. Now another one can depend on it.
+test("the end of the first project leaves a later one running", async (t) => {
+  const { put, readiness, launch, ask } = await factory(t);
+  const up = await launch();
+  const { projectId } = await (await ask()).to("ready", up.text);
+  put("end-first", "");
+  await until(() => !readiness().ready.includes(PROJECT), up.text);
+  await pause(300);
+  assert.equal(up.ended(), false, up.text());
+  assert.deepEqual(readiness().ready, [projectId]);
+  await up.stop();
+});
+
+// Why: the owner's own files come first. An addition never replaces one, whenever it appeared.
+test("a file that appears during setup is kept, and the new project isn't served", async (t) => {
+  const { at, put, lines, readiness, launch, ask, remove } = await factory(t);
+  put("slow-setup", "");
+  const up = await launch();
+  const request = await ask();
+  await until(() => lines("setups").length === 1, up.text);
+  const own = join(at.home, "projects/docs.yaml");
+  mkdirSync(join(at.home, "projects"), { mode: 0o700 });
+  writeFileSync(own, "mine", { mode: 0o600 });
+  remove("slow-setup");
+  assert.equal((await request.to("down", up.text)).problem?.code, "name_in_use");
+  assert.equal(readFileSync(own, "utf8"), "mine");
+  assert.deepEqual(readiness().served, [PROJECT]);
+  await up.stop();
+});

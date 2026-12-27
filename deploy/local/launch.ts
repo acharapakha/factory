@@ -1,27 +1,29 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
+import type { ProjectAdditions } from "../../apps/api/src/bindings/project-requests.ts";
 import { uuid } from "../../packages/contracts/src/formats.ts";
 import type { LocalProject, Programs } from "./factory.ts";
 import { type installation, resumeChecks } from "./recovery.ts";
 import type { Program, ProgramStage, StartupProgress } from "./supervisor.ts";
 
+const lifecycles = ["active", "archived", "provisioning", "provisioning_failed", "suspended"] as const;
+type Stored = { readonly lifecycle: (typeof lifecycles)[number]; readonly step?: string };
+
 /** The operator checks owner access to every project and never returns a partial list. */
-function inventory({ command: [file, ...args], cwd, env }: Program): Promise<Map<string, string>> {
+export function inventory(
+  { command: [file, ...args], cwd, env }: Program,
+  signal?: AbortSignal,
+): Promise<Map<string, Stored>> {
   return new Promise((resolve, reject) => {
-    execFile(file, args, { cwd, env, timeout: 30_000 }, (error, out, stderr) => {
+    execFile(file, args, { cwd, env, timeout: 30_000, ...(signal && { signal }) }, (error, out, stderr) => {
       if (error) return reject(new Error(stderr.trim() || "Could not check the project inventory."));
       try {
-        const { projects }: { projects: { projectId: string; lifecycle: string }[] } = JSON.parse(out);
-        const states = new Map<string, string>();
-        for (const { projectId, lifecycle } of projects) {
-          if (
-            !uuid(projectId) ||
-            !["active", "archived", "provisioning", "provisioning_failed", "suspended"].includes(lifecycle) ||
-            states.has(projectId)
-          )
-            throw new Error();
-          states.set(projectId, lifecycle);
+        const { projects }: { projects: (Stored & { projectId: string })[] } = JSON.parse(out);
+        const states = new Map<string, Stored>();
+        for (const { projectId, lifecycle, step } of projects) {
+          if (!uuid(projectId) || !lifecycles.includes(lifecycle) || states.has(projectId)) throw new Error();
+          states.set(projectId, { lifecycle, ...(typeof step === "string" && { step }) });
         }
         resolve(states);
       } catch {
@@ -54,9 +56,26 @@ export function launch(
   const bootId = randomUUID();
   const file = join(home, "readiness.json");
   let served: string[] = [];
-  const publish = (ready: string[]) => write(file, JSON.stringify({ bootId, served, ready }));
-  const clear = () => publish([]);
-  clear();
+  /** Every project this start knows, with those that were added later. */
+  const known = [...projects];
+  /** Archived or suspended. The next start leaves them out too. */
+  const idle = new Set<string>();
+  let additions: ProjectAdditions = { open: false, because: restored ? "restart_needed" : "maintenance" };
+  let cleared = false;
+  const publish = (ready: string[]) => {
+    if (cleared) return;
+    const names = Object.fromEntries(
+      known.flatMap(({ projectId, label }) => (served.includes(projectId) ? [[projectId, label]] : [])),
+    );
+    write(file, JSON.stringify({ bootId, served, ready, names, additions }));
+  };
+  /** The last word of this start. Whoever publishes late changes nothing any more. */
+  const clear = () => {
+    additions = { open: false, because: "maintenance" };
+    publish([]);
+    cleared = true;
+  };
+  publish([]);
   const several = projects.length > 1;
   const name = (job: string, p: LocalProject) => (several ? `${job} ${p.projectId}` : job);
   let selected = restored ?? projects;
@@ -65,13 +84,14 @@ export function launch(
   let reopened = false;
   const setup: ProgramStage = async () => {
     const states = await inventory(rehearse(jobs.inventory));
-    for (const [id, state] of states)
-      if (state === "active" && !projects.some((p) => p.projectId === id))
+    for (const [id, { lifecycle }] of states)
+      if (lifecycle === "active" && !projects.some((p) => p.projectId === id))
         say(`Project ${id} has no project file. It cannot start tickets.`);
     selected = projects.filter((p) => {
       if (several) say(`${p.label}: ${p.projectId}`);
-      const state = states.get(p.projectId);
+      const state = states.get(p.projectId)?.lifecycle;
       if (state !== "archived" && state !== "suspended") return true;
+      idle.add(p.projectId);
       say(`Project ${p.projectId} is ${state}. Skipping setup.`);
       return false;
     });
@@ -136,21 +156,19 @@ export function launch(
                 if (line.startsWith(`No program checks remain for ${p.projectId}.`)) confirmed.delete(p.projectId);
               },
             }),
-            ...(several && { project: p.projectId }),
+            project: p.projectId,
             maySitOut: several || (role === "runner" && restored) ? "continue" : true,
           }),
       );
     };
   const workers = start("worker");
   const runner = start("runner");
+  const isReady = (line: string | undefined, p: LocalProject) =>
+    line === `Runner ready for ${p.projectId} on host ${jobs.hostId}`;
   let ready: string[] = [];
   const admit: ProgramStage = (progress) => {
     ready = withWorker(progress)
-      .filter((p) =>
-        progress.ready.some(
-          (r) => r.name === name("runner", p) && r.line === `Runner ready for ${p.projectId} on host ${jobs.hostId}`,
-        ),
-      )
+      .filter((p) => progress.ready.some((r) => r.name === name("runner", p) && isReady(r.line, p)))
       .map((p) => p.projectId);
     publish(ready);
     return [];
@@ -197,5 +215,47 @@ export function launch(
     admit,
     ...(afterUpdate ? [reopen] : []),
   ];
-  return { programs, clear, onProjectFailure, status, apiOnly: () => !selected.length, reopened: () => reopened };
+  /** What an addition may do to a running factory. Repeating a call changes nothing. */
+  const added = {
+    known: (): readonly LocalProject[] => known,
+    idle: (id: string) => idle.has(id),
+    served: () => known.filter((p) => served.includes(p.projectId)),
+    ready: (id: string) => ready.includes(id),
+    publish: () => publish(ready),
+    /** Its runner asks the API before it is ready, so the project is served first. */
+    serve(project: LocalProject) {
+      if (!known.some((p) => p.projectId === project.projectId)) known.push(project);
+      if (!served.includes(project.projectId)) served = [...served, project.projectId];
+      publish(ready);
+    },
+    pair: (p: LocalProject): Program[] =>
+      (["worker", "runner"] as const).map((role) => ({ ...rehearse(jobs[role](p)), name: `${role} ${p.projectId}` })),
+    /** False if its runner said something else than that it serves this project on this machine. */
+    admit(project: LocalProject, { ready: lines }: Pick<StartupProgress, "ready">) {
+      if (!isReady(lines.at(-1)?.line, project)) return false;
+      selected = [...selected, project];
+      ready = [...ready, project.projectId];
+      return true;
+    },
+    show(next: ProjectAdditions) {
+      if (JSON.stringify(next) === JSON.stringify(additions)) return;
+      const before = additions;
+      additions = next;
+      try {
+        publish(ready);
+      } catch (error) {
+        additions = before;
+        throw error;
+      }
+    },
+  };
+  return {
+    programs,
+    clear,
+    onProjectFailure,
+    status,
+    apiOnly: () => !selected.length,
+    reopened: () => reopened,
+    added,
+  };
 }
