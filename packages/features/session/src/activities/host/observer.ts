@@ -28,12 +28,16 @@ export function observeTurns(callback: (update: TurnObservation) => void | Promi
 export function observations(worker: Worker) {
   const limit = 200;
   let pending = 0;
+  let open = true;
   worker.on("message", (answer: unknown) => {
     if (answer === "observed" && pending) pending--;
   });
-  worker.once("error", () => {
-    // An uncaught worker failure ends observation for this host.
-    pending = limit;
+  // A worker that failed or ended gets nothing more. The host goes on without it.
+  worker.on("error", () => {
+    open = false;
+  });
+  worker.once("exit", () => {
+    open = false;
   });
   worker.unref();
 
@@ -41,7 +45,7 @@ export function observations(worker: Worker) {
     const startedAtMs = Date.now();
     const mapper = turnObservation(tools, startedAtMs, performance.now());
     function send(update: Update) {
-      if (pending >= (update.timing ? limit : limit - 1)) return;
+      if (!open || pending >= (update.timing ? limit : limit - 1)) return;
       try {
         worker.postMessage({ logicalTurn, fence, role, startedAtMs, ...update } satisfies TurnObservation);
         pending++;
