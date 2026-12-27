@@ -90,6 +90,8 @@ export interface ShipSource {
   openPr: number | null;
   /** The pull request text proved before a return. A later edit must not become the approved starting point. */
   expectedPreviousRepresentationDigest?: Digest;
+  /** The pull request may still show this base until the joined push is visible. */
+  previousBaseSha?: string;
   /** Local to the dispatch host. Only a frozen, checked mirror qualifies. */
   mirror: { path: string; headSha: string } | null;
 }
@@ -177,6 +179,7 @@ export interface FactoryResolution {
   > & {
     checkedAtMs: number;
     branchSha: string;
+    baseSha?: string;
   };
 }
 

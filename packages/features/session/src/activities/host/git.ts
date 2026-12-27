@@ -285,7 +285,7 @@ export function mirror(cwd: string, length: number) {
   const treeOf = async (commit: string) => text(await git(["rev-parse", "--verify", `${commit}^{tree}`])).trim();
 
   /** One commit on top of `main`. The same content always gives the same one: its time is that of `main`. */
-  async function commitOn(main: string, tree: string, message: string) {
+  async function commitOn(main: string, tree: string, message: string, pushed?: string) {
     const time = text(await git(["log", "-1", "--no-show-signature", "--format=%ct", main, "--"])).trim();
     requireValid(/^\d+$/.test(time));
     const by = { NAME: "Factory", EMAIL: "factory@example.invalid", DATE: `@${time} +0000` };
@@ -293,7 +293,7 @@ export function mirror(cwd: string, length: number) {
       [`GIT_AUTHOR_${key}`, value],
       [`GIT_COMMITTER_${key}`, value],
     ]);
-    const args = ["commit-tree", tree, "-p", main, "-F", "-"];
+    const args = ["commit-tree", tree, ...(pushed ? ["-p", pushed] : []), "-p", main, "-F", "-"];
     const id = text(await git(args, Buffer.from(message), { ...environment, ...Object.fromEntries(who) })).trim();
     requireValid(objectId(id, length));
     return id;

@@ -33,7 +33,7 @@ const TIMEOUT_MS = 30_000;
 const settings = ["core.hooksPath=/dev/null", "core.commitGraph=false", "core.multiPackIndex=false"];
 const flags = [...settings, "core.quotePath=false"].flatMap((setting) => ["-c", setting]);
 /** Without attributes, filters or renames, so each line is shown as it is stored. A merge is compared with its first parent. */
-const PLAIN = ["--no-renames", "--no-ext-diff", "--no-textconv", "--no-color", "--diff-merges=first-parent"];
+const PLAIN = ["--no-renames", "--no-ext-diff", "--no-textconv", "--no-color"];
 
 // Git's output is read byte by byte as Latin-1, where no byte is lost, and each text is decoded at the end.
 const utf8 = (latin1: string) => Buffer.from(latin1, "latin1").toString("utf8");
@@ -177,8 +177,10 @@ export async function openObjects(execute: Command, objects: string, sha: string
 }
 
 /** Reads what a push of these commits would publish. An answer is complete or an error, and nothing leaves this machine. */
-export async function publishedTexts(range: PublishedRange): Promise<CodeHostResult<PublishedTexts>> {
-  const { mirrorPath, baseSha, headSha } = range;
+export async function publishedTexts(
+  range: PublishedRange & { joinedPush?: boolean },
+): Promise<CodeHostResult<PublishedTexts>> {
+  const { mirrorPath, baseSha, headSha, joinedPush } = range;
   if (!GIT_OBJECT_ID.test(baseSha) || !GIT_OBJECT_ID.test(headSha) || baseSha.length !== headSha.length)
     return invalid("range");
   if (!isAbsolute(mirrorPath) || mirrorPath.includes("\0")) return invalid("mirrorPath");
@@ -193,9 +195,14 @@ export async function publishedTexts(range: PublishedRange): Promise<CodeHostRes
       if (!ids.every((id) => GIT_OBJECT_ID.test(id))) throw new Error("Unknown commit");
       // `log` would convert a message from the encoding that its commit declares. This gives it as it is pushed.
       const stored = await whole(["cat-file", "--batch"], ids.map((id) => `${id}\n`).join(""));
-      const names = await whole(["log", "-z", "--format=", "--name-only", ...PLAIN, ...range]);
+      // The first parent of a join was already published. Comparing with it would show main's work.
+      const compare = (options: string[]) =>
+        joinedPush
+          ? ["diff", ...options, ...PLAIN, baseSha, headSha, "--"]
+          : ["log", "--format=", ...options, ...PLAIN, "--diff-merges=first-parent", ...range];
+      const names = await whole(compare(["-z", "--name-only"]));
       const lines = addedLines();
-      const patch = ["log", "--format=", "--patch", "--text", "--unified=0", "--no-prefix", ...PLAIN, ...range];
+      const patch = compare(["--patch", "--text", "--unified=0", "--no-prefix"]);
       await run(patch, lines.read);
       return ok({
         commits: commitsOf(stored, ids),

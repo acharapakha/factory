@@ -13,6 +13,7 @@ import {
   type BrokerDependencies,
   brokerActivities,
   brokerStore,
+  closeForJoin,
   readShipment,
 } from "@acharapakha/factory-features/broker/activities";
 import { assessCheckInActivity } from "@acharapakha/factory-features/check-in/activities";
@@ -139,6 +140,13 @@ export function controlActivities(options: ControlOptions): readonly Implemented
     digests: Object.fromEntries(shippedPacks.map((p) => [p.packId, p.digest])),
   };
   const resolver = shipping({ ...options, workTypes, writes });
+  const broker = {
+    store: brokerStore(brokerContext, resolver),
+    host,
+    connectorInstanceId: repository.connectorInstanceId,
+    repositories: [{ ...repository.place.repo, defaultBranch: repository.baseRef }],
+    clock,
+  };
   return [
     assessCheckInActivity,
     ingestJournalActivity,
@@ -220,18 +228,18 @@ export function controlActivities(options: ControlOptions): readonly Implemented
     }),
     ...listed(
       shipActivities(
-        shipStore(context, { ...resolver, shipment: readShipment }),
+        shipStore(context, {
+          ...resolver,
+          shipment: readShipment,
+          closeForJoin: (input) => closeForJoin(broker, input),
+        }),
         host,
         ciReturns(options, resolver.writer),
       ),
     ),
     ...listed(
       brokerActivities({
-        store: brokerStore(brokerContext, resolver),
-        host,
-        connectorInstanceId: repository.connectorInstanceId,
-        repositories: [{ ...repository.place.repo, defaultBranch: repository.baseRef }],
-        clock,
+        ...broker,
         // Nobody has said who belongs to the project or which runners are closed, so neither may be taken as safe.
         audience: () => "unknown",
         runner: () => ({ listedRunner: false, probeCurrent: "unknown", destinationsInside: "unknown" }),

@@ -1,4 +1,4 @@
-// A change whose target branch moved before the push, from the first question to the end. In a process of its own for the
+// A change whose target branch moved, from the first question to the end. In a process of its own for the
 // reason that ship-stage.test.ts gives.
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
@@ -18,7 +18,7 @@ const revocation: ReleaseRevoked = {
   affectedManifestRefs: ["rt-1"],
 };
 
-describe("a target branch that moved before the push", () => {
+describe("a target branch that moved", () => {
   let lab: Lab;
   before(async () => {
     lab = await Lab.open();
@@ -34,6 +34,47 @@ describe("a target branch that moved before the push", () => {
     for (const name of ["gate.planShip.v1", "effect.propose.v1", "approval.request.v1"] as const)
       assert.equal(item.inputs(name).length, 1, name);
   };
+
+  for (const twice of [false, true]) {
+    test(`a move before merge earns one new approval and ${twice ? "a second move ends the item" : "one merge"}`, async () => {
+      const { host, fakes } = restless(0, "broker");
+      const dispatch = fakes["effect.dispatch.v1"];
+      const plan = fakes["gate.planShip.v1"];
+      assert.ok(dispatch && plan);
+      const moved: Fakes = {
+        ...fakes,
+        "gate.planShip.v1": async (request) => {
+          const next = await plan(request);
+          const pr = next.proposal.steps.find((step) => step.stepId === "pr");
+          if (pr && host.base > 1) pr.destination.effectClass = "update_pr";
+          return next;
+        },
+        "effect.dispatch.v1": async (request) => {
+          const { operationId, stepId } = request;
+          if (stepId !== "merge" || (host.base > 1 && !twice)) return dispatch(request);
+          return { operationId, stepId, receiptState: "denied", recoveryRef: "base_moved", observationRefs: [] };
+        },
+      };
+      await lab.item(given, moved, async (item) => {
+        await approve(item, "appr-1");
+        await approve(item, "appr-1-next");
+        if (twice) await endsWith(item, "base_moved_after_push");
+        else assert.equal((await item.result()).item.tag, "closed");
+        assert.deepEqual(previous(item), [undefined, "appr-1"]);
+        assert.equal(item.inputs("gate.joinBase.v1").length, 1);
+        assert.partialDeepStrictEqual(item.inputs("gate.joinBase.v1")[0], {
+          pushed: { operationId: "opn-1", approvalId: "appr-1" },
+        });
+        assert.deepEqual(host.sent, [
+          "op-key-1 push",
+          "op-key-1 pr",
+          "op-key-1.2 push",
+          "op-key-1.2 pr",
+          ...(twice ? [] : ["op-key-1.2 merge"]),
+        ]);
+      });
+    });
+  }
 
   // Why: the owner's yes was for a commit that no longer fits. The joined one is another, so only a new yes ships it,
   // and the gate must hear of the last approval, or an earlier no would be forgotten.

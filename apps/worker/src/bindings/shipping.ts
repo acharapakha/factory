@@ -21,7 +21,13 @@ import {
 import { stageChange } from "@acharapakha/factory-features/pipeline/activities";
 import type { githubRepository } from "@acharapakha/factory-features/projects/api";
 import type { AssemblyHost } from "@acharapakha/factory-features/session/activities";
-import { joinedMirrors, joinLabels, lastJoin, type ShipResolver } from "@acharapakha/factory-features/ship/activities";
+import {
+  type JoinedChange,
+  joinedMirrors,
+  joinLabels,
+  lastJoin,
+  type ShipResolver,
+} from "@acharapakha/factory-features/ship/activities";
 import { type Reads, StorageRefusal } from "@acharapakha/factory-platform-db";
 import { approverStillCounts, criticalFacts } from "./critical.ts";
 import { copies, copiesOf, type JoiningOptions, joinChange } from "./joining.ts";
@@ -173,7 +179,7 @@ export function shipping({
     }
     return null;
   }
-  type Change = NonNullable<Awaited<ReturnType<typeof finishedChange>>>;
+  type Change = NonNullable<Awaited<ReturnType<typeof finishedChange>>> & Pick<JoinedChange, "pushed">;
 
   /** The route drops prior passes on return. Their turns still identify the traversals, even without token counts. */
   async function writersOf(change: Change, read: Reads) {
@@ -231,6 +237,15 @@ export function shipping({
     };
   }
   async function targetOf(change: Change, read: Reads) {
+    if (change.pushed) {
+      const { headRevision, prNumber, representationDigest, baseSha } = change.pushed;
+      return {
+        expectedOldRevision: headRevision,
+        openPr: prNumber,
+        expectedPreviousRepresentationDigest: representationDigest,
+        previousBaseSha: baseSha,
+      };
+    }
     const pushed = await lastPush(change.itemId, read);
     if (!pushed) return { expectedOldRevision: null, openPr: null };
     if (pushed.baseRevision !== change.baseRevision || pushed.assignmentId !== change.assignmentId)
@@ -260,11 +275,15 @@ export function shipping({
     if (!finished || !traversalId) return null;
     const joined = await lastJoin(read, { itemId: finished.itemId, traversalId });
     if (!joined) return withEarlierLabels(finished, finished.headRevision, read);
-    const { from, baseRevision, headRevision, mirror } = joined;
+    const { from, baseRevision, headRevision, mirror, pushed } = joined;
     const summary = await read.changeSummary(finished.itemId, headRevision);
     if (from !== finished.headRevision || summary?.baseRevision !== baseRevision) return null;
     const mirrorPath = join(copiesOf(dataRoot, projectId), mirror);
-    return withEarlierLabels({ ...finished, summary, headRevision, baseRevision, mirrorPath }, from, read);
+    return withEarlierLabels(
+      { ...finished, summary, headRevision, baseRevision, mirrorPath, ...(pushed && { pushed }) },
+      from,
+      read,
+    );
   }
   /** Read the frozen mirror again each time, so the approval covers what is pushed. */
   async function rangeOf(
@@ -273,9 +292,14 @@ export function shipping({
     activity: "gate.planShip.v1" | "effect.propose.v1" | "effect.dispatch.v1",
   ) {
     const { headRevision, baseRevision, mirrorPath } = change;
-    const texts = await publishedTexts({ mirrorPath, baseSha: baseRevision, headSha: headRevision });
+    const texts = await publishedTexts({
+      mirrorPath,
+      baseSha: baseRevision,
+      headSha: headRevision,
+      joinedPush: !!change.pushed,
+    });
     if (!texts.ok) throw new host_unreadable("The commits of the finished change can't be read now");
-    // The complete intake..head range contains the pushed commit only if head descends from it.
+    // The complete base..head range contains the pushed commit only if head descends from it.
     if (pushed && (pushed === headRevision || !texts.value.commits.some(({ id }) => id === pushed)))
       throw new ActivityContractError("invalid_request", activity, [NON_FAST_FORWARD]);
     return texts.value;
@@ -329,21 +353,26 @@ export function shipping({
         throw new StorageRefusal("invalid_request", "an automatic return requires the writer's own commit and base");
       return { headRevision: change.headRevision, journalId: change.journalId };
     },
-    async join({ itemId, traversalId }, read) {
+    async join({ itemId, traversalId, pushed }, read) {
       if ((await read.returns(itemId)).some(({ kind }) => kind === "automatic_return"))
         return { variant: "refused", reason: "base_moved_after_push" };
       const finished = await finishedChange(itemId, traversalId, read);
       if (!finished) return null;
       const { snapshot } = await settingsNow(read);
-      const { headRevision, baseRevision, mirrorPath, summary } = finished;
+      const last = await lastJoin(read, { itemId, traversalId });
+      const parent = pushed && last ? last : finished;
+      if (pushed && last && last.from !== finished.headRevision) return null;
+      const { headRevision, baseRevision } = parent;
       const change = {
         itemId,
+        from: finished.headRevision,
+        pushed: !!pushed,
         branch: branchOf(itemId),
-        mirrorPath,
+        mirrorPath: pushed && last ? join(copiesOf(dataRoot, projectId), last.mirror) : finished.mirrorPath,
         baseRevision,
         headRevision,
-        latestBase: (await lastJoin(read, { itemId, traversalId }))?.baseRevision ?? baseRevision,
-        labels: summary.labels,
+        latestBase: last?.baseRevision ?? baseRevision,
+        labels: finished.summary.labels,
         protectedPaths: await protectedNow(read, snapshot.values["policy.protected_paths"]),
       };
       const leftOver: string[] = [];
@@ -352,7 +381,11 @@ export function shipping({
         const over = status === "closed" || status === "failed" || status === "cancelled";
         if (over || (old && !(await joinedMirrors(read, owner)).has(name))) leftOver.push(name);
       }
-      return () => joinChange({ ...joining, projectId, dataRoot, repository }, change, leftOver);
+      return async (proof) => {
+        if (pushed && proof?.headRevision !== headRevision)
+          return { variant: "refused", reason: "base_moved_after_push" };
+        return joinChange({ ...joining, projectId, dataRoot, repository }, change, leftOver);
+      };
     },
     async reviewed(itemId, traversalId, read) {
       const change = await finishedChange(itemId, traversalId, read);
@@ -436,7 +469,9 @@ export function shipping({
         target.expectedOldRevision,
         recorded ? "effect.dispatch.v1" : "effect.propose.v1",
       );
-      const { title, body } = recorded ?? pullRequestText(texts.commits);
+      // The factory's merge message is part of the approval, but not the description of the change.
+      const messages = change.pushed ? texts.commits.filter(({ id }) => id !== headRevision) : texts.commits;
+      const { title, body } = recorded ?? pullRequestText(messages);
       const branch = branchOf(change.itemId);
       return {
         repo,

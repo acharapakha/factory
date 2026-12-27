@@ -2035,6 +2035,7 @@ export const DECLARED_FIELD_NAMES: ReadonlySet<string> = new Set([
   "pullRequestRefs",
   "purpose",
   "push",
+  "pushed",
   "quantitiesByUnit",
   "quantity",
   "quarantinedAt",

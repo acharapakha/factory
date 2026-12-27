@@ -2717,7 +2717,7 @@
       "family": "ship",
       "name": "BaseJoinRequest",
       "major": 1,
-      "digest": "sha256:cf7e9a65ae7093d4180b5653509c01a7f0ebdf635585d3bbb9c4437c3e8f7dd5"
+      "digest": "sha256:7c9f5597be1de91e67b67f6030ee20ea7828fd67b425644a0aa4e19511149d35"
     },
     "urn:factory:ship:ChangeSummary:1": {
       "family": "ship",
@@ -3535,7 +3535,7 @@
       "callers": ["pipeline.WorkItemWorkflow"],
       "receivers": [],
       "input": "urn:factory:ship:BaseJoinRequest:1",
-      "inputDigest": "sha256:cf7e9a65ae7093d4180b5653509c01a7f0ebdf635585d3bbb9c4437c3e8f7dd5",
+      "inputDigest": "sha256:7c9f5597be1de91e67b67f6030ee20ea7828fd67b425644a0aa4e19511149d35",
       "output": ["urn:factory:ship:BaseJoin:1"],
       "outputDigests": {
         "urn:factory:ship:BaseJoin:1": "sha256:f5761ec72f98d0dd5053771c5c7291c3c58c5034f3665cc85493c1e5a1039554"

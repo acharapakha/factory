@@ -4,7 +4,7 @@ import { approvalScopeDigest, digest, type JsonValue, stepScopeDigest } from "@a
 import { type ChecksSummary, host_unreadable } from "@acharapakha/factory-ports/code-host";
 import { temporalLog } from "@acharapakha/factory-testkit/temporal-log";
 import { MockActivityEnvironment } from "@temporalio/testing";
-import { brokerActivities, readFailedMerge } from "../src/activities/index.ts";
+import { brokerActivities, closeForJoin, readFailedMerge } from "../src/activities/index.ts";
 import { base, fixture, head, old } from "./fakes.ts";
 
 // A slow lock or push must not look like a lost worker, even when the host gives no progress reports.
@@ -1230,4 +1230,118 @@ test("unknown project membership raises reach to outside", async () => {
   f.store.source.destination = "unknown";
   await f.propose();
   assert.ok(f.store.op.steps.every((s) => s.destination.reach === "outside"));
+});
+
+for (const step of ["push", "pr", "merge"]) {
+  test(`a joined ${step} distinguishes the previous pull request base from another target`, async () => {
+    for (const prBase of [base, old, head]) {
+      const f = fixture(true);
+      f.store.source.previousBaseSha = old;
+      await f.ready();
+      if (step !== "push") await f.send("push");
+      if (step === "merge") await f.send("pr");
+      f.remote.prBase = prBase;
+      const before = f.sends.length;
+      const answer = await f.dispatch(f.request(step));
+      const expected = prBase === head ? "denied" : prBase === old && step !== "push" ? "proposed" : "observed";
+      assert.equal(answer.receiptState, expected);
+      assert.equal(f.sends.length, before + Number(expected === "observed"));
+      if (expected === "proposed") {
+        assert.equal(answer.recoveryRef, "host_unreadable");
+        f.remote.prBase = base;
+        await f.send(step);
+      }
+    }
+  });
+}
+
+async function movedAfterPush(earlierAttempt = false) {
+  const f = fixture();
+  await f.ready();
+  if (earlierAttempt) {
+    const push = f.host.pushBranch;
+    f.host.pushBranch = async () => {
+      throw new Error("lost");
+    };
+    assert.equal((await f.dispatch(f.request())).receiptState, "uncertain");
+    const show = f.hide();
+    f.time.value += 5 * 60_000;
+    assert.partialDeepStrictEqual(await f.probe("push", "reconciling"), { variant: "absent", authoritative: true });
+    show();
+    f.host.pushBranch = push;
+  }
+  await f.send("push");
+  await f.send("pr");
+  f.remote.facts.base_ref = { status: "known", state: "present", sha: old };
+  const denial = f.request("merge");
+  assert.equal((await f.dispatch(denial)).recoveryRef, "base_moved");
+  const { projectId, itemId, traversalId } = denial.scope;
+  assert.ok(itemId && traversalId && denial.approval);
+  const input = {
+    projectId,
+    itemId,
+    traversalId,
+    stageId: "ship",
+    number: 1,
+    requestId: "join",
+    pushed: { operationId: denial.operationId, approvalId: denial.approval.approvalId },
+  };
+  return { ...f, input };
+}
+
+test("a verified retry cannot rule out a late arrival of an earlier push", async () => {
+  const f = await movedAfterPush(true);
+  assert.equal(await closeForJoin(f.deps, f.input), null);
+  assert.equal(f.store.op.resolution, undefined);
+});
+
+test("a lost join answer reuses the closed operation's proof and its old approval sends nothing", async () => {
+  const f = await movedAfterPush();
+  const close = () => closeForJoin(f.deps, f.input);
+  const read = f.host.liveFacts;
+  f.host.liveFacts = async () => {
+    throw new Error("offline");
+  };
+  await assert.rejects(close(), { name: "Error", message: "Cannot verify the pushed change" });
+  assert.equal(f.store.op.resolution, undefined);
+  f.host.liveFacts = read;
+  const proof = await close();
+  assert.deepEqual(proof, {
+    headRevision: head,
+    baseSha: base,
+    prNumber: 7,
+    representationDigest: f.remote.bodyDigest,
+  });
+  assert.equal(f.store.op.plan.tag, "abandoned");
+  assert.equal(f.store.grant?.state.tag, "voided");
+  f.host.liveFacts = async () => {
+    throw new Error("offline again");
+  };
+  assert.deepEqual(await close(), proof);
+  assert.equal((await f.dispatch(f.request("merge"))).receiptState, "denied");
+  assert.equal(f.sends.length, 2);
+});
+
+test("a join refuses another traversal or approval and a changed, draft, closed or merged pull request", async () => {
+  const f = await movedAfterPush();
+  const { input, deps } = f;
+  assert.equal(await closeForJoin(deps, { ...input, traversalId: "another" }), null);
+  assert.equal(await closeForJoin(deps, { ...input, pushed: { ...input.pushed, approvalId: "another" } }), null);
+  const read = f.host.liveFacts;
+  for (const change of [
+    { draft: true },
+    { state: "closed" },
+    { merged: true },
+    { representationDigest: digest("edited") },
+  ] as const) {
+    f.host.liveFacts = async (target) => {
+      const result = await read(target);
+      assert.ok(result.ok && result.value.pr_state.status === "known");
+      const pr = { ...result.value.pr_state.pr, ...change };
+      return { ok: true, value: { ...result.value, pr_state: { status: "known", pr } } };
+    };
+    assert.equal(await closeForJoin(deps, input), null);
+    assert.equal(f.store.op.resolution, undefined);
+    assert.equal(f.store.op.plan.tag, "in_progress");
+  }
 });

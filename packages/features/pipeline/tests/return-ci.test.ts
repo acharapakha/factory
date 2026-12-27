@@ -89,22 +89,30 @@ describe("a merge denied for a failed check", () => {
     });
   });
 
-  for (const found of ["gate", "broker"] as const) {
+  for (const found of ["gate", "broker", "merge"] as const) {
     test(`a move found by the ${found} after a return starts no join`, async () => {
-      const back = restless(0, found);
+      const back = restless(0, found === "merge" ? "broker" : found);
       back.host.checks = ["red"];
+      const dispatch = back.fakes["effect.dispatch.v1"];
+      assert.ok(dispatch);
       const fakes: Fakes = {
         ...back.fakes,
+        "effect.dispatch.v1": async (request) => {
+          const { stepId, operationId } = request;
+          if (found === "merge" && back.host.head === 2 && stepId === "merge")
+            return { stepId, operationId, receiptState: "denied", recoveryRef: "base_moved", observationRefs: [] };
+          return dispatch(request);
+        },
         "gate.returnCi.v1": async () => {
           back.host.head++;
-          back.main.moves = 1;
+          if (found !== "merge") back.main.moves = 1;
           return returned;
         },
       };
       await lab.item({ ...ticket, historySoftLimit: 1 }, fakes, async (item) => {
         await item.called("approval.request.v1");
         await approve(item, "appr-1");
-        if (found === "broker") {
+        if (found !== "gate") {
           await item.called("approval.request.v1", 2);
           await approve(item, "appr-1-next");
         }
