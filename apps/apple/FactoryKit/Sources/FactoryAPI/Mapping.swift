@@ -11,7 +11,20 @@ extension ItemRecord {
   init(_ item: Wire.WorkList.Item) {
     self.init(
       id: ItemID(item.status.itemId), ticket: TicketKey(item.ticket.key), title: item.ticket.title.map(written),
-      startedAt: item.startedAt, facts: ItemFacts(item))
+      startedAt: item.startedAt, facts: ItemFacts(item), version: ItemVersion(item.status))
+  }
+}
+
+extension ItemVersion {
+  /// Nil while the factory doesn't know the item's state.
+  init?(_ work: Wire.WorkStatus) {
+    guard let revision = work.revision else { return nil }
+    // A run that is still being stopped takes a resume right after that.
+    let runs =
+      if case .known(let known) = work.tasks {
+        known.items.compactMap(\.run).filter { ["stopping", "stopped"].contains($0.phase.word) }.map(\.runId)
+      } else { [String]() }
+    self.init(revision: revision, stoppedRuns: runs)
   }
 }
 

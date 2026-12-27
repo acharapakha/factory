@@ -28,20 +28,24 @@ public final class CommandController {
     .now(ticket, board.state, queue.state, at: board.now())
   }
   /// Whether exactly this is still offered: by the newest answers, at this moment. A confirmation shows its button by it
-  /// and closes when it turns false. For a request `ApprovalController.offers` says it.
+  /// and closes when it turns false, which it also does when the item or ticket is no longer what the action has seen.
+  /// For a request `ApprovalController.offers` says it.
   public func offers(
     _ action: FactoryCommand.Action, _ board: ScreenController<Board>, _ queue: ScreenController<TicketQueue>
   ) -> Bool {
     guard state == .ready, problem == nil, offers(action.kind), subject == nil || subject == action.subject else {
       return false
     }
-    func item(_ id: ItemID, _ offer: ItemAction) -> Bool {
-      board.state.isFresh(at: board.now()) && board.state.value?.item(id)?.status.offers.contains(offer) == true
+    func item(_ id: ItemID, _ offer: ItemAction, _ seen: ItemVersion?) -> Bool {
+      guard board.state.isFresh(at: board.now()), let item = board.state.value?.item(id), let seen else { return false }
+      return item.status.offers.contains(offer) && item.record.version == seen
     }
     return switch action {
-    case .start(let ticket): startHold(of: ticket, board, queue) == nil
-    case .resume(let id): item(id, .resume)
-    case .cancel(let id, _): item(id, .cancel)
+    case .start(let key, let seen):
+      startHold(of: key, board, queue) == nil && seen != nil
+        && queue.state.value?.answer?.tickets.first { $0.key == key } == seen
+    case .resume(let id, let seen): item(id, .resume, seen)
+    case .cancel(let id, let seen, _): item(id, .cancel, seen)
     case .approve, .reject, .withdraw: false
     }
   }
@@ -55,7 +59,7 @@ public final class CommandController {
     return true
   }
 
-  /// Sends without a look at the board. Does nothing while another command is not settled.
+  /// Sends without a look at the board; the source still compares what the action has seen. Does nothing while another command is not settled.
   public func send(_ action: FactoryCommand.Action) async {
     let command = FactoryCommand(action)
     guard state.apply(.send(command)) else { return }

@@ -112,6 +112,9 @@ public struct ApprovalCard: Identifiable, Hashable, Sendable {
   public let change: ChangeAnswer
 
   public var warnings: [Line] { lines.filter(\.isWarning) }
+  /// What would be done, where and after which checks, in the factory's own lines. A confirmation repeats them. Empty when
+  /// the request doesn't say it in the known form; `steps` then say it less well.
+  public var operations: [String] { CardLines.operations(in: lines.map(\.text)) }
 
   /// `would` is the factory's own text, one fact per line.
   public init(
@@ -155,6 +158,15 @@ enum CardLines {
   }
   private static func matches(_ pattern: NSRegularExpression, _ line: String) -> Bool {
     pattern.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)) != nil
+  }
+
+  /// Text from outside stands in quotation marks or below the line it belongs to, so none of it can begin such a list. The
+  /// last one counts all the same.
+  static func operations(in lines: [String]) -> [String] {
+    guard let start = lines.lastIndex(of: "Do these steps, each at most once:") else { return [] }
+    let own = lines[start...].dropFirst()
+    let steps = own.prefix { $0.contains(/^[0-9]+\.\s/) }
+    return steps.isEmpty ? [] : steps + own.filter { $0.hasPrefix("Checks before the merge: ") }
   }
 
   /// A warning when the request doesn't say how many files its change has, or says another number.

@@ -44,13 +44,17 @@ public final class ApprovalController {
   @ObservationIgnored private let source: any FactorySource
 
   /// `board` is the one that the request was opened from. It has to go on running: a decision needs it, too.
-  public init(_ approval: ApprovalSummary, board: ScreenController<Board>, _ source: any FactorySource) {
-    id = approval.id
-    digest = approval.digest
+  public convenience init(_ approval: ApprovalSummary, board: ScreenController<Board>, _ source: any FactorySource) {
+    self.init(approval.id, digest: approval.digest, board: board, source)
+  }
+  /// For a request that is no longer listed, from a command of before.
+  public init(_ id: ApprovalID, digest: Digest, board: ScreenController<Board>, _ source: any FactorySource) {
+    self.id = id
+    self.digest = digest
     self.board = board
     self.source = source
-    card = .approval(approval.id, source)
-    command = CommandController(source, about: .approval(approval.id))
+    card = .approval(id, source)
+    command = CommandController(source, about: .approval(id))
   }
 
   /// A view starts it with `.task`.
@@ -116,7 +120,8 @@ public final class ApprovalController {
   /// Asks how the approval has to be confirmed. The screen then asks the owner for that.
   public func prepare() async {
     guard canApprove else { return }
-    questionProblem = nil
+    // Until the answer comes, none from before stands in for it.
+    (question, questionProblem) = (nil, nil)
     do throws(SourceProblem) {
       let asked = try await source.question(for: id, digest: digest)
       // The answer can come after the request has moved on.

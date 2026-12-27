@@ -26,7 +26,7 @@ private let start = Date(timeIntervalSince1970: 1_900_000_000)
 
 /// Why: two sends of one decision, or a new one while nobody knows about the first, could do something twice.
 @Test func aCommandIsSentOnceAndSettledByItsOwnAnswer() {
-  let (first, second) = (FactoryCommand(.resume("item-1")), FactoryCommand(.resume("item-1")))
+  let (first, second) = (FactoryCommand(.resume("item-1", seen: nil)), FactoryCommand(.resume("item-1", seen: nil)))
   var state = CommandState.ready
   func took(_ event: CommandState.Event) -> Bool { state.apply(event) }
   #expect(took(.send(first)))

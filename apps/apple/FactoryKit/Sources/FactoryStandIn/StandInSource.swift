@@ -201,8 +201,9 @@ public actor StandInSource: FactorySource {
     case .reject(let id, let digest, _): return refusal(id, digest)
     case .withdraw(let id, let digest):
       return cards[id].map { $0.isWithdrawable && $0.digest == digest } == true ? nil : .notAllowed
-    case .start(let key):
+    case .start(let key, let seen):
       let ticket = tickets.answer?.tickets.first { $0.key == key }
+      if ticket == nil || ticket != seen { return .notAsShown }
       let board = Board(
         project: "library-map", asOf: now(), records: records, hasOlder: false, approvals: nil, knowsAllApprovals: false)
       switch ticket.map(board.hold) {
@@ -210,8 +211,9 @@ public actor StandInSource: FactorySource {
       case .openWork: return .other(code: "open_item")
       default: return .notAllowed
       }
-    case .resume(let id), .cancel(let id, _):
+    case .resume(let id, let seen), .cancel(let id, let seen, _):
       let item = records.first { $0.id == id }
+      if seen == nil || item?.version != seen { return .notAsShown }
       return item == nil || item?.facts.endReason != nil ? .other(code: "no_change") : nil
     }
   }
@@ -231,13 +233,13 @@ public actor StandInSource: FactorySource {
     case .approve(let id, _, _): close(id, approved: true)
     case .reject(let id, _, _): close(id, approved: false)
     case .withdraw(let id, _): withdraw(id)
-    case .start(let key): start(key)
-    case .resume(let id):
+    case .start(let key, _): start(key)
+    case .resume(let id, _):
       change(id) {
         $0.waitsFor = nil
         $0.tasks = [.init(state: "running", phase: .known(.inTurn))]
       }
-    case .cancel(let id, _):
+    case .cancel(let id, _, _):
       change(id) { $0.state = .known(.stopping) }
       later(6) {
         $0.change(id) {
@@ -280,7 +282,7 @@ public actor StandInSource: FactorySource {
     records.insert(
       ItemRecord(
         id: ItemID("item-\(number)"), ticket: key, title: ticket.title, startedAt: now(),
-        facts: ItemFacts(state: .known(.ready), lastChange: now())), at: 0)
+        facts: ItemFacts(state: .known(.ready), lastChange: now()), version: .init(revision: "1", stoppedRuns: [])), at: 0)
     let rest = answer.tickets.filter { $0.key != key }
     tickets = TicketQueue(
       answer: .init(at: answer.at, tickets: rest, isComplete: answer.isComplete), failure: tickets.failure,
@@ -291,6 +293,8 @@ public actor StandInSource: FactorySource {
     guard let index = records.firstIndex(where: { $0.id == id }) else { return }
     edit(&records[index].facts)
     records[index].facts.lastChange = now()
+    let revision = records[index].version.flatMap { Int($0.revision) } ?? 0
+    records[index].version = Fixtures.version(revision + 1, id, records[index].facts)
   }
 }
 
