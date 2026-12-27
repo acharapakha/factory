@@ -45,7 +45,7 @@ async function filesDigest(path: string, signal?: AbortSignal): Promise<Digest> 
 export const confirmProgram = (program: Program, signal: AbortSignal) => confirm(program, filesDigest, signal);
 
 /** What the program prints for a short command in a folder of its own. `home` is empty when nobody gives one. */
-async function ask(
+export async function ask(
   path: string,
   args: readonly string[],
   timeoutMs: number,
