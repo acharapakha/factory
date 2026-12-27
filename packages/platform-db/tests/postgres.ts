@@ -371,6 +371,8 @@ async function inventoryProof(t: TestContext) {
   const pending = {
     projectId: a,
     lifecycle: "active",
+    endedItemIds: [],
+    endedRunIds: [],
     intakes: [{ intakeId: "fresh", itemId: "ticket" }],
     items: [],
     runs: [],
@@ -395,6 +397,8 @@ async function inventoryProof(t: TestContext) {
     projectId: b,
     lifecycle: "suspended",
     intakes: [],
+    endedItemIds: ["ticket"],
+    endedRunIds: ["over"],
     items: [{ itemId: "active", status: "delivered", revision: 4 }],
     runs: [
       { runId: "new", itemId: null, phase: "requested", revision: 0 },

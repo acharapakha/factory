@@ -1,10 +1,11 @@
 // A restart uses only what a successful setup left behind. Inspection never dispatches work.
 import { execFile, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { ProjectId } from "../../packages/contracts/src/index.ts";
+import { CONTROL_QUEUE } from "../../packages/contracts/src/temporal.ts";
 import { buildRoute, WORKFLOW_TYPE } from "../../packages/platform/temporal/src/routes.ts";
 import type { migrationPlan } from "../../packages/platform-db/src/migrate.ts";
 import type { Machine, Places, Stack } from "./factory.ts";
@@ -14,14 +15,71 @@ const digest = (data: string | Buffer) => createHash("sha256").update(data).dige
 const directory = import.meta.dirname;
 const repository = join(directory, "../..");
 
+const phases = [["postgres"], ["temporal"], ["temporal-ui", "nats", "jaeger"], ["trace-gate"]];
+
 interface Compose {
   name: string;
-  services: Record<string, { image: string; network_mode?: string; ports?: { host_ip: string }[] }>;
+  services: Record<
+    string,
+    {
+      image: string;
+      network_mode?: string;
+      networks?: Record<string, unknown>;
+      ports?: { host_ip: string; target: number; protocol: string; published: string }[];
+    }
+  >;
+  networks: Record<string, { name: string }>;
   volumes: Record<string, { name: string }>;
 }
 
+interface Container {
+  Id: string;
+  Config: { Image: string; Labels: Record<string, string> };
+  State: { Running: boolean; Health?: { Status: string } };
+  HostConfig: { NetworkMode: string };
+  NetworkSettings: { Ports: Record<string, { HostIp: string; HostPort: string }[] | null> | null };
+  Mounts: { Destination: string; Name: string }[];
+}
+
+const pinned = (image: string) => /@sha256:[a-f0-9]{64}$/.test(image);
+
+function checkContainers(config: Compose, containers: Container[], postgres: string, mountedBy: string) {
+  const services = new Map(containers.map((c) => [c.Config.Labels["com.docker.compose.service"], c]));
+  const lasting = phases.flat();
+  for (const name of lasting) {
+    const spec = config.services[name];
+    const c = services.get(name);
+    if (
+      !spec ||
+      !c?.State.Running ||
+      c.State.Health?.Status !== "healthy" ||
+      c.Config.Labels["com.docker.compose.project"] !== config.name
+    )
+      throw new Error(`${name} is missing or unhealthy in the local stack.`);
+    if (!c.Config.Image.endsWith(spec.image.slice(spec.image.lastIndexOf("@"))))
+      throw new Error(`${name} has a different image digest.`);
+    const mode = c.HostConfig.NetworkMode;
+    const modes =
+      spec.network_mode === "service:jaeger"
+        ? [`container:${services.get("jaeger")?.Id}`]
+        : Object.keys(spec.networks ?? {}).map((key) => config.networks[key]?.name);
+    if (mode === "host" || !modes.includes(mode)) throw new Error(`${name} has a different network mode.`);
+    const expected = (spec.ports ?? []).map((p) => `${p.target}/${p.protocol} 127.0.0.1:${p.published}`);
+    const actual = Object.entries(c.NetworkSettings.Ports ?? {}).flatMap(([target, ports]) =>
+      (ports ?? []).map((p) => `${target} ${p.HostIp}:${p.HostPort}`),
+    );
+    if (!isDeepStrictEqual(expected.sort(), actual.sort())) throw new Error(`${name} has different published ports.`);
+    if (name === "postgres") {
+      if (c.Id !== mountedBy) throw new Error("Another container may be using the database volume.");
+      if (!c.Mounts.some((m) => m.Destination === "/var/lib/postgresql" && m.Name === postgres))
+        throw new Error("Postgres is using another volume.");
+    }
+  }
+  if (containers.length !== lasting.length) throw new Error("Unexpected containers in the local stack.");
+}
+
 /** Docker's volume name alone survives removal and recreation. Keep the creation time and ownership as well. */
-function volumes(config: Compose, env: NodeJS.ProcessEnv, running: boolean) {
+function volumes(config: Compose, env: NodeJS.ProcessEnv, state: "save" | "running" | "down") {
   function docker(...args: string[]) {
     try {
       return execFileSync("docker", args, {
@@ -33,7 +91,7 @@ function volumes(config: Compose, env: NodeJS.ProcessEnv, running: boolean) {
         killSignal: "SIGKILL",
       }).trim();
     } catch {
-      throw new Error("Cannot verify the local stack's volumes.");
+      throw new Error("Cannot verify the local stack.");
     }
   }
   const names = Object.values(config.volumes).map(({ name }) => name);
@@ -44,12 +102,18 @@ function volumes(config: Compose, env: NodeJS.ProcessEnv, running: boolean) {
   );
   // A different Compose project can have the volume mounted even when our own stack is down.
   const mountedBy = docker("ps", "-q", "--no-trunc", "--filter", `volume=${postgres}`);
-  const id = running ? docker("compose", "ps", "-q", "postgres") : "";
-  if (mountedBy !== id) throw new Error("Another container may be using the database volume.");
-  if (running) {
-    const mount = '{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql"}}{{.Name}}{{end}}{{end}}';
-    if (!id) throw new Error("Waiting for Postgres to start.");
-    if (docker("inspect", "--format", mount, id) !== postgres) throw new Error("Postgres is using another volume.");
+  if (state === "running") {
+    const ids = docker("compose", "ps", "-q").split(/\s+/).filter(Boolean);
+    if (!ids.length) throw new Error("The local stack is down.");
+    checkContainers(config, JSON.parse(docker("inspect", "--type", "container", ...ids)), postgres, mountedBy);
+  } else {
+    const id = state === "save" ? docker("compose", "ps", "-q", "postgres") : "";
+    if (mountedBy !== id) throw new Error("Another container may be using the database volume.");
+    if (state === "save") {
+      const mount = '{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql"}}{{.Name}}{{end}}{{end}}';
+      if (!id || docker("inspect", "--format", mount, id) !== postgres)
+        throw new Error("Cannot verify the database mount.");
+    }
   }
   return names.map((name) => {
     const volume = found.find((v) => v.Name === name);
@@ -59,25 +123,47 @@ function volumes(config: Compose, env: NodeJS.ProcessEnv, running: boolean) {
   });
 }
 
+function readRecord(path: string): { settings: string; volumes: unknown; projectId: string } {
+  try {
+    return JSON.parse(readFileSync(path, "utf8"));
+  } catch {
+    throw new Error("No readable record of a successful setup.");
+  }
+}
+
+function checkSettings(config: Compose) {
+  for (const spec of Object.values(config.services)) {
+    if (spec.network_mode === "host" || spec.ports?.some(({ host_ip }) => host_ip !== "127.0.0.1"))
+      throw new Error("Local services must stay on loopback.");
+    if (!pinned(spec.image)) throw new Error("Recovery needs images pinned by digest.");
+  }
+}
+
 /** Capture the file before setup reads it. Publish the binding only once setup has succeeded. */
 export function installation(
   at: Places,
   config: string,
   env: NodeJS.ProcessEnv,
-  machine: Machine,
-  commit: string | undefined,
+  { machine, commit }: { machine: Machine; commit: string },
   hostId: string,
   proxyImage: string,
   write: (path: string, text: string) => void,
+  unchanged: () => Promise<boolean>,
 ) {
   const resolved: Compose = JSON.parse(config);
   const path = join(at.home, "installation.json");
   const { build, project, image } = machine;
-  const projectDigest = digest(readFileSync(project.file));
+  let projectDigest: string | undefined;
+  try {
+    projectDigest = digest(readFileSync(project.file));
+  } catch {
+    // Setup can still succeed. Defer the warning until it finishes.
+  }
   const images = Object.fromEntries(Object.entries(resolved.services).map(([name, spec]) => [name, spec.image]));
-  const record = (running: boolean) => {
-    if (!commit || !build.startsWith(commit.slice(0, 12)) || digest(readFileSync(project.file)) !== projectDigest)
-      throw new Error("The checkout or project file changed during startup.");
+  const record = async (state: "save" | "running" | "down") => {
+    const storage = volumes(resolved, env, state);
+    if (!(await unchanged()) || !projectDigest || digest(readFileSync(project.file)) !== projectDigest)
+      throw new Error("The checkout, project file or stack settings changed during startup.");
     return {
       commit,
       build,
@@ -90,28 +176,29 @@ export function installation(
       allowedHosts: digest(env.FACTORY_ALLOWED_HOSTS ?? ""),
       compose: resolved.name,
       settings: digest(config),
-      volumes: volumes(resolved, env, running),
+      volumes: storage,
     };
   };
   return {
-    save() {
-      write(path, JSON.stringify(record(true)));
-    },
-    check(running: boolean) {
-      let saved: unknown;
+    async save() {
       try {
-        saved = JSON.parse(readFileSync(path, "utf8"));
+        write(path, JSON.stringify(await record("save")));
       } catch {
-        throw new Error("No readable record of a successful setup.");
+        let warning = "Warning: Setup was not recorded. Run up successfully again before using resume.";
+        try {
+          rmSync(path, { force: true });
+        } catch {
+          warning += " The old record could not be removed.";
+        }
+        console.warn(warning);
       }
-      if (!isDeepStrictEqual(saved, record(running)))
+    },
+    async check(running: boolean) {
+      const saved = readRecord(path);
+      checkSettings(resolved);
+      if (![image, proxyImage].every(pinned)) throw new Error("Recovery needs images pinned by digest.");
+      if (!isDeepStrictEqual(saved, await record(running ? "running" : "down")))
         throw new Error("The build, project, stack or volumes differ from the last successful setup.");
-      for (const spec of Object.values(resolved.services)) {
-        if (spec.network_mode === "host" || spec.ports?.some(({ host_ip }) => host_ip !== "127.0.0.1"))
-          throw new Error("Local services must stay on loopback.");
-      }
-      if (![image, proxyImage, ...Object.values(images)].every((ref) => /@sha256:[a-f0-9]{64}$/.test(ref)))
-        throw new Error("Recovery needs images pinned by digest.");
     },
   };
 }
@@ -119,17 +206,22 @@ export function installation(
 type Inventory = Extract<Awaited<ReturnType<ReturnType<typeof migrationPlan>["inventory"]>>, { state: string }>;
 type Project = Inventory["projects"][number];
 
-function inventory(env: NodeJS.ProcessEnv): Promise<Inventory | undefined> {
+function inventory(env: NodeJS.ProcessEnv): Promise<Inventory | string> {
   return new Promise((resolve) => {
     const options = { cwd: repository, env, timeout: 30_000, killSignal: "SIGKILL" as const, maxBuffer: 1 << 24 };
-    execFile(process.execPath, ["apps/migrate/src/main.ts", "inventory"], options, (error, out) => {
+    execFile(process.execPath, ["apps/migrate/src/main.ts", "inventory"], options, (error, out, stderr) => {
       try {
         // A failed scope still gives the earlier whole projects. Never treat a failing command as complete.
         const result: Inventory = JSON.parse(out);
-        resolve(result.state === "incomplete" || (!error && result.state === "complete") ? result : undefined);
+        if (result.state === "incomplete" || (!error && result.state === "complete")) return resolve(result);
       } catch {
-        resolve(undefined);
+        // Before it can list projects the inventory prints only its reason.
       }
+      const reason = stderr
+        .trim()
+        .split("\n")
+        .find((line) => line.startsWith("Database inventory stopped."));
+      resolve(reason ?? "Could not verify the database inventory.");
     });
   });
 }
@@ -165,8 +257,10 @@ async function compare(snapshot: Inventory, address: string, projectId: string) 
   const results = await inspectTemporal(address, requests, {
     limit: { deadline: Date.now() + 30_000, signal: AbortSignal.timeout(30_000) },
   }).catch(() => []);
-  for (const project of snapshot.projects) {
+  for (const [index, project] of snapshot.projects.entries()) {
+    const routes = requests[index]?.routes ?? [];
     const { projectId: id, deliveries } = project;
+    if (id === projectId && project.lifecycle !== "active") blocked.push(`${id} is ${project.lifecycle}`);
     for (const row of deliveries) {
       const delivery = `${id} ${row.kind} ${row.id} for ${row.target ?? "a wake"}`;
       if (row.state === "dead") owner.push(`${delivery} is dead`);
@@ -174,12 +268,17 @@ async function compare(snapshot: Inventory, address: string, projectId: string) 
     }
     for (const row of project.approvals) work.push(`${id} approval ${row.approvalId} is ${row.state}`);
     for (const row of project.effects) work.push(`${id} operation ${row.operationId} is ${row.state}`);
-    for (const row of project.turns) work.push(`${id} run/${row.runId} reserves turn ${row.logicalTurnSeq}`);
+    const endedRuns = new Set(project.endedRunIds);
+    for (const row of project.turns) {
+      const turn = `${id} run/${row.runId} (${row.phase}) reserves turn ${row.logicalTurnSeq}`;
+      if (endedRuns.has(row.runId)) owner.push(turn);
+      else work.push(turn);
+    }
     const result = results.find((r) => r.projectId === id);
     if (!result || result.state === "incomplete") {
       waiting.push(`${id} Temporal inspection failed`);
       const seen = new Set(result?.workflows.map((w) => w.route.workflowId));
-      for (const route of request(project).routes)
+      for (const route of routes)
         if (!seen.has(route.workflowId)) waiting.push(`${id} ${route.workflowId} needs Temporal`);
     }
     if (!result) continue;
@@ -202,24 +301,36 @@ async function compare(snapshot: Inventory, address: string, projectId: string) 
       else if (presence.state === "missing" && pending) work.push(`${name} awaits its start from the relay`);
       else owner.push(`${name} is ${presence.state}`);
     }
-    // A workflow can still be cleaning up after storing its end.
-    for (const live of result.running)
-      if (!result.workflows.some((w) => w.route.workflowId === live.workflowId))
-        work.push(`${id} also has running workflow ${JSON.stringify(live.workflowId)}`);
+    // A workflow can still be cleaning up after storing its end. Only a recorded end explains an extra workflow.
+    const expected = new Set(routes.map((r) => r.workflowId));
+    const endedItems = new Set(project.endedItemIds);
+    for (const { workflowId, target, type, taskQueue } of result.running) {
+      const name = `${id} running workflow ${JSON.stringify(workflowId)}`;
+      if (!target || type !== WORKFLOW_TYPE[target.kind] || taskQueue !== CONTROL_QUEUE)
+        blocked.push(`${name} has an unexpected ID, type or queue`);
+      else if (!expected.has(workflowId)) {
+        if (
+          (target.kind === "work_item" && endedItems.has(target.id)) ||
+          (target.kind === "run" && endedRuns.has(target.id))
+        )
+          work.push(`${name} is finishing`);
+        else blocked.push(`${name} is unknown to the database`);
+      }
+    }
   }
   return { waiting, owner, work, blocked };
 }
 
 /** A moving item can close between the two systems' answers. Retry one changed snapshot, never a failed read. */
-async function inspectWork(projectId: string, address: string, read: () => Promise<Inventory | undefined>) {
+async function inspectWork(projectId: string, address: string, read: () => Promise<Inventory | string>) {
   let snapshot = await read();
-  if (!snapshot) return { state: "incomplete", serve: false, lines: ["Waiting for a verified database inventory."] };
+  if (typeof snapshot === "string") return { state: "incomplete", serve: false, lines: [`Waiting: ${snapshot}`] };
   let report = await compare(snapshot, address, projectId);
   for (let attempt = 0; !report.waiting.length; attempt++) {
     const next = await read();
     if (isDeepStrictEqual(snapshot, next)) break;
-    if (next?.state !== "complete" || attempt > 0) {
-      report.waiting.push("Could not confirm a stable database inventory.");
+    if (typeof next === "string" || next.state !== "complete" || attempt > 0) {
+      report.waiting.push(typeof next === "string" ? next : "Could not confirm a stable database inventory.");
       break;
     }
     snapshot = next;
@@ -253,8 +364,10 @@ async function report(env: NodeJS.ProcessEnv) {
 
 /** Usable without the API or a provider login. Never let a different stack answer for this installation. */
 export async function localReport(at: Places, config: string, stack: Stack, env: NodeJS.ProcessEnv) {
-  const saved = JSON.parse(readFileSync(join(at.home, "installation.json"), "utf8"));
-  if (saved.settings !== digest(config) || !isDeepStrictEqual(saved.volumes, volumes(JSON.parse(config), env, true)))
+  const saved = readRecord(join(at.home, "installation.json"));
+  const resolved: Compose = JSON.parse(config);
+  checkSettings(resolved);
+  if (saved.settings !== digest(config) || !isDeepStrictEqual(saved.volumes, volumes(resolved, env, "running")))
     throw new Error("The stack differs from the last successful setup.");
   return report({
     PGHOST: "127.0.0.1",
@@ -268,7 +381,7 @@ export async function localReport(at: Places, config: string, stack: Stack, env:
 
 /** Bring up the existing services in dependency order. The ordinary dependency graph includes setup jobs. */
 function resumeStack(stack: Program): Program[] {
-  return [["postgres"], ["temporal"], ["temporal-ui", "nats", "jaeger", "trace-gate"]].map(
+  return phases.map(
     (services): Program => ({
       name: `resume ${services.join(", ")}`,
       command: [
@@ -300,8 +413,8 @@ export function startup(
   rehearse: (program: Program) => Program,
 ): (Program | ProgramStage)[] {
   if (!resume) {
-    const save: ProgramStage = () => {
-      binding.save();
+    const save: ProgramStage = async () => {
+      await binding.save();
       return [];
     };
     return programs.flatMap((p) => (p.name === "project setup" ? [rehearse(p), save] : [rehearse(p)]));
@@ -328,8 +441,8 @@ export function startup(
   };
   return [
     ...(stack ? resumeStack(stack).map(rehearse) : []),
-    () => {
-      binding.check(true);
+    async () => {
+      if (stack) await binding.check(true);
       return [rehearse(check)];
     },
     rehearse(program("API")),

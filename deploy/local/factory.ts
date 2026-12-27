@@ -513,7 +513,7 @@ const compose = (env: NodeJS.ProcessEnv, ...args: string[]) => ask("docker", ["c
  * Whether every lasting service of the stack is healthy, or none runs. Anything else is neither the factory's to
  * start nor to stop.
  */
-export function stackState(config: string, running: string | undefined): "up" | "down" | "unclear" {
+export function stackState(config: string, running: string | undefined, strict = false): "up" | "down" | "unclear" {
   if (running === undefined) return "unclear";
   const { services } = JSON.parse(config);
   const lasting = Object.keys(services).filter((name) => services[name].healthcheck);
@@ -524,7 +524,7 @@ export function stackState(config: string, running: string | undefined): "up" | 
     if (Health === "healthy") healthy.add(Service);
   }
   if (lines.length === 0) return "down";
-  return lines.length === lasting.length && lasting.every((name) => healthy.has(name)) ? "up" : "unclear";
+  return (!strict || lines.length === lasting.length) && lasting.every((name) => healthy.has(name)) ? "up" : "unclear";
 }
 
 const ROLE = /^FACTORY_(\w+)_PASSWORD$/;
@@ -560,13 +560,12 @@ const portFree = (port: number, host = LOOPBACK) =>
 const startOf = (pid: number) => ask("ps", ["-o", "lstart=", "-p", String(pid)], pick(process.env, ["PATH"]));
 
 type Started = { readonly name: string; readonly pid: number; readonly since?: string | undefined };
-async function leftOver({ running }: Places, starting = false): Promise<Started[]> {
+async function leftOver({ running }: Places, problems?: string[]): Promise<Started[]> {
   if (!existsSync(running)) return [];
   const known: Started[] = JSON.parse(readFileSync(running, "utf8"));
   const now = await Promise.all(known.map(({ pid }) => startOf(pid)));
   return known.filter(({ pid, since }, index) => {
-    if (now[index] && since) return now[index] === since;
-    if (!starting) return false;
+    if (!problems || (now[index] && since)) return since !== undefined && now[index] === since;
     // A failed ps could also mean the process ended. Never suggest killing an unidentified process.
     if (Number.isSafeInteger(pid) && pid > 0) {
       try {
@@ -575,7 +574,8 @@ async function leftOver({ running }: Places, starting = false): Promise<Started[
         if ((error as NodeJS.ErrnoException).code === "ESRCH") return false;
       }
     }
-    throw new Error("Cannot identify a process of the previous start.");
+    problems.push(`Cannot identify a process of the previous start (PID ${pid} in ${running}).`);
+    return false;
   });
 }
 
@@ -602,7 +602,7 @@ function linearPlugin(home: string): string | undefined {
 }
 
 /** The commit that runs, with what was changed in it or added to it. Files that Git ignores don't count. */
-export async function readBuild(env: NodeJS.ProcessEnv, repository = REPOSITORY): Promise<string | undefined> {
+export async function readBuild(env: NodeJS.ProcessEnv, repository = REPOSITORY) {
   const git = (...args: string[]) => ask("git", ["-C", repository, ...args], pick(env, PLAIN));
   const [head, changes] = [await git("rev-parse", "HEAD"), await git("diff", "HEAD")];
   // A name can begin with a space.
@@ -621,7 +621,8 @@ export async function readBuild(env: NodeJS.ProcessEnv, repository = REPOSITORY)
     // With its length, so that no content can pass for the next file's name.
     hash.update(`\0${name}\0${kind}\0${content.length}\0`).update(content);
   }
-  return `${head.slice(0, 12)}${changes || added ? `-${hash.digest("hex").slice(0, 12)}` : ""}`;
+  const build = `${head.slice(0, 12)}${changes || added ? `-${hash.digest("hex").slice(0, 12)}` : ""}`;
+  return { commit: head, build };
 }
 
 /** Asks the setup command whether the file is well formed, so its rules are written once. */
@@ -634,7 +635,7 @@ function checkProject({ file }: Project, env: NodeJS.ProcessEnv): Promise<string
   });
 }
 
-type Found = { readonly machine: Machine } | { readonly missing: string[] };
+type Found = { readonly machine: Machine; readonly commit: string } | { readonly missing: string[] };
 
 /** What this machine has for the project, and in words that say what to do, everything that is missing. */
 async function lookAtMachine(at: Places, env: NodeJS.ProcessEnv, docker: boolean): Promise<Found> {
@@ -677,16 +678,19 @@ async function lookAtMachine(at: Places, env: NodeJS.ProcessEnv, docker: boolean
   const fetchScanner = join(REPOSITORY, "packages/platform/scan/scripts/fetch-gitleaks.ts");
   const scanner = await ask(process.execPath, [fetchScanner], pick(env, PLAIN));
   if (!scanner) missing.push(`The secret scanner can't be fetched. Run: node ${relative(REPOSITORY, fetchScanner)}`);
-  const build = await readBuild(env);
-  if (!build) missing.push("The factory runs from its Git repository, and Git gives no commit here.");
+  const checkout = await readBuild(env);
+  if (!checkout?.build) missing.push("The factory runs from its Git repository, and Git gives no commit here.");
   if (missing.length > 0 || Array.isArray(project)) return { missing };
-  return image && dockerSocket && claudeProgram && scanner && plugin && build
-    ? { machine: { project, build, dockerSocket, image, scanner, claudeProgram, linearPlugin: plugin } }
+  return image && dockerSocket && claudeProgram && scanner && plugin && checkout?.build
+    ? {
+        commit: checkout.commit,
+        machine: { project, build: checkout.build, dockerSocket, image, scanner, claudeProgram, linearPlugin: plugin },
+      }
     : { missing };
 }
 
 /** Everything that stands in the way of a start, whatever the project. */
-async function problems(at: Places, env: NodeJS.ProcessEnv, docker: boolean): Promise<string[]> {
+async function problems(at: Places, env: NodeJS.ProcessEnv, docker: boolean, resume: boolean): Promise<string[]> {
   const found: string[] = [];
   for (const name of ["FACTORY_CLAUDE_PROGRAM", "FACTORY_TEST_STAND_INS"])
     if (env[name] !== undefined)
@@ -700,7 +704,7 @@ async function problems(at: Places, env: NodeJS.ProcessEnv, docker: boolean): Pr
   if (existsSync(lock))
     found.push(`Another login command runs, or one was stopped half-way. If none runs, run: rmdir '${lock}'`);
   const own = addresses(env);
-  const old = await leftOver(at, true);
+  const old = await leftOver(at, resume ? found : undefined);
   if (old.length > 0) {
     // The first of them stops the others in order, if it still runs.
     const first = old.filter(({ name }) => name === SELF);
@@ -714,7 +718,7 @@ async function problems(at: Places, env: NodeJS.ProcessEnv, docker: boolean): Pr
     if (!(await portFree(port)))
       found.push(`Another program uses port ${port}, which the factory needs. Stop it, or set FACTORY_PORT.`);
   const proxy = docker ? await ask("docker", ["ps", "-aq", "--filter", `name=^${own.proxy}$`], forDocker(env)) : "";
-  if (proxy === undefined) found.push("Docker cannot check for the proxy of an earlier start.");
+  if (resume && proxy === undefined) found.push("Docker cannot check for the proxy of an earlier start.");
   else if (proxy)
     found.push(`The proxy's container of an earlier start is still there. Remove it with: docker rm -f ${own.proxy}`);
   return found;
@@ -779,20 +783,28 @@ export async function up(
   const found = await lookAtMachine(at, env, docker);
   const missing = [
     ...listed(homeProblem),
-    ...(await problems(at, env, docker)),
+    ...(await problems(at, env, docker, resume)),
     ...("missing" in found ? found.missing : []),
   ];
   if (missing.length > 0 || !("machine" in found))
     throw new Error(`The factory can't start yet:\n${missing.map((m) => `  - ${m}`).join("\n")}`);
-  const config = await compose(env, "config", "--format", "json");
-  if (config === undefined) throw new Error("The local stack's settings are not valid. Run: pnpm stack:up");
-  const state = stackState(config, await compose(env, "ps", "--format", "json"));
+  const settings = () => compose(env, "config", "--format", "json");
+  const config = await settings();
+  if (config === undefined)
+    throw new Error(`The local stack's settings are not valid.${resume ? "" : " Run: pnpm stack:up"}`);
+  const state = stackState(config, await compose(env, "ps", "--format", "json"), resume);
   if (state === "unclear")
-    throw new Error("The local stack runs only in part, or Docker doesn't say. Run: pnpm stack:up or pnpm stack:down");
+    throw new Error(
+      "The local stack runs only in part, or Docker doesn't say. Run: " +
+        (resume ? "pnpm stack:down, then resume again." : "pnpm stack:up or pnpm stack:down"),
+    );
   const stack = readStack(config);
-  const commit = await ask("git", ["rev-parse", "HEAD"], pick(env, PLAIN));
-  const binding = installation(at, config, env, found.machine, commit, own.host, PROXY_IMAGE, writePrivate);
-  if (resume) binding.check(state === "up");
+  const unchanged = async () => {
+    const [current, resolved] = await Promise.all([readBuild(env), settings()]);
+    return current?.commit === found.commit && current.build === found.machine.build && resolved === config;
+  };
+  const binding = installation(at, config, env, found, own.host, PROXY_IMAGE, writePrivate, unchanged);
+  if (resume) await binding.check(state === "up");
   prepare(at, stack);
   const { token, boardToken } = await startLogins(at, env, say, !resume);
 
@@ -815,14 +827,17 @@ export async function up(
       signal: stop.signal,
       report: say,
       running: save,
-      onReady: (without, off) =>
+      onReady: (without, off) => {
+        if (off.includes("recovery check")) without = "proxy, runner and worker";
+        else if (off.includes("runner")) without = without ? `runner and ${without}` : "runner";
         say(
           `\n${without ? `The factory runs without its ${without}, for the reason above` : "The factory runs"}. ` +
             `API: http://${LOOPBACK}:${own.api}. Stop it with Ctrl-C.\n` +
             (off.includes("board")
               ? "The board is off, for the reason above.\n"
               : `Board: ${boardAddress(own)}. A new browser needs a code. Get one with: pnpm factory:board\n`),
-        ),
+        );
+      },
     });
     say("The factory is stopped.");
   } finally {
