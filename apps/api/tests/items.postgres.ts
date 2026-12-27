@@ -215,6 +215,7 @@ test("start stores the shown text after a label change and replays without anoth
   assert.ok(validateItemId(id));
   const stored = await readItemIntake(context, id);
   assert.ok(stored);
+  assert.deepEqual(stored.ticket.tracker, { teamId: "team-1", stateId: "state" });
   assert.deepEqual(stored.ticket.objective.labels, answer.labels);
   const { text } = stored.ticket.objective;
   const data: { title: { text: string }; description: { text: string }; comments: { text: string }[] } = JSON.parse(

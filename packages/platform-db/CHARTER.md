@@ -125,6 +125,11 @@ The machine definitions live in `machines/` and their generated tables live in `
 - `ticketsAtWork(connectorInstanceId)`, one of the reads of `readTogether`, maps each source ID to its ticket key at start for items that can still do something, also one that is stopping. A delivered one is done.
 - `recordAdmission(context, intakeId, outcome)` ends an intake, with the repository and its base revision or with the reason. The first outcome stays, and every later call gets it.
 
+### Tracker updates
+
+- `reconcileTrackerUpdates(context, decide)` scans the latest admitted tries with a recorded team and initial state. The intake rule selects the desired status from the item and its ship records. The scan persists each change once and returns the outstanding updates. It takes the project start lock.
+- `advanceTrackerUpdate(context, seen, decide, observe)` checks that the try, desired status and phase still match after the caller's read. Only a new claim returns the issue and state IDs. A send awaiting read-back prevents a new try of that issue (`tracker_write_unsettled`). A new try supersedes unsent updates and reported conflicts. Tracker updates do not count as open work.
+
 ### Approvals, invocations and step-up
 
 The statement allowlist also includes `approvals`, `effects`, `ship` and `step-up`. The desk owns approvals, challenges and receipts. The ship gate owns its records. The platform holds the private installation store and broker tables. The app supplies policy functions and trusted identity. No credentials enter an activity request or the ledger.

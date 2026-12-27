@@ -157,7 +157,7 @@ export function intakeBindings({ db, servingBuild, source, passed }: Options): r
         }
         if (expectedRevision !== undefined && expectedRevision !== ticket.value.revision)
           return decline("ticket_changed", "stale_revision");
-        const { connectorInstanceId, id, identifier, objective, title } = ticket.value;
+        const { connectorInstanceId, id, identifier, objective, title, teamId, stateId } = ticket.value;
         const selectedType = chosen.value.definition.typeId;
         return storeCommand(
           submitIntake(
@@ -166,7 +166,7 @@ export function intakeBindings({ db, servingBuild, source, passed }: Options): r
             {
               connectorInstanceId,
               sourceObjectId: id,
-              ticket: { identifier, objective, ...(title !== undefined && { title }) },
+              ticket: { identifier, objective, tracker: { teamId, stateId }, ...(title !== undefined && { title }) },
               workType: selectedType,
               releaseId: release.releaseId,
               ...(setupDigest === undefined ? {} : { setupDigest }),

@@ -109,6 +109,8 @@ export async function submitIntake(
   const { connectorInstanceId, sourceObjectId, ticket, workType, setupDigest, releaseId } = source;
   if (!validateId(connectorInstanceId) || !validateId(sourceObjectId) || !validateId(workType))
     throw new Error("Invalid intake source");
+  if (ticket.tracker && (!validateId(ticket.tracker.teamId) || !validateId(ticket.tracker.stateId)))
+    throw new Error("Invalid initial tracker state");
   rejectNul(ticket);
   return disposeCommand(ctx, request, async (tx, key) => {
     await tx.query(sql.lockStarts, projectId);
@@ -126,6 +128,8 @@ export async function submitIntake(
       return { variant: "declined", decline: refuse(`${WORK_TYPE_MISMATCH}:${last.itemId}`) };
     const open = running ? undefined : await openTicket(tx.query);
     if (open) return { variant: "declined", decline: refuse(`${OPEN_ITEM}:${open.itemId}`) };
+    if (last && !running && (await tx.query(sql.unsettledTrackerWrite, last.itemId))[0])
+      return { variant: "declined", decline: refuse("tracker_write_unsettled") };
     const tryNumber = (last?.tryNumber ?? 0) + 1;
     const start = running ? undefined : build(tryNumber);
     if (start && !start.ok) return { variant: "declined", decline: refuse(start.error) };
@@ -171,6 +175,7 @@ export async function submitIntake(
       receivedAt,
     );
     if (start) {
+      if (last) await tx.query(sql.supersedeTrackerUpdates, last.itemId);
       const signal: BoundIntakeSignal = { projectId, intakeId, bindingRef: connectorInstanceId, sourceEvent };
       // Without the receipt's key: the receipt is settled here, and the relay only reports the delivery.
       await enqueueIntent(tx, projectId, {

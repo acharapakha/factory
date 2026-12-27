@@ -3,7 +3,9 @@ import {
   type ItemId,
   type ItemState,
   type Labels,
+  validateAcceptedRevision,
   validateContract,
+  validateGateAssessment,
   validateId,
   validateIntakeRecord,
   validateItemId,
@@ -18,6 +20,8 @@ export interface IntakeTicket {
   readonly objective: { readonly text: string; readonly labels: Labels };
   /** Under the objective's labels. Absent for a start from before titles were kept. */
   readonly title?: string;
+  /** Original state of the issue. Absent for starts before status tracking. */
+  readonly tracker?: { readonly teamId: string; readonly stateId: string };
 }
 export interface Intake {
   readonly record: IntakeRecord;
@@ -33,6 +37,16 @@ export interface Intake {
 function isTicket(v: unknown): v is IntakeTicket {
   if (!v || typeof v !== "object" || !("identifier" in v) || !("objective" in v)) return false;
   const { identifier, objective } = v;
+  if ("tracker" in v) {
+    const { tracker } = v;
+    if (
+      !tracker ||
+      typeof tracker !== "object" ||
+      !("teamId" in tracker && validateId(tracker.teamId)) ||
+      !("stateId" in tracker && validateId(tracker.stateId))
+    )
+      return false;
+  }
   if ("title" in v && typeof v.title !== "string") return false;
   if (!validateId(identifier) || !objective || typeof objective !== "object") return false;
   return (
@@ -140,5 +154,130 @@ export const insertIntake = declare<
 export const settleIntake = declare<[string, string, string | null, string | null], void>(
   "callback",
   "update public.intakes set record=$2,repository=$3,base_revision=$4 where intake_id=$1",
+  () => {},
+);
+
+export type TrackerStatus = "started" | "completed" | "unstarted";
+export interface TrackerUpdate {
+  readonly itemId: string;
+  readonly connectorInstanceId: string;
+  readonly issueId: string;
+  readonly teamId: string;
+  readonly desired: TrackerStatus;
+  readonly expectedStateId: string;
+  readonly targetStateId: string | null;
+  readonly state: "pending" | "sending" | "verifying" | "needs_owner";
+  readonly reason: string | null;
+}
+interface TrackerFacts {
+  intakeId: string;
+  source: Pick<TrackerUpdate, "itemId" | "connectorInstanceId" | "issueId" | "teamId">;
+  status: ItemState | null;
+  accepted: boolean;
+  unsettledMerge: boolean;
+  previous: TrackerStatus | null;
+  expectedStateId: string;
+  update?: TrackerUpdate;
+}
+const isStatus = (v: unknown): v is TrackerStatus => v === "started" || v === "completed" || v === "unstarted";
+
+// The accepted record names an approval, not an item. Follow its assessment to the current traversal,
+// including when the item ended before it could record the stage evidence.
+export const trackerFacts = declare<[string | null], TrackerFacts>(
+  "callback",
+  `select i.intake_id,i.item_id,i.connector_id,i.source_object_id,i.ticket#>>'{tracker,teamId}' team_id,
+    coalesce(c.target_state_id,i.ticket#>>'{tracker,stateId}') expected,c.desired previous,p.status,
+    u.desired,u.expected_state_id,u.target_state_id,u.state,u.reason,
+    proof.revision,proof.assessment,
+    exists(select from public.operations o where o.proposal#>>'{scope,itemId}'=i.item_id
+      and o.state in ('complete','needs_owner','in_progress')
+      and o.proposal->'steps' @> '[{"actionContract":"merge"}]') unsettled_merge
+  from public.intakes i left join public.items_projection p using(project_id,item_id)
+  left join lateral (select r.body revision,a.body->'assessment' assessment from public.ship_records a join public.ship_records r on r.kind='accepted'
+      and r.body->>'integrityDecisionRef'=a.subject_id and r.subject_id=r.body->>'revisionRef'
+      and r.record_id=r.body->>'revisionDigest'
+      where a.kind='assessment' and a.subject_id=a.body#>>'{assessment,approvalId}'
+      and a.body#>>'{assessment,gateKind}'='ship' and a.body#>>'{assessment,scope,projectId}'=i.project_id::text
+      and a.body#>>'{assessment,scope,itemId}'=i.item_id
+      and a.body#>>'{assessment,scope,traversalId}'=p.route-> -1 ->>'traversalId' limit 1) proof on true
+  left join public.tracker_updates u on u.item_id=i.item_id and u.state not in ('confirmed','superseded')
+  left join lateral (select desired,target_state_id from public.tracker_updates
+    where item_id=i.item_id and state='confirmed' order by desired='completed' desc,desired='started' limit 1) c on true
+  where i.try_number is not null and i.record->>'disposition'='admitted' and i.ticket ? 'tracker'
+    and ($1::varchar is null or i.item_id=$1) and not exists(
+      select from public.intakes newer where newer.connector_id=i.connector_id
+        and newer.source_object_id=i.source_object_id and newer.try_number>i.try_number)
+    and c.desired is distinct from 'completed'
+  order by i.received_at,i.intake_id`,
+  (row) => {
+    const {
+      intake_id: intakeId,
+      item_id: itemId,
+      connector_id: connectorInstanceId,
+      source_object_id: issueId,
+      team_id: teamId,
+      expected: expectedStateId,
+      previous,
+      status,
+      revision,
+      assessment,
+      unsettled_merge: unsettledMerge,
+      desired,
+      state,
+      expected_state_id: expected,
+      target_state_id: targetStateId,
+      reason,
+    } = row;
+    const accepted = validateAcceptedRevision(revision) && validateGateAssessment(assessment);
+    if (
+      !validateId(intakeId) ||
+      !validateItemId(itemId) ||
+      !validateId(connectorInstanceId) ||
+      !validateId(issueId) ||
+      !validateId(teamId) ||
+      !validateId(expectedStateId) ||
+      (previous !== null && !isStatus(previous)) ||
+      (status !== null && !validateItemState(status)) ||
+      typeof unsettledMerge !== "boolean"
+    )
+      throw new Error("Invalid tracker facts");
+    const source = { itemId, connectorInstanceId, issueId, teamId };
+    const facts = { intakeId, source, status, accepted, unsettledMerge, previous, expectedStateId };
+    if (desired === null) return facts;
+    if (
+      !isStatus(desired) ||
+      !validateId(expected) ||
+      !optional(targetStateId) ||
+      !optional(reason) ||
+      (state !== "pending" && state !== "sending" && state !== "verifying" && state !== "needs_owner")
+    )
+      throw new Error("Invalid tracker update");
+    return { ...facts, update: { ...source, desired, expectedStateId: expected, targetStateId, state, reason } };
+  },
+);
+
+export const queueTrackerUpdate = declare<[string, string, string, TrackerStatus, string], void>(
+  "callback",
+  `insert into public.tracker_updates(project_id,item_id,intake_id,desired,expected_state_id,state)
+   values ($1,$2,$3,$4,$5,'pending')`,
+  () => {},
+);
+export const changeTrackerUpdate = declare<
+  [string, TrackerStatus, TrackerUpdate["state"] | "confirmed", string | null, string | null],
+  void
+>(
+  "callback",
+  `update public.tracker_updates set state=$3,target_state_id=$4,reason=$5
+    where item_id=$1 and desired=$2`,
+  () => {},
+);
+export const unsettledTrackerWrite = declare<[string], boolean>(
+  "callback",
+  "select from public.tracker_updates where item_id=$1 and state in ('sending','verifying')",
+  () => true,
+);
+export const supersedeTrackerUpdates = declare<[string], void>(
+  "callback",
+  "update public.tracker_updates set state='superseded' where item_id=$1 and state in ('pending','needs_owner')",
   () => {},
 );
