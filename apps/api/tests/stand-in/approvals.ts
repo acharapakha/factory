@@ -18,7 +18,13 @@ export type Binding = readonly [
   (caller: ClientPrincipal, input: unknown, params: Readonly<Record<string, string>>, proof?: StepUp) => unknown,
 ];
 export type Problem = new (
-  code: "access_denied" | "invalid_request" | "IDEMPOTENCY_CONFLICT" | "stale_revision" | "cursor_expired",
+  code:
+    | "access_denied"
+    | "invalid_request"
+    | "IDEMPOTENCY_CONFLICT"
+    | "stale_revision"
+    | "cursor_expired"
+    | "POLICY_STORE_UNAVAILABLE",
 ) => Error;
 
 type Client = ReturnType<typeof createClient>;
@@ -27,26 +33,34 @@ type Decision = "approved" | "denied";
 type Issued = ApprovalQuestion & { readonly expectedDigest: string };
 const TTL = 5 * 60_000;
 
+/** The receipts of every kind of command, and whose replies a test wants lost. */
+export function commandReceipts() {
+  return {
+    receipts: new Map<string, CommandReceipt>(),
+    lostReplies: new Set<string>(),
+    receiptKey: (caller: ClientPrincipal, projectId: ProjectId, commandId: CommandId) =>
+      commandKey({
+        variant: "project",
+        instanceId: caller.actor.instanceId,
+        projectId,
+        principalScopeId: caller.principalScopeId,
+        commandId,
+      }),
+  };
+}
+export type Receipts = ReturnType<typeof commandReceipts>;
+
 export function approvalCommands(
   now: () => number,
   view: (id: string, result?: Decision) => ApprovalView | undefined,
   OperationProblem: Problem,
+  { receipts, lostReplies, receiptKey }: Receipts,
 ) {
   const decisions = new Map<string, { state: Decision; at: string }>();
-  const receipts = new Map<string, CommandReceipt>();
   const challenges = new Map<string, Issued>();
-  const lostReplies = new Set<string>();
 
   const card = (id = "") => view(id, decisions.get(id)?.state);
   const challengeKey = (caller: ClientPrincipal, approvalId: string) => JSON.stringify([caller.sessionId, approvalId]);
-  const receiptKey = (caller: ClientPrincipal, projectId: ProjectId, commandId: CommandId) =>
-    commandKey({
-      variant: "project",
-      instanceId: caller.actor.instanceId,
-      projectId,
-      principalScopeId: caller.principalScopeId,
-      commandId,
-    });
 
   function question(caller: ClientPrincipal, id = ""): ApprovalQuestion | undefined {
     const current = card(id);
@@ -164,8 +178,5 @@ export function approvalCommands(
     card,
     changedAt: (id: string) => decisions.get(id)?.at,
     bindings,
-    dropReplyFor(commandId: string) {
-      lostReplies.add(commandId);
-    },
   };
 }
