@@ -17,6 +17,7 @@ import { statusCosts } from "./spend-text.ts";
 import { type Progress, type Reason, type Usage, workText } from "./status-text.ts";
 import { stepsVerb, stepText } from "./steps.ts";
 import { steerVerb, talkVerb } from "./talk.ts";
+import { lookUntil, MAX_WAIT_SECONDS, waitSeconds } from "./wait.ts";
 import { withdrawVerb } from "./withdraw.ts";
 
 type Commands = ReturnType<typeof createCommands>;
@@ -314,11 +315,20 @@ function resumeVerb(commands: Commands): Verb {
   };
 }
 
+/** What a wait learns from a look, beside its answer. */
+interface Look {
+  /** Whether the item is still at work and needs nobody. */
+  readonly goesOn: boolean;
+  /** The answer with what is read only for the one that is printed. */
+  complete(): Promise<Outcome>;
+}
+
+/** One look. With `seen` it is one of a wait. */
 function readStatus(
   commands: Commands,
   project: string | undefined,
   id: string,
-  { json = false, showCosts = false } = {},
+  { json = false, showCosts = false, seen }: { json?: boolean; showCosts?: boolean; seen?: (look: Look) => void } = {},
 ): Promise<Outcome> {
   return commands.read(project, ["GetWorkStatus"], async (scope, call) => {
     const { client, operations } = scope;
@@ -361,8 +371,9 @@ function readStatus(
     // Null when the conversation could not be read, and undefined when the item can have no question.
     const openQuestion = talk ? question !== undefined : talk;
     let step: string | undefined;
+    // A wait has to know of a step even when the answer doesn't show it.
     if (
-      !json &&
+      (!json || seen) &&
       work.status === "received" &&
       operations.includes("ListHumanSteps") &&
       operations.includes("GetHumanStepDetails")
@@ -375,6 +386,8 @@ function readStatus(
             step = stepText(details, operations.includes("HumanReport"));
         }
       } catch (error) {
+        // A wait tries a lost connection again, so it must not end as if there were a step.
+        if (seen && !(error instanceof ApiError)) throw error;
         if (!(error instanceof ApiError && error.problem.code === "access_denied"))
           step = "The factory could not check for a step that needs you.";
       }
@@ -391,50 +404,60 @@ function readStatus(
     const returns = await returnsOf(scope, open?.map(({ approvalId }) => approvalId) ?? [], call);
     const approvals = open?.map((one) => ({ ...one, returns: returns.get(one.approvalId) })) ?? null;
     const usage = operations.includes("GetSpend") ? await usageOf(client, id, call) : null;
-    let costs: string[] = [];
-    if (showCosts) {
+    const readCosts = async () => {
+      if (!showCosts) return [];
       const report = operations.includes("GetProjectSpend")
         ? await client.getProjectSpend(call).catch(() => null)
         : null;
-      costs = report ? statusCosts(report, id) : ["Cost unavailable."];
-    }
+      return report ? statusCosts(report, id) : ["Cost unavailable."];
+    };
+    const costs = seen ? [] : await readCosts();
     const given = operations.includes("GetInbox") ? await givenApprovals(client, id, call) : null;
     const givenLines = (given ?? []).map(
       ({ approvalId, title, canTakeBack }) =>
         `Approved: ${approvalId} ${JSON.stringify(title)}${canTakeBack ? `. Take it back with: ${commandLine(project, "withdraw", approvalId)}` : ""}`,
     );
-    return {
-      status: "ok",
-      data: {
-        ...work,
-        ...reason,
-        ...progress,
-        ...review,
-        openQuestion,
-        openQuestionId: talk === null ? null : question?.id,
-        waitingApprovals: approvals?.map(({ approvalId }) => approvalId) ?? null,
-        returns: [...returns.values()],
-        usage,
-        approved: given,
-      },
-      text: [
-        workText({
-          work,
-          openQuestion,
-          step,
-          reason,
-          progress,
-          review,
-          reviewReason,
-          approvals,
-          usage,
-          readable: operations.includes(READ_CHANGE),
-          project: step ? scope.project : project,
-        }),
-        ...costs,
-        ...givenLines,
-      ].join("\n"),
+    const data = {
+      ...work,
+      ...reason,
+      ...progress,
+      ...review,
+      openQuestion,
+      openQuestionId: talk === null ? null : question?.id,
+      waitingApprovals: approvals?.map(({ approvalId }) => approvalId) ?? null,
+      returns: [...returns.values()],
+      usage,
+      approved: given,
     };
+    const told = workText({
+      work,
+      openQuestion,
+      step,
+      reason,
+      progress,
+      review,
+      reviewReason,
+      approvals,
+      usage,
+      readable: operations.includes(READ_CHANGE),
+      project: step ? scope.project : project,
+    });
+    const answer = (costs: readonly string[]): Outcome => ({
+      status: "ok",
+      data,
+      text: [told, ...costs, ...givenLines].join("\n"),
+    });
+    seen?.({
+      // Null means that it can't be read, which must never look like "nothing waits".
+      goesOn:
+        ["received", "running", "stopping"].includes(work.status) &&
+        approvals?.length === 0 &&
+        openQuestion !== true &&
+        openQuestion !== null &&
+        step === undefined,
+      complete: async () => answer(await readCosts()),
+    });
+    return answer(costs);
   });
 }
 
@@ -506,13 +529,32 @@ export function terminalVerbs(commands: Commands): readonly Verb[] {
     stepsVerb(commands),
     {
       name: "status",
-      summary: "Show progress on <item>.",
+      summary:
+        "Show progress on <item>. With --wait <seconds> it looks until the item needs somebody, has ended or the time is over.",
+      usage: "<item> [--wait <seconds>] [--json]",
+      options: { wait: { type: "string" } },
       run: async ({ args, project, options }) => {
         const [id] = args;
-        if (args.length !== 1 || id === undefined || !ID.test(id))
-          return { status: "usage", message: `use ${PROGRAM} status <item>` };
+        const seconds = waitSeconds(options.wait);
+        const wrongWait = options.wait !== undefined && seconds === undefined;
+        if (args.length !== 1 || id === undefined || !ID.test(id) || wrongWait)
+          return {
+            status: "usage",
+            message: `use ${PROGRAM} status <item> [--wait <1 to ${MAX_WAIT_SECONDS} seconds>]`,
+          };
         const json = options.json === true;
-        return readStatus(commands, project, id, { json, showCosts: !json });
+        const shown = { json, showCosts: !json };
+        if (seconds === undefined) return readStatus(commands, project, id, shown);
+        let last: Look | undefined;
+        const seen = (look: Look) => {
+          last = look;
+        };
+        const outcome = await lookUntil(
+          () => readStatus(commands, project, id, { ...shown, seen }),
+          seconds,
+          () => last?.goesOn === true,
+        );
+        return outcome.status === "ok" && last ? last.complete() : outcome;
       },
     },
     talkVerb(commands),

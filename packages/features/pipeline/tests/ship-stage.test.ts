@@ -257,6 +257,13 @@ describe("the ship stage", () => {
       await approve(item, "appr-1-next");
       assert.equal((await item.result()).item.tag, "closed");
       assert.deepEqual(host.sent, [...PREPARED, "op-key-2 push", "op-key-2 pr", "op-key-2 merge"]);
+      // Each pass is stored as an entry of its own, so whoever counts them sees the return.
+      const entries = records(item).flatMap(({ enteredStage }) => enteredStage ?? []);
+      assert.deepEqual(
+        entries.map(({ stageId }) => stageId),
+        ["build", "ship", "build", "ship"],
+      );
+      assert.equal(new Set(entries.map(({ traversalId }) => traversalId)).size, 4);
     });
   });
 
