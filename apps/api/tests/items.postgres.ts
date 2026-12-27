@@ -762,6 +762,8 @@ test("the owner sees every pass of an item that never reported a checkpoint", as
   });
   const itemId = (await start("one")).resultingRef?.id;
   assert.ok(validateItemId(itemId));
+  assert.deepEqual(await owner.getWorkPath(itemId), { projectId, itemId, passes: [] });
+  await assert.rejects(owner.getWorkPath("item-unknown"), problem("access_denied"));
   const names = ["implement", "review", "implement"];
   for (const [index, stageId] of names.entries()) {
     const eventId = `move-${index}`;
