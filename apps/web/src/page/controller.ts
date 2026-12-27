@@ -30,7 +30,6 @@ export interface QueueState {
   readonly refreshFrom?: string | undefined;
   /** The board's own server, or the factory behind it, gave no answer to the last question. */
   readonly failed: boolean;
-  readonly loginRefused?: boolean;
   /** Somebody pressed the button, and its answer is on its way. */
   readonly refreshing: boolean;
 }
@@ -139,13 +138,17 @@ export function createBoardController(source: FactorySource, clock: Clock = real
     queue: queueState,
   };
 
+  /**
+   * The factory refused the queue to this login. It stands apart from the queue's own state, which goes with its page:
+   * only a queue that arrives or a new session proves that the login may read again.
+   */
+  let queueRefused = false;
+
   function notify() {
     snapshot = {
       // Each read can renew only its own answer.
       connection:
-        queueState.loginRefused && connection.state === "shown"
-          ? { ...connection, problem: "login_refused" }
-          : connection,
+        queueRefused && connection.state === "shown" ? { ...connection, problem: "login_refused" } : connection,
       now,
       itemId,
       approvals: approvalsMap,
@@ -229,6 +232,7 @@ export function createBoardController(source: FactorySource, clock: Clock = real
     cancelSignIn = undefined;
     clearBoardPoll();
     connection = { state: "loading" };
+    queueRefused = false;
     syncEffects();
   }
 
@@ -272,6 +276,8 @@ export function createBoardController(source: FactorySource, clock: Clock = real
     const readAt = clock.now();
     cancelQueue = read({ kind: "queue", askNow }, (result) => {
       cancelQueue = undefined;
+      if (result.ok) queueRefused = false;
+      else if (result.problem === "login_refused") queueRefused = true;
       queueState = result.ok
         ? {
             queue: result.value,
@@ -283,7 +289,6 @@ export function createBoardController(source: FactorySource, clock: Clock = real
         : {
             ...queueState,
             failed: true,
-            loginRefused: queueState.loginRefused || result.problem === "login_refused",
             refreshing: false,
           };
       if (queuePending && visible) {

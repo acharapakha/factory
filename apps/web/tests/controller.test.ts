@@ -471,6 +471,15 @@ test("a late board answer cannot clear a refused queue login", async (t) => {
   held.resolve({ ok: true, value: board, at: board.asOf });
   await flush();
   checkRefusal();
+  // Why: the queue isn't asked on the page of an item, and opening one made an old board look current again.
+  hold = false;
+  controller.setItemId("item-1");
+  source.update({ board }, "board");
+  await flush();
+  assert.deepEqual(controller.getSnapshot().connection, { state: "shown", board, problem: "login_refused" });
+  controller.setItemId(undefined);
+  await flush();
+  assert.deepEqual(controller.getSnapshot().connection, { state: "shown", board, problem: "login_refused" });
   source.update({ queue }, "queue");
   await flush();
   assert.deepEqual(controller.getSnapshot().connection, { state: "shown", board });
