@@ -1213,6 +1213,21 @@ async function boardCode(at: Places, env: NodeJS.ProcessEnv): Promise<string> {
     : `${said}\nThe board doesn't run now. Enter the code only once pnpm factory:up has named the board's address.`;
 }
 
+/**
+ * A setting must not change between a backup and a rollback to it. The launcher holds the lock while the factory runs,
+ * and no backup can begin before it gives the lock back. Its API starts only after the migrations and the setup.
+ */
+async function lockSettings(at: Places) {
+  try {
+    return onlyStart(at);
+  } catch {
+    if ((await leftOver(at)).some(({ name }) => name === "API")) return undefined;
+    throw new Refused(
+      "The factory is being started, updated or backed up. Nothing was changed. Try again when that has ended.",
+    );
+  }
+}
+
 /** The operator needs the database even while the services are stopped or a project file is missing. */
 export async function runProject(
   args: readonly string[],
@@ -1233,6 +1248,7 @@ export async function runProject(
   if (problem) throw new Error(problem);
   const { FACTORY_TOKEN, ...stackEnv } = env;
   if (!FACTORY_TOKEN) throw new Error("Set FACTORY_TOKEN to the owner's terminal login.");
+  using _held = add ? await lockSettings(at) : undefined;
   const config = await compose(selected(at, stackEnv).env, "config", "--format", "json");
   if (!config) throw new Error("Could not read the local stack's settings.");
   const stack = readStack(config);

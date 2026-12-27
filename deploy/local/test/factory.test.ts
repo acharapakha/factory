@@ -1641,6 +1641,38 @@ test("the project launcher forwards the terminal and exit status", (t) => {
   assert.equal(result.status, 2, result.stderr || result.stdout);
 });
 
+// Why: a setting added after the backup of an update would silently go with a rollback.
+test("a setting is added only under the start lock or while the factory runs", (t) => {
+  const { user, operator, env, args } = projectLauncher(t);
+  const at = places(user);
+  writeFileSync(
+    operator,
+    `import { DatabaseSync } from "node:sqlite";
+    const lock = new DatabaseSync(${JSON.stringify(join(at.home, "start.lock"))}, { timeout: 0 });
+    try { lock.exec("BEGIN EXCLUSIVE"); console.log("free"); } catch { console.log("held"); }`,
+  );
+  const settings = (verb: string, ...more: string[]) =>
+    spawnSync(process.execPath, [...args, "settings", verb, crypto.randomUUID(), "policy.protected_paths", ...more], {
+      cwd: repository,
+      env,
+      encoding: "utf8",
+      timeout: 15_000,
+    });
+  assert.equal(settings("add", "tools/**").stdout, "held\n");
+  assert.equal(settings("history").stdout, "free\n");
+  const lock = new DatabaseSync(join(at.home, "start.lock"));
+  t.after(() => lock.close());
+  lock.exec("BEGIN EXCLUSIVE");
+  const refused = settings("add", "tools/**");
+  assert.notEqual(refused.status, 0);
+  assert.equal(refused.stdout, "");
+  assert.match(refused.stderr, /started, updated or backed up\. Nothing was changed/);
+  // The launcher itself holds the lock, and its API is up.
+  const since = execFileSync("ps", ["-o", "lstart=", "-p", String(process.pid)], { encoding: "utf8" }).trim();
+  writeFileSync(at.running, JSON.stringify([{ name: "API", pid: process.pid, since }]));
+  assert.equal(settings("add", "tools/**").stdout, "held\n");
+});
+
 // Explain needs the exact defaults used at setup. A missing image must never hide project history.
 test("settings explain and add receive the setup image and data root", (t) => {
   const { user, operator, env, args } = projectLauncher(t);
