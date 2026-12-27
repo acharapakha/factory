@@ -7,8 +7,9 @@ try {
   const settings = parseHostSettings(process.env);
   const report = (line: string) => process.stderr.write(`${line}\n`);
   const registrations = await hostRegistrations(config, settings, report);
+  const served = registrations.map(({ projectId }) => projectId);
   await runWorkers(config.temporalAddress, { namespaceMode: config.namespaceMode, registrations }, () =>
-    process.stdout.write(`Runner ready for ${config.projectIds.join(", ")} on host ${config.hostId}\n`),
+    process.stdout.write(`Runner ready for ${served.join(", ")} on host ${config.hostId}\n`),
   );
 } catch (error) {
   process.stderr.write(`Runner stopped: ${error instanceof Error ? error.message : String(error)}\n`);

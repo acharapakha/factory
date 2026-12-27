@@ -32,6 +32,12 @@ export async function startRunnerAnswers(env: NodeJS.ProcessEnv) {
   const principal = gateway(env);
   const { db, close } = await openDatabase(await databaseLogin(env), Math.min(8, Math.max(2, projectIds.length * 2)));
   try {
+    for (const projectId of projectIds) {
+      if (!(await db.resolveScope(principal, projectId)).ok)
+        throw new StartError(
+          `The API cannot open project ${projectId}. Check FACTORY_PROJECTS and the project's setup.`,
+        );
+    }
     const stores = new Map(projectIds.map((projectId) => [projectId, hostStore({ db, principal, projectId })]));
     const server = await serveHostQuestions(stores, key, port);
     return {

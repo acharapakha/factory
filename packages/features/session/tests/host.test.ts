@@ -1424,9 +1424,13 @@ test("a stalled proxy rename stops queued and later writes until runner recovery
   t.mock.timers.tick(30_000);
   await failed;
   assert.ok(first.errors.includes("proxy_writer_stopped"));
-  assert.match(first.advice[first.errors.indexOf("proxy_writer_stopped")] ?? "", /restart/i);
   const result = await attaching;
   assert.ok(result.variant === "provision_failed" && result.failingCheck === "proxy_writer_stopped");
   write.release();
   await assert.rejects(first.open(), /host_recovery_failed/);
+  for (const host of [second, first]) {
+    const messages = host.advice.filter((_, i) => host.errors[i] === "proxy_writer_stopped");
+    assert.equal(messages.length, 2);
+    for (const message of messages) assert.match(message ?? "", /stop the factory and start it again/i);
+  }
 });

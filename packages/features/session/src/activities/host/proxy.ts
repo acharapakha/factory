@@ -32,17 +32,18 @@ const stopped = "proxy_writer_stopped";
 
 /** A timed-out rename may still complete. Only a new runner can safely resume writes to this file. */
 async function inTurn(writer: Writer, host: SessionHostOptions, update: () => Promise<void>) {
-  requireHost(!writer.stopped, stopped);
   const late = Promise.withResolvers<never>();
   const timer = setTimeout(() => {
     writer.stopped = true;
     late.reject(new Refusal(stopped));
   }, 10_000);
   try {
+    requireHost(!writer.stopped, stopped);
     await Promise.race([update(), late.promise]);
   } finally {
     clearTimeout(timer);
-    if (writer.stopped) host.report(stopped, "Check the proxy settings disk and restart the runner to recover");
+    if (writer.stopped)
+      host.report(stopped, "Check the disk that holds the proxy settings, then stop the factory and start it again.");
   }
 }
 

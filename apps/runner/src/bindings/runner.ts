@@ -9,7 +9,7 @@ import {
   type SupportedNamespaceMode,
   type WorkerRegistration,
 } from "@acharapakha/factory-platform/temporal";
-import { openSessionHost } from "./session.ts";
+import { openSessionHost, ProgramCheckFailed, runnerStopped } from "./session.ts";
 
 /** The only variables a runner may be started with: its own settings and what a plain login shell sets. */
 const ALLOWED_ENV: ReadonlySet<string> = new Set([
@@ -181,22 +181,32 @@ const calls = Object.keys(declared)
   .filter(isActivity)
   .filter((name) => declared[name].execution === "host");
 
-/** One unversioned host worker per configured project on `run.<hostId>`, with no workflows. */
+/** One unversioned host worker per recovered project on `run.<hostId>`, with no workflows. */
 export async function hostRegistrations(
   config: RunnerShellConfig,
   settings: HostSettings,
   report: (line: string) => void,
 ) {
   const registrations = [];
+  const recover = "Check access to the project's host folder and Docker, then stop the factory and start it again.";
   for (const projectId of config.projectIds) {
-    const activities = await openSessionHost(settings, projectId, config.hostId, report);
-    registrations.push({
-      role: "host",
-      projectId,
-      hostId: config.hostId,
-      activities,
-      calls,
-    } satisfies WorkerRegistration);
+    try {
+      const activities = await openSessionHost(settings, projectId, config.hostId, report);
+      registrations.push({
+        role: "host",
+        projectId,
+        hostId: config.hostId,
+        activities,
+        calls,
+      } satisfies WorkerRegistration);
+    } catch (error) {
+      if (error instanceof ProgramCheckFailed)
+        throw await runnerStopped(settings.live, config.projectIds, error.message);
+      if (!(error instanceof Error && "type" in error && error.type === "host_recovery_failed")) throw error;
+      report(`Runner skipped project ${projectId} because its host could not recover. ${recover}`);
+    }
   }
+  if (!registrations.length)
+    throw await runnerStopped(settings.live, config.projectIds, `No project host could recover. ${recover}`);
   return registrations;
 }

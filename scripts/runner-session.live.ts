@@ -304,6 +304,23 @@ test("each project has its own host activities", async (t) => {
   }
 });
 
+// Why: an unreadable cleanup plan belongs to one project. The next project can still take work.
+test("only the host that could not recover is left out of the runner", async (t) => {
+  const { env, data } = machine(t);
+  const root = join(data, PROJECT, "host");
+  mkdirSync(root, { recursive: true, mode: 0o700 });
+  writeFileSync(join(root, "active.json"), "{");
+  const config = parseRunnerConfig({ ...env, FACTORY_PROJECTS: `${PROJECT},${second}` });
+  const reports: string[] = [];
+  const registrations = await hostRegistrations(config, parseHostSettings(env), (line) => reports.push(line));
+  assert.deepEqual(
+    registrations.map(({ projectId }) => projectId),
+    [second],
+  );
+  const warning = reports.find((line) => line.includes(PROJECT));
+  assert.match(warning ?? "", /stop the factory and start it again/i);
+});
+
 // Why: another project's API can accept the same attempt numbers. Its acknowledgement would erase our checkpoint.
 test("old usage stays pending when only the other project answers for the same run", { timeout: 60_000 }, async (t) => {
   const { env, data } = machine(t);
