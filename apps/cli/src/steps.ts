@@ -35,7 +35,7 @@ function diagnosis(check: Step["view"]["lastObservation"]) {
 export function stepText(step: Step, canReport: boolean) {
   const { stepId, projectId } = step.view;
   const lines = [instructionsText(step)];
-  if (canReport && step.view.state === "with_human")
+  if (canReport && step.view.state === "with_human" && step.view.lastObservation?.variant !== "met")
     lines.push(
       "You can report done, failed or unsure. Only a check can confirm access.",
       commandLine(projectId, "steps", "report", stepId, "done", "--revision", step.revision),
@@ -56,6 +56,14 @@ function instructionsText({ view, latestNotice }: Step) {
   if (state === "cancelled") return `Step ${stepId} was cancelled.`;
   if (state === "done") return `Step ${stepId} is done. Read access confirmed.`;
   if (state === "preparing") return `Checking GitHub access for step ${stepId}.`;
+  const statusLines = [
+    ...(latestNotice ? [`Last notice: ${latestNotice.notice} at ${latestNotice.sentAt}`] : []),
+    ...(lastObservation ? [diagnosis(lastObservation)] : []),
+    ...(nextCheckAt ? [`Next check: ${nextCheckAt}`] : []),
+  ];
+  if (state === "reported")
+    return [`Report received for step ${stepId}. Checking GitHub access next.`, ...statusLines].join("\n");
+  if (state === "verifying") return [`Checking GitHub access for step ${stepId}.`, ...statusLines].join("\n");
   const lines = [
     `Step ${stepId}`,
     ...(latestNotice ? [`Last notice: ${latestNotice.notice} at ${latestNotice.sentAt}`] : []),
@@ -69,7 +77,7 @@ function instructionsText({ view, latestNotice }: Step) {
     agentReason,
     whyHuman,
     ...lines,
-    environment.workingDirectory,
+    ...(environment.workingDirectory ? [environment.workingDirectory] : []),
     ...actions.map((action) => (action.variant === "command" ? action.text : `${action.what} ${action.url}`)),
     ...success,
     ...failureModes.map((f) => `${f.symptom}: ${f.meaning} ${f.next}`),
@@ -100,7 +108,14 @@ export function stepsVerb(commands: ReturnType<typeof createCommands>): Verb {
         (outcome === "done" || outcome === "failed" || outcome === "unsure")
       )
         return commands.read(project, ["GetHumanStepDetails", "HumanReport"], async (scope, call) => {
-          const revision = seen ?? (await scope.client.getHumanStepDetails(id, call)).revision;
+          let step: Step | undefined;
+          let revision: string;
+          if (seen === undefined) {
+            step = await scope.client.getHumanStepDetails(id, call);
+            revision = step.revision;
+          } else {
+            revision = seen;
+          }
           const result = await commands.submit({
             project: scope.project,
             operation: "HumanReport",
@@ -135,10 +150,13 @@ export function stepsVerb(commands: ReturnType<typeof createCommands>): Verb {
             };
           const show = commandLine(scope.project, "steps", "show", id);
           if (result.status === "refused" && result.code === "stale_revision") return { ...result, refreshStep: show };
+          const closed = step?.view.state === "done" || step?.view.state === "cancelled" ? step.view.state : undefined;
           return result.status === "applied"
             ? {
                 ...result,
-                note: `Report recorded. See the latest check with ${show}`,
+                note: closed
+                  ? `Report recorded. The step was already ${closed}.`
+                  : `Report recorded. See the latest check with ${show}`,
               }
             : result;
         });
