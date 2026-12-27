@@ -118,28 +118,31 @@ async function checkServers(urls: ServerUrls, token: string, signal: AbortSignal
 /**
  * The tokens of one turn. The program tells them after each answer of the model and again as a sum at the end. After a
  * stop the sum can know more than the answers did. Without it nobody knows what the last answer used, so there is no
- * total: a spending limit would take a part for the whole.
+ * total: a spending limit would take a part for the whole. After a failure a sum of zero counts only if the provider
+ * refused before the model began an answer.
  */
 function meter() {
   const NAMES = ["inputTokens", "outputTokens", "cachedTokens"] as const;
   /** By answer: a report that comes again replaces the one before. */
   const answers = new Map<string, Usage>();
-  let sum: Usage | undefined;
+  let result: Result | undefined;
   return {
     read(frame: Frame): void {
       if (frame.kind === "text") answers.set(frame.id, { ...answers.get(frame.id), ...frame.usage });
-      else if (frame.kind === "completed" || frame.kind === "failed") sum = frame.usage;
+      else if (frame.kind === "completed" || frame.kind === "failed") result = frame;
     },
     total(): Usage | undefined {
-      if (sum === undefined) return undefined;
-      const said = sum;
+      if (result === undefined) return undefined;
+      const { usage: sum } = result;
       const known = NAMES.flatMap((name) => {
-        const count = said[name];
+        const count = sum[name];
         if (count === undefined) return [];
         const told = [...answers.values()].reduce((all, usage) => all + (usage[name] ?? 0), 0);
         return [[name, Math.max(told, count)] as const];
       });
-      return Object.fromEntries(known);
+      const refused = result.kind === "failed" && ["quota", "rate", "login"].includes(result.cause);
+      const proven = result.kind === "completed" || (refused && answers.size === 0);
+      return proven || known.some(([, count]) => count > 0) ? Object.fromEntries(known) : undefined;
     },
   };
 }

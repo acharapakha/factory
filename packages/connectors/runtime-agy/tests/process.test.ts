@@ -293,6 +293,19 @@ describe("a success that is none", () => {
     assert.deepEqual(await used(end({ status: "ERROR", error: "said" })), [usage(1)]);
   });
 
+  // Why: an answer that breaks off can leave zeros behind. They count only when nothing was begun.
+  test("a sum of zero after a failure counts only if the provider refused at once", async () => {
+    const begun = step(9, "agent_response", "ACTIVE", { text_delta: "Do" });
+    const used = async (error: string, ...lines: string[]) => {
+      const events = await play({ lines: [init, ...lines, end({ status: "ERROR", error })], exit: 0 });
+      return events.filter(({ type }) => type === "usage");
+    };
+    assert.deepEqual(await used("said: Error 429, Message: said"), [usage(0)]);
+    assert.deepEqual(await used("said: Error 429, Message: said", begun), []);
+    assert.deepEqual(await used("said: Error 503, Message: said"), []);
+    assert.deepEqual(await used("interrupted"), []);
+  });
+
   test("a call without an answer", async () => {
     const lines = [init, tool(1, "mcp_factory_record_evidence", "ACTIVE"), end()];
     assert.deepEqual((await play({ lines })).at(-1), error("transient", "call_left_open"));
