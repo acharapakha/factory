@@ -1,4 +1,4 @@
-import type { InstanceProjects } from "@acharapakha/factory-contracts";
+import type { InstanceProjects } from "./commands.ts";
 
 type Row = InstanceProjects["projects"][number];
 type Problem = NonNullable<Row["problem"]>;
