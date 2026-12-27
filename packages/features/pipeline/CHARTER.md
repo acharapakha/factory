@@ -55,6 +55,7 @@ workflow:
       - gate.joinBase.v1
       - gate.planShip.v1
       - gate.recordAccepted.v1
+      - gate.returnCi.v1
       - humanDesk.requestStep.v1
       - intake.prepareAdmission.v1
       - lease.release.v1
@@ -111,7 +112,7 @@ workflow:
 
 ## Interface
 
-- `./workflows` exports `WorkItemWorkflow`, its input, result and query types, and `decisions` for tests.
+- `./workflows` exports `WorkItemWorkflow`, its input, result and query types, and `decisions` and `workflowIO` for tests.
 - `./activities` exports `pipelineActivities({ context, producer, servingBuild, isAccepted?, writes? })` for one project's control worker.
 - `readInterruption(context, { runId, commandKey, causeRef })` of `./activities` says whether a run was stopped, let go on or cancelled: by the owner's stored command, or by its own item that gave it up. A declined command, a command for another item or run, and any other cause get no answer, and the session refuses the transition. Two things can't be checked in storage, and there the workflow is trusted: the item of a run whose first session isn't assembled yet, and the causes `workflow_failed`, `unfinishable` and `stage_time_over`, because an item stores what follows only after its runs have closed.
   - `pipeline.recordTransition.v1` stores a transition once and answers with its number. A repeat gets the same number. An owner command is named by its delivery key and must be stored. That the stored command is of this item and of this kind is not checked: the workflow is trusted.

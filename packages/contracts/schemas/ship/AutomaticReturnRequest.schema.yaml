@@ -1,0 +1,19 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:ship:AutomaticReturnRequest:1
+title: AutomaticReturnRequest
+$comment: "lifecycle: draft."
+description: >-
+  Request a return for the exact merge attempt denied on this ship traversal. Retry with the same
+  request to read the first recorded answer. A different request for that traversal conflicts.
+type: object
+additionalProperties: false
+required: [projectId, itemId, traversalId, stageId, requestId, approvalId, operationId, dispatchAttemptId]
+properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
+  itemId: { $ref: "urn:factory:common:ItemId:1" }
+  traversalId: { $ref: "urn:factory:common:Id:1" }
+  stageId: { type: string, pattern: "^[a-z][a-z0-9_-]{0,63}$" }
+  requestId: { $ref: "urn:factory:common:Id:1" }
+  approvalId: { $ref: "urn:factory:common:Id:1" }
+  operationId: { $ref: "urn:factory:common:Id:1" }
+  dispatchAttemptId: { $ref: "urn:factory:common:Id:1" }

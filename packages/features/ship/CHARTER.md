@@ -18,6 +18,7 @@ activities:
     - gate.joinBase.v1
     - gate.planShip.v1
     - gate.recordAccepted.v1
+    - gate.returnCi.v1
 ---
 
 # feature-ship (feature)
@@ -63,6 +64,8 @@ a given item and traversal. It answers false on a miss and throws when storage f
   labels from the approved change and accepted first parent. An approval that a cancel
   voided still counts for the complete operation it was used for: the merge was sent before
   the cancel. Any other voided approval is refused.
+- `gate.returnCi.v1` takes the identity of a denied merge attempt. It currently answers
+  `ineligible` with `ci_evidence_unsupported` and records nothing.
 
 ## State
 

@@ -1,0 +1,18 @@
+id: gate.returnCi.v1
+kind: activity
+execution: control
+owner: ship
+callers:
+  - pipeline.WorkItemWorkflow
+input: urn:factory:ship:AutomaticReturnRequest:1
+output: urn:factory:ship:AutomaticReturn:1
+identity: requestIdentity
+authority: workflowControl
+evidence:
+  - AutomaticReturn
+failures:
+  - invalid_request
+  - access_denied
+  - IDEMPOTENCY_CONFLICT
+lifecycle: draft
+version: 1.0.0

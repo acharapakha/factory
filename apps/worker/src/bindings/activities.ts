@@ -216,6 +216,7 @@ export const calledActivities: readonly ActivityName[] = [
   "gate.joinBase.v1",
   "gate.planShip.v1",
   "gate.recordAccepted.v1",
+  "gate.returnCi.v1",
   "humanDesk.notifyStep.v1",
   "humanDesk.observeStep.v1",
   "humanDesk.openStep.v1",

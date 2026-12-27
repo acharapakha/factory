@@ -48,6 +48,12 @@ const CONTROL: ActivityOptions = {
 const ADMISSION: ActivityOptions = { ...CONTROL, startToCloseTimeout: "30m", heartbeatTimeout: "1m" };
 /** The same work and then a merge. A code host that stays away for two hours ends it. */
 const JOIN: ActivityOptions = { ...ADMISSION, scheduleToCloseTimeout: "2h" };
+/** Allow time to read the failed check and one retry to recover a recorded answer. */
+const RETURN_CI: ActivityOptions = {
+  startToCloseTimeout: "90s",
+  scheduleToCloseTimeout: "3m",
+  retry: { ...CONTROL.retry, maximumAttempts: 2 },
+};
 /**
  * What a step needs once it may be sent: a few tries, then the item goes on without an answer. A try repeats the same
  * request, so a dispatch keeps its attempt ID and the broker gives the answer it recorded instead of sending again.
@@ -124,6 +130,7 @@ export function declaredCalls(workflowId: string, count: () => number) {
       callActivity("humanDesk.requestStep.v1", CONTROL, i)) as Activity<"humanDesk.requestStep.v1">),
     planShip: counted(((i) => callActivity("gate.planShip.v1", CONTROL, i)) as Activity<"gate.planShip.v1">),
     joinBase: counted(((i) => callActivity("gate.joinBase.v1", JOIN, i)) as Activity<"gate.joinBase.v1">),
+    returnCi: counted(((i) => callActivity("gate.returnCi.v1", RETURN_CI, i)) as Activity<"gate.returnCi.v1">),
     proposeEffect: counted(((i) => callActivity("effect.propose.v1", CONTROL, i)) as Activity<"effect.propose.v1">),
     dispatchStep: counted(((i) => callActivity("effect.dispatch.v1", DISPATCH, i)) as Activity<"effect.dispatch.v1">),
     probeStep: counted(((i) => callActivity("effect.probe.v1", STEP, i)) as Activity<"effect.probe.v1">),

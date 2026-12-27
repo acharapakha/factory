@@ -11,6 +11,15 @@ import {
 import { clashReason, lastJoin, type ShipSnapshot, takenBack } from "../src/activities/index.ts";
 import { base, completed, fixture, head, merged, Store, stage } from "./fixture.ts";
 
+// Why: the gate cannot promise a return before it can verify a denied merge and store the finding.
+test("the registered CI return answers unsupported for a complete request", async () => {
+  const returnCi = new Store().run["gate.returnCi.v1"];
+  const request = { ...stage, approvalId: "approval", operationId: "operation", dispatchAttemptId: "attempt" };
+  assert.deepEqual(await returnCi(request), { variant: "ineligible", reason: "ci_evidence_unsupported" });
+  const accepted = { ...request, acceptedRevisionRef: "merged" };
+  await assert.rejects(returnCi(accepted), { code: "invalid_request" });
+});
+
 // Why: replay must not publish twice and rework must not inherit an old approval.
 test("plans pin the original request, key the operation by head and base, and update an existing PR", async () => {
   const { store, proposal, mergeStepId } = await fixture();

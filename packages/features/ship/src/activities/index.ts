@@ -24,5 +24,9 @@ export function shipActivities(store: ShipStore, host: GateHost) {
     implementActivity("gate.joinBase.v1", async (input) => alive(() => store.join(input))),
     implementActivity("gate.assess.v1", (input) => assess(store, host, input)),
     implementActivity("gate.recordAccepted.v1", (input) => accept(store, input)),
+    implementActivity("gate.returnCi.v1", async () => ({
+      variant: "ineligible" as const,
+      reason: "ci_evidence_unsupported" as const,
+    })),
   ]);
 }
