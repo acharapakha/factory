@@ -352,6 +352,22 @@ test("a program runs only once its PID is on record, and never if everything sto
   assert.deepEqual(noted, ["start api", "stop api"]);
 });
 
+// Why: the shell that holds a program may live a while longer. It must not get the word to start it in that time.
+for (const more of [{}, { aside: "Start everything again." }])
+  test(`a program ${"aside" in more ? "that the others don't need " : ""}is never let go once everything stops`, async (t) => {
+    const stop = new AbortController();
+    const { result, noted } = await run(t, (log) => [lasting("api", log), { ...lasting("board", log), ...more }], {
+      signal: stop.signal,
+      running: (all) => {
+        if (all.some(({ name }) => name === "board")) stop.abort();
+      },
+      // Long enough for the program to start and say so, if it could.
+      onStopping: () => pause(500),
+    });
+    assert.equal(result, "stopped");
+    assert.deepEqual(noted, ["start api", "stop api"]);
+  });
+
 // Why: the next start only finds what is on record. Whatever isn't must end with the process that started it.
 test("a program that isn't on record yet ends when its supervisor is killed", async (t) => {
   const log = join(home(t), "log");
