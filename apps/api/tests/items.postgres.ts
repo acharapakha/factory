@@ -38,7 +38,7 @@ import { operatorClient } from "@acharapakha/factory-testkit/postgres";
 import { principal } from "./fixtures/client-sessions.ts";
 import { ownSpendOnly, workPages } from "./fixtures/read-pages.ts";
 
-async function setup(t: TestContext, defaultWorkType = "ticket_without_validation") {
+async function setup(t: TestContext, { defaultWorkType = "ticket_without_validation", scan = false } = {}) {
   const project = await openProject(t);
   const { projectId, asOwner, context } = project;
   const { shippedPacks } = await loadPacks();
@@ -75,7 +75,14 @@ async function setup(t: TestContext, defaultWorkType = "ticket_without_validatio
     });
     const source = await itemSource(PROJECT, WORK_TYPE);
     process.on("message", () => process.send([...source.asked.values()].reduce((total, count) => total + count, 0)));
-    const server = await startHttp({ host: "127.0.0.1", port: 0, clientAuth: clientAuth(PROJECT) }, [
+    const checks = ${scan} && {protectedValues:["protected-command"], scanner:{
+      async scan(bytes) {
+        return Buffer.from(bytes).toString().split("\\n").includes("pause")
+          ? {ok:false,error:{kind:"timeout",limitMs:10}}
+          : {ok:true,value:[]};
+      }
+    }};
+    const server = await startHttp({ host: "127.0.0.1", port: 0, clientAuth: clientAuth(PROJECT), checks }, [
       ...intakeBindings({ db, servingBuild: "test", source: async () => source }),
       ...workBindings(db, "test"),
       ...spendBindings(db),
@@ -130,6 +137,29 @@ async function setup(t: TestContext, defaultWorkType = "ticket_without_validatio
   };
 }
 const problem = (code: string) => (error: unknown) => error instanceof ApiError && error.problem.code === code;
+
+// Why: an identifier still needs the exact check. A timeout on a reason must leave the command retryable.
+test("exact checks cover identifiers and a pattern scan timeout can be retried", async (t) => {
+  const { start, owner } = await setup(t, { scan: true });
+  await assert.rejects(start("protected-command"), problem("quarantined"));
+  await assert.rejects(start("token-owner"), problem("quarantined"));
+  const id = (await start("first")).resultingRef?.id;
+  assert.ok(validateItemId(id));
+  const commandId = "retry";
+  assert.ok(validateCommandId(commandId));
+  const cancel = (reason?: string) =>
+    owner.cancelWork(id, {
+      commandId,
+      schemaId: "urn:factory:work:CancelWork:1",
+      expectedRevision: "0",
+      payload: { target: { variant: "item" }, ...(reason && { reason }) },
+    });
+  await assert.rejects(
+    cancel("pause"),
+    (error) => error instanceof ApiError && error.problem.code === "scan_timeout" && error.problem.retryable,
+  );
+  assert.equal((await cancel()).disposition, "accepted");
+});
 
 // Knowing the owner's identity is insufficient. A retry from another device must leave the first writer on record.
 test("a start records the verified channel with the original actor", async (t) => {
@@ -1016,7 +1046,7 @@ test("a start picks a released work type without weakening review or changing an
   assert.equal((await readItemIntake(context, secondId))?.workType, "ticket_without_validation");
 
   // On a project that requires review, choosing an unreviewed change type is refused before reading the ticket.
-  const strict = await setup(t, "ticket_with_review");
+  const strict = await setup(t, { defaultWorkType: "ticket_with_review" });
   assert.deepEqual((await strict.start("downgrade", "EX-1", "owner", "ticket_without_validation")).decline?.recovery, {
     variant: "ref",
     recoveryRef: "review_weakened",

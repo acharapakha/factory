@@ -11,16 +11,20 @@ import {
   validateId,
 } from "@acharapakha/factory-contracts";
 import { type HttpOperation, operations } from "@acharapakha/factory-contracts/operations";
+import { type GatewayOptions, scanJson } from "@acharapakha/factory-features/gateway/api";
 import type { ClientAuth } from "@acharapakha/factory-ports/client-auth";
 import { capabilityBindings, type VisibleProjects } from "./capabilities.ts";
 import { readInput, readStepUp, type StepUp } from "./http-input.ts";
 import { isLocalCall } from "./local-call.ts";
 
+/** Called only after target authorization, before the first effect. The bearer stays in this binding. */
+export type CheckCommand = (...text: (string | undefined)[]) => Promise<void>;
 export type Handler = (
   principal: ClientPrincipal,
   input: unknown,
   params: Readonly<Record<string, string>>,
   stepUp?: StepUp,
+  check?: CheckCommand,
 ) => unknown;
 export type Binding = readonly [operationId: string, handler: Handler];
 
@@ -30,6 +34,8 @@ const titles = {
   unauthenticated: "Unauthenticated",
   login_unavailable: "The caller's login could not be checked, it may still be valid.",
   invalid_request: "Invalid request",
+  quarantined: "Remove credentials, key-like examples and repeated encoding. Try again with plain text.",
+  scan_timeout: "The secret scan timed out. Try again.",
   access_denied: "Access denied",
   client_too_old: "Client too old",
   unsupported_version: "Unsupported version",
@@ -54,9 +60,9 @@ function problemBody(code: ProblemCode): BootstrapProblem {
   return {
     type: problemType(code),
     title: titles[code],
-    status: HTTP_STATUS[code],
+    status: code === "scan_timeout" ? 504 : HTTP_STATUS[code],
     code,
-    retryable: code === "login_unavailable" || code === "POLICY_STORE_UNAVAILABLE",
+    retryable: code === "scan_timeout" || code === "login_unavailable" || code === "POLICY_STORE_UNAVAILABLE",
     correlationId: randomUUID(),
     ...(code === "client_too_old"
       ? { minimumSupportedMajor: 1, currentMajor: 1, upgradeHint: "Use a client that supports API major 1." }
@@ -220,6 +226,7 @@ export async function startHttp(
     bodyTimeout = 5_000,
     clientAuth,
     visibleProjects = () => [],
+    checks,
   }: {
     readonly host: string;
     readonly port: number;
@@ -228,6 +235,7 @@ export async function startHttp(
     readonly bodyTimeout?: number;
     readonly clientAuth?: BindClientAuth;
     readonly visibleProjects?: VisibleProjects;
+    readonly checks?: Pick<GatewayOptions, "scanner" | "protectedValues" | "timeouts">;
   },
   bindings: readonly Binding[],
 ) {
@@ -276,9 +284,26 @@ export async function startHttp(
     const input = await readInput(route, params, query, request, response, bodyTimeout, security.stepUp);
     if (response.destroyed) return;
     if (!input) return problem(request, response, "invalid_request");
-    const result: unknown = security.stepUp
-      ? await route.handler(principal, input.value, params, security.stepUp)
-      : await route.handler(principal, input.value, params);
+    const check: CheckCommand = async (...text) => {
+      if (!checks) return;
+      const controller = new AbortController();
+      if (response.destroyed) throw new OperationProblem("scan_timeout");
+      response.once("close", () => controller.abort());
+      const token = request.headers.authorization?.slice("Bearer ".length);
+      if (!token) throw new OperationProblem("unauthenticated");
+      const result = await scanJson({ params, command: input.value }, checks, {
+        token,
+        signal: controller.signal,
+        text: [input.commandId, ...text].filter((part) => part !== undefined),
+      });
+      if (result !== "clean") throw new OperationProblem(result);
+    };
+    const result: unknown =
+      checks && route.input?.kind === "command"
+        ? await route.handler(principal, input.value, params, security.stepUp, check)
+        : security.stepUp
+          ? await route.handler(principal, input.value, params, security.stepUp)
+          : await route.handler(principal, input.value, params);
     if (result === undefined) return problem(request, response, "access_denied");
     // The contract asks for this header, so that no browser shows evidence as a page.
     sendJson(response, route.status, result, route.operationId === "GetEntryEvidence");
