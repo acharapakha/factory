@@ -1583,6 +1583,81 @@ test("the list pages through every started item, newest first, and only for its 
     await assert.rejects(owner.listWork({ cursor: wrong }), problem("invalid_request"));
 });
 
+// Why: clients tell by this number whether a delivered change was sent back. A lost return would make it look flawless.
+test("the list counts every stage that a delivered item entered, returns included", async (t) => {
+  const { start, owner, member, context, projectId, actor } = await setup(t, { defaultWorkType: "ticket_with_review" });
+  const causation = { variant: "root", correlationId: "corr" } as const;
+  const straight = ["implement", "review", "ship"];
+  const routes = {
+    "EX-1": straight,
+    "EX-2": ["implement", "review", ...straight],
+    "EX-5": [...straight, ...straight],
+  };
+  for (const [ticket, stages] of Object.entries(routes)) {
+    const itemId = (await start(`start-${ticket}`, ticket)).resultingRef?.id;
+    assert.ok(validateItemId(itemId));
+    const moves: Pick<TransitionRecordRequest, "fromState" | "toState" | "enteredStage" | "stageEvidence">[] = [
+      { fromState: "received", toState: "running" },
+      ...stages.map((stageId, index) => ({
+        fromState: "running" as const,
+        toState: "running" as const,
+        enteredStage: { stageId, traversalId: `${itemId}-${index}` },
+      })),
+      {
+        fromState: "running",
+        toState: "delivered",
+        stageEvidence: {
+          projectId,
+          itemId,
+          traversalId: `${itemId}-${stages.length - 1}`,
+          stageId: "ship",
+          assessmentRef: "assessment",
+          acceptedRevisionRef: "accepted",
+          outputs: [],
+          checkpoints: [],
+        },
+      },
+      { fromState: "delivered", toState: "closed" },
+    ];
+    for (const [index, move] of moves.entries()) {
+      const eventId = `${itemId}-move-${index}`;
+      await recordItemTransition(
+        context,
+        { projectId, itemId, workflowId: `wi/${itemId}`, effectSeq: index + 1, causation, ...move },
+        {},
+        {
+          eventId,
+          contexts: [{ kind: "item", id: itemId }],
+          labels: clean,
+          servingBuild: "test",
+          causation,
+          provenance: {
+            provenanceId: eventId,
+            sourceKind: "test",
+            producer: actor,
+            parentRefs: [],
+            observedAt: now,
+            labels: clean,
+          },
+        },
+      );
+    }
+  }
+  for (const who of [owner, member])
+    assert.deepEqual(
+      (await who.listWork()).items.map(({ ticket, status }) => [
+        ticket.key,
+        status.status,
+        status.workTypeId,
+        status.stage?.stageId,
+        status.stage?.traversalSeq,
+      ]),
+      Object.entries(routes)
+        .map(([key, stages]) => [key, "closed", "ticket_with_review", "ship", stages.length])
+        .toReversed(),
+    );
+});
+
 // Why: nothing goes on after a stop until a person acts. Without a word of that, the item looks as if it were at work.
 test("the progress of an item says that a stopped run waits to be let go on", async (t) => {
   const project = await setup(t);
