@@ -190,11 +190,13 @@ export function deviceLogins(root: string, files: (options: { root: string }) =>
         (via !== undefined || (channel !== "api" && channel !== "web" && channel !== "macos" && channel !== "ios"))
       )
         return fail("channel");
+      if (chats && (via !== undefined || channel !== undefined)) return fail("chats");
       return update((devices) => {
         const index = devices.findIndex((d) => d.device === device);
         const prior = devices[index]?.principal;
         // Neither way: a chat's credential must never come to stand for more, nor another login's for a chat.
-        if (prior && (chats || via !== undefined) && (prior.origin === "chat") !== chats) return fail("chats");
+        if (prior && (chats || via !== undefined || channel !== undefined) && (prior.origin === "chat") !== chats)
+          return fail("chats");
         if (prior && via !== undefined && prior.actor.via !== via) return fail("via");
         if (prior && channel !== undefined && prior.channel !== channel) return fail("changed");
         const time = now();

@@ -31,6 +31,7 @@ import { parseAccountEmails } from "../../packages/features/session/src/activiti
 import { loadPacks } from "../../packages/platform/packs/src/index.ts";
 import { additionEffects } from "./addition-effects.ts";
 import { additions } from "./additions.ts";
+import { type Board, boardLogin, boardProgram, boardStatus, findBoard, installBoard } from "./board.ts";
 import { compatible, launch } from "./launch.ts";
 import {
   acceptPause,
@@ -173,6 +174,7 @@ interface Start {
   readonly stackRuns: boolean;
   readonly token: string;
   readonly boardToken: string;
+  readonly board?: Board;
   readonly afterUpdate?: boolean;
 }
 
@@ -191,7 +193,7 @@ export function plan(at: Places, stack: Stack, machine: Machine, env: NodeJS.Pro
     p.setup(project),
     ...(start.afterUpdate ? [p.close([project])] : []),
     p.api([project]),
-    p.board(project),
+    ...p.board(project),
     p.proxy,
     p.worker(project),
     p.runner(project),
@@ -205,7 +207,7 @@ function programs(
   stack: Stack,
   machine: Computer,
   env: NodeJS.ProcessEnv,
-  { stackRuns, token, boardToken }: Start,
+  { stackRuns, token, boardToken, board = findBoard(at.home, env) }: Start,
   projects: readonly Project[],
 ) {
   const { logins, proxy, runner, data } = at;
@@ -351,22 +353,18 @@ function programs(
       },
       ready: /^Listening on /,
     }),
-    board: ({ projectId }: Project): Program => ({
-      // Before the programs that may sit out: then the owner needs it most.
-      name: "board",
-      command: [node, "apps/web/src/main.ts"],
-      cwd,
-      env: {
-        ...plain,
-        ...forBoard(at, own),
-        FACTORY_API_URL: `http://${LOOPBACK}:${own.api}`,
-        FACTORY_PROJECT: projectId,
-        FACTORY_TOKEN: boardToken,
-      },
-      ready: /^Board ready: /,
-      // It only shows things, so it may never end a ticket.
-      aside: `To get it back, stop the factory and start it again. If another program uses port ${own.board}, stop that first, and enter no code at the board's address until then.`,
-    }),
+    board: ({ projectId }: Project) =>
+      boardProgram(
+        board,
+        {
+          ...plain,
+          ...forBoard(at, own),
+          FACTORY_API_URL: `http://${LOOPBACK}:${own.api}`,
+          FACTORY_PROJECT: projectId,
+          FACTORY_TOKEN: boardToken,
+        },
+        own.board,
+      ),
     proxy: {
       name: "proxy",
       // The charter of the proxy gives these switches. It publishes no port: only containers reach it.
@@ -473,7 +471,6 @@ const forBoard = ({ home }: Places, own: ReturnType<typeof addresses>): Env => (
   FACTORY_BOARD_PORT: String(own.board),
   FACTORY_BOARD_ROOT: join(home, "board"),
 });
-const boardAddress = (own: ReturnType<typeof addresses>) => `http://factory.localhost:${own.board}`;
 
 /** Why this isn't a private folder of this user, or undefined. */
 export function folderProblem(path: string): string | undefined {
@@ -525,9 +522,9 @@ const OWNER_STEPS: readonly { file(at: Places): string; how(at: Places): string 
 
 /** Asked for as long as the project file wants a code and there is none. */
 const approvalCodeFile = ({ secrets }: Places) => join(secrets, "stepup/owner");
-const enrolment = ({ secrets }: Places) =>
+const enrolment = ({ logins, secrets }: Places) =>
   "Set up your approval code. Run this in your own terminal, from the repository's folder. Its output is secret: " +
-  `don't let an agent run it or read it.\n     FACTORY_SECRETS_ROOT='${secrets}' node apps/api/src/main.ts stepup enroll`;
+  `don't let an agent run it or read it.\n     FACTORY_LOGIN_ROOT='${logins}' FACTORY_SECRETS_ROOT='${secrets}' node apps/api/src/main.ts stepup enroll`;
 
 /** Reads the lines of the project file that the other programs need. Setup is the one that checks the file. */
 export function readProject(at: Places): Project | string[] {
@@ -1039,7 +1036,7 @@ export function onlyStart({ home }: Places): DatabaseSync {
 
 /** Issue this start's logins one at a time. Only one command may write to the store. */
 export async function startLogins(
-  { logins }: Places,
+  { home, logins }: Places,
   env: NodeJS.ProcessEnv,
   say: (line: string) => void,
   setup = true,
@@ -1062,8 +1059,7 @@ export async function startLogins(
     await login("revoke", "web");
     say("Revoked the old board login web on channel api.");
   }
-  const boardToken = await login("create", "factory-board", "--channel", "web");
-  return { token, boardToken };
+  return { token, ...(await boardLogin(home, env, login)) };
 }
 
 /** Check the machine and the project before preparing files or issuing logins. */
@@ -1154,7 +1150,7 @@ export async function up(
   }
   if (!continueStartup()) return;
   prepare(at, stack);
-  const { token, boardToken } = await startLogins(at, env, say, !resume);
+  const logins = await startLogins(at, env, say, !resume);
   const closesAt = Date.now() + SETUP_LOGIN_MS;
 
   const stop = new AbortController();
@@ -1170,7 +1166,7 @@ export async function up(
       console.error(error instanceof Error ? error.message : String(error));
     }
   };
-  const jobs = programs(at, stack, machine, env, { stackRuns: state === "up", token, boardToken }, projects);
+  const jobs = programs(at, stack, machine, env, { stackRuns: state === "up", ...logins }, projects);
   const boot = launch(at.home, projects, jobs, binding, restored, rehearse, writePrivate, say, check, {
     afterUpdate,
     managed: !!choice.pair,
@@ -1294,9 +1290,7 @@ export async function up(
           `\n${without ? `The factory runs without its ${without}, for the reason above` : boot.status()}. ` +
             `API: http://${LOOPBACK}:${own.api}. Stop it with Ctrl-C.\n` +
             closed +
-            (off.includes("board")
-              ? "The board is off, for the reason above.\n"
-              : `Board: ${boardAddress(own)}. A new browser needs a code. Get one with: pnpm factory:board\n`),
+            `${boardStatus(logins.board, own.board, off)}\n`,
         );
       },
     });
@@ -1311,12 +1305,16 @@ export async function up(
   }
 }
 
-/** Prints a one-time code for the board. The board's own program makes it, whether the factory runs or not. */
-async function boardCode(at: Places, env: NodeJS.ProcessEnv): Promise<string> {
+/** The board's own program makes the code, whether the factory runs or not. */
+async function boardCommand(at: Places, env: NodeJS.ProcessEnv, args: string[]): Promise<string> {
   const problem = folderProblem(at.home);
   if (problem !== undefined) throw new Error(problem);
+  if (args[0] === "install" && args.length <= 2) return installBoard(at.home, args[1]);
+  if (args.length) throw new Error("Usage: pnpm factory:board [install [version]]");
+  const board = findBoard(at.home, env);
+  if ("problem" in board) throw new Error(board.problem);
   const settings = { ...pick(env, PLAIN), ...forBoard(at, addresses(env)) };
-  const said = await ask(process.execPath, [join(REPOSITORY, "apps/web/src/main.ts"), "code"], settings);
+  const said = await ask(process.execPath, [board.program, "code"], settings);
   if (!said)
     throw new Error(`No code can be made in ${join(at.home, "board")}. Only you may be able to open that folder.`);
   // Another program can hold the board's address in the meantime, and would get the code.
@@ -1388,13 +1386,15 @@ if (import.meta.main) {
   const temporary = resume && rest.length === 1 && rest[0] === "--maintenance";
   try {
     if (command === "project") process.exitCode = await runProject(rest, places(), process.env);
+    else if (command === "board") console.log(await boardCommand(places(), process.env, rest));
     else if (
       (!afterUpdate && !temporary && rest.length > 0) ||
-      !["up", "resume", "recovery", "secrets", "board"].includes(command ?? "")
+      !["up", "resume", "recovery", "secrets"].includes(command ?? "")
     )
-      throw new Error("Usage: factory.ts up [--after-update]|resume|recovery|secrets|board|project");
+      throw new Error(
+        "Usage: factory.ts up [--after-update]|resume|recovery|secrets|board [install [version]]|project",
+      );
     else if (command === "secrets") console.log(makeSecrets(places()));
-    else if (command === "board") console.log(await boardCode(places(), process.env));
     else if (command === "recovery") {
       const at = places();
       const problem = folderProblem(at.home);

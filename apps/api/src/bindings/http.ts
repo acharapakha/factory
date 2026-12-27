@@ -27,6 +27,7 @@ export type Handler = (
   stepUp?: StepUp,
   check?: CheckCommand,
   cleanResult?: (value: unknown) => Promise<boolean>,
+  checkLogin?: CheckCommand,
 ) => unknown;
 export type Binding = readonly [operationId: string, handler: Handler];
 
@@ -308,15 +309,22 @@ export async function startHttp(
         throw new OperationProblem(result);
       return result === "clean";
     };
+    // The owner may have revoked this login since the request began.
+    const checkLogin: CheckCommand = async () => {
+      const again = await login(request, clientAuth, loginTimeout);
+      if (typeof again === "string") throw new OperationProblem(again);
+    };
     const researchRead = route.operationId === "GetResult" || route.operationId === "GetResearchResult";
     const result: unknown =
       researchRead || route.operationId === "SubmitDirection"
         ? await route.handler(principal, input.value, params, undefined, check, cleanResult)
         : checks && (route.input?.kind === "command" || route.input?.kind === "json")
-          ? await route.handler(principal, input.value, params, security.stepUp, check)
-          : security.stepUp
-            ? await route.handler(principal, input.value, params, security.stepUp)
-            : await route.handler(principal, input.value, params);
+          ? await route.handler(principal, input.value, params, security.stepUp, check, undefined, checkLogin)
+          : route.operationId === "SubmitIntake" || route.operationId === "RequestProject"
+            ? await route.handler(principal, input.value, params, undefined, check, undefined, checkLogin)
+            : security.stepUp
+              ? await route.handler(principal, input.value, params, security.stepUp)
+              : await route.handler(principal, input.value, params);
     if (result === undefined) return problem(request, response, "access_denied");
     const talk = route.operationId === "GetWriterTalk" || route.operationId === "GetWriterConversation";
     if (talk && !(await cleanResult(result))) return problem(request, response, "POLICY_STORE_UNAVAILABLE");

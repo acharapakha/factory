@@ -24,6 +24,8 @@ import { fileSecretStore } from "@acharapakha/factory-connectors/secrets-file";
 import { PROGRAM_LIMIT_MS } from "./fixtures/programs.ts";
 
 const cwd = new URL("../", import.meta.url);
+const ENDED =
+  "FACTORY_TOKEN holds no valid login. If you are the owner, run: unset FACTORY_TOKEN. Then make a new login with: login create <device>";
 
 function setup(t: TestContext) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "logins-")));
@@ -202,14 +204,14 @@ test("the owner makes, renews and withdraws a login for chats, and a chat can't"
   assert.match(run("list"), /"device":"chats",[^}]*"via":"chats","chats":true/);
 
   create("bot", "--via", "chats");
-  const before = readFileSync(file, "utf8");
+  let before = readFileSync(file, "utf8");
   const refuse = (message: string, token: string | undefined, ...args: string[]) => {
     const { status, stdout, stderr } = as(token, ...args);
     assert.deepEqual([status, stdout, stderr], [1, "", `${message}\n`]);
     assert.ok(readFileSync(file, "utf8") === before);
   };
   const ownerOnly = "Only the owner can do this. Set FACTORY_TOKEN to the owner's own login.";
-  for (const token of [undefined, "synthetic", chat]) refuse(ownerOnly, token, "login", "create", "more", "--chats");
+  for (const token of [undefined, chat]) refuse(ownerOnly, token, "login", "create", "more", "--chats");
   refuse(ownerOnly, chat, "login", "create", "terminal");
   refuse(ownerOnly, chat, "login", "create", "chats");
   refuse(ownerOnly, chat, "login", "revoke", "desk");
@@ -233,6 +235,38 @@ test("the owner makes, renews and withdraws a login for chats, and a chat can't"
   assert.equal(as(desk, "login", "revoke", "chats").status, 0);
   assert.equal(await identity(second), "unauthenticated");
   assert.equal(typeof (await identity(desk)), "object");
+
+  // A token that has ended opens no more than it did before, and neither does one that never was a login.
+  before = readFileSync(file, "utf8");
+  for (const token of [second, "synthetic"])
+    for (const args of [
+      ["login", "create", "chats"],
+      ["login", "create", "more"],
+      ["login", "create", "more", "--chats"],
+      ["login", "revoke", "desk"],
+      ["stepup", "enroll"],
+    ])
+      refuse(ENDED, token, ...args);
+});
+
+// Why: the owner's shell still holds the old token when it runs out, or when the folder is new. They need a way on.
+test("the owner whose token has ended is told to unset it, and then makes a new login", async (t) => {
+  const { root, env, file, create } = setup(t);
+  const enter = (FACTORY_TOKEN: string) =>
+    spawnSync(process.execPath, ["src/main.ts", "login", "create", "desk"], {
+      cwd,
+      env: { ...env, FACTORY_TOKEN },
+      encoding: "utf8",
+      timeout: PROGRAM_LIMIT_MS,
+    });
+  assert.equal(enter("synthetic").stderr, `${ENDED}\n`);
+  const past = () => Date.now() - 31 * 24 * 60 * 60 * 1000;
+  const expired = (await deviceLogins(root, fileSecretStore, past).create("desk"))();
+  assert.equal(enter(expired).stderr, `${ENDED}\n`);
+  assert.equal(enter("").status, 0);
+  assert.equal(enter(create("desk")).status, 0);
+  writeFileSync(file, "{");
+  assert.equal(enter(expired).stderr, "Login store is damaged or missing.\n");
 });
 
 // The same unsafe snapshot must fail closed in the running API and local commands.

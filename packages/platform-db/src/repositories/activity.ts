@@ -80,10 +80,12 @@ export function openRepositoriesFor(
       validateDigest(tokenHash)
         ? (await store.withMachineTx((tx) => tx.query(lookupToken, Buffer.from(tokenHash.slice(7), "hex"))))[0]
         : undefined,
-    /** The projects this client can open. With `sponsor` a login issued on their behalf gets that person's list. */
+    /** The projects this client can open. With `sponsor` a login issued on their behalf gets what that person owns. */
     listProjects: (client: ClientPrincipal, sponsor?: ActorRef) =>
       validateClientPrincipal(client)
-        ? store.listProjects(sponsor && actsFor(client, sponsor) ? sponsor : client.actor)
+        ? sponsor && actsFor(client, sponsor)
+          ? store.listProjects(sponsor, true)
+          : store.listProjects(client.actor)
         : Promise.resolve([]),
     /**
      * With `sponsor` a login that was issued to a program or a chat on this person's behalf opens a project that this person

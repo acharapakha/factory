@@ -64,7 +64,7 @@ A project that is asked for through the API needs neither a file nor a restart. 
 pnpm factory:up
 ```
 
-It worked when it prints:
+With a board, a successful start looks like this:
 
 ```text
 The factory runs. API: http://127.0.0.1:8090. Stop it with Ctrl-C.
@@ -80,7 +80,7 @@ You approve a merge with a plain yes. That is what the line `approvalCode: false
 With a 6-digit code from an authenticator app, on your phone or on this computer, such as Google Authenticator or Apple's Passwords, a stolen login alone can't merge anything. Write `approvalCode: true` into `~/.factory/project.yaml` and set the code up. **Run this yourself, in your own terminal.** Its output is secret: don't let an agent run it or read it.
 
 ```sh
-FACTORY_SECRETS_ROOT="$HOME/.factory/secrets" node apps/api/src/main.ts stepup enroll
+FACTORY_LOGIN_ROOT="$HOME/.factory/logins" FACTORY_SECRETS_ROOT="$HOME/.factory/secrets" node apps/api/src/main.ts stepup enroll
 ```
 
 The screen leads you through it:
@@ -255,11 +255,11 @@ After a crash of `pnpm factory:up` itself, the parts it started can live on. The
 
 ## Start a ticket
 
-In a second terminal, make a login for the command line once, then use it:
+In a second terminal, make a login for the command line once, then use it. The same command renews it after 30 days:
 
 ```sh
 export FACTORY_API_URL=http://127.0.0.1:8090
-export FACTORY_TOKEN="$(FACTORY_LOGIN_ROOT="$HOME/.factory/logins" node apps/api/src/main.ts login create terminal)"
+export FACTORY_TOKEN="$(FACTORY_TOKEN= FACTORY_LOGIN_ROOT="$HOME/.factory/logins" node apps/api/src/main.ts login create terminal)"
 node apps/cli/src/main.ts --project <projectId> start <ticket>
 ```
 
@@ -296,6 +296,17 @@ Both commands name the kinds of work still open. These can be intakes, items, ru
 
 ## See the board
 
+The board is optional. Startup works offline and uses the installed board. If none is installed it uses `apps/web` while that folder is part of the checkout. If the board is missing or fails a check, the factory says why and runs without it. You can still work in the terminal.
+
+After `pnpm factory:secrets`, install the latest release or choose a version to go back to.
+
+```sh
+pnpm factory:board install
+pnpm factory:board install 1.0.0
+```
+
+The installer checks the download against the SHA-256 published by GitHub for `acharapakha/factory-web`. It keeps each release under `~/.factory/clients/web/<version>` and switches the `current` link only after all checks pass. Installing the same version again repairs a damaged board. The new board starts the next time you start the factory. Sign-ins stay in `~/.factory/board`.
+
 Open `http://factory.localhost:8093`. It shows what waits for your approval, what needs you for something else, what is under way and what has ended. It asks again every five seconds while you look at it, and says so when it doesn't know. Open a card to see the exact change, and the agent time and tokens so far. It only shows: you approve in the terminal, with the command that stands below the change.
 
 The first time, a browser needs a one-time code. Run this in a second terminal and enter what it prints within five minutes:
@@ -311,6 +322,18 @@ FACTORY_LOGIN_ROOT="$HOME/.factory/logins" node apps/api/src/main.ts login revok
 ```
 
 Earlier versions used the login `web` on the `api` channel for the board. On startup the factory revokes that login once and prints a line when it does. A login named `web` on another channel stays active.
+
+### Testing a board build
+
+Set `FACTORY_BOARD_APP` to a trusted build folder for both `pnpm factory:up` and `pnpm factory:board`. This overrides the installation and runs local code with the board login. Use it only for development or tests.
+
+Release `v1.0.0`, for example, supplies `factory-web-1.0.0.tgz`, a gzip-compressed ustar archive with ordinary files and directories only. At its root are `main.js`, `page/` and `factory-client.json`.
+
+```json
+{ "client": "web", "version": "1.0.0", "start": 1, "contract": "1.0.0", "program": "main.js" }
+```
+
+`contract` is the minimum client contract version, with the same major as the factory. With `start` set to 1 the launcher runs `node main.js` with `FACTORY_API_URL`, `FACTORY_TOKEN`, `FACTORY_PROJECT`, `FACTORY_BOARD_PORT` and `FACTORY_BOARD_ROOT`. The board prints a line beginning with `Board ready: ` and stops on SIGINT or SIGTERM. `node main.js code` needs only the port and root and prints a sign-in code.
 
 ## Device logins
 
@@ -328,7 +351,7 @@ FACTORY_LOGIN_ROOT="$HOME/.factory/logins" node apps/api/src/main.ts login creat
 
 Give the printed credential to the chat's tools as their `FACTORY_TOKEN`, never yours, and set `FACTORY_STATE_DIR` there to a private folder of its own. It lasts 30 days, and the same command replaces it. To end it at once, run `login revoke chats` the same way. An agent that runs as your user can also read your files, so keep your own login where chats don't look.
 
-An earlier version of the factory can't read the logins once this one exists.
+An earlier version of the factory can't read any login once this one exists, and revoking it isn't enough, because its entry stays in the file. To keep a way back, run `cp -p "$HOME/.factory/logins/logins" "$HOME/.factory/logins/.before-chats"` before you make it, and put that copy back over `logins` with the factory stopped before you start the earlier version: logins made or renewed since then are gone, and those revoked since then work again, so revoke them once more.
 
 ## Good to know
 

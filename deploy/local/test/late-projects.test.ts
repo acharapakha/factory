@@ -84,7 +84,7 @@ const api = `${helpers}
     const readiness = projectReadiness(env);
     await startHttp({ host: "127.0.0.1", port: Number(env.FACTORY_API_PORT), clientAuth,
       checks: { protectedValues: [], scanner: { scan: async () => ({ ok: true, value: [] }) } } },
-      instanceProjects({ owner: await logins.owner(), readiness, folder: env.FACTORY_PROJECT_REQUESTS,
+      instanceProjects({ owner: logins.owner, readiness, folder: env.FACTORY_PROJECT_REQUESTS,
         ownsInstance: async () => true, listProjects: async () => readiness.served() }));
     last("Listening on loopback");
   }`;

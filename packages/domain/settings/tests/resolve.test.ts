@@ -810,6 +810,7 @@ test("the entry exposes the rules and no helper", async () => {
     "resolve",
     "settingsApplyTransition",
     "settingsRevisionTransition",
+    "validateBindingChains",
     "validateBindingChange",
     "validatePackOverrides",
   ]);
