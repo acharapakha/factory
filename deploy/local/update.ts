@@ -1,0 +1,166 @@
+// Run from the installed checkout. Only its migration program knows the exact schema in use.
+import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { lstatSync } from "node:fs";
+import { join } from "node:path";
+import { setTimeout as pause } from "node:timers/promises";
+import { promisify } from "node:util";
+import { type ProjectId, validateCommandId, validateProjectId } from "../../packages/contracts/src/index.ts";
+import { createClient } from "../../packages/contracts/src/sdk.ts";
+import { inspectTemporal } from "../../packages/platform/temporal/src/inspection.ts";
+import { addresses, databaseEnv, type Places, places, readProject, readStack, type Stack } from "./factory.ts";
+
+const run = promisify(execFile);
+const hour = 3_600_000;
+
+class Refused extends Error {}
+
+type Owner = { baseUrl: string; token: string };
+
+/** A lost reply can mean the command committed. Only the subsequent read counts. */
+async function change(owner: Owner, projects: readonly string[], draining: boolean) {
+  await Promise.all(
+    projects.map(async (projectId) => {
+      const client = createClient({ ...owner, projectId });
+      const commandId = randomUUID();
+      if (!validateCommandId(commandId)) throw new Refused("Invalid command ID.");
+      await client
+        .drainAdmission({
+          commandId,
+          schemaId: "urn:factory:intake:DrainAdmission:1",
+          payload: { draining },
+        })
+        .catch(() => {});
+    }),
+  );
+  return admission(owner, projects, draining);
+}
+
+/** Reopening is per project too. If only some reopened, try to leave the whole installation closed. */
+export async function reopen(owner: Owner, projects: readonly string[]) {
+  try {
+    await change(owner, projects, false);
+  } catch {
+    await change(owner, projects, true);
+    throw new Refused("Could not reopen every project. New starts remain closed.");
+  }
+}
+
+async function admission(owner: Owner, projects: readonly string[], draining: boolean) {
+  const active = await Promise.all(
+    projects.map(async (projectId) => {
+      const current = await createClient({ ...owner, projectId }).getAdmission();
+      if (current.projectId !== projectId || current.draining !== draining)
+        throw new Refused(`Admission for ${projectId} is not ${draining ? "closed" : "open"}.`);
+      return current.activeItemIds;
+    }),
+  );
+  return active.flat();
+}
+
+const outstanding = ["intakes", "items", "runs", "deliveries", "turns", "approvals", "effects"] as const;
+type Project = { projectId: ProjectId; effects: { state: string; stepTags: unknown[] }[] } & Record<
+  (typeof outstanding)[number],
+  unknown[]
+>;
+
+/** Also used after stopping the old API. A start on a build without drains can race even the last read. */
+export async function blockers(at: Places, stack: Stack, served: readonly string[]) {
+  const { stdout } = await run(process.execPath, ["apps/migrate/src/main.ts", "inventory"], {
+    env: databaseEnv(at, stack),
+    timeout: 30_000,
+    maxBuffer: 1 << 24,
+  });
+  const { state, projects }: { state: string; projects: Project[] } = JSON.parse(stdout);
+  if (state !== "complete" || !served.every((id) => projects.some((p) => p.projectId === id)))
+    throw new Refused("The installed inventory is incomplete.");
+  const found: string[] = [];
+  for (const project of projects) {
+    const { projectId } = project;
+    if (!validateProjectId(projectId)) throw new Refused("Invalid project in the inventory.");
+    for (const name of outstanding) {
+      const rows = project[name];
+      if (!Array.isArray(rows)) throw new Refused("The installed inventory is incomplete.");
+      // Send-back leaves the earlier plan in storage. With no pending step or invocation it holds no claim.
+      const count =
+        name === "effects"
+          ? project.effects.filter((effect) => effect.state !== "planned" || effect.stepTags.length !== 0).length
+          : rows.length;
+      if (count) found.push(`${projectId} ${name}: ${count}`);
+    }
+    if (lstatSync(join(at.data, projectId, "host/active.json"), { throwIfNoEntry: false }))
+      found.push(`${projectId} host cleanup`);
+  }
+  if (found.length) return found;
+  const signal = AbortSignal.timeout(30_000);
+  const inspected = await inspectTemporal(`127.0.0.1:${stack.temporalPort}`, projects, {
+    limit: { signal, deadline: Date.now() + 30_000 },
+  });
+  for (const project of inspected) {
+    if (project.state !== "registered") throw new Refused(`Cannot inspect workflows for ${project.projectId}.`);
+    if (project.running.length) found.push(`${project.projectId} running workflows: ${project.running.length}`);
+  }
+  return found;
+}
+
+/** Leave the old build in charge, including on timeout. An explicit abort must not be undone by the next poll. */
+export async function waitForUpdate(
+  owner: Owner | undefined,
+  projects: readonly string[],
+  inspect: () => Promise<string[]>,
+  withinMs = hour,
+) {
+  const end = Date.now() + withinMs;
+  let active = owner ? await change(owner, projects, true) : [];
+  for (;;) {
+    let pending = active.length ? active : await inspect();
+    if (!pending.length && owner) pending = await admission(owner, projects, true);
+    if (!pending.length) return;
+    const remaining = end - Date.now();
+    if (remaining <= 0) throw new Refused(`Update timed out. Still waiting for ${pending.join(", ")}.`);
+    console.error(`Waiting for ${pending.join(", ")}.`);
+    await pause(Math.min(remaining, 30_000));
+    if (owner) active = await admission(owner, projects, true);
+  }
+}
+
+async function main(env: NodeJS.ProcessEnv) {
+  const [action] = process.argv.slice(2);
+  if (process.argv.length !== 3 || !action || !["drain", "legacy", "stopped", "abort"].includes(action))
+    throw new Refused("Usage: update.ts drain|legacy|stopped|abort");
+  const at = places();
+  const project = readProject(at);
+  if (Array.isArray(project)) throw new Refused(project.join("\n"));
+  const projects = (env.FACTORY_PROJECTS ?? project.projectId).split(",").map((id) => id.trim());
+  if (
+    !projects.includes(project.projectId) ||
+    !projects.every(validateProjectId) ||
+    new Set(projects).size !== projects.length
+  )
+    throw new Refused("Check FACTORY_PROJECTS and the project file.");
+  let owner: Owner | undefined;
+  if (action === "abort" || action === "drain") {
+    owner = { baseUrl: `http://127.0.0.1:${addresses(env).api}`, token: env.FACTORY_TOKEN ?? "" };
+    const { authorizedChoices } = await createClient(owner).getCapabilities();
+    if (authorizedChoices.length !== projects.length || !authorizedChoices.every((id) => projects.includes(id)))
+      throw new Refused("The owner's visible projects differ from FACTORY_PROJECTS.");
+    if (action === "abort") {
+      await reopen(owner, projects);
+      console.log("Admission is open.");
+      return;
+    }
+  }
+  const { FACTORY_TOKEN: _token, ...settings } = env;
+  const config = await run("docker", ["compose", "config", "--format", "json"], { cwd: "deploy/local", env: settings });
+  const stack = readStack(config.stdout);
+  await waitForUpdate(owner, projects, () => blockers(at, stack, projects), action === "stopped" ? 0 : hour);
+}
+
+if (import.meta.main) {
+  try {
+    await main(process.env);
+  } catch (error) {
+    console.error(error instanceof Refused ? error.message : "Could not verify admission or outstanding work.");
+    process.exitCode = 1;
+  }
+}

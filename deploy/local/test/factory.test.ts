@@ -14,6 +14,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { createServer as httpServer } from "node:http";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -32,6 +33,7 @@ import {
   startLogins,
 } from "../factory.ts";
 import { type Program, type Supervision, supervise } from "../supervisor.ts";
+import { reopen, waitForUpdate } from "../update.ts";
 
 const repository = realpathSync(join(import.meta.dirname, "../../.."));
 const PROJECT = "11111111-aaaa-4111-8111-111111111111";
@@ -760,6 +762,106 @@ test("only the setup gets the owner's login, and the programs agree on what the 
   assert.equal(env("worker").FACTORY_WORKFLOW_BUILD, "build-1");
   assert.equal(env("project setup").FACTORY_WORKFLOW_BUILD, "build-1");
   assert.equal(env("runner").FACTORY_CLAUDE_MODEL, "a-model");
+});
+
+// Why: the first upgrade creates an open policy. Even a brief API start before closing it would admit work.
+test("an update closes all served projects before the API listens and reopens only after the runner", async (t) => {
+  const projects = `${PROJECT},22222222-aaaa-4222-8222-222222222222`;
+  const programs = plan(
+    places(home(t)),
+    readStack(config),
+    machine,
+    { FACTORY_PROJECTS: projects },
+    {
+      stackRuns: true,
+      token: "owner",
+      boardToken: "board",
+      afterUpdate: true,
+    },
+  );
+  const gates = ["close admission", "API", "reopen admission"];
+  for (const name of gates) assert.equal(programs.find((p) => p.name === name)?.env.FACTORY_PROJECTS, projects);
+  const { noted } = await run(t, (log) =>
+    programs.map(({ name, ready, maySitOut }) => {
+      if (name === "worker") return { ...lasting(name, log, "process.exit(75)"), maySitOut: !!maySitOut };
+      if (ready) return lasting(name, log);
+      return step(name, `require("node:fs").appendFileSync(${JSON.stringify(log)}, "${name}\\n")`);
+    }),
+  );
+  assert.ok(noted.indexOf("close admission") >= 0 && noted.indexOf("close admission") < noted.indexOf("start API"));
+  assert.ok(noted.includes("start worker") && !noted.includes("reopen admission"));
+  assert.equal(programs.at(-2)?.name, "runner");
+  assert.equal(programs.at(-1)?.name, "reopen admission");
+});
+
+// Why: a command can take effect even when the reply is lost. A read of just the first project misses the second.
+test("an update drains every project, waits for its items and checks again before stopping", async (t) => {
+  const second = "22222222-aaaa-4222-8222-222222222222";
+  const projects = [PROJECT, second];
+  const closed = new Set<string>();
+  const items: string[] = [];
+  const server = httpServer(async (request, response) => {
+    const projectId = request.url?.split("/")[3] ?? "";
+    if (request.method === "POST") {
+      let body = "";
+      for await (const chunk of request) body += chunk;
+      if (JSON.parse(body).payload.draining) closed.add(projectId);
+      else if (projectId !== second) closed.delete(projectId);
+      response.destroy();
+      return;
+    }
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(
+      JSON.stringify({
+        projectId,
+        mode: "manual",
+        maxOpen: 1,
+        revision: 1,
+        draining: closed.has(projectId),
+        activeItemIds: projectId === second ? items : [],
+      }),
+    );
+  });
+  server.listen(0, "127.0.0.1");
+  t.after(() => server.close());
+  await once(server, "listening");
+  const address = server.address();
+  assert.ok(address && typeof address === "object");
+  const owner = { baseUrl: `http://127.0.0.1:${address.port}`, token: "owner" };
+  const idle = async () => [];
+  await waitForUpdate(owner, projects, idle, 0);
+  assert.deepEqual(closed, new Set(projects));
+
+  items.push("item-waiting");
+  await assert.rejects(waitForUpdate(owner, projects, idle, 0), /timed out.*item-waiting/);
+  assert.deepEqual(closed, new Set(projects));
+  items.pop();
+
+  // Only the first project accepts the reopen command.
+  await assert.rejects(reopen(owner, projects), /remain closed/);
+  assert.deepEqual(closed, new Set(projects));
+
+  // The owner reopens the other project while the update checks for workflows.
+  await assert.rejects(
+    waitForUpdate(
+      owner,
+      projects,
+      async () => {
+        closed.delete(second);
+        return [];
+      },
+      0,
+    ),
+    /is not closed/,
+  );
+});
+
+// Why: even a build without admission can have a pending delivery after its last visible ticket ended.
+test("the first update refuses outstanding work after stopping the old API", async () => {
+  await assert.rejects(
+    waitForUpdate(undefined, [PROJECT], async () => ["pending delivery"], 0),
+    /pending delivery/,
+  );
 });
 
 // Why: someone else may use a stack that already runs. Even an interrupted start of it would take it down.

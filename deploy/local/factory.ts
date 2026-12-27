@@ -140,8 +140,8 @@ export function databaseEnv({ secrets }: Places, stack: Stack) {
 }
 
 /**
- * Everything the factory consists of, in the order in which it starts. `token` is a login of the owner. Only the setup
- * of the project gets it. `boardToken` is another one, for the board alone.
+ * Everything the factory consists of, in the order in which it starts. `token` is a login of the owner. Only setup and
+ * the two update steps get it. `boardToken` is another one, for the board alone.
  */
 export function plan(
   at: Places,
@@ -152,7 +152,13 @@ export function plan(
     stackRuns,
     token,
     boardToken,
-  }: { readonly stackRuns: boolean; readonly token: string; readonly boardToken: string },
+    afterUpdate = false,
+  }: {
+    readonly stackRuns: boolean;
+    readonly token: string;
+    readonly boardToken: string;
+    readonly afterUpdate?: boolean;
+  },
 ): Program[] {
   const { logins, proxy, runner, data } = at;
   const cwd = REPOSITORY;
@@ -162,6 +168,28 @@ export function plan(
   const script = join(REPOSITORY, "deploy/local/stack.sh");
   const mount = (from: string, to: string) => ["--mount", `type=bind,src=${from},dst=${to},readonly`];
   const { projectId, profileId, model, effort, approvalCode, criticalPaths, passthrough } = machine.project;
+  const projects = env.FACTORY_PROJECTS ?? projectId;
+  if (!projects.split(",").some((id) => id.trim() === projectId))
+    throw new Error("FACTORY_PROJECTS must include the project in the project file.");
+  const gate = { ...plain, FACTORY_PROJECTS: projects, FACTORY_TOKEN: token };
+  const close: Program = {
+    name: "close admission",
+    command: [node, "deploy/local/close.ts"],
+    cwd,
+    env: {
+      ...gate,
+      ...database,
+      FACTORY_LOGIN_ROOT: logins,
+      FACTORY_SCANNER: machine.scanner,
+      FACTORY_ACCOUNT_FILE: accountFile(at),
+    },
+  };
+  const reopen: Program = {
+    name: "reopen admission",
+    command: [node, "deploy/local/update.ts", "abort"],
+    cwd,
+    env: { ...gate, ...pick(env, ["FACTORY_PORT"]) },
+  };
   const mode = {
     FACTORY_APPROVAL_CODE: String(approvalCode),
     FACTORY_PASSTHROUGH: passthrough ? projectId : "false",
@@ -215,6 +243,7 @@ export function plan(
       // The first time it copies the repository.
       withinMs: 900_000,
     },
+    ...(afterUpdate ? [close] : []),
     {
       name: "API",
       command: [node, "apps/api/src/main.ts"],
@@ -228,7 +257,7 @@ export function plan(
         FACTORY_LOGIN_ROOT: logins,
         ...database,
         FACTORY_INSTANCE_ID: INSTANCE_ID,
-        FACTORY_PROJECTS: projectId,
+        FACTORY_PROJECTS: projects,
         FACTORY_MCP_PORT: String(own.tools),
         FACTORY_RUNNER_PORT: String(own.runner),
         FACTORY_SCANNER: machine.scanner,
@@ -331,6 +360,8 @@ export function plan(
       // It first checks the Claude program, which can take three minutes.
       withinMs: 300_000,
     },
+    // The supervisor skips the rest of the plan when the worker or runner sits out.
+    ...(afterUpdate ? [reopen] : []),
   ];
 }
 
@@ -791,6 +822,7 @@ export async function up(
   at: Places,
   env: NodeJS.ProcessEnv,
   rehearse: (program: Program) => Program = (program) => program,
+  afterUpdate = false,
 ): Promise<void> {
   const say = (line: string) => console.log(line);
   const own = addresses(env);
@@ -811,7 +843,9 @@ export async function up(
   await save([]);
   try {
     await supervise({
-      programs: plan(at, stack, machine, env, { stackRuns: state === "up", token, boardToken }).map(rehearse),
+      programs: plan(at, stack, machine, env, { stackRuns: state === "up", token, boardToken, afterUpdate }).map(
+        rehearse,
+      ),
       signal: stop.signal,
       report: say,
       running: save,
@@ -819,6 +853,7 @@ export async function up(
         say(
           `\n${without ? `The factory runs without its ${without}, for the reason above` : "The factory runs"}. ` +
             `API: http://${LOOPBACK}:${own.api}. Stop it with Ctrl-C.\n` +
+            (afterUpdate && without ? "New starts remain closed.\n" : "") +
             (off.includes("board")
               ? "The board is off, for the reason above.\n"
               : `Board: ${boardAddress(own)}. A new browser needs a code. Get one with: pnpm factory:board\n`),
@@ -847,11 +882,12 @@ async function boardCode(at: Places, env: NodeJS.ProcessEnv): Promise<string> {
 if (import.meta.main) {
   const [command, ...rest] = process.argv.slice(2);
   try {
-    if (rest.length > 0 || !["up", "secrets", "board"].includes(command ?? ""))
-      throw new Error("Usage: factory.ts up|secrets|board");
+    const afterUpdate = command === "up" && rest.length === 1 && rest[0] === "--after-update";
+    if ((!afterUpdate && rest.length > 0) || !["up", "secrets", "board"].includes(command ?? ""))
+      throw new Error("Usage: factory.ts up [--after-update]|secrets|board");
     if (command === "secrets") console.log(makeSecrets(places()));
     else if (command === "board") console.log(await boardCode(places(), process.env));
-    else await up(places(), process.env);
+    else await up(places(), process.env, undefined, afterUpdate);
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));
     process.exitCode = 1;

@@ -61,7 +61,11 @@ export async function openItems(
     // Before the first login there is nobody who could approve.
     ...(owner
       ? approvalBindings({
-          repositories: approving,
+          repositories: {
+            // Approvals check installation ownership separately from the grant on the served project.
+            resolveScope: (caller, ref) =>
+              ref === "_instance" ? database.resolveScope(caller, ref) : approving.resolveScope(caller, ref),
+          },
           owner,
           approvalCode,
           passthrough: passthrough !== undefined,
