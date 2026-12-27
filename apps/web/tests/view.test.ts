@@ -88,7 +88,7 @@ test("a failed check and a wait that is over keep their own words", () => {
     [failed?.state, failed?.says],
     [
       "needs_you",
-      `A check failed: build. Run it again at the code host by ${clock(LATER)}, or the item ends without a merge.`,
+      `A check failed: build. You can rerun it at the code host by ${clock(LATER)}. If it still fails, the factory may send the change back to the agent. A new commit needs your approval.`,
     ],
   );
   const over = card("checks", "ci_failed:build", EARLIER);

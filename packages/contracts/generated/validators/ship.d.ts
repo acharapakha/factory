@@ -1,4 +1,6 @@
 import type { ErrorObject } from "ajv";
+import type { AutomaticReturn } from "../types/ship/AutomaticReturn.ts";
+import type { AutomaticReturnRequest } from "../types/ship/AutomaticReturnRequest.ts";
 import type { BaseJoin } from "../types/ship/BaseJoin.ts";
 import type { BaseJoinRequest } from "../types/ship/BaseJoinRequest.ts";
 import type { ChangeSummary } from "../types/ship/ChangeSummary.ts";
@@ -17,6 +19,8 @@ interface Validator<T> {
   errors?: ErrorObject[] | null;
 }
 
+export declare const validateAutomaticReturn: Validator<AutomaticReturn>;
+export declare const validateAutomaticReturnRequest: Validator<AutomaticReturnRequest>;
 export declare const validateBaseJoin: Validator<BaseJoin>;
 export declare const validateBaseJoinRequest: Validator<BaseJoinRequest>;
 export declare const validateChangeSummary: Validator<ChangeSummary>;

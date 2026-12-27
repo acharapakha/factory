@@ -8,7 +8,7 @@ import { connect, listen, options, run, token } from "./fixture.ts";
 async function partial(url: string, extra: string) {
   const { hostname, port } = new URL(url);
   const socket = createConnection(Number(port), hostname);
-  socket.setTimeout(500, () => socket.destroy(new Error("gateway left request open")));
+  socket.setTimeout(5000, () => socket.destroy(new Error("gateway left request open")));
   socket.write(`POST /mcp/v1 HTTP/1.1\r\nHost: ${hostname}:${port}\r\nAuthorization: Bearer ${token}\r\n${extra}`);
   let reply = "";
   for await (const chunk of socket) reply += chunk;
@@ -17,8 +17,9 @@ async function partial(url: string, extra: string) {
 }
 
 // Why: an incomplete header block never reaches the ordinary HTTP request listener.
+// The limit runs from the connection on. A shorter one can pass before a busy computer has sent the first bytes.
 test("headers expire even without a complete request", async (t) => {
-  const url = await listen(t, { ...options(), timeouts: { headers: 10 } });
+  const url = await listen(t, { ...options(), timeouts: { headers: 250 } });
   assert.match(await partial(url, "X-Test: "), /"code":"headers_timeout"/);
 });
 

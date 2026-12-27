@@ -1,0 +1,53 @@
+// Run by hand on a known failed head. Never print check names, the extract or upstream errors.
+import { readCheckLog, workerGitHub } from "../apps/worker/src/bindings/check-log.ts";
+import { openScanner } from "../packages/platform/scan/src/index.ts";
+
+async function probe() {
+  const [account, repository, headSha, baseSha, ...providers] = process.argv.slice(2);
+  const [owner, name, extra] = repository?.split("/") ?? [];
+  const { FACTORY_SCANNER, FACTORY_ACCOUNT_FILE } = process.env;
+  if (
+    !account ||
+    !owner ||
+    !name ||
+    extra !== undefined ||
+    !headSha ||
+    !baseSha ||
+    !FACTORY_SCANNER ||
+    !FACTORY_ACCOUNT_FILE
+  )
+    return "Set FACTORY_SCANNER and FACTORY_ACCOUNT_FILE and pass ACCOUNT OWNER/REPO HEAD_SHA BASE_SHA [PROVIDER...]";
+  const scanner = await openScanner({ binaryPath: FACTORY_SCANNER });
+  if (!scanner.ok) return "Scanner unavailable";
+  const repo = { owner, name };
+  const host = workerGitHub(
+    { gh: { hostname: "github.com", account, allowedRepos: [repo] } },
+    scanner.value,
+    FACTORY_ACCOUNT_FILE,
+    providers.length ? providers : ["claude"],
+  );
+  try {
+    const checks = await host.getChecks(repo, headSha);
+    if (!checks.ok || checks.value.overall !== "failed") return "No verified failed checks";
+    const result = await readCheckLog(host, { repo, headSha, baseSha, checks: checks.value, provenanceId: "probe" });
+    if (result.kind === "unavailable") return result.reason;
+    console.log(
+      "Scanned failed step",
+      result.stepNumber,
+      "head attempts",
+      result.head.length,
+      "base job",
+      result.passed.jobId,
+    );
+  } finally {
+    await host.dispose();
+  }
+}
+
+if (import.meta.main) {
+  const failure = await probe().catch(() => "Check read failed");
+  if (failure) {
+    console.error(failure);
+    process.exitCode = 1;
+  }
+}

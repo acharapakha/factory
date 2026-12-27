@@ -78,6 +78,7 @@ import {
   validateIssueApprovalChallenge,
   validateSendBackApproval,
   validateWithdrawApproval,
+  validateWriterTalk,
 } from "../generated/validators/human-desk.js";
 import {
   validateSubmitIntake,
@@ -377,6 +378,18 @@ export function createClient(options: ClientOptions) {
         (result) => result.entryId === entryId && result.memberId === id,
         undefined,
         { schemaId: "urn:factory:human-desk:DeskEvidence:1", attachment: true },
+      );
+    },
+    async getWriterTalk(id: string, call?: CallOptions) {
+      return request(
+        `/v1/projects/${segment(projectId)}/work/${segment(id)}/talk`,
+        "GET",
+        200,
+        validateWriterTalk,
+        call,
+        (result) => result.itemId === id,
+        undefined,
+        { schemaId: "urn:factory:human-desk:WriterTalk:1" },
       );
     },
     async getConversation(id: string, filters: ConversationInput = {}, call?: CallOptions) {

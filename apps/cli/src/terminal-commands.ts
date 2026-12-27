@@ -14,6 +14,7 @@ import { resultVerb } from "./result.ts";
 import type { Review } from "./review-text.ts";
 import { returnsOf, sendBackVerb } from "./send-back.ts";
 import { type Progress, type Reason, type Usage, workText } from "./status-text.ts";
+import { steerVerb, talkVerb } from "./talk.ts";
 import { withdrawVerb } from "./withdraw.ts";
 
 type Commands = ReturnType<typeof createCommands>;
@@ -445,6 +446,8 @@ export function terminalVerbs(commands: Commands): readonly Verb[] {
         return readStatus(commands, project, id);
       },
     },
+    talkVerb(commands),
+    steerVerb(commands),
     stopVerb(commands),
     resumeVerb(commands),
     cancelVerb(commands),

@@ -1,10 +1,14 @@
 // Items over HTTP on PostgreSQL. Run by packages/platform-db/tests/postgres.sh.
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { type TestContext, test } from "node:test";
 import { setTimeout } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
 import {
   type ItemId,
   type TransitionRecordRequest,
@@ -68,6 +72,7 @@ async function setup(t: TestContext, { defaultWorkType = "ticket_without_validat
     import { intakeBindings } from "./src/bindings/intake.ts";
     import { resultBindings } from "./src/bindings/result.ts";
     import { spendBindings } from "./src/bindings/spend.ts";
+    import { talkBindings } from "./src/bindings/talk.ts";
     import { ticketBindings } from "./src/bindings/tickets.ts";
     import { workBindings } from "./src/bindings/work.ts";
     import { clientAuth, itemSource } from "./tests/fixtures/items-service.ts";
@@ -85,16 +90,20 @@ async function setup(t: TestContext, { defaultWorkType = "ticket_without_validat
         if (lines.includes("new pattern")) return {ok:true,value:[{kind:"rule"}]};
         return lines.filter((line) => line === "pause").length === 1
           ? {ok:false,error:{kind:"timeout",limitMs:10}}
-          : {ok:true,value:[]};
+          : {ok:true,value:lines.includes("pattern-hit") ? [{kind:"rule"}] : []};
       }
     }};
-    const server = await startHttp({ host: "127.0.0.1", port: 0, clientAuth: clientAuth(PROJECT), checks }, [
+    const server = await startHttp({
+      host: "127.0.0.1", port: 0, visibleProjects: () => [{ projectId: PROJECT, name: "test" }],
+      clientAuth: clientAuth(PROJECT), checks,
+    }, [
       ...intakeBindings({
         db, servingBuild: "test",
         // Simulate removing this setup before EX-10 returns to the preview binding.
         source: async () => source.asked.has("EX-10") ? undefined : source,
       }),
       ...workBindings(db, "test"),
+      ...talkBindings(db, "test"),
       ...spendBindings(db),
       ...resultBindings(db, { get: async (_, id) => ({ ok: true, value: Buffer.from(results[id] ?? results.original) }) }),
       ...commandBindings(db),
@@ -1481,4 +1490,59 @@ test("release activation cannot overtake a start that checked its release", asyn
   } finally {
     await operator.end();
   }
+});
+
+// A refused remark must leave no receipt or citation. A lost terminal reply must never make a second remark.
+test("only the owner can steer the writer, and the terminal recovers the original receipt", async (t) => {
+  const s = await setup(t, { scan: true });
+  const { itemId, runId } = await startRun(s, "writing", { writing: "b".repeat(40) });
+  const { owner, member } = s;
+  const send = (text: string, client = owner, commandId = "remark") => {
+    assert.ok(validateCommandId(commandId));
+    return client.submitSteer(itemId, {
+      commandId,
+      expectedRevision: "0",
+      schemaId: "urn:factory:work:SubmitSteer:1",
+      payload: { variant: "direct", text, target: { variant: "run", runId }, reviewedThrough: 0 },
+    });
+  };
+  await assert.rejects(send("change", s.unverified), problem("access_denied"));
+  await assert.rejects(member.getWriterTalk(itemId), problem("access_denied"));
+  await assert.rejects(send("protected-command", member), problem("access_denied"));
+  await assert.rejects(
+    send("pause"),
+    (error) => error instanceof ApiError && error.problem.code === "scan_timeout" && error.problem.retryable,
+  );
+  const wrapped = Buffer.from("token-owner").toString("base64").replace(/.{8}/g, "$&\n");
+  for (const text of ["protected-command", "pattern-hit", "token-owner", wrapped]) {
+    await assert.rejects(send(text), problem("quarantined"));
+  }
+  assert.deepEqual(await s.asOwner("select citation_id from public.citations"), []);
+  assert.deepEqual(await owner.getWriterTalk(itemId), { itemId, runId, revision: "0", entries: [] });
+  const root = await mkdtemp(join(tmpdir(), "factory-talk-"));
+  let state = root;
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const cli = (...args: string[]) =>
+    execFileSync(process.execPath, [fileURLToPath(new URL("../../cli/src/main.ts", import.meta.url)), ...args], {
+      encoding: "utf8",
+      stdio: "pipe",
+      env: { FACTORY_STATE_DIR: state, FACTORY_API_URL: s.baseUrl, FACTORY_TOKEN: "token-owner" },
+    });
+  const text = "Keep the old spelling.\x1b[2J";
+  const steer = () => cli("steer", itemId, text, "--command-id", "remark");
+  assert.match(steer(), /Recorded/);
+  assert.match(steer(), /Already recorded/);
+  state = join(root, "fresh");
+  assert.match(steer(), /Already recorded/);
+  const shown = cli("talk", itemId);
+  assert.match(shown, /Keep the old spelling.*Not yet received/);
+  assert.ok(!shown.includes("\x1b"));
+  assert.equal((await owner.getWriterTalk(itemId)).entries.length, 1);
+  await assert.rejects(send("different"), problem("IDEMPOTENCY_CONFLICT"));
+  assert.equal((await send("late", owner, "late")).decline?.code, "stale_revision");
+  assert.throws(() => cli("steer", itemId, "late", "--command-id", "late"), /declined: stale_revision/);
+  await s.asOwner("update public.items_projection set status='delivered' where item_id=$1", [itemId]);
+  assert.match(cli("talk", itemId), /Keep the old spelling.*Not received/);
+  const review = await startRun(s, "reading", { reviews: "a".repeat(40) });
+  assert.equal((await owner.getWriterTalk(review.itemId)).runId, undefined);
 });

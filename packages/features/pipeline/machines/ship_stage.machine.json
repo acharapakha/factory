@@ -250,6 +250,11 @@
     },
     {
       "from": "reassessing",
+      "event": "sent_back",
+      "to": "finding"
+    },
+    {
+      "from": "reassessing",
       "event": "ci_failed",
       "to": "finding"
     },

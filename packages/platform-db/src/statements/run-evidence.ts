@@ -112,7 +112,7 @@ export const itemLabels = declare<[string], C.Labels>(
 );
 
 export interface RunMetadata {
-  readonly role: "validator" | "researcher" | null;
+  readonly role: "lead" | "validator" | "researcher" | null;
   readonly turns: number;
   readonly commit: string | null;
   readonly reviewedHead: string | null;
@@ -136,7 +136,8 @@ export const runMetadata = declare<
    from public.runs r
    left join lateral (
      select case when v.launch_content ? 'review' then 'validator'
-                 when v.launch_content ? 'research' then 'researcher' end as role,
+                 when v.launch_content ? 'research' then 'researcher'
+                 when v.launch_content->>'writer'='true' then 'lead' end as role,
        case when v.launch_content ? 'review' then v.launch_content->'workspace'->>'baseRevision' end as reviewed_head
      from public.visible_launch_content v
      where v.project_id=r.project_id and v.session_id=(
@@ -156,7 +157,7 @@ export const runMetadata = declare<
     if (
       !C.validateItemId(itemId) ||
       (resultRef !== null && !C.validateId(resultRef)) ||
-      (role !== null && role !== "validator" && role !== "researcher")
+      (role !== null && role !== "lead" && role !== "validator" && role !== "researcher")
     )
       throw new Error("Invalid stored run");
     return {

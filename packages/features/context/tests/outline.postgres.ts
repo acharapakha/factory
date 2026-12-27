@@ -173,23 +173,27 @@ test("concurrent completions and replay keep one fact with only the item labels 
   });
 });
 
-test("a result with a stored head names the commit without guessing a role", async (t) => {
-  const project = await openProject(t);
-  const { projectId, context } = project;
-  const run = await startRun(project, "build", { baseRevision: base });
-  const { runId } = run;
-  const move = moves(project, runId);
-  await move("provisioning", { type: "slots_granted" });
-  await move("idle", { type: "sandbox_ready" });
-  const resultRef = await checkpoint(project, move, run, "result", commit);
-  await move("completed", { type: "task_result_submitted" });
-  const call = contextActivities({ context, build: "worker" })["context.recordSummary.v1"];
-  await call({ projectId, runId, outcome: { variant: "completed", runId, resultRef } });
-  assert.equal(
-    (await readLedger(context, 0, 100)).at(-1)?.body.statement,
-    `Run completed in 1 turn. Last recorded commit: ${commit}.`,
-  );
-});
+for (const [who, workspace] of [
+  ["Writer", { writing: base }],
+  ["Run", { baseRevision: base }],
+] as const)
+  test(`a result with a stored head names the commit and calls a ${who} by its launch`, async (t) => {
+    const project = await openProject(t);
+    const { projectId, context } = project;
+    const run = await startRun(project, "build", workspace);
+    const { runId } = run;
+    const move = moves(project, runId);
+    await move("provisioning", { type: "slots_granted" });
+    await move("idle", { type: "sandbox_ready" });
+    const resultRef = await checkpoint(project, move, run, "result", commit);
+    await move("completed", { type: "task_result_submitted" });
+    const call = contextActivities({ context, build: "worker" })["context.recordSummary.v1"];
+    await call({ projectId, runId, outcome: { variant: "completed", runId, resultRef } });
+    assert.equal(
+      (await readLedger(context, 0, 100)).at(-1)?.body.statement,
+      `${who} completed in 1 turn. Last recorded commit: ${commit}.`,
+    );
+  });
 
 test("a superseded run reports only the last committed workspace head", async (t) => {
   const project = await openProject(t);
