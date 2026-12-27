@@ -491,7 +491,16 @@ export async function readTurnSources(ctx: ProjectContext, input: C.BatchRequest
     const remarks = await ownerMail(tx, stored.run);
     const deliveries = await tx.query(mail, logicalTurn.assignmentId, null, fence.runId);
     if (remarks.length || deliveries.length) await requireWriter(tx, fence, stored.run);
-    return { evidence: stored, remarks, deliveries, earlierPasses, sentBack, returns, reviewing };
+    return {
+      evidence: stored,
+      remarks,
+      deliveries,
+      earlierPasses,
+      sentBack,
+      returns,
+      reviewing,
+      delegation: launch.delegation,
+    };
   });
 }
 

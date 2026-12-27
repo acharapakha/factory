@@ -115,16 +115,42 @@ async function inLanes(t: TestContext, race: (lane: Lane, random: Random, i: num
   t.diagnostic([...tally].map(([what, n]) => `${what}: ${n}`).join(", "));
 }
 
+const codeOf = (error: unknown) =>
+  !(error instanceof Error) ? undefined : "type" in error ? error.type : "code" in error ? error.code : undefined;
 /** The answer of a call, or the code of its refusal. An error without a code is a fault of the test or the product. */
 async function attempt<T>(call: Promise<T>) {
   try {
     return { ok: true as const, value: await call };
   } catch (error) {
-    if (!(error instanceof Error)) throw error;
-    const code = "type" in error ? error.type : "code" in error ? error.code : undefined;
+    const code = codeOf(error);
     if (typeof code !== "string") throw error;
     return { ok: false as const, code };
   }
+}
+/** A slow machine can keep a call waiting for a lock too long. It stored nothing then, and the product repeats it. */
+async function repeated<T>(call: () => Promise<T>) {
+  for (let tries = 1; ; tries++)
+    try {
+      return await call();
+    } catch (error) {
+      if (codeOf(error) !== "conflict" || tries === 3) throw error;
+      count("repeated after a conflict");
+    }
+}
+/** The project's calls as the product makes them. */
+function repeating(p: Lane["p"]): Lane["p"] {
+  const { "session.fenceAttempt.v1": fence, "session.reserveTurn.v1": reserve } = p.control;
+  const { "session.abandonTurn.v1": abandon, "session.commitTurn.v1": commit } = p.control;
+  return {
+    ...p,
+    control: {
+      ...p.control,
+      "session.fenceAttempt.v1": (request) => repeated(() => fence(request)),
+      "session.reserveTurn.v1": (request) => repeated(() => reserve(request)),
+      "session.abandonTurn.v1": (request) => repeated(() => abandon(request)),
+      "session.commitTurn.v1": (request) => repeated(() => commit(request)),
+    },
+  };
 }
 function refusedAs(answer: Awaited<ReturnType<typeof attempt>>, ...codes: string[]) {
   assert.ok(!answer.ok, `expected ${codes}, got ${JSON.stringify(answer)}`);
@@ -176,7 +202,8 @@ const cleanups: Record<Variant, readonly TurnAbandonEvent[]> = {
 // refused, the next run of the item must not write beside it, and the one slot of the host must not be lost or doubled.
 test("fence, reserve and abandon race: only the newest attempt writes, and no slot is lost", limit, async (t) => {
   await inLanes(t, async (lane, rng, i) => {
-    const { p, rows } = lane;
+    const { rows } = lane;
+    const p = repeating(lane.p);
     const { control } = p;
     const projectId = p.context.projectId;
     const assignmentId = `assignment-${i}` as LogicalTurn["assignmentId"];
@@ -240,13 +267,13 @@ test("fence, reserve and abandon race: only the newest attempt writes, and no sl
     async function slot(r: Run, fence: Fence) {
       const request = admission(lane, assignmentId, fence, uuid());
       slots.push(request);
-      const answer = await write(r, fence, () => admit(lane, request));
+      const answer = await write(r, fence, () => repeated(() => admit(lane, request)));
       if (!answer.ok) return;
       count(`slot ${answer.value.variant}`);
       assert.ok((await held(lane)) <= 1, "the one slot was granted twice");
       if (answer.value.variant !== "granted") return;
       // The same request again takes no second slot, unless the attempt was replaced meanwhile.
-      const repeat = await write(r, fence, () => admit(lane, request));
+      const repeat = await write(r, fence, () => repeated(() => admit(lane, request)));
       if (repeat.ok) assert.deepEqual(repeat.value, answer.value);
     }
     async function abandon(r: Run, logicalTurn: LogicalTurn, fence: Fence) {
@@ -260,7 +287,7 @@ test("fence, reserve and abandon race: only the newest attempt writes, and no sl
     }
 
     const first = (await bump(old, "new_attempt")) ?? assert.fail();
-    await steps(p, { runId: old.runId, assignmentId }).assemble(first);
+    await repeated(() => steps(p, { runId: old.runId, assignmentId }).assemble(first));
     if (rng.chance(0.5)) await slot(old, first);
     const turn = rng.chance(0.7) ? await take(old, first) : undefined;
 
@@ -279,7 +306,9 @@ test("fence, reserve and abandon race: only the newest attempt writes, and no sl
         const variant = rng.pick<Variant>(["new_attempt", "new_attempt", "stop", "fence", "successor"]);
         const fence = await bump(old, variant);
         if (!fence || variant !== "new_attempt") return;
-        const assembled = await write(old, fence, () => steps(p, { runId: old.runId, assignmentId }).assemble(fence));
+        const assembled = await write(old, fence, () =>
+          repeated(() => steps(p, { runId: old.runId, assignmentId }).assemble(fence)),
+        );
         if (!assembled.ok) return;
         await wait();
         await (rng.chance(0.5) ? take(old, fence) : slot(old, fence));
@@ -287,7 +316,7 @@ test("fence, reserve and abandon race: only the newest attempt writes, and no sl
     // The next run of the same assignment.
     later(async () => {
       const fence = (await bump(next, "new_attempt")) ?? assert.fail();
-      await steps(p, { runId: next.runId, assignmentId }).assemble(fence);
+      await repeated(() => steps(p, { runId: next.runId, assignmentId }).assemble(fence));
       await wait();
       await drained([take(next, fence), slot(next, fence)]);
     });
@@ -372,7 +401,8 @@ async function prepared(p: Project, ids: Parameters<typeof steps>[1] & object, f
 // Why: a worker that timed out and its replacement send the same commit, and the next turn starts meanwhile.
 test("commits of one turn and of the next race: each is stored once, in order, with one answer", limit, async (t) => {
   await inLanes(t, async (lane, rng, i) => {
-    const { p, rows } = lane;
+    const { rows } = lane;
+    const p = repeating(lane.p);
     const { control } = p;
     const projectId = p.context.projectId;
     const ids = {
@@ -381,7 +411,7 @@ test("commits of one turn and of the next race: each is stored once, in order, w
     };
     const { assemble } = steps(p, ids);
     const fence = await control["session.fenceAttempt.v1"](bumpOf(projectId, ids.runId, "new_attempt"));
-    await assemble(fence);
+    await repeated(() => assemble(fence));
     const wait = () => sleep(rng.below(8));
     const calls: Promise<unknown>[] = [];
     /** Starts a call. It is waited for also when the race fails before it asks for the answer. */

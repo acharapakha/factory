@@ -156,12 +156,15 @@ test("the service refuses a chat's login every operation that is not on the list
     if ((await call("chat", operation)).code === "access_denied") refused.push(operation.operationId);
   }
   assert.deepEqual(refused.sort(), [...REFUSED].sort());
-  // Clients offer what is listed, so a chat's list must not name an approval.
+  // Clients offer what is listed, so a chat's list must omit owner commands.
   const listed = async (who: "owner" | "chat") => {
     const project = await call(who, { method: "GET", path: "/v1/projects/p/capabilities" });
     const all = await call(who, { method: "GET", path: "/v1/capabilities" });
     return [...(project.operations ?? []), ...(all.operations ?? [])];
   };
-  assert.ok((await listed("owner")).includes("SubmitApprovalDecision"));
+  for (const operation of ["SubmitApprovalDecision", "ControlProjectLifecycle"]) {
+    assert.ok((await listed("owner")).includes(operation));
+    assert.ok(!(await listed("chat")).includes(operation));
+  }
   assert.deepEqual((await listed("chat")).filter((name) => name !== "GetVersions").sort(), [...ALLOWED].sort());
 });

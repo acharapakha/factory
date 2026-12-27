@@ -37,6 +37,7 @@ export {
 export {
   abandonSetup,
   checkWorkType,
+  lifecycleChange,
   type SetupHost,
   type SetupInput,
   SetupRefused,

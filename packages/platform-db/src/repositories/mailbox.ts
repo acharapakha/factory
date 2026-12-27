@@ -90,6 +90,7 @@ export async function readMailbox(ctx: ProjectContext, input: C.BatchRequest) {
     const [binding] = await tx.query(sql.binding, ...key(logicalTurn));
     const order = binding?.batch.variant === "bound" ? binding.batch.deliveryIds : [];
     const mail = await tx.query(sql.mail, ...key(logicalTurn), fence.runId);
+    const slots = await tx.query(sql.slots, ...key(logicalTurn));
     return {
       pending: mail.filter(({ delivery }) => delivery.state === "pending"),
       bound: order.map(
@@ -97,7 +98,8 @@ export async function readMailbox(ctx: ProjectContext, input: C.BatchRequest) {
           mail.find(({ delivery }) => delivery.deliveryId === id && delivery.state !== "pending") ??
           invalid("a bound delivery is missing"),
       ),
-      staged: (await tx.query(sql.slots, ...key(logicalTurn))).map((row) => row.request),
+      staged: slots.map((row) => row.request),
+      delegation: slots.find((row) => row.tool === "delegate")?.request.requestIdentity,
     };
   });
 }

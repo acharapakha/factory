@@ -1421,7 +1421,7 @@
       "family": "projects",
       "name": "InstanceProjects",
       "major": 1,
-      "digest": "sha256:38883bd7b9d68c5eb355280b0db31793eb75dabe64252a10e8cecfac1c9edbea"
+      "digest": "sha256:d0b8f2591c92d45ad8360155e72d7725c4512f7f049622a5ff477151383a184a"
     },
     "urn:factory:projects:NonProjectOperationId:1": {
       "family": "projects",
@@ -2189,7 +2189,7 @@
       "family": "session",
       "name": "AssemblyRequest",
       "major": 1,
-      "digest": "sha256:37c3e2fe59f76aee29b36416ed659c1e408af3074ffca4bf66bbc48c180d0015"
+      "digest": "sha256:c3b7f62141340d994448b86d143c8e746e3995ab9fa6f57604ad2ffe7046f3a0"
     },
     "urn:factory:session:AttemptRequest:1": {
       "family": "session",
@@ -2249,7 +2249,7 @@
       "family": "session",
       "name": "LaunchContent",
       "major": 1,
-      "digest": "sha256:59dcc274c42716d192e2f566a71d6672ecb2bbe0ff2d2b887aa20f26397472e7"
+      "digest": "sha256:155c2b1f29e6b4504041f9cfce5961896f8e99af728804e6fc15bc9a65abbff5"
     },
     "urn:factory:session:MailboxWakeup:1": {
       "family": "session",
@@ -2321,7 +2321,7 @@
       "family": "session",
       "name": "RunStart",
       "major": 1,
-      "digest": "sha256:5b596674778c145907f72bc5e0acee111d8603684d9e23eae76b88f63cce9955"
+      "digest": "sha256:c33ea0ff5117b31bc23ab710e5980d9f70cc6b273033772f2652242d2b9150e0"
     },
     "urn:factory:session:RunTransitionReceipt:1": {
       "family": "session",
@@ -5178,7 +5178,7 @@
       "callers": ["pipeline.WorkItemWorkflow"],
       "receivers": [],
       "input": "urn:factory:session:RunStart:1",
-      "inputDigest": "sha256:5b596674778c145907f72bc5e0acee111d8603684d9e23eae76b88f63cce9955",
+      "inputDigest": "sha256:c33ea0ff5117b31bc23ab710e5980d9f70cc6b273033772f2652242d2b9150e0",
       "output": ["urn:factory:session:RunOutcome:1"],
       "outputDigests": {
         "urn:factory:session:RunOutcome:1": "sha256:71d3dfcca533c52bab4f3c9af4132c7c1dcedf7a803f7023243369d2c35f8ec1"
@@ -5476,7 +5476,7 @@
       "callers": ["session.RunWorkflow"],
       "receivers": [],
       "input": "urn:factory:session:AssemblyRequest:1",
-      "inputDigest": "sha256:37c3e2fe59f76aee29b36416ed659c1e408af3074ffca4bf66bbc48c180d0015",
+      "inputDigest": "sha256:c3b7f62141340d994448b86d143c8e746e3995ab9fa6f57604ad2ffe7046f3a0",
       "output": ["urn:factory:session:AssemblyReceipt:1", "urn:factory:session:AssemblyRefusal:1"],
       "outputDigests": {
         "urn:factory:session:AssemblyReceipt:1": "sha256:38b065e0e967731220732da2f8cf0b99e342ffee57349b4acc4ac5a2816f32e4",
@@ -7503,7 +7503,7 @@
       ],
       "status": 200,
       "outputSchemaId": "urn:factory:projects:InstanceProjects:1",
-      "outputDigest": "sha256:38883bd7b9d68c5eb355280b0db31793eb75dabe64252a10e8cecfac1c9edbea"
+      "outputDigest": "sha256:d0b8f2591c92d45ad8360155e72d7725c4512f7f049622a5ff477151383a184a"
     },
     {
       "operationId": "ListLeases",
@@ -8197,6 +8197,8 @@
     "context-item-bound",
     "context-labels-retained",
     "correction-chain",
+    "delegation-run-bound",
+    "delegation-workspace",
     "delivery-disposition",
     "delivery-state",
     "desk-action-precondition",

@@ -329,7 +329,7 @@ test("a decision that is commented out, overruled or answered in advance needs t
       "if (!projectIds.length) projectIds.push(projectId)",
     ],
     ["apps/api/src/bindings/items.ts", "!served().some((id) => id === ref)", "false"],
-    ["deploy/local/launch.ts", "served = selected.map((p) => p.projectId)", "served = []"],
+    ["deploy/local/launch.ts", "served = readable.map((p) => p.projectId)", "served = []"],
     ["deploy/local/launch.ts", "FACTORY_BOOT_ID: bootId", "FACTORY_BOOT_ID: undefined"],
     ["deploy/local/addition-effects.ts", "compatible(next);", ""],
     ["deploy/local/addition-effects.ts", "if (confirmed && added.admit(", "if (added.admit("],

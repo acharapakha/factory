@@ -20,6 +20,7 @@ import {
   requestKey,
   requestPaths,
   store,
+  storeControl,
 } from "../../../apps/api/src/bindings/project-requests.ts";
 import { digestBytes } from "../../../packages/contracts/src/digest.ts";
 import { validateProjectId } from "../../../packages/contracts/src/index.ts";
@@ -197,6 +198,47 @@ function fixture(t: TestContext) {
     },
   };
 }
+
+test("the same hold and queue cover project commands and additions", async (t) => {
+  const { boot, effects, folder, request, trace, put, hold } = fixture(t);
+  const input = {
+    projectId,
+    bootId: projectId,
+    instanceId,
+    channel: "cli",
+    commandId: "stop",
+    expectedRevision: "2",
+    variant: "suspend",
+  } as const;
+  const file = await storeControl(folder, input);
+  assert.ok(file);
+  assert.equal(await storeControl(folder, input), file);
+  assert.equal(await storeControl(folder, { ...input, variant: "resume" }), "conflict");
+  await request();
+  const queue = boot();
+  effects.control = async (control) => {
+    assert.deepEqual(control, input);
+    trace.push(control.variant);
+    put(hold, JSON.stringify({ kind: "backup", since }));
+    assert.partialDeepStrictEqual(queue.status(), { open: false, busy: true });
+  };
+  chmodSync(file, 0o644);
+  put(hold, JSON.stringify({ kind: "backup", since }));
+  await queue.poll();
+  assert.deepEqual(trace, []);
+  rmSync(hold);
+  // A file that others may read is ignored.
+  await queue.poll();
+  assert.equal(trace[0], "find docs");
+  trace.length = 0;
+  chmodSync(file, 0o600);
+  await Promise.all([queue.poll(), queue.poll()]);
+  assert.deepEqual(trace, ["suspend"]);
+  assert.partialDeepStrictEqual(queue.status(), { open: false, busy: false });
+  rmSync(hold);
+  await queue.poll();
+  assert.deepEqual(trace, ["suspend"]);
+});
 
 const commit = ["place commit", "record", "publish starting", "start fresh", "publish ready"];
 const creation = ["checkSet", "setup", "inventory", ...commit];

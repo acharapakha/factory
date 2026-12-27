@@ -133,10 +133,96 @@ export function additionEffects({
     return project;
   }
 
+  async function startPair(project: LocalProject, signal: AbortSignal): Promise<"ready" | "stopped" | "down"> {
+    const { projectId } = project;
+    if (!(await unchanged())) {
+      say(`Project ${project.label} is set up, but the checkout changed. Start the factory again to serve it.`);
+      return "down";
+    }
+    const result = await programs.start(projectId, added.pair(project));
+    if (result.is === "stopped") return "stopped";
+    if (result.is === "ready") {
+      const confirmed = await added.confirmed(projectId, signal);
+      if (signal.aborted) return "stopped";
+      if (confirmed && added.admit(project, { ready: result.lines })) {
+        say(`Project ${project.label} is ready: ${projectId}`);
+        return "ready";
+      }
+      await programs.end(projectId);
+    }
+    say(`Project ${project.label} is set up, but its programs don't run. The next start of the factory tries again.`);
+    return "down";
+  }
+
+  async function saveProjects(projectId?: string) {
+    const known = added.known();
+    const served = new Set<string>(added.active().map((p) => p.projectId));
+    // A project that this start knew and doesn't serve had no successful setup.
+    if (projectId && !known.some((p) => p.projectId === projectId)) served.add(projectId);
+    try {
+      for (const project of known) project.checkFile();
+      const all = await read();
+      const project = all.find((p) => p.projectId === projectId);
+      if (projectId && project) read_.set(projectId, project);
+      await record(
+        all,
+        all.filter((p) => served.has(p.projectId)),
+      );
+    } catch (error) {
+      say(
+        `Warning: The project set was not recorded. Run up again before using resume. ${error instanceof Error ? error.message : ""}`,
+      );
+    }
+  }
+
   const effects: AdditionEffects = {
+    async control(input, file, signal, again) {
+      const { projectId } = input;
+      const project = added.served().find((p) => p.projectId === projectId);
+      if (!project || input.bootId !== added.bootId || signal.aborted) return;
+      // The operator must finish before the launcher touches the pair. Even a failed child may have committed.
+      if (!again) {
+        try {
+          if (input.variant === "resume") added.checkResume(project);
+          await sameBuild();
+        } catch {
+          say(`Check the project files and restart the factory before changing project ${projectId}.`);
+          return;
+        }
+        const job = jobs.control(project, file, added.bootId);
+        await programs.start(`control-${projectId}`, [rehearse(job)]);
+        if (signal.aborted) return;
+      }
+      const state = (await stored(signal)).get(projectId)?.lifecycle;
+      if (signal.aborted) return;
+      if (state === "suspended") {
+        try {
+          added.pause(projectId);
+        } finally {
+          await programs.end(projectId);
+        }
+      } else if (state === "active" && input.variant === "resume") {
+        if (added.idle(projectId)) {
+          added.resume(projectId);
+          try {
+            // A full start skipped setup while suspended. Refresh the installed release before starting its worker.
+            project.checkFile();
+            if (added.needsSetup(projectId)) {
+              if ((await step(projectId, jobs.setup(project))) === "stopped") return;
+              added.setUp(projectId);
+            }
+            await startPair(project, signal);
+          } catch {
+            say(`Project ${projectId} is active but down. The next full start tries again.`);
+          }
+        }
+        added.publish();
+      } else return;
+      if (!signal.aborted) await saveProjects();
+    },
     async find({ request, projectId }) {
       const paths = requestPaths(folder, requestKey(request));
-      const [first] = added.served();
+      const [first] = added.active();
       try {
         if (!first) throw new Error("No project is served.");
         // Setup would refuse a file that changed since this start, and the copy would be of other rules.
@@ -227,26 +313,7 @@ export function additionEffects({
       return "created";
     },
 
-    async record({ projectId }) {
-      const known = added.known();
-      const served = new Set<string>(added.served().map((p) => p.projectId));
-      // A project that this start knew and doesn't serve had no successful setup.
-      if (!known.some((p) => p.projectId === projectId)) served.add(projectId);
-      try {
-        for (const project of known) project.checkFile();
-        const all = await read();
-        const project = all.find((p) => p.projectId === projectId);
-        if (project) read_.set(projectId, project);
-        await record(
-          all,
-          all.filter((p) => served.has(p.projectId)),
-        );
-      } catch (error) {
-        say(
-          `Warning: The new project was not recorded. Run up again before using resume. ${error instanceof Error ? error.message : ""}`,
-        );
-      }
-    },
+    record: ({ projectId }) => saveProjects(projectId),
 
     async publish(work, state) {
       if (state === "starting") added.serve(await projectOf(work, true));
@@ -265,24 +332,7 @@ export function additionEffects({
         say(`The API confirmed no program checks for project ${request.name}, so its programs were ended.`);
         return "down";
       }
-      const project = await projectOf(work, true);
-      if (!(await unchanged())) {
-        say(`Project ${request.name} is set up, but the checkout changed. Start the factory again to serve it.`);
-        return "down";
-      }
-      const result = await programs.start(projectId, added.pair(project));
-      if (result.is === "stopped") return "stopped";
-      if (result.is === "ready") {
-        const confirmed = await added.confirmed(projectId, signal);
-        if (signal.aborted) return "stopped";
-        if (confirmed && added.admit(project, { ready: result.lines })) {
-          say(`Project ${request.name} is ready: ${projectId}`);
-          return "ready";
-        }
-        await programs.end(projectId);
-      }
-      say(`Project ${request.name} is set up, but its programs don't run. The next start of the factory tries again.`);
-      return "down";
+      return startPair(await projectOf(work, true), signal);
     },
   };
   return effects;
