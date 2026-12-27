@@ -3,7 +3,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { describe, test } from "node:test";
 import { type ActivityHandler, implementActivity, type ProjectId } from "@acharapakha/factory-contracts";
 import type { ActivityName } from "@acharapakha/factory-contracts/temporal";
-import { ApplicationFailure, type Connection, WorkflowUpdateFailedError } from "@temporalio/client";
+import { ApplicationFailure, Connection, NamespaceNotFoundError, WorkflowUpdateFailedError } from "@temporalio/client";
 import { parse } from "yaml";
 import {
   type ActivityContext,
@@ -17,6 +17,7 @@ import {
   DispatchContractError,
   type DispatchIntent,
   dispatchSink,
+  inspectTemporal,
   type ManagedWorker,
   outboxSink,
   RouteMismatchError,
@@ -235,6 +236,7 @@ function recordingConnection(answer: (call: Call) => unknown = () => ({ runId: "
   const connection = {
     workflowService,
     ensureConnected: async () => {},
+    close: async () => {},
     withAbortSignal: async (signal: AbortSignal, fn: () => Promise<unknown>) => {
       abort = signal;
       return fn().finally(() => {
@@ -862,10 +864,11 @@ const notFound = (details: readonly unknown[] = []) =>
 /** One length-delimited protobuf field. */
 const field = (number: number, value: string | Buffer) =>
   Buffer.concat([Buffer.from([number * 8 + 2, Buffer.byteLength(value)]), Buffer.from(value)]);
-const missingNamespace = () => {
+const missingNamespaceDetail = (name = itemRoute.namespace) => {
   const type = "type.googleapis.com/temporal.api.errordetails.v1.NamespaceNotFoundFailure";
-  return notFound([field(3, Buffer.concat([field(1, type), field(2, field(1, "gone"))]))]);
+  return field(3, Buffer.concat([field(1, type), field(2, field(1, name))]));
 };
+const missingNamespace = () => notFound([missingNamespaceDetail()]);
 const failing = (code: number) =>
   Object.assign(new Error("failure"), { code, details: "", metadata: { get: () => [] } });
 
@@ -896,21 +899,27 @@ test("a signal to a missing namespace does not say that its workflow is missing"
     payload: cancelled(P1, "s1"),
   };
   const answers = [];
-  for (const error of [notFound(), missingNamespace()]) {
+  for (const error of [
+    notFound(),
+    notFound([field(3, field(1, "type.googleapis.com/temporal.api.errordetails.v1.NotFoundFailure"))]),
+    missingNamespace(),
+    notFound([field(2, "unknown")]),
+    new NamespaceNotFoundError("other"),
+  ]) {
     const { connection } = recordingConnection(() => {
       throw error;
     });
     answers.push(await outboxSink(clientFor(connection, P1)).dispatch(row));
   }
-  assert.deepEqual(answers, ["target_not_found", "target_rejected"]);
+  assert.deepEqual(answers, ["target_not_found", "target_not_found", ...Array(3).fill("target_rejected")]);
 });
 
-const described = (status: number) => ({
+const described = (status: number, length = 1) => ({
   workflowExecutionInfo: {
     execution: { workflowId: "wi/i1", runId: "last" },
     type: { name: "WorkItemWorkflow" },
     status,
-    historyLength: { toNumber: () => 1 },
+    historyLength: { toNumber: () => length },
     startTime: {},
   },
 });
@@ -939,31 +948,95 @@ test("only a closed or a missing workflow is confirmed as gone", async () => {
     await assert.rejects(ask(failed(error)));
 });
 
+// Why: an open item needs no proof of closure and its history may be large or inaccessible.
+test("an open outbox inspection makes just one Describe call", async () => {
+  const { connection, calls } = recordingConnection(() => described(1));
+  assert.deepEqual(await outboxSink(clientFor(connection, P1)).inspect({ kind: "work_item", itemId: "i1" }), {
+    state: "open",
+  });
+  assert.deepEqual(
+    calls.map((call) => call.method),
+    ["describeWorkflowExecution"],
+  );
+});
+
+const startedChild = (workflowId: string) => ({
+  childWorkflowExecutionStartedEventAttributes: { workflowExecution: { workflowId } },
+});
+const startEvent = (continuedExecutionRunId?: string) => ({
+  workflowExecutionStartedEventAttributes: { continuedExecutionRunId },
+});
+const continued = { workflowExecutionContinuedAsNewEventAttributes: { newExecutionRunId: "last" } };
+
 // Why: a run that was started a moment ago is in no table yet, and it goes on when its item's workflow is terminated.
 test("a closed item names every run that it started, also before it continued as new", async () => {
-  const started = (workflowId: string) => ({
-    childWorkflowExecutionStartedEventAttributes: { workflowExecution: { workflowId } },
-  });
   const { connection } = recordingConnection(({ method, request }) => {
-    if (method === "describeWorkflowExecution") return described(5);
-    const execution = JSON.stringify(request.execution);
-    if (execution.includes("oldest")) throw notFound();
-    const first = execution.includes("earlier");
+    if (method === "describeWorkflowExecution") return described(5, 3);
+    const first = valueAt(request, "execution.runId") === "earlier";
     return {
       history: {
-        events: [
-          { workflowExecutionStartedEventAttributes: { continuedExecutionRunId: first ? "oldest" : "earlier" } },
-          started(first ? "run/one" : "run/two"),
-          started("hs/one"),
-        ],
+        events: first
+          ? [startEvent(), startedChild("run/one"), continued]
+          : [startEvent("earlier"), startedChild("run/two"), startedChild("hs/one")],
       },
     };
   });
-  // The oldest part has passed its retention, so what it started was recorded long ago.
   assert.deepEqual(await outboxSink(clientFor(connection, P1)).inspect({ kind: "work_item", itemId: "i1" }), {
     state: "closed",
     runs: ["two", "one"],
   });
+});
+
+// The first retained start bounds the missing run's close time, even if the latest run just started.
+const day = 86_400;
+const timestamp = (seconds: number) => ({ seconds: { toNumber: () => seconds } });
+function inspectWithGap(retentionDays?: number) {
+  const { connection } = recordingConnection(({ method, request }) => {
+    if (method === "describeWorkflowExecution") return described(5);
+    if (method === "describeNamespace") {
+      if (retentionDays === undefined) return {};
+      return { config: { workflowExecutionRetentionTtl: timestamp(retentionDays * day) } };
+    }
+    const run = valueAt(request, "execution.runId");
+    if (run === "missing") throw notFound();
+    const now = Math.floor(Date.now() / 1000);
+    const events =
+      run === "earlier"
+        ? [{ ...startEvent("missing"), eventTime: timestamp(now - 2 * day) }, startedChild("run/known"), continued]
+        : [{ ...startEvent("earlier"), eventTime: timestamp(now) }];
+    return { history: { events } };
+  });
+  return outboxSink(clientFor(connection, P1)).inspect({ kind: "work_item", itemId: "i1" });
+}
+
+test("cancel can use the retained runs after a predecessor expires", async () => {
+  assert.deepEqual(await inspectWithGap(1), { state: "closed", runs: ["known"] });
+});
+
+test("cancel cannot rely on a gap inside namespace retention", async () => {
+  await assert.rejects(inspectWithGap(3), /Incomplete item history/);
+});
+
+test("cancel cannot assume expiry when retention is unreadable or zero", async () => {
+  await assert.rejects(inspectWithGap(), /Incomplete item history/);
+  await assert.rejects(inspectWithGap(0), /Incomplete item history/);
+});
+
+// Why: a child absent from the database can be discovered only from the item's history.
+test("the outbox refuses truncated history or a missing predecessor of unknown age", async () => {
+  for (const gap of ["latest", "earlier", "missing"]) {
+    const { connection } = recordingConnection(({ method, request }) => {
+      if (method === "describeWorkflowExecution") return described(5, 2);
+      if (method === "describeNamespace") return { config: { workflowExecutionRetentionTtl: timestamp(day) } };
+      if (gap === "latest") return { history: { events: [startEvent()] } };
+      if (valueAt(request, "execution.runId") === "earlier") {
+        if (gap === "missing") throw notFound();
+        return { history: { events: [startEvent()] } };
+      }
+      return { history: { events: [startEvent("earlier"), startedChild("run/known")] } };
+    });
+    await assert.rejects(outboxSink(clientFor(connection, P1)).inspect({ kind: "work_item", itemId: "i1" }), /history/);
+  }
 });
 
 // All RPCs for one attempt share its remaining time, including reconciliation.
@@ -1034,4 +1107,261 @@ test("an untyped failed Update is refused without disclosing its type", async ()
     }),
     "target_rejected",
   );
+});
+
+describe("inspection", () => {
+  const execution = (workflowId: string, runId: string, name: string, taskQueue = "control") => ({
+    execution: { workflowId, runId },
+    type: { name },
+    taskQueue,
+  });
+
+  const registered = { namespaceInfo: { state: 1 } };
+  const request = { projectId: P1, routes: [itemRoute] };
+  const registeredPage = (method: string) => (method === "describeNamespace" ? registered : {});
+
+  // Why: a missing predecessor must remain visible alongside the children we did find.
+  test("inspection names the unavailable predecessor for open and closed workflows", async (t) => {
+    for (const status of [1, 5]) {
+      const { connection } = recordingConnection(({ method, request }) => {
+        if (method === "describeWorkflowExecution") return described(status, 2);
+        if (method !== "getWorkflowExecutionHistory") return registeredPage(method);
+        if (valueAt(request, "execution.runId") === "earlier") throw notFound();
+        return { history: { events: [startEvent("earlier"), startedChild("run/known")] } };
+      });
+      t.mock.method(Connection, "connect", async () => connection);
+      const [report] = await inspectTemporal("test", [request]);
+      assert.equal(report?.state, "incomplete");
+      const presence = report.workflows[0]?.presence;
+      assert.equal(presence?.state, status === 1 ? "open" : "closed");
+      assert.deepEqual(presence.started, ["run/known"]);
+      assert.equal(presence.missingPredecessor, "earlier");
+    }
+  });
+
+  // Why: an open workflow can grow after Describe, but no read can omit the events already counted.
+  test("inspection refuses missing, corrupt, truncated or cyclic history", async (t) => {
+    for (const fault of ["missing", "corrupt", "short", "cycle", "gap", "child"]) {
+      let reads = 0;
+      const { connection } = recordingConnection(({ method }) => {
+        if (method === "describeWorkflowExecution") return described(1, 2);
+        if (method !== "getWorkflowExecutionHistory") return registeredPage(method);
+        if (++reads > 1 || fault === "missing") throw notFound();
+        if (fault === "gap") return { history: { events: [startEvent(), { eventId: { toNumber: () => 3 } }] } };
+        if (fault === "child") return { history: { events: [startEvent(), startedChild("")] } };
+        if (fault === "corrupt") return { history: { events: [{}, {}] } };
+        return { history: { events: fault === "short" ? [startEvent()] : [startEvent("last"), continued] } };
+      });
+      t.mock.method(Connection, "connect", async () => connection);
+      const [report] = await inspectTemporal("test", [request]);
+      assert.equal(report?.state, "incomplete", fault);
+      assert.deepEqual(report.failed, itemRoute);
+      assert.equal(reads, 1);
+    }
+  });
+
+  // Why: NOT_FOUND alone or a failure naming a different namespace cannot prove this one absent.
+  test("only a single typed failure for the requested namespace proves it is missing", async (t) => {
+    const detail = missingNamespaceDetail();
+    for (const error of [
+      new NamespaceNotFoundError("other"),
+      notFound([missingNamespaceDetail("other")]),
+      notFound([field(2, "errordetails.v1.NamespaceNotFound")]),
+      notFound([Buffer.concat([detail, missingNamespaceDetail("other")])]),
+      notFound([Buffer.concat([Buffer.from([8, 7]), detail])]),
+      notFound([Buffer.concat([Buffer.from([24]), detail.subarray(1)])]),
+      notFound([Buffer.concat([Buffer.from([26, detail.length - 1]), detail.subarray(2)])]),
+      notFound([detail, detail]),
+      notFound(),
+      failing(14),
+      null,
+      { namespaceInfo: { state: 2 } },
+    ]) {
+      const { connection } = recordingConnection(() => {
+        if (error instanceof Error) throw error;
+        return error;
+      });
+      t.mock.method(Connection, "connect", async () => connection);
+      const [report] = await inspectTemporal("test", [request]);
+      assert.equal(report?.state, "incomplete");
+      assert.equal(report.failed, "namespace");
+    }
+  });
+
+  // Why: a later unreadable page must preserve earlier differences and the pages already seen.
+  test("inspection keeps earlier results when page two fails, repeats a token or repeats an execution", async (t) => {
+    for (const fault of ["failure", "token", "duplicate"]) {
+      let pages = 0;
+      const { connection } = recordingConnection(({ method, request }) => {
+        if (method === "describeNamespace") return registered;
+        if (request.namespace === itemRoute.namespace) {
+          if (method === "describeWorkflowExecution") throw notFound();
+          return {};
+        }
+        if (++pages === 2 && fault === "failure") throw failing(14);
+        return {
+          executions: [execution("wi/item", fault === "duplicate" ? "1" : String(pages), "WorkItemWorkflow")],
+          nextPageToken: pages === 1 || (pages === 2 && fault === "token") ? new Uint8Array([9]) : undefined,
+        };
+      });
+      t.mock.method(Connection, "connect", async () => connection);
+      const [first, second] = await inspectTemporal("test", [request, { projectId: P2 }]);
+      assert.equal(first?.state, "registered");
+      assert.deepEqual(first.workflows[0]?.presence, { state: "missing" });
+      assert.equal(second?.state, "incomplete", fault);
+      assert.equal(second.failed, "running");
+      assert.equal(second.running[0]?.runId, "1");
+      assert.equal(pages, 2);
+    }
+  });
+
+  // Why: losing the namespace after one exact read must preserve that observation.
+  test("inspection retains exact reads when the namespace disappears", async (t) => {
+    const { connection } = recordingConnection(({ method, request }) => {
+      if (method !== "describeWorkflowExecution") return registeredPage(method);
+      if (valueAt(request, "execution.workflowId") === itemRoute.workflowId) throw notFound();
+      throw missingNamespace();
+    });
+    t.mock.method(Connection, "connect", async () => connection);
+    const [report] = await inspectTemporal("test", [{ projectId: P1, routes: [itemRoute, stepRoute] }]);
+    assert.equal(report?.state, "incomplete");
+    assert.deepEqual(report.failed, stepRoute);
+    assert.deepEqual(report.workflows[0]?.presence, { state: "missing" });
+  });
+
+  // Why: idle maintenance checks must include every page, even for unfamiliar workflow types.
+  test("inspection reads all pages of running workflows", async (t) => {
+    const token1 = new Uint8Array([1, 2]);
+    const token2 = new Uint8Array([3]);
+    const paginated = recordingConnection(({ method, request }) => {
+      if (method === "describeNamespace") return registered;
+      assert.equal(method, "listWorkflowExecutions");
+      assert.equal(request.namespace, `proj-${P1}`);
+      assert.equal(request.query, 'ExecutionStatus = "Running"');
+      assert.equal(request.pageSize, 2);
+      const token =
+        request.nextPageToken instanceof Uint8Array ? Buffer.from(request.nextPageToken).toString("hex") : "";
+      if (token === "")
+        return {
+          executions: [
+            execution("wi/i1", "exec-i1", "WorkItemWorkflow"),
+            execution("run/r1", "exec-r1", "session.RunWorkflow.v1"),
+          ],
+          nextPageToken: token1,
+        };
+      if (token === "0102")
+        return {
+          executions: [
+            execution("hs/s1", "exec-s1", "humanDesk.HumanStepWorkflow.v1"),
+            execution(`reconciler/${P2}`, "exec-foreign", "UnknownWorkflow"),
+          ],
+          nextPageToken: token2,
+        };
+      assert.equal(token, "03");
+      return {
+        executions: [execution("custom-job", "exec-custom", "CustomWorkflow", "other")],
+        nextPageToken: new Uint8Array(0),
+      };
+    });
+
+    t.mock.method(Connection, "connect", async () => paginated.connection);
+    for (const badSize of [0, -1, 1.5, Number.NaN]) {
+      await assert.rejects(inspectTemporal("test", [{ projectId: P1 }], { pageSize: badSize }), RouteMismatchError);
+    }
+    assert.equal(paginated.calls.length, 0);
+
+    const [report] = await inspectTemporal("test", [{ projectId: P1 }], { pageSize: 2 });
+    assert.equal(report?.state, "registered");
+    const { running } = report;
+    assert.equal(paginated.calls.length, 4);
+    const listed = (
+      workflowId: string,
+      runId: string,
+      type: string,
+      target: { readonly kind: string; readonly id: string } | null,
+      taskQueue = "control",
+    ) => ({ workflowId, runId, type, taskQueue, target });
+    assert.deepEqual(running, [
+      listed("wi/i1", "exec-i1", "WorkItemWorkflow", { kind: "work_item", id: "i1" }),
+      listed("run/r1", "exec-r1", "session.RunWorkflow.v1", { kind: "run", id: "r1" }),
+      listed("hs/s1", "exec-s1", "humanDesk.HumanStepWorkflow.v1", { kind: "human_step", id: "s1" }),
+      listed(`reconciler/${P2}`, "exec-foreign", "UnknownWorkflow", null),
+      listed("custom-job", "exec-custom", "CustomWorkflow", null, "other"),
+    ]);
+
+    const incomplete = recordingConnection(({ method }) =>
+      method === "describeNamespace"
+        ? registered
+        : {
+            executions: [{ execution: { workflowId: "wi/i1" }, type: { name: "WorkItemWorkflow" } }],
+            nextPageToken: new Uint8Array(0),
+          },
+    );
+    t.mock.method(Connection, "connect", async () => incomplete.connection);
+    assert.equal((await inspectTemporal("test", [request]))[0]?.state, "incomplete");
+  });
+
+  // Why: a caller can edit a stored route while inspection connects. Every RPC must still read the checked route.
+  test("inspectTemporal snapshots stored routes and uses only read RPCs under the shared limit", async (t) => {
+    const limit = { signal: new AbortController().signal, deadline: Date.now() + 60_000 };
+    const live = recordingConnection(({ method }) => {
+      if (method === "describeWorkflowExecution") return described(1);
+      if (method === "getWorkflowExecutionHistory")
+        return { history: { events: [startEvent(), startedChild("run/r1")] } };
+      return registeredPage(method);
+    });
+    t.mock.method(Connection, "connect", async () => live.connection);
+    const stored = { ...itemRoute };
+    const pending = inspectTemporal("test", [{ projectId: P1, routes: [stored, itemRoute] }], { limit });
+    stored.workflowId = "wi/changed";
+    const [report] = await pending;
+    assert.equal(report?.state, "registered");
+    assert.ok(Object.isFrozen(report.workflows[0]?.route));
+    assert.deepEqual(
+      report.workflows.map(({ route, target }) => ({ route, target })),
+      [{ route: itemRoute, target: { kind: "work_item", id: "i1" } }],
+    );
+    assert.deepEqual(
+      live.calls.map(({ method }) => method),
+      ["describeNamespace", "listWorkflowExecutions", "describeWorkflowExecution", "getWorkflowExecutionHistory"],
+    );
+    for (const call of live.calls.slice(2))
+      assert.equal(valueAt(call.request, "execution.workflowId"), itemRoute.workflowId);
+    for (const call of live.calls) {
+      assert.equal(call.abort, limit.signal, call.method);
+      assert.equal(call.deadline, limit.deadline, call.method);
+    }
+  });
+
+  // Why: local recovery and backup callers pass only an address; bad inputs and expired limits must fail before opening a socket.
+  test("inspectTemporal validates all requests and limits before connecting", async () => {
+    for (const bad of [
+      () => inspectTemporal("test", [{ projectId: "bad/id" as ProjectId }]),
+      () => inspectTemporal("test", [{ projectId: P1, routes: [{ ...itemRoute, taskQueue: "run.h1" }] }]),
+      () => inspectTemporal("test", [{ projectId: P1, routes: [{ ...itemRoute, workflowId: "plain" }] }]),
+      () => inspectTemporal("", [{ projectId: P1 }]),
+      () => inspectTemporal("   ", [{ projectId: P1 }]),
+      () => inspectTemporal("127.0.0.1:1", [{ projectId: P1 }, { projectId: P2, routes: [itemRoute] }]),
+      () => inspectTemporal("127.0.0.1:1", [{ projectId: P1 }], { pageSize: -1 }),
+      () => inspectTemporal("127.0.0.1:1", [{ projectId: P1 }], { timeoutMs: 0 }),
+    ]) {
+      await assert.rejects(bad(), RouteMismatchError);
+    }
+
+    const aborted = new AbortController();
+    aborted.abort();
+    await assert.rejects(
+      inspectTemporal("127.0.0.1:1", [{ projectId: P1 }], {
+        limit: { signal: aborted.signal, deadline: Date.now() + 5_000 },
+      }),
+      { name: "AbortError" },
+    );
+
+    await assert.rejects(
+      inspectTemporal("127.0.0.1:1", [{ projectId: P1 }], {
+        limit: { signal: new AbortController().signal, deadline: Date.now() - 1 },
+      }),
+      /deadline exceeded before connecting/,
+    );
+  });
 });

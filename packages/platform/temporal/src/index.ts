@@ -1,9 +1,14 @@
 export {
   type ClientForOptions,
+  type ClosedWorkflowStatus,
   clientFor,
+  type DeliveryLimit,
+  type OpenWorkflowStatus,
   type ProjectTemporalClient,
+  type RunningWorkflow,
   type StartedWorkflow,
   type UpdateOutcome,
+  type WorkflowDetails,
 } from "./client.ts";
 export { connectProject } from "./connect.ts";
 export { DEPLOYMENT_NAME } from "./deployment.ts";
@@ -14,6 +19,13 @@ export {
   type DispatchSink,
   dispatchSink,
 } from "./dispatch.ts";
+export {
+  type InspectedWorkflow,
+  inspectTemporal,
+  type ProjectInspectionRequest,
+  type ProjectTemporalInspection,
+  type TemporalInspectionOptions,
+} from "./inspection.ts";
 export { type EnsureNamespaceOptions, ensureProjectNamespace } from "./namespace.ts";
 export { outboxSink } from "./outbox.ts";
 export { type ContractKind, type ContractPlaces, contractPlaces, type StartName } from "./places.ts";
