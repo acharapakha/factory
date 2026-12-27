@@ -88,6 +88,10 @@ export async function blockers(at: Places, stack: Stack, served: readonly string
   const { stdout } = await run(process.execPath, ["apps/migrate/src/main.ts", "inventory"], {
     env: databaseEnv(at, stack),
     ...limits,
+  }).catch(() => {
+    throw new Refused(
+      "The installed build's inventory command failed. A build without it must first update to one that has it.",
+    );
   });
   const { state, projects }: { state: string; projects: Project[] } = JSON.parse(stdout);
   if (state !== "complete" || !served.every((id) => projects.some((p) => p.projectId === id)))
