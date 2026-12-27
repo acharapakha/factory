@@ -6512,3 +6512,105 @@ test("a failed usage detail insert rolls back the counts and concurrent retries 
   const other = await openProject(t);
   assert.deepEqual(await other.asOwner("select * from public.turn_usage_detail"), []);
 });
+
+// A repeated intake must not multiply usage, and an item can be waiting for its first transition.
+test("project spend reads numbered starts and isolated usage without ticket or launch text", async (t) => {
+  const project = await openProject(t);
+  const { projectId, context, asOwner } = project;
+  const { itemId, runId, logicalTurn, fence } = await startRun(project, "first", { model: "pinned" });
+  await startRun(await openProject(t), "first", { model: "other" });
+  const unlinked = await startRun(project, "unlinked");
+  const ticket = { identifier: "key", title: "private title", objective: { text: "private objective" } };
+  for (const [id, number, item] of [
+    ["one", 1, itemId],
+    ["duplicate", null, itemId],
+    ["two", 2, "item-next"],
+  ])
+    await asOwner(
+      `insert into public.intakes values ($1,$2,'tracker','source',$3,$4,'task','{}',$5,null,null,clock_timestamp())`,
+      [projectId, id, number, item, JSON.stringify(ticket)],
+    );
+  await asOwner("insert into public.turn_usage values ($1,$2,$3,$4,20,10,5)", [
+    projectId,
+    runId,
+    fence.generation,
+    logicalTurn.logicalTurnSeq,
+  ]);
+  const rows = await session.readTogether(context, (read) => read.projectSpendRows());
+  const identity = { connectorId: "tracker", sourceObjectId: "source", ticketIdentifier: "key" };
+  assert.equal(rows.projectId, projectId);
+  assert.deepEqual(
+    rows.starts.map((s) => [s.itemId, s.ticket]),
+    [
+      [itemId, { ...identity, tryNumber: 1 }],
+      ["item-next", { ...identity, tryNumber: 2 }],
+      [unlinked.itemId, null],
+    ],
+  );
+  assert.equal(rows.attempts.length, 2);
+  assert.deepEqual(rows.attempts[0], {
+    itemId,
+    runId,
+    generation: fence.generation,
+    turn: logicalTurn.logicalTurnSeq,
+    provider: "local",
+    model: "pinned",
+    counts: { newInputTokens: 20, cachedInputTokens: 10, outputTokens: 5 },
+    receivedAt: null,
+    decidedAt: null,
+    pending: false,
+  });
+  assert.doesNotMatch(JSON.stringify(rows), /private|rules|objective|effort|provenance/);
+});
+
+// A late report replaces a gap in the next snapshot. Refusals still pin the last spend settings.
+test("project spend distinguishes live, replaced and unlaunched attempts and pins the last decision", async (t) => {
+  const project = await openProject(t);
+  const { context, asOwner } = project;
+  const run = await startRun(project, "allowed");
+  await startRun(project, "stopped", { item: "allowed" });
+  await startRun(project, "refused", { item: "allowed" });
+  await startRun(project, "before");
+  await asOwner(`update public.settings_snapshots set snapshot=jsonb_set(snapshot,'{values,spend.warn_thresholds}',
+    case machine_id when 'machine-refused' then '[0.8]'::jsonb else '[0.5]'::jsonb end)`);
+  await asOwner(`update public.settings_snapshots set snapshot=jsonb_set(snapshot,'{resolvedAt}','"2026-03-03T00:00:00Z"')
+    where machine_id='machine-before'`);
+  await asOwner(`insert into public.turn_meter
+    select t.project_id,t.run_id,t.generation,t.attempt_id,t.logical_turn_seq,a.snapshot_id,
+      case t.run_id when 'run-refused' then '2026-02-02' else '2026-02-01 00:30+01' end::timestamptz,
+      case t.run_id when 'run-refused' then 'spend_limit' else 'allow' end, t.run_id='run-stopped'
+    from public.turns t join public.session_assemblies a using(project_id,run_id) where t.run_id<>'run-before'`);
+  const readRows = () => session.readTogether(context, (read) => read.projectSpendRows());
+  const rows = await readRows();
+  assert.deepEqual(
+    rows.starts.map((s) => s.settings?.warnThresholds),
+    [[0.8], [0.5]],
+  );
+  assert.deepEqual(
+    rows.attempts.map((a) => [a.runId, a.pending, a.decidedAt]),
+    [
+      [run.runId, true, "2026-01-31T23:30:00.000Z"],
+      ["run-before", true, null],
+    ],
+  );
+  await run.replace();
+  const counts = { newInputTokens: 7, cachedInputTokens: 8, outputTokens: 9, cacheWriteTokens: 4 };
+  await session.readTogether(context, async (read) => {
+    const before = await read.projectSpendRows();
+    assert.equal(before.attempts[0]?.pending, false);
+    assert.equal(before.attempts[0]?.counts, null);
+    await project.asOwner("insert into public.turn_usage values ($1,$2,$3,$4,7,8,9)", [
+      project.projectId,
+      run.runId,
+      run.fence.generation,
+      run.logicalTurn.logicalTurnSeq,
+    ]);
+    await asOwner(`insert into public.turn_usage_detail
+      select project_id,run_id,generation,logical_turn_seq,4,'2026-02-02T00:00:00Z' from public.turn_usage`);
+    assert.deepEqual(await read.projectSpendRows(), before);
+  });
+  const [late] = (await readRows()).attempts;
+  assert.deepEqual(late?.counts, counts);
+  assert.equal(late?.receivedAt, "2026-02-02T00:00:00.000Z");
+  assert.equal(late?.decidedAt, "2026-01-31T23:30:00.000Z");
+});

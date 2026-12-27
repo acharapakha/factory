@@ -96,13 +96,13 @@ test("an alias or mismatched provider is unpriced but counts toward token limits
   }
 });
 
-test("legacy counts contribute an ordinary-input approximation and leave money admission unknown", () => {
+test("without a split all new input may be cache writes, and the bound counts toward a money limit", () => {
   const usage = price(opus, { ...counts, cacheWriteTokens: null });
-  assertCost(usage, 348_000_000n);
-  assert.equal(usage.approximate, true);
-  assert.equal(usage.atMost, false);
-  assert.equal(assessLimit(sumUsage([usage]), { cap: usd("1"), warnThresholds: [] }).state, "unknown");
-  assert.equal(assessLimit(usage, { cap: tokens(65_001), warnThresholds: [] }).state, "below");
+  assertCost(usage, 388_000_000n);
+  assert.equal(usage.atMost, true);
+  assert.equal(assessLimit(usage, { cap: usd("0.388"), warnThresholds: [] }).state, "reached");
+  assert.equal(assessLimit(usage, { cap: usd("0.39"), warnThresholds: [] }).state, "below");
+  assert.equal(price(opus, { ...counts, newInputTokens: 0, cacheWriteTokens: null }).atMost, false);
 });
 
 test("group sums round once and preserve gaps and upper bounds", () => {

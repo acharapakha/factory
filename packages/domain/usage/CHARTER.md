@@ -13,15 +13,16 @@ Estimates the USD list price of reported usage. The caller supplies the pinned p
 
 ## Boundary
 
-- **Owns** the dated price list, per-attempt estimates, exact sums, display rounding and limit comparisons.
-- Callers own usage capture, storage, grouping, admission decisions and presentation.
+- **Owns** the dated price list, per-attempt estimates, project and ticket grouping, exact sums, display rounding and limit comparisons.
+- Callers own usage capture, storage, admission decisions and presentation.
 - May import contract types.
 
 ## Interface
 
 - `findModelPrice` matches the exact provider and model. Unlisted pairs are unpriced.
-- `priceAttempt` subtracts writes from new input and charges cache reads separately. Missing or invalid counts leave a gap. A legacy report without a write count uses the fresh-input rate for all new input and is marked approximate.
-- `sumUsage` combines attempts or group totals. It carries the count of missing reports and unpriced attempts, and propagates the upper-bound and approximation flags. An upper-bound component bounds the priced subtotal when all its components are exact or upper bounds. Unpriced or approximate components prevent a complete money-cap assessment.
+- `priceAttempt` subtracts writes from new input and charges cache reads separately. Missing or invalid counts leave a gap. Without a split it prices all new input at the higher write rate and marks a nonzero bound as `atMost`.
+- `sumUsage` combines attempts or group totals. It carries the count of missing reports and unpriced attempts, and propagates the upper-bound flag on the priced subtotal.
+- `rollupSpend` groups one project's rows by connector and source object, keeping each start and its limit separate. Unlinked items contribute to the project. UTC months follow admission, then receipt, then unknown. Pending and missing attempts stay separate from legacy turns with gaps. Both supported ticket types use their 500,000-token soft limit when the cap is off.
 - `formatUsd` rounds the sum half up to two decimals for display.
 - `assessLimit` uses the enabled USD or token cap, or the caller's soft token budget when the cap is off. It compares unrounded amounts, including upper bounds, and returns all distinct crossed positive warning fractions, including equality. A limit that the known part already reaches is reached. Below it, missing counts make the assessment unknown. An unpriced model with valid counts can still be assessed against a token limit. A caller admitting new work must also check the proposed model when the money cap is on.
 
