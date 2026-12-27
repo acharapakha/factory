@@ -176,12 +176,15 @@ function describe(
         ]
       : []),
   ]);
+  const afterRed = mark.mark?.hits[0]?.rule === "changed_after_red_check";
   // Text from outside comes first. However long it is, it can't push what would really happen out of sight.
   const before = [
+    ...(afterRed ? ["CHANGED AFTER A RED CHECK", ...hitLines(mark, quoted)] : []),
     ...(joined ? joinLines(joined, op.baseBranch, quoted) : []),
-    ...(mark.state === "critical"
-      ? ["MAKE A CRITICAL CHANGE. Nobody but you should approve it:", ...hitLines(mark, quoted), "It would also:"]
+    ...(mark.state === "critical" && !afterRed
+      ? ["MAKE A CRITICAL CHANGE. Nobody but you should approve it:", ...hitLines(mark, quoted)]
       : []),
+    ...(mark.state === "critical" ? ["It would also:"] : []),
     ...(named.length > 0
       ? [
           "PUBLISH THE TICKET'S CODE OR ADDRESS. Everyone who can read the repository could then read it, also after a later correction. It is in:",

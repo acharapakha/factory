@@ -416,6 +416,8 @@ export type { UpdateMachineSettings } from "./types/settings/UpdateMachineSettin
 export type { UpdateProjectSettings } from "./types/settings/UpdateProjectSettings.ts";
 export type { UpdateUserSettings } from "./types/settings/UpdateUserSettings.ts";
 export type { VerifySettingsChallenge } from "./types/settings/VerifySettingsChallenge.ts";
+export type { AutomaticReturn } from "./types/ship/AutomaticReturn.ts";
+export type { AutomaticReturnRequest } from "./types/ship/AutomaticReturnRequest.ts";
 export type { BaseJoin } from "./types/ship/BaseJoin.ts";
 export type { BaseJoinRequest } from "./types/ship/BaseJoinRequest.ts";
 export type { ChangeSummary } from "./types/ship/ChangeSummary.ts";
@@ -975,6 +977,8 @@ export {
   validateUpdateUserSettings,
 } from "./validators/settings-write.js";
 export {
+  validateAutomaticReturn,
+  validateAutomaticReturnRequest,
   validateBaseJoin,
   validateBaseJoinRequest,
   validateChangeSummary,

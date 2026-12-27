@@ -125,12 +125,12 @@ for (const [scenario, told] of [
   ],
   [
     "red-wait",
-    "A check on the pull request failed: unit_test, ci-ok.\nNext: somebody has to run the failed check again at the code host. The factory waits until 2099-01-02 05:04 UTC for a new run to begin. Without one, nothing is merged and the item ends. The change is merged when all checks are green.\n  End the item now: node apps/cli/src/main.ts cancel item-1 --revision rev-4\n",
+    "A check on the pull request failed: unit_test, ci-ok.\nNext: you can rerun the check at the code host. The factory waits until 2099-01-02 05:04 UTC for a new run to begin. If the check still fails, the factory may send the change back to the agent. A new commit needs your approval.\n  End the item now: node apps/cli/src/main.ts cancel item-1 --revision rev-4\n",
   ],
   // The end after a failure and the end of the whole wait come from different moments, an hour or more apart.
   [
     "red-between",
-    "A check on the pull request failed: unit_test.\nNext: somebody has to run the failed check again at the code host. The factory waits until 2099-01-02 05:04 UTC",
+    "A check on the pull request failed: unit_test.\nNext: you can rerun the check at the code host. The factory waits until 2099-01-02 05:04 UTC",
   ],
   [
     "host-wait",

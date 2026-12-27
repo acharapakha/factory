@@ -4,6 +4,7 @@ import { alive } from "./alive.ts";
 import { assess } from "./assess.ts";
 import type { GateHost } from "./bind.ts";
 import { planShip } from "./plan.ts";
+import { type CiReturns, returnCi } from "./return-ci.ts";
 import type { ShipStore } from "./types.ts";
 
 /** Tells the app which changed files need their texts in the gate's facts. */
@@ -11,10 +12,11 @@ export { contentMatters } from "@acharapakha/factory-domain/policy";
 export type { GateHost } from "./bind.ts";
 export { clashReason, type JoinedChange, type JoinOutcome, joinedMirrors, lastJoin } from "./join.ts";
 export { takenBack } from "./mark.ts";
+export type { CiReturns } from "./return-ci.ts";
 export { acceptedLookup, type ShipResolver, shipStore } from "./store.ts";
 export type { AssessmentRecord, MergeSnapshot, ShipSnapshot, ShipSource, ShipStore } from "./types.ts";
 
-export function shipActivities(store: ShipStore, host: GateHost) {
+export function shipActivities(store: ShipStore, host: GateHost, ci?: CiReturns) {
   return registerActivities([
     implementActivity("gate.planShip.v1", async (input) => {
       if (input.acceptedRevisionRef !== undefined)
@@ -24,5 +26,8 @@ export function shipActivities(store: ShipStore, host: GateHost) {
     implementActivity("gate.joinBase.v1", async (input) => alive(() => store.join(input))),
     implementActivity("gate.assess.v1", (input) => assess(store, host, input)),
     implementActivity("gate.recordAccepted.v1", (input) => accept(store, input)),
+    implementActivity("gate.returnCi.v1", async (input) =>
+      ci ? returnCi(ci, input) : { variant: "ineligible" as const, reason: "ci_evidence_unsupported" as const },
+    ),
   ]);
 }

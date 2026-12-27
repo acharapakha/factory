@@ -30,8 +30,9 @@ export interface WorkerConfig {
   /** The runner's data folder on this machine. The worker reads it and writes only to the file store in it. */
   readonly dataRoot: string;
   readonly image: string;
-  /** The program that looks for secrets in a change that was joined with its target branch. */
+  /** The program that checks joined changes and failed check logs for secrets. */
   readonly scanner: string;
+  readonly accountFile: string;
   /** Paths whose change always waits for the owner. They can only add to the rules. */
   readonly criticalPaths: readonly string[];
   /** Whether an approval by a program with its own login counts. */
@@ -87,6 +88,7 @@ export function parseWorkerConfig(env: Env): WorkerConfig {
     dataRoot: folder("FACTORY_DATA_ROOT"),
     image: setting("FACTORY_SANDBOX_IMAGE"),
     scanner: folder("FACTORY_SCANNER"),
+    accountFile: folder("FACTORY_ACCOUNT_FILE"),
     criticalPaths: pathList(env.FACTORY_CRITICAL_PATHS),
     passthrough: programsMayApprove(env, projectId),
     database: {

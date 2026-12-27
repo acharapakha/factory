@@ -25,7 +25,7 @@ const programMayApprove = ({ kind }: Pick<ApprovalScope, "kind">, { state }: Mar
  */
 export const programMay = async (read: Reads, stored: StoredApproval): Promise<boolean> =>
   programMayApprove(stored.state.scope, await markOf(read, stored)) &&
-  (await read.sentBack(stored.waiter.itemId)).length === 0;
+  (await read.returns(stored.waiter.itemId)).length === 0;
 
 /** A program takes back only what it approved itself. */
 export const programMayWithdraw = ({ actor }: ClientPrincipal, approver: ActorRef | null): boolean =>

@@ -174,8 +174,24 @@ const hit = (rule: string, reason: string, subjects: readonly string[]): Critica
     : [{ rule, reason, subjects: subjects.slice(0, SUBJECT_LIMIT), subjectCount: subjects.length }];
 
 /** What the files of a change say. `criticalPaths` can only add. */
-export const criticalChange = (files: readonly ChangedFile[], criticalPaths: readonly string[] = []): CriticalHit[] =>
-  RULES.flatMap(({ rule, reason, find }) => hit(rule, reason, find(files, criticalPaths)));
+export function criticalChange(
+  files: readonly ChangedFile[],
+  criticalPaths: readonly string[] = [],
+  afterRed?: { readonly headRevision: string; readonly paths: readonly string[] },
+): CriticalHit[] {
+  const hits = RULES.flatMap(({ rule, reason, find }) => hit(rule, reason, find(files, criticalPaths)));
+  // Even an empty commit or a return to the original tree needs the owner's decision.
+  if (afterRed) {
+    const { headRevision, paths } = afterRed;
+    hits.unshift({
+      rule: "changed_after_red_check",
+      reason: `Only you can approve this change. Checks first failed on ${headRevision}. Changed paths: ${paths.length}.`,
+      subjects: paths.toSorted().slice(0, SUBJECT_LIMIT),
+      subjectCount: paths.length,
+    });
+  }
+  return hits;
+}
 
 export interface CriticalGateFacts {
   readonly findings: GateAssessment["findings"];

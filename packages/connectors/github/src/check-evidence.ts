@@ -8,18 +8,24 @@ import {
   GIT_OBJECT_ID,
   hasFailed,
 } from "@acharapakha/factory-ports/code-host";
-import { isPositiveInt, matchesUrl, type ReadSession } from "./facts.ts";
+import { isCheckConclusion, isPositiveInt, matchesUrl, type ReadSession } from "./facts.ts";
 import { readCheckpoint, record, type stepLog } from "./http.ts";
+
+type ProtectedValues = readonly (string | { readonly email: string })[];
 
 /** Its presence turns the reader on. */
 export interface CheckLogs {
   /** Strings match exactly. Mark addresses for case-insensitive matching. */
-  protectedValues(): readonly (string | { readonly email: string })[];
-  clean(bytes: Uint8Array): Promise<boolean>;
+  protectedValues(): ProtectedValues | Promise<ProtectedValues>;
+  clean(bytes: Uint8Array, signal: AbortSignal): Promise<boolean>;
 }
 
 type Read = CheckEvidenceReader["readCheckEvidence"];
 type Row = Record<string, unknown> & { id: number };
+type Observation = CheckExecution & { readonly name: string; readonly conclusion: string };
+export type ObserveAttempts = (head: readonly Observation[], base: readonly Observation[]) => void;
+export type GitHubEvidence = CheckEvidence & { readonly publicVisibility?: true };
+export type Reading = GitHubEvidence & { readonly attempts?: Parameters<ObserveAttempts> };
 
 async function list(session: ReadSession, path: string, field: "workflow_runs" | "jobs", sha: string) {
   const pages = await session.getPages(`${session.repoUrl}/actions/${path}per_page=100`);
@@ -93,47 +99,51 @@ function unique<T>(rows: readonly T[] | undefined) {
   if (rows?.length === 1) return rows[0];
 }
 
-/** Bind the check to one execution. Job IDs and check-run IDs need not be the same. */
+/** A partial rerun can omit this job. Only a complete, verified search can establish absence (null). */
 async function execution(
   session: ReadSession,
   cache: Map<string, Row[]>,
   run: Row | undefined,
   entry: CheckEntry,
   sha: string,
-  head: boolean,
+  before?: number,
 ) {
   if (run?.status !== "completed" || !isPositiveInt(entry.appId)) return;
   const { workflow_id: workflowId, id: runId, run_attempt: latestAttempt, check_suite_id: suiteId } = run;
   if (!isPositiveInt(workflowId) || !isPositiveInt(latestAttempt) || !isPositiveInt(suiteId)) return;
   let job: Row | undefined;
-  let attempt = latestAttempt;
+  let attempt = before === undefined ? latestAttempt : before - 1;
   for (; attempt >= 1; attempt--) {
     const pathToJobs = `runs/${runId}/attempts/${attempt}/jobs?`;
     const jobs = cache.get(pathToJobs) ?? (await list(session, pathToJobs, "jobs", sha));
-    if (!jobs) return;
+    if (
+      !jobs ||
+      jobs.some(
+        (j) =>
+          j.run_id !== runId ||
+          j.run_attempt !== attempt ||
+          !matchesUrl(j.run_url, session.repoUrl, `/actions/runs/${runId}`) ||
+          typeof j.name !== "string",
+      )
+    )
+      return;
     cache.set(pathToJobs, jobs);
     const matches = jobs.filter((j) => j.name === entry.name);
     if (matches.length > 1) return;
     job = matches[0];
     if (job) break;
   }
+  if (!job) return null;
   if (
-    !job ||
-    job.run_id !== runId ||
-    job.run_attempt !== attempt ||
     job.status !== "completed" ||
-    !matchesUrl(job.run_url, session.repoUrl, `/actions/runs/${runId}`) ||
+    !isCheckConclusion(job.conclusion) ||
+    job.conclusion === "pending" ||
     typeof job.check_run_url !== "string"
   )
     return;
   const checkRunId = Number(job.check_run_url.split("/").at(-1));
   const path = `/check-runs/${checkRunId}`;
-  if (
-    !isPositiveInt(checkRunId) ||
-    !matchesUrl(job.check_run_url, session.repoUrl, path) ||
-    (head && (entry.checkRunId !== checkRunId || job.conclusion !== "failure"))
-  )
-    return;
+  if (!isPositiveInt(checkRunId) || !matchesUrl(job.check_run_url, session.repoUrl, path)) return;
   const result = await session.get(session.repoUrl + path);
   if (!result.ok) return;
   const check = result.value.body;
@@ -161,7 +171,7 @@ async function execution(
     checkRunId,
     appId: entry.appId,
   };
-  return { identity, job };
+  return { identity, job, conclusion: job.conclusion };
 }
 
 function failedStep(job: Row) {
@@ -227,7 +237,9 @@ export async function readEvidence(
   { headSha, baseSha, checks }: Parameters<Read>[0],
   logs: CheckLogs,
   download: (jobId: number, step: number) => ReturnType<typeof stepLog>,
-): Promise<CheckEvidence> {
+  includeAttempts: boolean,
+  signal: AbortSignal,
+): Promise<Reading> {
   const unknown = { kind: "unavailable", reason: "identity_unknown" } as const;
   if (
     !GIT_OBJECT_ID.test(headSha) ||
@@ -258,19 +270,20 @@ export async function readEvidence(
   const failedSuiteIds = new Set<unknown>(failures.map((entry) => entry.suiteId));
   if (checks.failedSuites?.some(({ id }) => !replaced.has(id) && !failedSuiteIds.has(id))) return unknown;
   if (head.some((r) => r.conclusion === "failure" && !failedSuiteIds.has(r.check_suite_id))) return unknown;
-  const verified: { entry: CheckEntry; failed: CheckExecution; job: Row }[] = [];
+  const verified: { entry: CheckEntry; run: Row; failed: CheckExecution; job: Row }[] = [];
   const identities = new Set<string>();
   const checkIds = new Set<number>();
   const cache = new Map<string, Row[]>();
   for (const entry of failures) {
     const run = unique(head.filter((r) => r.check_suite_id === entry.suiteId));
-    const failed = await execution(session, cache, run, entry, headSha, true);
-    if (!failed) return unknown;
+    if (!run) return unknown;
+    const failed = await execution(session, cache, run, entry, headSha);
+    if (!failed || failed.identity.checkRunId !== entry.checkRunId || failed.conclusion !== "failure") return unknown;
     const identity = JSON.stringify([failed.identity.workflowId, entry.name]);
     if (identities.has(identity) || checkIds.has(failed.identity.checkRunId)) return unknown;
     identities.add(identity);
     checkIds.add(failed.identity.checkRunId);
-    verified.push({ entry, failed: failed.identity, job: failed.job });
+    verified.push({ entry, run, failed: failed.identity, job: failed.job });
   }
   verified.sort(
     (a, b) =>
@@ -287,7 +300,7 @@ export async function readEvidence(
   const base = await runs(session, baseSha);
   const run = unique(base?.filter((r) => r.workflow_id === failed.workflowId && !superseded(r, base)));
   if (head.some((r) => r.id === run?.id)) return { kind: "unavailable", reason: "base_unknown" };
-  const previous = await execution(session, cache, run, entry, baseSha, false);
+  const previous = await execution(session, cache, run, entry, baseSha);
   if (
     previous &&
     (previous.identity.jobId === failed.jobId ||
@@ -295,11 +308,27 @@ export async function readEvidence(
       previous.identity.suiteId === failed.suiteId)
   )
     return { kind: "unavailable", reason: "base_unknown" };
-  if (previous?.job.conclusion !== "success")
+  if (previous?.conclusion !== "success")
     return {
       kind: "unavailable",
-      reason: previous?.job.conclusion === "failure" ? "base_failed" : "base_unknown",
+      reason: previous?.conclusion === "failure" ? "base_failed" : "base_unknown",
     };
+  const observations: Observation[] = [{ ...failed, name: entry.name, conclusion: "failure" }];
+  if (includeAttempts) {
+    const jobIds = new Set(verified.map(({ failed }) => failed.jobId));
+    jobIds.add(previous.identity.jobId);
+    checkIds.add(previous.identity.checkRunId);
+    let before = failed.attempt;
+    while (before > 1) {
+      const earlier = await execution(session, cache, first.run, entry, headSha, before);
+      if (earlier === null) break;
+      if (!earlier || jobIds.has(earlier.identity.jobId) || checkIds.has(earlier.identity.checkRunId)) return unknown;
+      jobIds.add(earlier.identity.jobId);
+      checkIds.add(earlier.identity.checkRunId);
+      observations.push({ ...earlier.identity, name: entry.name, conclusion: earlier.conclusion });
+      before = earlier.identity.attempt;
+    }
+  }
   const log = await download(failed.jobId, step.number);
   if (!log?.raw.length) return { kind: "unavailable", reason: "log_unavailable" };
   const { raw, withheld } = log;
@@ -315,9 +344,9 @@ export async function readEvidence(
     readCheckpoint();
     const values = [
       ...withheld,
-      ...logs
-        .protectedValues()
-        .map((value) => (typeof value === "string" ? value : { asciiCaseInsensitive: value.email })),
+      ...(await logs.protectedValues()).map((value) =>
+        typeof value === "string" ? value : { asciiCaseInsensitive: value.email },
+      ),
     ];
     const cleaned = Buffer.from(text);
     const names = Buffer.from([entry.name, step.name, ...others].join("\n"));
@@ -326,10 +355,17 @@ export async function readEvidence(
       const exact = scanExact(bytes, values);
       if (!exact.ok || exact.value.length) return blocked;
       readCheckpoint();
-      if ((await logs.clean(bytes)) !== true) return blocked;
+      if ((await logs.clean(bytes, signal)) !== true) return blocked;
     }
   } catch {
     return blocked;
   }
-  return { kind: "available", failed, passed: previous.identity, stepNumber: step.number, extract };
+  return {
+    kind: "available",
+    failed,
+    passed: previous.identity,
+    stepNumber: step.number,
+    extract,
+    attempts: [observations, [{ ...previous.identity, name: entry.name, conclusion: "success" }]],
+  };
 }

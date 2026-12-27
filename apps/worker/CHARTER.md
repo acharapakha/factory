@@ -56,12 +56,15 @@ Owns the process of the control worker: its settings, its connections, and the b
 | `FACTORY_HOST_ID`                                                        | This machine, as the runner names it. Each release profile needs a pool on this machine                                             |
 | `FACTORY_INSTANCE_ID`, `FACTORY_WORKFLOW_BUILD`, `FACTORY_SANDBOX_IMAGE` | As the project was set up. Another build or image is refused                                                                        |
 | `FACTORY_CRITICAL_PATHS`                                                 | A JSON list of path patterns whose change always waits for the owner. Default none                                                  |
-| `FACTORY_SCANNER`                                                        | The program that looks for secrets in a joined change, as the runner has it                                                         |
+| `FACTORY_SCANNER`                                                        | The runner's program for checking joined changes and failed check logs for secrets                                                  |
+| `FACTORY_ACCOUNT_FILE`                                                   | The runner's private file of provider addresses, required for scanning failed check logs                                            |
 | `FACTORY_PASSTHROUGH`                                                    | `false` (the default) or the ID of the worker's project. With `false` an approval that a program gave no longer lets a step be sent |
 | `FACTORY_APPROVAL_CODE`                                                  | Must be `false` when `FACTORY_PASSTHROUGH` names the project                                                                        |
 
 - `src/bindings/service.ts` puts everything together. `serve(config, report, outside)` takes another code host for a test on this machine.
 - `src/bindings/activities.ts` lists the control activities, and every activity the workflows call on this queue. **While a called activity has no entry, the worker refuses to start** and names it, because its caller would wait for ever. `tests/activities.test.ts` compares the list with the features' charters. Human steps and migrations are answered with a final refusal.
+- `src/bindings/check-log.ts` binds the scanner to GitHub on github.com. Each read needs the private addresses for all providers in the release. A failed scan or unreadable file withholds the extract. A finding is always untrusted and is sensitive unless both the broker and the fresh read prove the repository public.
+- `src/bindings/ci-return.ts` matches the denied merge to the completed writer before reading the log and again under lock. Only the scanned extract goes in the project file store. The desk registers it with its labels when the return commits.
 - `src/bindings/shipping.ts` tells the ship gate and the broker about a change. All of it comes from storage, and from the mirror that the runner sealed.
 - `src/bindings/relay.ts` delivers what the other programs stored. Nobody listens for wakes: every reader asks again after a while.
 - `src/bindings/workflows.ts` lists the feature workflows and is the entry of the one workflow bundle.
@@ -79,7 +82,8 @@ After a worker was killed, what it was doing is given to the next one a minute l
 ## Limits of this version
 
 - One project with one repository on GitHub, through the installed `gh`.
-- An item is shipped once. A branch `factory/<item ID>` that is already there stops it.
+- An existing branch `factory/<item ID>` stops shipping unless a stored automatic return proves the push and pull request. The next change must build on that commit and update the same pull request under its previous text digest.
+- An automatic return can resume only the writer's own commit on the original base. The worker refuses a joined commit. If the target branch moves after an automatic return, the worker stops before making another join.
 - The pull request's title is the subject of the first commit that has one, and its text is the commit messages in a code block and one sentence. The broker binds both to the approval, and an approved item keeps them when an update words them anew. The repository may be public and the ticket is not, so nothing else is said. The agent's commits are pushed as they are. **Limit:** what the host does by a commit message itself, such as closing an issue at the merge, it still does. The agent is told to keep the ticket out of them. Before the approval, the worker reads every commit message, file name and added line of the range from the checked mirror and looks for the ticket's exact code and the tracker's ID, which every address of the ticket contains. The result is part of what the approval covers. Nothing is refused for it: the card tells the owner. **Limit:** other words of the ticket, an encoded code and the commits' author names are not searched.
 - No setting names the required checks. The merge needs every check to be green, and at least one.
 - Nobody says who belongs to the project or which runners are closed, so the broker takes neither as safe.
