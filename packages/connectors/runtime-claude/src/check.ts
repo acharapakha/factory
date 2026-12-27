@@ -4,20 +4,30 @@
 // the `@file` route, because the program may behave differently for an account.
 
 import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { CredentialIsolationEvidence, SessionProbeResult } from "@acharapakha/factory-contracts";
-import { RuntimeFault, type SessionProfile } from "@acharapakha/factory-ports/worker-runtime";
+import {
+  type Command,
+  type Environment,
+  exitCode,
+  HostProblem,
+  isFields,
+  isUnknownFrame,
+  launch,
+  OutputProblem,
+  privateFolder,
+  readLines,
+  removeFolder,
+} from "@acharapakha/factory-platform/host-program";
+import type { SessionProfile } from "@acharapakha/factory-ports/worker-runtime";
 import { type CheckServer, type ForcedCall, openCheckServer } from "./check-server.ts";
-import { absentTool, isFields, isUnknownFrame, OutputProblem, readFrames, readLines } from "./frames.ts";
-import { type Command, launch } from "./process.ts";
+import { absentTool, readFrames } from "./frames.ts";
 import { confirmProgram, type Program } from "./program.ts";
 import { openSession, sameNames } from "./session.ts";
 import {
   createRunFolder,
-  type Environment,
   type NativeSession,
-  privateFolder,
   programArguments,
   type RunFolder,
   sessionEnvironment,
@@ -204,7 +214,7 @@ function refuseUnknown(line: string, sessionId: string): void {
     readFrames(line, sessionId);
   } catch (error) {
     if (error instanceof OutputProblem && isUnknownFrame(error.reason))
-      throw new RuntimeFault(error.errorClass, error.reason);
+      throw new HostProblem(error.errorClass, error.reason);
   }
 }
 
@@ -230,7 +240,7 @@ async function runToEnd(
       if (isFields(frame) && frame.type === "system" && frame.subtype === "init" && Array.isArray(frame.tools))
         tools.push(...frame.tools.filter((tool) => typeof tool === "string"));
     }
-    const code = await running.ended;
+    const code = await exitCode(running, signal);
     signal.throwIfAborted();
     return { clean: code === 0, tools };
   } finally {
@@ -461,12 +471,12 @@ async function liveTurn(input: CheckInput, root: string, open: boolean): Promise
     })) {
       if (event.type === "assistant.text") text += `${event.text}\n`;
       else if (event.type === "turn.completed") completed = true;
-      else if (event.type === "turn.limit") throw new RuntimeFault("transient", "provider_limit");
+      else if (event.type === "turn.limit") throw new HostProblem("transient", "provider_limit");
       else if (
         event.type === "error" &&
         (event.errorClass === "auth" || TOLD.includes(event.detail) || isUnknownFrame(event.detail))
       )
-        throw new RuntimeFault(event.errorClass, event.detail);
+        throw new HostProblem(event.errorClass, event.detail);
     }
     signal.throwIfAborted();
     const traces = await readdir(baits.traces);
@@ -498,7 +508,7 @@ export async function runCheck(input: CheckInput): Promise<Findings> {
   try {
     root = await realpath(await mkdtemp(join(await privateFolder(input.folder), "check-")));
   } catch {
-    throw new RuntimeFault("fatal", "check_folder_unusable");
+    throw new HostProblem("fatal", "check_folder_unusable");
   }
   try {
     const [openBaits, control] = await observe(input, root, openStart(profile));
@@ -529,7 +539,7 @@ export async function runCheck(input: CheckInput): Promise<Findings> {
     const named = live.tools ?? [];
     return { positiveControl: proven ? "detected" : "indeterminate", routeResults, reportedTools: [...named] };
   } finally {
-    await rm(root, { recursive: true, force: true, maxRetries: 3 });
+    await removeFolder({ root });
   }
 }
 

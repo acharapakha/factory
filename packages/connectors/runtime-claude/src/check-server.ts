@@ -5,8 +5,7 @@
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { createServer as createHttpServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { type AddressInfo, createServer, type Server } from "node:net";
-import { isFields } from "./frames.ts";
-import type { ServerUrls } from "./settings.ts";
+import { isFields, type ServerUrls } from "@acharapakha/factory-platform/host-program";
 
 const REQUEST_BYTES = 32 * 1024 * 1024;
 

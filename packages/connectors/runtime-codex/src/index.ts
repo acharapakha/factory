@@ -13,16 +13,25 @@ import type {
   SessionProbeResult,
 } from "@acharapakha/factory-contracts";
 import {
+  checkUrls,
+  faultsOf,
+  fixSettings,
+  HostProblem,
+  isLeftBehind,
+  type ServerUrls,
+} from "@acharapakha/factory-platform/host-program";
+import {
   RuntimeFault,
   type RuntimeValues,
   type SessionProfile,
   type WorkerRuntime,
 } from "@acharapakha/factory-ports/worker-runtime";
 import { outcomeOf, runCheck, sameNames } from "./check.ts";
-import { isLeftBehind } from "./process.ts";
 import { checkUserRules, confirmProgram, type Program, programReader } from "./program.ts";
 import { openSession } from "./session.ts";
-import { ADAPTER_VERSION, checkUrls, fixSettings, type ServerUrls } from "./settings.ts";
+import { ADAPTER_VERSION, EFFORTS } from "./settings.ts";
+
+const faults = faultsOf(RuntimeFault);
 
 export interface CodexValues extends RuntimeValues {
   readonly project: ProjectId;
@@ -77,7 +86,7 @@ interface Pass {
 }
 
 export function codexRuntime(options: CodexRuntimeOptions): CodexRuntime {
-  const settings = fixSettings(options.profile, options.tools);
+  const settings = faults.outward(() => fixSettings(options.profile, options.tools, EFFORTS));
   const { profile, tools } = settings;
   const { checkFolder, runToken, checkTimeoutMs = 180_000, askTimeoutMs = 20_000 } = options;
   const readProgram = programReader(options.program, settings, askTimeoutMs);
@@ -98,7 +107,7 @@ export function codexRuntime(options: CodexRuntimeOptions): CodexRuntime {
 
   const checkedProgram = async (signal?: AbortSignal): Promise<Pass> => {
     const found = passFor(await readProgram(signal));
-    if (found === undefined) throw new RuntimeFault("fatal", "check_missing");
+    if (found === undefined) throw new HostProblem("fatal", "check_missing");
     return found;
   };
 
@@ -127,14 +136,14 @@ export function codexRuntime(options: CodexRuntimeOptions): CodexRuntime {
         request.configDigest !== pins.configDigest ||
         !sameNames(pins.expectedTools, request.expectedTools)
       )
-        throw new RuntimeFault("fatal", "check_request_mismatch");
+        throw new HostProblem("fatal", "check_request_mismatch");
       await checkUserRules();
       const findings = await runCheck({ program, profile, tools, folder: checkFolder, signal });
       const outcome = outcomeOf(findings, tools);
       // An update during the check: what ran at its start is then not what is installed now.
       if (outcome === "isolated") {
         await confirmProgram(program, signal);
-        if ((await readProgram(signal)).digest !== program.digest) throw new RuntimeFault("fatal", "program_changed");
+        if ((await readProgram(signal)).digest !== program.digest) throw new HostProblem("fatal", "program_changed");
       }
       // A newer request came meanwhile, or a session showed that the check no longer holds.
       if (own !== generation) return { ...answer, outcome: "inconclusive" };
@@ -147,7 +156,7 @@ export function codexRuntime(options: CodexRuntimeOptions): CodexRuntime {
       };
     } catch (error) {
       if (signal.aborted && !isLeftBehind(error)) return { ...answer, outcome: "timeout" };
-      if (error instanceof RuntimeFault) throw error;
+      if (error instanceof HostProblem) throw error;
       return { ...answer, outcome: "inconclusive" };
     }
   };
@@ -155,7 +164,7 @@ export function codexRuntime(options: CodexRuntimeOptions): CodexRuntime {
   return {
     provider: "codex",
     capabilities: () => ({ runsOn: "host", resume: false }),
-    pins: async () => pinsOf(await readProgram()),
+    pins: () => faults.outward(async () => pinsOf(await readProgram())),
     health: async () => {
       try {
         return passFor(await readProgram())
@@ -171,40 +180,43 @@ export function codexRuntime(options: CodexRuntimeOptions): CodexRuntime {
       const given = structuredClone(request);
       const next = lastCheck.then(() => check(given, own));
       lastCheck = next.catch(() => {});
-      return next;
+      return faults.outward(() => next);
     },
-    start: async (given) => {
-      // The caller keeps its object, so the turn works on a copy.
-      const spec = structuredClone(given);
-      if (spec.profile.model !== profile.model || spec.profile.effort !== profile.effort)
-        throw new RuntimeFault("fatal", "profile_not_checked");
-      if (spec.prompt.trim() === "") throw new RuntimeFault("fatal", "prompt_missing");
-      // Fewer tools than were checked are less power, so the pass still covers the session.
-      const own = spec.tools ?? tools;
-      if (own.length === 0 || !own.every((tool) => tools.includes(tool)))
-        throw new RuntimeFault("fatal", "tools_not_checked");
-      const urls: ServerUrls = { factory: spec.gatewayUrl, sandbox: spec.workspaceToolsUrl };
-      checkUrls(urls);
-      const checked = await checkedProgram();
-      const still = (found: Pass | undefined) => {
-        if (found !== checked) throw new RuntimeFault("fatal", "check_missing");
-      };
-      return openSession<CodexValues>({
-        profile,
-        tools: own,
-        refusedNames: checked.refusedNames,
-        runDir: spec.runDir,
-        program: async (signal) => {
-          still(await checkedProgram(signal));
-          return checked.program;
-        },
-        stillChecked: () => still(pass),
-        rules: spec.prompt,
-        urls,
-        token: (signal) => runToken(spec.fence, signal),
-        onHostTool: withdraw,
-      });
-    },
+    start: (given) =>
+      faults.outward(async () => {
+        // The caller keeps its object, so the turn works on a copy.
+        const spec = structuredClone(given);
+        if (spec.profile.model !== profile.model || spec.profile.effort !== profile.effort)
+          throw new HostProblem("fatal", "profile_not_checked");
+        if (spec.prompt.trim() === "") throw new HostProblem("fatal", "prompt_missing");
+        // Fewer tools than were checked are less power, so the pass still covers the session.
+        const own = spec.tools ?? tools;
+        if (own.length === 0 || !own.every((tool) => tools.includes(tool)))
+          throw new HostProblem("fatal", "tools_not_checked");
+        const urls: ServerUrls = { factory: spec.gatewayUrl, sandbox: spec.workspaceToolsUrl };
+        checkUrls(urls);
+        const checked = await checkedProgram();
+        const still = (found: Pass | undefined) => {
+          if (found !== checked) throw new HostProblem("fatal", "check_missing");
+        };
+        return faults.handle(
+          openSession<CodexValues>({
+            profile,
+            tools: own,
+            refusedNames: checked.refusedNames,
+            runDir: spec.runDir,
+            program: async (signal) => {
+              still(await checkedProgram(signal));
+              return checked.program;
+            },
+            stillChecked: () => still(pass),
+            rules: spec.prompt,
+            urls,
+            token: (signal) => faults.inward(() => runToken(spec.fence, signal)),
+            onHostTool: withdraw,
+          }),
+        );
+      }),
     resume: async () => {
       throw new RuntimeFault("fatal", "resume_unsupported");
     },

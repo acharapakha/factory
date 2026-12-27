@@ -146,6 +146,34 @@ describe("no wait is without an end", () => {
     assert.equal(existsSync(fake.spec.runDir), false);
   });
 
+  // Why: an update can leave a program that hangs. A handle that is closed must not leave it running.
+  test("a stop ends the question for the version too", async () => {
+    await fake.probe();
+    const handle = await fake.runtime.start(fake.spec);
+    fake.set({ leaks: ["versionHangs"] });
+    const end = last(handle);
+    await until(() => fake.children().length > 0, "the question");
+    const begun = Date.now();
+    await handle.interrupt("stop");
+    // By itself the question would end after 10 seconds.
+    assert.ok(Date.now() - begun < 6_000);
+    assert.deepEqual(fake.children().filter(alive), []);
+    assert.equal(await end, "interrupted_stop");
+  });
+
+  // Why: a stop is an everyday end, but what stayed on this machine is not. The host must hear it both ways.
+  test("a stop doesn't hide a question that nothing ends", { timeout: 30_000 }, async () => {
+    await fake.probe();
+    const handle = await fake.runtime.start(fake.spec);
+    fake.set({ leaks: ["versionHangs"] });
+    const end = last(handle);
+    await until(() => fake.children().length > 0, "the question");
+    await fake.withoutSignals(async () => {
+      await assert.rejects(handle.interrupt("stop"), refusal("process_left_behind"));
+      assert.equal(await end, "process_left_behind");
+    });
+  });
+
   test("a program that never tells its version is killed", async () => {
     fake.set({ leaks: ["versionHangs"] });
     await assert.rejects(fake.open({ versionTimeoutMs: 3_000 }).pins(), refusal("program_version_unknown"));

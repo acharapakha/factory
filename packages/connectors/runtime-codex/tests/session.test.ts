@@ -300,6 +300,7 @@ describe("the start", () => {
     ["no rules", { prompt: " " }, "prompt_missing"],
     ["a gateway on another machine", { gatewayUrl: "https://example.com/mcp" }, "tool_server_url_invalid"],
     ["a name that could lead elsewhere", { workspaceToolsUrl: "http://localhost:1/mcp" }, "tool_server_url_invalid"],
+    ["an address with a variable", { gatewayUrl: "http://127.0.0.1/$HOME" }, "tool_server_url_invalid"],
     ["a tool that was not checked", { tools: ["mcp__factory__other"] }, "tools_not_checked"],
     ["a session without a tool", { tools: [] }, "tools_not_checked"],
   ];
@@ -378,6 +379,7 @@ describe("a turn that can't begin says why", () => {
     const answers: readonly (readonly [() => Promise<string>, string])[] = [
       [async () => "short", "run_token_invalid"],
       [() => Promise.reject(new Error("no token for /private/run")), "runtime_failed"],
+      [() => Promise.reject(new RuntimeFault("fatal", "run_ended")), "run_ended"],
     ];
     for (const [runToken, detail] of answers) {
       const runtime = fake.open({ runToken });

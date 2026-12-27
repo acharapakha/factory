@@ -1,6 +1,6 @@
-// generated from machines/codex_session.machine.json by `sim gen`; do not edit
+// generated from machines/host_session.machine.json by `sim gen`; do not edit
 
-export const CODEX_SESSION_STATES = [
+export const HOST_SESSION_STATES = [
   "prepared",
   "launching",
   "opening",
@@ -10,11 +10,11 @@ export const CODEX_SESSION_STATES = [
   "completed",
   "failed",
 ] as const;
-export const CODEX_SESSION_FINAL = [
+export const HOST_SESSION_FINAL = [
   "completed",
   "failed",
 ] as const;
-export const CODEX_SESSION_EVENTS = [
+export const HOST_SESSION_EVENTS = [
   "turn",
   "launched",
   "refused",
@@ -24,14 +24,14 @@ export const CODEX_SESSION_EVENTS = [
   "stop",
   "exited",
 ] as const;
-export const CODEX_SESSION_GUARDS = [
+export const HOST_SESSION_GUARDS = [
   "clean",
 ] as const;
 
-export type CodexSessionTag = (typeof CODEX_SESSION_STATES)[number];
-export type CodexSessionEventType = (typeof CODEX_SESSION_EVENTS)[number];
-export type CodexSessionGuard = (typeof CODEX_SESSION_GUARDS)[number];
-export type CodexSessionTransitionId =
+export type HostSessionTag = (typeof HOST_SESSION_STATES)[number];
+export type HostSessionEventType = (typeof HOST_SESSION_EVENTS)[number];
+export type HostSessionGuard = (typeof HOST_SESSION_GUARDS)[number];
+export type HostSessionTransitionId =
   | "prepared.turn.launching"
   | "prepared.stop.failed"
   | "launching.launched.opening"
@@ -54,7 +54,7 @@ export type CodexSessionTransitionId =
   | "stopping.refused.failed"
   | "stopping.exited.failed";
 
-export const CODEX_SESSION_INITIAL = "prepared" satisfies CodexSessionTag;
+export const HOST_SESSION_INITIAL = "prepared" satisfies HostSessionTag;
 
 /** The state a transition id leaves. */
 export type FromOf<Id> = Id extends `${infer F}.${string}.${string}` ? F : never;
@@ -71,11 +71,11 @@ export type ToOf<Id> = Id extends `${string}.${string}.${infer T}.when_${string}
  * The transition that fires for `type` in state `tag`, or null when the state does not accept it.
  * Transitions are tried in file order; the first whose guard is true fires; an unguarded one always fires.
  */
-export function codexSessionStep(
-  tag: CodexSessionTag,
-  type: CodexSessionEventType,
-  guard: (g: CodexSessionGuard) => boolean,
-): { id: CodexSessionTransitionId; to: CodexSessionTag } | null {
+export function hostSessionStep(
+  tag: HostSessionTag,
+  type: HostSessionEventType,
+  guard: (g: HostSessionGuard) => boolean,
+): { id: HostSessionTransitionId; to: HostSessionTag } | null {
   switch (tag) {
     case "prepared":
       if (type === "turn") {

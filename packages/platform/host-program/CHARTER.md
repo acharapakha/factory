@@ -1,0 +1,31 @@
+---
+kind: platform
+name: host-program
+purpose: Runs one installed agent program on the host for one turn, and leaves nothing behind.
+imports: [contracts]
+external: []
+machines: [host_session]
+---
+
+# platform-host-program (platform)
+
+What every connector needs that starts an installed agent program on this machine. It knows no provider.
+
+## Boundary
+
+- **Owns** the process group, the life of one turn, the private folder, the environment allowlist, the cutting of output into lines, and the comparison of a program's files.
+- **Does not own** a program's arguments, the meaning of its lines, or the check that its own tools are off. Each connector does.
+- **May import** the contracts and Node built-ins. It can't import ports, so its errors are `HostProblem(errorClass, reason)`. A connector turns them into the port's fault with `faultsOf`.
+
+## Interface
+
+- `launch(command)` and `runBriefly(command, timeoutMs, stop)`: a stop reaches every process of the group. A process that left the group is reported when it keeps the output open, and isn't ended. What the program writes to standard error is only for comparison with fixed phrases: it can hold account details.
+- `openTurn(plan)`: a handle for one turn. The plan gives `prepare(signal, keep)`, the form of the task and `read(reading, program)`. In `prepare`, work that starts a process goes through `stoppable`, which waits for its end, and a wait for somebody else through `within`, which doesn't.
+- `readLines`, `parseLine`, `readNamed`, `OutputProblem`: whole UTF-8 lines within fixed sizes. A reason is a fixed code or the names of a line's types, never output.
+- `programReader(launcher, kind)`, `confirmProgram`: the program's real file, version and digest. Unchanged files are read once.
+- `programEnvironment`, `privateFolder`, `createRunFolder`, `checkUrls`, `checkToken`, `fixSettings`: they refuse anything that isn't exactly what was meant. `removeFolder` removes the file with the run token first, by itself.
+- `isLeftBehind(error)`: a process or a folder stayed. No stop and no time limit may hide that.
+
+## State
+
+`host_session`: only a result and exit code 0 together complete a turn. The program has five seconds to end after its result. No turn ends before its processes and its folder are gone, or it says what stayed.

@@ -2,28 +2,17 @@
 // it means the program changed. Quota is advisory, so an unsupported quota frame is ignored.
 
 import { formats } from "@acharapakha/factory-contracts";
-import type { RuntimeErrorClass } from "@acharapakha/factory-ports/worker-runtime";
-
-const FRAME_BYTES = 16 * 1024 * 1024;
-const TURN_BYTES = 256 * 1024 * 1024;
-
-/** Why the output can't be used: a class and a fixed code, never the output itself. */
-export class OutputProblem extends Error {
-  readonly errorClass: RuntimeErrorClass;
-  readonly reason: string;
-
-  constructor(errorClass: RuntimeErrorClass, reason: string) {
-    super(reason);
-    this.errorClass = errorClass;
-    this.reason = reason;
-  }
-}
-
-export interface Usage {
-  readonly inputTokens?: number;
-  readonly outputTokens?: number;
-  readonly cachedTokens?: number;
-}
+import {
+  count,
+  type Fields,
+  isFields,
+  OutputProblem,
+  parseLine,
+  readNamed,
+  text,
+  type Usage,
+  unknown,
+} from "@acharapakha/factory-platform/host-program";
 
 export type RateLimitStatus = "allowed" | "allowed_warning" | "rejected";
 export type FieldReading<T> = { readonly kind: "present"; readonly value: T } | { readonly kind: "absent" | "invalid" };
@@ -74,47 +63,9 @@ export type Frame =
       readonly creditsRequired: boolean;
     };
 
-type Fields = Readonly<Record<string, unknown>>;
-
-export const isFields = (value: unknown): value is Fields =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
-
-const UNKNOWN = "unknown_frame";
-const unknown = () => new OutputProblem("adapter_incompatible", UNKNOWN);
-
-/** Whether a reason says that a line was unknown. Its name follows, when it has one. */
-export const isUnknownFrame = (reason: string): boolean => reason === UNKNOWN || reason.startsWith(`${UNKNOWN}_`);
-
-const NAME = /^[A-Za-z0-9_]{1,64}$/;
-/** The longest reason that a lost turn can carry. */
-const REASON_LENGTH = 64;
-
-/** Names an unknown line by its type and subtype. Nothing else of a line may reach a stored reason. */
-function named({ type, subtype }: Fields): OutputProblem {
-  const names: string[] = [];
-  for (const name of [type, subtype]) {
-    if (typeof name !== "string" || !NAME.test(name)) break;
-    names.push(name.toLowerCase());
-  }
-  return new OutputProblem("adapter_incompatible", [UNKNOWN, ...names].join("_").slice(0, REASON_LENGTH));
-}
-
-function text(fields: Fields, name: string): string {
-  const value = fields[name];
-  if (typeof value !== "string") throw unknown();
-  return value;
-}
-
 function list(fields: Fields, name: string): readonly unknown[] {
   const value = fields[name];
   if (!Array.isArray(value)) throw unknown();
-  return value;
-}
-
-function count(fields: Fields, name: string): number | undefined {
-  const value = fields[name];
-  if (value === undefined || value === null) return undefined;
-  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) throw unknown();
   return value;
 }
 
@@ -152,7 +103,7 @@ function assistant(fields: Fields): Frame[] {
   const frames = blocks(fields).flatMap((block): Frame[] => {
     switch (block.type) {
       case "text":
-        return [{ kind: "text", text: text(block, "text") }];
+        return block.text === "" ? [] : [{ kind: "text", text: text(block, "text") }];
       case "tool_use":
         return [{ kind: "call", id: text(block, "id"), tool: text(block, "name") }];
       case "thinking":
@@ -331,22 +282,12 @@ const ownLine = (fields: Fields): boolean => typeof fields.session_id === "strin
 
 /** What one line of session `sessionId` says. Frames that only report progress give nothing. */
 export function readFrames(line: string, sessionId: string): readonly Frame[] {
-  let fields: unknown;
-  try {
-    fields = JSON.parse(line);
-  } catch {
-    throw unknown();
-  }
-  if (!isFields(fields)) throw unknown();
+  const fields = parseLine(line);
   if (fields.type === "rate_limit_event")
     return [fields.session_id === sessionId ? rateLimit(fields) : { kind: "quota_ignored" }];
   const own = fields.session_id ?? (fields.type === "assistant" || fields.type === "user" ? null : sessionId);
   if (own !== sessionId) throw new OutputProblem("fatal", "session_mismatch");
-  try {
-    return known(fields);
-  } catch (error) {
-    throw error instanceof OutputProblem && error.reason === UNKNOWN ? named(fields) : error;
-  }
+  return readNamed([fields.type, fields.subtype], () => known(fields));
 }
 
 function known(fields: Fields): readonly Frame[] {
@@ -370,37 +311,4 @@ function known(fields: Fields): readonly Frame[] {
     default:
       throw unknown();
   }
-}
-
-/** Cuts the output into lines, whatever the pipe's chunks are. A line is decoded once it is whole. */
-export async function* readLines(output: AsyncIterable<Uint8Array>): AsyncGenerator<string> {
-  const decoder = new TextDecoder("utf-8", { fatal: true });
-  const decode = (parts: readonly Uint8Array[]): string => {
-    try {
-      return decoder.decode(Buffer.concat(parts));
-    } catch {
-      throw new OutputProblem("adapter_incompatible", "output_not_utf8");
-    }
-  };
-  let parts: Uint8Array[] = [];
-  let held = 0;
-  let total = 0;
-  for await (const chunk of output) {
-    total += chunk.length;
-    if (total > TURN_BYTES) throw new OutputProblem("fatal", "turn_too_large");
-    let from = 0;
-    for (let end = chunk.indexOf(0x0a); end >= 0; end = chunk.indexOf(0x0a, from)) {
-      if (held + end - from > FRAME_BYTES) throw new OutputProblem("fatal", "frame_too_large");
-      parts.push(chunk.subarray(from, end));
-      const line = decode(parts);
-      parts = [];
-      held = 0;
-      from = end + 1;
-      if (line !== "") yield line;
-    }
-    parts.push(chunk.subarray(from));
-    held += chunk.length - from;
-    if (held > FRAME_BYTES) throw new OutputProblem("fatal", "frame_too_large");
-  }
-  if (held > 0) throw new OutputProblem("transient", "output_cut_off");
 }

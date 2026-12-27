@@ -157,6 +157,26 @@ describe("what is not proven closed is no pass", () => {
     assert.equal(result.evidence, undefined);
     assertClean();
   });
+
+  test("the time of the check also ends the question for the version", async () => {
+    const request = await fake.request();
+    fake.set({ leaks: ["versionHangs"] });
+    const begun = Date.now();
+    assert.equal((await fake.open({ checkTimeoutMs: 700 }).probe(request)).outcome, "timeout");
+    // By itself the question would end after 10 seconds.
+    assert.ok(Date.now() - begun < 6_000);
+    assertClean();
+  });
+
+  // Why: a time limit is an everyday end, but what stayed on this machine is not.
+  for (const leak of ["hangs", "versionHangs"])
+    test(`a process that stays is told, also when the time is over: ${leak}`, { timeout: 40_000 }, async () => {
+      const request = await fake.request();
+      fake.set({ leaks: [leak] });
+      await fake.withoutSignals(() =>
+        assert.rejects(fake.open({ checkTimeoutMs: 700 }).probe(request), refusal("process_left_behind")),
+      );
+    });
 });
 
 // Why: the owner can only act on a cause that is told. The first two are recordings of the real program.

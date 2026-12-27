@@ -2,24 +2,27 @@
 // the check holds for exactly these.
 
 import { createHash } from "node:crypto";
-import { createReadStream } from "node:fs";
-import { lstat, mkdtemp, readdir, realpath, stat } from "node:fs/promises";
+import { lstat, mkdtemp, readdir, stat } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
-import { basename, dirname, isAbsolute, join } from "node:path";
-import { pipeline } from "node:stream/promises";
+import { basename, dirname, join } from "node:path";
 import type { Digest } from "@acharapakha/factory-contracts";
 import { digestBytes } from "@acharapakha/factory-contracts/digest";
-import { RuntimeFault } from "@acharapakha/factory-ports/worker-runtime";
-import { isFields } from "./frames.ts";
-import { runBriefly } from "./process.ts";
-import { programEnvironment, removeFolder, type Settings, settingsDigest } from "./settings.ts";
+import {
+  confirmProgram as confirm,
+  fileDigest,
+  HostProblem,
+  type Program as InstalledProgram,
+  isFields,
+  programEnvironment,
+  programReader as readerOf,
+  removeFolder,
+  runBriefly,
+  type Settings,
+} from "@acharapakha/factory-platform/host-program";
+import { settingsDigest } from "./settings.ts";
 
-export interface Program {
-  /** The real file, so an update that moves the launcher's link can't change what a turn starts. */
-  readonly path: string;
-  readonly version: string;
-  /** Covers the program and the helper programs beside it, which it starts by itself. */
-  readonly digest: Digest;
+/** Its digest covers the program and the helper programs beside it, which it starts by itself. */
+export interface Program extends InstalledProgram {
   /** The start settings with this program's own words about the model. */
   readonly configDigest: Digest;
   /** The model list for a session: only our model, without the tools that the list would add. */
@@ -42,11 +45,8 @@ async function files(path: string): Promise<readonly string[]> {
 
 async function filesDigest(path: string, signal?: AbortSignal): Promise<Digest> {
   const whole = createHash("sha256");
-  for (const file of await files(path)) {
-    const hash = createHash("sha256");
-    await pipeline(createReadStream(file), hash, { ...(signal && { signal }) });
-    whole.update(`${basename(file)} ${hash.digest("hex")}\n`);
-  }
+  for (const file of await files(path))
+    whole.update(`${basename(file)} ${(await fileDigest(file, signal)).slice("sha256:".length)}\n`);
   return `sha256:${whole.digest("hex")}`;
 }
 
@@ -55,7 +55,7 @@ async function filesDigest(path: string, signal?: AbortSignal): Promise<Digest> 
  * switch covers. A list of another form could bring tools in by a field that nobody knows, so it is refused.
  */
 export function closeCatalogue(text: string, model: string, effort: string) {
-  const refuse = (reason: string) => new RuntimeFault("adapter_incompatible", reason);
+  const refuse = (reason: string) => new HostProblem("adapter_incompatible", reason);
   let list: unknown;
   try {
     list = JSON.parse(text);
@@ -87,19 +87,7 @@ export function closeCatalogue(text: string, model: string, effort: string) {
   return { base, catalogue: JSON.stringify({ models: [closed] }) };
 }
 
-/**
- * Reads the files once more, directly before a start: an update may have replaced them since. Whoever swaps them
- * between this and the start acts as this user and could do anything the program can.
- */
-export async function confirmProgram(program: Program, signal: AbortSignal): Promise<void> {
-  let digest: Digest | undefined;
-  try {
-    digest = await filesDigest(program.path, signal);
-  } catch {
-    signal.throwIfAborted();
-  }
-  if (digest !== program.digest) throw new RuntimeFault("fatal", "program_changed");
-}
+export const confirmProgram = (program: Program, signal: AbortSignal) => confirm(program, filesDigest, signal);
 
 /** Reads the program behind `launcher`. Unchanged files are hashed and asked for their model list once per process. */
 export function programReader(
@@ -107,55 +95,27 @@ export function programReader(
   settings: Settings,
   timeoutMs: number,
 ): (signal?: AbortSignal) => Promise<Program> {
-  let known: { readonly stamp: string; readonly program: Program } | undefined;
-
   /** What the program prints for a short command, in an empty home, so that no setting of the user has a say. */
-  const ask = async (
-    path: string,
-    args: readonly string[],
-    signal: AbortSignal | undefined,
-  ): Promise<string | undefined> => {
+  const ask = async (path: string, args: readonly string[], signal?: AbortSignal): Promise<string> => {
     const home = await mkdtemp(join(tmpdir(), "codex-ask-"));
     try {
       const env = { ...programEnvironment(process.env, home), HOME: home };
-      const late = AbortSignal.timeout(timeoutMs);
-      return await runBriefly(
-        { path, args, env, cwd: home, input: "" },
-        signal ? AbortSignal.any([signal, late]) : late,
-      );
+      return (await runBriefly({ path, args, env, cwd: home, input: "" }, timeoutMs, signal)) ?? "";
     } finally {
-      await removeFolder(home);
+      await removeFolder({ root: home });
     }
   };
-
-  return async (signal) => {
-    if (!isAbsolute(launcher)) throw new RuntimeFault("fatal", "program_path_invalid");
-    try {
-      const path = await realpath(launcher);
-      const stamp = async () => {
-        const stats = await Promise.all((await files(path)).map((file) => stat(file, { bigint: true })));
-        return [path, ...stats.flatMap(({ dev, ino, size, mtimeNs, ctimeNs }) => [dev, ino, size, mtimeNs, ctimeNs])]
-          .map(String)
-          .join(":");
-      };
-      const before = await stamp();
-      // Asked each time: a small file that starts the real program stays the same when that one is updated.
-      const version = VERSION.exec((await ask(path, ["--version"], signal)) ?? "")?.[1];
-      if (version === undefined) throw new RuntimeFault("adapter_incompatible", "program_version_unknown");
-      if (known?.stamp === before && known.program.version === version) return known.program;
-      const digest = await filesDigest(path, signal);
-      const list = (await ask(path, ["debug", "models", "--bundled"], signal)) ?? "";
+  return readerOf(launcher, {
+    files,
+    digest: filesDigest,
+    version: async (path, signal) => VERSION.exec(await ask(path, ["--version"], signal))?.[1],
+    complete: async (program, signal) => {
+      const list = await ask(program.path, ["debug", "models", "--bundled"], signal);
       const { catalogue, base } = closeCatalogue(list, settings.profile.model, settings.profile.effort);
-      if ((await stamp()) !== before) throw new RuntimeFault("transient", "program_changing");
       const configDigest = settingsDigest(settings, digestBytes(Buffer.from(catalogue)));
-      const program = Object.freeze({ path, version, digest, configDigest, catalogue, base });
-      known = { stamp: before, program };
-      return program;
-    } catch (error) {
-      if (error instanceof RuntimeFault) throw error;
-      throw new RuntimeFault("fatal", "program_missing");
-    }
-  };
+      return Object.freeze({ ...program, configDigest, catalogue, base });
+    },
+  });
 }
 
 /**
@@ -169,6 +129,6 @@ export async function checkUserRules(): Promise<void> {
       () => false,
       (error: unknown) => error instanceof Error && "code" in error && error.code === "ENOENT",
     );
-    if (!missing) throw new RuntimeFault("fatal", "user_rules_present");
+    if (!missing) throw new HostProblem("fatal", "user_rules_present");
   }
 }

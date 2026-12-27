@@ -865,6 +865,7 @@ describe("the run folder", () => {
       [async () => "short", "run_token_invalid"],
       [async () => `$HOME${TOKEN}`, "run_token_invalid"],
       [() => Promise.reject(new Error("no token for /private/run")), "runtime_failed"],
+      [() => Promise.reject(new RuntimeFault("fatal", "run_ended")), "run_ended"],
     ];
     for (const [runToken, detail] of answers) {
       const runtime: ClaudeRuntime = fake.open({ runToken });
@@ -874,6 +875,13 @@ describe("the run folder", () => {
       assert.deepEqual(events, [{ type: "error", errorClass: "fatal", detail }]);
     }
   });
+});
+
+// Why: an answer may begin with an empty part. It says nothing, and is no sign of a changed program.
+test("an empty text gives no event and doesn't end the turn", async () => {
+  const events = await play({ scenario: "deceptive_text", text: "" });
+  assert.equal(events.at(-1)?.type, "turn.completed");
+  assert.ok(!events.some((event) => event.type === "assistant.text"));
 });
 
 describe("resume", () => {
