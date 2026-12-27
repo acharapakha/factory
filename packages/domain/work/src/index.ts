@@ -11,6 +11,13 @@ export {
 } from "./admission.ts";
 export { type CheckInActionEvent, type CheckInActionState, checkInActionTransition } from "./check-in-action.ts";
 export { type CheckInTriggerEvent, type CheckInTriggerState, checkInTriggerTransition } from "./check-in-trigger.ts";
+export {
+  type DelegationEvent,
+  type DelegationRefusal,
+  type DelegationState,
+  delegationDefaults,
+  delegationTransition,
+} from "./delegation.ts";
 export type {
   CheckInScope,
   FollowUpProposal,

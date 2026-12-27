@@ -2,6 +2,7 @@ import type { ErrorObject } from "ajv";
 import type { AssessmentOutcome } from "../types/tools/AssessmentOutcome.ts";
 import type { CheckInInput } from "../types/tools/CheckInInput.ts";
 import type { CheckInReport } from "../types/tools/CheckInReport.ts";
+import type { DelegateInput } from "../types/tools/DelegateInput.ts";
 import type { DeliveryPage } from "../types/tools/DeliveryPage.ts";
 import type { EvidenceReadInput } from "../types/tools/EvidenceReadInput.ts";
 import type { EvidenceView } from "../types/tools/EvidenceView.ts";
@@ -51,6 +52,7 @@ interface Validator<T> {
 export declare const validateAssessmentOutcome: Validator<AssessmentOutcome>;
 export declare const validateCheckInInput: Validator<CheckInInput>;
 export declare const validateCheckInReport: Validator<CheckInReport>;
+export declare const validateDelegateInput: Validator<DelegateInput>;
 export declare const validateDeliveryPage: Validator<DeliveryPage>;
 export declare const validateEvidenceReadInput: Validator<EvidenceReadInput>;
 export declare const validateEvidenceView: Validator<EvidenceView>;

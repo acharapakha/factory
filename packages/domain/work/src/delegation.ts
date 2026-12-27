@@ -1,0 +1,232 @@
+import {
+  type DelegateInput,
+  type DelegationSettings,
+  type Id,
+  type RequestIdentity,
+  validateDelegateInput,
+  validateDelegationSettings,
+} from "@acharapakha/factory-contracts";
+import {
+  type Builders,
+  type Each,
+  type EachType,
+  type InvalidTransition,
+  machine,
+  type Transition,
+} from "@acharapakha/factory-contracts/kernel";
+import { type DelegationGuard, type DelegationTransitionId, delegationStep } from "./machines/delegation.generated.ts";
+import type { DeepReadonly } from "./work-type.ts";
+
+export const delegationDefaults: Readonly<DelegationSettings> = Object.freeze({
+  enabled: false,
+  maxDepth: 1,
+  maxHelpers: 4,
+  maxRounds: 2,
+  helperTimeMs: 30 * 60_000,
+});
+
+export type DelegationRefusal =
+  | { readonly reason: "depth_exceeded" | "helper_limit" | "round_limit" | "time_up"; readonly limit: number }
+  | {
+      readonly reason:
+        | "disabled"
+        | "delegation_needs_review"
+        | "writer_only"
+        | "unknown_spend"
+        | "invalid_request"
+        | "invalid_dependency"
+        | "invalid_path"
+        | "overlapping_paths"
+        | "provider_unavailable"
+        | "no_independent_reviewer";
+    };
+
+/** Trusted facts at publication. Providers are eligible choices, writers include earlier contributions. */
+interface Admission {
+  readonly settings?: Readonly<DelegationSettings>;
+  readonly stageId: Id;
+  readonly stages: readonly { readonly stageId: Id }[];
+  readonly role: "writer" | "helper";
+  readonly depth: number;
+  readonly remainingMs: number;
+  readonly spend: "available" | "unknown";
+  readonly providers: readonly Id[];
+  readonly writers: readonly Id[];
+  readonly writer: Id;
+  readonly helper: Id;
+}
+
+type Plan = DeepReadonly<DelegateInput>;
+type Head = { readonly headRevision: string; readonly journalId?: Id };
+type Decision =
+  | { readonly reason: "accepted"; readonly provider: Id; readonly timeLimitMs: number; readonly reviewer: Id | null }
+  | DelegationRefusal;
+
+function decide({ settings = delegationDefaults, ...facts }: Admission, plan: Plan, counts: Counts): Decision {
+  if (!validateDelegationSettings(settings) || !settings.enabled) return { reason: "disabled" };
+  if (!validateDelegateInput(plan)) return { reason: "invalid_request" };
+  if (facts.depth >= settings.maxDepth) return { reason: "depth_exceeded", limit: settings.maxDepth };
+  if (facts.role !== "writer" || facts.stageId !== "implement") return { reason: "writer_only" };
+  if (!facts.stages.some((s) => s.stageId === "review")) return { reason: "delegation_needs_review" };
+  if (counts.helpers + plan.parts.length > settings.maxHelpers)
+    return { reason: "helper_limit", limit: settings.maxHelpers };
+  if (counts.round >= settings.maxRounds) return { reason: "round_limit", limit: settings.maxRounds };
+  if (facts.spend !== "available") return { reason: "unknown_spend" };
+  if (!Number.isSafeInteger(facts.remainingMs) || facts.remainingMs <= 0)
+    return { reason: "time_up", limit: settings.helperTimeMs };
+
+  const paths: string[] = [];
+  for (const [index, part] of plan.parts.entries()) {
+    if (part.dependsOn?.some((i) => i >= index)) return { reason: "invalid_dependency" };
+    for (const path of part.paths) {
+      const root = path.endsWith("/**") ? path.slice(0, -3) : path;
+      if (
+        root !== root.trim() ||
+        /[\\:*?[\]{}]|\p{Cc}/u.test(root) ||
+        root.split("/").some((p) => !p || p === "." || p === ".." || p.toLowerCase() === ".git")
+      )
+        return { reason: "invalid_path" };
+      paths.push(`${root}/`);
+    }
+  }
+  // With the separator included, a root sorts immediately before its first descendant.
+  paths.sort();
+  if (paths.some((path, i) => paths[i + 1]?.startsWith(path))) return { reason: "overlapping_paths" };
+
+  const providers = new Set(facts.providers);
+  if (!providers.has(facts.helper)) return { reason: "provider_unavailable" };
+  const writes = new Set([...facts.writers, facts.writer, facts.helper]);
+  const reviewer = facts.providers.find((p) => !writes.has(p)) ?? null;
+  if (!reviewer && providers.size > 1) return { reason: "no_independent_reviewer" };
+  return {
+    reason: "accepted",
+    provider: facts.helper,
+    reviewer,
+    timeLimitMs: Math.min(settings.helperTimeMs, facts.remainingMs),
+  };
+}
+
+interface Counts {
+  /** Helpers already admitted on the item, including previous traversals. */
+  readonly helpers: number;
+  /** Writer sequence within this traversal, starting at zero. */
+  readonly round: number;
+}
+interface Request {
+  readonly identity: RequestIdentity;
+  readonly plan: Plan;
+  readonly head: Head;
+}
+type PartEnd =
+  | { readonly outcome: "done"; readonly head?: Head; readonly reportRef: Id }
+  | { readonly outcome: "failed" | "time_up" | "out_of_scope" | "cancelled"; readonly reportRef?: Id };
+type Round = Counts &
+  Request & {
+    readonly decision: Extract<Decision, { reason: "accepted" }>;
+    readonly ends: readonly (PartEnd | { readonly outcome: "skipped" })[];
+  };
+const stops = ["cancelled", "stage_time_over", "spend_limit", "run_end_unproven", "protected_value_shown"] as const;
+type Stop = { readonly cause: (typeof stops)[number] };
+
+export type DelegationState =
+  | Each<"writing", Counts>
+  | Each<"admitting", Counts & Request & { readonly decision: Decision }>
+  | Each<"alone", Counts & Request & { readonly decision: DelegationRefusal }>
+  | Each<"helping" | "closing", Round>
+  | Each<"finished", Counts & { readonly head: Head }>
+  | Each<"stopping" | "cancelled" | "failed" | "delivered", Counts & Stop>;
+
+// Only effective final turns reach request and result. The interpreter proves the run has ended
+// and checks ancestry and paths before supplying a head. An uncertain end always sends stop.
+export type DelegationEvent =
+  | EachType<"request", Request & { readonly round: number; readonly facts: Admission }>
+  | EachType<"decide">
+  | EachType<"part_ended", { readonly round: number; readonly index: number; readonly end: PartEnd }>
+  | EachType<"result", { readonly round: number; readonly head: Head }>
+  | EachType<"stop", Stop>
+  | EachType<"drained", { readonly mergeProven: boolean }>;
+
+type Event<T> = Extract<DelegationEvent, { type: T }>;
+
+function advance(s: Round, end: PartEnd) {
+  const ends: Round["ends"][number][] = [...s.ends, end];
+  while (s.plan.parts[ends.length]?.dependsOn?.some((i) => ends[i]?.outcome !== "done"))
+    ends.push({ outcome: "skipped" });
+  return { ...s, ends, head: end.outcome === "done" && end.head ? end.head : s.head };
+}
+
+function part(s: DelegationState, e: DelegationEvent, last: boolean) {
+  return (
+    s.tag === "helping" &&
+    e.type === "part_ended" &&
+    e.round === s.round &&
+    e.index === s.ends.length &&
+    (advance(s, e.end).ends.length === s.plan.parts.length) === last
+  );
+}
+
+const guards: Record<DelegationGuard, (s: DelegationState, e: DelegationEvent) => boolean> = {
+  current_writer: (s, e) => "round" in e && e.round === s.round,
+  allowed: (s) => s.tag === "admitting" && s.decision.reason === "accepted",
+  refused: (s) => s.tag === "admitting" && s.decision.reason !== "accepted",
+  more_parts: (s, e) => part(s, e, false),
+  last_part: (s, e) => part(s, e, true),
+  stronger: (s, e) => s.tag === "stopping" && e.type === "stop" && stops.indexOf(e.cause) > stops.indexOf(s.cause),
+  cancelled: (s, e) => s.tag === "stopping" && s.cause === "cancelled" && e.type === "drained" && !e.mergeProven,
+  failed: (s, e) => s.tag === "stopping" && s.cause !== "cancelled" && e.type === "drained" && !e.mergeProven,
+  merge_proven: (_, e) => e.type === "drained" && e.mergeProven,
+};
+
+function request({ helpers, round }: Counts, { identity, plan, head, facts }: Event<"request">) {
+  const decision = decide(facts, plan, { helpers, round });
+  return { state: { tag: "admitting" as const, helpers, round, identity, plan, head, decision }, effects: [] };
+}
+function finish({ helpers, round }: Counts, { head }: Event<"result">) {
+  return { state: { tag: "finished" as const, helpers, round, head }, effects: [] };
+}
+function stop({ helpers, round }: Counts, { cause }: Stop) {
+  return { state: { tag: "stopping" as const, helpers, round, cause }, effects: [] };
+}
+
+const build: Builders<DelegationState, DelegationEvent, never, DelegationTransitionId> = {
+  "writing.request.admitting": request,
+  "closing.request.admitting": request,
+  "admitting.decide.helping": (s) => {
+    if (s.decision.reason !== "accepted") throw new Error("expected an accepted request");
+    return {
+      state: {
+        ...s,
+        tag: "helping",
+        decision: s.decision,
+        helpers: s.helpers + s.plan.parts.length,
+        round: s.round + 1,
+        ends: [],
+      },
+      effects: [],
+    };
+  },
+  "admitting.decide.alone": (s) => {
+    if (s.decision.reason === "accepted") throw new Error("expected a refusal");
+    return { state: { ...s, tag: "alone", decision: s.decision, round: s.round + 1 }, effects: [] };
+  },
+  "helping.part_ended.helping": (s, e) => ({ state: { ...advance(s, e.end), tag: "helping" }, effects: [] }),
+  "helping.part_ended.closing": (s, e) => ({ state: { ...advance(s, e.end), tag: "closing" }, effects: [] }),
+  "writing.result.finished": finish,
+  "closing.result.finished": finish,
+  "alone.result.finished": finish,
+  "writing.stop.stopping": stop,
+  "admitting.stop.stopping": stop,
+  "helping.stop.stopping": stop,
+  "closing.stop.stopping": stop,
+  "alone.stop.stopping": stop,
+  "stopping.stop.stopping": stop,
+  "stopping.drained.cancelled": (s) => ({ state: { ...s, tag: "cancelled" }, effects: [] }),
+  "stopping.drained.failed": (s) => ({ state: { ...s, tag: "failed" }, effects: [] }),
+  "stopping.drained.delivered": (s) => ({ state: { ...s, tag: "delivered" }, effects: [] }),
+};
+
+export const delegationTransition: Transition<DelegationState, DelegationEvent, never, InvalidTransition> = machine(
+  delegationStep,
+  guards,
+  build,
+);

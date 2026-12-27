@@ -2371,6 +2371,12 @@
       "major": 1,
       "digest": "sha256:cbd082092970d3bf313607017b01cd8226e26e9c0a48bcca420e8225e4d3b1d0"
     },
+    "urn:factory:settings:DelegationSettings:1": {
+      "family": "settings",
+      "name": "DelegationSettings",
+      "major": 1,
+      "digest": "sha256:34b5b69e55e3b5d80acf955c70cde062ff3773a16440a085e631365b30fe3904"
+    },
     "urn:factory:settings:EffectiveSettings:1": {
       "family": "settings",
       "name": "EffectiveSettings",
@@ -2676,6 +2682,12 @@
       "name": "CheckInReport",
       "major": 1,
       "digest": "sha256:8364a814b31f1fac8217a67dd4534e0b9dfe83ddee1f9b2860d907ce7d75234c"
+    },
+    "urn:factory:tools:DelegateInput:1": {
+      "family": "tools",
+      "name": "DelegateInput",
+      "major": 1,
+      "digest": "sha256:88bc685b55725d0c4d9652ce90d67efc9974af83a29b7813100962cf123b578d"
     },
     "urn:factory:tools:DeliveryPage:1": {
       "family": "tools",

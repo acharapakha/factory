@@ -1166,3 +1166,14 @@ keys:
     widen_gate: none
     apply: next_dispatch
     pending: true
+  - key: project.delegation
+    group: capacity
+    type: { ref: urn:factory:settings:DelegationSettings:1 }
+    default: { enabled: false, maxDepth: 1, maxHelpers: 4, maxRounds: 2, helperTimeMs: 1800000 }
+    merge: override
+    min_layer: project
+    max_layer: project
+    machine_settable: true
+    widen_gate: none
+    apply: new_items
+    pending: true
