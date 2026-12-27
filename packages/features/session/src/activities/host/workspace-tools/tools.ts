@@ -46,7 +46,7 @@ const define = (
   inputSchema: { type: "object", properties, required, additionalProperties: false },
 });
 
-/** The five tools as the model sees them. */
+/** The full list checked at startup. */
 export const definitions: readonly Definition[] = [
   define(
     "read_file",
@@ -181,12 +181,62 @@ const lastBytes = (bytes: Buffer, limit: number) => {
 };
 
 export interface ToolOptions extends Sandbox {
+  /** The two commits pinned by the host for a read-only review. */
+  readonly review?: { readonly baseRevision: string; readonly headRevision: string };
   /** The exact scan for protected values. Only `undefined` lets a text pass. */
   readonly scan: (bytes: Uint8Array) => Promise<ScanReason | undefined>;
 }
 
-export function workspaceTools({ scan, ...sandbox }: ToolOptions) {
+function reviewDiff({ baseRevision, headRevision }: NonNullable<ToolOptions["review"]>) {
+  const revisions = `${baseRevision} ${headRevision}`;
+  const diff = `git diff ${revisions}`;
+  const stat = `git diff --stat ${revisions}`;
+  const prefix = `${diff} -- `;
+  const flags = ["diff", "--no-ext-diff", "--no-textconv"];
+  const pins = [baseRevision, headRevision, "--"];
+  return {
+    description: `Use ${diff}, ${stat} or ${prefix}PATH. Everything after "-- " is one literal path. Don't quote it.`,
+    parse(command: string) {
+      if (command === diff)
+        return {
+          argv: ["git", ...flags, ...pins],
+          onCut: ` Find the paths with ${stat} and ask for the diff file by file.`,
+        };
+      if (command === stat)
+        return {
+          // Keep long names and both sides of a rename usable as literal paths.
+          argv: [
+            "git",
+            ...flags,
+            "--stat",
+            `--stat-width=${shownBytes}`,
+            "--stat-graph-width=12",
+            "--no-renames",
+            ...pins,
+          ],
+          onCut:
+            " Ask for the diff file by file. If you can't account for every path, use ask_owner with reason unsure.",
+        };
+      if (!command.startsWith(prefix) || command.length === prefix.length) return undefined;
+      return {
+        argv: ["git", "--literal-pathspecs", ...flags, ...pins, command.slice(prefix.length)],
+        onCut: " You haven't seen the whole file diff. Use ask_owner with reason unsure and name the file.",
+      };
+    },
+  };
+}
+
+export function workspaceTools({ scan, review, ...sandbox }: ToolOptions) {
   const runner = commandRunner(sandbox);
+  const diff = review && reviewDiff(review);
+  const allowed = diff
+    ? [
+        ...definitions.filter(({ name }) => name === "read_file" || name === "search"),
+        define("run", "Show the change under review.", { command: { type: "string", description: diff.description } }, [
+          "command",
+        ]),
+      ]
+    : definitions;
 
   /** `note` is the host's own text. `scanned` is all that was kept, and `shown` what the model gets of it. */
   async function answer(note: string, scanned: readonly string[], shown: string, isError: boolean) {
@@ -238,7 +288,9 @@ export function workspaceTools({ scan, ...sandbox }: ToolOptions) {
   ): Promise<ToolAnswer> {
     const reply = await fileCall(request, cancel);
     if (!("ok" in reply)) return reply;
-    return reply.ok ? show(reply) : refusal(problems[reply.problem]);
+    if (reply.ok) return show(reply);
+    if (review && reply.problem === "too_large") return refusal(`the file is larger than ${maxFileBytes} bytes`);
+    return refusal(problems[reply.problem]);
   }
 
   function showFile(content: string, startLine: number) {
@@ -255,7 +307,7 @@ export function workspaceTools({ scan, ...sandbox }: ToolOptions) {
     const note = whole
       ? `Lines ${startLine} to ${lines.length} of ${lines.length}.`
       : midLine
-        ? `CUT: only the start of line ${startLine} of ${lines.length} is shown, because the line is too long. Use run to see the rest.`
+        ? `CUT: only the start of line ${startLine} of ${lines.length} is shown, because the line is too long.${review ? "" : " Use run to see the rest."}`
         : `CUT: lines ${startLine} to ${last} of ${lines.length} are shown. Go on with start_line ${last + 1}.`;
     return answer(note, [content], shown, false);
   }
@@ -272,46 +324,41 @@ export function workspaceTools({ scan, ...sandbox }: ToolOptions) {
     return answer(note, [found], firstBytes(bytes, shownBytes), false);
   }
 
-  function showOutput(state: string, { head, tail, dropped }: Output, isError: boolean) {
-    if (dropped === 0) {
-      const all = Buffer.concat([head, tail]);
-      if (all.length <= shownBytes) return answer(`${state}.`, [all.toString()], all.toString(), isError);
-      return cutOutput(state, all, all, all.length - shownBytes, [all.toString()], isError);
-    }
-    const [first, last] = [Buffer.from(head), Buffer.from(tail)];
+  function showOutput(state: string, { head, tail, dropped }: Output, isError: boolean, onCut: string) {
+    const all = dropped === 0 ? Buffer.concat([head, tail]) : undefined;
+    if (all && all.length <= shownBytes) return answer(`${state}.`, [all.toString()], all.toString(), isError);
+    const first = all ?? Buffer.from(head);
+    const last = all ?? Buffer.from(tail);
+    const scanned = all ? [all.toString()] : [first.toString(), last.toString()];
     const missing = head.length + tail.length + dropped - shownBytes;
-    return cutOutput(state, first, last, missing, [first.toString(), last.toString()], isError);
-  }
-  function cutOutput(
-    state: string,
-    first: Buffer,
-    last: Buffer,
-    missing: number,
-    scanned: readonly string[],
-    isError: boolean,
-  ) {
     const gap = `[about ${missing} bytes are cut here]`;
     const shown = `${firstBytes(first, shownHead)}\n${gap}\n${lastBytes(last, shownBytes - shownHead)}`;
-    return answer(`${state}. CUT: the middle of the output is not shown.`, scanned, shown, isError);
+    return answer(`${state}. CUT: the middle of the output is not shown.${onCut}`, scanned, shown, isError);
   }
 
   async function run(command: string, seconds: number, cancel: AbortSignal): Promise<ToolAnswer> {
     if (command.includes("\0")) return refusal("command must not contain a zero byte");
     const limitMs = seconds * 1000;
-    // One pipe for both streams keeps their order.
-    const argv = ["bash", "-c", 'exec 2>&1; exec bash -c -- "$1"', "bash", command];
+    // A review never passes model text to a shell. For a writer, one pipe keeps the streams in order.
+    const request = diff
+      ? diff.parse(command)
+      : { argv: ["bash", "-c", 'exec 2>&1; exec bash -c -- "$1"', "bash", command], onCut: "" };
+    if (!request) return refusal("only the git diff commands in the review instructions are allowed");
+    const { argv, onCut } = request;
     const keep = { head: shownHead + scanMargin, tail: shownBytes - shownHead + scanMargin };
     const end = await runner.run({ argv, workdir: "/workspace", limitMs, keep }, cancel);
     if (end.kind === "container_lost") return refusal(early(end, limitMs));
-    if (end.kind !== "exited") return showOutput(`Error: the command was ${early(end, limitMs)}`, end.output, true);
+    if (end.kind !== "exited")
+      return showOutput(`Error: the command was ${early(end, limitMs)}`, end.output, true, onCut);
     const { exitCode, outOfMemory, output } = end;
     const memory = outOfMemory ? ". A process was ended because the memory limit was reached" : "";
-    return showOutput(`Exit code ${exitCode}${memory}`, output, exitCode !== 0);
+    return showOutput(`Exit code ${exitCode}${memory}`, output, exitCode !== 0, onCut);
   }
 
   return {
+    definitions: allowed,
     async call(name: string, input: unknown, cancel: AbortSignal): Promise<ToolAnswer | undefined> {
-      const definition = definitions.find((tool) => tool.name === name);
+      const definition = allowed.find((tool) => tool.name === name);
       if (!definition) return undefined;
       const values = checkArguments(definition, input);
       if (typeof values === "string") return refusal(values);

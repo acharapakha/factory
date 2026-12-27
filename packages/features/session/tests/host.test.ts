@@ -19,7 +19,7 @@ import { RuntimeFault } from "@acharapakha/factory-ports/worker-runtime";
 import { aRelease } from "@acharapakha/factory-testkit";
 import { ApplicationFailure, CancelledFailure } from "@temporalio/activity";
 import { MockActivityEnvironment } from "@temporalio/testing";
-import { email, execution, fixtureHost, hash, lookup, raw, scope, teardown, turn } from "./host-fixture.ts";
+import { callTool, email, execution, fixtureHost, hash, lookup, raw, scope, teardown, turn } from "./host-fixture.ts";
 
 function lost(reason: string) {
   return (error: unknown) =>
@@ -711,22 +711,6 @@ test("the result carries the failures that the host observed", async (t) => {
   assert.deepEqual(await a.run(execution), result);
   assert.equal(f.specs.length, 1);
 });
-
-async function callTool(f: ReturnType<typeof fixtureHost>, command: string) {
-  const url = f.specs[0]?.workspaceToolsUrl;
-  assert.ok(url);
-  const response = await fetch(url, {
-    method: "POST",
-    headers: { authorization: `Bearer ${f.state.token}`, "content-type": "application/json" },
-    body: JSON.stringify({
-      jsonrpc: "2.0",
-      id: 1,
-      method: "tools/call",
-      params: { name: "run", arguments: { command } },
-    }),
-  });
-  return response.text();
-}
 
 // An unconfirmed stop from the tool server must lead to forced removal, even when the CLI ends normally.
 test("a lost tool command forces removal and reports the failed close", async (t) => {

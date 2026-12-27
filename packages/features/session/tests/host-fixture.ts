@@ -384,3 +384,19 @@ export function fixtureHost(t: TestContext, existingRoot?: string) {
     open,
   };
 }
+
+export async function callTool(f: ReturnType<typeof fixtureHost>, command: string) {
+  const url = f.specs[0]?.workspaceToolsUrl;
+  assert.ok(url);
+  const response = await fetch(url, {
+    method: "POST",
+    headers: { authorization: `Bearer ${f.state.token}`, "content-type": "application/json" },
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: { name: "run", arguments: { command } },
+    }),
+  });
+  return response.text();
+}
