@@ -176,6 +176,7 @@ export const REASONS = new Map<string, string>([
     "The factory could not find a workflow or part of its history. The item stays open. Check the original server and namespace and restore missing data if possible. Its workflows may still run and publish changes.",
   ],
   // Why a start was refused.
+  ["ticket_changed", "The ticket has changed since you saw it. Nothing was started."],
   ["source_update_failed", "The repository could not be updated, so the work had no current state to start from."],
   ["ticket_not_stored", "The text of the ticket could not be stored. Check the factory's file folder."],
   ["start_not_delivered", "The start could not be delivered. Start the ticket again."],
@@ -214,4 +215,10 @@ export function reasonText(code: string): string {
     REASONS.get(code.split(":")[0] ?? code) ??
     FAMILIES.find(([start]) => code.startsWith(start))?.[1];
   return text === undefined ? code : `${text} (${code})`;
+}
+
+export function ticketPreviewRefusal(code: string): string {
+  return ["rate_limited", "timeout", "unavailable", "ambiguous_uncertain"].includes(code)
+    ? "Linear gave no answer. Nothing was started."
+    : reasonText(code);
 }
