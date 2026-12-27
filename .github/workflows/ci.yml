@@ -7,7 +7,7 @@ name: ci
 #                 typecheck → test (shards run in parallel) → build → smoke
 #   audit (lockfile only, runs at once)
 #   security (zizmor workflow scan, real-binary scanner tests, full-range diff secret scan; runs at once)
-#   prepare ── isolation (required PostgreSQL and NATS proofs)
+#   prepare ── isolation / <part> (required PostgreSQL, NATS and Temporal proofs)
 #   prepare ── local-stack (stack, migration or workflow changes)
 #   prepare ── launcher-tests (same changes as local-stack: start, stop, resume, backup and update of a local factory)
 #   prepare ── trace-storage (same changes as local-stack: expiry, purge and overload of the local traces)
@@ -217,10 +217,17 @@ jobs:
           node scripts/security.ts scan-diff --base "${BEFORE:-HEAD^1}" --head HEAD --scanner "$scanner"
 
   isolation:
+    # Each part on a machine and a database server of its own. scripts/isolation.test.ts holds the parts and their files
+    # to the script.
+    name: isolation (${{ matrix.part }})
     needs: prepare
     if: needs.prepare.outputs.isolation != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [storage, features, races, setup]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -228,7 +235,9 @@ jobs:
       - uses: $/.github/actions/setup
         with:
           mode: restore
-      - run: time bash packages/platform-db/tests/postgres.sh
+      - run: time bash packages/platform-db/tests/postgres.sh "$PART"
+        env:
+          PART: ${{ matrix.part }}
 
   local-stack:
     # Brings deploy/local up, checks it, takes it down: the signal for compose image bumps.
