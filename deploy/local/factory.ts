@@ -936,9 +936,13 @@ export async function runProject(
   program = join(import.meta.dirname, "../../apps/api/src/main.ts"),
 ) {
   const settings = args[0] === "settings" && (args[1] === "explain" || args[1] === "history") && args.length === 4;
-  if (!settings && (args.length !== 1 || (args[0] !== "inventory" && args[0] !== "idle")))
+  const add =
+    args[0] === "settings" &&
+    args[1] === "add" &&
+    (args.length === 5 || (args.length === 7 && args[5] === "--command-id"));
+  if (!settings && !add && (args.length !== 1 || (args[0] !== "inventory" && args[0] !== "idle")))
     throw new Error(
-      "Use factory.ts project inventory, idle or settings explain|history <project UUID> <settings key>.",
+      "Use factory.ts project inventory, idle, settings explain|history <project UUID> <settings key> or settings add <project UUID> policy.protected_paths <path> [--command-id <id>].",
     );
   const problem = folderProblem(at.home);
   if (problem) throw new Error(problem);
@@ -948,7 +952,7 @@ export async function runProject(
   if (!config) throw new Error("Could not read the local stack's settings.");
   const stack = readStack(config);
   const defaults =
-    args[1] === "explain"
+    args[1] === "explain" || add
       ? { FACTORY_DATA_ROOT: at.data, FACTORY_SANDBOX_IMAGE: (await sandboxImage(stackEnv, true)).image }
       : {};
   const result = spawnSync(process.execPath, [program, "project", ...args], {

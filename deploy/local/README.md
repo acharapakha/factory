@@ -217,6 +217,18 @@ node apps/cli/src/main.ts --project <projectId> start <ticket>
 
 `status <item>` says what happens now and since when, then what comes next and whether somebody has to act. It also shows the agents' time and tokens. Input counts every call of a turn, so the same conversation counts again each time it is sent, mostly as cached input. What Claude uses to shorten a long conversation is missing. At the end it says whether the ticket was delivered, failed (and why) or cancelled. `diff <approval>` prints the exact change before anything is pushed. `approve <approval>` shows what would be done and asks for your yes, or for your code if you want one. Nothing is merged before that. A script answers with `approve <approval> --yes <digest>`: the digest stands in the last line of the card, and a code can't be given this way. For an agent that answers for you, add `--unless-critical`: see "Critical changes". After the approval the change is shipped: it is merged when the checks are green. If a check fails, the item waits up to 30 minutes for a new run of it: `status` names the check and says until when. Run it again at the code host, or `cancel <item>`. The whole wait ends after two hours. A merge that is already being sent then can still land up to two minutes later, and `status` says so. `stop <item>` ends what the agent does now, and the item then waits for you. `resume <item>` lets it go on: the agent starts its step again from the beginning, without the files and commits from before the stop. If it had finished the step, its result counts. Resume only while the runner runs, because a step that finds none fails after a minute. `reject <approval> "<reason>"` ends the work without a merge. For another attempt, change the ticket and start it again. Put `node apps/cli/src/main.ts --project <projectId>` before each of these.
 
+## Add a protected path
+
+Use the owner's terminal login with the database running and no open ticket in this project. Replace the UUID with the one from `project inventory`.
+
+```sh
+node deploy/local/factory.ts project settings add "$projectId" policy.protected_paths 'tools/publish/**'
+```
+
+Give a relative path, or end it with `/**` for a subtree. The addition is permanent. The terminal shows the path, project, revision and command ID before asking for six digits from your authenticator. This also applies when you approve merges with a plain yes.
+
+If you lose the answer, repeat the same command with `--command-id <id>` to recover the receipt. A saved change needs no new code. If the change never committed, review it again and use a fresh code. Use `settings history` or `settings explain` in place of `settings add` and omit the path to inspect the setting.
+
 ## Check stored projects
 
 With the terminal login above and the migrated database running, use these commands even if the services are stopped or a project file is missing.

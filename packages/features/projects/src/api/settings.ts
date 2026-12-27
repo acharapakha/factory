@@ -1,17 +1,32 @@
 import { isDeepStrictEqual } from "node:util";
 import {
   type ClientPrincipal,
+  type CommandId,
   type SettingsKey,
   type SettingsSnapshotResult,
   settingsKeyMeta,
   type TemplateSettingsKey,
-  validateSettingsPatchForMachine,
   validateSettingsPatchForProject,
-  validateSettingsPatchForUser,
 } from "@acharapakha/factory-contracts";
-import { digest, type JsonValue } from "@acharapakha/factory-contracts/digest";
-import { explain, type KeyPath, type PackDefaultsInput, resolve } from "@acharapakha/factory-domain/settings";
 import {
+  checkSettingsWrite,
+  isProtectedPathAddition,
+  type ProjectChange,
+  projectChangeSubject,
+  type StepUpState,
+} from "@acharapakha/factory-domain/policy";
+import {
+  applyLayerPatch,
+  diff,
+  explain,
+  type KeyPath,
+  type PackDefaultsInput,
+  resolve,
+  settingsApplyTransition,
+  settingsRevisionTransition,
+} from "@acharapakha/factory-domain/settings";
+import {
+  hasOpenItems,
   isOwner,
   type OwnerLayer,
   type openRepositories,
@@ -20,20 +35,24 @@ import {
   readProjectSetup,
   readSettingsHistory,
   readSettingsLayer,
+  replayCommand,
   StorageRefusal,
 } from "@acharapakha/factory-platform-db";
+import type {
+  CheckProjectChange,
+  openDirectory,
+  ProjectChangeRequest,
+} from "@acharapakha/factory-platform-db/provision";
 import { machineDefaults } from "../release.ts";
+import { resolveSetup } from "../store.ts";
+import { checkedProjectChange } from "./proof.ts";
 
 type Defaults = { image: string; dataRoot: string; pack: PackDefaultsInput };
 type Query = { verb: "history" } | { verb: "explain"; defaults: Defaults | undefined };
 
-export async function readProjectSetting(
-  repositories: Pick<ReturnType<typeof openRepositories>, "resolveScope">,
-  owner: ClientPrincipal,
-  projectId: string,
-  key: SettingsKey,
-  query: Query,
-) {
+type Repositories = Pick<ReturnType<typeof openRepositories>, "resolveScope">;
+
+async function ownerScopes(repositories: Repositories, owner: ClientPrincipal, projectId: string) {
   if (!owner.verifiedOwnerChannel) throw new ProvisionError("not_owner");
   const instance = await repositories.resolveScope(owner, "_instance");
   const project = await repositories.resolveScope(owner, projectId);
@@ -46,15 +65,24 @@ export async function readProjectSetting(
   )
     throw new ProvisionError("not_owner");
 
-  if (query.verb === "history") return history(project.value, key);
-  const stored = await readProjectSetup(project.value);
+  return { instance: instance.value, project: project.value };
+}
+
+export async function readProjectSetting(
+  repositories: Repositories,
+  owner: ClientPrincipal,
+  projectId: string,
+  key: SettingsKey,
+  query: Query,
+) {
+  const { instance, project } = await ownerScopes(repositories, owner, projectId);
+  if (query.verb === "history") return history(project, key);
+  const stored = await readProjectSetup(project);
   if (!stored?.snapshot) return { key, status: "cannot_reconstruct" };
   const { snapshot, ownerLayer } = stored;
-  const resolved =
-    query.defaults &&
-    ownerLayer &&
-    (await reconstruct(project.value, instance.value, snapshot, ownerLayer, query.defaults));
-  if (!resolved)
+  const current =
+    query.defaults && ownerLayer && (await reconstruct(project, instance, snapshot, ownerLayer, query.defaults));
+  if (!current)
     return {
       key,
       status: "cannot_reconstruct",
@@ -62,6 +90,7 @@ export async function readProjectSetting(
       provenance: snapshot.provenance[key],
     };
 
+  const { resolved } = current;
   // A catalogue key with a parameter names the whole map. The domain explains one member at a time.
   if (template(key))
     return {
@@ -81,75 +110,29 @@ async function reconstruct(
   snapshot: SettingsSnapshotResult,
   owner: OwnerLayer,
   { image, dataRoot, pack }: Defaults,
+  latest = false,
 ) {
   const { projectId } = ctx;
-  const { effectiveScope, layerRevisionRefs: refs, snapshotRef, snapshotHash } = snapshot;
-  const machineId = effectiveScope.machineId;
-  if (
-    !machineId ||
-    effectiveScope.projectId !== projectId ||
-    snapshotRef.projectId !== projectId ||
-    snapshotRef.digest !== snapshotHash ||
-    digest(snapshot.values as unknown as JsonValue) !== snapshotHash
-  )
-    return;
+  const { machineId } = snapshot.effectiveScope;
+  const refs = snapshot.layerRevisionRefs;
+  const projectRef = refs.at(-1);
+  if (!machineId || !projectRef || (refs.length !== 2 && refs.length !== 3)) return;
 
-  // Setup records the optional machine, pinned owner and project in that order. Never substitute a newer layer.
-  const [machineRef, userRef, projectRef] = refs.length === 2 ? [undefined, ...refs] : refs;
-  if (
-    refs.length > 3 ||
-    refs.some((ref) => ref.projectId !== projectId) ||
-    (machineRef && (machineRef.kind !== "settings_machine" || machineRef.id !== machineId)) ||
-    userRef?.kind !== "settings_user" ||
-    userRef.id !== owner.subjectId ||
-    userRef.revision !== String(owner.revision) ||
-    userRef.digest !== owner.hash ||
-    digest(owner.values as JsonValue) !== owner.hash ||
-    projectRef?.kind !== "settings_project" ||
-    projectRef.id !== projectId
-  )
-    return;
-
-  const pinned = async (scope: ProjectContext, layer: "project" | "machine", ref: typeof projectRef) => {
-    const row = await readSettingsLayer(scope, { layer, subjectId: ref.id }, Number(ref.revision)).catch(
-      (error: unknown) => {
-        if (!(error instanceof StorageRefusal)) throw error;
-        return undefined;
-      },
-    );
-    return row && String(row.revision) === ref.revision && row.hash === ref.digest ? row : undefined;
-  };
-  const project = await pinned(ctx, "project", projectRef);
-  const machine = machineRef && (await pinned(instance, "machine", machineRef));
-  const machineValues = machine?.values ?? {};
-  if (
-    !project ||
-    !validateSettingsPatchForProject(project.values) ||
-    !validateSettingsPatchForUser(owner.values) ||
-    (machineRef && !machine) ||
-    !validateSettingsPatchForMachine(machineValues)
-  )
-    return;
-
+  const pinned = async (scope: ProjectContext, layer: "project" | "machine", subjectId: string, revision?: string) =>
+    readSettingsLayer(scope, { layer, subjectId }, latest ? undefined : Number(revision)).catch((error: unknown) => {
+      if (!(error instanceof StorageRefusal)) throw error;
+      return undefined;
+    });
+  const project = await pinned(ctx, "project", projectId, projectRef.revision);
+  if (!project) return;
+  const machine =
+    latest || refs.length === 3 ? await pinned(instance, "machine", machineId, refs[0]?.revision) : undefined;
   const profiles = owner.values["user.model_profiles.{id}"];
   const codex = Object.values(project.values["project.bindings.{role}"] ?? {}).some(
     ({ chain: [id] }) => id && profiles?.[id]?.provider === "codex",
   );
-  const result = resolve({
-    ...machineDefaults({ image, dataRoot, codex }, pack),
-    layers: {
-      project: { revision: project.revision, values: project.values },
-      user: { revision: owner.revision, values: owner.values },
-      ...(machine && { machine: { revision: machine.revision, values: machineValues } }),
-    },
-  });
-  // The snapshot hash covers values only. A matching value alone doesn't establish who supplied it.
-  if (
-    result.ok &&
-    digest(result.value.values as unknown as JsonValue) === snapshotHash &&
-    isDeepStrictEqual(result.value.provenance, snapshot.provenance)
-  )
-    return result.value;
+  const defaults = machineDefaults({ image, dataRoot, codex }, pack);
+  return resolveSetup(snapshot, defaults, project, owner, machine);
 }
 
 async function history(ctx: ProjectContext, key: SettingsKey) {
@@ -165,4 +148,153 @@ async function history(ctx: ProjectContext, key: SettingsKey) {
     return [{ revision, writer, time, ...source, ...change }];
   });
   return { key, changes };
+}
+
+const key = "policy.protected_paths";
+type Current = Parameters<CheckProjectChange>[0];
+type Proof = Extract<StepUpState, { tag: "verified" }>;
+
+function addition({ principal, projectId, projectVersion, request, stored, layer }: Omit<Current, "now">) {
+  const { snapshotRef, layerRevisionRefs, values } = stored.snapshot;
+  return {
+    principal,
+    projectId,
+    projectVersion,
+    commandId: request.commandId,
+    operation: request.operationName,
+    path: request.payload.path,
+    prior: layer.values[key] ?? [],
+    effective: values[key],
+    expectedRevision: layer.revision,
+    setupDigest: stored.digest,
+    snapshotRef,
+    layerRevisionRefs,
+  } as const;
+}
+
+/** Recover a lost answer before checking the revision or asking for another code. */
+export async function addProtectedPath(
+  repositories: Repositories,
+  directory: Pick<ReturnType<typeof openDirectory>, "inventory" | "commitChange">,
+  owner: ClientPrincipal,
+  input: { projectId: string; path: string; commandId: CommandId },
+  defaults: Defaults | undefined,
+  prove: (change: ProjectChange) => Promise<Proof>,
+) {
+  const { projectId, commandId, path } = input;
+  const { project, instance } = await ownerScopes(repositories, owner, projectId);
+  const request: ProjectChangeRequest = {
+    commandId,
+    operationName: "add_protected_path",
+    target: projectId,
+    payload: { path },
+    preconditions: {},
+    originalSchemaId: "urn:factory:settings:SettingsWriteCommand:1",
+    causation: { variant: "root", correlationId: commandId },
+    servingBuild: "api",
+  };
+  const replay = await replayCommand(project, request);
+  if (replay) return replay;
+
+  const inventory = await directory.inventory(owner);
+  const row = inventory.projects.find((entry) => entry.projectId === projectId);
+  if (row?.lifecycle !== "active") throw new ProvisionError("not_available");
+  if (await hasOpenItems(project)) throw new ProvisionError("ticket_open");
+  const setup = await readProjectSetup(project);
+  if (!defaults || !setup?.snapshot || !setup.ownerLayer) throw new StorageRefusal("stale_revision");
+  const stored = { ...setup, snapshot: setup.snapshot, ownerLayer: setup.ownerLayer };
+  const current = await reconstruct(project, instance, stored.snapshot, stored.ownerLayer, defaults, true);
+  if (!current) throw new StorageRefusal("stale_revision");
+  const { layers, resolved, machine, project: layer } = current;
+  const change = addition({
+    principal: owner,
+    projectId: project.projectId,
+    projectVersion: row.version,
+    request,
+    stored,
+    layer,
+  });
+  const subject = projectChangeSubject(change);
+  if (subject?.operation !== "add_protected_path") throw new StorageRefusal("invalid_input");
+
+  const patch = applyLayerPatch("project", layer.values, subject.patch);
+  if (!patch.ok || !validateSettingsPatchForProject(patch.value)) throw new StorageRefusal("invalid_input");
+  const next = { revision: layer.revision + 1, values: patch.value };
+  const proposed = resolve({ ...current.defaults, layers: { ...layers, project: next } });
+  if (!proposed.ok) throw new StorageRefusal("invalid_input");
+  const changes = diff(resolved, proposed.value);
+  const point = changes[0]?.applyPoints[0];
+  const draft = settingsRevisionTransition(
+    { tag: "draft_patch" },
+    {
+      type: "draft_checked",
+      actorKind: "owner",
+      valid: isProtectedPathAddition(path, changes),
+      floorValid: proposed.ok,
+      widenGate: settingsKeyMeta[key].widenGate,
+    },
+  );
+  if (!point || !draft.ok || draft.value.state.tag !== "awaiting_step_up") throw new StorageRefusal("invalid_input");
+  const proof = await prove(change);
+  return directory.commitChange(project, request, proof, (locked) => {
+    const checked = checkedProjectChange(addition(locked), proof, locked.now);
+    if (
+      checked?.subject.operation !== "add_protected_path" ||
+      !isDeepStrictEqual(locked.stored, stored) ||
+      !isDeepStrictEqual(locked.layer, layer)
+    )
+      return;
+    const violations = checkSettingsWrite(
+      {
+        commandId,
+        layer: "project",
+        scopeId: projectId,
+        expectedRevision: layer.revision,
+        patch: checked.subject.patch,
+        stepUpProof: proof.challenge.challengeId,
+      },
+      {
+        prior: locked.layer.values,
+        // A union addition cannot unset a value or widen a baseline.
+        below: {},
+        baseline: {},
+        writeDigest: checked.subjectDigest,
+        now: locked.now,
+        stepUp: proof,
+      },
+    );
+    const verified = settingsRevisionTransition(draft.value.state, {
+      type: "step_up_result",
+      stepUpVerified: violations.length === 0,
+      grantVerified: false,
+    });
+    if (!verified.ok || verified.value.state.tag !== "validating_concurrency") return;
+    const committed = settingsRevisionTransition(verified.value.state, {
+      type: "concurrency_checked",
+      revisionMatches: locked.layer.revision === change.expectedRevision,
+      // Resolution checked the existing bindings. The only difference is the protected path.
+      activeBindingsNonEmpty: true,
+      nextRevision: next.revision,
+    });
+    const applied = settingsApplyTransition(
+      { tag: "pending", key, point },
+      { type: "apply_classified", direction: "tighten" },
+    );
+    if (
+      !committed.ok ||
+      committed.value.state.tag !== "committed" ||
+      !applied.ok ||
+      applied.value.state.tag !== "applied_live"
+    )
+      return;
+    return {
+      subjectDigest: checked.subjectDigest,
+      subject: checked.subject,
+      ...(machine && { machine }),
+      resolve(written) {
+        if (!isDeepStrictEqual(written, { ...layers, project: next })) throw new StorageRefusal("stale_revision");
+        return proposed.value;
+      },
+    };
+  });
 }

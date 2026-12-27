@@ -77,7 +77,7 @@ export async function projectOperator(verb: "inventory" | "idle", env: Env): Pro
   return `The factory was idle at the time of the check. ${warning}`;
 }
 
-async function installedDefaults(env: Env) {
+export async function installedDefaults(env: Env) {
   const image = env.FACTORY_SANDBOX_IMAGE?.trim();
   const dataRoot = env.FACTORY_DATA_ROOT?.trim();
   if (!image || !dataRoot) return;
@@ -88,7 +88,7 @@ async function installedDefaults(env: Env) {
 export async function projectSettings(args: readonly string[], env: Env): Promise<string> {
   const [verb, projectId, key] = args;
   if (args.length !== 3 || (verb !== "explain" && verb !== "history") || !projectId || !validateSettingsKey(key))
-    throw new SetupProblem("Use project settings explain|history <project UUID> <settings key>.");
+    throw new SetupProblem(`Use ${settingsUsage}`);
 
   const owner = await ownerLogin(env);
   await using closing = new AsyncDisposableStack();
@@ -106,3 +106,6 @@ export async function projectSettings(args: readonly string[], env: Env): Promis
   });
   return JSON.stringify(result, null, 2);
 }
+
+export const settingsUsage =
+  "project settings explain|history <project UUID> <settings key> or project settings add <project UUID> policy.protected_paths <path> [--command-id <id>].";

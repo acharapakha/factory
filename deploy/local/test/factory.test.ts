@@ -1423,11 +1423,12 @@ test("the project launcher forwards the terminal and exit status", (t) => {
 });
 
 // Explain needs the exact defaults used at setup. A missing image must never hide project history.
-test("only settings explain receives the setup image and data root", (t) => {
+test("settings explain and add receive the setup image and data root", (t) => {
   const { user, operator, env, args } = projectLauncher(t);
   writeFileSync(operator, `console.log(JSON.stringify({args: process.argv.slice(2), env: process.env}));`);
-  for (const verb of ["history", "explain"]) {
+  for (const verb of ["history", "explain", "add"]) {
     const command = ["settings", verb, crypto.randomUUID(), "policy.protected_paths"];
+    if (verb === "add") command.push("tools/**", "--command-id", "retry");
     const { status, stderr, stdout } = spawnSync(process.execPath, [...args, ...command], {
       cwd: repository,
       env,
@@ -1437,11 +1438,11 @@ test("only settings explain receives the setup image and data root", (t) => {
     assert.equal(status, 0, stderr);
     const received = JSON.parse(stdout);
     assert.deepEqual(received.args, ["project", ...command]);
-    assert.equal(existsSync(join(user, "inspected")), verb === "explain");
-    assert.equal(received.env.FACTORY_DATA_ROOT, verb === "explain" ? join(user, "data") : undefined);
+    assert.equal(existsSync(join(user, "inspected")), verb !== "history");
+    assert.equal(received.env.FACTORY_DATA_ROOT, verb !== "history" ? join(user, "data") : undefined);
     assert.equal(
       received.env.FACTORY_SANDBOX_IMAGE,
-      verb === "explain" ? `sandbox-base@sha256:${"a".repeat(64)}` : undefined,
+      verb !== "history" ? `sandbox-base@sha256:${"a".repeat(64)}` : undefined,
     );
   }
 });

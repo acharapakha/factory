@@ -35,7 +35,7 @@ export {
 } from "../store.ts";
 
 export { checkedProjectChange, confirmProjectChange } from "./proof.ts";
-export { readProjectSetting } from "./settings.ts";
+export { addProtectedPath, readProjectSetting } from "./settings.ts";
 
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const fields = [

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { createHmac, randomBytes } from "node:crypto";
 import { once } from "node:events";
 import {
   appendFileSync,
@@ -44,6 +45,7 @@ import {
   readProjectSetup,
   readRuntimeRelease,
   readSettingsLayer,
+  readTogether,
   recordItemTransition,
   recordRuntimeRelease,
   recordSettingsLayer,
@@ -73,7 +75,11 @@ const command = `
   import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
   import { once } from "node:events";
   import { projectCommand, setupMessage } from "./src/bindings/projects.ts";
-  const { args, fail, wait, live, tracker, holds, rule } = JSON.parse(process.argv[1]);
+  const { args, fail, wait, live, tracker, holds, rule, terminal } = JSON.parse(process.argv[1]);
+  if (terminal) {
+    process.stdin.isTTY = process.stdout.isTTY = true;
+    process.stdin.setRawMode = () => {};
+  }
   const pause = async () => {
     process.stdout.write("waiting\\n");
     process.stdin.resume();
@@ -121,6 +127,7 @@ const command = `
     process.exitCode = 1;
   }`;
 interface Conditions {
+  terminal?: boolean;
   fail?: "copy" | "namespace";
   /** What the target branch lacks on GitHub, or a read that fails. */
   rule?: string;
@@ -1722,4 +1729,90 @@ test("settings history lists only this key's additions and links terminal snapsh
       await operator.query(grant, [target, 1]);
     }
   }
+});
+
+// A terminal addition has to survive the same setup file, including its generated denies and file-only protections.
+test("settings add confirms one new path and recovers its receipt after restart", async (t) => {
+  const { projectId, write, run } = project("addition");
+  write("policy.protected_paths: [tools/old/**]");
+  await run();
+  const { db, scope } = await open("worker", projectId);
+  t.after(() => db.close());
+  assert.ok(scope.ok);
+  const context = scope.value;
+  const before = await readProjectSetup(context);
+  assert.ok(before?.snapshot);
+  const path = "tools/new/**";
+  const args = ["settings", "add", projectId, protectedPaths, path];
+  const secrets = mkdtempSync(join(root, "confirmation-"));
+  const env = { FACTORY_SECRETS_ROOT: secrets };
+  for (const dir of ["postgres", "stepup"]) mkdirSync(join(secrets, dir), { mode: 0o700 });
+  const seed = randomBytes(20);
+  const record = { version: 1, seedHex: seed.toString("hex"), recoveryHashes: ["b".repeat(64)] };
+  assert.ok(process.env.FACTORY_MIGRATOR_PASSWORD);
+  writeFileSync(join(secrets, "postgres/factory_app"), password, { mode: 0o600 });
+  writeFileSync(join(secrets, "postgres/factory_migrator"), process.env.FACTORY_MIGRATOR_PASSWORD, { mode: 0o600 });
+  writeFileSync(join(secrets, "stepup/owner"), JSON.stringify(record), { mode: 0o600 });
+  const attempt = (words: string[], extra?: Record<string, string>) =>
+    start(words, { env: { ...env, ...extra } }).ended;
+  const refused = async (words: string[], why: RegExp, extra?: Record<string, string>) => {
+    const { ok, output } = await attempt(words, extra);
+    assert.ok(!ok);
+    assert.match(output, why);
+  };
+  await refused(args, /interactive terminal/);
+  await refused(args, /cannot be reconstructed/, { FACTORY_SANDBOX_IMAGE: "other" });
+
+  const { child, ended } = start(args, { env, terminal: true });
+  const counter = Buffer.alloc(8);
+  counter.writeBigUInt64BE(BigInt(Math.floor(Date.now() / 30000)));
+  const mac = createHmac("sha1", seed).update(counter).digest();
+  const code = String((mac.readUInt32BE(mac.readUInt8(19) & 15) & 0x7fffffff) % 1000000).padStart(6, "0");
+  child.stdin.end(`${code}\n`);
+  const { ok, output } = await ended;
+  assert.ok(ok, output);
+  assert.ok(!output.includes(record.seedHex));
+  const commandId = output.match(/Command (\S+)\nAuthenticator code \(hidden\): \n/)?.[1];
+  assert.ok(commandId && output.includes(path), output);
+  const receipt = JSON.parse(output.slice(output.indexOf("{")));
+  assert.equal(receipt.commandId, commandId);
+  assert.equal(receipt.disposition, "applied");
+  const after = await readProjectSetup(context);
+  assert.ok(after?.snapshot);
+  assert.deepEqual(after.snapshot.snapshotRef, receipt.resultingRef);
+  assert.equal(after.digest, before.digest);
+  assert.deepEqual(after.snapshot.values, {
+    ...before.snapshot.values,
+    [protectedPaths]: [...before.snapshot.values[protectedPaths], path].sort(),
+  });
+  const { changes } = await setting(projectId, "history");
+  assert.partialDeepStrictEqual(changes[0], {
+    source: "terminal",
+    additions: [path],
+    revision: 2,
+    snapshots: { before: before.snapshot.snapshotRef.id, after: receipt.resultingRef.id },
+  });
+
+  const saved = await rows(projectId);
+  await run();
+  // The push check reads the latest project layer. The gate reads it together with the machine snapshot.
+  const current = await readTogether(context, async (read) => ({
+    layer: await read.settingsLayer({ layer: "project", subjectId: projectId }),
+    latest: await read.settingsSnapshot("mac"),
+  }));
+  assert.deepEqual(current.layer?.values[protectedPaths], [path, "tools/old/**"]);
+  assert.equal(current.latest?.snapshotId, receipt.resultingRef.id);
+  assert.deepEqual(current.latest?.snapshot.values, after.snapshot.values);
+  await refused(args, /already be protected/);
+  const retry = ["--command-id", commandId];
+  await refused([...args.slice(0, -1), "different", ...retry], /different input/);
+  await within(
+    projectId,
+    `insert into public.items_projection values ('${projectId}','item','ticket_with_review','running',0,'{"variant":"stable"}','manifest','[]',1,'origin')`,
+  );
+  await refused([...args.slice(0, -1), "other"], /ticket is still open/);
+  const replay = await attempt([...args, ...retry], { FACTORY_SANDBOX_IMAGE: "" });
+  assert.ok(replay.ok, replay.output);
+  assert.deepEqual(JSON.parse(replay.output), receipt);
+  assert.deepEqual(await rows(projectId), saved);
 });
