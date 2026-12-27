@@ -86,7 +86,8 @@ public final class FactorySession {
     while !Task.isCancelled {
       if !isStepping, !isLeaving {
         isStepping = true
-        await Task { await step() }.value
+        // A sign-out can begin before the task does.
+        await Task { if !isLeaving { await step() } }.value
         isStepping = false
       }
       try? await Task.sleep(for: every)
@@ -178,12 +179,12 @@ public final class FactorySession {
     guard !isLeaving else { return false }
     isLeaving = true
     defer { isLeaving = false }
-    let mine = turn
+    let mine = signInID
     if let address = Self.address(address) {
       let login = connection?.login.text ?? (held?.address == address ? held?.login : nil)
       do { try await Self.remove(login, at: address, logins, folder, source?.saved) } catch { return false }
       // Somebody signs in anew meanwhile, and that is another login.
-      guard turn == mine else { return true }
+      guard signInID == mine else { return true }
     }
     settings.removeObject(forKey: Self.addressKey)
     settings.removeObject(forKey: Self.projectKey)

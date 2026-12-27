@@ -9,6 +9,7 @@ name: ci
 #   security (zizmor workflow scan, real-binary scanner tests, full-range diff secret scan; runs at once)
 #   prepare ── isolation (required PostgreSQL and NATS proofs)
 #   prepare ── local-stack (stack, migration or workflow changes)
+#   prepare ── launcher-tests (same changes as local-stack: start, stop, resume, backup and update of a local factory)
 #   prepare ── trace-storage (same changes as local-stack: expiry, purge and overload of the local traces)
 #   prepare ── images (only when images/, the proxy, the Docker connector, the workspace tools, their ports, their toolchain inputs or this file changed):
 #              build the sandbox image, start it with its container profile and check it from inside
@@ -16,7 +17,8 @@ name: ci
 #              run the port's conformance suite and the sandbox protections on this runner's Docker Engine and AppArmor
 #   prepare ── live-path (programs, packages, stack or images changed): the whole factory, with stand-ins for the
 #              model, the code host and the tracker
-#   prepare ── apple (only when apps/apple, the HTTP contract or this file changed): the apps for Mac and iPhone
+#   prepare ── mac / (mac.yml, only when the Mac app, the shared Swift code or the HTTP contract changed)
+#   prepare ── ios / (ios.yml, only when the iPhone app or the shared Swift code changed)
 #   on main only: ci-ok ── release / <each publishable package> (publishes the tarball this
 #   run built and smoke-tested, when its version is not on npm yet)
 #                                          all of them ── ci-ok (the one required check)
@@ -48,7 +50,9 @@ jobs:
       images: ${{ steps.changes.outputs.images }}
       container-runtime: ${{ steps.changes.outputs.container-runtime }}
       live-path: ${{ steps.changes.outputs.live-path }}
-      apple: ${{ steps.changes.outputs.apple }}
+      mac: ${{ steps.changes.outputs.mac }}
+      mac-app: ${{ steps.changes.outputs.mac-app }}
+      ios: ${{ steps.changes.outputs.ios }}
       isolation: ${{ steps.isolation.outputs.required }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -99,7 +103,15 @@ jobs:
           job live-path 'apps/(ap[^p]|a[^p]|[^a])|deploy/local/|images/|packages/|scripts/(factory-up|first-ticket|runner-session|runner-reproduction)'
           # What the apps take from the TypeScript code is held up to date by a test in the lint job.
           # The fixtures are those that the Swift tests read. scripts/apple-generate.test.ts holds the two together.
-          job apple 'apps/apple/|packages/contracts/(published/http|fixtures/valid/(commands/CommandReceipt|human-desk/(ApprovalMark|ApprovalView|DeskBody|DeskEvidence|DeskPage)|intake/(TicketQueue|TicketText)|usage/SpendRollup|work/(WorkList|WorkReview|WorkStatus)))/' '\.github/workflows/ci\.yml$'
+          job mac 'apps/apple/(FactoryKit/|Mac/|Factory\.xcodeproj/|scripts/|tokens\.json$)|packages/contracts/(published/http|fixtures/valid/(commands/CommandReceipt|human-desk/(ApprovalMark|ApprovalView|DeskBody|DeskEvidence|DeskPage)|intake/(TicketQueue|TicketText)|usage/SpendRollup|work/(WorkList|WorkReview|WorkStatus)))/' '\.github/workflows/mac\.yml$'
+          # The generated words change with many contracts, and the shared tests prove them. In a pull request they start
+          # neither app: the simulator alone takes minutes. On main they do.
+          if [ -z "$BEFORE" ]; then
+            grep -zv '^apps/apple/FactoryKit/[A-Za-z]*/[A-Za-z]*/generated/\(Words\.swift\|cases\.json\)$' "$RUNNER_TEMP/changed" > "$RUNNER_TEMP/changed-apps" || [ $? -eq 1 ]
+            mv "$RUNNER_TEMP/changed-apps" "$RUNNER_TEMP/changed"
+          fi
+          job mac-app 'apps/apple/(FactoryKit/|Mac/|Factory\.xcodeproj/|tokens\.json$)' '\.github/workflows/mac\.yml$'
+          job ios 'apps/apple/(FactoryKit/|Phone/|PhoneUITests/|scripts/|Factory\.xcodeproj/|tokens\.json$)' '\.github/workflows/ios\.yml$'
 
   audit:
     runs-on: ubuntu-latest
@@ -233,12 +245,27 @@ jobs:
           mode: restore
       - run: docker compose -f deploy/local/compose.yaml config -q
       - run: shellcheck --severity=info deploy/local/stack.sh deploy/local/check.sh deploy/local/nats/*.sh deploy/local/postgres/*.sh deploy/local/temporal/*.sh deploy/local/jaeger/*.sh deploy/local/test/*.sh
-      - run: node --test deploy/local/test/factory.test.ts deploy/local/test/projects.test.ts deploy/local/test/recovery.test.ts deploy/local/test/stack.test.ts deploy/local/test/bootstrap.test.ts deploy/local/test/compose-rendered.test.ts deploy/local/test/trace-gate.test.mjs
-        timeout-minutes: 2
       # Run stack:up and stack:check once, then test recovery with those accounts.
       - run: deploy/local/test/nats.test.sh --stack
       # A volume from before the Postgres roles, with workflow data, upgrades in place.
       - run: deploy/local/test/upgrade.test.sh
+
+  launcher-tests:
+    # The launcher's own tests, with stand-ins for Docker and the services. They take minutes, so they run beside
+    # local-stack instead of holding it up.
+    needs: prepare
+    if: needs.prepare.outputs.local-stack == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/setup
+        with:
+          mode: restore
+      - run: node --test deploy/local/test/factory.test.ts deploy/local/test/projects.test.ts deploy/local/test/recovery.test.ts deploy/local/test/stack.test.ts deploy/local/test/bootstrap.test.ts deploy/local/test/compose-rendered.test.ts deploy/local/test/trace-gate.test.mjs
+        timeout-minutes: 5
 
   trace-storage:
     # Mostly waits for traces to expire, so it runs beside local-stack. It needs no packages.
@@ -332,60 +359,17 @@ jobs:
           TEST: ${{ matrix.test }}
         run: node --test "scripts/${TEST}.live.ts"
 
-  apple:
-    # The Swift package and both apps. Nothing is signed, and no login is used.
+  mac:
     needs: prepare
-    if: needs.prepare.outputs.apple == 'true'
-    runs-on: xcode-27
-    timeout-minutes: 25
-    defaults:
-      run:
-        working-directory: apps/apple
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - run: xcodebuild -version
-      - run: swift test --package-path FactoryKit
-      # A release has no made-up factory. Its code and the tests have to build without it.
-      - run: swift build --package-path FactoryKit -c release --build-tests -Xswiftc -enable-testing
-      - run: swift test -c release --package-path FactoryKit --filter stress500Tickets1500DependenciesMeetsBudget
-      - run: xcodebuild build -quiet -project Factory.xcodeproj -scheme FactoryMac -destination platform=macOS
-      # The screens of the Mac app, drawn in windows that never open.
-      - run: swift test --package-path Mac
+    if: needs.prepare.outputs.mac == 'true'
+    uses: $/.github/workflows/mac.yml
+    with:
+      app: ${{ needs.prepare.outputs.mac-app == 'true' }}
 
-  apple-phone:
-    # A job of its own: on this runner the simulator alone needs minutes to start, and each test up to one and a half.
+  ios:
     needs: prepare
-    if: needs.prepare.outputs.apple == 'true'
-    runs-on: xcode-27
-    timeout-minutes: 35
-    defaults:
-      run:
-        working-directory: apps/apple
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      # Run the package tests and the phone's own checks on the same device.
-      - run: |
-          set -eo pipefail
-          phone=$(xcrun simctl create ci "iPhone 17")
-          # It starts while the code compiles. Parallel tests would run on a copy, which has to start as well.
-          xcrun simctl boot "$phone"
-          derived="$RUNNER_TEMP/FactoryPhone"
-          xcodebuild test -quiet -jobs 4 -project Factory.xcodeproj \
-            -scheme FactoryPhone -destination "id=$phone" \
-            -parallel-testing-enabled NO -derivedDataPath "$derived"
-          xcrun simctl bootstatus "$phone" -b
-          xcrun simctl install "$phone" \
-            "$derived/Build/Products/Debug-iphonesimulator/FactoryPhone.app"
-          xcrun simctl launch --console "$phone" \
-            com.example.factory.phone -runTests |
-            tee "$RUNNER_TEMP/phone-tests.log"
-          checks=$(grep -c '^RUN ' "$RUNNER_TEMP/phone-tests.log")
-          grep -Fx "PhoneBehaviorTests: $checks/$checks passed" "$RUNNER_TEMP/phone-tests.log"
-        timeout-minutes: 30
+    if: needs.prepare.outputs.ios == 'true'
+    uses: $/.github/workflows/ios.yml
 
   package:
     needs: prepare
@@ -412,12 +396,13 @@ jobs:
         security,
         isolation,
         local-stack,
+        launcher-tests,
         trace-storage,
         images,
         container-runtime,
         live-path,
-        apple,
-        apple-phone,
+        mac,
+        ios,
         package,
       ]
     runs-on: ubuntu-latest
@@ -437,7 +422,7 @@ jobs:
           node scripts/isolation.ts gate "$ISOLATION_REQUIRED" "$ISOLATION_RESULT"
           # A job that depends on the changed files ran if prepare said "true", and was skipped only if it said "false".
           echo "$NEEDS" | jq -e '. as $needs
-            | {"local-stack": "local-stack", "trace-storage": "local-stack", images: "images", "container-runtime": "container-runtime", "live-path": "live-path", apple: "apple", "apple-phone": "apple"}
+            | {"local-stack": "local-stack", "launcher-tests": "local-stack", "trace-storage": "local-stack", images: "images", "container-runtime": "container-runtime", "live-path": "live-path", mac: "mac", ios: "ios"}
             | to_entries
             | map(select($needs[.key].result != {"true": "success", "false": "skipped"}[$needs.prepare.outputs[.value] // ""]) | .key)
             | if . == [] then true else error("not run as prepare asked: \(join(", "))") end' > /dev/null

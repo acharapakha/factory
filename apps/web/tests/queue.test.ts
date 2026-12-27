@@ -247,7 +247,7 @@ test("a new answer keeps the place and says the new numbers", { timeout: 120_000
   const place = () => page.evaluate(() => document.activeElement?.id || document.activeElement?.tagName);
   await answers("all-read");
   await queue.getByRole("button", { name: "Copy the command that starts EX-31" }).focus();
-  assert.match(await spoken.innerText(), /^3 tickets ready to pick up, 7 waiting$/);
+  await spoken.filter({ hasText: /^3 tickets ready to pick up, 7 waiting$/ }).waitFor({ state: "attached" });
   await answers("one-waits");
   await queue.getByText("2 tickets ready to pick up, 8 waiting").waitFor();
   assert.equal(await place(), "ticket-EX-31");
