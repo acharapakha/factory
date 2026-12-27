@@ -13,6 +13,7 @@ import type { HostRuntime, Resume, SessionHostOptions, Values } from "./bindings
 import { handleOutput } from "./output.ts";
 import type { Prepared } from "./prepare.ts";
 import { Refusal, requireHost, take } from "./private.ts";
+import { watchProgress } from "./progress.ts";
 import type { attemptUsage } from "./used.ts";
 import { WORKSPACE_TOOL_NAMES } from "./workspace-tools/index.ts";
 
@@ -94,8 +95,10 @@ export async function execute(
     messages: text.messages.map(({ deliveryId, body, labels }) => ({ id: deliveryId, body, labels })),
     ...(request.abandonedStagedRequests && { abandoned: request.abandonedStagedRequests }),
   };
+  const progress = watchProgress(host, request.fence);
   let stopping: Promise<void> | undefined;
   const stop = () => {
+    progress.end("was interrupted");
     stopping = resources.step("interrupt_failed", () =>
       handle.interrupt(signal.reason instanceof Error && signal.reason.name === "TimeoutError" ? "deadline" : "stop"),
     );
@@ -109,6 +112,7 @@ export async function execute(
   } = {};
   async function* events() {
     for await (const event of handle.turn(input)) {
+      progress.observe(event);
       switch (event.type) {
         case "session.started": {
           requireHost(event.cliVersion === p.ready.cliVersion, "version_mismatch");
@@ -157,6 +161,7 @@ export async function execute(
     );
     return { end, quota, lastMessage: said.join("") };
   } finally {
+    progress.end("failed");
     usage.publish();
     signal.removeEventListener("abort", stop);
     await stopping;

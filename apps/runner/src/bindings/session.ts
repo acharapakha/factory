@@ -177,6 +177,7 @@ export async function openSessionHost(
       await put(diff);
     },
     keepAnswer: put,
+    progress: report,
     report(code, next) {
       if (next) advice.push(next);
       report(`Session host: ${code}${next ? `. ${next}` : ""}`);

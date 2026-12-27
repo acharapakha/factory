@@ -322,6 +322,7 @@ export function fixtureHost(t: TestContext, existingRoot?: string) {
     keepAnswer: async (bytes) => {
       kept.push(Buffer.from(bytes).toString());
     },
+    progress: () => {},
     report: (code, next) => {
       errors.push(code);
       advice.push(next);
