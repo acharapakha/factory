@@ -104,6 +104,7 @@ test("no package entry opens a transaction", () => {
     "readTurnSources",
     "readWork",
     "readiness",
+    "readsAsOwner",
     "reconcileTrackerUpdates",
     "recordActivity",
     "recordAdmission",
