@@ -420,7 +420,15 @@ function programs(
     }),
     runner: (project: Project): Program => ({
       name: "runner",
-      onExit: () => clearProxy(join(proxy, settings(project.projectId))),
+      onExit: () => {
+        const file = join(proxy, settings(project.projectId));
+        try {
+          clearProxy(file);
+        } catch {
+          // Without its file a run has no grants either. Only if that fails too, everything has to stop.
+          rmSync(file, { force: true });
+        }
+      },
       command: [node, "apps/runner/src/main.ts"],
       cwd,
       env: {
@@ -1179,6 +1187,7 @@ export async function up(
       instanceId: owner.instanceId,
       signal: stop.signal,
       hold: () => readAdditionHold(join(requestFolder(at), "hold.json")),
+      until: closesAt,
       report: say,
       effects: additionEffects({
         home: at.home,
@@ -1196,7 +1205,7 @@ export async function up(
     let failed = false;
     const show = () => {
       try {
-        added.show(Date.now() < closesAt ? queue.status() : { open: false, because: "restart_needed" });
+        added.show(queue.status());
         failed = false;
       } catch (error) {
         if (!failed) console.error(`Cannot publish readiness: ${error instanceof Error ? error.message : error}`);
@@ -1206,7 +1215,7 @@ export async function up(
     const look = async () => {
       if (stop.signal.aborted) return;
       show();
-      if (Date.now() < closesAt) await queue.poll();
+      await queue.poll();
       show();
     };
     const timer = setInterval(() => {
@@ -1241,7 +1250,10 @@ export async function up(
       onReady: (without, off, programs) => {
         // A hold that must stay closes the queue for additions. It is no reason to stop a factory that works.
         try {
-          if (existsSync(join(at.home, "project-requests", "hold.json"))) {
+          const held = readAdditionHold(join(requestFolder(at), "hold.json"));
+          // The update is over once admission is open again. What opens it clears this hold too.
+          if (held?.kind === "update") say("Project additions stay closed until the update is done or aborted.");
+          else if (held) {
             using _command = onlyMaintenance(at);
             clearAdditionHold(at);
           }

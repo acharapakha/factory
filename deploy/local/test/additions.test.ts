@@ -501,6 +501,7 @@ for (const [index, step] of stages.entries()) {
 
 test("requests run by age, and a hold waits for the current request while closing the queue", async (t) => {
   const f = fixture(t);
+  // It names the repository of the older one, so the queue asks whether that project still works on it.
   const newer = await f.request({ name: "newer", since: "2026-01-02T05:05:05.000Z" });
   const older = await f.request({
     name: "older",
@@ -533,7 +534,7 @@ test("requests run by age, and a hold waits for the current request while closin
   await queue.poll();
   assert.equal(newer.state()?.state, "ready");
   assert.equal(alien.state(), undefined);
-  assert.deepEqual(f.trace, ["find older", ...creation, "find newer", ...creation]);
+  assert.deepEqual(f.trace, ["find older", ...creation, "inventory", "find newer", ...creation]);
 });
 
 const nextRequest = {

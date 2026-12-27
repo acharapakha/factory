@@ -11,7 +11,7 @@ import { type TestContext, test } from "node:test";
 import { setTimeout as pause } from "node:timers/promises";
 import { detection } from "../../../apps/api/src/bindings/incident-case.ts";
 import { parseHostSettings, parseRunnerConfig } from "../../../apps/runner/src/bindings/runner.ts";
-import { places, writePrivate } from "../factory.ts";
+import { writePrivate } from "../factory.ts";
 import { onlyMaintenance, readAdditionHold } from "../maintenance.ts";
 import { config, IMAGE, id, PROJECT, recoveryHome } from "./home.ts";
 

@@ -7,6 +7,9 @@ import type { LocalProject, Programs } from "./factory.ts";
 import { type installation, resumeChecks } from "./recovery.ts";
 import type { Program, ProgramStage, StartupProgress } from "./supervisor.ts";
 
+/** The API must have confirmed the checks of a project added later by then. */
+const CONFIRM_MS = 30_000;
+
 const lifecycles = ["active", "archived", "provisioning", "provisioning_failed", "suspended"] as const;
 type Stored = { readonly lifecycle: (typeof lifecycles)[number]; readonly step?: string };
 
@@ -31,6 +34,14 @@ export function inventory(
       }
     });
   });
+}
+
+/** What a line of the runner says about its program checks of this project. New tickets need them confirmed. */
+export function checkReport(line: string, projectId: string): "confirmed" | "closed" | "waiting" | undefined {
+  if (line.startsWith(`API confirmed program checks for ${projectId}: `)) return "confirmed";
+  if (line.startsWith(`No program checks remain for ${projectId}.`)) return "closed";
+  if (line.startsWith(`Waiting for the API to confirm program checks for ${projectId}.`)) return "waiting";
+  return undefined;
 }
 
 export function compatible(projects: readonly LocalProject[]) {
@@ -141,6 +152,17 @@ export function launch(
   const confirmed = new Set<string>();
   const reported = new Set<string>();
   let reportsChanged: (() => void) | undefined;
+  /** Projects added later that wait for their first confirmation. */
+  const waits = new Map<string, (confirmed: boolean) => void>();
+  const listen = (id: string) => (line: string) => {
+    const report = checkReport(line, id);
+    if (!report) return;
+    if (report === "confirmed") confirmed.add(id);
+    if (report === "closed") confirmed.delete(id);
+    if (report !== "waiting") waits.get(id)?.(report === "confirmed");
+    reported.add(id);
+    reportsChanged?.();
+  };
   const runnerFirst = restored && !several;
   const start =
     (role: "worker" | "runner"): ProgramStage =>
@@ -152,15 +174,7 @@ export function launch(
           rehearse({
             ...jobs[role](p),
             name: name(role, p),
-            ...(role === "runner" && {
-              onLine(line: string) {
-                if (line.startsWith(`API confirmed program checks for ${p.projectId}: `)) confirmed.add(p.projectId);
-                else if (line.startsWith(`No program checks remain for ${p.projectId}.`)) confirmed.delete(p.projectId);
-                else if (!line.startsWith(`Waiting for the API to confirm program checks for ${p.projectId}.`)) return;
-                reported.add(p.projectId);
-                reportsChanged?.();
-              },
-            }),
+            ...(role === "runner" && { onLine: listen(p.projectId) }),
             project: p.projectId,
             maySitOut: several || (role === "runner" && restored) ? "continue" : true,
           }),
@@ -210,6 +224,7 @@ export function launch(
     ready = ready.filter((other) => other !== id);
     publish(ready);
     reportsChanged?.();
+    waits.get(id)?.(false);
     // Exit 75 leaves a project selected for recovery, even when it cannot admit new work.
     return selected.length > 0;
   };
@@ -254,8 +269,31 @@ export function launch(
       if (!served.includes(project.projectId)) served = [...served, project.projectId];
       publish(ready);
     },
-    pair: (p: LocalProject): Program[] =>
-      (["worker", "runner"] as const).map((role) => ({ ...rehearse(jobs[role](p)), name: `${role} ${p.projectId}` })),
+    pair(p: LocalProject): Program[] {
+      confirmed.delete(p.projectId);
+      return (["worker", "runner"] as const).map((role) => ({
+        ...rehearse(jobs[role](p)),
+        name: `${role} ${p.projectId}`,
+        ...(role === "runner" && { onLine: listen(p.projectId) }),
+      }));
+    },
+    /** Whether the API takes tickets for it. False if its runner has no checks, ends or says nothing in time. */
+    async confirmed(id: string, signal: AbortSignal) {
+      if (confirmed.has(id)) return true;
+      const { promise, resolve } = Promise.withResolvers<boolean>();
+      const no = () => resolve(false);
+      waits.set(id, resolve);
+      const limit = setTimeout(no, CONFIRM_MS);
+      signal.addEventListener("abort", no, { once: true });
+      if (signal.aborted) no();
+      try {
+        return await promise;
+      } finally {
+        clearTimeout(limit);
+        signal.removeEventListener("abort", no);
+        waits.delete(id);
+      }
+    },
     /** False if its runner said something else than that it serves this project on this machine. */
     admit(project: LocalProject, { ready: lines }: Pick<StartupProgress, "ready">) {
       if (!isReady(lines.at(-1)?.line, project)) return false;
