@@ -31,6 +31,7 @@ import { Connection } from "@temporalio/client";
 import { StartError } from "./database.ts";
 import { operatorError } from "./logins.ts";
 import { addPath } from "./project-add.ts";
+import { type Discovery, findProject, findUsage } from "./project-find.ts";
 import {
   type Env,
   openProjectDatabase,
@@ -447,16 +448,17 @@ export function setupMessage(error: unknown): string {
 export async function projectCommand(
   args: readonly string[],
   env: Env = process.env,
-  outside: Partial<Outside> = {},
+  outside: Partial<Outside & Discovery> = {},
 ): Promise<string> {
   const [verb, file] = args;
+  if (verb === "find") return findProject(args.slice(1), env, readProjectFile, outside);
   if (verb === "settings") return (file === "add" ? addPath : projectSettings)(args.slice(1), env);
   if ((verb === "inventory" || verb === "idle") && args.length === 1) return projectOperator(verb, env);
   if (verb === "archive" || verb === "delete")
     throw new SetupProblem("Archiving or deleting a project isn't supported yet.");
   if ((verb !== "setup" && verb !== "check") || !file || args.length !== 2)
     throw new SetupProblem(
-      `Use: project setup <file>, project check <file>, project inventory, project idle or ${settingsUsage}`,
+      `Use: project setup <file>, project check <file>, ${findUsage}, project inventory, project idle or ${settingsUsage}`,
     );
   if (verb === "check") {
     const { common, presets, roles, workTypes } = await loadPacks();

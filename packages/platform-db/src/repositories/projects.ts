@@ -80,6 +80,7 @@ export type ProjectDirectory = Pick<ReturnType<typeof openDirectory>, "exclusive
 interface InventoryProject {
   readonly projectId: ProjectId;
   readonly lifecycle: ProjectTag;
+  readonly step?: string;
   readonly version: number;
   readonly openWork: boolean;
   readonly openKinds: readonly string[];
@@ -198,13 +199,22 @@ export function openDirectory(options: Options) {
       const projects: InventoryProject[] = [];
       const kinds = new Set<string>();
       for (const projectId of before) {
-        const { standard, tag, version, openKinds } = await scoped(projectId, async (run) => {
+        const { standard, tag, version, step, openKinds } = await scoped(projectId, async (run) => {
           await verify(run, projectId, ownerKey, []);
           const [row] = await run(sql.projectRow, projectId);
           if (!row) throw new ProvisionError("not_available");
-          return { ...row, openKinds: await run(sql.openKinds) };
+          const step = row.tag === "provisioning_failed" ? (await run(sql.storedSetup))[0]?.failedStep : undefined;
+          return { ...row, step, openKinds: await run(sql.openKinds) };
         });
-        if (standard) projects.push({ projectId, lifecycle: tag, version, openWork: openKinds.length > 0, openKinds });
+        if (standard)
+          projects.push({
+            projectId,
+            lifecycle: tag,
+            version,
+            openWork: openKinds.length > 0,
+            openKinds,
+            ...(step && { step }),
+          });
         for (const kind of openKinds) kinds.add(kind);
       }
       // A setup may have added a scope between transactions.

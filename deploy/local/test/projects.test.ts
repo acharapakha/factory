@@ -15,7 +15,7 @@ import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { machineDefaults } from "../../../packages/features/projects/src/api/index.ts";
 import { loadPacks } from "../../../packages/platform/packs/src/index.ts";
-import { readProjects } from "../projects.ts";
+import { ProjectConflict, projectFileProblem, readProjects } from "../projects.ts";
 
 const { common, presets } = await loadPacks();
 const defaults = machineDefaults({ image: "none", dataRoot: "/" }, { common, presets });
@@ -144,4 +144,42 @@ test("project discovery requires private real folders and files", (t) => {
   renameSync(folder, join(home, "other"));
   symlinkSync(join(home, "other"), folder);
   assert.throws(() => readProjects(home, defaults), /projects must be a real folder.*0700/);
+});
+
+// An archived or unserved project still has a file and would block the next start.
+test("a draft checks the full set in its final position without installing a file", (t) => {
+  const { home, folder, write } = installation(t);
+  const legacy = write("project.yaml", file(1));
+  const draft = { file: write("pending", file(2)), name: "docs" };
+  const read = () => readProjects(home, defaults, "", draft);
+  const refused = (code: string) => assert.throws(read, (error) => projectFileProblem(error) === code);
+  chmodSync(legacy, 0o644);
+  refused("project_files_invalid");
+  chmodSync(legacy, 0o600);
+  draft.name = "factory";
+  refused("name_in_use");
+  mkdirSync(folder, { mode: 0o700 });
+  const archived = write("projects/zebra.yaml", file(3));
+  draft.name = "zebra";
+  refused("name_in_use");
+  draft.name = "docs";
+  write("pending", file(2).replace("octo:repo2", "OCTO:Repo3"));
+  refused("repository_in_use");
+  write("pending", file(2).replace("team2", "team3"));
+  assert.throws(
+    read,
+    (error) =>
+      error instanceof ProjectConflict &&
+      error.file === archived &&
+      error.earlier === join(folder, "docs.yaml") &&
+      projectFileProblem(error) === "team_in_use",
+  );
+  write("pending", file(2));
+  const { projects } = read();
+  assert.deepEqual(
+    projects.map((p) => p.label),
+    ["factory", "docs", "zebra"],
+  );
+  projects[1]?.checkFile();
+  assert.equal(readProjects(home, defaults).projects.length, 2);
 });
