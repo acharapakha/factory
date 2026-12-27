@@ -125,6 +125,12 @@ export function controlActivities(options: ControlOptions): readonly Implemented
   const settings = { context, machineId, workTypes, defaults };
   const snapshot: AssemblyHost["snapshot"] = (identity, request) => takeSnapshot(settings, identity, request);
   const writes = writesIn(workTypes, roles);
+  const loaded = {
+    common,
+    roles,
+    workTypes,
+    digests: Object.fromEntries(shippedPacks.map((p) => [p.packId, p.digest])),
+  };
   const resolver = shipping({ ...options, workTypes, writes });
   return [
     assessCheckInActivity,
@@ -136,10 +142,18 @@ export function controlActivities(options: ControlOptions): readonly Implemented
     ...unsupported,
     ...listed(settingsActivities(settings)),
     ...listed(promotionActivities({ context, workTypes: packs.packedWorkTypes, snapshot })),
-    ...listed(schedulingActivities({ context, hostId: machineId })),
+    ...listed(
+      schedulingActivities({
+        context,
+        hostId: machineId,
+        packs: loaded,
+        writerProvider: (itemId, traversalId) =>
+          readTogether(context, (read) => resolver.writerProvider(itemId, traversalId, read)),
+      }),
+    ),
     recordAssembly({
       context,
-      packs: { common, roles, workTypes, digests: Object.fromEntries(shippedPacks.map((p) => [p.packId, p.digest])) },
+      packs: loaded,
       catalogue,
       servedTools: SERVED_TOOLS,
       snapshot,

@@ -127,14 +127,42 @@ const ended = (slot: "r" | "c") => `(
       and s.project_id=${slot}.project_id
       and (i.status in ('delivered','failed','closed','cancelled') or i.route->-1->>'traversalId'<>s.traversal_id)))`;
 
-/** Who holds the slots of a profile, and whether that run has ended. */
-export const holders = declare<[string, string | null], { requestId: string; runId: RunId; ended: boolean }>(
+// Before the first assembly only the resolution links the run to its stage. Later grants must
+// also match the assignment and profile already used by this attempt.
+export const admissionRuntime = declare<[string, string, string], string>(
+  "callback",
+  `select s.runtime->>'runtimeManifestRef' as manifest
+   from public.activity_results a
+   join public.stage_runtime_pins s on s.stage_runtime_ref=a.result->>'stageRuntimeRef'
+   join public.items_projection i on (i.project_id,i.item_id)=(s.project_id,s.item_id)
+   left join public.runs r on r.project_id=s.project_id and r.run_id=$1
+   where a.workflow_id='run/'||$1 and a.operation='releases.resolveRuntime.v1'
+     and a.result->>'selectionRevision'=s.runtime->>'selectionRevision'
+     and a.result->>'runtimeManifestRef'=s.runtime->>'runtimeManifestRef'
+     and i.status='running' and i.route->-1->>'traversalId'=s.traversal_id
+     and i.manifest_id=s.runtime->>'itemManifestRef'
+     and (r.run_id is null or (r.item_id,r.traversal_id,r.assignment_id)=(s.item_id,s.traversal_id,$2))
+     and not exists (select from public.session_assemblies where run_id=$1 and assembly->>'profileId'<>$3)
+   order by a.effect_seq desc limit 1`,
+  ({ manifest }) => {
+    if (!validateId(manifest)) throw new Error("Invalid stage release");
+    return manifest;
+  },
+);
+
+/** Who holds the slots of a profile or, for a trial, the whole account. */
+export const holders = declare<
+  [string, string | null, string | null, string | null],
+  { requestId: string; runId: RunId; ended: boolean }
+>(
   "callback",
   `select r.request_id,r.run_id,
           ${ended("r")} as ended
    from public.capacity_reservations r join public.capacity_pools p using(project_id,pool_id)
    left join public.run_fences f using(project_id,run_id)
-   where p.profile_id=$1 and ($2::text is null or p.host_id=$2) and r.released_at is null
+   where r.released_at is null and (
+     ($3::text is null and p.profile_id=$1 and ($2::text is null or p.host_id=$2))
+     or (p.provider=$3 and p.provider_account_ref=$4))
    order by r.request_id`,
   ({ request_id: requestId, run_id: runId, ended }) => {
     if (!validateId(requestId) || !validateRunId(runId) || typeof ended !== "boolean")

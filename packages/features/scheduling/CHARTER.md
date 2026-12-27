@@ -8,9 +8,10 @@ external:
   - name: "@temporalio/activity"
     verdict: direct
     reason: non-retryable ApplicationFailure for lasting refusals
+  - { name: yaml, verdict: direct, dev: true, reason: Reads shipped roles and work types in tests }
 entries: ["./activities"]
 activities:
-  imports: [contracts, platform-db]
+  imports: [contracts, domain-runs, platform-db]
   implements:
     - scheduling.admit.v1
     - scheduling.chooseProfile.v1
@@ -27,13 +28,12 @@ The database counts the held slots of a capacity pool under a lock and remembers
 
 ## Interface
 
-`schedulingActivities({ context, hostId })` returns the activities of one project.
+`schedulingActivities({ context, hostId, packs, writerProvider })` returns the activities of one project.
 
 - `scheduling.admit.v1` grants a slot on `hostId`, or answers `unavailable` while the pool is full. The run polls with the same request. `heldBy` names the runs in the way. An attempt that was taken over is refused with `attempt_superseded`. A run whose stored state is final loses its slot to the next one, and so does a run whose item has ended or gone on to another stage: an item does that only once its runs have closed.
 - `scheduling.release.v1` frees the slot. A generation older than the grant's is answered with `stale_generation` and changes nothing.
-- `scheduling.chooseProfile.v1` answers exactly the profile the request names. It fails for good with `invalid_request` when the stage's release lacks that profile or this host has no pool for it. A request that names none gets the only profile of the release with a pool here, and fails when there are none or several. A revoked release and another selection fail too. It never falls back to a second profile.
-
-A run names the profile its item chose, so a wrong profile ends the run with the reason.
+- `scheduling.chooseProfile.v1` checks the current attempt, stage, pinned release and settings. An exact pair stays exact. An older request without a selector needs one unambiguous pool. A role request walks its binding in order using the host's checked pins. A reviewer prefers a different provider and must use one when the role or binding requires it. An unknown writer precludes review.
+- A blocked binding returns the first time a candidate can try again. Admission checks the release and quota again. After a refusal, an outage or a used-up window, the account can hold only one trial across its pools until a success or a newer reading. An old or missing reading alone limits nothing.
 
 ## Limits
 

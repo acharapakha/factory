@@ -25,6 +25,7 @@ import {
   readItem,
   readRuntimeRelease,
   readStageRuntime,
+  readTogether,
   recordActivity,
   StorageError,
   recordAssembly as saveAssembly,
@@ -63,7 +64,7 @@ export interface AssemblyHost {
 }
 
 /** The commit under review as the workspace, and what the answer is checked against. */
-type Reviewed = Required<Pick<LaunchContent, "workspace" | "review">>;
+type Reviewed = Required<Pick<LaunchContent, "workspace" | "review">> & { writerProvider: string };
 
 interface Assembled {
   assembly: SessionAssembly;
@@ -224,6 +225,15 @@ async function assemble(host: AssemblyHost, request: AssemblyRequest): Promise<A
   if (!machineId || !pinned || !profile || profile.provider !== provider || pinned.provider !== provider)
     return refusal([{ rejected: "missing_component", kind: "profile", name: profileId }]);
 
+  const reviewed = reviews ? await host.reviewed(itemId, traversalId) : undefined;
+  if (reviews && !reviewed) refuse("The item has no finished change to review");
+  if (reviewed && !validateId(reviewed.writerProvider))
+    return refusal([{ rejected: "provider_independence_unproven", role: "lead" }]);
+  const stageSettings = await stored(
+    readTogether(context, (read) => read.settingsSnapshotByRef(stageRuntime.settingsSnapshotRef)),
+  );
+  if (!stageSettings || stageSettings.machineId !== machineId) refuse("Missing stage settings on this host");
+  const binding = stageSettings.values["project.bindings.{role}"][role.roleId];
   const original = request.resumeFromDigest === undefined ? undefined : await once(context, request);
   // A reviewer gets no tool of the factory: through them it would read what the writer said about its own work.
   const noTools = reviews ? host.catalogue.map(({ name }) => `tool:${name}`) : [];
@@ -245,6 +255,8 @@ async function assemble(host: AssemblyHost, request: AssemblyRequest): Promise<A
     runtimeManifest: manifest,
     common: packs.common,
     role,
+    ...(binding && { binding }),
+    ...(reviewed && { roleProviders: { lead: reviewed.writerProvider } }),
     roleMode: request.roleMode,
     purpose: request.purpose,
     workType,
@@ -260,8 +272,6 @@ async function assemble(host: AssemblyHost, request: AssemblyRequest): Promise<A
   if (original) return original;
 
   const assembly = result.value;
-  const reviewed = reviews ? await host.reviewed(itemId, traversalId) : undefined;
-  if (reviews && !reviewed) refuse("The item has no finished change to review");
   const given = reviewed?.workspace ?? (await stored(host.workspace({ itemId, assignmentId, traversalId })));
   // Only a role that writes goes on with an earlier change.
   const workspace =

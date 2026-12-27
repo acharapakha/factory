@@ -79,6 +79,7 @@ interface Facts {
   deny?: readonly string[];
   servedTools?: readonly string[];
   /** The work type of the item and the stage it is in. */
+  strict?: boolean;
   at?: readonly [workType: string, stageId: string];
 }
 
@@ -164,6 +165,32 @@ async function setup(t: TestContext, facts: Facts = {}) {
       servingBuild: "test",
     },
   );
+  const profiles = { main: { provider: "claude", model, effort: "high", modelClass: "review" } } as const;
+  const pinned = { "user.model_profiles.{id}": profiles };
+  const snapshot = await recordSnapshot(
+    context,
+    {
+      workflowId: "stage",
+      effectSeq: 0,
+      machineId: "mac",
+      resolvedAt: now,
+      labels,
+      provenanceRef: "settings",
+      user: { layer: "user", subjectId: "owner", revision: 1, values: pinned, hash: digest(pinned) },
+    },
+    { scope: { projectId, itemId, traversalId: "stage" }, applyPoint: "next_stage" },
+    (layers) => {
+      const settings = resolveTestSettings(layers);
+      if (!facts.strict) return settings;
+      return {
+        ...settings,
+        values: {
+          ...settings.values,
+          "project.bindings.{role}": { validator: { chain: ["main"], distinct_provider_from: "lead" } },
+        },
+      };
+    },
+  );
   await recordStageRuntime(
     context,
     {
@@ -175,7 +202,7 @@ async function setup(t: TestContext, facts: Facts = {}) {
       effectSeq: 2,
       trigger: { variant: "stage_entered" },
     },
-    { stageRuntimeRef: "stage", settingsSnapshotRef: "settings", pinnedAt: now },
+    { stageRuntimeRef: "stage", settingsSnapshotRef: snapshot.snapshotRef.id, pinnedAt: now },
   );
 
   const files = new Map<string, unknown>();
@@ -305,7 +332,7 @@ test("a review is assembled for the finished change, without a tool, and not at 
     journalId: `journal-${"c".repeat(64)}`,
   };
   const head = "b".repeat(40);
-  current.reviewed = { workspace: { repository: "repo", baseRevision: head }, review };
+  current.reviewed = { writerProvider: "claude", workspace: { repository: "repo", baseRevision: head }, review };
   const receipt = assembled(await assemble(await attempt("session")));
   const content = verifyLaunchContent(receipt, files.get(receipt.launchContentDigest));
   assert.ok(content);
@@ -410,4 +437,28 @@ test("packs other than those of the pinned release are refused by name", async (
     assert.ok(error.message.includes(other) && error.message.includes(packs.digests.core));
     return true;
   });
+});
+
+// A fresh session snapshot without the stage restriction must never weaken it, including on an exact launch.
+test("assembly rechecks the pinned review binding against the finished change", async (t) => {
+  const { attempt, assemble, current, files } = await setup(t, {
+    at: [withReview.definition.typeId, "review"],
+    strict: true,
+  });
+  current.reviewed = {
+    writerProvider: "claude",
+    workspace: { repository: "repo", baseRevision: "b".repeat(40) },
+    review: {
+      baseRevision: workspace.baseRevision,
+      diffDigest: digest("diff"),
+      journalId: `journal-${"c".repeat(64)}`,
+    },
+  };
+  assert.deepEqual(await assemble(await attempt("same")), {
+    refused: true,
+    errors: [{ variant: "provider_independence_unproven", role: "lead" }],
+  });
+  assert.equal(files.size, 0);
+  current.reviewed.writerProvider = "codex";
+  assembled(await assemble(await attempt("different")));
 });

@@ -247,6 +247,7 @@ export function shipping({
       if (!change) return undefined;
       const { headRevision, baseRevision, journalId, summary } = change;
       return {
+        writerProvider: change.provider,
         workspace: { repository: repoId, baseRevision: headRevision },
         review: { baseRevision, diffDigest: summary.diffDigest, journalId },
       };
