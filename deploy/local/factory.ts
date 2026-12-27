@@ -304,6 +304,7 @@ export function plan(
         ...same,
         ...mode,
         FACTORY_CRITICAL_PATHS: JSON.stringify(criticalPaths),
+        FACTORY_ACCOUNT_FILE: accountFile(at),
         FACTORY_SCANNER: machine.scanner,
       },
       ready: /^Worker ready /,

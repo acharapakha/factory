@@ -42,6 +42,7 @@ import {
 import type { loadPacks } from "@acharapakha/factory-platform/packs";
 import { type ProjectContext, readTogether } from "@acharapakha/factory-platform-db";
 import type { ArtifactStore } from "@acharapakha/factory-ports/artifact-store";
+import type { CheckLogHost } from "./check-log.ts";
 import { type ShippingOptions, shipping, writesIn } from "./shipping.ts";
 
 type Handlers = { readonly [N in ActivityName]?: ActivityHandler<N> };
@@ -58,7 +59,7 @@ export interface ControlOptions extends Omit<ShippingOptions, "workTypes" | "wri
   readonly packs: Packs;
   readonly defaults: Parameters<typeof takeSnapshot>[0]["defaults"];
   readonly files: ArtifactStore;
-  readonly host: BrokerDependencies["host"] & GateHost;
+  readonly host: BrokerDependencies["host"] & GateHost & CheckLogHost;
 }
 
 const isInstant = (value: number): value is Instant => Number.isSafeInteger(value) && value >= 0;
