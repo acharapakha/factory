@@ -183,9 +183,14 @@ try {
         API: ["api"],
         worker: ["worker"],
       };
+      const own = ["local stack", "database migration", "board", "proxy", "runner"];
       const build = process.env.FIRST_TICKET_BUILD;
       const other = build && "FACTORY_WORKFLOW_BUILD" in program.env ? { FACTORY_WORKFLOW_BUILD: build } : {};
-      const args = entries[program.name];
+      // With more than one project the name ends with the project's ID.
+      const kind = program.name.replace(/ [0-9a-f-]{36}$/, "");
+      const args = entries[kind];
+      // A new program of the launcher must not reach the real GitHub or Linear from here unnoticed.
+      assert.ok(args || own.includes(kind), `no stand-in is decided for ${program.name}`);
       return args === undefined
         ? program
         : {

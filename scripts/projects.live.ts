@@ -181,9 +181,11 @@ test(
     const again = await tool.call("project_add", { repository: "octo/docs", team: "Documents", name: "other" });
     assert.match(again.json.message, /already belongs to the project docs\./);
 
-    const terminal = home.terminal(home.owner, "owner");
-    const chat = home.terminal(home.chat, "chat");
+    const terminal = home.terminal(home.owner, "owner-terminal");
+    const chat = home.terminal(home.chat, "chat-terminal");
     const status = async (project: string, item: string) => {
+      // When one of two waits has failed, the other must not go on.
+      t.signal.throwIfAborted();
       const { code, text } = await terminal(["--project", project, "status", item, "--json"]);
       assert.doesNotMatch(text, /"status":"(failed|cancelled)"/, last(said));
       return code === 0 ? text : "";
@@ -236,13 +238,12 @@ test(
     const next = await home.start();
     assert.ok(next.runs, last(said));
     const { json } = await tool.call("projects");
-    assert.deepEqual(
-      json.projects.map(({ projectId, state }: { projectId: string; state: string }) => [projectId, state]).sort(),
-      [
-        [first, "ready"],
-        [second, "ready"],
-      ].sort(),
+    const states = json.projects.map(({ projectId = "", state }: { projectId?: string; state: string }) =>
+      `${projectId} ${state}`.trim(),
     );
+    // The refused requests stay in the list with their reasons.
+    const expected = [`${first} ready`, `${second} ready`, "refused", "refused", "refused"];
+    assert.deepEqual(states.sort(), expected.sort());
     next.child.kill("SIGINT");
     assert.deepEqual(await next.closed, [0, null], last(said));
     assert.ok(![home.owner, home.chat].some((login) => said.join("\n").includes(login)), "a program printed a login");
@@ -268,7 +269,8 @@ test("a request goes on after the launcher dies in each of its steps", only("cra
       const container = /docker rm -f (\S+)/.exec(told)?.[1];
       assert.ok(processes.length > 0 || container || /uses port/.test(told), told);
       for (const pid of processes) process.kill(Number(pid));
-      if (container) await run("docker", ["rm", "-f", container], { env: home.env });
+      // The old proxy takes its container with it. Only one that is left alone has to be removed.
+      if (container && processes.length === 0) await run("docker", ["rm", "-f", container], { env: home.env });
       await until(
         "the end of the old programs",
         60_000,
