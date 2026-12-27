@@ -51,6 +51,17 @@ test("a later pass finds the last change that its assignment finished", async (t
   // Starting from the base again drops both the work and its sources.
   await (await pass("fresh")).end("completed", "4".repeat(40));
   assert.deepEqual(await labels("4".repeat(40)), []);
+  // Unfinished commits that the same run goes on with have no summary, and their sources are already the run's own.
+  const resumed = await pass("resumed");
+  await resumed.end("completed", "5".repeat(40), "4".repeat(40));
+  await s.asOwner(
+    "update public.session_assemblies set launch_content=jsonb_set(launch_content,'{workspace,continueFrom}',$1) where launch_content->'workspace'->'start'->>'headRevision'=$2",
+    [{ headRevision: "6".repeat(40), journalId: `journal-${"c".repeat(64)}` }, "4".repeat(40)],
+  );
+  assert.deepEqual(await labels("5".repeat(40)), [untrusted("fresh")]);
+  // A start whose sources can't be read must stop the change, not ship without them.
+  await (await pass("unknown")).end("completed", "7".repeat(40), "8".repeat(40));
+  await assert.rejects(labels("7".repeat(40)), /Invalid earlier change labels/);
   // Another assignment of the ticket has no change of its own to go on with.
   assert.equal(await (await pass("review", "review")).earlier(), null);
 });

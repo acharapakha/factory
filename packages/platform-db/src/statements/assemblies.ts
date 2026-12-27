@@ -286,7 +286,7 @@ export const earlierLabels = declare<[item: string, head: string], C.Labels>(
    union
    select c.project_id,c.item_id,v.launch_content->'workspace'->'start'->>'headRevision'
    from changes c join public.runs r using(project_id,item_id)
-   join public.session_assemblies a using(project_id,run_id)
+   join public.assembly_results a using(project_id,run_id)
    join public.visible_launch_content v using(project_id,session_id)
    where r.head_revision=c.head and v.launch_content->'workspace'->'start' is not null
  )
