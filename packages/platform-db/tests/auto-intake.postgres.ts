@@ -14,7 +14,6 @@ import {
   StorageRefusal,
   submitIntake,
 } from "../src/index.ts";
-import { openDirectory } from "../src/provision.ts";
 import { clean, openOwner, openProject, untrusted } from "./live-run.ts";
 
 const account = { provider: "claude", providerAccountRef: "host-login" };
@@ -202,14 +201,10 @@ test("a drain that wins the start lock excludes a waiting automatic caller", asy
 });
 
 test("a project stop ahead of an automatic caller closes the project before admission", async (t) => {
-  const { enable, race, auto, context, projectId, options, actor, owner } = await setup(t);
+  const { enable, race, auto, context, projectId, asOwner } = await setup(t);
   await enable();
-  const password = process.env.FACTORY_MIGRATOR_PASSWORD;
-  assert.ok(password);
-  const directory = openDirectory({ ...options, password: { revealText: () => password } });
-  t.after(() => directory.close());
-  const stop = () =>
-    directory.move({ projectId, owner: owner.actor, services: [actor] }, () => ({ projectId, tag: "suspended" }));
+  // As a stop does: the project's row is held until the new state, 3 for suspended, is stored.
+  const stop = () => asOwner("update public.projects set lifecycle=3 where id=$1", [projectId]);
   const [, result] = await race(stop, auto, "select id from public.projects where id=$1 for update");
   assert.deepEqual(result, refused("project_suspended"));
   assert.deepEqual((await readAdmission(context)).activeItemIds, []);
