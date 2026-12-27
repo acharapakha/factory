@@ -138,7 +138,6 @@ async function setup(t: TestContext, { defaultWorkType = "ticket_without_validat
   return {
     ...project,
     release,
-    unverified: client("unverified"),
     owner: client("owner"),
     member: client("member"),
     stranger: client("stranger"),
