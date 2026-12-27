@@ -29,6 +29,7 @@ interface Grant {
   bindingDigest: C.Digest;
 }
 interface Draft<T> {
+  readonly verifiedOwner?: C.ActorRef;
   operation: T | null;
   /** Reads on this transaction. Any other repository function would abort it. */
   readonly read: Reads;
@@ -127,7 +128,8 @@ export function effectTransaction<T extends Operation, R>(
 ): Promise<R> {
   const project = ctx.projectId;
   if (!C.validateId(id)) throw invalid("operation");
-  return repository(ctx).run(async (tx) => {
+  const { run, owner, ownerChannel, actor } = repository(ctx);
+  return run(async (tx) => {
     await tx.query(sql.serialize, project, id);
     const [stored] = await tx.query(sql.read, id, null);
     const prior = stored ? decode(stored.body) : null;
@@ -148,6 +150,7 @@ export function effectTransaction<T extends Operation, R>(
     let locked: { before: Grant; after: Grant } | undefined;
     let requested: string | undefined;
     const draft: Draft<T> = {
+      ...(owner && ownerChannel && { verifiedOwner: actor }),
       operation: structuredClone(prior),
       read: reads(tx, project),
       async claim(proposal) {

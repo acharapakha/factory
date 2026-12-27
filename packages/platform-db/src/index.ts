@@ -76,6 +76,7 @@ export {
   submitDirection,
   takeStageTurn,
 } from "./repositories/items.ts";
+export { recoverStageTurns } from "./repositories/lost-items.ts";
 export { readMailbox, readPresentation, redirectDelivery, scanMailbox } from "./repositories/mailbox.ts";
 export {
   recordTurnTiming,

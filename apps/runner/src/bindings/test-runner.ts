@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { dockerRuntime, runReproduction } from "@acharapakha/factory-connectors/container-docker";
 import { changedPackageFiles, matchesCheckout, workspaceClone } from "@acharapakha/factory-connectors/workspace-clone";
 import { digestBytes } from "@acharapakha/factory-contracts/digest";
+import { REPRODUCTIONS } from "@acharapakha/factory-features/session/activities/host";
 import { openScanner, scanExact } from "@acharapakha/factory-platform/scan";
 import type {
   ReproductionTest,
@@ -30,7 +31,7 @@ interface Binding extends Pick<HostSettings, "image" | "dataRoot" | "dockerSocke
 type Candidate = ReproductionTest | Pick<UntrustedRedReport, "path" | "testDigest" | "baseRevision">;
 
 function markers(dataRoot: string, projectId: string, hostId: string) {
-  return join(dataRoot, projectId, "host", `reproductions-${hostId}`);
+  return join(dataRoot, projectId, "host", `${REPRODUCTIONS}${hostId}`);
 }
 
 // A reproduction has no session receipt. Its marker predates the clone and stays until all cleanup succeeds.

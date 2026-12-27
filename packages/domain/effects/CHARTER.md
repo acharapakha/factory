@@ -62,6 +62,7 @@ DEFAULT_BUDGET; reconcileBackoffMs(missedProbes: number): number;
 - Possibly applied stays possibly applied: a step whose call succeeded or was ambiguous carries `applied: "unknown"` through retries, owner decisions and cancels, and is listed as unresolved; only an authoritative absence sets it back to `not_applied`. So a cancel after an ambiguous dispatch waits for the owner and never ends `refused`.
 - An owner retry fails closed: it emits `request_authorization` with what the last invocation holds (`released`, `reserved` or `consumed`) and releases nothing. Unmatched probes back off from 30 s, doubling, to at most 10 min.
 - Authority: a definite failure, an attempt that ended without effect, or an authoritative absence of a reserved invocation emits `release_authority`; an authoritative absence after `observed` and every owner retry emit `request_authorization`.
+- A conflicting or inconclusive probe preserves the dispatch time for an owner check. Only `owner_abandon` with `absenceProved` on a reserved invocation records a new proof of absence and releases that use.
 - An absence is authoritative only when the probe says so, the class declares a settle time other than `never`, and that time has passed since the last dispatch. Anything else is `probe_absent_nonauth_or_unavailable` and never leads to another dispatch.
 
 ## State
