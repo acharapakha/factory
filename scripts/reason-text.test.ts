@@ -2,11 +2,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { commandFor } from "../apps/web/src/page/commands.ts";
-import { missingWorkflowCommand, reasonText } from "../packages/contracts/src/words/index.ts";
+import { acceptMissingReason, missingWorkflowCommand, reasonText } from "../packages/contracts/src/words/index.ts";
 import { END_REASONS } from "../packages/features/pipeline/src/workflows/index.ts";
 import { WORK_TYPE_MISMATCH } from "../packages/platform-db/src/repositories/intakes.ts";
 import {
-  acceptMissingReason,
   GONE_WHILE_SHIPPING,
   WORKFLOW_END_UNPROVEN,
   WORKFLOW_GONE,
