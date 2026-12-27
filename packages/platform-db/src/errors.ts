@@ -80,6 +80,7 @@ export class ProvisionError extends Error {
     | "invalid"
     | "not_owner"
     | "identity_closed"
+    | "archive_blocked"
     | "ticket_open"
     | "fixed_part"
     | "loosened"

@@ -1948,14 +1948,15 @@ test("a start names every folder and file that others can read, with the command
   mkdirSync(join(at.logins, ".writer"));
   assert.match(factory("up", user, "/bin:/usr/bin").stderr, /login command .* rmdir '.*\/logins\/\.writer'/);
   const open = [...files, join(at.secrets, "postgres/factory_migrator")];
+  const ofApi = join(at.home, "api-secrets/postgres");
   for (const file of open) chmodSync(file, 0o644);
-  chmodSync(join(at.secrets, "stepup"), 0o755);
-  chmodSync(at.home, 0o755);
+  for (const folder of [join(at.secrets, "stepup"), ofApi, at.home]) chmodSync(folder, 0o755);
   assert.deepEqual(
     problems().toSorted(),
     [
       ...open.map((file) => `chmod 600 '${file}'`),
       `chmod 700 '${join(at.secrets, "stepup")}'`,
+      `chmod 700 '${ofApi}'`,
       `chmod 700 '${at.home}'`,
     ].toSorted(),
   );

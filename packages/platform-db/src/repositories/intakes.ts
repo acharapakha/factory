@@ -90,6 +90,7 @@ async function policy(tx: Tx): Promise<sql.AdmissionPolicy> {
 export function readAdmission(ctx: ProjectContext) {
   return repository(ctx).snapshot(async (tx) => ({
     ...(await policy(tx)),
+    ...(!(await tx.query(projectActive))[0] && { draining: true }),
     activeItemIds: (await activeTries(tx.query)).map(({ itemId }) => itemId),
   }));
 }

@@ -115,6 +115,7 @@ export const turns = `select run_id,assignment_id,logical_turn_seq,t.generation,
     f.run_state->>'tag' as phase
     from public.turns t join public.run_fences f using(project_id,run_id)
     where reserved`;
+export const humanSteps = "select step_id,outcome is not null as ended from public.human_steps";
 export const approvals = `select approval_id,item_id,run_id,state from public.approvals
     where state not in ('denied','expired','voided','consumed')`;
 // A send-back can leave a plan with no pending step or invocation. Such a plan holds no claim.

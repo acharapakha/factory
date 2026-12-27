@@ -2,7 +2,7 @@ import { isAbsolute, join } from "node:path";
 import { fsArtifactStore } from "@acharapakha/factory-connectors/artifacts-fs";
 import type { Digest, ProjectId } from "@acharapakha/factory-contracts";
 import type { HostQuestions } from "@acharapakha/factory-features/session/api";
-import { isOwner, type openRepositories } from "@acharapakha/factory-platform-db";
+import { isOwner, type openRepositories, type ProjectContext } from "@acharapakha/factory-platform-db";
 import { admissionBindings } from "./admission.ts";
 import { approvalBindings } from "./approvals.ts";
 import type { VisibleProjects } from "./capabilities.ts";
@@ -14,7 +14,7 @@ import { intakeBindings } from "./intake.ts";
 import { logins } from "./logins.ts";
 import { programReach } from "./program-reach.ts";
 import { type OpenTracker, projectSource } from "./project-source.ts";
-import type { ProjectReadiness } from "./readiness.ts";
+import { type ProjectReadiness, parseRunnerProjects } from "./readiness.ts";
 import { resultBindings } from "./result.ts";
 import { runnerSettings } from "./runner.ts";
 import { openChecks } from "./scan.ts";
@@ -64,7 +64,14 @@ export async function openItems(
   const owner = await logins.owner().catch(() => {
     throw new StartError("The logins in FACTORY_LOGIN_ROOT can't be read");
   });
-  if (!served) throw new StartError("FACTORY_PROJECTS must name at least one project");
+  const archived = new Set<ProjectId>(
+    env.FACTORY_ARCHIVED_PROJECTS === undefined
+      ? []
+      : parseRunnerProjects(env.FACTORY_ARCHIVED_PROJECTS, "FACTORY_ARCHIVED_PROJECTS"),
+  );
+  if (!served && !archived.size) throw new StartError("FACTORY_PROJECTS must name at least one project");
+  if (readiness.configured.some((id) => archived.has(id)))
+    throw new StartError("An archived project cannot also be served for starts.");
   const data = env.FACTORY_DATA_ROOT;
   if (data !== undefined && !isAbsolute(data)) throw new StartError("FACTORY_DATA_ROOT must be an absolute folder.");
   const requests = env.FACTORY_PROJECT_REQUESTS;
@@ -90,13 +97,14 @@ export async function openItems(
   const runner = runnerSettings(env);
   const { db: opened, close } = await openDatabase(login, 8);
   const database = chatReach(opened, logins.owner);
-  const db = servedProjects(database, served);
-  const { source, delivery } = await projectSource(tracker, db, env)
-    .then((source) => ({ source, delivery: trackerDelivery(env, db, source) }))
+  const db = servedProjects(database, () => [...(served?.() ?? []), ...archived]);
+  const { tickets, delivery } = await projectSource(tracker, db, env)
+    .then((tickets) => ({ tickets, delivery: trackerDelivery(env, db, tickets) }))
     .catch(async (error: unknown) => {
       await close();
       throw error;
     });
+  const source = async (context: ProjectContext) => (archived.has(context.projectId) ? undefined : tickets(context));
   // Only approvals and a program's own receipts go through this.
   const approving = programReach(db, owner, passthrough, ready);
   const files = data === undefined ? undefined : fsArtifactStore({ root: join(data, "artifacts") });
@@ -144,6 +152,7 @@ export async function openItems(
     (await approving.listProjects(caller)).map((projectId) => ({
       projectId,
       name: `project-${projectId}`,
+      archived: archived.has(projectId),
     }));
   return {
     bindings,
@@ -151,10 +160,11 @@ export async function openItems(
     checked,
     runner,
     visibleProjects,
+    archived,
     delivery,
-    stopReads: source.stopReads,
+    stopReads: tickets.stopReads,
     async close() {
-      await source.dispose();
+      await tickets.dispose();
       await close();
     },
   };

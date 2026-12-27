@@ -666,7 +666,9 @@ suite("projects that are asked for later", { concurrency: 4 }, () => {
     // Only the owner knows whether somebody still finishes it.
     putJson("rows", [...first, { projectId: other, lifecycle: "provisioning" }]);
     await (await ask()).to("refused", up.text);
-    assert.ok(up.text().includes(`run: node deploy/local/factory.ts project abandon ${other}`), up.text());
+    // The answer and the output come by two ways, so the line may follow a moment later.
+    const wayOut = `run: node deploy/local/factory.ts project abandon ${other}`;
+    await until(() => up.text().includes(wayOut), up.text);
     putJson("rows", [
       ...first,
       { projectId: other, lifecycle: "provisioning_failed", unused: true, claims: claims(2) },

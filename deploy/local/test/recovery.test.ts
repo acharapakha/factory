@@ -93,6 +93,20 @@ test("a failed check leaves owner access and withholds the runner and worker", a
   assert.doesNotMatch(missing.text, /Starting (runner|worker)/);
 });
 
+// Why: a start puts lost password files back, and nothing before that may need them. A database that can't be read still
+// leaves the owner the API.
+test("a resume restores the database passwords first and survives an unreadable database", async (t) => {
+  const { at, start, put } = recoveryHome(t);
+  await start("up");
+  put("mounted", "");
+  rmSync(join(at.secrets, "postgres/factory_migrator"));
+  assert.match((await start("resume")).text, /Recovery check: consistent.*Starting runner/s);
+  put("apps/migrate/src/main.ts", "process.exit(1)");
+  const { text } = await start("resume");
+  assert.match(text, /Recovery check: incomplete.*Cannot check which projects are archived.*Starting API/s);
+  assert.doesNotMatch(text, /Starting (runner|worker)/);
+});
+
 // Why: a missing history is expected only for a matching start still in the relay. Losing a later
 // namespace must not hide an earlier contradiction, even with no API running.
 test("the local report distinguishes pending starts, lost histories and unread projects", async (t) => {
@@ -612,6 +626,8 @@ test("drain waits for its hold, freezes a just-added project, and abort releases
   writePrivate(hold, JSON.stringify({ kind: "update", since: earlier, projects: [PROJECT] }));
   const closed = new Set<string>();
   const projects = [PROJECT, id(2)];
+  // Its history is served without a file or an admission gate, so no update set may name it.
+  const archived = id(4);
   let served = projects;
   let discovered = false;
   let crash = false;
@@ -621,10 +637,24 @@ test("drain waits for its hold, freezes a just-added project, and abort releases
       discovered = true;
       if (crash) put("bin/ps", "#!/bin/sh\nexit 1\n");
       return response.end(
-        JSON.stringify({ versions: { bootstrap: 1, families: [] }, authorizedChoices: served, operations: [] }),
+        JSON.stringify({
+          versions: { bootstrap: 1, families: [] },
+          authorizedChoices: [...served, archived],
+          operations: [],
+        }),
       );
     }
     const projectId = request.url?.split("/")[3] ?? "";
+    if (request.url?.endsWith("/capabilities"))
+      return response.end(
+        JSON.stringify({
+          projectId,
+          name: "test",
+          versions: { bootstrap: 1, families: [] },
+          operations: projectId === archived ? ["GetAdmission"] : ["DrainAdmission", "GetAdmission"],
+          channels: [],
+        }),
+      );
     if (request.method === "POST") {
       let body = "";
       for await (const chunk of request) body += chunk;
@@ -674,10 +704,12 @@ test("drain waits for its hold, freezes a just-added project, and abort releases
   await pause(350);
   assert.equal(discovered, false, "a busy acknowledgement must not allow enumeration");
   projectFile(2);
-  putJson("inventory", {
-    state: "complete",
-    projects: [...snapshot({}).projects, ...snapshot({ projectId: id(2) }).projects],
-  });
+  const settled = [
+    ...snapshot({}).projects,
+    ...snapshot({ projectId: id(2) }).projects,
+    ...snapshot({ projectId: archived, lifecycle: "archived" }).projects,
+  ];
+  putJson("inventory", { state: "complete", projects: settled });
   publish(since, false);
   assert.deepEqual(await draining, { code: 0, stderr: "" });
   assert.deepEqual(closed, new Set(projects));
@@ -686,7 +718,6 @@ test("drain waits for its hold, freezes a just-added project, and abort releases
 
   writePrivate(at.running, "[]");
   projectFile(3);
-  const settled = [...snapshot({}).projects, ...snapshot({ projectId: id(2) }).projects];
   putJson("inventory", { state: "complete", projects: [...settled, ...snapshot({ projectId: id(3) }).projects] });
   for (const result of [local("update", "stopped"), local("update", "stopped", "echo", "copied")]) {
     assert.equal(result.status, 1);
@@ -930,10 +961,15 @@ test("only a failed project without work may lack its Temporal namespace", async
   }
 });
 
-// The supervisor gives the reopen step only the API settings, even with a custom Compose project.
+// A read-only project has no file or admission gate. Only the installed directory proves it is archived.
 test("an incident during the last drain read or abort discovery prevents success", async (t) => {
-  const { root, env, put, path, start } = await managedHome(t);
+  const { root, env, put, path, start, putJson, snapshot } = await managedHome(t);
   await start("up");
+  const installed = snapshot({});
+  const [active] = installed.projects;
+  assert.ok(active);
+  installed.projects.push({ ...active, projectId: id(2), lifecycle: "archived" });
+  putJson("inventory", installed);
   put("mounted", "db");
   const register = path("register.json");
   const clear = readFileSync(register, "utf8");
@@ -946,9 +982,26 @@ test("an incident during the last drain read or abort discovery prevents success
     if (request.url === "/v1/capabilities") {
       if (incident === "discovery") writeFileSync(register, open);
       return response.end(
-        JSON.stringify({ versions: { bootstrap: 1, families: [] }, authorizedChoices: [PROJECT], operations: [] }),
+        JSON.stringify({
+          versions: { bootstrap: 1, families: [] },
+          authorizedChoices: [PROJECT, id(2)],
+          operations: [],
+        }),
       );
     }
+    const archived = request.url?.includes(id(2));
+    if (request.url?.endsWith("/capabilities")) {
+      return response.end(
+        JSON.stringify({
+          projectId: archived ? id(2) : PROJECT,
+          name: "test",
+          versions: { bootstrap: 1, families: [] },
+          operations: archived ? ["GetAdmission"] : ["DrainAdmission", "GetAdmission"],
+          channels: [],
+        }),
+      );
+    }
+    assert.ok(!archived, "The archived project has no writable admission gate");
     if (request.method === "POST") {
       closed = incident === "drain";
       return response.destroy();
@@ -980,15 +1033,60 @@ test("an incident during the last drain read or abort discovery prevents success
   };
   assert.equal(await update("drain"), 1);
   assert.equal(reads, 2);
-  put("bin/docker", "#!/bin/sh\nexit 1\n");
   writeFileSync(register, clear);
   incident = undefined;
+  putJson("inventory", snapshot({}));
+  assert.equal(await update("abort"), 1);
+  assert.equal(closed, true);
+  putJson("inventory", installed);
   assert.equal(await update("abort"), 0);
   assert.equal(closed, false);
   closed = true;
   incident = "discovery";
   assert.equal(await update("abort"), 1);
   assert.equal(closed, true);
+});
+
+// Without project files, an owner that sees nothing can't tell an archive from a login of somebody else.
+test("an abort without a writable project says so, and refuses while one is unaccounted for", async (t) => {
+  const { at, root, env, start, putJson, snapshot } = recoveryHome(t);
+  await start("up");
+  rmSync(join(at.home, "project.yaml"));
+  const server = createServer((_request, response) => {
+    response.setHeader("content-type", "application/json");
+    response.end(JSON.stringify({ versions: { bootstrap: 1, families: [] }, authorizedChoices: [], operations: [] }));
+  });
+  t.after(() => server.close());
+  await once(server.listen(0, "127.0.0.1"), "listening");
+  const address = server.address();
+  assert.ok(address && typeof address === "object");
+  const hold = holdPath(at.home);
+  mkdirSync(dirname(hold), { recursive: true, mode: 0o700 });
+  const abort = async () => {
+    writePrivate(hold, JSON.stringify({ kind: "update", since: new Date().toISOString(), projects: [PROJECT] }));
+    const child = spawn(process.execPath, ["deploy/local/update.ts", "abort"], {
+      cwd: root,
+      env: { ...env, FACTORY_PORT: String(address.port), FACTORY_TOKEN: "owner" },
+      timeout: 10_000,
+    });
+    let text = "";
+    for (const stream of [child.stdout, child.stderr])
+      stream.on("data", (chunk) => {
+        text += chunk;
+      });
+    const [code] = await once(child, "close");
+    assert.doesNotMatch(text, /Admission is open/);
+    return { code, text, held: existsSync(hold) };
+  };
+  const active = await abort();
+  assert.equal(active.code, 1);
+  assert.match(active.text, new RegExp(`Not archived: ${PROJECT} active`));
+  assert.ok(active.held);
+  putJson("inventory", snapshot({ lifecycle: "archived" }));
+  const archived = await abort();
+  assert.equal(archived.code, 0, archived.text);
+  assert.match(archived.text, /Every project is archived/);
+  assert.ok(!archived.held);
 });
 
 // A direct stack start can put an idle database on the right port while the selected one has work.
@@ -1468,6 +1566,92 @@ test("only a project with setup, worker and registered host is admitted", async 
   assert.match(run("resume").stderr, /differ from the last successful setup/);
 });
 
+test("archive verifies the selected storage, maintenance pause, host and workflows", async (t) => {
+  const { start, run, put, putJson, data, env, requestResume, healthy } = await managedHome(t);
+  await start("up");
+  Object.assign(env, { FACTORY_TOKEN: "synthetic" });
+  put("apps/api/src/bindings/project-archive.ts", 'export const archiveCommand = () => "archived";');
+  put("apps/api/src/bindings/projects.ts", "export const setupMessage = String;");
+  const archive = () => run("project", "archive", PROJECT);
+  put("partial", healthy);
+  put("mounted", "other");
+  assert.match(archive().stderr, /Another container/);
+  put("mounted", "db");
+  const host = join(data, PROJECT, "host");
+  mkdirSync(host, { recursive: true });
+  const active = join(host, "active.json");
+  writeFileSync(active, "{}");
+  assert.match(archive().stderr, /host cleanup/);
+  rmSync(active);
+  putJson("temporal", { running: [{}] });
+  assert.match(archive().stderr, /running workflows/);
+  putJson("temporal", { [`proj-${PROJECT}`]: "missing_namespace" });
+  assert.match(archive().stderr, /Cannot inspect workflows/);
+  putJson("temporal", {});
+  assert.equal(archive().stdout.trim(), "archived");
+  requestResume();
+  assert.match(archive().stderr, /maintenance/);
+});
+
+test("an offline archive leaves other projects recoverable and history readable without a file", async (t) => {
+  const { start, put, putJson, read, projectFile, snapshot, at, local } = recoveryHome(t);
+  projectFile(2);
+  await start("up");
+  const installed = snapshot({ lifecycle: "archived" });
+  installed.projects.push(...snapshot({ projectId: id(2) }).projects);
+  putJson("inventory", installed);
+  putJson("temporal", { [`proj-${PROJECT}`]: "missing_namespace" });
+  put("mounted", "");
+  const resumed = await start("resume");
+  assert.match(resumed.text, /Recovery check: consistent/);
+  assert.equal(read("api").env.FACTORY_PROJECTS, id(2));
+  assert.equal(read("api").env.FACTORY_ARCHIVED_PROJECTS, PROJECT);
+  put("mounted", "db");
+  assert.equal(local("update", "stopped").status, 0);
+  rmSync(join(at.home, "project.yaml"));
+  await start("up");
+  assert.equal(read("api").env.FACTORY_ARCHIVED_PROJECTS, PROJECT);
+});
+
+test("a replacement can reuse an archived repository, team and profile without its approval code", async (t) => {
+  const { start, run, put, putJson, read, projectFile, snapshot, local, healthy, env, containers } = recoveryHome(t);
+  await start("up");
+  projectFile(1, (text) => text.replace("approvalCode: false", "approvalCode: true"));
+  putJson("inventory", snapshot({ lifecycle: "archived" }));
+  // Only the database knows of an archive.
+  assert.match(run("up").stderr, /stepup enroll.*If one of these projects is archived, run pnpm stack:up/s);
+  put("partial", healthy);
+  await start("up");
+  projectFile(2, (text) => text.replace("repo2", "repo1").replace("team2", "team1").replace("claude-test", "other"));
+  await start("up");
+  assert.equal(read("api").env.FACTORY_PROJECTS, id(2));
+  put("mounted", "");
+  put("partial", "");
+  await start("resume");
+  assert.equal(read("api").env.FACTORY_PROJECTS, id(2));
+  put("mounted", "db");
+  put("partial", healthy);
+  const check = local("check");
+  assert.equal(check.status, 0, check.stderr);
+  const detected = randomUUID();
+  assert.equal(local("incident", "stop", id(2), detected, "empty").status, 0);
+  Object.assign(env, { FACTORY_TOKEN: "synthetic" });
+  putJson(
+    "containers",
+    containers.filter((c) => c.Id === "db"),
+  );
+  put("apps/api/src/main.ts", 'if (process.env.FACTORY_APPROVAL_CODE !== "false") process.exit(1);');
+  // Archived files alone cannot decide approval for an active project with no file.
+  const missing = snapshot({ lifecycle: "archived" });
+  missing.projects.push(...snapshot({ projectId: id(2), lifecycle: "archived" }).projects);
+  missing.projects.push(...snapshot({ projectId: id(3) }).projects);
+  putJson("inventory", missing);
+  assert.equal(local("incident", "false-positive", detected).status, 1);
+  putJson("inventory", snapshot({ lifecycle: "archived" }));
+  const cleared = local("incident", "false-positive", detected);
+  assert.equal(cleared.status, 0, cleared.stderr);
+});
+
 // A stored project without a worker remains readable, even without an enrolled approval code.
 test("archived projects leave only the read API", async (t) => {
   const { start, putJson, projectFile, read } = recoveryHome(t);
@@ -1477,6 +1661,7 @@ test("archived projects leave only the read API", async (t) => {
   assert.match(text, /Starting API/);
   assert.doesNotMatch(text, /Starting (board|worker|runner|proxy|project setup)/);
   const { env } = read("api");
+  assert.equal(env.FACTORY_ARCHIVED_PROJECTS, [PROJECT, id(2)].join(","));
   for (const key of ["FACTORY_PROJECTS", "FACTORY_RUNNER_PORT", "FACTORY_MCP_PORT", "FACTORY_APPROVAL_CODE"])
     assert.equal(env[key], undefined);
   assert.deepEqual(read("admission").ready, []);
@@ -1652,14 +1837,20 @@ test("two named projects serve open work together and resume without inheriting 
 
 // Why: one gate covers the installation. A project left out must keep it closed, or the owner would never learn of it.
 test("an update closes the served projects before the API and reopens them only when all can serve", async (t) => {
-  const { at, start, put, putJson, projectFile } = recoveryHome(t);
+  const { at, start, put, putJson, projectFile, env } = recoveryHome(t);
   projectFile(2);
   const projects = `${PROJECT},${id(2)}`;
+  // Reopening beside an archived project reads the stack's settings again. They can come from the caller's variables.
+  Object.assign(env, { POSTGRES_PORT: "25432", FACTORY_TOKEN: "caller" });
   const hold = holdPath(at.home);
   const gate = (name: string) =>
     `import { appendFileSync } from "node:fs"; appendFileSync("calls", "${name} " + process.env.FACTORY_PROJECTS + "\\n");`;
   put("deploy/local/close.ts", gate("close"));
-  put("deploy/local/update.ts", `${gate("reopen")} import { rmSync } from "node:fs"; rmSync(${JSON.stringify(hold)});`);
+  put(
+    "deploy/local/update.ts",
+    `${gate("reopen")} if (process.env.POSTGRES_PORT !== "25432" || process.env.FACTORY_TOKEN === "caller") process.exit(1);
+    import { rmSync } from "node:fs"; rmSync(${JSON.stringify(hold)});`,
+  );
   put(
     "apps/runner/src/main.ts",
     `console.log("Runner ready for " + process.env.FACTORY_PROJECTS + " on host local-${PORT}"); setInterval(() => {}, 1000);`,
@@ -1744,7 +1935,7 @@ test("resume checks the saved projects before changing the runner key", async (t
   writeFileSync(account, "owner@example.com");
   const result = run("resume");
   assert.match(result.stderr, /one e-mail address per provider/);
-  assert.doesNotMatch(result.stdout, /Starting /);
+  assert.doesNotMatch(result.stdout, /Starting (API|worker|runner)/);
   assert.equal(key(), before);
 });
 
@@ -1755,6 +1946,28 @@ test("a broken single project still lists the account problem first", (t) => {
   const { status, stderr } = run("up");
   assert.equal(status, 1);
   assert.match(stderr, /Only you may read .*runner\/account.*\n {2}- .*project\.yaml can't be read: see line 1\./);
+});
+
+test("a used installation refuses unsuitable projects before it changes anything", async (t) => {
+  const { at, projectFile, run, start, put, healthy, root } = recoveryHome(t);
+  await start("up");
+  const key = readFileSync(join(at.runner, "key"), "utf8");
+  const refused = (why: RegExp) => {
+    for (const stack of [healthy, ""]) {
+      put("partial", stack);
+      put("calls", "");
+      const { status, stderr } = run("up");
+      assert.equal(status, 1);
+      assert.match(stderr, why);
+      assert.equal(readFileSync(join(at.runner, "key"), "utf8"), key);
+      assert.doesNotMatch(readFileSync(join(root, "calls"), "utf8"), /login|migrate|stack-up/);
+    }
+  };
+  projectFile(1, (text) => text.replace("approvalCode: false", "approvalCode: true"));
+  refused(/stepup enroll/);
+  projectFile(1);
+  projectFile(2, (text) => text.replace("repo2", "repo1"));
+  refused(/repo2\.yaml.*repository/);
 });
 
 test("a legacy file needing enrollment does not hide a broken named project", (t) => {
