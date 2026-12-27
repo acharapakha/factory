@@ -1,11 +1,19 @@
+import { randomUUID } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
+import { setTimeout as pause } from "node:timers/promises";
+import {
+  type InstanceProjects,
+  type RequestProjectInput,
+  validateRequestProjectInput,
+} from "@acharapakha/factory-contracts";
 import { operations } from "@acharapakha/factory-contracts/operations";
 import { ApiError, type CallOptions, createClient } from "@acharapakha/factory-contracts/sdk";
 import type { Outcome, Verb } from "./index.ts";
 import { InputCancelled, NoTerminal } from "./input-errors.ts";
 import { commandLine } from "./program.ts";
+import { CLOSED, projectText } from "./project-text.ts";
 import {
   digest,
   ID,
@@ -172,13 +180,15 @@ export function receiptOutcome(
 interface Options {
   readonly requestMs?: number;
   readonly dispositionMs?: number;
+  /** How long to look what comes of a request for a project. Setup can take longer. */
+  readonly projectMs?: number;
   readonly signal?: AbortSignal | undefined;
   readonly checkLogin?: CheckLogin;
 }
 
 export function createCommands(
   binding: () => Binding,
-  { requestMs = 30_000, dispositionMs = 2_000, signal, checkLogin }: Options = {},
+  { requestMs = 30_000, dispositionMs = 2_000, projectMs = 20_000, signal, checkLogin }: Options = {},
 ) {
   const request = { timeoutMs: requestMs };
   const wait = { timeoutMs: dispositionMs };
@@ -212,13 +222,13 @@ export function createCommands(
     if (checkLogin && !operations.every(chatOperation)) throw new Refusal("agent_login_required");
   }
 
-  async function choices(client: ClientFor) {
+  async function instance(client: ClientFor) {
     const discovery = client();
     if (!supportsPublicV1(await discovery.getVersions(request))) throw new Refusal("unsupported_version");
     const { authorizedChoices, operations, versions } = await discovery.getCapabilities(request);
     if (!supportsPublicV1(versions)) throw new Refusal("unsupported_version");
     requireChatOperations(operations);
-    return authorizedChoices;
+    return { authorizedChoices, operations };
   }
 
   async function projectCapabilities(client: Client) {
@@ -228,7 +238,7 @@ export function createCommands(
   }
 
   async function discover(client: ClientFor, project: string | undefined, operations: readonly string[]) {
-    const authorizedChoices = await choices(client);
+    const { authorizedChoices } = await instance(client);
     if (project === undefined && authorizedChoices.length > 1) throw new Refusal("project_required", authorizedChoices);
     const selected =
       project === undefined ? authorizedChoices[0] : authorizedChoices.find((choice) => choice === project);
@@ -257,8 +267,17 @@ export function createCommands(
     async projects(): Promise<Outcome> {
       try {
         const { client } = await context();
+        const { authorizedChoices, operations } = await instance(client);
+        if (operations.includes("ListInstanceProjects")) {
+          const { projects, acceptsProjects, closedBecause } = await client().listInstanceProjects(request);
+          const rows = projects.map((row) => ({ ...row, now: projectText(row, closedBecause) }));
+          const text = rows.map(({ projectId = "-", name, now }) => `${projectId}  ${JSON.stringify(name)}  ${now}`);
+          if (!rows.length) text.push("This login opens no project.");
+          if (closedBecause) text.push(CLOSED[closedBecause]);
+          return { status: "ok", data: { projects: rows, acceptsProjects, closedBecause }, text: text.join("\n") };
+        }
         const projects = await Promise.all(
-          (await choices(client)).map(async (id) => {
+          authorizedChoices.map(async (id) => {
             const { projectId, name } = await projectCapabilities(client(id));
             return { projectId, name };
           }),
@@ -267,6 +286,57 @@ export function createCommands(
         return { status: "ok", data: { projects }, text: text.join("\n") || "This login opens no project." };
       } catch (error) {
         return knownFailure(error) ?? unreachable(error) ?? { status: "refused", code: "request_failed" };
+      }
+    },
+    /** Asks for one more project, and looks for a while what comes of it. */
+    async addProject(input: Omit<RequestProjectInput, "requestId">): Promise<Outcome> {
+      const body = { ...input, requestId: randomUUID() };
+      if (!validateRequestProjectInput(body))
+        return {
+          status: "refused",
+          code: "invalid_request",
+          sentence:
+            "Name the repository as owner/name or by its GitHub address, and the team by its key or its full name. A name for the project has small letters, digits and hyphens.",
+        };
+      let sent = false;
+      try {
+        const { client: makeClient } = await context();
+        const { operations } = await instance(makeClient);
+        if (!["RequestProject", "ListInstanceProjects"].every((operation) => operations.includes(operation)))
+          throw new Refusal("operation_unavailable");
+        const client = makeClient();
+        const { closedBecause } = await client.listInstanceProjects(request);
+        if (closedBecause) return { status: "refused", code: "projects_closed", sentence: CLOSED[closedBecause] };
+        const send = () => {
+          sent = true;
+          return client.requestProject(body, request);
+        };
+        // The same request can be sent twice, so a lost answer is no reason to leave the caller in doubt.
+        const { name, state } = await send().catch((error: unknown) => {
+          if (error instanceof ApiError) throw error;
+          return send();
+        });
+        let row: InstanceProjects["projects"][number] = { name, state, ...input };
+        const end = Date.now() + projectMs;
+        while (!["ready", "down", "refused"].includes(row.state) && Date.now() < end) {
+          await pause(1_000, undefined, { signal });
+          // The request is stored. A look that fails changes nothing about it.
+          const list = await client.listInstanceProjects(request).catch(() => undefined);
+          row = list?.projects.find((each) => each.requestId === body.requestId) ?? row;
+        }
+        const now = projectText(row);
+        if (row.state === "refused" || row.state === "down")
+          return { status: "refused", code: row.problem?.code ?? "project_down", sentence: now };
+        const settled = row.state === "ready";
+        const text = `${row.name}: ${now}${settled ? "" : ` Look again with "${commandLine(undefined, "project", "list")}".`}`;
+        return { status: "ok", data: { project: { ...row, now }, settled }, text };
+      } catch (error) {
+        return (
+          knownFailure(error) ??
+          (sent
+            ? { status: "refused", code: "project_request_unknown" }
+            : (unreachable(error) ?? { status: "refused", code: "request_failed" }))
+        );
       }
     },
     async read(

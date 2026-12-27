@@ -6,11 +6,19 @@ import { PROGRAM } from "./program.ts";
 export function projectVerb(commands: ReturnType<typeof createCommands>): Verb {
   return {
     name: "project",
-    summary: "List the projects that this login opens: project list.",
-    async run({ args }) {
+    summary:
+      "List the projects that this login opens, or ask for one more: project list, project add <owner>/<repository> --team <Linear team> [--name <name>].",
+    options: { team: { type: "string" }, name: { type: "string" } },
+    async run({ args, options: { team, name } }) {
       const [action, ...rest] = args;
-      if (action === "list" && !rest.length) return commands.projects();
-      return { status: "usage", message: `use ${PROGRAM} project list` };
+      if (action === "list" && !rest.length && team === undefined && name === undefined) return commands.projects();
+      const [repository] = rest;
+      if (action === "add" && repository && rest.length === 1 && typeof team === "string")
+        return commands.addProject({ repository, linearTeam: team, ...(typeof name === "string" && { name }) });
+      return {
+        status: "usage",
+        message: `use ${PROGRAM} project list, or project add <owner>/<repository> --team <Linear team>`,
+      };
     },
   };
 }

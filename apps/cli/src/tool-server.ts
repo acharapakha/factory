@@ -20,7 +20,7 @@ const TICKETS = 30;
 
 const INSTRUCTIONS = [
   INTRO,
-  "The way: factory_projects, factory_queue, factory_ticket, factory_start with the ticket's digest, factory_status, factory_waiting, factory_change.",
+  "The way: factory_projects (factory_project_add for one more), factory_queue, factory_ticket, factory_start with the ticket's digest, factory_status, factory_waiting, factory_change.",
   ...RULES,
   ...LOGIN,
 ].join("\n");
@@ -188,7 +188,24 @@ export function toolServer(): McpServer {
   const named = (name: string, value: Input[string]) => (value === undefined ? [] : [`--${name}=${value}`]);
   const word = (value: Input[string]) => String(value ?? "");
 
-  tool("projects", "The projects that this login opens.", {}, [], () => ({ words: ["project", "list"] }));
+  tool("projects", "The projects that this login opens and those it asked for, with what happens now.", {}, [], () => ({
+    words: ["project", "list"],
+  }));
+  tool(
+    "project_add",
+    "Ask for one more project, only when the user wants it and named the repository and the team. The factory sets it up while it runs. Then look with factory_projects until the project is ready.",
+    {
+      repository: { type: "string", maxLength: 200, description: "GitHub repository: owner/name or its address." },
+      team: { type: "string", maxLength: 200, description: "The key or the full name of the Linear team." },
+      name: { type: "string", maxLength: 64, description: "Default: the repository's name." },
+    },
+    ["repository", "team"],
+    (input) => ({
+      options: [...named("team", input.team), ...named("name", input.name)],
+      words: ["project", "add", word(input.repository)],
+    }),
+    true,
+  );
   tool(
     "queue",
     "The project's tickets to do, by priority: the ready ones, and what the others wait for.",

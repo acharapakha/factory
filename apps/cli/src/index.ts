@@ -47,6 +47,8 @@ export type Outcome =
   | {
       readonly status: "refused";
       readonly code: string;
+      /** This program's own words instead of those for the code, when they name what was refused. Never the server's. */
+      readonly sentence?: string;
       readonly ticketPreview?: true;
       readonly refreshStep?: string;
       readonly commandId?: string;
@@ -299,14 +301,16 @@ export function createRegistry(): { add(verb: Verb): void; run(argv: readonly st
             const recoveryCommand = status === "declined" ? outcome.recoveryCommand : undefined;
             const origin = status === "refused" ? outcome.origin : undefined;
             const refusal = origin === undefined ? refusalMessage(code) : unreachableMessage(origin);
+            const own = status === "refused" ? outcome.sentence : undefined;
             const message =
-              status === "refused" && outcome.ticketPreview
+              own ??
+              (status === "refused" && outcome.ticketPreview
                 ? ticketPreviewRefusal(code)
                 : status === "refused" && outcome.refreshStep
                   ? `${refusal} Read the step again with ${outcome.refreshStep}`
                   : reason === undefined
                     ? refusal
-                    : reasonText(reason);
+                    : reasonText(reason));
             const details = [commandId && `Command ${commandId}.`, projects && `Projects: ${projects.join(", ")}.`];
             const summary = [`factory: ${status}: ${code}. ${message}`, ...details].filter(Boolean).join(" ");
             if (json)

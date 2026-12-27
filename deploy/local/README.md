@@ -276,7 +276,7 @@ Make a separate chat login in the terminal that has your own `FACTORY_TOKEN`. Sa
 )
 ```
 
-In the chat's MCP configuration, run `apps/cli/src/mcp.ts` with Node 26 on its path. Set `FACTORY_API_URL` to the server address and `FACTORY_TOKEN_FILE` to the absolute path of the chat login file. The tool checks the login's capabilities before its first factory request outside discovery. The chat can read and start tickets and show what waits for you. You give approvals, send remarks, answer questions, do human steps, cancel work and change settings with your own login.
+In the chat's MCP configuration, run `apps/cli/src/mcp.ts` with Node 26 on its path. Set `FACTORY_API_URL` to the server address and `FACTORY_TOKEN_FILE` to the absolute path of the chat login file. The tool checks the login's capabilities before its first factory request outside discovery. The chat can read and start tickets, ask for another project and show what waits for you. You give approvals, send remarks, answer questions, do human steps, cancel work and change settings with your own login.
 
 Run `node apps/cli/src/main.ts guide` from the repository root for the workflow.
 

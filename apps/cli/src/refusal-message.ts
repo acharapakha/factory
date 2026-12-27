@@ -109,6 +109,10 @@ const MESSAGES = new Map<string, string>([
     "no_stopped_run",
     "The item has no such stopped run, so there is nothing to let go on. The status command says what happens now.",
   ],
+  [
+    "project_request_unknown",
+    "The factory did not answer, so it may or may not have the request. The list of projects shows it if it has. Asking again adds nothing twice.",
+  ],
   ["request_failed", "The API request failed."],
 ]);
 
