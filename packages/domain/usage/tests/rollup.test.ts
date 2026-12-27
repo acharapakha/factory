@@ -28,6 +28,17 @@ const attempt: SpendRows["attempts"][number] = {
   pending: false,
 };
 
+test("an attempt without its start cannot disappear from project spend", () => {
+  assert.throws(() => rollupSpend({ projectId, starts: [], attempts: [attempt] }), /missing spend start/i);
+});
+
+test("a repeated start cannot count the same usage twice", () => {
+  assert.throws(
+    () => rollupSpend({ projectId, starts: [start, start], attempts: [attempt] }),
+    /duplicate spend start/i,
+  );
+});
+
 test("a restart shares the ticket subtotal but gets a fresh limit, even when its identifier changes", () => {
   const next = { ...start, itemId: item("next"), ticket: { ...ticket, ticketIdentifier: "later", tryNumber: 2 } };
   const report = rollupSpend({
@@ -84,6 +95,23 @@ test("admission month wins across midnight, receipt dates are labeled and old us
     assert.equal(group.total.tokens, 3750n);
     assert.equal(group.total.unpricedAttempts, 1);
   }
+});
+
+test("only valid counts qualify as reports, even when every attempt has a receipt time", () => {
+  const received = { ...attempt, decidedAt: null };
+  const invalid = { newInputTokens: 10, cachedInputTokens: 0, outputTokens: 0, cacheWriteTokens: 20 };
+  const { total } = rollupSpend({
+    projectId,
+    starts: [start],
+    attempts: [
+      { ...received, model: "unknown" },
+      { ...received, turn: 2, counts: invalid },
+      { ...received, turn: 3, counts: null },
+    ],
+  });
+  assert.equal(total.missingAttempts, 1);
+  assert.equal(total.reports, 1);
+  assert.equal(total.receiptDatedReports, 1);
 });
 
 test("pending and missing calls and legacy turns with gaps keep the limit unknown", () => {

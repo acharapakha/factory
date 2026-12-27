@@ -59,7 +59,8 @@ export const spendStarts = declare<[], SpendStart>(
       ticket = { connectorId, sourceObjectId, ticketIdentifier, tryNumber };
     }
     const patch: unknown = { "spend.hard_cap": row.cap, "spend.warn_thresholds": row.thresholds };
-    if (!validateSettingsPatchForProject(patch)) throw new Error("Invalid spend settings");
+    if ((row.cap == null) !== (row.thresholds == null) || !validateSettingsPatchForProject(patch))
+      throw new Error("Invalid spend settings");
     const cap = patch["spend.hard_cap"];
     const warnThresholds = patch["spend.warn_thresholds"];
     return { itemId, workType, ticket, settings: cap && warnThresholds ? { cap, warnThresholds } : null };

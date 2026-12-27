@@ -30,7 +30,7 @@ interface Attempt extends AttemptUsage {
   readonly pending: boolean;
 }
 
-/** One project's starts and attempts from the same snapshot. */
+/** One project snapshot with toISOString() timestamps and each ticket's starts in try number order. */
 export interface SpendRows {
   readonly projectId: string;
   readonly starts: readonly Start[];
@@ -88,14 +88,15 @@ function byMonth(attempts: readonly Attempt[]) {
       legacy.add(key);
     }
     const usage = priceAttempt(attempt);
+    const reported = usage.missingCounts === 0;
     parts.push({
       month: (decidedAt ?? receivedAt)?.slice(0, 7) ?? null,
       total: {
         ...usage,
-        reports: counts === null ? 0 : 1,
-        receiptDatedReports: !decidedAt && receivedAt ? 1 : 0,
+        reports: reported ? 1 : 0,
+        receiptDatedReports: reported && decidedAt === null && receivedAt !== null ? 1 : 0,
         pendingAttempts: pending ? 1 : 0,
-        missingAttempts: usage.missingCounts && !pending && !gap ? 1 : 0,
+        missingAttempts: !reported && !pending && !gap ? 1 : 0,
         legacyTurnsWithoutReports: gap ? 1 : 0,
       },
     });
@@ -115,8 +116,12 @@ function limitFor({ settings, workType }: Start): LimitSettings | null {
 /** A restart gets its own limit. Only the combined totals cross start boundaries. */
 export function rollupSpend({ projectId, starts, attempts }: SpendRows) {
   const byItem = Map.groupBy(attempts, (attempt) => attempt.itemId);
+  const seen = new Set<ItemId>();
   const items = starts.map((start) => {
+    if (seen.has(start.itemId)) throw new Error("Duplicate spend start");
+    seen.add(start.itemId);
     const spend = byMonth(byItem.get(start.itemId) ?? []);
+    byItem.delete(start.itemId);
     const settings = limitFor(start);
     return {
       itemId: start.itemId,
@@ -126,6 +131,7 @@ export function rollupSpend({ projectId, starts, attempts }: SpendRows) {
       assessment: settings ? assessLimit(spend.total, settings) : null,
     };
   });
+  if (byItem.size > 0) throw new Error("Missing spend start");
   const grouped = Map.groupBy(
     items,
     ({ ticket }) => ticket && JSON.stringify([ticket.connectorId, ticket.sourceObjectId]),
