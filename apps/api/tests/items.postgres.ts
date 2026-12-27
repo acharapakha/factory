@@ -140,7 +140,6 @@ async function setup(t: TestContext, { defaultWorkType = "ticket_without_validat
     release,
     owner: client("owner"),
     member: client("member"),
-    unverified: client("unverified"),
     stranger: client("stranger"),
     unverified: client("unverified"),
     start,
@@ -190,6 +189,8 @@ test("only the owner can drain and reopen admission, and a replay cannot close i
   await change(owner, "abort", false);
   assert.deepEqual(await change(owner, "close", true), receipt);
   assert.deepEqual(await owner.getAdmission(), { ...policy, draining: false, revision: 3 });
+});
+
 // Unlike the queue, a preview spends a tracker read and reveals the full text.
 test("only the owner in person can preview a ticket", async (t) => {
   const { owner, member, stranger, unverified, trackerReads } = await setup(t);
