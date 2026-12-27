@@ -3,13 +3,14 @@ import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { rolldown } from "rolldown";
-import { loadSchemas, parseId } from "./schemas.ts";
+import { lintedSchemas } from "./generate.ts";
+import { parseId } from "./schemas.ts";
 
 export const CONTRACTS = resolve(import.meta.dirname, "..");
 export const ROOT = resolve(CONTRACTS, "../..");
 export const WORDS = "src/words/en.json";
-// Use the same published document as the Swift wire generator.
-const OPENAPI = "published/http/v1/openapi.public.v1.json";
+// The current document, like the SDK beside it. The published baseline keeps each shape as it first came out.
+const OPENAPI = "documents/openapi.public.v1.json";
 const ENTRIES = { sdk: "src/sdk", words: "src/words/index" };
 
 function write(file: string, value: string) {
@@ -86,8 +87,9 @@ function declarations(folder: string, scratch: string) {
 }
 
 function examples(folder: string, components: Record<string, unknown>) {
-  const { schemas, findings } = loadSchemas(CONTRACTS);
-  if (findings.length) throw new Error("Cannot select client examples from invalid schemas. Run pnpm run check.");
+  // With the settings, which come from their catalogue.
+  const { schemas } = lintedSchemas(CONTRACTS);
+  if (schemas === undefined) throw new Error("Cannot select client examples from invalid schemas. Run pnpm run check.");
   for (const { schema } of schemas) {
     const id = parseId(String(schema.$id));
     if (id === undefined || !Object.hasOwn(components, `${id.name}_v${id.major}`)) continue;
@@ -111,12 +113,15 @@ export async function buildClient(folder: string, scratch: string, version: stri
     name: "@acharapakha/factory-client",
     type: "module",
     license: "PolyForm-Noncommercial-1.0.0",
-    exports: Object.fromEntries(
-      Object.entries(ENTRIES).map(([name, path]) => [
-        `./${name}`,
-        { types: `./types/${path}.d.ts`, default: `./${name}.js` },
-      ]),
-    ),
+    exports: {
+      ...Object.fromEntries(
+        Object.entries(ENTRIES).map(([name, path]) => [
+          `./${name}`,
+          { types: `./types/${path}.d.ts`, default: `./${name}.js` },
+        ]),
+      ),
+      "./*.json": "./*.json",
+    },
   };
   mkdirSync(folder, { recursive: true });
   await bundle(folder);

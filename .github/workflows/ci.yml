@@ -165,6 +165,8 @@ jobs:
       - run: pnpm run boundaries:bundle
       # All packs together: a pull request that changes only one pack does not select contracts.
       - run: pnpm --filter @acharapakha/factory-contracts run check --only packs
+      # The client package also holds texts of the terminal, whose changes do not select the contracts package.
+      - run: pnpm --filter @acharapakha/factory-contracts client-package check --base HEAD^1
       # The shared agent files live once in .agents; .claude only links to them.
       - run: pnpm run agents-layout
       # Check the actual CLI output here instead of rebuilding every fixture in the package tests.
@@ -448,12 +450,11 @@ jobs:
           TAG="client-v$VERSION"
           ASSET="factory-client-$VERSION.tgz"
           STATE=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" |
-            jq -sr --arg tag "$TAG" --arg asset "$ASSET" --arg sha "$GITHUB_SHA" '
+            jq -sr --arg tag "$TAG" --arg asset "$ASSET" '
               [.[][] | select(.tag_name == $tag)] |
               if length == 0 then "new"
               elif length != 1 then error("multiple releases for this tag")
-              elif .[0].draft and .[0].target_commitish == $sha then "draft"
-              elif .[0].draft then error("draft targets another commit")
+              elif .[0].draft then "draft"
               elif .[0].assets | any(.name == $asset and .state == "uploaded") then "published"
               else error("published client release is missing its tarball") end')
           echo "state=$STATE" >> "$GITHUB_OUTPUT"
@@ -479,13 +480,13 @@ jobs:
             exit 1
           fi
           FILE="$RUNNER_TEMP/client/$ASSET"
-          if [ "$STATE" = draft ]; then
-            gh release upload "$TAG" "$FILE" --clobber
-            gh release edit "$TAG" --draft=false --latest=false
-          else
-            gh release create "$TAG" "$FILE" --target "$GITHUB_SHA" --latest=false \
+          # Public only once the file is there. A run that was cut off leaves a draft, which the next push finishes.
+          if [ "$STATE" = new ]; then
+            gh release create "$TAG" --draft --target "$GITHUB_SHA" \
               --title "$TAG" --notes "Factory HTTP client, shared words, and compatibility fixtures."
           fi
+          gh release upload "$TAG" "$FILE" --clobber
+          gh release edit "$TAG" --target "$GITHUB_SHA" --draft=false --latest=false
 
   release:
     # npm trusted publishing (OIDC, no token): npm checks this file's name (ci.yml), the

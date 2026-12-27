@@ -1,6 +1,6 @@
 # Factory client contract
 
-Install the `factory-client-<version>.tgz` asset from a `client-v<version>` GitHub release. The package exports `@acharapakha/factory-client/sdk` for HTTP and `@acharapakha/factory-client/words` for shared display text. Both are ES modules with TypeScript declarations.
+Install the `factory-client-<version>.tgz` asset from a `client-v<version>` GitHub release. The package exports `@acharapakha/factory-client/sdk` for HTTP and `@acharapakha/factory-client/words` for shared display text. Both are ES modules with TypeScript declarations. The JSON files can be imported by their path.
 
 - `http/openapi.public.v1.json` describes the public HTTP API.
 - `words/words.json` holds the shared vocabulary. `words/Words.swift` is the generated Swift source.

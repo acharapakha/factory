@@ -75,7 +75,8 @@ async function main(args: string[]) {
     const folder = join(scratch, "package");
     const release = { version, digest: await buildClient(folder, scratch, version) };
     if (versioning) {
-      checkBase("HEAD", release);
+      // A branch may correct its own version until it is on main.
+      checkBase(git("merge-base", "HEAD", "origin/main").trim(), release);
       writeFileSync(MANIFEST, `${JSON.stringify(release, null, 2)}\n`);
       return;
     }

@@ -31,7 +31,7 @@ test("the tarball installs with working HTTP and words entries, types, and Apple
   const folder = join(clean, "node_modules/@acharapakha/factory-client");
   const file = (path: string) => readFileSync(join(folder, path), "utf8");
   const contractFile = (path: string) => readFileSync(join(CONTRACTS, path), "utf8");
-  assert.equal(file("http/openapi.public.v1.json"), contractFile("published/http/v1/openapi.public.v1.json"));
+  assert.equal(file("http/openapi.public.v1.json"), contractFile("documents/openapi.public.v1.json"));
   assert.equal(file("words/words.json"), contractFile("src/words/en.json"));
   const apple: { swift: string; cases: string } = JSON.parse(
     execFileSync(process.execPath, [join(CONTRACTS, "../../scripts/apple-words.ts")], { encoding: "utf8" }),
@@ -44,6 +44,7 @@ test("the tarball installs with working HTTP and words entries, types, and Apple
     "commands/CommandReceipt/accepted-pending.json",
     "work/WorkList/two-items.json",
     "human-desk/ApprovalMark/basic.json",
+    "settings/EffectiveSettings/configuration.json",
   ]) {
     assert.equal(file(`examples/${example}`), contractFile(`fixtures/valid/${example}`));
   }
@@ -58,6 +59,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { ApiError, createClient, canonicalJson } from "@acharapakha/factory-client/sdk";
 import { PROGRAM, reasonText } from "@acharapakha/factory-client/words";
+import board from "@acharapakha/factory-client/cases/board.json" with { type: "json" };
+assert.ok(board.cases.length);
 const result = JSON.parse(readFileSync(${JSON.stringify(join(folder, "examples/bootstrap/VersionsResponse/two-families.json"))}, "utf8")).value;
 const client = createClient({ baseUrl: "https://example.com" });
 globalThis.fetch = async () => Response.json(result);
