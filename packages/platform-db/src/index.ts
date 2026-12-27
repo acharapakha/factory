@@ -68,6 +68,7 @@ export {
   readProjectSetup,
   type StoredSetup,
 } from "./repositories/projects.ts";
+export { readQuotaAccount, recordQuotaActivity } from "./repositories/quota.ts";
 export { type Reads, readApproval, readEffect, readTogether } from "./repositories/reads.ts";
 export {
   acceptCommand,
@@ -130,4 +131,5 @@ export {
 export { keepShipRecord } from "./repositories/ship.ts";
 export { stepUpStore } from "./repositories/step-up.ts";
 export type { RunToken } from "./statements/assemblies.ts";
+export type { QuotaAccount, QuotaReading, QuotaRetry } from "./statements/quota.ts";
 export type { ReservedTurn, StoredRunState } from "./statements/runs.ts";
