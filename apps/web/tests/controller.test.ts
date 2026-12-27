@@ -547,7 +547,7 @@ test("a board login refusal drops an open item, its change and usage, and still 
 });
 
 for (const kind of ["approval", "usage"] as const) {
-  test(`a refused ${kind} cancels the other item read and must itself succeed before the board returns`, async (t) => {
+  test(`a login refused on ${kind} cancels the other read and recovers even if the item is gone`, async (t) => {
     const clock = fakeClock();
     let pending: AbortSignal | undefined;
     const source = scenarioSource({
@@ -566,11 +566,14 @@ for (const kind of ["approval", "usage"] as const) {
     checkRefusal(controller);
     assert.ok(pending?.aborted);
     controller.setItemId(undefined);
+    source.update({ board: refused }, false);
     await clock.tick(5_000);
     checkRefusal(controller);
-    source.update({ approvals: { "appr-2": sampleApprovalDetail() }, usage: { "item-2": sampleUsage } }, false);
+    const board = { ...sampleBoard({ approvals: [] }), items: [] };
+    const missing = { ok: false, problem: "no_answer" } as const;
+    source.update({ board, approvals: { "appr-2": missing }, usage: { "item-2": missing } }, false);
     await clock.tick(5_000);
-    assert.equal(controller.getSnapshot().connection.state, "shown");
+    assert.deepEqual(controller.getSnapshot().connection, { state: "shown", board });
   });
 }
 

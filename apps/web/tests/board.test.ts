@@ -220,21 +220,22 @@ test("only the page itself, opened with a one-time code, gets the project's data
 });
 
 // The login can expire between reading the items and reading the inbox, a mark or the change.
-test("a refusal on any factory read reaches the page and invalidates the shared board", {
+test("only a login or project refusal invalidates the shared board, even on an item read", {
   timeout: 60_000,
 }, async (t) => {
   const { port, address, apiUrl, start, newCode } = await setup(t);
   let deny = /\/inbox$/;
+  let missing: RegExp | undefined;
   let unavailable = false;
   const held = Promise.withResolvers<ServerResponse>();
   let holdBoard = false;
   const proxy = createHttpServer(({ url, headers }, response) => {
     const path = new URL(url ?? "/", apiUrl);
     if (holdBoard && path.pathname.endsWith("/work")) return held.resolve(response);
-    if (deny.test(path.pathname)) {
-      if (unavailable) return response.writeHead(500).end();
-      delete headers.authorization;
-    }
+    if (unavailable && (deny.test(path.pathname) || path.pathname.endsWith("/work")))
+      return response.writeHead(500).end();
+    if (missing?.test(path.pathname)) path.pathname = path.pathname.replace("/proj-1/", "/missing/");
+    else if (deny.test(path.pathname)) delete headers.authorization;
     request(path, { headers: { ...headers, host: path.host } }, (reply) => {
       response.writeHead(reply.statusCode ?? 500, reply.headers);
       reply.pipe(response);
@@ -264,7 +265,7 @@ test("a refusal on any factory read reaches the page and invalidates the shared 
     if (path !== "board") assert.equal((await read("board")).status, 200);
     const { status, body } = await read(path);
     assert.deepEqual([status, JSON.parse(body)], [502, { problem: "login_refused" }], part.source);
-    // A reload starts with the board. Even a partial board must wait for the refused read.
+    // A reload starts with the board. It must wait until project access is confirmed.
     unavailable = true;
     const reload = await read("board");
     assert.equal(reload.status, 502, part.source);
@@ -280,6 +281,25 @@ test("a refusal on any factory read reaches the page and invalidates the shared 
   assert.equal((await read("usage/item-2")).status, 502);
   assert.deepEqual(JSON.parse((await reading).body), { problem: "login_refused" });
   await closed;
+
+  // The login works again, but the original item and some approval details are still out of reach.
+  holdBoard = false;
+  missing = /\/spend$|\/mark$|\/evidence\//;
+  const restored = await read("board");
+  assert.equal(restored.status, 200);
+  assert.equal(JSON.parse(restored.body).approvals[0].critical.state, "unknown");
+  assert.equal(JSON.parse((await read("approvals/appr-2")).body).change.state, "unreadable");
+  for (const path of ["usage/item-2", "approvals/missing"]) {
+    assert.deepEqual(JSON.parse((await read(path)).body), { problem: "no_answer" });
+    assert.equal((await read("board")).status, 200);
+  }
+
+  // The same missing item must uncover lost project access even with a cached board.
+  missing = /\/spend$|\/work$/;
+  assert.deepEqual(JSON.parse((await read("usage/item-2")).body), { problem: "login_refused" });
+  assert.deepEqual(JSON.parse((await read("board")).body), { problem: "login_refused" });
+  missing = /\/spend$/;
+  assert.equal((await read("board")).status, 200);
 });
 
 // Why: a slow factory would get slower with every open tab, if each of them started a question of its own.
@@ -512,6 +532,30 @@ test("a refused queue or item read leaves only the login notice and sign-out", a
   }
 });
 
+test("the board recovers from a refused login even when the item's usage stays unavailable", async (t) => {
+  const { board, page, context } = await opened(t);
+  await page.goto(`${board.address}/#/items/missing`);
+  await page.getByLabel("One-time code").fill(board.newCode());
+  // The tab still knows an item that the factory no longer has.
+  const answer = sampleBoard({ asOf: new Date().toISOString(), approvals: [] });
+  const [row] = answer.items;
+  assert.ok(row);
+  const items = [{ ...row, status: { ...row.status, itemId: "missing" } }];
+  await page.route("**/data/board", (route) => route.fulfill({ json: { ...answer, items } }));
+  await page.route(
+    "**/data/usage/missing",
+    (route) => route.fulfill({ status: 502, json: { problem: "login_refused" } }),
+    { times: 1 },
+  );
+  await page.keyboard.press("Enter");
+  await page.getByText("The factory no longer accepts the board's login.").waitFor();
+  await page.getByText("Agent time and tokens: Unknown.").waitFor({ timeout: 15_000 });
+  assert.equal(await page.title(), "EX-1 · Factory board");
+  const other = await context.newPage();
+  await other.goto(board.address);
+  await other.getByText("Critical change", { exact: true }).waitFor();
+});
+
 test("the header signs out from the board and an item, keeping the address", async (t) => {
   const { board, page, context } = await opened(t);
   await page.goto(board.address);
@@ -532,6 +576,33 @@ test("the header signs out from the board and an item, keeping the address", asy
     assert.equal(await page.evaluate(() => localStorage.getItem("board-key")), null);
     assert.equal((await context.cookies()).length, 0);
   }
+});
+
+test("a failed start needs the owner and counts today even when nothing else ended", async (t) => {
+  const { board, page } = await opened(t);
+  const answer = sampleBoard({ approvals: [] });
+  await page.clock.setFixedTime(new Date(answer.asOf));
+  await page.goto(board.address);
+  await page.getByLabel("One-time code").fill(board.newCode());
+  const [, , row, closed] = answer.items;
+  assert.ok(row && closed);
+  const delivered = { ...closed, status: { ...closed.status, lastTransitionAt: answer.asOf } };
+  const failed = {
+    ...row,
+    startedAt: answer.asOf,
+    status: { ...row.status, status: "failed", lastTransitionAt: undefined },
+    reason: { ...row.reason, endReason: "start_not_delivered" },
+  };
+  await page.route("**/data/board", (route) => route.fulfill({ json: { ...answer, items: [failed] } }));
+  await page.keyboard.press("Enter");
+  const look = page.locator("section").filter({ hasText: "Needs you for something else" });
+  await look.getByText("The start could not be delivered.").waitFor();
+  assert.equal(await page.title(), "(1) Factory board");
+  await page.getByText("Today: 0 delivered, 1 failed", { exact: true }).waitFor();
+  await page.route("**/data/board", (route) => route.fulfill({ json: { ...answer, items: [failed, delivered] } }));
+  await page.reload();
+  await page.locator("summary").getByText("Today: 1 delivered, 1 failed", { exact: true }).waitFor();
+  assert.equal(await page.locator("details").getByText("EX-3").count(), 0);
 });
 
 // Why: the owner decides by what this page says. It must name what waits for them, and must never say that nothing
