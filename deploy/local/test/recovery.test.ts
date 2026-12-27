@@ -1344,7 +1344,7 @@ test("a crashing launcher stops accepting pauses before teardown", async (t) => 
   const { put, path, run } = await managedHome(t);
   put("apps/worker/src/main.ts", 'console.log("Worker ready here"); setTimeout(() => process.exit(1), 1000)');
   put(
-    "apps/web/src/main.ts",
+    "board/main.js",
     `
     import { readFileSync, writeFileSync } from "node:fs";
     process.on("SIGTERM", () => {
@@ -1789,10 +1789,10 @@ test("incompatible approval switches stop the start before setup", (t) => {
   }
 });
 
-// The checkout still has a board of its own. Only an absent installation may fall back to it.
+// The board is optional, so without one the rest has to run, and the owner has to read how to get one.
 test("a missing board leaves the API and workers running without a board login or address", async (t) => {
-  const { root, start, run } = recoveryHome(t);
-  renameSync(join(root, "apps/web"), join(root, "away"));
+  const { env, start, run } = recoveryHome(t);
+  env.FACTORY_BOARD_APP = "";
   const { text, calls } = await start("up");
   assert.match(text, /Starting API.*Starting worker.*Starting runner/s);
   assert.match(text, /No board is installed.*pnpm factory:board install/);
@@ -1813,7 +1813,7 @@ test("a start that gets no board login runs the rest and says that the board is 
   assert.doesNotMatch(text, /Starting board|Board: http/);
 });
 
-test("an incompatible board is skipped even when the checkout has a board", async (t) => {
+test("an incompatible board is skipped", async (t) => {
   const { root, env, start, put, putJson, run } = recoveryHome(t);
   Object.assign(env, { FACTORY_BOARD_APP: join(root, "built") });
   put("built/main.js", 'console.log("unexpected board")');
@@ -1829,8 +1829,9 @@ test("an incompatible board is skipped even when the checkout has a board", asyn
   assert.match(run("board").stderr, /cannot check the board/);
 });
 
-test("the installed board gets the settings, prints codes and takes precedence over the checkout", async (t) => {
+test("the installed board gets the settings and prints codes", async (t) => {
   const { at, run, start, env } = recoveryHome(t);
+  env.FACTORY_BOARD_APP = "";
   const app = join(repository, "scripts/stand-in-board");
   const release = execFileSync("tar", ["--format=ustar", "-czf", "-", "-C", app, "main.js", "factory-client.json"]);
   const digest = `sha256:${createHash("sha256").update(release).digest("hex")}`;
