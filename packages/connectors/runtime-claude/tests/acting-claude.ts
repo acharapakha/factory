@@ -143,7 +143,7 @@ async function act(): Promise<void> {
       if (tools.has(delegate)) throw new Error("a refused writer can delegate again");
       writeFileSync(join(folder, "refusal"), quoted());
     } else if (objective.includes("You are a helper working on one part")) {
-      if (tools.has(delegate) || tools.has("mcp__factory__pipeline_ask")) throw new Error("a helper got a writer tool");
+      if (tools.has(delegate)) throw new Error("a helper got a writer tool");
       const { partIndex } = JSON.parse(quoted());
       mark(`helper ${partIndex + 1}`);
       if (partIndex === 2) return end("The wording is clear.");

@@ -15,7 +15,7 @@ import { type Program, supervise } from "../deploy/local/supervisor.ts";
 import { blockers, waitForUpdate } from "../deploy/local/update.ts";
 import "../packages/testkit/src/leftovers.ts";
 import {
-  ACCOUNT,
+  assertNoSecrets,
   codeOf,
   machine,
   OWNERS_NOTE,
@@ -326,17 +326,7 @@ test("a ticket is worked on, sent back, corrected, approved and merged once, tho
   await waitForUpdate(owner, projects, inspect, 60_000);
   assert.equal(await third.stop(), "stopped");
 
-  const said = output.join("\n");
-  const runTokens = [...new Set(readFileSync(tokens, "utf8").trim().split("\n"))];
   // One run for the killed runner and one after it, or one that both attempts share with a token each.
-  assert.ok(runTokens.length >= 2 && runTokens.every((each) => each.length >= 43), "the run tokens were not collected");
   assert.equal(new Set(keys).size, 4);
-  // Storage knows a login and a token by its digest, so a printed digest is a leak, too.
-  const digests = [...logins, ...runTokens].flatMap((each) => {
-    const digest = createHash("sha256").update(each).digest();
-    return [digest.toString("hex"), digest.toString("base64url")];
-  });
-  const hidden = [ACCOUNT, secret.toString("hex"), ...logins, ...Object.values(stack.passwords), ...keys];
-  hidden.push(...runTokens, ...digests);
-  for (const value of hidden) assert.ok(!said.includes(value), "a program printed a secret");
+  assertNoSecrets({ tokens, secret, stack }, logins, keys, output);
 });

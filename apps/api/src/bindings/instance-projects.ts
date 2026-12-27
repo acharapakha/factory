@@ -13,7 +13,7 @@ import {
   validateProjectLifecycleCommand,
   validateRequestProjectInput,
 } from "@acharapakha/factory-contracts";
-import { declineCommand, disposeCommand, readProjectStatus, replayCommand } from "@acharapakha/factory-platform-db";
+import { acceptCommandAfter, declineCommand, readProjectStatus, replayCommand } from "@acharapakha/factory-platform-db";
 import { isChat } from "./chat-login.ts";
 import { commandRequest, open, openForOwner, type Repositories, readCommand, storeCommand } from "./commands.ts";
 import { type Binding, type CheckCommand, OperationProblem } from "./http.ts";
@@ -323,7 +323,7 @@ export function instanceProjects({
       // The command's ID is taken before `keep` runs, so a command that is refused for its ID leaves no request. The
       // receipt counts once the transaction ends, so never before the request is there.
       const accept = (keep = async () => {}) =>
-        storeCommand(disposeCommand(context, request, async () => void (await keep())));
+        storeCommand(acceptCommandAfter(context, request, async () => void (await keep())));
       const decline = (code: "invalid_request" | "stale_revision") =>
         storeCommand(declineCommand(context, request, { code, recovery: { variant: "none" } }));
       const identity = { instanceId, principalScopeId, requestId: commandId };
