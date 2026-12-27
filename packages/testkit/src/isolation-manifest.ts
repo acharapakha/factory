@@ -1,4 +1,4 @@
-// Top-level test names in the isolation reporter invocation in packages/platform-db/tests/postgres.sh.
+// Top-level test names that scripts/isolation-reporter.ts requires.
 export const required = [
   "fresh install and reboot through the app and service logins",
   "raw service SQL enforces visibility, write checks and complete references",
