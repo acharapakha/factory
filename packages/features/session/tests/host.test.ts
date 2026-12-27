@@ -1289,6 +1289,37 @@ test("a completed turn keeps its result when the clean-up fails", async (t) => {
   assert.ok(!existsSync(join(f.root, "active.json")));
 });
 
+// A failure after the seal must leave both the launch and the stored result intact.
+test("a cleanup exception cannot turn a sealed result into a failure before input", async (t) => {
+  const f = fixtureHost(t);
+  // Connector errors are contained. Fail the host itself as it sets the next cleanup timer.
+  const { removeNetwork } = f.options.containers;
+  f.options.containers.removeNetwork = async (...args) => {
+    t.mock.method(
+      globalThis,
+      "setTimeout",
+      () => {
+        throw new Error("cleanup interrupted");
+      },
+      { times: 1 },
+    );
+    return removeNetwork(...args);
+  };
+  const host = await f.open();
+  await host.ready();
+  await assert.rejects(host.run(execution), {
+    type: "turn_lost",
+    details: [
+      { kind: "runtime_error", errorClass: "transient", submissionPhase: "unknown", reason: "host_failure" },
+      [],
+    ],
+  });
+  const journal = await host.read();
+  assert.ok(journal.variant === "found");
+  assert.equal(journal.phase, "completed");
+  await host.end();
+});
+
 // A stalled connector can hold the serial queue even after the workflow has given up.
 test("a stalled cleanup warns without letting the next session through", { timeout: 5000 }, async (t) => {
   const f = fixtureHost(t);

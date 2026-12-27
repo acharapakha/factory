@@ -21,27 +21,32 @@ import { createServer } from "node:net";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import type { ProjectAdditions } from "../../apps/api/src/bindings/project-requests.ts";
+import { deviceLogins } from "../../packages/connectors/client-auth-file/src/index.ts";
+import { fileSecretStore } from "../../packages/connectors/secrets-file/src/index.ts";
 import { machineDefaults } from "../../packages/features/projects/src/api/index.ts";
 import { readProfiles, type WorkerProfiles } from "../../packages/features/projects/src/profiles.ts";
 import { mapping, readProjectYaml } from "../../packages/features/projects/src/project-yaml.ts";
 import { criticalPathsOf, passthroughOf } from "../../packages/features/projects/src/switches.ts";
 import { parseAccountEmails } from "../../packages/features/session/src/activities/host/accounts.ts";
 import { loadPacks } from "../../packages/platform/packs/src/index.ts";
+import { additionEffects } from "./addition-effects.ts";
+import { additions } from "./additions.ts";
 import { type Board, boardLogin, boardProgram, boardStatus, findBoard, installBoard } from "./board.ts";
 import { compatible, launch } from "./launch.ts";
 import {
   acceptPause,
   cancelResume,
-  clearAdditionHold,
-  onlyMaintenance,
+  readAdditionHold,
   requireClear,
   restartRequested,
   selected,
+  updateSet,
   watchIncident,
 } from "./maintenance.ts";
 import { readProjects } from "./projects.ts";
 import { installation, localReport, verifiedStorage } from "./recovery.ts";
-import { type Program, supervise } from "./supervisor.ts";
+import { type Program, type Projects, supervise } from "./supervisor.ts";
 
 const REPOSITORY = realpathSync(join(import.meta.dirname, "../.."));
 const LOOPBACK = "127.0.0.1";
@@ -78,6 +83,8 @@ export function addresses(env: NodeJS.ProcessEnv) {
   };
 }
 const INSTANCE_ID = "local";
+/** The login for setup lives 30 days. The last day is left for what is under way. */
+const SETUP_LOGIN_MS = 29 * 24 * 60 * 60_000;
 const PROXY_IMAGE = "node:26-trixie-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e";
 
 type Env = Readonly<Record<string, string>>;
@@ -115,6 +122,7 @@ export function places(home = join(realpathSync(homedir()), ".factory")): Places
   };
 }
 const projectFile = ({ home }: Places) => join(home, "project.yaml");
+const requestFolder = ({ home }: Places) => join(home, "project-requests");
 const accountFile = ({ runner }: Places) => join(runner, "account");
 const proxyIdFile = ({ home }: Places) => join(home, "proxy.id");
 
@@ -257,6 +265,25 @@ function programs(
           withinMs: 600_000,
         },
       ];
+  const setup = (project: Project): Program => ({
+    name: "project setup",
+    command: [node, "apps/api/src/main.ts", "project", "setup", project.file],
+    cwd,
+    env: {
+      ...plain,
+      ...database,
+      ...temporal([project]),
+      ...same,
+      ...codexEnv(needsCodex(project)),
+      FACTORY_ACCOUNT_FILE: accountFile(at),
+      FACTORY_CLAUDE_PROGRAM: machine.claudeProgram,
+      FACTORY_LINEAR_PLUGIN: machine.linearPlugin,
+      FACTORY_LOGIN_ROOT: logins,
+      FACTORY_TOKEN: token,
+    },
+    // The first time it copies the repository.
+    withinMs: 900_000,
+  });
   return {
     stack: ownStack,
     hostId: own.host,
@@ -267,6 +294,18 @@ function programs(
       cwd,
       env: { ...plain, ...database, FACTORY_LOGIN_ROOT: logins, FACTORY_TOKEN: token },
     } satisfies Program,
+    abandon: (projectId: string): Program => ({
+      name: "project abandon",
+      command: [node, "apps/api/src/main.ts", "project", "abandon", projectId],
+      cwd,
+      env: {
+        ...plain,
+        ...database,
+        FACTORY_INSTANCE_ID: INSTANCE_ID,
+        FACTORY_LOGIN_ROOT: logins,
+        FACTORY_TOKEN: token,
+      },
+    }),
     close: (projects: readonly Project[]): Program => ({
       name: "close admission",
       command: [node, "deploy/local/close.ts"],
@@ -293,24 +332,13 @@ function programs(
       cwd,
       env: { ...plain, ...database },
     } satisfies Program,
-    setup: (project: Project): Program => ({
-      name: "project setup",
-      command: [node, "apps/api/src/main.ts", "project", "setup", project.file],
-      cwd,
-      env: {
-        ...plain,
-        ...database,
-        ...temporal([project]),
-        ...same,
-        ...codexEnv(needsCodex(project)),
-        FACTORY_ACCOUNT_FILE: accountFile(at),
-        FACTORY_CLAUDE_PROGRAM: machine.claudeProgram,
-        FACTORY_LINEAR_PLUGIN: machine.linearPlugin,
-        FACTORY_LOGIN_ROOT: logins,
-        FACTORY_TOKEN: token,
-      },
-      // The first time it copies the repository.
-      withinMs: 900_000,
+    setup,
+    /** Looks up what a request names and writes a draft beside it, with the first project as its model. */
+    find: (first: Project, request: string, projectId: string): Program => ({
+      ...setup(first),
+      name: "project find",
+      command: [node, "apps/api/src/main.ts", "project", "find", request, first.file, projectId],
+      withinMs: 300_000,
     }),
     api: (projects: readonly Project[], recoveryOnly = false): Program => ({
       name: "API",
@@ -323,6 +351,7 @@ function programs(
         ...(projects[0] && mode(projects[0])),
         FACTORY_DATA_ROOT: data,
         FACTORY_LOGIN_ROOT: logins,
+        FACTORY_PROJECT_REQUESTS: requestFolder(at),
         ...database,
         FACTORY_INSTANCE_ID: INSTANCE_ID,
         ...(projects.length && { FACTORY_PROJECTS: temporal(projects).FACTORY_PROJECTS }),
@@ -401,7 +430,15 @@ function programs(
     }),
     runner: (project: Project): Program => ({
       name: "runner",
-      ...(projects.length > 1 && { onExit: () => clearProxy(join(proxy, settings(project.projectId))) }),
+      onExit: () => {
+        const file = join(proxy, settings(project.projectId));
+        try {
+          clearProxy(file);
+        } catch {
+          // Without its file a run has no grants either. Only if that fails too, everything has to stop.
+          rmSync(file, { force: true });
+        }
+      },
       command: [node, "apps/runner/src/main.ts"],
       cwd,
       env: {
@@ -621,7 +658,7 @@ function checkPassword(path: string, password: string): void {
 export function prepare(at: Places, { passwords }: Pick<Stack, "passwords">): void {
   const { secrets, proxy, runner, data } = at;
   const folder = join(secrets, "postgres");
-  for (const path of [folder, join(secrets, "runner"), join(data, "artifacts")]) {
+  for (const path of [folder, join(secrets, "runner"), join(data, "artifacts"), requestFolder(at)]) {
     if (!existsSync(path)) mkdirSync(path, { mode: 0o700 });
     const problem = folderProblem(path);
     if (problem !== undefined) throw new Error(problem);
@@ -639,6 +676,15 @@ export function prepare(at: Places, { passwords }: Pick<Stack, "passwords">): vo
   for (const name of readdirSync(proxy))
     if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.json$/.test(name)) rmSync(join(proxy, name));
   clearProxy(join(proxy, "settings.json"));
+}
+
+/** One project that can't start must not keep the others closed, so the owner can end the update without it. */
+function unfinishedUpdate(missing: readonly LocalProject[], served: readonly LocalProject[]) {
+  const names = missing.map(({ label, projectId }) => `${label} (${projectId})`).join(", ");
+  const repair = names && ` Not running: ${names}. Repair that and start with --after-update again`;
+  const command = `FACTORY_PROJECTS=${served.map((p) => p.projectId).join(",")} node deploy/local/update.ts abort`;
+  const end = `end the update with the projects that are served. Set FACTORY_TOKEN to your login and run: ${command}`;
+  return `The update is not finished, so no project can be added.${repair}${served.length ? `${repair ? ", or" : " To open it,"} ${end}` : repair && "."}`;
 }
 
 function clearProxy(file: string) {
@@ -789,8 +835,12 @@ const installed = (env: NodeJS.ProcessEnv, name: string) =>
     .map((folder) => join(folder, name))
     .find((path) => isAbsolute(path) && existsSync(path));
 
+/** What no other project may work on too. */
+export type Claims = { readonly repositories: readonly string[]; readonly teams: readonly string[] };
+
 export interface LocalProject extends Project {
   readonly label: string;
+  readonly claims: Claims;
   readonly allowedHosts: readonly string[];
   checkFile(): void;
 }
@@ -811,6 +861,24 @@ type Found =
     }
   | { readonly missing: string[] };
 
+/** Every project file as the programs need it. A draft counts as if it stood at its place already. */
+async function readLocal(at: Places, env: NodeJS.ProcessEnv, draft?: { file: string; name: string }) {
+  const defaults = machineDefaults({ image: "none", dataRoot: "/" }, await loadPacks());
+  const { projects, notices } = readProjects(at.home, defaults, env.FACTORY_ALLOWED_HOSTS, draft);
+  return {
+    notices,
+    projects: projects.map(({ project, ...launch }): LocalProject => {
+      const {
+        projectId,
+        profileId,
+        model,
+        profiles: { [profileId]: _, ...extraProfiles },
+      } = project;
+      return { ...launch, projectId, profileId, ...model, extraProfiles };
+    }),
+  };
+}
+
 /** Use setup's parser for the whole set. Keep the more detailed diagnostics of the original project check. */
 async function configured(at: Places, env: NodeJS.ProcessEnv, missing: string[]) {
   const projects: LocalProject[] = [];
@@ -818,18 +886,9 @@ async function configured(at: Places, env: NodeJS.ProcessEnv, missing: string[])
   const legacy = projectFile(at);
   if (!existsSync(at.home)) return { projects, notices };
   try {
-    const defaults = machineDefaults({ image: "none", dataRoot: "/" }, await loadPacks());
-    const files = readProjects(at.home, defaults, env.FACTORY_ALLOWED_HOSTS);
+    const files = await readLocal(at, env);
     notices.push(...files.notices);
-    for (const { project, ...launch } of files.projects) {
-      const {
-        projectId,
-        profileId,
-        model,
-        profiles: { [profileId]: _, ...extraProfiles },
-      } = project;
-      projects.push({ ...launch, projectId, profileId, ...model, extraProfiles });
-    }
+    projects.push(...files.projects);
   } catch (error) {
     const message = error instanceof Error ? error.message : "Cannot read project files.";
     const info = lstatSync(legacy, { throwIfNoEntry: false });
@@ -1088,16 +1147,9 @@ export async function up(
     const [current, resolved] = await Promise.all([readBuild(env), settings()]);
     return current?.commit === commit && current.build === machine.build && resolved === config;
   };
-  const binding = installation(
-    at,
-    config,
-    env,
-    { machine, projects, commit },
-    own.host,
-    PROXY_IMAGE,
-    writePrivate,
-    unchanged,
-  );
+  const bind = (projects: readonly LocalProject[]) =>
+    installation(at, config, env, { machine, projects, commit }, own.host, PROXY_IMAGE, writePrivate, unchanged);
+  const binding = bind(projects);
   const restored = resume ? await binding.check(state === "up") : undefined;
   if (!resume && choice.pair) binding.checkStack(state === "up");
   const check = (selected: readonly LocalProject[]) => {
@@ -1111,6 +1163,7 @@ export async function up(
   if (!continueStartup()) return;
   prepare(at, stack);
   const logins = await startLogins(at, env, say, !resume);
+  const closesAt = Date.now() + SETUP_LOGIN_MS;
 
   const stop = new AbortController();
   const maintenance = choice.pair ? randomUUID() : undefined;
@@ -1125,18 +1178,16 @@ export async function up(
       console.error(error instanceof Error ? error.message : String(error));
     }
   };
-  const boot = launch(
-    at.home,
-    projects,
-    programs(at, stack, machine, env, { stackRuns: state === "up", ...logins }, projects),
-    binding,
-    restored,
-    rehearse,
-    writePrivate,
-    say,
-    check,
-    { afterUpdate, managed: !!choice.pair },
-  );
+  const jobs = programs(at, stack, machine, env, { stackRuns: state === "up", ...logins }, projects);
+  const updates = () =>
+    updateSet(
+      at,
+      projects.map((p) => p.projectId),
+    );
+  const boot = launch(at.home, projects, jobs, binding, restored, rehearse, writePrivate, say, check, updates, {
+    afterUpdate,
+    managed: !!choice.pair,
+  });
   const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
   for (const signal of signals) process.on(signal, ownerStop);
   const launcher = { name: SELF, pid: process.pid, since: await startOf(process.pid) };
@@ -1150,6 +1201,75 @@ export async function up(
     known = await Promise.all(programs.map(async (each) => ({ ...each, since: await startOf(each.pid) })));
     publish();
   };
+  const hold = () => readAdditionHold(join(requestFolder(at), "hold.json"));
+  let unpublished = false;
+  const show = (next: ProjectAdditions) => {
+    try {
+      boot.added.show(next);
+      unpublished = false;
+    } catch (error) {
+      if (!unpublished) console.error(`Cannot publish readiness: ${error instanceof Error ? error.message : error}`);
+      unpublished = true;
+    }
+  };
+  /** Without a queue nothing is ever busy, but maintenance goes on only once its own hold is acknowledged. */
+  const refuseAdditions = () => {
+    const look = () => {
+      try {
+        const current = hold();
+        show(
+          current
+            ? { open: false, because: "maintenance", busy: false, holdSince: current.since }
+            : { open: false, because: "restart_needed" },
+        );
+      } catch {
+        show({ open: false, because: "maintenance" });
+      }
+    };
+    const timer = setInterval(look, 250);
+    stop.signal.addEventListener("abort", () => clearInterval(timer), { once: true });
+    look();
+  };
+  /** Takes projects that are asked for while the factory runs. Only a full start has the login for their setup. */
+  const takeAdditions = async (programs: Projects) => {
+    const { added } = boot;
+    const owner = await deviceLogins(at.logins, fileSecretStore).owner();
+    if (!owner) throw new Error("There is no login.");
+    if (stop.signal.aborted) return;
+    const queue = additions({
+      folder: requestFolder(at),
+      projectsFolder: join(at.home, "projects"),
+      instanceId: owner.instanceId,
+      signal: stop.signal,
+      hold,
+      until: closesAt,
+      report: say,
+      effects: additionEffects({
+        home: at.home,
+        folder: requestFolder(at),
+        jobs,
+        added,
+        programs,
+        read: async (draft) => (await readLocal(at, env, draft)).projects,
+        record: (all, selected) => bind(all).save(selected),
+        unchanged,
+        rehearse,
+        say,
+      }),
+    });
+    const look = async () => {
+      if (stop.signal.aborted) return;
+      show(queue.status());
+      await queue.poll();
+      show(queue.status());
+    };
+    const timer = setInterval(() => {
+      adding = look();
+    }, 250);
+    stop.signal.addEventListener("abort", () => clearInterval(timer), { once: true });
+    await look();
+  };
+  let adding: Promise<void> | undefined;
   let ready = false;
   const endWatch = watchIncident(at, ownerStop);
   try {
@@ -1161,19 +1281,22 @@ export async function up(
       report: say,
       running: save,
       continueStartup,
-      onStopping: () => {
+      onStopping: async () => {
         unwatch?.();
         if (!ready && !stop.signal.aborted) ownerStop();
         else stop.abort();
-        boot.clear();
-      },
-      onReady: (without, off) => {
-        // A hold that must stay closes the queue for additions. It is no reason to stop a factory that works.
         try {
-          if (existsSync(join(at.home, "project-requests", "hold.json"))) {
-            using _command = onlyMaintenance(at);
-            clearAdditionHold(at);
-          }
+          boot.clear();
+        } finally {
+          // The step under way ends with its program. What it writes on this machine is written whole.
+          await adding;
+        }
+      },
+      onReady: (without, off, programs) => {
+        // The hold closes the queue for additions, and is no reason to stop a factory that works. Only opening
+        // admission again ends the update, and that clears it.
+        try {
+          if (hold()?.kind === "update") say(unfinishedUpdate(boot.added.missing(), boot.added.served()));
         } catch (error) {
           say(`Project additions stay closed. ${error instanceof Error ? error.message : String(error)}`);
         }
@@ -1183,6 +1306,12 @@ export async function up(
           publish();
         }
         ready = true;
+        if (resume || boot.apiOnly()) refuseAdditions();
+        else
+          adding = takeAdditions(programs).catch((error) => {
+            say(`This start takes no new projects. ${error instanceof Error ? error.message : ""}`);
+            if (!stop.signal.aborted) refuseAdditions();
+          });
         const closed = afterUpdate && (without || !boot.reopened()) ? "New starts remain closed.\n" : "";
         if (boot.apiOnly()) {
           say(
