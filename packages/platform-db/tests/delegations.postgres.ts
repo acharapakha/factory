@@ -25,11 +25,11 @@ const plan = {
 const accepted = { reason: "accepted", provider: "local", reviewer: null, timeLimitMs: 1200 } as const;
 const refused = { reason: "helper_limit", limit: 1 } as const;
 
-async function writer(project: LiveProject, name: string) {
+async function writer(project: LiveProject, name: string, head = headRevision, traversal = "first") {
   const { context: ctx, asOwner } = project;
   const { logicalTurn, fence, runId, itemId } = await startRun(project, name, {
     item: "one",
-    traversal: "first",
+    traversal,
     writing: baseRevision,
   });
   const batchId = `batch-${name}`;
@@ -51,11 +51,11 @@ async function writer(project: LiveProject, name: string) {
   );
   const stage = (value = plan) => db.stageDelegation(ctx, input, { plan: value, admissionRef: "admitted" }, rules);
   const journalId = `journal-${digest(name).slice(7)}`;
-  const final = { itemId, traversalId: "traversal-first", runId, headRevision, journalId };
+  const final = { itemId, traversalId: `traversal-${traversal}`, runId, headRevision: head, journalId };
   const commit = (
     stagedRequests: RequestIdentity[],
     change = false,
-    { fail = false, labels = clean, diff = "diff" } = {},
+    { fail = false, labels = clean, turnLabels = clean, diff = "diff" } = {},
   ) => {
     const command = aTurnCommit({
       ...input,
@@ -68,7 +68,7 @@ async function writer(project: LiveProject, name: string) {
       ctx,
       command,
       {
-        labels: clean,
+        labels: turnLabels,
         resultRef: journalId,
         completion: {
           ...input,
@@ -81,13 +81,13 @@ async function writer(project: LiveProject, name: string) {
           turnOutcome: "result",
           failureObservations: [],
           stopReason: "end",
-          ...(change && { wipCommit: headRevision }),
+          ...(change && { wipCommit: head }),
         },
         ...(change && {
           summary: {
             repository: "repo",
             baseRevision,
-            headRevision,
+            headRevision: head,
             truncated: false,
             files: [],
             diffRef: "diff",
@@ -266,6 +266,16 @@ test("a closing writer can keep the helper's head with joined labels and exact t
   const saved = await closing.commit([], true, last);
   const { itemId, runId, journalId } = closing.final;
   const labels = rules.joinLabels(first.labels, last.labels);
+  assert.deepEqual(
+    await project.asOwner("select public.raise_summary_labels($1,$2,$3,$4,$5) as raised", [
+      itemId,
+      headRevision,
+      closing.final.traversalId,
+      Buffer.alloc(32),
+      JSON.stringify(last.labels),
+    ]),
+    [{ raised: false }],
+  );
   assert.deepEqual((await db.readChangeSummary(ctx, itemId, headRevision))?.labels, labels);
   assert.deepEqual(await helper.commit([], true, first), original);
   await helper.complete();
@@ -274,7 +284,68 @@ test("a closing writer can keep the helper's head with joined labels and exact t
   await assert.rejects(closing.commit([]), /IDEMPOTENCY_CONFLICT/);
   await closing.complete();
   await project.asOwner("update public.items_projection set status='paused'");
-  assert.deepEqual(await db.recordStageFinal(ctx, closing.final), { runId, headRevision, journalId });
+  assert.deepEqual(await db.recordStageFinal(ctx, closing.final, rules), { runId, headRevision, journalId });
+});
+
+test("the final change carries the labels of completed helpers and a plan without a commit exactly once", async (t) => {
+  const project = await openProject(t);
+  const { context: ctx } = project;
+  const planner = await writer(project, "planner");
+  await planner.commit([(await planner.stage()).requestIdentity], false, { turnLabels: untrusted("plan") });
+  await planner.complete();
+  const helper = await writer(project, "helper", "c".repeat(40));
+  await helper.commit([], true, { labels: { ...clean, sensitive: true, sSources: ["private"] } });
+  await helper.complete();
+  const report = await writer(project, "report");
+  await report.commit([], false, { turnLabels: untrusted("report") });
+  await report.complete();
+  const late = await writer(project, "late", "d".repeat(40));
+  await late.commit([], true, { labels: untrusted("late") });
+  const closing = await writer(project, "closing");
+  await closing.commit([], true, { labels: untrusted("writer") });
+  await closing.complete();
+  const { itemId } = closing.final;
+  const read = () => db.readChangeSummary(ctx, itemId, headRevision);
+  const before = await read();
+  assert.ok(before);
+  await assert.rejects(db.recordStageFinal(ctx, { ...closing.final, journalId: "wrong" }, rules), /invalid_request/);
+  assert.deepEqual(await read(), before);
+  const saved = await db.recordStageFinal(ctx, closing.final, rules);
+  const after = await read();
+  assert.deepEqual(after, {
+    ...before,
+    labels: { untrusted: true, uSources: ["plan", "report", "writer"], sensitive: true, sSources: ["private"] },
+  });
+  await late.complete();
+  assert.deepEqual(await db.recordStageFinal(ctx, closing.final, rules), saved);
+  assert.deepEqual(await read(), after);
+});
+
+test("a later traversal or a late checkpoint cannot relabel a stored change", async (t) => {
+  const project = await openProject(t);
+  const { context: ctx } = project;
+  const first = await writer(project, "first");
+  await first.commit([], true);
+  await first.complete();
+  const different = { labels: untrusted("later") };
+  const late = await writer(project, "late");
+  await db.recordStageFinal(ctx, first.final, rules);
+  await assert.rejects(late.commit([], true, different), /IDEMPOTENCY_CONFLICT/);
+  const prior = await writer(project, "prior", "c".repeat(40), "second");
+  await prior.commit([], true);
+  await prior.complete();
+  const next = await writer(project, "next", "c".repeat(40), "next");
+  await assert.rejects(next.commit([], true, different), /IDEMPOTENCY_CONFLICT/);
+  await next.commit([], true);
+  const shared = await writer(project, "shared", "c".repeat(40), "next");
+  await assert.rejects(shared.commit([], true, different), /IDEMPOTENCY_CONFLICT/);
+  assert.deepEqual((await db.readChangeSummary(ctx, first.final.itemId, headRevision))?.labels, clean);
+  assert.deepEqual(
+    await project.asOwner(
+      "select has_any_column_privilege('factory_app','public.change_summaries','UPDATE') as writable",
+    ),
+    [{ writable: false }],
+  );
 });
 
 test("one completed non-delegating run wins the pass even when two runs have the same head", async (t) => {
@@ -283,17 +354,20 @@ test("one completed non-delegating run wins the pass even when two runs have the
   const planner = await writer(project, "planner");
   await planner.commit([(await planner.stage()).requestIdentity], true);
   await planner.complete();
-  await assert.rejects(db.recordStageFinal(ctx, planner.final), /invalid_request/);
+  await assert.rejects(db.recordStageFinal(ctx, planner.final, rules), /invalid_request/);
   const a = await writer(project, "one");
   const b = await writer(project, "two");
   await a.commit([], true);
   await b.commit([], true);
-  await assert.rejects(db.recordStageFinal(ctx, a.final), /invalid_request/);
+  await assert.rejects(db.recordStageFinal(ctx, a.final, rules), /invalid_request/);
   await a.complete();
   await b.complete();
-  await assert.rejects(db.recordStageFinal(ctx, { ...a.final, journalId: b.final.journalId }), /invalid_request/);
+  await assert.rejects(
+    db.recordStageFinal(ctx, { ...a.final, journalId: b.final.journalId }, rules),
+    /invalid_request/,
+  );
   const contenders = [a.final, b.final];
-  const attempts = await Promise.allSettled(contenders.map((value) => db.recordStageFinal(ctx, value)));
+  const attempts = await Promise.allSettled(contenders.map((value) => db.recordStageFinal(ctx, value, rules)));
   const { itemId, traversalId } = a.final;
   const saved = await db.readTogether(ctx, (r) => r.stageFinal(itemId, traversalId));
   assert.ok(saved);
@@ -301,8 +375,8 @@ test("one completed non-delegating run wins the pass even when two runs have the
   for (const value of contenders) {
     if (value.runId === saved.runId) {
       assert.deepEqual(saved, { runId: value.runId, headRevision, journalId: value.journalId });
-      assert.deepEqual(await db.recordStageFinal(ctx, value), saved);
-    } else await assert.rejects(db.recordStageFinal(ctx, value), /IDEMPOTENCY_CONFLICT/);
+      assert.deepEqual(await db.recordStageFinal(ctx, value, rules), saved);
+    } else await assert.rejects(db.recordStageFinal(ctx, value, rules), /IDEMPOTENCY_CONFLICT/);
   }
   assert.equal(await db.readTogether(ctx, (r) => r.stageFinal(itemId, "other")), null);
 });

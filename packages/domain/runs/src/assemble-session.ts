@@ -48,8 +48,8 @@ export interface AssemblyInput {
   readonly common: Pick<CommonPackDefaults, "commonSkills" | "commonTools">;
   readonly role: RoleDefinition;
   readonly roleMode: RoleDefinition["modes"][number];
-  /** Supplied only for a project with delegation enabled. A refused writer continues alone. */
-  readonly delegationRole?: "writer" | "helper" | "alone";
+  /** The stage allowed by the work domain and the assignment's role. A refused writer continues alone. */
+  readonly delegation?: { readonly stageId: string; readonly role: "writer" | "helper" | "alone" };
   readonly purpose: "standard" | "released_question" | "check_in_validator";
   readonly workType: Pick<WorkTypePackEntry, "workTypeSkills" | "workTypeTools"> & {
     readonly definition: Pick<WorkTypePackEntry["definition"], "permittedEffectClasses">;
@@ -262,14 +262,14 @@ export function assembleSession(input: AssemblyInput): Result<SessionAssembly, r
     entries.delete(name);
   }
   if (
-    input.delegationRole === "writer" &&
-    stageBinding.stageId === "implement" &&
+    input.delegation?.role === "writer" &&
+    stageBinding.stageId === input.delegation.stageId &&
     role.roleId === "lead" &&
     role.writeAccess === "task_branch"
   )
     toolLists.push(["delegate"]);
   else withhold("delegate");
-  if (input.delegationRole === "helper") withhold("pipeline_ask");
+  if (input.delegation?.role === "helper") withhold("pipeline_ask");
   const skills: ComponentRef[] = [];
   for (const name of namesFrom(denied, "skill", skillLists)) {
     const matches = manifest.skills.filter((ref) => ref.family === name);

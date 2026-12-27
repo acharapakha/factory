@@ -2,9 +2,10 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { validateCommonPackDefaults, validatePolicyPreset } from "@acharapakha/factory-contracts";
+import { digest } from "@acharapakha/factory-contracts/digest";
 import type { ResolutionInputs } from "@acharapakha/factory-domain/settings";
 import { parse } from "yaml";
-import { parseProjectFile } from "../src/api/index.ts";
+import { parseProjectFile, SERVED_TOOLS } from "../src/api/index.ts";
 
 function fixture<T>(path: string, check: (input: unknown) => input is T) {
   const input: unknown = parse(readFileSync(new URL(`../../../packs/pack-core/${path}.yaml`, import.meta.url), "utf8"));
@@ -56,6 +57,13 @@ test("resolve a project and report gated changes", () => {
   assert.equal(parsed.value.values["project.parallelism.max_sessions"], 4);
   assert.equal(parsed.value.values["project.configuration"], "config");
   assert.deepEqual(parsed.value.ownerProof, [{ key: "project.configuration", gate: "t3", line: 9 }]);
+});
+
+test("projects keep the tool digest they had before delegation", () => {
+  assert.equal(
+    digest([...SERVED_TOOLS]),
+    digest(["evidence_read", "get_work_context", "pipeline_read", "record_evidence"]),
+  );
 });
 
 // A staged plan needs both a checkpoint and a workflow that can act on it.

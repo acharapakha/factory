@@ -160,6 +160,23 @@ export const stageFinal = declare<[string, string], Final>(
     return { runId, headRevision, journalId };
   },
 );
+// Result checkpoints include published plans and reports that left no commit of their own.
+export const completedLabels = declare<[string, string], C.Labels>(
+  "callback",
+  `with completed as (
+     select r.project_id,r.item_id,r.run_id,r.head_revision from public.runs r
+     join public.run_fences f using(project_id,run_id)
+     where r.item_id=$1 and r.traversal_id=$2 and f.run_state->>'tag'='completed'
+   )
+   select c.body->'labels' as labels from completed join public.visible_change_summaries c using(project_id,item_id,head_revision)
+   union all
+   select t.checkpoint->'disposition'->'labels' from completed join public.turns t using(project_id,run_id)
+   where t.checkpoint->'outcome'->>'turnOutcome'='result'`,
+  ({ labels }) => {
+    if (!C.validateLabels(labels)) throw new Error("Invalid completed run labels");
+    return labels;
+  },
+);
 export const saveFinal = declare<[string, string, string, string, string], void>(
   "callback",
   `insert into public.stage_finals

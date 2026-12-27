@@ -1098,7 +1098,6 @@ test("a start refuses a different work type pack in the active release", async (
 
 // Nothing but this command prepares a project, so what it stores has to be enough for a first run.
 test("a run of the small ticket type is admitted, gets its profile and is assembled from what setup stored", async (t) => {
-  const { projectId, file, write, run, refused } = project("runnable");
   // The owner forbids something for all projects before this one is set up.
   const directory = openRepositories(service);
   t.after(() => directory.close());
@@ -1119,6 +1118,16 @@ test("a run of the small ticket type is admitted, gets its profile and is assemb
       values: { ...before.values, "policy.hard_deny": ["skill:owner-denied"] },
     },
   );
+  await runnable(t, "ticket_without_validation");
+});
+
+test("a writer of a ticket with review stages one plan in its own open turn without publishing it", async (t) => {
+  await runnable(t, "ticket_with_review");
+});
+
+async function runnable(t: TestContext, type: "ticket_with_review" | "ticket_without_validation") {
+  const { projectId, file, write, run, refused } = project(type);
+  write(undefined, type);
   await run();
   const { db, scope } = await open("worker", projectId);
   t.after(() => db.close());
@@ -1142,7 +1151,27 @@ test("a run of the small ticket type is admitted, gets its profile and is assemb
   const digests = Object.fromEntries(shippedPacks.map(({ packId, digest }) => [packId, digest]));
   const ticket = workTypes.find(({ definition }) => definition.typeId === setup.setup.workType);
   assert.ok(ticket);
+  assert.equal(ticket.definition.typeId, type);
   const at = new Date().toISOString();
+  if (type === "ticket_with_review") {
+    // Stand in for a release that explicitly serves the extra tool.
+    const active = await readRuntimeRelease(context);
+    const [tool] = aRelease({ tools: ["delegate"] }).manifest.tools;
+    assert.ok(active && tool);
+    const manifest = { ...active.manifest, manifestId: "runtime-helpers", digest: digest("helpers") };
+    manifest.components.push(tool);
+    manifest.tools.push(tool);
+    await recordRuntimeRelease(
+      context,
+      { workflowId: "helpers", effectSeq: 0 },
+      {
+        releaseId: "helpers",
+        manifest,
+        createdAt: at,
+        compatibilityEvidenceRef: manifest.compatibilityEvidenceRefs[0] ?? assert.fail(),
+      },
+    );
+  }
   const labels = { sensitive: false, untrusted: false, sSources: [], uSources: [] };
   const defaults = machineDefaults(
     { image: environment().FACTORY_SANDBOX_IMAGE, dataRoot: data, codex: false },
@@ -1269,22 +1298,20 @@ test("a run of the small ticket type is admitted, gets its profile and is assemb
   const content = files.get(receipt.launchContentDigest);
   assert.ok(validateSessionAssembly(assembly) && validateLaunchContent(content));
   const tools = assembly.resolvedComponents.filter(({ kind }) => kind === "tool").map(({ family }) => family);
-  assert.deepEqual(
-    tools.toSorted(),
-    SERVED_TOOLS.filter((name) => name !== "delegate"),
-  );
+  assert.deepEqual(tools.toSorted(), SERVED_TOOLS);
   assert.deepEqual([content.model, content.effort, content.skills], ["claude-test-1", "high", []]);
   assert.equal(content.sandboxImageDigest, `sha256:${"b".repeat(64)}`);
   const { values } = await snapshot(
     { workflowId: "denies", effectSeq: 0 },
     { scope: { ...stage, runId, sessionId: "session" }, applyPoint: "next_turn" },
   );
-  assert.ok(values["policy.hard_deny"].includes("skill:owner-denied"));
+  if (type === "ticket_without_validation") assert.ok(values["policy.hard_deny"].includes("skill:owner-denied"));
 
-  await t.test("a writer stages one plan in its own open turn without publishing it", async () => {
+  await t.test(`delegation on ${type}`, async () => {
     // Stand in for the pending project setting and the item's assignment decision.
     const enabled: AssemblyHost = {
       ...host,
+      servedTools: [...SERVED_TOOLS, "delegate"],
       async snapshot(identity, input) {
         const saved = await snapshot(identity, input);
         const delegation = { enabled: true, maxDepth: 1, maxHelpers: 4, maxRounds: 2, helperTimeMs: 1800000 };
@@ -1298,6 +1325,14 @@ test("a run of the small ticket type is admitted, gets its profile and is assemb
       testRunRules,
     );
     const writer = { ...request, fence, sessionId: "writer" };
+    if (type === "ticket_without_validation") {
+      const result = await recordAssembly(enabled).run(writer);
+      assert.ok(!("refused" in result));
+      const saved = files.get(result.assemblyDigest);
+      assert.ok(validateSessionAssembly(saved));
+      assert.ok(!saved.resolvedComponents.some(({ family }) => family === "delegate"));
+      return;
+    }
     await assert.rejects(recordAssembly(enabled).run(writer), /cannot run delegation helpers/);
     const result = await recordAssembly({ ...enabled, delegationRole: async () => "writer" }).run(writer);
     assert.ok(!("refused" in result));
@@ -1329,6 +1364,7 @@ test("a run of the small ticket type is admitted, gets its profile and is assemb
     assert.equal(await readTogether(context, (read) => read.delegation(runId)), null);
   });
 
+  if (type === "ticket_with_review") return;
   // Claude updates itself. The owner must still see and cancel the open ticket, so setup says what changed and goes on.
   const kept = await rows(projectId);
   const newer = join(root, "newer-claude");
@@ -1379,7 +1415,7 @@ test("a run of the small ticket type is admitted, gets its profile and is assemb
   const updated = await run({ env: { FACTORY_WORKFLOW_BUILD: "build-2" } });
   assert.match(updated, /starts Claude in another way \(claude-host-[1-9]\d*\) than they began with \(claude-host-0\)/);
   assert.doesNotMatch(updated, /The model/);
-});
+}
 
 // Each fixed profile needs its own pass. A chain can start with just the fallback checked.
 for (const [writer, reviewer, type] of [

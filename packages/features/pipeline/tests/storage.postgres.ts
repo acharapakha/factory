@@ -520,13 +520,17 @@ test("only the chosen result passes a split implementation and only with a revie
   const headRevision = "c".repeat(40);
   const journalId = await complete(closing, headRevision);
   await visit(entry.definition.typeId);
-  await recordStageFinal(context, {
-    itemId,
-    traversalId: stage.traversalId,
-    runId: closing.runId,
-    headRevision,
-    journalId,
-  });
+  await recordStageFinal(
+    context,
+    {
+      itemId,
+      traversalId: stage.traversalId,
+      runId: closing.runId,
+      headRevision,
+      journalId,
+    },
+    testChannelRules,
+  );
   assert.equal((await ask("closing")).variant, "passed");
   await visit(shippedType("ticket-first").entry.definition.typeId);
   assert.equal((await ask("no-review")).variant, "finding");

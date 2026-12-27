@@ -61,6 +61,13 @@ export function delegationReviewStage(workType: DelegationWorkType | undefined) 
   return binding?.primaryRole === "validator" && stageId === "review" ? stageId : undefined;
 }
 
+/** Assembly and admission must agree on which stage can start helpers. */
+export function delegationStage(workType: DelegationWorkType, stageId: Id) {
+  if (stageId !== "implement") return { reason: "writer_only" } as const;
+  if (!delegationReviewStage(workType)) return { reason: "delegation_needs_review" } as const;
+  return { stageId } as const;
+}
+
 /** Trusted facts at publication. Providers are eligible choices, writers include earlier contributions. */
 interface Admission {
   readonly settings?: Readonly<DelegationSettings>;
@@ -91,8 +98,9 @@ function decide({ settings = delegationDefaults, ...facts }: Admission, plan: Pl
   if (!validateDelegateInput(plan)) return { reason: "invalid_request" };
   if (!validCount(facts.depth) || facts.depth >= settings.maxDepth)
     return { reason: "depth_exceeded", limit: settings.maxDepth };
-  if (facts.role !== "writer" || facts.stageId !== "implement") return { reason: "writer_only" };
-  if (!delegationReviewStage(facts.workType)) return { reason: "delegation_needs_review" };
+  if (facts.role !== "writer") return { reason: "writer_only" };
+  const stage = delegationStage(facts.workType, facts.stageId);
+  if (stage.reason) return stage;
   if (!validCount(counts.helpers) || counts.helpers + plan.parts.length > settings.maxHelpers)
     return { reason: "helper_limit", limit: settings.maxHelpers };
   if (!validCount(counts.round) || counts.round >= settings.maxRounds)

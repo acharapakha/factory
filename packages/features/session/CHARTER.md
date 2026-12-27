@@ -41,7 +41,7 @@ entries: ["./activities", "./activities/host", "./api", "./workflows"]
 api:
   imports: [contracts, domain-policy, domain-usage, platform-db]
 activities:
-  imports: [contracts, domain-channel, domain-policy, domain-runs, platform-db, ports/artifact-store]
+  imports: [contracts, domain-channel, domain-policy, domain-runs, domain-work, platform-db, ports/artifact-store]
   implements:
     - session.abandonTurn.v1
     - session.bindRunToken.v1

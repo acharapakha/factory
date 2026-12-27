@@ -2,12 +2,14 @@ import { isDeepStrictEqual as equal } from "node:util";
 import * as C from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import type { ProjectContext } from "../bindings.ts";
-import { currentTraversal } from "../statements/assemblies.ts";
+import { currentTraversal, summary } from "../statements/assemblies.ts";
 import * as sql from "../statements/delegations.ts";
 import type { Tx } from "../transaction.ts";
 import { repository } from "./activity.ts";
+import { raiseSummaryLabels } from "./assemblies.ts";
+import { labelCursor } from "./evidence.ts";
 import { conflict, invalid, stale } from "./refusal.ts";
-import { json, key } from "./runs.ts";
+import { json, key, type LabelRules } from "./runs.ts";
 
 interface Origin {
   runId: C.RunId;
@@ -79,6 +81,7 @@ export async function recordDelegationEnd(ctx: ProjectContext, request: Origin, 
 export async function recordStageFinal(
   ctx: ProjectContext,
   input: sql.Final & { itemId: C.ItemId; traversalId: string },
+  { joinLabels }: LabelRules,
 ) {
   const { itemId, traversalId, runId, headRevision, journalId } = structuredClone(input);
   if (
@@ -92,7 +95,16 @@ export async function recordStageFinal(
   return repository(ctx).run(async (tx) => {
     let [saved] = await tx.query(sql.stageFinal, itemId, traversalId);
     if (!saved) {
+      await labelCursor(tx);
+      // A caller that held the lock first may already have finalized this pass.
+      [saved] = await tx.query(sql.stageFinal, itemId, traversalId);
+    }
+    if (!saved) {
       if (!(await tx.query(currentTraversal, itemId, traversalId))[0]) stale();
+      const [change] = await tx.query(summary, itemId, headRevision);
+      if (!change) invalid("No completed change for this traversal");
+      const labels = (await tx.query(sql.completedLabels, itemId, traversalId)).reduce(joinLabels, change.labels);
+      if (!equal(labels, change.labels)) await raiseSummaryLabels(tx, itemId, traversalId, change, labels);
       await tx.query(sql.saveFinal, itemId, traversalId, runId, headRevision, journalId);
       [saved] = await tx.query(sql.stageFinal, itemId, traversalId);
     }

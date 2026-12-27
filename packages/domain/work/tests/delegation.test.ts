@@ -85,6 +85,7 @@ test("the delegation tool has a closed input and the project setting stays off a
 test("delegation requires the validator pass that the ship gate checks", () => {
   const decision = (workType: Request["facts"]["workType"]) => admit(request(undefined, { workType })).decision.reason;
   assert.equal(decision(reviewed), "accepted");
+  assert.equal(admit(request(undefined, { stageId: "ship" })).decision.reason, "writer_only");
   for (const name of ["ticket", "ticket-first"])
     assert.equal(decision(readPack(`pack-ticket/work-types/${name}.yaml`)), "delegation_needs_review", name);
   const { definition, stageBindings } = reviewed;

@@ -275,34 +275,41 @@ export async function assertSameSummary(tx: Tx, turn: StoredTurn, summary?: C.Ch
     if (!(await tx.query(sql.sameSummary, request.itemId, summary.headRevision, bytes(hash)))[0]) conflict();
   }
 }
-/** Only a checkpoint holding the label lock can add sources to an existing summary. */
+/** Only a checkpoint or stage final holding the label lock can add sources to an existing summary. */
 export async function insertChangeSummary(
   tx: Tx,
   project: string,
   itemId: string,
   summary: C.ChangeSummary,
-  joinLabels?: LabelRules["joinLabels"],
+  pass?: LabelRules & { traversalId: string },
 ) {
   const hash = digest(json(summary));
   const fields = [itemId, summary.headRevision, bytes(hash)] as const;
   if ((await tx.query(sql.insertSummary, project, ...fields, JSON.stringify(summary)))[0]) return hash;
   if ((await tx.query(sql.sameSummary, ...fields))[0]) return hash;
-  if (!joinLabels) conflict();
+  if (!pass) conflict();
   const [stored] = await tx.query(sql.summary, itemId, summary.headRevision);
   if (!stored || !isDeepStrictEqual(stored, { ...summary, labels: stored.labels })) conflict();
-  const labels = joinLabels(stored.labels, summary.labels);
-  if (!isDeepStrictEqual(labels, stored.labels)) {
-    const joined = { ...stored, labels };
-    const updated = await tx.query(
-      sql.raiseSummaryLabels,
-      itemId,
-      summary.headRevision,
-      bytes(digest(json(joined))),
-      JSON.stringify(joined),
-    );
-    if (!updated[0]) conflict();
-  }
+  await raiseSummaryLabels(tx, itemId, pass.traversalId, stored, pass.joinLabels(stored.labels, summary.labels));
   return hash;
+}
+
+export async function raiseSummaryLabels(
+  tx: Tx,
+  itemId: string,
+  traversalId: string,
+  stored: C.ChangeSummary,
+  labels: C.Labels,
+) {
+  const [raised] = await tx.query(
+    sql.raiseSummaryLabels,
+    itemId,
+    stored.headRevision,
+    traversalId,
+    bytes(digest(json({ ...stored, labels }))),
+    JSON.stringify(labels),
+  );
+  if (!raised) conflict();
 }
 /**
  * Part of the turn's commit, so work that was given up leaves no summary behind. It locks the item, so the caller
@@ -323,7 +330,10 @@ export async function saveChangeSummary(
     !(await tx.query(sql.summaryItem, request.itemId, request.traversalId))[0]
   )
     stale("STALE_BASE");
-  const hash = await insertChangeSummary(tx, project, request.itemId, summary, rules.joinLabels);
+  const hash = await insertChangeSummary(tx, project, request.itemId, summary, {
+    traversalId: request.traversalId,
+    joinLabels: rules.joinLabels,
+  });
   const [first] = lineage;
   if (!first) invalid("the turn has no assembly");
   // The stage check finds the work of a run by its head. It counts only from the commit on.

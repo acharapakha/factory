@@ -23,7 +23,7 @@ import { MIN_VALUE_BYTES, openScanner } from "@acharapakha/factory-platform/scan
 import type { HostSettings } from "./runner.ts";
 import { openTestRunner, recoverReproductions } from "./test-runner.ts";
 
-const SERVED_TOOLS = ["delegate", "evidence_read", "get_work_context", "pipeline_read", "record_evidence"];
+const SERVED_TOOLS = ["evidence_read", "get_work_context", "pipeline_read", "record_evidence"];
 
 export class ProgramCheckFailed extends Error {}
 

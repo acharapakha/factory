@@ -263,11 +263,10 @@ export const insertSummary = declare<[string, string, string, Buffer, string], b
   "insert into public.change_summaries values ($1,$2,$3,$4,$5) on conflict do nothing returning true",
   () => true,
 );
-export const raiseSummaryLabels = declare<[string, string, Buffer, string], boolean>(
+export const raiseSummaryLabels = declare<[string, string, string, Buffer, string], boolean>(
   "callback",
-  `update public.change_summaries set summary_digest=$3,body=$4
-   where item_id=$1 and head_revision=$2 returning true`,
-  () => true,
+  "select public.raise_summary_labels($1,$2,$3,$4,$5) as raised",
+  ({ raised }) => raised === true,
 );
 /** The head a run leaves behind. A later summary of the same run replaces it. */
 export const saveHead = declare<[string, string], void>(

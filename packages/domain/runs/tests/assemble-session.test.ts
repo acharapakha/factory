@@ -163,19 +163,20 @@ function refused(request: AssemblyInput, rejected: AssemblyError["rejected"]): v
 test("only an enabled implementation writer can delegate, and helpers cannot ask even on resume", () => {
   const request = input([tool("delegate"), tool("pipeline_ask"), tool("lookup")]);
   const implement = { ...request, stageBinding: { ...request.stageBinding, stageId: "implement" } };
-  const writer = { ...implement, delegationRole: "writer" } as const;
+  const delegation = { stageId: "implement", role: "writer" } as const;
+  const writer = { ...implement, delegation };
   const names = (input: AssemblyInput) =>
     assembled(input)
       .resolvedComponents.filter(({ kind }) => kind === "tool")
       .map(({ family }) => family);
   const ordinary = ["lookup", "pipeline_ask"];
   assert.deepEqual(names(implement), ordinary);
-  assert.deepEqual(names({ ...request, delegationRole: "writer" }), ordinary);
+  assert.deepEqual(names({ ...request, delegation }), ordinary);
   assert.deepEqual(names({ ...writer, role: { ...writer.role, writeAccess: "none" } }), ordinary);
   assert.deepEqual(names({ ...writer, hardDeny: ["tool:delegate"] }), ordinary);
-  assert.deepEqual(names({ ...implement, delegationRole: "alone" }), ordinary);
+  assert.deepEqual(names({ ...implement, delegation: { ...delegation, role: "alone" } }), ordinary);
   assert.deepEqual(names({ ...writer, settings: { ...writer.settings, "session.tools": [] } }), ["delegate"]);
-  const helper = { ...implement, delegationRole: "helper" } as const;
+  const helper = { ...implement, delegation: { ...delegation, role: "helper" } } as const;
   assert.deepEqual(names(helper), ["lookup"]);
   refused({ ...helper, resumeFrom: assembled(implement) }, "ceiling_mismatch");
   refused({ ...implement, resumeFrom: assembled(writer) }, "ceiling_mismatch");
