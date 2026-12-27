@@ -49,6 +49,7 @@ const schema31 = {
         "invalid_request",
         "access_denied",
         "rate_limited",
+        "scan_timeout",
       ],
     },
     retryable: { type: "boolean" },
