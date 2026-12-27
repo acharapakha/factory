@@ -23,6 +23,7 @@ import { dirname, isAbsolute, join, relative } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { readProjectYaml } from "../../packages/features/projects/src/project-yaml.ts";
 import { criticalPathsOf, passthroughOf } from "../../packages/features/projects/src/switches.ts";
+import { MIN_VALUE_BYTES } from "../../packages/platform/scan/src/index.ts";
 import { type Program, supervise } from "./supervisor.ts";
 
 const REPOSITORY = realpathSync(join(import.meta.dirname, "../.."));
@@ -573,7 +574,9 @@ export function accountProblem(at: Places): string | undefined {
   if (problem !== undefined) return problem;
   const text = info.size <= 4096 ? readFileSync(file).toString("latin1") : "";
   // One address in plain characters, with at most a line end after it.
-  return /^[!-?A-~]+@[!-?A-~]+\n?$/.test(text) ? undefined : `${file} must hold one e-mail address and nothing else`;
+  if (!/^[!-?A-~]+@[!-?A-~]+\n?$/.test(text)) return `${file} must hold one e-mail address and nothing else`;
+  if (text.trimEnd().length < MIN_VALUE_BYTES)
+    return `${file} must hold an address of at least ${MIN_VALUE_BYTES} bytes`;
 }
 
 /** Claude keeps plugins in these folders. One of them brings the owner's Linear integration. */

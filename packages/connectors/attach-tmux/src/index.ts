@@ -1,7 +1,7 @@
 import { type ChildProcess, execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { chmodSync, fstatSync, lstatSync, mkdtempSync, realpathSync, rmSync, type Stats } from "node:fs";
+import fs, { chmodSync, fstatSync, mkdtempSync, realpathSync, rmSync, type Stats } from "node:fs";
 import { createServer, type Socket } from "node:net";
 import { dirname, isAbsolute, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -36,22 +36,30 @@ const env = {
 const timeout = 2000;
 const settings = [
   ["set-option", "-s", "exit-empty", "on"],
-  ["set-option", "-g", "status", "off"],
   ["set-option", "-g", "mouse", "off"],
   ["set-option", "-s", "set-clipboard", "off"],
   ["set-option", "-g", "remain-on-exit", "off"],
+  ["set-option", "-g", "prefix", "C-b"],
+  ["set-option", "-g", "prefix2", "None"],
   ["unbind-key", "-a"],
   ["unbind-key", "-an"],
+  ["bind-key", "-T", "prefix", "d", "detach-client"],
+  [
+    "set-option",
+    "-g",
+    "status-format[0]",
+    "#{?#{||:#{m:tmux*,#{client_termname}},#{m:screen*,#{client_termname}}},Detach: Ctrl-B Ctrl-B d (default outer prefix),Detach: Ctrl-B d}",
+  ],
 ].flatMap((command) => [";", ...command]);
 const uid = process.geteuid?.();
 
 function safeRoot(root: string): boolean {
   try {
     if (realpathSync(root) !== root) return false;
-    const dir = lstatSync(root);
+    const dir = fs.lstatSync(root);
     if (!dir.isDirectory() || dir.uid !== uid || (dir.mode & 0o7777) !== 0o700) return false;
     for (let path = dirname(root); ; path = dirname(path)) {
-      const parent = lstatSync(path);
+      const parent = fs.lstatSync(path);
       if (parent.uid !== uid && parent.uid !== 0) return false;
       if ((parent.mode & 0o022) !== 0 && (parent.mode & 0o1000) === 0) return false;
       if (dirname(path) === path) return true;
@@ -73,18 +81,19 @@ interface Storage {
   exposed?: boolean;
 }
 
+function intactDir({ dir, folder }: Storage) {
+  try {
+    return safeRoot(dirname(dir)) && safeRoot(dir) && same(fs.lstatSync(dir), folder);
+  } catch {
+    return false;
+  }
+}
+
 function safe(storage: Storage, hasClients = false) {
   try {
-    const { dir, path, folder, socket } = storage;
-    const current = lstatSync(path);
-    if (
-      !safeRoot(dirname(dir)) ||
-      !safeRoot(dir) ||
-      !same(lstatSync(dir), folder) ||
-      !current.isSocket() ||
-      !same(current, socket)
-    )
-      return false;
+    const { path, socket } = storage;
+    const current = fs.lstatSync(path);
+    if (!intactDir(storage) || !current.isSocket() || !same(current, socket)) return false;
     const mode = current.mode & 0o7777;
     // Remove shared access, but never trust a socket again once it has been exposed.
     if (mode & 0o077) {
@@ -96,6 +105,14 @@ function safe(storage: Storage, hasClients = false) {
     if (hasClients && mode === 0o700) chmodSync(path, 0o600);
     else if (mode !== 0o600) return false;
     return true;
+  } catch {
+    return false;
+  }
+}
+
+function missingSocket(path: string) {
+  try {
+    return fs.lstatSync(path, { throwIfNoEntry: false }) === undefined;
   } catch {
     return false;
   }
@@ -205,11 +222,11 @@ function startServer(dir: string, path: string, failed: () => void) {
   let renderer: number | undefined;
 
   async function startPane(folder: Stats, signal: AbortSignal) {
-    let socket = lstatSync(path, { throwIfNoEntry: false });
+    let socket = fs.lstatSync(path, { throwIfNoEntry: false });
     while (!socket) {
       if (!child.pid || child.exitCode !== null || child.signalCode !== null) throw new Error("tmux failed");
       await delay(10, undefined, { signal });
-      socket = lstatSync(path, { throwIfNoEntry: false });
+      socket = fs.lstatSync(path, { throwIfNoEntry: false });
     }
     const storage: Storage = { dir, path, folder, socket };
     if (!safe(storage)) throw new Error("bad socket");
@@ -259,6 +276,20 @@ function startServer(dir: string, path: string, failed: () => void) {
     return storage;
   }
 
+  async function probe(signal: AbortSignal) {
+    try {
+      const { stdout } = await run("tmux", ["-N", "-S", path, "list-panes", "-t", "view", "-F", "#{pid}"], {
+        env,
+        timeout,
+        signal,
+        killSignal: "SIGKILL",
+      });
+      return stdout.trim() === String(child.pid);
+    } catch {
+      return false;
+    }
+  }
+
   async function stop() {
     // The pane normally exits on EOF and tmux reaps it. A suspended pane cannot read EOF.
     const force = setTimeout(() => {
@@ -279,12 +310,12 @@ function startServer(dir: string, path: string, failed: () => void) {
     const limit = Date.now() + timeout;
     while (renderer && running(renderer) && Date.now() < limit) await delay(10);
   }
-  return { startPane, stop };
+  return { startPane, stop, exited, probe };
 }
 
 async function launch(root: string) {
   const dir = mkdtempSync(join(root, "view-"));
-  const folder = lstatSync(dir);
+  const folder = fs.lstatSync(dir);
   const path = join(dir, "tmux");
   const server = createServer();
   server.maxConnections = 1;
@@ -294,7 +325,7 @@ async function launch(root: string) {
   async function shutdown() {
     feed?.destroy();
     await tmux?.stop();
-    const current = lstatSync(dir, { throwIfNoEntry: false });
+    const current = fs.lstatSync(dir, { throwIfNoEntry: false });
     if (current && same(current, folder)) rmSync(dir, { recursive: true, force: true });
   }
 
@@ -320,7 +351,8 @@ async function launch(root: string) {
     const storage = await tmux.startPane(folder, signal);
     const stream = await ready;
     if (!stream || stream.destroyed || !safe(storage)) throw new Error("renderer failed");
-    return { storage, feed: stream, shutdown };
+    void tmux.exited.then(() => stream.destroy());
+    return { storage, feed: stream, shutdown, probe: tmux.probe };
   } catch (error) {
     await shutdown();
     throw error;
@@ -335,7 +367,8 @@ interface Session<T> {
   write: (line: string) => void;
   watchers: Set<Viewer>;
   shutdown: () => Promise<void>;
-  lost: boolean;
+  probe: (signal: AbortSignal) => Promise<boolean>;
+  lost: AbortSignal;
 }
 
 export function tmuxAttachView<T, G>({
@@ -362,19 +395,21 @@ export function tmuxAttachView<T, G>({
     if (!safeRoot(root)) return unsafe();
     try {
       const snapshot = structuredClone(target);
-      const { storage, feed, shutdown } = await launch(root);
+      const { storage, feed, shutdown, probe } = await launch(root);
       const handle = Object.freeze({ id: randomUUID() });
+      const loss = new AbortController();
       const session: Session<T> = {
         target: snapshot,
         storage,
         write: writer(feed),
         watchers: new Set(),
         shutdown,
-        lost: false,
+        probe,
+        lost: loss.signal,
       };
       views.set(handle, session);
       feed.on("close", () => {
-        session.lost = true;
+        loss.abort();
         for (const viewer of session.watchers) clients.get(viewer)?.("lost");
       });
       return ok(handle);
@@ -386,7 +421,7 @@ export function tmuxAttachView<T, G>({
   async function open(handle: ViewHandle, grant: G, terminal: ViewerTerminal): Promise<AttachViewResult<Viewer>> {
     const session = views.get(handle);
     if (!session) return unknownView();
-    if (session.lost) return unavailable();
+    if (session.lost.aborted) return unavailable();
     const fd = terminal?.fd;
     const term = terminal?.term;
     if (
@@ -414,7 +449,7 @@ export function tmuxAttachView<T, G>({
     if (!safe(storage, watchers.size > 0)) return unsafe();
     let client: ChildProcess;
     try {
-      client = spawn("tmux", ["-S", storage.path, "attach-session", "-r", "-t", "view"], {
+      client = spawn("tmux", ["-N", "-S", storage.path, "attach-session", "-r", "-t", "view"], {
         cwd: storage.dir,
         env: { ...env, TERM: term },
         stdio: [fd, fd, "ignore"],
@@ -433,6 +468,7 @@ export function tmuxAttachView<T, G>({
       waiting.abort();
       look?.kill("SIGKILL");
     };
+    let renewal: Promise<boolean> | undefined;
     let timer = setTimeout(renew, 500);
     const end = (reason: ViewerEnd) => {
       if (ending || !clients.has(viewer)) return;
@@ -445,31 +481,35 @@ export function tmuxAttachView<T, G>({
     watchers.add(viewer);
     clients.set(viewer, end);
     client.on("error", () => end("lost"));
+    let attached = false;
     client.once("close", async () => {
       clearTimeout(timer);
-      const privateSocket = safe(storage, true);
-      watchers.delete(viewer);
       clients.delete(viewer);
       stopWaiting();
-      // tmux can close the client before the renderer connection ends.
-      if (!ending && !session.lost) {
-        try {
-          if (!privateSocket) session.lost = true;
-          else
-            await run("tmux", ["-S", storage.path, "has-session", "-t", "view"], {
-              env,
-              timeout,
-              killSignal: "SIGKILL",
-            });
-        } catch {
-          session.lost = true;
+      try {
+        const privateSocket = safe(storage, true);
+        if (!attached || ending || session.lost.aborted) return;
+        const deadline = performance.now() + timeout;
+        // tmux can close clients and unlink its socket before Node sees the renderer or server exit.
+        if (privateSocket ? !(await session.probe(session.lost)) : missingSocket(storage.path)) {
+          await delay(Math.max(0, deadline - performance.now()), undefined, { signal: session.lost }).catch(() => {});
         }
+        if (session.lost.aborted) return;
+        const live = privateSocket && (await renewal) !== false;
+        if (session.lost.aborted) return;
+        if (!privateSocket || !safe(storage, true)) {
+          ending = "revoked";
+          for (const other of watchers) clients.get(other)?.("revoked");
+        } else if (!live) ending = "revoked";
+      } finally {
+        watchers.delete(viewer);
+        resolve(ending ?? (session.lost.aborted ? "lost" : "detached"));
       }
-      resolve(ending ?? (session.lost ? "lost" : "detached"));
     });
     async function renew() {
       if (!session || ending || !clients.has(viewer)) return;
-      const live = await check(access, session.target);
+      renewal = check(access, session.target);
+      const live = await renewal;
       if (!clients.has(viewer)) return;
       if (!live || !safe(storage, watchers.size > 0)) end("revoked");
       else if (!ending) timer = setTimeout(renew, 500);
@@ -482,7 +522,7 @@ export function tmuxAttachView<T, G>({
     }, timeout);
     try {
       while (!signal.aborted && safe(storage, true)) {
-        const looking = run("tmux", ["-S", storage.path, "list-clients", "-F", "#{client_pid}"], { env });
+        const looking = run("tmux", ["-N", "-S", storage.path, "list-clients", "-F", "#{client_pid}"], { env });
         look = looking.child;
         const { stdout } = await looking;
         if (stdout.split("\n").includes(String(client.pid))) {
@@ -490,6 +530,7 @@ export function tmuxAttachView<T, G>({
           // The grant may have been withdrawn since the last renewal.
           if (!(await check(access, session.target))) end("revoked");
           if (signal.aborted || !safe(storage, true)) break;
+          attached = true;
           return ok(viewer);
         }
         await delay(10, undefined, { signal });
@@ -528,7 +569,7 @@ export function tmuxAttachView<T, G>({
     append(handle, row) {
       const session = views.get(handle);
       if (!session) return unknownView();
-      if (session.lost) return unavailable();
+      if (session.lost.aborted) return unavailable();
       const line = format(row);
       if (!line) return fail({ kind: "invalid_row" });
       session.write(line);

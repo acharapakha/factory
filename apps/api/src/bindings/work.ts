@@ -251,7 +251,7 @@ export function workBindings(db: Repositories, servingBuild: string): readonly B
   /** Stores the command with its delivery to the item's workflow, which decides. */
   const control =
     (operation: "StopWork" | "ResumeWork" | "CancelWork", variant: "stop" | "resume" | "cancel"): Handler =>
-    async (caller, input, { projectId, id }) => {
+    async (caller, input, { projectId, id }, _stepUp, check) => {
       const context = await openForOwner(db, caller, projectId);
       if (!context || !validateItemId(id) || !(await readWork(context, id))) return undefined;
       const command = readCommand(input);
@@ -270,6 +270,7 @@ export function workBindings(db: Repositories, servingBuild: string): readonly B
       }
       const request = commandRequest(operation, id, command, content, servingBuild);
       const reason = variant === "cancel" && validateCancelWork(payload) ? payload.reason : undefined;
+      await check?.(reason, runId, expectedRevision);
       return storeCommand(
         acceptCommand(
           context,

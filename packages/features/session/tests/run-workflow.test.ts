@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { after, before, type TestContext, test } from "node:test";
 import { setTimeout } from "node:timers/promises";
-import type { ProfileChoiceRequest, RunCommandSignal, TurnExecution } from "@acharapakha/factory-contracts";
+import type { ProfileChoiceRequest, RunCommandSignal, RunOutcome, TurnExecution } from "@acharapakha/factory-contracts";
+import { Context } from "@temporalio/activity";
+import { Worker } from "@temporalio/worker";
 import { ApplicationFailure, CancelledFailure } from "@temporalio/workflow";
 import { at, completion, exhausted, fixture, Lab, projectId, selected, turnContentDigest } from "./harness.ts";
 
@@ -16,6 +19,14 @@ async function ownLab(t: TestContext) {
   return own;
 }
 type Fixture = ReturnType<typeof fixture>;
+type History = Awaited<ReturnType<ReturnType<Lab["handle"]>["fetchHistory"]>>;
+const summarySchedules = ({ events }: History) =>
+  (events ?? []).filter(
+    (e) => e.activityTaskScheduledEventAttributes?.activityType?.name === "context.recordSummary.v1",
+  );
+async function assertNoSummary(f: Fixture) {
+  assert.equal(summarySchedules(await lab.handle(f).fetchHistory()).length, 0);
+}
 function command(f: Fixture, kind: RunCommandSignal["kind"]) {
   return lab.handle(f).signal("session.runCommand.v1", { kind, projectId, commandKey: crypto.randomUUID() });
 }
@@ -103,16 +114,18 @@ test("waits without a slot and checks the ask again on mailbox wake", async () =
   assert.equal(f.commits.length, 2);
 });
 
-// Why: an exhausted binding still needs a way to publish a fresh reading.
-test("polls and records quota while suspended before provisioning", async () => {
+// Why: a binding can become available independently while the run waits for capacity.
+test("polls and reads quota while suspended before provisioning", async () => {
   const f = fixture();
-  let observed = false;
+  let polled = false;
+  const poll = f.fakes["session.pollQuota.v1"];
+  assert.ok(poll);
   f.fakes["scheduling.chooseProfile.v1"] = async () =>
-    observed ? { ...selected, skipped: [] } : { ...exhausted, skipped: [] };
-  f.fakes["usage.observe.v1"] = async () => {
+    polled ? { ...selected, skipped: [] } : { ...exhausted, skipped: [] };
+  f.fakes["session.pollQuota.v1"] = async (input) => {
     assert.equal(f.releases.length, 0);
-    observed = true;
-    return { variant: "accepted", revision: 1 };
+    polled = true;
+    return poll(input);
   };
   await lab.run(f);
   assert.deepEqual(states(f).slice(0, 3), ["suspended", "requested", "provisioning"]);
@@ -235,6 +248,10 @@ test("continues only between turns with bounded history growth", async (t) => {
   });
   const { histories } = await lab.run(f);
   assert.equal(histories.length, 2);
+  assert.deepEqual(
+    histories.map((history) => summarySchedules(history).length),
+    [0, 1],
+  );
   const events = histories[0]?.events ?? [];
   assert.equal(
     events.filter((e) => e.activityTaskScheduledEventAttributes?.activityType?.name === "session.commitTurn.v1").length,
@@ -445,6 +462,7 @@ for (const journal of [false, true])
     };
     limitTurn(f);
     if (journal) {
+      f.fakes["session.pollQuota.v1"] = async () => assert.fail("a journal with a reset must not poll");
       loseTurn(f, false);
       const read = f.fakes["session.readJournal.v1"];
       assert.ok(read);
@@ -452,7 +470,12 @@ for (const journal of [false, true])
         const found = await read(i);
         assert.ok(found.variant === "found");
         const { logicalTurn, fence } = found;
-        return { ...found, phase: "limit_hit", result: { variant: "limit_hit", kind: "rate", logicalTurn, fence } };
+        const resetsAt = new Date((await lab.env.currentTimeMs()) + 90_000).toISOString();
+        return {
+          ...found,
+          phase: "limit_hit",
+          result: { variant: "limit_hit", kind: "rate", logicalTurn, fence, resetsAt },
+        };
       };
     }
     assert.equal((await lab.run(f)).result.variant, "completed");
@@ -1029,7 +1052,12 @@ test("backs off after polling a stale reset", async () => {
   const quota = f.fakes["usage.quotaState.v1"];
   assert.ok(quota);
   let polls = 0;
-  f.fakes["usage.observe.v1"] = async () => ({ variant: "accepted", revision: ++polls });
+  const poll = f.fakes["session.pollQuota.v1"];
+  assert.ok(poll);
+  f.fakes["session.pollQuota.v1"] = async (input) => {
+    polls++;
+    return poll(input);
+  };
   f.fakes["scheduling.chooseProfile.v1"] = async () =>
     polls > 1 ? { ...selected, skipped: [] } : { ...exhausted, skipped: [], resetsAt: at };
   f.fakes["usage.quotaState.v1"] = async (i) => ({ ...(await quota(i)), freshness: polls === 1 ? "stale" : "fresh" });
@@ -1054,10 +1082,15 @@ test("keeps the original poll deadline through activation", async () => {
     await lab.env.sleep("5s");
     await lab.handle(f).signal("session.snapshotActivated.v1", { projectId, eventId: "new" });
   });
-  const waits =
-    histories[0]?.events?.flatMap((e) =>
+  const events = histories[0]?.events ?? [];
+  const closed = events.findLastIndex(
+    (e) => e.activityTaskScheduledEventAttributes?.activityType?.name === "session.recordTransition.v1",
+  );
+  const waits = events
+    .slice(0, closed)
+    .flatMap((e) =>
       e.timerStartedEventAttributes ? [Number(e.timerStartedEventAttributes.startToFireTimeout?.seconds)] : [],
-    ) ?? [];
+    );
   assert.deepEqual(
     waits.filter((n) => n <= 60),
     [30],
@@ -1213,11 +1246,35 @@ for (const told of ["by the turn", "by its journal only"])
       } as const;
     };
     await assert.rejects(lab.run(f), endedWith("protected_value_shown", /protected value/));
+    await assertNoSummary(f);
     assert.equal(f.executions.length, 1);
     assert.equal(states(f).at(-1), "failed");
     assert.equal(f.abandonments.length, 1);
     assert.ok(f.releases.length);
   });
+
+// Why: the final fence rechecks an unread stopped turn, even after a later turn has produced a result.
+test("a protected value first found during close leaves no summary", async () => {
+  const f = fixture();
+  const asked = cutOff(f, "shown", () => command(f, "stop"));
+  const read = f.fakes["session.readJournal.v1"];
+  assert.ok(read);
+  f.fakes["session.readJournal.v1"] = async (input) => {
+    const [cut] = f.executions;
+    assert.ok(cut);
+    const journal = await read({ ...input, fence: cut.fence });
+    return states(f).at(-1) === "completed"
+      ? journal
+      : { variant: "missing", projectId: input.projectId, runId: input.runId, logicalTurn: input.logicalTurn };
+  };
+  f.hooks.transition = async (i) => {
+    if (i.toState === "stopped") await command(f, "resume");
+  };
+  await assert.rejects(lab.run(f), endedWith("protected_value_shown", /protected value/));
+  assert.equal(asked.length, 2);
+  assert.equal(states(f).at(-1), "completed");
+  await assertNoSummary(f);
+});
 
 /** A turn that works until the run asks for its journal, which then says how the turn ended. Gives what was asked. */
 function cutOff(
@@ -1801,7 +1858,7 @@ async function unproven(f: Fixture, during?: () => Promise<void>): Promise<unkno
   return details[0];
 }
 
-function endedWith(type: string, message: RegExp) {
+function endedWith(type: string, message: RegExp, nonRetryable?: true) {
   return (error: unknown) => {
     assert.ok(error instanceof Error && error.name === "WorkflowFailedError", String(error));
     let cause: unknown = error;
@@ -1809,6 +1866,7 @@ function endedWith(type: string, message: RegExp) {
     assert.ok(cause instanceof ApplicationFailure, String(cause));
     assert.equal(cause.type, type);
     assert.match(cause.message, message);
+    if (nonRetryable) assert.equal(cause.nonRetryable, true);
     return true;
   };
 }
@@ -1903,6 +1961,116 @@ test("ends when no reading can end a plan limit", async () => {
   assert.equal(polls, 1);
 });
 
+for (const repeat of [false, true])
+  test(`retries a reported reset without polling${repeat ? " up to the retry limit" : ""}`, async () => {
+    const f = fixture();
+    let reset = 0;
+    f.fakes["session.runTurn.v1"] = async (i) => {
+      const now = await lab.env.currentTimeMs();
+      assert.ok(now >= reset, "a retry started before reset");
+      f.executions.push(i);
+      if (!repeat && f.executions.length === 2) return completion(i);
+      reset = now + 90_000;
+      return {
+        variant: "limit_hit",
+        kind: "quota",
+        logicalTurn: i.logicalTurn,
+        fence: i.fence,
+        resetsAt: new Date(reset).toISOString(),
+        quotaObservation: {
+          variant: "observed",
+          provider: f.start.provider,
+          providerAccountRef: "account",
+          origin: "stream",
+          observedAt: new Date(now).toISOString(),
+          measurementQuality: "reported",
+          evidenceRef: "limit",
+          windows: [
+            { kind: "seven_day", unit: "unknown", limitReached: true, resetsAt: new Date(reset).toISOString() },
+          ],
+        },
+      };
+    };
+    let polls = 0,
+      writes = 0;
+    f.fakes["session.pollQuota.v1"] = async ({ provider, providerAccountRef }) => {
+      polls++;
+      return { variant: "unavailable", provider, providerAccountRef, observedAt: at };
+    };
+    f.fakes["usage.observe.v1"] = async () => ({ variant: "accepted", revision: ++writes });
+    const quota = f.fakes["usage.quotaState.v1"];
+    assert.ok(quota);
+    f.fakes["usage.quotaState.v1"] = async (i) => ({
+      ...(await quota(i)),
+      freshness: "unknown",
+      availability: "unknown",
+    });
+    if (repeat) {
+      await assert.rejects(lab.run(f), endedWith("quota_retries_exhausted", /plan limit/));
+      assert.equal(f.executions.length, 4);
+    } else {
+      assert.equal((await lab.run(f)).result.variant, "completed");
+      assert.deepEqual(
+        f.executions.map((i) => i.logicalTurn.logicalTurnSeq),
+        [1, 2],
+      );
+    }
+    assert.equal(polls, 0);
+    assert.equal(writes, 0);
+  });
+
+test("ends non-retryably when a reported reset would take more than eight days", async () => {
+  const f = fixture();
+  f.fakes["session.runTurn.v1"] = async ({ logicalTurn, fence }) => ({
+    variant: "limit_hit",
+    kind: "quota",
+    logicalTurn,
+    fence,
+    resetsAt: new Date((await lab.env.currentTimeMs()) + 9 * 24 * 60 * 60 * 1000).toISOString(),
+  });
+  await assert.rejects(lab.run(f), endedWith("quota_reset_too_far", /more than eight days away/, true));
+  assert.ok(f.releases.some((release) => release.reason === "limit"));
+});
+
+test("a history cut preserves the retries and the fourth reported limit ends the run", async (t) => {
+  const lab = await ownLab(t);
+  const f = fixture();
+  f.snapshot.values["run.turns_per_history"] = 1;
+  f.snapshot.values["check_in.triggers"].every_turns = 100;
+  f.fakes["session.readTurn.v1"] = async (i) => ({
+    ...i,
+    askIds: [],
+    checkIns: [],
+    failureObservations: [],
+    ...(i.logicalTurn.logicalTurnSeq === 3
+      ? { turnOutcome: "continue" }
+      : { turnOutcome: "result", resultRef: "result" }),
+  });
+  const histories: string[] = [];
+  let turns = 0;
+  f.fakes["session.runTurn.v1"] = async (i) => {
+    if (++turns === 3) return completion(i, "continue");
+    if (turns === 6) return completion(i);
+    const execution = Context.current().info.workflowExecution;
+    assert.ok(execution);
+    histories.push(execution.runId);
+    return {
+      variant: "limit_hit",
+      kind: "quota",
+      logicalTurn: i.logicalTurn,
+      fence: i.fence,
+      resetsAt: new Date((await lab.env.currentTimeMs()) + 1_000).toISOString(),
+    };
+  };
+  await assert.rejects(lab.run(f), endedWith("quota_retries_exhausted", /plan limit/));
+  assert.equal(turns, 5);
+  assert.equal(f.commits.length, 1);
+  const [first, second, third, fourth] = histories;
+  assert.equal(first, second);
+  assert.notEqual(second, third);
+  assert.equal(third, fourth);
+});
+
 // Why: the owner has to see which run to look at when another one waits for its slot.
 test("names the run that holds the slot while it waits", async () => {
   const f = fixture();
@@ -1928,4 +2096,287 @@ test("names the run that holds the slot while it waits", async () => {
     free = true;
   });
   assert.deepEqual(granted, []);
+});
+
+// Why: a broken or stalled gate or mailbox redirect at close must never skip recording how the run ended, for any outcome.
+for (const [kind, fault] of [
+  ["completed", "gate"],
+  ["completed", "stalled_scan"],
+  ["cancelled", "failed_redirect"],
+  ["failed", "failed_redirect"],
+  ["superseded", "stalled_redirect"],
+] as const)
+  test(`records the ${kind} summary even when close meets ${fault}`, async () => {
+    const f = fixture();
+    const summaries: RunOutcome[] = [];
+    f.fakes["context.recordSummary.v1"] = async ({ projectId: p, runId, outcome }) => {
+      assert.deepEqual([p, runId], [f.start.projectId, f.start.runId]);
+      summaries.push(outcome);
+      if (fault === "stalled_scan") throw ApplicationFailure.create({ message: "stalled", nextRetryDelay: "1 hour" });
+      return { summaryId: "summary" };
+    };
+    if (kind === "cancelled") {
+      f.fakes["settings.snapshot.v1"] = async () => {
+        await command(f, "cancel");
+        return f.snapshot;
+      };
+    } else if (kind === "failed") {
+      f.fakes["session.provision.v1"] = async () => {
+        throw ApplicationFailure.nonRetryable("isolation", "AUTH_ISOLATION_UNSUPPORTED");
+      };
+    } else if (kind === "superseded") {
+      loseTurn(f, false);
+      nonNative(f);
+      f.fakes["session.readJournal.v1"] = async ({ projectId: p, runId, logicalTurn }) => {
+        const [lost] = f.executions;
+        assert.ok(lost);
+        const { journalRef: journalId, journalDigest: digest } = completion(lost);
+        return {
+          variant: "found",
+          projectId: p,
+          runId,
+          logicalTurn,
+          fence: lost.fence,
+          batchId: lost.batchId,
+          journalId,
+          digest,
+          phase: "lost",
+          loss: { kind: "process_killed", errorClass: "transient", submissionPhase: "submitted", reason: "lost" },
+        };
+      };
+      f.fakes["scheduling.chooseProfile.v1"] = async ({ fence }) =>
+        fence.generation === 1 ? { ...selected, skipped: [] } : { variant: "no_eligible_profile", skipped: [] };
+    }
+    if (fault === "gate") {
+      f.hooks.transition = async (i) => {
+        if (i.toState === "completed") await gate(f, "late", "advice");
+      };
+    } else if (fault === "stalled_scan") {
+      f.fakes["messaging.scanMailbox.v1"] = async (i) => {
+        if (i.variant === "dead_run") throw ApplicationFailure.create({ message: "stalled", nextRetryDelay: "1 hour" });
+        return { pendingDeliveryIds: [], wakeupsReissued: 0, abandonedStagedRequests: [] };
+      };
+    } else {
+      f.fakes["messaging.scanMailbox.v1"] = async (i) => ({
+        pendingDeliveryIds: i.variant === "dead_run" ? ["delivery"] : [],
+        wakeupsReissued: 0,
+        abandonedStagedRequests: [],
+      });
+      f.fakes["messaging.redirect.v1"] = async () => {
+        throw fault === "failed_redirect"
+          ? ApplicationFailure.nonRetryable("refused", "invalid_request")
+          : ApplicationFailure.create({ message: "stalled", nextRetryDelay: "1 hour" });
+      };
+    }
+    const { result, histories } = await lab.run(f);
+    const events = histories[0]?.events ?? [];
+    if (fault === "gate") {
+      const signal = events.find(
+        (e) =>
+          e.signalExternalWorkflowExecutionInitiatedEventAttributes?.signalName === "pipeline.checkInAdviceAccepted.v1",
+      );
+      const initiated = signal?.eventId;
+      assert.ok(initiated);
+      assert.ok(
+        events.some((e) => e.signalExternalWorkflowExecutionFailedEventAttributes?.initiatedEventId?.equals(initiated)),
+      );
+    } else {
+      const activity = fault === "stalled_scan" ? "messaging.scanMailbox.v1" : "messaging.redirect.v1";
+      const scheduled = events.findLast((e) => e.activityTaskScheduledEventAttributes?.activityType?.name === activity);
+      assert.ok(scheduled?.eventId, activity);
+      const scheduledId = scheduled.eventId;
+      if (fault === "failed_redirect") {
+        assert.ok(events.some((e) => e.activityTaskFailedEventAttributes?.scheduledEventId?.equals(scheduledId)));
+      } else {
+        assert.ok(
+          events.some((e) => e.activityTaskCancelRequestedEventAttributes?.scheduledEventId?.equals(scheduledId)),
+        );
+      }
+      if (fault === "stalled_scan") {
+        const [summary] = summarySchedules({ events });
+        const summaryId = summary?.eventId;
+        const task = scheduled.activityTaskScheduledEventAttributes?.workflowTaskCompletedEventId;
+        assert.ok(
+          summaryId &&
+            task &&
+            summary?.activityTaskScheduledEventAttributes?.workflowTaskCompletedEventId?.equals(task),
+        );
+        const timer = events.find(
+          (e) =>
+            e.timerStartedEventAttributes?.workflowTaskCompletedEventId?.equals(task) &&
+            e.timerStartedEventAttributes.startToFireTimeout?.seconds?.equals(600),
+        )?.eventId;
+        assert.ok(timer && events.some((e) => e.timerFiredEventAttributes?.startedEventId?.equals(timer)));
+        const teardown = events.findLast(
+          (e) => e.activityTaskScheduledEventAttributes?.activityType?.name === "session.teardown.v1",
+        )?.eventId;
+        assert.ok(
+          teardown &&
+            events.some(
+              (e) =>
+                e.activityTaskCompletedEventAttributes?.scheduledEventId?.equals(teardown) &&
+                e.eventId?.lessThan(summaryId),
+            ),
+        );
+      }
+    }
+    assert.equal(result.variant, kind);
+    assert.deepEqual(summaries, [result]);
+  });
+
+// Why: summary recording is best-effort within one minute; a refusal, slow retry or stall must never alter a run's end.
+for (const mode of ["failed", "slow", "stalled"] as const)
+  test(`a ${mode} summary leaves the run's end unchanged and finishes within one minute`, async () => {
+    const f = fixture();
+    let calls = 0;
+    f.fakes["context.recordSummary.v1"] = async () => {
+      calls += 1;
+      if (mode === "failed") throw ApplicationFailure.nonRetryable("refused", "invalid_request");
+      if (mode === "slow" && calls === 1) throw ApplicationFailure.create({ message: "slow", nextRetryDelay: "20s" });
+      if (mode === "slow") return { summaryId: "summary" };
+      throw ApplicationFailure.create({ message: "stalled", nextRetryDelay: "1 hour" });
+    };
+    const { result, histories } = await lab.run(f);
+    assert.deepEqual(result, { variant: "completed", runId: f.start.runId, resultRef: "result" });
+    const scheduled = histories[0]?.events
+      ?.map((e) => e.activityTaskScheduledEventAttributes)
+      .find((a) => a?.activityType?.name === "context.recordSummary.v1");
+    assert.equal(Number(scheduled?.scheduleToCloseTimeout?.seconds), 60);
+    assert.equal(Number(scheduled?.startToCloseTimeout?.seconds), 30);
+    const { startTime, closeTime } = await lab.handle(f).describe();
+    assert.ok(closeTime && closeTime.getTime() - startTime.getTime() < 2 * 60_000);
+    assert.equal(calls, mode === "slow" ? 2 : 1);
+  });
+
+// Why: a completed run can return without a stored fence if nobody cancelled it before teardown ended.
+for (const mode of ["returns", "stalls"] as const)
+  test(`a cancel during a summary that ${mode} cannot undo completion after a refused fence`, async () => {
+    const f = fixture();
+    const fence = f.fakes["session.fenceAttempt.v1"];
+    assert.ok(fence);
+    let refused = false;
+    f.fakes["session.fenceAttempt.v1"] = async (i) => {
+      if (i.variant !== "stop") return fence(i);
+      refused = true;
+      throw ApplicationFailure.nonRetryable("refused", "invalid_request");
+    };
+    let calls = 0;
+    f.fakes["context.recordSummary.v1"] = async () => {
+      if (++calls === 1) await giveUp(f);
+      // The test server skips time between attempts. Only the first retry fits before the deadline.
+      if (mode === "stalls") throw ApplicationFailure.create({ message: "stalled", nextRetryDelay: "50s" });
+      return { summaryId: "summary" };
+    };
+    const { result, histories } = await lab.run(f);
+    assert.deepEqual(result, { variant: "completed", runId: f.start.runId, resultRef: "result" });
+    assert.ok(refused);
+    assert.equal(calls, mode === "stalls" ? 2 : 1);
+    const events = histories[0]?.events ?? [];
+    const summary = summarySchedules({ events })[0]?.eventId;
+    const cancel = events.find(
+      (e) => e.workflowExecutionSignaledEventAttributes?.signalName === "session.runCommand.v1",
+    )?.eventId;
+    assert.ok(summary && cancel);
+    const end = events.find((e) => {
+      const task = mode === "returns" ? e.activityTaskCompletedEventAttributes : e.activityTaskFailedEventAttributes;
+      return task?.scheduledEventId?.equals(summary);
+    });
+    assert.ok(cancel.greaterThan(summary) && end?.eventId?.greaterThan(cancel));
+  });
+
+test("an unproven end leaves no summary", async () => {
+  const f = fixture();
+  cutOff(f, "missing", () => giveUp(f));
+  assert.deepEqual(await unproven(f), { variant: "cancelled", runId: f.start.runId });
+  await assertNoSummary(f);
+});
+
+// Why: an exception or overdue exit produced no RunOutcome; close must never fabricate a failed summary for it.
+for (const kind of ["activity_failure", "end_overdue"] as const)
+  test(`an exceptional ${kind} exit never calls recordSummary`, async () => {
+    const f = fixture();
+    let summaries = 0;
+    f.fakes["context.recordSummary.v1"] = async () => {
+      summaries += 1;
+      return { summaryId: "summary" };
+    };
+    if (kind === "activity_failure") {
+      f.fakes["session.prepareCommit.v1"] = async () => {
+        throw ApplicationFailure.nonRetryable("no file", "journal_not_found");
+      };
+      await assert.rejects(lab.run(f), endedWith("journal_not_found", /no file/));
+    } else {
+      f.fakes["messaging.bindBatch.v1"] = async () => {
+        await giveUp(f);
+        throw new Error("no connection");
+      };
+      await assert.rejects(lab.run(f), endedWith("end_overdue", /didn't in time/));
+    }
+    assert.equal(summaries, 0);
+  });
+
+// Why: runs already executing or closing when the worker updates have no summary-isolation patch marker and must replay.
+test("replays a recorded history from before summary isolation, both mid-run and during close", async () => {
+  const events = readFileSync(new URL("./recordings/run-before-isolated-summary.jsonl", import.meta.url), "utf8")
+    .trim()
+    .split("\n")
+    .map((line): Record<string, unknown> => JSON.parse(line));
+  const openAt = (activityName: string) => {
+    const scheduled = events.findLastIndex((e) =>
+      JSON.stringify(e.activityTaskScheduledEventAttributes ?? null).includes(`"${activityName}"`),
+    );
+    assert.ok(scheduled >= 0, activityName);
+    const started = events.findIndex((e, i) => i > scheduled && e.eventType === "EVENT_TYPE_ACTIVITY_TASK_STARTED");
+    assert.ok(started > scheduled, activityName);
+    return events.slice(0, started);
+  };
+  // The old worker scheduled the close-time scan. It fails on the next task and the run closes without a summary.
+  const pending = openAt("messaging.scanMailbox.v1");
+  const [started, completed, ...task] = events.slice(pending.length, pending.length + 5);
+  const [timerCancelled, runCompleted] = events.slice(-2);
+  assert.ok(started && completed && task.length === 3 && timerCancelled && runCompleted);
+  const workflowTaskCompletedEventId = task[1]?.eventId;
+  const failed = {
+    eventId: completed.eventId,
+    eventTime: completed.eventTime,
+    eventType: "EVENT_TYPE_ACTIVITY_TASK_FAILED",
+    activityTaskFailedEventAttributes: {
+      scheduledEventId: pending.at(-1)?.eventId,
+      startedEventId: started.eventId,
+      failure: { message: "refused", applicationFailureInfo: { type: "invalid_request", nonRetryable: true } },
+      retryState: "RETRY_STATE_NON_RETRYABLE_FAILURE",
+    },
+  };
+  await Worker.runReplayHistory(
+    { workflowBundle: lab.bundle },
+    {
+      events: [
+        ...pending,
+        started,
+        failed,
+        ...task,
+        {
+          ...timerCancelled,
+          eventId: String(pending.length + 6),
+          timerCanceledEventAttributes: {
+            timerId: "5",
+            startedEventId: pending.at(-2)?.eventId,
+            workflowTaskCompletedEventId,
+          },
+        },
+        {
+          ...runCompleted,
+          eventId: String(pending.length + 7),
+          workflowExecutionCompletedEventAttributes: {
+            ...(runCompleted.workflowExecutionCompletedEventAttributes as object),
+            workflowTaskCompletedEventId,
+          },
+        },
+      ],
+    },
+    "run/recorded",
+  );
+
+  for (const slice of [openAt("session.runTurn.v1"), openAt("context.recordSummary.v1"), events])
+    await Worker.runReplayHistory({ workflowBundle: lab.bundle }, { events: slice }, "run/recorded");
 });

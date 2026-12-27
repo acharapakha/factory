@@ -26,7 +26,7 @@ import { filterAuthorizedTools } from "@acharapakha/factory-domain/policy";
 import { type Scanner, scanExact } from "@acharapakha/factory-platform/scan";
 import { type CallToolResult, Server } from "@modelcontextprotocol/server";
 import { definitions } from "./definitions.ts";
-import { expired, type Timeouts, within } from "./limits.ts";
+import { defaults, expired, type Timeouts, within } from "./limits.ts";
 
 export interface Admission {
   readonly assembly: Pick<
@@ -89,16 +89,19 @@ export function problem(code: keyof typeof statuses) {
   return {
     type: problemType(code),
     code,
-    title: code,
+    title:
+      code === "quarantined"
+        ? "Remove credentials, key-like examples and repeated encoding. Try again with plain text."
+        : code,
     status: statuses[code],
-    retryable: code === "POLICY_STORE_UNAVAILABLE",
+    retryable: code === "POLICY_STORE_UNAVAILABLE" || code === "scan_timeout",
     correlationId: randomUUID(),
   };
 }
 
 function failure(code: Refusal | "tool_timeout" | "scan_timeout"): CallToolResult {
   const body = problem(code);
-  return { isError: true, content: [{ type: "text", text: body.code }], structuredContent: body };
+  return { isError: true, content: [{ type: "text", text: body.title }], structuredContent: body };
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -112,15 +115,77 @@ function texts(value: unknown): string[] {
   return isObject(value) ? Object.entries(value).flatMap(([name, inner]) => [name, ...texts(inner)]) : [];
 }
 
-/**
- * No protected value is in this JSON value, nor the token or its digest, by which storage knows it. JSON writes a
- * line break or a quote as other characters, so each text is searched as it is too. No encoded run crosses the NUL.
- */
-export function clean(value: unknown, token: string, { protectedValues }: Pick<GatewayOptions, "protectedValues">) {
-  const digest = digestBytes(Buffer.from(token)).slice("sha256:".length);
-  const bytes = Buffer.from([JSON.stringify(value), ...texts(value)].join("\0"));
-  const result = scanExact(bytes, [token, digest, ...protectedValues]);
+/** JSON escapes quotes and line breaks. Check each decoded name and text alongside the wire form. */
+function parts(value: unknown) {
+  return [JSON.stringify(value), ...texts(value)];
+}
+
+function exact(input: readonly string[], protectedValues: readonly string[], token?: string) {
+  const values =
+    token === undefined
+      ? protectedValues
+      : [token, digestBytes(Buffer.from(token)).slice("sha256:".length), ...protectedValues];
+  // No encoded run crosses the NUL.
+  const result = scanExact(Buffer.from(input.join("\0")), values);
   return result.ok && result.value.length === 0;
+}
+
+export function clean(value: unknown, token: string, { protectedValues }: Pick<GatewayOptions, "protectedValues">) {
+  return exact(parts(value), protectedValues, token);
+}
+
+/** Shared by tool arguments, answers and public commands. No scanner details leave the check. */
+export async function scanJson(
+  value: unknown,
+  { scanner, protectedValues, timeouts }: Pick<GatewayOptions, "scanner" | "protectedValues" | "timeouts">,
+  { token, text, signal }: { token?: string; text?: readonly string[]; signal?: AbortSignal } = {},
+): Promise<"clean" | "quarantined" | "scan_timeout"> {
+  try {
+    const input = parts(value);
+    if (!exact(input, protectedValues, token)) return "quarantined";
+    if (signal?.aborted) return "scan_timeout";
+    const source = (text ?? input).join("\n");
+    if (!source) return "clean";
+    const bytes = Buffer.from(source);
+    const scan = await within(timeouts?.scan ?? defaults.scan, (deadline) =>
+      scanner.scan(bytes, signal ? AbortSignal.any([signal, deadline]) : deadline),
+    );
+    if (scan === expired || signal?.aborted || (!scan.ok && scan.error.kind === "timeout")) return "scan_timeout";
+    return scan.ok === true && scan.value.length === 0 ? "clean" : "quarantined";
+  } catch {
+    return "quarantined";
+  }
+}
+
+/** A handler can return labels on the answer, a citation or a nested reference. */
+function sensitive(value: unknown): boolean {
+  if (Array.isArray(value)) return value.some(sensitive);
+  if (!isObject(value)) return false;
+  return (isObject(value.labels) && value.labels.sensitive === true) || Object.values(value).some(sensitive);
+}
+
+/** Only search text and the free-form fields of a record need the pattern scanner on input. */
+const freeText = new Set([
+  "clientCallId",
+  "text",
+  "statement",
+  "verifyBy",
+  "rationale",
+  "alternatives",
+  "reason",
+  "quote",
+  "url",
+  "repo",
+  "commit",
+  "path",
+  "command",
+  "excerpt",
+  "name",
+]);
+function written(input: unknown): string[] {
+  if (Array.isArray(input)) return input.flatMap(written);
+  if (!isObject(input)) return [];
+  return Object.entries(input).flatMap(([key, value]) => (freeText.has(key) ? texts(value) : written(value)));
 }
 
 const maxOutputBytes = 1024 * 1024;
@@ -131,11 +196,13 @@ async function call(
   token: string,
   entry: ToolCatalogueEntry,
   input: unknown,
+  signal: AbortSignal,
 ): Promise<CallToolResult> {
   const { projectId } = run.assembly;
   const { handlers } = options;
   if (!validateContract(entry.inputSchemaId, input, { projectId }).ok) return failure("invalid_request");
-  if (!clean(input, token, options)) return failure("quarantined");
+  const checked = await scanJson(input, options, { token, signal, text: written(input) });
+  if (checked !== "clean") return failure(checked);
 
   async function dispatch(signal: AbortSignal) {
     switch (entry.name) {
@@ -169,15 +236,13 @@ async function call(
   const output: unknown = JSON.parse(text);
   if (!isObject(output) || !validateContract(entry.outputSchemaId, output, { projectId }).ok)
     return failure("quarantined");
-  const bytes = Buffer.from(text);
-  if (!clean(output, token, options)) return failure("quarantined");
-  const scan = await within(options.timeouts.scan, (signal) => options.scanner.scan(bytes, signal));
-  if (scan === expired) return failure("scan_timeout");
-  if (scan.ok !== true || scan.value.length !== 0) return failure("quarantined");
+  if (sensitive(output)) return failure("access_denied");
+  const scan = await scanJson(output, options, { token, signal });
+  if (scan !== "clean") return failure(scan);
   return { content: [{ type: "text", text }], structuredContent: output };
 }
 
-export function toolsFor(run: Admission, options: GatewayConfig, token: string, message: unknown) {
+export function toolsFor(run: Admission, options: GatewayConfig, token: string, message: unknown, signal: AbortSignal) {
   const available = definitions.filter(({ name }) => typeof options.handlers[name] === "function");
   const names = filterAuthorizedTools(run.assembly, run, options.catalogue, new Set(available.map(({ name }) => name)));
   if (!names.ok) return names;
@@ -203,7 +268,7 @@ export function toolsFor(run: Admission, options: GatewayConfig, token: string, 
     if (!isObject(message) || !isObject(message.params)) return failure("invalid_request");
     const input = Object.hasOwn(message.params, "arguments") ? message.params.arguments : {};
     try {
-      return await call(run, options, token, entry, input);
+      return await call(run, options, token, entry, input, signal);
     } catch {
       // A malformed result or a failed scan can throw with stored content in the message.
       return failure("quarantined");

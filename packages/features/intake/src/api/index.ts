@@ -116,6 +116,39 @@ interface Project extends Scope {
 
 /** A run waits for its provider's limit to reset, which can take days. A review isn't worth that wait. */
 const REVIEW_LIMIT_MS = 30 * 60_000;
+const validWorkTypeEntry = (workType: unknown): workType is WorkTypePackEntry =>
+  validateWorkTypePackEntry(workType) && checkRules(workType).length === 0 && validateWorkType(workType.definition).ok;
+
+function checkRunnableWorkType({ definition, stageBindings }: WorkTypePackEntry) {
+  const cannotRun = (why: string) =>
+    err(`unsupported_work_type: the first version can't run work type ${definition.typeId}: ${why}`);
+  if (definition.requiredOutputs.length || definition.humanCheckpoints.length || definition.completionPredicates.length)
+    return cannotRun("it requires outputs or checkpoints, which are not recorded yet");
+  if (stageBindings.length !== definition.stages.length) return err("invalid_bindings");
+  const bindings = [];
+  for (const { stageId } of definition.stages) {
+    const binding = stageBindings.find((b) => b.stageId === stageId);
+    if (!binding) return err("invalid_bindings");
+    const { gates, parallelism } = binding;
+    if (parallelism !== "single") return cannotRun(`stage ${stageId} runs more than one agent`);
+    const unsupported = gates.filter((g) => g !== "ship_gate");
+    if (unsupported.length)
+      return cannotRun(`stage ${stageId} needs gates that are not carried yet: ${unsupported.join(", ")}`);
+    bindings.push(binding);
+  }
+  return ok(bindings);
+}
+
+/** The project file sets the minimum. Each supported ticket type has its own selection rule. */
+export function chooseWorkType(projectWorkType: string, workTypes: readonly WorkTypePackEntry[], requested?: string) {
+  const typeId = requested ?? projectWorkType;
+  const supported = ["ticket_without_validation", "ticket_with_review"];
+  if (!supported.includes(projectWorkType) || !supported.includes(typeId)) return err("unsupported_work_type");
+  const [chosen, ...others] = workTypes.filter(({ definition }) => definition.typeId === typeId);
+  if (!chosen || others.length > 0 || !validWorkTypeEntry(chosen)) return err("invalid_work_type");
+  if (projectWorkType === "ticket_with_review" && typeId === "ticket_without_validation") return err("review_weakened");
+  return ok(chosen);
+}
 
 export function buildWorkItemStart(
   project: Project,
@@ -155,29 +188,18 @@ export function buildWorkItemStart(
     provider !== "claude"
   )
     return err("invalid_project");
-  if (!validateWorkTypePackEntry(workType) || checkRules(workType).length || !validateWorkType(workType.definition).ok)
-    return err("invalid_work_type");
-  const { definition, stageBindings } = workType;
+  if (!validWorkTypeEntry(workType)) return err("invalid_work_type");
+  const { definition } = workType;
   if (project.workType !== definition.typeId) return err("work_type_mismatch");
-  const cannotRun = (why: string) =>
-    err(`unsupported_work_type: the first version can't run work type ${definition.typeId}: ${why}`);
-  if (definition.requiredOutputs.length || definition.humanCheckpoints.length || definition.completionPredicates.length)
-    return cannotRun("it requires outputs or checkpoints, which are not recorded yet");
+  const runnable = checkRunnableWorkType(workType);
+  if (!runnable.ok) return runnable;
   const digest = createHash("sha256")
     .update(JSON.stringify([projectId, connectorInstanceId, ticket.id, tryNumber]))
     .digest("hex");
   const itemId = `item-${digest}`;
   if (!validateItemId(itemId)) return err("invalid_item_id");
   const plans = [];
-  if (stageBindings.length !== definition.stages.length) return err("invalid_bindings");
-  for (const { stageId } of definition.stages) {
-    const binding = stageBindings.find((b) => b.stageId === stageId);
-    if (!binding) return err("invalid_bindings");
-    const { gates, parallelism, primaryRole } = binding;
-    if (parallelism !== "single") return cannotRun(`stage ${stageId} runs more than one agent`);
-    const unsupported = gates.filter((g) => g !== "ship_gate");
-    if (unsupported.length)
-      return cannotRun(`stage ${stageId} needs gates that are not carried yet: ${unsupported.join(", ")}`);
+  for (const { stageId, gates, primaryRole } of runnable.value) {
     const taskId: string = `task-${digest}-${plans.length}`;
     if (!validateAssignmentId(taskId)) return err("invalid_assignment");
     const tasks = gates.includes("ship_gate") ? [] : [{ taskId, provider, profileId, roleMode: "default" as const }];

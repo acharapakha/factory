@@ -1,10 +1,21 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { clock, viewOf } from "../src/page/view.ts";
+import { clock, itemOf, viewOf } from "../src/page/view.ts";
+import { sampleBoard } from "./examples.ts";
 
 const NOW = Date.parse("2030-01-01T10:00:00Z");
 const LATER = "2030-01-01T11:00:00Z";
 const EARLIER = "2030-01-01T09:00:00Z";
+
+test("a stalled start offers cancellation and explains the wait for a missing workflow", () => {
+  const board = sampleBoard();
+  const [row] = board.items;
+  assert.ok(row);
+  const status = { ...row.status, status: "received" as const, lastTransitionAt: EARLIER };
+  const { card } = itemOf({ ...board, items: [{ ...row, status }] }, status.itemId, NOW);
+  assert.equal(card?.way, "end");
+  assert.match(card.says, /may have stopped trying.*workflow is missing.*seven days after the last start attempt/);
+});
 
 /** The card of a running item in its last stage, with only what the words of a wait are made of. */
 function card(kind: "checks" | "code_host", reason?: string, ciWaitUntil?: string) {

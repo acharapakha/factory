@@ -1,0 +1,335 @@
+import { stripVTControlCharacters } from "node:util";
+import { scanExact } from "@acharapakha/factory-platform/scan";
+import {
+  type CheckEntry,
+  type CheckEvidence,
+  type CheckEvidenceReader,
+  type CheckExecution,
+  GIT_OBJECT_ID,
+  hasFailed,
+} from "@acharapakha/factory-ports/code-host";
+import { isPositiveInt, matchesUrl, type ReadSession } from "./facts.ts";
+import { readCheckpoint, record, type stepLog } from "./http.ts";
+
+/** Its presence turns the reader on. */
+export interface CheckLogs {
+  /** Strings match exactly. Mark addresses for case-insensitive matching. */
+  protectedValues(): readonly (string | { readonly email: string })[];
+  clean(bytes: Uint8Array): Promise<boolean>;
+}
+
+type Read = CheckEvidenceReader["readCheckEvidence"];
+type Row = Record<string, unknown> & { id: number };
+
+async function list(session: ReadSession, path: string, field: "workflow_runs" | "jobs", sha: string) {
+  const pages = await session.getPages(`${session.repoUrl}/actions/${path}per_page=100`);
+  if (!pages.ok) return;
+  let total: number | undefined;
+  const rows = new Map<number, Row>();
+  for (const page of pages.value) {
+    if (!record(page) || (!isPositiveInt(page.total_count) && page.total_count !== 0) || !Array.isArray(page[field]))
+      return;
+    total ??= page.total_count;
+    if (total !== page.total_count) return;
+    for (const row of page[field]) {
+      if (
+        !record(row) ||
+        !isPositiveInt(row.id) ||
+        rows.has(row.id) ||
+        row.head_sha !== sha ||
+        !matchesUrl(row.url, session.repoUrl, `/actions/${field === "jobs" ? "jobs" : "runs"}/${row.id}`)
+      )
+        return;
+      rows.set(row.id, { ...row, id: row.id });
+    }
+  }
+  if (total === rows.size) return [...rows.values()];
+}
+
+async function runs(session: ReadSession, sha: string) {
+  const rows = await list(session, `runs?head_sha=${sha}&`, "workflow_runs", sha);
+  if (
+    rows?.every(
+      (r) =>
+        isPositiveInt(r.workflow_id) &&
+        isPositiveInt(r.check_suite_id) &&
+        isPositiveInt(r.run_attempt) &&
+        record(r.repository) &&
+        matchesUrl(r.repository.url, session.repoUrl, "") &&
+        (r.head_repository === undefined ||
+          (record(r.head_repository) && matchesUrl(r.head_repository.url, session.repoUrl, ""))),
+    )
+  )
+    return rows;
+}
+
+/**
+ * Two events for one commit start two runs, and the workflow's concurrency rule cancels the older one. Its results say
+ * nothing about the commit once a newer run of the same workflow, event and branch ends with success or failure.
+ */
+const superseded = (run: Row, rows: readonly Row[]) =>
+  run.status === "completed" &&
+  run.conclusion === "cancelled" &&
+  isPositiveInt(run.run_number) &&
+  typeof run.event === "string" &&
+  typeof run.head_branch === "string" &&
+  rows.some(
+    (r) =>
+      r.workflow_id === run.workflow_id &&
+      r.event === run.event &&
+      r.head_branch === run.head_branch &&
+      isPositiveInt(r.run_number) &&
+      r.run_number > Number(run.run_number) &&
+      ordinaryRun(r),
+  );
+
+const ordinaryRun = (run: Row) =>
+  run.status === "completed" && (run.conclusion === "success" || run.conclusion === "failure");
+
+const settledRun = (run: Row) =>
+  ordinaryRun(run) || (run.status === "completed" && (run.conclusion === "skipped" || run.conclusion === "neutral"));
+
+function unique<T>(rows: readonly T[] | undefined) {
+  if (rows?.length === 1) return rows[0];
+}
+
+/** Bind the check to one execution. Job IDs and check-run IDs need not be the same. */
+async function execution(
+  session: ReadSession,
+  cache: Map<string, Row[]>,
+  run: Row | undefined,
+  entry: CheckEntry,
+  sha: string,
+  head: boolean,
+) {
+  if (run?.status !== "completed" || !isPositiveInt(entry.appId)) return;
+  const { workflow_id: workflowId, id: runId, run_attempt: latestAttempt, check_suite_id: suiteId } = run;
+  if (!isPositiveInt(workflowId) || !isPositiveInt(latestAttempt) || !isPositiveInt(suiteId)) return;
+  let job: Row | undefined;
+  let attempt = latestAttempt;
+  for (; attempt >= 1; attempt--) {
+    const pathToJobs = `runs/${runId}/attempts/${attempt}/jobs?`;
+    const jobs = cache.get(pathToJobs) ?? (await list(session, pathToJobs, "jobs", sha));
+    if (!jobs) return;
+    cache.set(pathToJobs, jobs);
+    const matches = jobs.filter((j) => j.name === entry.name);
+    if (matches.length > 1) return;
+    job = matches[0];
+    if (job) break;
+  }
+  if (
+    !job ||
+    job.run_id !== runId ||
+    job.run_attempt !== attempt ||
+    job.status !== "completed" ||
+    !matchesUrl(job.run_url, session.repoUrl, `/actions/runs/${runId}`) ||
+    typeof job.check_run_url !== "string"
+  )
+    return;
+  const checkRunId = Number(job.check_run_url.split("/").at(-1));
+  const path = `/check-runs/${checkRunId}`;
+  if (
+    !isPositiveInt(checkRunId) ||
+    !matchesUrl(job.check_run_url, session.repoUrl, path) ||
+    (head && (entry.checkRunId !== checkRunId || job.conclusion !== "failure"))
+  )
+    return;
+  const result = await session.get(session.repoUrl + path);
+  if (!result.ok) return;
+  const check = result.value.body;
+  if (
+    !record(check) ||
+    !matchesUrl(check.url, session.repoUrl, path) ||
+    check.id !== checkRunId ||
+    check.name !== entry.name ||
+    check.head_sha !== sha ||
+    check.status !== "completed" ||
+    !record(check.check_suite) ||
+    check.check_suite.id !== suiteId ||
+    !record(check.app) ||
+    check.app.id !== entry.appId ||
+    check.app.slug !== "github-actions" ||
+    check.conclusion !== job.conclusion
+  )
+    return;
+  const identity: CheckExecution = {
+    workflowId,
+    runId,
+    attempt,
+    suiteId,
+    jobId: job.id,
+    checkRunId,
+    appId: entry.appId,
+  };
+  return { identity, job };
+}
+
+function failedStep(job: Row) {
+  if (!Array.isArray(job.steps)) return;
+  const numbers = new Set<number>();
+  const failed: { number: number; name: string }[] = [];
+  for (const step of job.steps) {
+    if (!record(step) || !isPositiveInt(step.number) || numbers.has(step.number) || typeof step.name !== "string")
+      return;
+    numbers.add(step.number);
+    if (
+      step.status === "completed" &&
+      step.conclusion === "failure" &&
+      step.name.trim() &&
+      !/^(?:Set up job|Complete job|Post |Run actions\/checkout)/i.test(step.name)
+    )
+      failed.push({ number: step.number, name: step.name });
+  }
+  return failed.find((step) => /\b(?:tests?|build|typecheck)\b/i.test(step.name)) ?? failed[0];
+}
+
+function cleanText(text: string) {
+  return stripVTControlCharacters(text.replaceAll("\r\n", "\n")).replace(/(?!\n)[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, "");
+}
+
+const limit = 16 * 1024;
+
+/** Quote names and text together. Count the JSON escapes too. */
+function quote(job: string, step: string, names: string[], text: string) {
+  const others = names.slice(0, 10);
+  const omitted = names.length - others.length;
+  if ([job, step, ...others].some((name) => !name.isWellFormed() || cleanText(name) !== name || name.includes("\n")))
+    return;
+  const header = { job, step, others, ...(omitted && { omitted }) };
+  let room = limit - Buffer.byteLength(JSON.stringify({ ...header, log: "" }));
+  // Actions starts a shell step with a group containing the command, shell and environment.
+  const setup = /^(?:[0-9T:.Z-]+ )?##\[group\]Run /.test(text) ? text.indexOf("##[endgroup]") : -1;
+  const startOfOutput = setup < 0 ? 0 : setup + "##[endgroup]".length;
+  const failure = text.lastIndexOf("##[error]");
+  const end = failure < 0 ? -1 : text.indexOf("\n", failure);
+  const lines = text
+    .slice(startOfOutput, end < 0 ? undefined : end)
+    .replace(/^\n/, "")
+    .trimEnd()
+    .slice(-limit)
+    .split("\n")
+    .slice(-200);
+  const tail = Array.from(lines.join("\n"));
+  let start = tail.length;
+  while (start > 0) {
+    const char = tail[start - 1];
+    if (!char?.isWellFormed()) break;
+    room -= Buffer.byteLength(JSON.stringify(char)) - 2;
+    if (room < 0) break;
+    start--;
+  }
+  const log = tail.slice(start).join("");
+  if (log.trim()) return JSON.stringify({ ...header, log });
+}
+
+export async function readEvidence(
+  session: ReadSession,
+  { headSha, baseSha, checks }: Parameters<Read>[0],
+  logs: CheckLogs,
+  download: (jobId: number, step: number) => ReturnType<typeof stepLog>,
+): Promise<CheckEvidence> {
+  const unknown = { kind: "unavailable", reason: "identity_unknown" } as const;
+  if (
+    !GIT_OBJECT_ID.test(headSha) ||
+    !GIT_OBJECT_ID.test(baseSha) ||
+    headSha === baseSha ||
+    checks.headSha !== headSha ||
+    checks.overall !== "failed"
+  )
+    return unknown;
+  const head = await runs(session, headSha);
+  if (!head) return unknown;
+  if (new Set(head.map((r) => r.check_suite_id)).size !== head.length) return unknown;
+  const replaced = new Set(head.filter((r) => superseded(r, head)).map((r) => r.check_suite_id));
+  if (head.some((r) => !replaced.has(r.check_suite_id) && !settledRun(r))) return unknown;
+  const failures = checks.entries.filter((e) => hasFailed(e) && !(e.kind === "check_run" && replaced.has(e.suiteId)));
+  if (
+    !failures.length ||
+    failures.some(
+      (e) =>
+        e.kind !== "check_run" ||
+        e.conclusion !== "failure" ||
+        !isPositiveInt(e.suiteId) ||
+        !isPositiveInt(e.checkRunId) ||
+        !isPositiveInt(e.appId),
+    )
+  )
+    return unknown;
+  const failedSuiteIds = new Set<unknown>(failures.map((entry) => entry.suiteId));
+  if (checks.failedSuites?.some(({ id }) => !replaced.has(id) && !failedSuiteIds.has(id))) return unknown;
+  if (head.some((r) => r.conclusion === "failure" && !failedSuiteIds.has(r.check_suite_id))) return unknown;
+  const verified: { entry: CheckEntry; failed: CheckExecution; job: Row }[] = [];
+  const identities = new Set<string>();
+  const checkIds = new Set<number>();
+  const cache = new Map<string, Row[]>();
+  for (const entry of failures) {
+    const run = unique(head.filter((r) => r.check_suite_id === entry.suiteId));
+    const failed = await execution(session, cache, run, entry, headSha, true);
+    if (!failed) return unknown;
+    const identity = JSON.stringify([failed.identity.workflowId, entry.name]);
+    if (identities.has(identity) || checkIds.has(failed.identity.checkRunId)) return unknown;
+    identities.add(identity);
+    checkIds.add(failed.identity.checkRunId);
+    verified.push({ entry, failed: failed.identity, job: failed.job });
+  }
+  verified.sort(
+    (a, b) =>
+      a.failed.workflowId - b.failed.workflowId ||
+      (a.entry.name < b.entry.name ? -1 : a.entry.name > b.entry.name ? 1 : a.failed.checkRunId - b.failed.checkRunId),
+  );
+  const candidates = verified.filter(({ entry }) => !/(?:^|\/\s*)(?:ci-ok|summary|aggregate)$/i.test(entry.name));
+  const first = candidates
+    .slice(0, 5)
+    .map((candidate) => ({ ...candidate, step: failedStep(candidate.job) }))
+    .find(({ step }) => step);
+  if (!first?.step) return { kind: "unavailable", reason: "no_failed_step" };
+  const { entry, failed, step } = first;
+  const base = await runs(session, baseSha);
+  const run = unique(base?.filter((r) => r.workflow_id === failed.workflowId && !superseded(r, base)));
+  if (head.some((r) => r.id === run?.id)) return { kind: "unavailable", reason: "base_unknown" };
+  const previous = await execution(session, cache, run, entry, baseSha, false);
+  if (
+    previous &&
+    (previous.identity.jobId === failed.jobId ||
+      previous.identity.checkRunId === failed.checkRunId ||
+      previous.identity.suiteId === failed.suiteId)
+  )
+    return { kind: "unavailable", reason: "base_unknown" };
+  if (previous?.job.conclusion !== "success")
+    return {
+      kind: "unavailable",
+      reason: previous?.job.conclusion === "failure" ? "base_failed" : "base_unknown",
+    };
+  const log = await download(failed.jobId, step.number);
+  if (!log?.raw.length) return { kind: "unavailable", reason: "log_unavailable" };
+  const { raw, withheld } = log;
+  const text = cleanText(new TextDecoder("utf-8", { fatal: true }).decode(raw));
+  const others = failures
+    .filter((e) => e !== entry)
+    .map((e) => e.name)
+    .sort();
+  const extract = quote(entry.name, step.name, others, text);
+  const blocked = { kind: "unavailable", reason: "log_withheld" } as const;
+  if (!extract) return blocked;
+  try {
+    readCheckpoint();
+    const values = [
+      ...withheld,
+      ...logs
+        .protectedValues()
+        .map((value) => (typeof value === "string" ? value : { asciiCaseInsensitive: value.email })),
+    ];
+    const cleaned = Buffer.from(text);
+    const names = Buffer.from([entry.name, step.name, ...others].join("\n"));
+    for (const bytes of [raw, ...(raw.equals(cleaned) ? [] : [cleaned]), names, Buffer.from(extract)]) {
+      readCheckpoint();
+      const exact = scanExact(bytes, values);
+      if (!exact.ok || exact.value.length) return blocked;
+      readCheckpoint();
+      if ((await logs.clean(bytes)) !== true) return blocked;
+    }
+  } catch {
+    return blocked;
+  }
+  return { kind: "available", failed, passed: previous.identity, stepNumber: step.number, extract };
+}
