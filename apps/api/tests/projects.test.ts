@@ -50,7 +50,7 @@ test("the project command names what is missing and refuses what it can't do", (
   assert.match(command([]), /project inventory.*project idle/);
   assert.match(command(["idle", "one"]), /project idle/);
   assert.match(command(["inventory", "one"]), /project inventory/);
-  assert.equal(command(["delete", "x"]), "Archiving or deleting a project isn't supported yet.");
+  assert.equal(command(["delete", "x"]), "Deleting a project isn't supported.");
   assert.equal(command(["setup", "missing.yaml"]), "Can't read the project file as UTF-8 text.");
   assert.equal(command(["setup", "package.json"]), "Set FACTORY_TOKEN.");
   const wrong = command(["setup", "package.json"], { ...loggedIn(t).env, FACTORY_TOKEN: "synthetic_canary" });

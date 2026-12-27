@@ -25,6 +25,13 @@ test("the service stops and names the setting its tool server or its runner addr
   t.after(() => rmSync(root, { recursive: true }));
   mkdirSync(join(root, "postgres"), { mode: 0o700 });
   writeFileSync(join(root, "postgres/factory_app"), "password", { mode: 0o600 });
+  const project = "11111111-aaaa-4111-8111-111111111111";
+  const database = { PGHOST: "x", FACTORY_SECRETS_ROOT: root, FACTORY_LOGIN_ROOT: root };
+  for (const raw of ["", "bad", [project, project].join(",")]) {
+    const [status, , error] = start({ ...database, FACTORY_ARCHIVED_PROJECTS: raw });
+    assert.equal(status, 1);
+    assert.match(String(error), /^API stopped. FACTORY_ARCHIVED_PROJECTS /);
+  }
   const env = { FACTORY_MCP_PORT: "0", FACTORY_INSTANCE_ID: "local", FACTORY_SECRETS_ROOT: root };
   for (const [change, cause] of [
     [{ FACTORY_API_HOST: " " }, "FACTORY_API_HOST must name a host"],

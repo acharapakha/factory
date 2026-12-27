@@ -1,0 +1,56 @@
+import type { CommandId } from "@acharapakha/factory-contracts";
+import { addProtectedPath, archiveProject, type ProjectChange } from "@acharapakha/factory-features/projects/api";
+import { openRepositories, ProvisionError, StorageRefusal } from "@acharapakha/factory-platform-db";
+import { type Env, installedDefaults, openProjectDatabase, ownerLogin, SetupProblem } from "./project-operator.ts";
+import { proveProjectChange } from "./project-proof.ts";
+
+export async function runChange(
+  input: { projectId: string; commandId: CommandId } & (
+    | { operation: "add_protected_path"; path: string }
+    | { operation: "archive" }
+  ),
+  env: Env,
+) {
+  const { commandId } = input;
+  const owner = await ownerLogin(env);
+  if (owner.channel !== "api" && owner.channel !== "cli") throw new SetupProblem("Use the owner's terminal login.");
+  await using closing = new AsyncDisposableStack();
+  const { directory, service } = await openProjectDatabase(env, closing);
+  const db = openRepositories(service);
+  closing.defer(() => db.close().catch(() => {}));
+  try {
+    const prove = async (change: ProjectChange) => {
+      const proof = await proveProjectChange(change, db, env);
+      // The owner may have revoked this device while the terminal was waiting.
+      if ((await ownerLogin(env)).sessionId !== owner.sessionId) throw new ProvisionError("identity_closed");
+      return proof;
+    };
+    const receipt =
+      input.operation === "add_protected_path"
+        ? await addProtectedPath(db, directory, owner, input, await installedDefaults(env), prove)
+        : await archiveProject(db, directory, owner, input, prove);
+    return JSON.stringify(receipt, null, 2);
+  } catch (error) {
+    if (error instanceof SetupProblem) throw error;
+    if (error instanceof ProvisionError) {
+      if (error.code === "ticket_open")
+        throw new SetupProblem("A ticket is still open. Wait until it ends before adding a protected path.");
+      throw error;
+    }
+    if (error instanceof StorageRefusal) {
+      if (error.code === "IDEMPOTENCY_CONFLICT")
+        throw new SetupProblem("This command ID was used for different input.");
+      if (error.code === "invalid_input")
+        throw new SetupProblem(
+          "Use a new relative path or a subtree ending in /**. The path may already be protected.",
+        );
+      if (error.code === "stale_revision" && input.operation === "archive")
+        throw new SetupProblem("The project changed. Review the archive again.");
+      if (error.code === "stale_revision")
+        throw new SetupProblem("The settings changed or cannot be reconstructed. Check setup and try again.");
+      if (error.code === "step_up_required")
+        throw new SetupProblem("This confirmation expired. Review the change again.");
+    }
+    throw new SetupProblem(`Could not confirm the result. Repeat the same command with --command-id ${commandId}.`);
+  }
+}
