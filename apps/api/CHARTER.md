@@ -176,7 +176,7 @@ In the file, a GitHub repository has the `codeHostInstanceId` `github:gh:<hostna
 
 A `work-source` connector has the `connectorInstanceId` `linear:agent:<organization ID>:<organization name>`. Before a project opens, its login is asked for the organization and every team. An active project isn't asked again.
 
-The launcher's `project find <request> <first file> <project ID> <draft> <found>` runs only while checking a request. It uses the setup login and checks the request against that login's installation. It looks up the repository and team, then writes a private draft and a JSON summary with `ok: true`. A refusal writes `ok: false`, a code and possible team matches. Both exit successfully. The launcher checks the whole set of files before setup.
+The launcher's `project find <request> <first file> <project ID>` runs only while checking a request. It uses the setup login and checks the request against that login's installation and owner. Only an active project can supply the settings. It looks up the repository and team, then writes `<key>.draft.yaml` and a JSON summary `<key>.found.json` with `ok: true` beside the request. A refusal writes `ok: false`, a code and possible team matches. Both exit successfully. The launcher checks the whole set of files before setup.
 
 `project check <file>` says whether the file is well formed and names a work type that can run. It needs no login, no database and no network. It checks the model and effort syntax of every profile with its connector. An optional `profiles` map adds named Claude or Codex profiles with `provider`, `model`, `effort` and `modelClass`. A choice in `settings` under `project.bindings.{role}` needs a one-profile `chain` for each active role.
 

@@ -1,5 +1,6 @@
 import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
+import { validateProjectName } from "../../packages/contracts/src/index.ts";
 import { githubRepository, parseProjectFileWithLaunch } from "../../packages/features/projects/src/api/index.ts";
 import { isAllowedHost } from "../../packages/features/projects/src/switches.ts";
 
@@ -70,9 +71,10 @@ export class ProjectConflict extends Error {
   }
 }
 
-export function projectFileProblem(error: unknown) {
+export function projectFileProblem(error: unknown, destination: string) {
   if (error instanceof ProjectConflict) {
     if (error.field === "name") return "name_in_use";
+    if (error.file !== destination && error.earlier !== destination) return "project_files_invalid";
     if (error.field === "repository") return "repository_in_use";
     if (error.field === "team") return "team_in_use";
   }
@@ -98,6 +100,7 @@ export function readProjects(
   }
 
   // Check every file, including those skipped at startup. The draft already counts against legacy permissions.
+  if (draft && !validateProjectName(draft.name)) throw new Error("Invalid project name.");
   const destination = draft && join(folder, `${draft.name}.yaml`);
   if (draft && destination) {
     const prior = files.find(({ label }) => label.toLowerCase() === draft.name);

@@ -75,6 +75,17 @@ writeFileSync(program, "#!/bin/sh\necho '2.0.0 (Claude Code)'\n", { mode: 0o755 
 const accountFile = join(root, "account");
 writeFileSync(accountFile, "claude: first@example.invalid\ncodex: owner@example.invalid\n", { mode: 0o600 });
 
+function rejectClose(driver: "Client" | "Pool") {
+  return `
+    import { ${driver} as Driver } from "pg";
+    const end = Driver.prototype.end;
+    Driver.prototype.end = function (...args) {
+      const closing = end.apply(this, args);
+      return closing?.then(() => { throw new Error("close failed"); });
+    };
+  `;
+}
+
 /** The real command with a stand-in for GitHub, and for Temporal unless it runs. One of them can fail or wait. */
 const command = `
   import { execFileSync } from "node:child_process";
@@ -143,7 +154,7 @@ const command = `
   }`;
 interface Conditions {
   terminal?: boolean;
-  fail?: "copy" | "namespace";
+  fail?: "copy" | "namespace" | "close";
   /** What the target branch lacks on GitHub, or a read that fails. */
   rule?: string;
   wait?: "copy" | "namespace";
@@ -155,7 +166,8 @@ interface Conditions {
 }
 function start(args: string[], { env, ...conditions }: Conditions = {}) {
   const input = JSON.stringify({ args, live: process.env.TEMPORAL_ADDRESS !== undefined, ...conditions });
-  const child = spawn(process.execPath, ["--input-type=module", "--eval", command, input], {
+  const script = conditions.fail === "close" ? rejectClose("Pool") + command : command;
+  const child = spawn(process.execPath, ["--input-type=module", "--eval", script, input], {
     cwd: new URL("../", import.meta.url),
     env: { ...environment(), ...env },
   });
@@ -312,16 +324,9 @@ test("project commands distinguish idle, open work and an incomplete check", asy
   rmSync(file);
   // A driver can reject at shutdown even though the command already has its answer.
   const read = (verb: string, expected: number, failClose?: "Client" | "Pool") => {
-    const inject = `
-      import { ${failClose} as Driver } from "pg";
-      const end = Driver.prototype.end;
-      Driver.prototype.end = function (...args) {
-        const closing = end.apply(this, args);
-        return closing?.then(() => { throw new Error("close failed"); });
-      };
-      await import("./src/main.ts");
-    `;
-    const args = failClose ? ["--input-type=module", "--eval", inject, "main"] : ["src/main.ts"];
+    const args = failClose
+      ? ["--input-type=module", "--eval", `${rejectClose(failClose)}await import("./src/main.ts");`, "main"]
+      : ["src/main.ts"];
     const { status, stdout, stderr } = spawnSync(process.execPath, [...args, "project", verb], {
       cwd: new URL("../", import.meta.url),
       env: environment(),
@@ -1942,7 +1947,7 @@ test("settings add confirms one new path and recovers its receipt after restart"
   assert.deepEqual(await rows(projectId), saved);
 });
 
-async function find(first: string, linearTeam = "Docs") {
+async function find(first: string, linearTeam = "Docs", conditions?: Conditions) {
   const login = await deviceLogins(logins, fileSecretStore).clientAuth(token).authenticate();
   assert.ok(login.ok);
   const {
@@ -1957,9 +1962,9 @@ async function find(first: string, linearTeam = "Docs") {
   writeFileSync(file, JSON.stringify(request), { mode: 0o600 });
   const draft = join(root, `${key}.draft.yaml`);
   if (linearTeam === "Other") writeFileSync(draft, "earlier draft", { mode: 0o600 });
-  const found = `${file}.found`;
+  const found = join(root, `${key}.found.json`);
   const projectId = crypto.randomUUID();
-  const result = await start(["find", file, first, projectId, draft, found]).ended;
+  const result = await start(["find", file, first, projectId], conditions).ended;
   assert.ok(result.ok, result.output);
   assert.equal(statSync(found).mode & 0o777, 0o600);
   return { draft, projectId, found: JSON.parse(readFileSync(found, "utf8")) };
@@ -2042,4 +2047,32 @@ criticalPaths: ["**/keys/**", "local/**"]
   const changed = await find(file);
   assert.deepEqual(changed.found, { ok: false, code: "project_files_invalid" });
   assert.ok(!existsSync(changed.draft));
+});
+
+test("a completed lookup survives a pool close failure", async () => {
+  const { file, run } = project("close");
+  await run();
+  const completed = await find(file, "Docs", { fail: "close" });
+  assert.equal(completed.found.ok, true);
+  await readDraft(completed.draft);
+});
+
+test("suspended and archived projects cannot supply drafts", async () => {
+  const { file, projectId, run } = project("pattern");
+  await run();
+  for (const lifecycle of [3, 4]) {
+    await operator.query("update public.projects set lifecycle=$1 where id=$2", [lifecycle, projectId]);
+    const refused = await find(file);
+    assert.deepEqual(refused.found, { ok: false, code: "project_files_invalid" });
+    assert.ok(!existsSync(refused.draft));
+  }
+});
+
+test("a list of skipped paths must fit in the stored answer even after JSON escaping", async () => {
+  const { file, run } = project("long-path");
+  await run();
+  appendFileSync(file, `criticalPaths: ['${"\\".repeat(33000)}']\n`);
+  const refused = await find(file);
+  assert.deepEqual(refused.found, { ok: false, code: "project_files_invalid" });
+  assert.ok(!existsSync(refused.draft));
 });

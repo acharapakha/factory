@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { open, rename, rm, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
+import { constants, open, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { dirname, resolve } from "node:path";
 import { findGitHubRepository } from "@acharapakha/factory-connectors/github";
 import { findLinearTeam } from "@acharapakha/factory-connectors/linear-agent";
 import { formats } from "@acharapakha/factory-contracts";
@@ -11,20 +11,25 @@ import {
   parseProjectFileWithLaunch,
 } from "@acharapakha/factory-features/projects/api";
 import { loadPacks } from "@acharapakha/factory-platform/packs";
-import { isOwner, readProjectSetup } from "@acharapakha/factory-platform-db";
+import { isOwner, isProjectActive, readProjectSetup } from "@acharapakha/factory-platform-db";
 import { databaseLogin, openDatabase } from "./database.ts";
 import { type Env, ownerLogin, SetupProblem } from "./project-operator.ts";
 import {
   isProjectRequestFound,
+  isProjectRequestProblem,
   type ProjectRequestFound,
   type ProjectRequestProblem,
   readRequest,
   requestKey,
   requestPaths,
+  stateLimit,
 } from "./project-requests.ts";
 import { linearAgentSettings } from "./project-source.ts";
 
 type Lookup = ({ ok: true } & ProjectRequestFound) | ({ ok: false } & Pick<ProjectRequestProblem, "code" | "matches">);
+
+// Leave room in the state record for its ID, timestamp, digest and setup problem.
+const lookupLimit = stateLimit - 1024;
 
 export interface Discovery {
   repository: typeof findGitHubRepository;
@@ -42,19 +47,20 @@ async function team(query: string, env: Env) {
 }
 
 // Only the checking step may replace a draft. Never write through a link left at either destination.
-async function replace(file: string, text: string) {
+async function replace(file: string, text: string | null) {
+  await using folder = await open(dirname(file), constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+  if (text === null) return rm(file, { force: true });
   const temp = `${file}.${randomUUID()}`;
   try {
     await writeFile(temp, text, { flag: "wx", mode: 0o600, flush: true });
     await rename(temp, file);
-    await using folder = await open(dirname(file));
     await folder.sync();
   } finally {
     await rm(temp, { force: true });
   }
 }
 
-export const findUsage = "project find <request> <first file> <project ID> <draft> <found>";
+export const findUsage = "project find <request> <first file> <project ID>";
 
 export async function findProject(
   args: readonly string[],
@@ -62,16 +68,20 @@ export async function findProject(
   readFile: (path: string) => Promise<string>,
   outside: Partial<Discovery>,
 ) {
-  const [file, first, projectId, draft, found] = args;
-  if (args.length !== 5 || !file || !first || !projectId || !formats.uuid(projectId) || !draft || !found)
+  const [file, first, projectId] = args;
+  if (args.length !== 3 || !file || !first || !projectId || !formats.uuid(projectId))
     throw new SetupProblem(`Use ${findUsage}`);
   const owner = await ownerLogin(env);
   const request = readRequest(file);
-  if (!request || request.instanceId !== owner.actor.instanceId) throw new SetupProblem("Invalid project request.");
+  if (!request || request.instanceId !== owner.actor.instanceId || request.principalScopeId !== owner.principalScopeId)
+    throw new SetupProblem("Invalid project request.");
+  const { draft, found } = requestPaths(dirname(file), requestKey(request));
+  const source = await realpath(first).catch(() => undefined);
+  if ([draft, found].some((path) => path === resolve(first) || path === source))
+    throw new SetupProblem("Invalid project request.");
   const answer = async (result: Lookup) => {
     // Checking can run again after a crash. A refusal must not leave the earlier candidate in the queue.
-    if (!result.ok && draft === requestPaths(dirname(file), requestKey(request)).draft)
-      await rm(draft, { force: true });
+    if (!result.ok) await replace(draft, null);
     await replace(found, JSON.stringify(result));
     return "Project lookup complete.";
   };
@@ -87,14 +97,22 @@ export async function findProject(
   const github = await (outside.repository ?? findGitHubRepository)(request.repository);
   if (!github.ok) return answer(github);
   const linear = await (outside.team ?? team)(request.linearTeam, env);
-  if (!linear.ok) return answer(linear);
+  if (!linear.ok) {
+    const { ok, ...problem } = linear;
+    if (
+      !isProjectRequestProblem({ step: "checking", ...problem }) ||
+      Buffer.byteLength(JSON.stringify(problem)) > lookupLimit
+    )
+      return answer({ ok, code: linear.code });
+    return answer(linear);
+  }
 
   // Read after discovery so additions to the first project's protections during the lookups are included.
   await using closing = new AsyncDisposableStack();
   const { db, close } = await openDatabase(await databaseLogin(env), 1);
-  closing.defer(close);
+  closing.defer(() => close().catch(() => {}));
   const scope = await db.resolveScope(owner, project.projectId);
-  if (!scope.ok || !isOwner(scope.value)) return answer(invalid);
+  if (!scope.ok || !isOwner(scope.value) || !(await isProjectActive(scope.value))) return answer(invalid);
   const stored = await readProjectSetup(scope.value);
   if (!stored?.snapshot) return answer(invalid);
 
@@ -144,7 +162,8 @@ export async function findProject(
     allowedHosts: [],
     skippedPaths: result.skippedPaths,
   };
-  if (!isProjectRequestFound(summary)) return answer(invalid);
+  if (!isProjectRequestFound(summary) || Buffer.byteLength(JSON.stringify(summary)) > lookupLimit)
+    return answer(invalid);
   await replace(draft, result.text);
   return answer({ ok: true, ...summary });
 }
