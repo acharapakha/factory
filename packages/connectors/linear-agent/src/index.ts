@@ -1,5 +1,6 @@
 // Linear work-source connector that works through a short-lived headless agent with the owner's integration.
 
+import { validateId } from "@acharapakha/factory-contracts";
 import type {
   QueueReader,
   WorkSource,
@@ -81,7 +82,10 @@ const DECLARATIONS: readonly WorkSourceEffectDeclaration[] = [
   declare("work_source_create_relation", "find_blocking_relation", []),
 ];
 
-const teamName = (name: string) => name.trim() === name && /^[^\p{Cc}\p{Cs}\p{Zl}\p{Zp}]{1,100}$/u.test(name);
+const teamName = (name: string) =>
+  name.trim() === name && /^[^\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]{1,100}$/u.test(name);
+const TEAM_PAGE_SIZE = 50;
+const MAX_TEAM_PAGES = 5;
 
 /** Discover a workspace before there is a project or a team allowlist. No ticket reads are available here. */
 export async function findLinearTeam(
@@ -89,31 +93,62 @@ export async function findLinearTeam(
   { agent: settings, run = runAgentProcess }: Pick<LinearAgentOptions, "agent" | "run">,
 ) {
   const failed = { ok: false, code: "linear_login" } as const;
+  query = query.normalize("NFC");
   if (!teamName(query) || !ID.test(settings.plugin) || !ID.test(settings.server)) return failed;
   const agent = linearAgent({ ...settings }, 60_000, Date.now, run);
   try {
     const { organization } = decodeUser(await agent.read("GetCurrentUser", { select: USER_FIELDS }));
-    if (!ID.test(organization.id) || !ID.test(organization.slug)) return failed;
-    const teams = decodeTeamSearch(await agent.read("ListTeams", { query, select: TEAM_SEARCH_FIELDS }));
-    const candidates = teams.map(({ id, key, name, url }) => {
-      const address = URL.parse(url);
+    if (
+      !ID.test(organization.id) ||
+      !ID.test(organization.slug) ||
+      !validateId(`linear:agent:${organization.id}:${organization.slug}`)
+    )
+      return failed;
+    const candidates = new Map<string, { id: string; key: string; name: string }>();
+    let offset = 0;
+    let totalCount: number | undefined;
+    let hasMore = true;
+    for (let pages = 0; hasMore && pages < MAX_TEAM_PAGES; pages += 1) {
+      const { page, teams } = decodeTeamSearch(
+        await agent.read("ListTeams", { query, limit: TEAM_PAGE_SIZE, offset, select: TEAM_SEARCH_FIELDS }),
+      );
+      if (page.offset !== offset || page.count > TEAM_PAGE_SIZE || (page.hasMore && page.count === 0)) return failed;
+      offset += page.count;
+      hasMore = page.hasMore;
+      totalCount ??= page.totalCount;
       if (
-        address?.origin !== "https://linear.app" ||
-        address.pathname.split("/")[1] !== organization.slug ||
-        !ID.test(key) ||
-        !teamName(name)
+        totalCount !== undefined &&
+        ((page.totalCount !== undefined && page.totalCount !== totalCount) ||
+          (hasMore ? offset >= totalCount : offset !== totalCount))
       )
-        throw malformed("invalid team");
-      return { id, key, name };
-    });
+        return failed;
+      for (const { id, key, name, url } of teams) {
+        const address = URL.parse(url);
+        const [, slug, section, urlKey] = address?.pathname.split("/") ?? [];
+        if (
+          address?.origin !== "https://linear.app" ||
+          slug !== organization.slug ||
+          section !== "team" ||
+          urlKey?.toLowerCase() !== key.toLowerCase() ||
+          !ID.test(key) ||
+          !validateId(id) ||
+          !teamName(name) ||
+          candidates.has(id)
+        )
+          return failed;
+        candidates.set(id, { id, key, name });
+      }
+    }
     const wanted = query.toLowerCase();
-    const matches = candidates.filter(({ key, name }) => key.toLowerCase() === wanted || name.toLowerCase() === wanted);
+    const matches = [...candidates.values()].filter(
+      ({ key, name }) => key.toLowerCase() === wanted || name.normalize("NFC").toLowerCase() === wanted,
+    );
     const [team] = matches;
-    if (team && matches.length === 1) return { ok: true, organization, team } as const;
+    if (!hasMore && team && matches.length === 1) return { ok: true, organization, team } as const;
     return {
       ok: false,
-      code: team ? "team_ambiguous" : "team_not_found",
-      matches: (team ? matches : candidates).map(({ key, name }) => ({ key, name })),
+      code: team || hasMore ? "team_ambiguous" : "team_not_found",
+      matches: (team ? matches : [...candidates.values()]).map(({ key, name }) => ({ key, name })),
     } as const;
   } catch {
     return failed;
