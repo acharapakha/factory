@@ -6563,6 +6563,20 @@ test("project spend reads numbered starts and isolated usage without ticket or l
   assert.doesNotMatch(JSON.stringify(rows), /private|rules|objective|effort|provenance/);
 });
 
+test("project spend rejects a snapshot with only one spend setting", async (t) => {
+  for (const key of ["spend.hard_cap", "spend.warn_thresholds"]) {
+    const project = await openProject(t);
+    await startRun(project, "partial");
+    await project.asOwner("update public.settings_snapshots set snapshot=jsonb_set(snapshot,$1,'null')", [
+      ["values", key],
+    ]);
+    await assert.rejects(
+      session.readTogether(project.context, (read) => read.projectSpendRows()),
+      { code: "rejected" },
+    );
+  }
+});
+
 // A late report replaces a gap in the next snapshot. Refusals still pin the last spend settings.
 test("project spend distinguishes live, replaced and unlaunched attempts and pins the last decision", async (t) => {
   const project = await openProject(t);
