@@ -104,6 +104,7 @@ public struct ItemStatus: Hashable, Sendable {
   public let since: Date?
   /// What the owner can do about it, besides deciding an approval.
   public let offers: Set<ItemAction>
+  public internal(set) var recoveryCommand: String?
 }
 
 /// An item as the factory gave it, before the approvals are known that it waits for.
@@ -114,6 +115,7 @@ public struct ItemRecord: Hashable, Sendable {
   public var title: String?
   public var startedAt: Date
   public var facts: ItemFacts
+  public var revision: String?
   public init(id: ItemID, ticket: TicketKey, title: String?, startedAt: Date, facts: ItemFacts) {
     self.id = id
     self.ticket = ticket

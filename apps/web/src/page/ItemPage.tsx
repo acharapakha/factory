@@ -361,9 +361,11 @@ export function ItemPage({ itemId, board, approvals: askedByKey, usage, fresh, n
             {cancel && fresh && (
               <>
                 <p>
-                  {card.way === "resume"
-                    ? "To end the item instead, at once and for good:"
-                    : "To request cancellation, run this in the factory's repository."}
+                  {card.way === "workflow_missing"
+                    ? "Only if you accept this risk, run this in the factory's repository."
+                    : card.way === "resume"
+                      ? "To end the item instead, at once and for good:"
+                      : "To request cancellation, run this in the factory's repository."}
                 </p>
                 <Line command={cancel} />
               </>
