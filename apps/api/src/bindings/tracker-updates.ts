@@ -162,8 +162,13 @@ export function trackerDelivery(env: NodeJS.ProcessEnv, db: Repositories, source
 
     // A tool refusal can look like a lost connection. Even if the project waited long enough
     // to retry it, let fresh work and older failures go first.
+    // Reading a sent update back needs no team lookup, so a broken team must not hold it up.
+    const canReadBack = (u: TrackerUpdate) => u.skipWorkflow || u.targetStateId !== null;
     const lastFailure = (u: TrackerUpdate) =>
-      Math.max(retries.get(`item ${u.itemId}`)?.at ?? 0, retries.get(`team ${u.teamId}`)?.at ?? 0);
+      Math.max(
+        retries.get(`item ${u.itemId}`)?.at ?? 0,
+        canReadBack(u) ? 0 : (retries.get(`team ${u.teamId}`)?.at ?? 0),
+      );
     const now = Date.now();
     const waiting = (retry?: Retry) => retry && retry.at + retry.minutes * 60_000 > now;
     for (const update of updates.sort((a, b) => lastFailure(a) - lastFailure(b))) {
@@ -171,7 +176,7 @@ export function trackerDelivery(env: NodeJS.ProcessEnv, db: Repositories, source
       if (!enabled(update) || update.state === "needs_owner") continue;
       const item = `item ${update.itemId}`;
       const team = `team ${update.teamId}`;
-      if (waiting(retries.get(item)) || (!update.skipWorkflow && waiting(retries.get(team)))) continue;
+      if (waiting(retries.get(item)) || (!canReadBack(update) && waiting(retries.get(team)))) continue;
       const failure = await deliver(context, update, setup.reader, teams, current, signal);
       if (teams.has(update.teamId)) retries.delete(team);
       if (!failure) {
@@ -179,8 +184,8 @@ export function trackerDelivery(env: NodeJS.ProcessEnv, db: Repositories, source
         continue;
       }
       const { key, kind } = failure;
-      const minutes = Math.min((retries.get(key)?.minutes ?? 1) * 2, 30);
-      retries.set(key, { at: Date.now(), minutes });
+      for (const failed of new Set(canReadBack(update) ? [item, key] : [key]))
+        retries.set(failed, { at: Date.now(), minutes: Math.min((retries.get(failed)?.minutes ?? 1) * 2, 30) });
       if (projectFailure(kind)) throw new Error(kind);
       process.stderr.write(`Cannot check tracker updates for ${projectId} ${key} (${kind}).\n`);
     }

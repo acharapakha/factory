@@ -103,6 +103,9 @@ mock.module("@acharapakha/factory-platform-db", {
           update("broken"),
           update("denied"),
           ...(pass === 1 ? [update("later")] : []),
+          ...(pass === 2
+            ? [update("landed", { teamId: "lost", state: "sending", claims: 1, targetStateId: "working" })]
+            : []),
         ];
       if (mode === "verify")
         return pass === 1
@@ -164,8 +167,8 @@ const tracker: linear.StatusSync = {
     if (mode === "retry" && pass === 2) return { ok: false, error: { kind: "unauthenticated", reason: "login" } };
     const missing = { ok: false, error: { kind: "not_found", resource: "issue", id: issueId } } as const;
     if (issueId === "missing" || issueId === "gone") return missing;
-    const stateId = ["interrupted", "corrected"].includes(issueId) ? "working" : issueId === "edited" ? "done" : "todo";
-    const before = { issueId, teamId, stateId, archived: issueId === "archived" };
+    const stateId = ["interrupted", "corrected", "landed"].includes(issueId) ? "working" : issueId === "edited" ? "done" : "todo";
+    const before = { issueId, teamId: issueId === "landed" ? "lost" : teamId, stateId, archived: issueId === "archived" };
     const target = await claim(before);
     if (!target) return { ok: true, value: undefined };
     record(`write ${issueId} ${target}`);

@@ -152,6 +152,8 @@ test("one broken team, ticket or write leaves the rest of the pass running and r
     attempts.flatMap(() => ["team lost (malformed_payload).", "broken (malformed_payload).", "denied (forbidden)."]),
   );
   assert.ok(calls.includes("later sending 1 confirmed"));
+  // The team can't be read in this pass, but a write that already landed is still read back.
+  assert.ok(calls.includes("landed sending 1 confirmed"));
   for (const call of ["states lost", "read broken", "write denied working", "denied sending 1 verifying"]) {
     let pass = 0;
     const seen: number[] = [];
