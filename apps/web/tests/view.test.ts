@@ -7,14 +7,42 @@ const NOW = Date.parse("2030-01-01T10:00:00Z");
 const LATER = "2030-01-01T11:00:00Z";
 const EARLIER = "2030-01-01T09:00:00Z";
 
-test("a stalled start offers cancellation and explains the wait for a missing workflow", () => {
+test("a stalled start offers cancellation and asks the owner to check the workflow server", () => {
   const board = sampleBoard();
   const [row] = board.items;
   assert.ok(row);
   const status = { ...row.status, status: "received" as const, lastTransitionAt: EARLIER };
   const { card } = itemOf({ ...board, items: [{ ...row, status }] }, status.itemId, NOW);
   assert.equal(card?.way, "end");
-  assert.match(card.says, /may have stopped trying.*workflow is missing.*seven days after the last start attempt/);
+  assert.match(card.says, /may have stopped trying.*workflow is missing.*check the server and namespace/);
+});
+
+test("the board offers an explicit decision at the revision whose workflow was missing", () => {
+  const board = sampleBoard();
+  const [row] = board.items;
+  assert.ok(row);
+  const progress = { ...row.progress, waitsFor: { kind: "workflow_missing" } };
+  const status = { ...row.status, status: "received" as const, revision: "0" };
+  const item = itemOf({ ...board, items: [{ ...row, status, progress }] }, status.itemId, NOW);
+  assert.match(item.card?.says ?? "", /server and namespace/);
+  assert.equal(
+    item.cancel,
+    'node apps/cli/src/main.ts --project proj-1 cancel item-1 "End item-1 even though its workflows may still run and publish" --revision 0',
+  );
+});
+
+// Why: copying the command from an old row must not cancel work that has since resumed.
+test("the cancel command names the revision of the stopped run's item", () => {
+  const board = sampleBoard();
+  const [row] = board.items;
+  assert.ok(row);
+  const progress = { ...row.progress, waitsFor: { kind: "resume" as const } };
+  const cancel = (revision: string) => {
+    const status = { ...row.status, revision };
+    return itemOf({ ...board, items: [{ ...row, status, progress }] }, status.itemId, NOW).cancel;
+  };
+  assert.equal(cancel("7"), "node apps/cli/src/main.ts --project proj-1 cancel item-1 --revision 7");
+  assert.equal(cancel("7; exit"), undefined);
 });
 
 /** The card of a running item in its last stage, with only what the words of a wait are made of. */
@@ -69,7 +97,7 @@ test("a failed check and a wait that is over keep their own words", () => {
 });
 
 /** The card of an item that has ended, with only what the words of an end are made of. */
-function endedCard(status: "failed" | "cancelled", endReason?: string) {
+function endedCard(status: "failed" | "cancelled" | "closed", endReason?: string) {
   const row = {
     ticket: { key: "EX-1" },
     startedAt: EARLIER,
@@ -83,6 +111,7 @@ function endedCard(status: "failed" | "cancelled", endReason?: string) {
 
 // Why: a cancel can leave a merged or half shipped change behind, and the owner has to learn that from the board.
 test("a cancelled card says why, as far as a reason is stored", () => {
+  assert.match(endedCard("closed", "workflow_end_unproven:op-1")?.says ?? "", /may still run.*op-1/);
   const cases = [
     ["owner_cancelled", "You cancelled it. (owner_cancelled)"],
     ["cancelled_after_merge", "You cancelled it after the change was merged. (cancelled_after_merge)"],

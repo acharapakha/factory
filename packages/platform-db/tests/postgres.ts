@@ -181,8 +181,14 @@ test("fresh install and reboot through the app and service logins", async (t) =>
   assert.equal(await gate.selfCheck(appConfig), false);
   const run = (...args: string[]) =>
     spawnSync(process.execPath, ["apps/migrate/src/main.ts", ...args], { encoding: "utf8" });
+  const check = () => {
+    const { status, stdout, stderr } = run("check");
+    return { status, stdout, stderr };
+  };
+  const stopped = { status: 1, stdout: "", stderr: "Database check stopped.\n" };
   const client = await login("factory_migrator");
   t.after(() => client.end());
+  assert.deepEqual(check(), stopped);
   const verification = run("verify");
   assert.equal(verification.status, 1);
   assert.equal(verification.stderr, "Database verification stopped.\n");
@@ -194,8 +200,15 @@ test("fresh install and reboot through the app and service logins", async (t) =>
   const history = async () => (await client.query("select xmin::text,* from public.schema_migrations")).rows;
   const before = await history();
   assert.equal(before.length, migrationPlan().checksums.length);
+  assert.deepEqual(check(), { status: 0, stdout: "ready\n", stderr: "" });
+  // The candidate adds the fixture. Even a compatible expansion must leave the running build usable.
+  const { wire, at } = await relay(t);
+  assert.equal(await plan.check({ ...config, port: at.port }), "expand");
+  assert.match(wire.sent, /begin isolation level repeatable read read only.*from public.schema_migrations/s);
+  assert.equal(await gate.selfCheck(appConfig), true);
   assert.equal(run("verify").status, 0);
   assert.equal(await plan.verify(config), "stopped");
+  assert.equal(await plan.inventory(config), "expand");
   assert.deepEqual(await history(), before);
   assert.equal(run().status, 0);
   assert.deepEqual(await history(), before);
@@ -205,6 +218,10 @@ test("fresh install and reboot through the app and service logins", async (t) =>
     [before.length + 1],
   );
   const newer = await history();
+  assert.deepEqual(check(), {
+    ...stopped,
+    stderr: "Database check stopped. The database schema is newer than this build.\n",
+  });
   const older = run();
   assert.deepEqual(
     [older.status, older.stdout, older.stderr],
@@ -216,8 +233,27 @@ test("fresh install and reboot through the app and service logins", async (t) =>
   );
   assert.deepEqual(await history(), newer);
   assert.equal(run("verify").status, 1);
+  const incompatible = run("inventory");
+  assert.deepEqual(
+    [incompatible.status, incompatible.stdout, incompatible.stderr],
+    [1, "", "Database inventory stopped. The database schema is newer than this build.\n"],
+  );
   await client.query("delete from public.schema_migrations where sequence=$1", [newer.length]);
+  await client.query("delete from public.schema_migrations where sequence=$1", [before.length]);
+  // A shorter history alone looks compatible, but its catalog still has the last step.
+  assert.deepEqual(check(), stopped);
+  const behind = run("inventory");
+  assert.deepEqual(
+    [behind.status, behind.stdout, behind.stderr],
+    [1, "", "Database inventory stopped. The database schema is older than this build.\n"],
+  );
+  await client.query("insert into public.schema_migrations values ($1,$2,1,1,1,1)", [
+    before.length,
+    before.find((row) => row.sequence === before.length)?.checksum,
+  ]);
   await client.query("update public.schema_migrations set checksum=sha256('wrong'::bytea)");
+  assert.deepEqual(check(), stopped);
+  assert.equal(await plan.check(config), "stopped");
   assert.equal(run("verify").status, 1);
   assert.equal(run().status, 1);
   assert.equal(await gate.selfCheck(appConfig), false);
@@ -226,6 +262,10 @@ test("fresh install and reboot through the app and service logins", async (t) =>
       row.checksum,
       row.sequence,
     ]);
+  await t.test(
+    "maintenance inventory separates projects and keeps outstanding work after an item ends",
+    inventoryProof,
+  );
   assert.deepEqual(await Promise.all([plan.run(config), plan.run(config)]), ["ready", "ready"]);
   assert.equal(await migrationPlan([]).run(config), "RECOVERY_PLAN_REQUIRED");
   assert.equal(
@@ -244,6 +284,233 @@ async function login(user: string) {
   const client = new Client({ ...connection, user, password: password(user) });
   await client.connect();
   return client;
+}
+
+// The directory has no grants here. A fresh start and the effects of earlier work must still be visible.
+async function inventoryProof(t: TestContext) {
+  const installed = migrationPlan();
+  const inventory = () => spawnSync(process.execPath, ["apps/migrate/src/main.ts", "inventory"], { encoding: "utf8" });
+  const owner = await login("factory_migrator");
+  t.after(() => owner.end());
+  const a = "61f60128-5e4d-4146-850e-000000000001";
+  const b = "61f60128-5e4d-4146-850e-000000000002";
+  const c = "61f60128-5e4d-4146-850e-000000000003";
+  const start = "urn:factory:pipeline:BoundIntakeSignal:1";
+  await owner.query("insert into public.projects values ($1,1,2,1),($2,2,3,1)", [a, b]);
+  await owner.query(`set app.project_id='${a}'`);
+  await owner.query(
+    `insert into public.intakes values
+      ($1,'fresh','source','one',1,'ticket','task','{"disposition":"observed"}','{"text":"private"}',null,null,now()),
+      ($1,'other','source','two',1,'lost','task','{"disposition":"observed"}','{}',null,null,now()),
+      ($1,'dismissed','source','three',1,'old','task','{"disposition":"dismissed"}','{}',null,null,now()),
+      ($1,'duplicate','source','one',null,'ticket','task','{"disposition":"observed"}','{}',null,null,now())`,
+    [a],
+  );
+  await owner.query(
+    `insert into public.outbox(project_id,id,kind,dedupe_key,target_ref,contract,payload,state,created_at,next_try,attempt_count,delivery_outcome)
+     values ($1,$1,1,'fresh','ticket',$3,'{"private":true}',1,now(),now(),0,null),
+            ($1,$2,1,'other','lost',$3,'{}',3,now(),now(),1,'retry_exhausted')`,
+    [a, b, start],
+  );
+  await owner.query(
+    `insert into public.outbox(project_id,id,kind,dedupe_key,topic,event_id,state,created_at,next_try,attempt_count,claim_id,claim_until)
+     values ($1,$2,2,'wake','topic','event',1,now(),now(),1,$1,now()+interval '1 minute')`,
+    [a, c],
+  );
+  await owner.query(`set app.project_id='${b}'`);
+  await owner.query(
+    `insert into public.items_projection values
+       ($1,'ticket','task','closed',0,'{}',null,'[]',8,'end'),
+       ($1,'active','task','delivered',0,'{}',null,'[]',4,'merged')`,
+    [b],
+  );
+  await owner.query("insert into public.attempts values ($1,'run',1,'attempt'),($1,'over',1,'previous')", [b]);
+  await owner.query(
+    `insert into public.run_fences values
+      ($1,'new',0,null,'none','new_attempt',false,'{"tag":"requested","runId":"new"}',0),
+      ($1,'run',1,'attempt','attempt','new_attempt',false,'{"tag":"recovering","runId":"run"}',3),
+      ($1,'over',0,null,'none','stop',true,'{"tag":"cancelled","runId":"over"}',2)`,
+    [b],
+  );
+  await owner.query(
+    `insert into public.runs values ($1,'run','ticket','stage','assignment','provider',null),
+      ($1,'over','ticket','stage','ended','provider',null)`,
+    [b],
+  );
+  await owner.query("insert into public.turns values ($1,'ended',2,'over',1,'previous','[]',true)", [b]);
+  await owner.query(
+    `insert into public.approvals(project_id,approval_id,item_id,scope,binding_digest,state,opened_at,changed_at)
+      values ($1,'open','ticket','{}','digest','approved',1,2),($1,'used','ticket','{}','digest','consumed',1,3),
+        ($1,'waiting','ticket','{}','digest','pending',1,1),($1,'future','ticket','{}','digest','new_state',1,1)`,
+    [b],
+  );
+  // Each row has a single reason to appear, or none. A final operation can still have an unsettled step.
+  const cases: [
+    operationId: string,
+    state: string,
+    tag: string | null,
+    expected: (string | null)[] | null,
+    extra?: "unknown" | "reserved",
+  ][] = [
+    ["a", "planned", "proposed", []],
+    ["b", "in_progress", "authorized", []],
+    ["c", "needs_owner", "denied", []],
+    ["d", "compensating", "verified", []],
+    ["e", "complete", "dispatching", ["dispatching"]],
+    ["f", "complete", "observed", ["observed"]],
+    ["g", "complete", "uncertain", ["uncertain"]],
+    ["h", "complete", "reconciling", ["reconciling"]],
+    ["i", "complete", "needs_owner", ["needs_owner"]],
+    ["j", "complete", "new_tag", ["new_tag"]],
+    ["k", "complete", null, [null]],
+    ["l", "abandoned", "abandoned", ["abandoned"], "unknown"],
+    ["m", "abandoned", "abandoned", ["abandoned"], "reserved"],
+    ["n", "complete", "verified", null, "unknown"],
+    ["o", "refused", "denied", null],
+    ["p", "compensated", "verified", null],
+    ["q", "superseded_by_route", "authorized", null],
+    ["r", "abandoned", "abandoned", null],
+  ];
+  for (const [operationId, state, tag, , extra] of cases) {
+    await owner.query(
+      `insert into public.operations values
+        ($1,$2,$2,'digest','{"scope":{"itemId":"ticket"}}',$3,'binding','{"private":true}')`,
+      [b, operationId, state],
+    );
+    await owner.query("insert into public.steps values ($1,$2,'push',0,'{}',$3)", [
+      b,
+      operationId,
+      { tag: tag ?? undefined, applied: extra === "unknown" ? "unknown" : "not_applied" },
+    ]);
+    if (extra === "reserved")
+      await owner.query("insert into public.step_invocations values ($1,'open','digest',$2,'push','reserved','call')", [
+        b,
+        operationId,
+      ]);
+  }
+  const pending = {
+    projectId: a,
+    lifecycle: "active",
+    intakes: [{ intakeId: "fresh", itemId: "ticket" }],
+    items: [],
+    runs: [],
+    deliveries: [
+      { id: a, kind: "dispatch", state: "pending", target: "ticket", contract: start, code: null, outcome: null },
+      {
+        id: b,
+        kind: "dispatch",
+        state: "dead",
+        target: "lost",
+        contract: start,
+        code: null,
+        outcome: "retry_exhausted",
+      },
+      { id: c, kind: "wake", state: "pending", target: null, contract: null, code: null, outcome: null },
+    ],
+    turns: [],
+    approvals: [],
+    effects: [],
+  };
+  const suspended = {
+    projectId: b,
+    lifecycle: "suspended",
+    intakes: [],
+    items: [{ itemId: "active", status: "delivered", revision: 4 }],
+    runs: [
+      { runId: "new", itemId: null, phase: "requested", revision: 0 },
+      { runId: "run", itemId: "ticket", phase: "recovering", revision: 3 },
+    ],
+    deliveries: [],
+    turns: [
+      {
+        runId: "over",
+        phase: "cancelled",
+        assignmentId: "ended",
+        logicalTurnSeq: 2,
+        generation: 1,
+        attemptId: "previous",
+      },
+    ],
+    approvals: [
+      { approvalId: "future", itemId: "ticket", runId: null, state: "new_state" },
+      { approvalId: "open", itemId: "ticket", runId: null, state: "approved" },
+      { approvalId: "waiting", itemId: "ticket", runId: null, state: "pending" },
+    ],
+    effects: cases.flatMap(([operationId, state, , stepTags]) =>
+      stepTags ? [{ operationId, itemId: "ticket", state, stepTags }] : [],
+    ),
+  };
+  const report = { state: "complete", projects: [pending, suspended] };
+  const complete = inventory();
+  assert.equal(complete.status, 0);
+  assert.deepEqual(JSON.parse(complete.stdout), report);
+
+  // Commit a new project and an item in the second project between the two reads.
+  const { wire, at } = await relay(t);
+  const inspect = () => installed.inventory({ ...config, port: at.port });
+  const scope = `set local app.project_id='${b}'`;
+  wire.intercept = {
+    scope,
+    run: async () => {
+      await owner.query("insert into public.projects values ($1,1,1,1)", [c]);
+      await owner.query(
+        "insert into public.items_projection values ($1,'later','task','delivered',0,'{}',null,'[]',1,'new')",
+        [b],
+      );
+      return scope;
+    },
+  };
+  assert.deepEqual(await inspect(), report);
+  assert.match(wire.sent, /begin isolation level repeatable read read only/);
+  const setup = { ...pending, projectId: c, lifecycle: "provisioning", intakes: [], deliveries: [] };
+  suspended.items.push({ itemId: "later", status: "delivered", revision: 1 });
+  assert.deepEqual(await installed.inventory(config), { state: "complete", projects: [pending, suspended, setup] });
+
+  const partial = {
+    state: "incomplete",
+    projects: [pending, setup],
+    unread: [{ projectId: b, reason: "read_failed" }],
+  };
+  for (const query of ["set local app.project_id=''", "select 1/0"]) {
+    wire.intercept = { scope, run: async () => query };
+    assert.deepEqual(await inspect(), partial, query);
+  }
+  wire.intercept = { scope, run: async () => null };
+  assert.deepEqual(await inspect(), {
+    state: "incomplete",
+    projects: [pending],
+    unread: [b, c].map((projectId) => ({ projectId, reason: "read_failed" })),
+  });
+
+  await owner.query("update public.items_projection set revision=-1 where item_id='active'");
+  const broken = inventory();
+  assert.equal(broken.status, 1);
+  assert.deepEqual(JSON.parse(broken.stdout), { ...partial, unread: [{ projectId: b, reason: "invalid_row" }] });
+  await owner.query("update public.items_projection set revision=4 where item_id='active'");
+  await owner.query("update public.operations set state='new_state' where operation_id='n'");
+  await owner.query(`set app.project_id='${a}'`);
+  await owner.query("update public.outbox set state=4 where kind=2");
+  assert.deepEqual(await installed.inventory(config), {
+    state: "incomplete",
+    projects: [setup],
+    unread: [a, b].map((projectId) => ({ projectId, reason: "invalid_row" })),
+  });
+  await owner.query("update public.outbox set state=1 where kind=2");
+  await owner.query(`set app.project_id='${b}'`);
+  await owner.query("update public.operations set state='complete' where operation_id='n'");
+  await owner.query("revoke select on public.turns from factory_migrator");
+  try {
+    const denied = inventory();
+    assert.equal(denied.status, 1);
+    assert.deepEqual(JSON.parse(denied.stdout), {
+      state: "incomplete",
+      projects: [],
+      unread: [a, b, c].map((projectId) => ({ projectId, reason: "read_failed" })),
+    });
+    assert.equal(denied.stderr, "");
+  } finally {
+    await owner.query("grant select on public.turns to factory_migrator");
+  }
 }
 
 // A new owner channel needs a database change before its commands can be recorded.
@@ -467,6 +734,7 @@ test("directory access follows live grants, connector bindings and lifecycle", a
 async function relay(t: TestContext) {
   const wire: {
     sent: string;
+    intercept?: { scope: string; run: () => Promise<string | null> };
     commit: "deliver" | "lose" | { readonly tag: string } | { readonly error: string };
     reset: "deliver" | "fail";
   } = { sent: "", commit: "deliver", reset: "deliver" };
@@ -480,7 +748,21 @@ async function relay(t: TestContext) {
     let losing = false;
     client.on("data", (chunk) => {
       wire.sent += chunk.toString("latin1");
-      const { commit } = wire;
+      const { commit, intercept } = wire;
+      if (intercept && chunk.includes(intercept.scope)) {
+        const { scope, run } = intercept;
+        void run().then(
+          (query) => {
+            if (query === null) return client.destroy();
+            // Pad the replacement to preserve the query packet length.
+            const packet = Buffer.from(chunk);
+            packet.write(query.padEnd(scope.length), packet.indexOf(scope));
+            server.write(packet);
+          },
+          () => client.destroy(),
+        );
+        return;
+      }
       const committing = chunk.includes("commit\0");
       losing = committing && commit === "lose";
       if (committing && typeof commit === "object")
@@ -1700,6 +1982,7 @@ test("resumes a scoped copy and retains the expansion without clearance", async 
     await owner.query("commit");
   }
   // The pending copy can now succeed. Verification must still leave it pending.
+  assert.equal(await copy.check(config), "stopped");
   assert.equal(await copy.verify(config), "stopped");
   assert.equal(await gate.selfCheck(appConfig), false);
   assert.equal(await copy.run(config), "ready");
@@ -4777,6 +5060,57 @@ function commandForBatch({ logicalTurn, fence }: TurnCommit) {
   return { logicalTurn, fence };
 }
 
+async function coverage(owner: Client, { checkpointId }: TurnCommit) {
+  const { rows } = await owner.query(
+    "select checkpoint->'coversThrough' as position from public.turns where checkpoint_id=$1",
+    [checkpointId],
+  );
+  return rows[0]?.position;
+}
+
+// A replay in the checkpoint batch must not consume the position of the next fact.
+test("a checkpoint covers the project feed through its own new facts, even on retry", async (t) => {
+  const { owner } = await repositories(t);
+  const project = crypto.randomUUID();
+  assert.ok(validateProjectId(project));
+  await owner.query("insert into public.projects values ($1,1,2,1)", [project]);
+  await owner.query("insert into public.project_grants values (decode($2,'hex'),$1,2,1,1)", [project, key(worker)]);
+  const { ctx, owner: reader, base, reserve } = await setupRun(t, "coverage", project);
+  const bind = async (name: string) => {
+    const { batch, command } = turnInput(await reserve(name), base.fence);
+    await session.bindBatch(ctx, commandForBatch(command), batch, channelRules, digest("objective"));
+    return command;
+  };
+  const empty = await bind("empty");
+  await session.commitTurn(ctx, empty, completion(empty), channelRules);
+  assert.equal(await coverage(reader, empty), 0);
+
+  const fact = (eventId: string): LedgerEntry => ({
+    ...observation,
+    eventId,
+    body: { variant: "fact", statement: eventId, factType: "saved", subjectId: "same", evidence: [] },
+  });
+  const append = (id: string) =>
+    recordActivity(ctx, { ...activity, workflowId: id }, async ({ labelCursor }) => ({
+      result: id,
+      entries: [{ ...fact(id), labelCursor: await labelCursor() }],
+    }));
+  const command = await bind("facts");
+  await append("before");
+  const prepared = { ...completion(command), entries: [fact("before"), fact("during")] };
+  const commit = () => session.commitTurn(ctx, command, prepared, channelRules);
+  const stored = await commit();
+  assert.equal(await coverage(reader, command), 2);
+  await append("after");
+  assert.deepEqual(await commit(), stored);
+  const position = await coverage(reader, command);
+  assert.equal(position, 2);
+  assert.deepEqual(
+    (await readLedger(ctx, position, 10)).map((row) => row.eventId),
+    ["after"],
+  );
+});
+
 // A sealed completion can be adopted before replacement provisioning. A different seal cannot be substituted.
 test("a sealed checkpoint survives attempt replacement without a second launch", async (t) => {
   const { ctx, owner, reserve, base, bump, data, request } = await setupRun(t, "sealed");
@@ -4856,7 +5190,9 @@ test("a sealed checkpoint survives attempt replacement without a second launch",
   await owner.query("select public.raise_labels($1)", [
     JSON.stringify({ kind: "run", id: fence.runId, labels: marked, source: "source" }),
   ]);
+  const positions = await listPositions(ctx);
   const stored = await session.commitTurn(ctx, adopted, prepared, channelRules);
+  assert.equal(await coverage(owner, adopted), positions.at(-1));
   assert.deepEqual(await session.readChangeSummary(ctx, request.itemId, summary.headRevision), summary);
   assert.deepEqual(stored.committedFence, fence);
   assert.deepEqual(stored.labels, marked);

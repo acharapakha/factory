@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import {
   appendFileSync,
@@ -63,7 +63,7 @@ const program = join(root, "claude");
 writeFileSync(program, "#!/bin/sh\necho '2.0.0 (Claude Code)'\n", { mode: 0o755 });
 
 const accountFile = join(root, "account");
-writeFileSync(accountFile, "owner@example.invalid\n", { mode: 0o600 });
+writeFileSync(accountFile, "claude: first@example.invalid\ncodex: owner@example.invalid\n", { mode: 0o600 });
 
 /** The real command with a stand-in for GitHub, and for Temporal unless it runs. One of them can fail or wait. */
 const command = `
@@ -125,7 +125,7 @@ interface Conditions {
   wait?: "copy" | "namespace";
   /** Why the ticket tracker can't be used. */
   tracker?: string;
-  /** Where the copied repository names the address of the Claude account. */
+  /** Where the copied repository names the second account address. */
   holds?: "author" | "file";
   env?: Record<string, string>;
 }
@@ -315,6 +315,38 @@ test("a second run changes nothing, and only the project's own services can read
   await operator.query("rollback");
   assert.deepEqual(seen, [{ project_id: second.projectId }]);
   assert.deepEqual(readdirSync(join(data, "sources", second.projectId)), ["repo"]);
+});
+
+// Why: a valid ID can still name no project. The runner needs answers for every project before the API says it is ready.
+test("the API names a missing runner project at startup", async () => {
+  const known = project("runner");
+  await known.run();
+  const missing = crypto.randomUUID();
+  const cwd = new URL("../", import.meta.url);
+  const scanner = execFileSync(process.execPath, ["../../packages/platform/scan/scripts/fetch-gitleaks.ts"], { cwd });
+  for (const name of ["runner", "postgres"]) mkdirSync(join(root, name), { mode: 0o700 });
+  writeFileSync(join(root, "runner/key"), "k".repeat(43), { mode: 0o600 });
+  writeFileSync(join(root, "postgres/factory_app"), password, { mode: 0o600 });
+  const api = spawn(process.execPath, ["src/main.ts"], {
+    cwd,
+    env: {
+      ...environment(),
+      FACTORY_SECRETS_ROOT: root,
+      FACTORY_SCANNER: scanner.toString().trim(),
+      FACTORY_API_PORT: "0",
+      FACTORY_RUNNER_PORT: "0",
+      FACTORY_PROJECTS: `${known.projectId},${missing}`,
+    },
+    timeout: 30_000,
+  });
+  let message = "";
+  api.stderr.on("data", (chunk) => {
+    message += String(chunk);
+  });
+  api.stdout.once("data", () => api.kill());
+  const [code] = await once(api, "close");
+  assert.equal(code, 1, message);
+  assert.ok(message.includes(missing), message);
 });
 
 // A half-made project must stay closed, say which step is missing and be finished by the same command.
@@ -577,15 +609,14 @@ test("the tracker is asked before the project opens, and a typo can be repaired 
 });
 
 // Why: an agent that is shown the address loses its ticket for good, and `git log` alone would show it to every agent.
-test("a repository that names the address of the Claude account is refused before the project opens", async () => {
-  for (const holds of ["author", "file"] as const) {
+for (const holds of ["author", "file"] as const)
+  test(`setup refuses the second account address in a repository's ${holds}`, async () => {
     const { projectId, refused } = project(`names-${holds}`);
     const text = await refused({ holds });
-    assert.match(text, /address of your Claude account appears in this repository.*isn't open yet/);
+    assert.match(text, /provider account address appears in this repository.*isn't open yet/);
     assert.doesNotMatch(text, /owner@example/i);
     assert.equal(await lifecycle(projectId), 5);
-  }
-});
+  });
 
 // Why: a project could never get other settings or another work type after its first ticket.
 test("a project takes a changed file once its tickets have ended, but keeps its repository", async (t) => {

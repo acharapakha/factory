@@ -139,11 +139,12 @@ function checkRunnableWorkType({ definition, stageBindings }: WorkTypePackEntry)
   return ok(bindings);
 }
 
+const TICKET_TYPES = ["ticket_without_validation", "ticket_with_review"];
+
 /** The project file sets the minimum. Each supported ticket type has its own selection rule. */
 export function chooseWorkType(projectWorkType: string, workTypes: readonly WorkTypePackEntry[], requested?: string) {
   const typeId = requested ?? projectWorkType;
-  const supported = ["ticket_without_validation", "ticket_with_review"];
-  if (!supported.includes(projectWorkType) || !supported.includes(typeId)) return err("unsupported_work_type");
+  if (!TICKET_TYPES.includes(projectWorkType) || !TICKET_TYPES.includes(typeId)) return err("unsupported_work_type");
   const [chosen, ...others] = workTypes.filter(({ definition }) => definition.typeId === typeId);
   if (!chosen || others.length > 0 || !validWorkTypeEntry(chosen)) return err("invalid_work_type");
   if (projectWorkType === "ticket_with_review" && typeId === "ticket_without_validation") return err("review_weakened");
@@ -247,6 +248,7 @@ export async function selectReadyTicket({ reader, project, workType, local }: Re
   const { projectId, connectorInstanceId, allowedTeamIds } = project;
   if (!validateId(connectorInstanceId) || reader.instanceId !== connectorInstanceId) return err("invalid_source");
   if (!allowedTeamIds.length || !allowedTeamIds.every(validateId)) return err("outside_project");
+  if (!TICKET_TYPES.includes(project.workType)) return err("unsupported_work_type");
   const read = await readCandidates(reader, true);
   if (!read.ok) return read;
   const { ordered, complete } = read.value;
@@ -273,6 +275,7 @@ export async function selectReadyTicket({ reader, project, workType, local }: Re
     if (
       !issue ||
       issue.archived ||
+      issue.sourceRevision !== candidate.sourceRevision ||
       issues.size !== refs.size ||
       result.value.some(
         (fact) =>

@@ -51,6 +51,7 @@ const REASONS = [
   "no_change_summary",
   "run_needs_another_provider",
   "protected_value_shown",
+  "journal_unread",
   "run_end_unproven",
   "stage_assessment_escalated",
   "route_needs_a_choice",

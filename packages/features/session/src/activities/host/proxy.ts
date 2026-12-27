@@ -1,7 +1,8 @@
 import { isIPv4 } from "node:net";
+import { resolve } from "node:path";
 import type { NetworkHandle } from "@acharapakha/factory-ports/container-runtime";
 import type { SessionHostOptions } from "./bindings.ts";
-import { hash, read, replace, requireHost, take } from "./private.ts";
+import { hash, Refusal, read, replace, requireHost, take } from "./private.ts";
 
 type Entry = { tokenSha256: string; proxyAddress: string; hosts: readonly string[] };
 function entry(value: unknown): value is Entry {
@@ -20,26 +21,68 @@ function entry(value: unknown): value is Entry {
     value.hosts.every((h) => typeof h === "string")
   );
 }
-// One worker writes this file. Keep the entries for its other networks.
+
+interface Writer {
+  tail: Promise<void>;
+  revoked: Set<string>;
+  stopped: boolean;
+}
+const writers = new Map<string, Writer>();
+const stopped = "proxy_writer_stopped";
+
+/** A timed-out rename may still complete. Only a new runner can safely resume writes to this file. */
+async function inTurn(writer: Writer, host: SessionHostOptions, update: () => Promise<void>) {
+  const late = Promise.withResolvers<never>();
+  const timer = setTimeout(() => {
+    writer.stopped = true;
+    late.reject(new Refusal(stopped));
+  }, 10_000);
+  try {
+    requireHost(!writer.stopped, stopped);
+    await Promise.race([update(), late.promise]);
+  } finally {
+    clearTimeout(timer);
+    if (writer.stopped)
+      host.report(stopped, "Check the disk that holds the proxy settings, then stop the factory and start it again.");
+  }
+}
+
+// Several hosts in this process may share one proxy settings file. Serialize the entire read-modify-replace.
 export async function publish(host: SessionHostOptions, key: string, add?: Entry) {
-  const file = host.proxy?.settingsFile;
-  requireHost(file, "proxy_missing");
-  const raw = await read(file);
-  const data: unknown = raw === undefined ? { version: 1, runs: [] } : JSON.parse(raw);
-  requireHost(
-    data &&
-      typeof data === "object" &&
-      Object.keys(data).length === 2 &&
-      "version" in data &&
-      data.version === 1 &&
-      "runs" in data &&
-      Array.isArray(data.runs) &&
-      data.runs.every(entry),
-    "proxy_settings_invalid",
+  requireHost(host.proxy?.settingsFile, "proxy_missing");
+  const file = resolve(host.proxy.settingsFile);
+  const writer = writers.get(file) ?? { tail: Promise.resolve(), revoked: new Set<string>(), stopped: false };
+  writers.set(file, writer);
+  const next = writer.tail.then(() =>
+    inTurn(writer, host, async () => {
+      // Keep failed revocations until a successful replacement removes them, even on another project's attach.
+      if (!add) writer.revoked.add(key);
+      const raw = await read(file);
+      const data: unknown = raw === undefined ? { version: 1, runs: [] } : JSON.parse(raw);
+      requireHost(
+        data &&
+          typeof data === "object" &&
+          Object.keys(data).length === 2 &&
+          "version" in data &&
+          data.version === 1 &&
+          "runs" in data &&
+          Array.isArray(data.runs) &&
+          data.runs.every(entry),
+        "proxy_settings_invalid",
+      );
+      const runs = data.runs.filter((run) => run.tokenSha256 !== key && !writer.revoked.has(run.tokenSha256));
+      if (add) runs.push(add);
+      requireHost(!writer.stopped, stopped);
+      await replace(file, JSON.stringify({ version: 1, runs }), 0o644);
+      writer.revoked.clear();
+    }),
   );
-  const runs = data.runs.filter((run) => run.tokenSha256 !== key);
-  if (add) runs.push(add);
-  await replace(file, JSON.stringify({ version: 1, runs }), 0o644);
+  const release = () => {
+    if (writer.tail === settled && !writer.stopped && !writer.revoked.size) writers.delete(file);
+  };
+  const settled = next.then(release, release);
+  writer.tail = settled;
+  return next;
 }
 export async function attach(
   host: SessionHostOptions,

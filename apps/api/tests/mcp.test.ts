@@ -41,12 +41,44 @@ test("the service stops and names the setting its tool server or its runner addr
       { FACTORY_MCP_PORT: undefined, FACTORY_SECRETS_ROOT: "/missing", PGHOST: "x" },
       "The database credential is not available in FACTORY_SECRETS_ROOT/postgres/factory_app",
     ],
-    [{ FACTORY_MCP_PORT: undefined, FACTORY_RUNNER_PORT: "0" }, "FACTORY_PROJECTS must name the runner's one project"],
+    [{ FACTORY_MCP_PORT: undefined, FACTORY_RUNNER_PORT: "0" }, "FACTORY_PROJECTS must name at least one project"],
+    [
+      {
+        FACTORY_MCP_PORT: undefined,
+        FACTORY_RUNNER_PORT: "0",
+        FACTORY_PROJECTS: "11111111-aaaa-4111-8111-111111111111,p-2",
+      },
+      "FACTORY_PROJECTS names an invalid projectId",
+    ],
+    [
+      {
+        FACTORY_MCP_PORT: undefined,
+        FACTORY_RUNNER_PORT: "0",
+        FACTORY_PROJECTS: "11111111-aaaa-4111-8111-111111111111,",
+      },
+      "FACTORY_PROJECTS names an invalid projectId",
+    ],
+    [
+      {
+        FACTORY_MCP_PORT: undefined,
+        FACTORY_RUNNER_PORT: "0",
+        FACTORY_PROJECTS: "11111111-aaaa-4111-8111-111111111111, 11111111-aaaa-4111-8111-111111111111",
+      },
+      "FACTORY_PROJECTS names a project more than once",
+    ],
     [
       {
         FACTORY_MCP_PORT: undefined,
         FACTORY_RUNNER_PORT: "0",
         FACTORY_PROJECTS: "11111111-aaaa-4111-8111-111111111111",
+      },
+      "FACTORY_SECRETS_ROOT/runner/key is not available",
+    ],
+    [
+      {
+        FACTORY_MCP_PORT: undefined,
+        FACTORY_RUNNER_PORT: "0",
+        FACTORY_PROJECTS: "11111111-aaaa-4111-8111-111111111111, 22222222-bbbb-4222-8222-222222222222",
       },
       "FACTORY_SECRETS_ROOT/runner/key is not available",
     ],
@@ -87,6 +119,34 @@ test("startup names unusable scan settings without printing their values", (t) =
   }
   writeFileSync(key, "tiny");
   assert.match(String(start(env)[2]), /runner\/key.*at least 8 bytes/);
+});
+
+// Why: one short address in a longer file would cause every tool call to fail its exact scan.
+test("the tool server checks each provider address before opening the database", (t) => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "factory-accounts-")));
+  t.after(() => rmSync(root, { recursive: true }));
+  for (const name of ["runner", "postgres"]) mkdirSync(join(root, name), { mode: 0o700 });
+  writeFileSync(join(root, "postgres/factory_app"), "password", { mode: 0o600 });
+  const file = join(root, "runner/account");
+  writeFileSync(file, "claude: one@example.invalid\ncodex: two@example.invalid\n", { mode: 0o600 });
+  writeFileSync(join(root, "runner/key"), "synthetic-runner-key", { mode: 0o600 });
+  const env = {
+    FACTORY_SECRETS_ROOT: root,
+    FACTORY_ACCOUNT_FILE: file,
+    FACTORY_INSTANCE_ID: "local",
+    FACTORY_MCP_PORT: "0",
+    PGPORT: "1",
+    FACTORY_SCANNER: execFileSync(process.execPath, ["../../packages/platform/scan/scripts/fetch-gitleaks.ts"], {
+      cwd: new URL("../", import.meta.url),
+      encoding: "utf8",
+    }).trim(),
+  };
+  assert.match(String(start(env)[2]), /The database .*not ready/);
+  writeFileSync(file, "claude: one@example.invalid\ncodex: a@b.co");
+  const [status, out, said] = start(env);
+  assert.deepEqual([status, out], [1, ""]);
+  assert.match(String(said), /FACTORY_ACCOUNT_FILE .*at least 8 bytes/);
+  assert.doesNotMatch(String(said), /@/);
 });
 
 // Why: without its database the service would refuse the owner's every command, and nobody would know why.

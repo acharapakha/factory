@@ -108,6 +108,7 @@ describe("recordings of the real program", () => {
       inputTokens: 6742,
       outputTokens: 39,
       cachedTokens: 4346,
+      cacheWriteTokens: 2392,
       quality: "exact",
     });
     const firstQuota = first[5];
@@ -153,8 +154,8 @@ describe("recordings of the real program", () => {
     const second = await read(await fake.runtime.resume(fake.runtime.sessionRef(started.nativeSessionId), spec));
     const usage = [...first, ...second].filter((event) => event.type === "usage");
     assert.deepEqual(usage, [
-      { type: "usage", inputTokens: 18, outputTokens: 12, cachedTokens: 9, quality: "exact" },
-      { type: "usage", inputTokens: 72, outputTokens: 48, cachedTokens: 36, quality: "exact" },
+      { type: "usage", inputTokens: 18, outputTokens: 12, cachedTokens: 9, cacheWriteTokens: 6, quality: "exact" },
+      { type: "usage", inputTokens: 72, outputTokens: 48, cachedTokens: 36, cacheWriteTokens: 24, quality: "exact" },
     ]);
   });
 
@@ -271,6 +272,7 @@ describe("a result decides only what it says", () => {
         type: "usage",
         inputTokens: 6,
         cachedTokens: 2,
+        cacheWriteTokens: 0,
         outputTokens: 0,
         quality: "exact",
       },
@@ -278,11 +280,20 @@ describe("a result decides only what it says", () => {
   });
 
   // Why: a count that is left out must not look like zero, or the sum looks whole and is too small.
+  test("a failed result can report cache writes without a complete input total", async () => {
+    const usage = { input_tokens: 0, cache_creation_input_tokens: 2, output_tokens: 0 };
+    const events = await play({ scenario: "result_override", result: { is_error: true, usage } });
+    assert.deepEqual(events.slice(-2), [
+      { type: "usage", cacheWriteTokens: 2, outputTokens: 0, quality: "exact" },
+      { type: "error", errorClass: "transient", detail: "turn_failed" },
+    ]);
+  });
+
   test("a missing count is missing in the usage as well", async () => {
     const counts = { input_tokens: 1, cache_creation_input_tokens: 2, cache_read_input_tokens: 3, output_tokens: 4 };
     for (const [name, left] of [
       ["cache_creation_input_tokens", { cachedTokens: 3, outputTokens: 4 }],
-      ["cache_read_input_tokens", { outputTokens: 4 }],
+      ["cache_read_input_tokens", { cacheWriteTokens: 2, outputTokens: 4 }],
     ] as const) {
       const usage = { ...counts, [name]: undefined };
       const events = await play({ scenario: "result_override", result: { usage } });
@@ -568,14 +579,16 @@ describe("quota observations", () => {
 
   // Why: a bad timestamp from the provider must neither fail the turn as an unknown frame nor put an invalid or
   // stale rolled-over date on the wire.
-  test("malformed reset dates are omitted and clear an earlier reset on the same window", async () => {
+  test("malformed reset dates are omitted and clear an earlier reset on the same window", async (t) => {
+    // Keep dates that Date.parse rolls into March inside the allowed wait, so the age check can't hide a bad parse.
+    t.mock.timers.setTime(Date.parse("2100-02-28T00:00:00Z"));
     const events = await play(
       quotaTurn([
-        rateLimit({ status: "allowed", rateLimitType: "five_hour", resetsAt: 4_102_430_400 }),
-        rateLimit({ status: "allowed_warning", rateLimitType: "five_hour", resetsAt: "2026-02-30T10:00:00Z" }),
-        rateLimit({ status: "allowed", rateLimitType: "seven_day", resetsAt: "2026-02-29T10:00:00Z" }),
-        rateLimit({ status: "allowed", rateLimitType: "seven_day_opus", resetsAt: "2026-12-26T16:00:00" }),
-        rateLimit({ status: "allowed", rateLimitType: "seven_day_sonnet", resetsAt: "2026-12-26T16:00:00+25:00" }),
+        rateLimit({ status: "allowed", rateLimitType: "five_hour", resetsAt: "2100-02-28T04:00:00Z" }),
+        rateLimit({ status: "allowed_warning", rateLimitType: "five_hour", resetsAt: "2100-02-30T10:00:00Z" }),
+        rateLimit({ status: "allowed", rateLimitType: "seven_day", resetsAt: "2100-02-29T10:00:00Z" }),
+        rateLimit({ status: "allowed", rateLimitType: "seven_day_opus", resetsAt: "2100-03-01T16:00:00" }),
+        rateLimit({ status: "allowed", rateLimitType: "seven_day_sonnet", resetsAt: "2100-03-01T16:00:00+25:00" }),
         rateLimit({ status: "allowed", rateLimitType: "overage", resetsAt: -60 }),
       ]),
     );
@@ -691,7 +704,7 @@ describe("quota observations", () => {
       quotaTurn(
         [
           rateLimit({ status: "rejected", rateLimitType: "five_hour", resetsAt: 4_102_430_400 }),
-          rateLimit({ status: "rejected", rateLimitType: "seven_day", resetsAt: "2026-02-30T10:00:00Z" }),
+          rateLimit({ status: "rejected", rateLimitType: "seven_day", resetsAt: "2099-12-31T24:00:00Z" }),
         ],
         { is_error: true, api_error_status: 429 },
         1,
@@ -865,6 +878,7 @@ describe("the run folder", () => {
       [async () => "short", "run_token_invalid"],
       [async () => `$HOME${TOKEN}`, "run_token_invalid"],
       [() => Promise.reject(new Error("no token for /private/run")), "runtime_failed"],
+      [() => Promise.reject(new RuntimeFault("fatal", "run_ended")), "run_ended"],
     ];
     for (const [runToken, detail] of answers) {
       const runtime: ClaudeRuntime = fake.open({ runToken });
@@ -874,6 +888,25 @@ describe("the run folder", () => {
       assert.deepEqual(events, [{ type: "error", errorClass: "fatal", detail }]);
     }
   });
+});
+
+// Even a silent block still belongs between initialization and the result.
+test("an empty text after the result is out of order", async () => {
+  const empty = {
+    type: "assistant",
+    parent_tool_use_id: null,
+    session_id: "{{session}}",
+    message: { content: [{ type: "text", text: "" }] },
+  };
+  const last = (await play({ scenario: "result_override", afterResult: [empty] })).at(-1);
+  assert.deepEqual(last, { type: "error", errorClass: "adapter_incompatible", detail: "frame_after_result" });
+});
+
+// Why: an answer may begin with an empty part. It says nothing, and is no sign of a changed program.
+test("an empty text gives no event and doesn't end the turn", async () => {
+  const events = await play({ scenario: "deceptive_text", text: "" });
+  assert.equal(events.at(-1)?.type, "turn.completed");
+  assert.ok(!events.some((event) => event.type === "assistant.text"));
 });
 
 describe("resume", () => {

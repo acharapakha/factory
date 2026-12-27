@@ -31,7 +31,9 @@ async function setup(t: TestContext, settings: (projectId: string) => Readonly<R
   for (const folder of ["postgres", "runner"]) mkdirSync(join(home, folder), { mode: 0o700 });
   writeFileSync(join(home, "postgres/factory_app"), project.options.password.revealText(), { mode: 0o600 });
   writeFileSync(join(home, "runner/key"), "synthetic-runner-key", { mode: 0o600 });
-  writeFileSync(join(home, "account"), "owner@example.invalid", { mode: 0o600 });
+  writeFileSync(join(home, "account"), "claude: owner@example.invalid\ncodex: other@example.invalid\n", {
+    mode: 0o600,
+  });
   const env = {
     ...process.env,
     FACTORY_API_PORT: "0",
@@ -179,7 +181,12 @@ test("commands with protected values or secret patterns leave no receipt without
   const refusal = await factory("cancel", itemId, "Fix double encoding like %252520 in query string");
   assert.match(refusal.output, /Remove credentials.*encoding/);
   assert.doesNotMatch(refusal.output, /252520/);
-  for (const reason of ["owner@example.invalid", "synthetic-runner-key", `ya29.${"x".repeat(32)}`]) {
+  for (const reason of [
+    "owner@example.invalid",
+    "OTHER@Example.invalid",
+    "synthetic-runner-key",
+    `ya29.${"x".repeat(32)}`,
+  ]) {
     await assert.rejects(
       cancel(reason),
       (error) =>

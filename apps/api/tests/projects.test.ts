@@ -70,7 +70,7 @@ test("setup refuses an effort that Claude doesn't have before it reads or change
   const { root, env, token } = loggedIn(t);
   const file = join(root, "project.yaml");
   writeFileSync(file, example().replace(/effort: .*/, "effort: bogus"));
-  const said = command(["setup", file], {
+  const settings = {
     ...env,
     FACTORY_TOKEN: token,
     FACTORY_DATA_ROOT: root,
@@ -80,8 +80,11 @@ test("setup refuses an effort that Claude doesn't have before it reads or change
     FACTORY_HOST_ID: "mac",
     FACTORY_INSTANCE_ID: "local",
     FACTORY_WORKFLOW_BUILD: "build-1",
-  });
-  assert.equal(said, "The profile ID, its model or its effort isn't valid.");
+  };
+  assert.equal(command(["setup", file], settings), "The profile ID, its model or its effort isn't valid.");
+  // Unsupported profiles take precedence even over a bad primary effort.
+  writeFileSync(file, second.replace("effort: high", "effort: bogus").replace("provider: codex", "provider: hidden"));
+  assert.match(command(["setup", file], settings), unsupported);
 });
 
 // Why: a wrong ID was found only at the first ticket, or after minutes of starting, and the file couldn't be repaired.
@@ -100,6 +103,12 @@ test("a project file is checked by itself, before anything starts", (t) => {
     });
   };
   assert.deepEqual([check(text).status, check(text).stderr], [0, ""]);
+  // A file that already worked may have a fixed 64-character ID and no binding choices.
+  const legacy = review.replace("profileId: main", `profileId: ${"a".repeat(64)}`);
+  for (const map of ["{}", "{ lead: { chain: [] } }", "{ validator: { chain: [], distinct_provider_from: lead } }"]) {
+    const { status, stderr } = check(`${legacy}\n  "project.bindings.{role}": ${map}`);
+    assert.equal(status, 0, stderr);
+  }
   for (const [from, to, said] of [
     ["0b1c:example", "0b1c", /linear:agent:<organization ID>:<organization name>/],
     ["github:gh:github.com:octo", "github:octo", /codeHostInstanceId github:gh:<hostname>:<account>/],
@@ -120,3 +129,31 @@ test("a project file is checked by itself, before anything starts", (t) => {
     assert.match(stderr, said);
   }
 });
+
+// Why: the offline check must explain what to fix before setup reaches the host.
+const review = example().replace("ticket_without_validation", "ticket_with_review");
+const line = review.split("\n").length + 1;
+const second = `${review}
+profiles:
+  second: { provider: codex, model: test, effort: high, modelClass: review }`;
+const unsupported = new RegExp(`^Project file, line ${line}: .*additional profiles.*role bindings`);
+const invalid = /model or its effort isn't valid/;
+for (const [name, text, reason] of [
+  ["primary model", review.replace(/^model: .*/m, "model: NOT_A_MODEL"), invalid],
+  ["primary effort", review.replace("effort: high", "effort: turbo"), invalid],
+  ["additional profile without bindings", second, unsupported],
+  ["incomplete role bindings", `${review}\n  "project.bindings.{role}": { lead: { chain: [main] } }`, unsupported],
+  [
+    "generated review name",
+    second.replace("second:", "main-review:"),
+    new RegExp(`^Project file, line ${line + 1}: .*taken by the generated review profile`),
+  ],
+] as const) {
+  test(`project check explains a refused ${name}`, (t) => {
+    const folder = mkdtempSync(join(tmpdir(), "project-check-"));
+    t.after(() => rmSync(folder, { recursive: true }));
+    const file = join(folder, "project.yaml");
+    writeFileSync(file, text);
+    assert.match(command(["check", file]), reason);
+  });
+}

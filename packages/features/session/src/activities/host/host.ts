@@ -20,7 +20,7 @@ import { finish, keepMirror } from "./finish.ts";
 import { journal, readJournal } from "./journal.ts";
 import { removeMirrors } from "./mirrors.ts";
 import { type Prepared, prepare } from "./prepare.ts";
-import { hash, privateParent, requireHost } from "./private.ts";
+import { hash, privateParent, Refusal, requireHost } from "./private.ts";
 import { checks } from "./probe.ts";
 import { attemptUsage, recoverUsage } from "./used.ts";
 
@@ -145,7 +145,7 @@ export async function createSessionHost(options: SessionHostOptions) {
           : []),
       ]);
       interrupted(signal);
-      await p.bound(fence);
+      await p.bound(fence, signal);
       const previous = await sealed();
       if (previous) return previous;
       const stored = await host.readTurn(structuredClone(request));
@@ -154,7 +154,7 @@ export async function createSessionHost(options: SessionHostOptions) {
       requireHost(text, "turn_content_mismatch");
       await record.write("started");
       started = true;
-      await p.bound(fence);
+      await p.bound(fence, signal);
       if (p.resources.state === "binding_token") p.resources.move("bound");
       p.resources.move("start");
       const usage = attemptUsage(host, request, record.journalId, send);
@@ -210,20 +210,31 @@ export async function createSessionHost(options: SessionHostOptions) {
       // Only a stop asks under the turn's own attempt. The activity's cancel comes with a heartbeat, so it can be late.
       if (active?.receipt.runId === runId && fence.attemptId === originalAttemptId && isCurrent(active.receipt, fence))
         executing?.abort();
+      // A broken seal or a different binding won't improve when the host comes back.
+      async function read() {
+        try {
+          return await readJournal(host, request);
+        } catch (error) {
+          if (
+            error instanceof Refusal &&
+            ["attempt_superseded", "journal_scope", "journal_invalid", "journal_conflict"].includes(error.message)
+          )
+            throw failure(error.message);
+          return undefined;
+        }
+      }
       // A sealed journal never changes again, so nobody has to wait until the turn is cleared away.
       async function sealed() {
-        const found = await readJournal(host, request).catch(() => undefined);
+        const found = await read();
         return found?.variant === "found" && found.phase !== "started" ? found : undefined;
       }
       const running = recorded;
       const found = (await sealed()) ?? (running && (await running.then(sealed)));
       if (found) return found;
       return serial(async () => {
-        try {
-          return await readJournal(host, request);
-        } catch {
-          throw failure("journal_unavailable");
-        }
+        const result = await read();
+        if (!result) throw failure("journal_unavailable");
+        return result;
       });
     }),
     implementActivity("session.teardown.v1", async (request) => {

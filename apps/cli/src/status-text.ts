@@ -1,5 +1,5 @@
 import type { Client } from "./commands.ts";
-import { commandLine } from "./program.ts";
+import { commandLine, missingWorkflowCommand } from "./program.ts";
 import { reasonText } from "./reason-text.ts";
 import { type Review, reviewLines } from "./review-text.ts";
 import type { Returns } from "./send-back.ts";
@@ -34,7 +34,7 @@ interface Facts {
   readonly project: string | undefined;
 }
 /** What happens now, and what comes next or who has to act. */
-type Told = readonly [now: string, next: string];
+type Told = readonly [now: string, next: string, cancel?: string];
 
 const minute = (instant: string) => `${new Date(instant).toISOString().slice(0, 16).replace("T", " ")} UTC`;
 
@@ -87,7 +87,7 @@ const isMerged = ({ pullRequest }: Partial<Progress>) =>
   pullRequest?.variant === "known" && pullRequest.mergeRevision !== undefined;
 
 /** What the item waits for outside the factory's own work. Undefined when nothing of that is recorded. */
-function waitTold({ reason: { ciWaitUntil }, progress, project, work }: Facts, nobody: string): Told | undefined {
+function waitTold({ reason: { ciWaitUntil }, progress }: Facts, nobody: string): Told | undefined {
   const { waitsFor, pullRequest } = progress;
   const until = ciWaitUntil === undefined ? "" : ` until ${minute(ciWaitUntil)}`;
   const inTime = ciWaitUntil === undefined ? "in time" : `by ${minute(ciWaitUntil)}`;
@@ -100,7 +100,8 @@ function waitTold({ reason: { ciWaitUntil }, progress, project, work }: Facts, n
       if (failed)
         return [
           `A check on the pull request failed${failed.length ? `: ${failed.join(", ")}` : ""}.`,
-          `somebody has to run the failed check again at the code host. The factory waits${until} for a new run to begin. Without one, nothing is merged and the item ends. The change is merged when all checks are green.\n  End the item now: ${commandLine(project, "cancel", work.itemId)}`,
+          `somebody has to run the failed check again at the code host. The factory waits${until} for a new run to begin. Without one, nothing is merged and the item ends. The change is merged when all checks are green.`,
+          "End the item now",
         ];
       return [
         `Waiting for the checks on the pull request.${waitsFor.reason === undefined ? "" : ` ${missingCheck(waitsFor.reason)}`}`,
@@ -187,7 +188,8 @@ function agentTold({ work: { tasks, itemId }, project }: Facts, stageId: string,
     case "stopped":
       return [
         `The agent's run on ${work} was stopped. It doesn't go on by itself.`,
-        `somebody has to let it go on or end the item. If the agent hadn't finished this step, it starts the step again and its work so far is lost.\n  Let it go on: ${commandLine(project, "resume", itemId)}\n  End the item now: ${commandLine(project, "cancel", itemId)}`,
+        `somebody has to let it go on or end the item. If the agent hadn't finished this step, it starts the step again and its work so far is lost.\n  Let it go on: ${commandLine(project, "resume", itemId)}`,
+        "End the item now",
       ];
     case "cancelled":
     case "failed":
@@ -226,7 +228,7 @@ function runningTold(facts: Facts, nobody: string): Told {
 
 /** A worker that is off records nothing. After this long it is more likely off than busy. */
 const BEGINS_WITHIN_MS = 5 * 60_000;
-function beginning({ work, project }: Facts, nobody: string): Told {
+function beginning({ work }: Facts, nobody: string): Told {
   const { lastTransitionAt: at } = work;
   const waiting = "The ticket is accepted. The work on it has not begun yet.";
   if (at === undefined || Date.now() - Date.parse(at) < BEGINS_WITHIN_MS)
@@ -234,7 +236,8 @@ function beginning({ work, project }: Facts, nobody: string): Told {
   if (work.status === "received")
     return [
       "The ticket is accepted. No progress is recorded.",
-      `check that the factory's worker runs. The factory may have stopped trying to start the item. If the workflow is missing and the start was never confirmed, cancel can end the item seven days after the last start attempt.\n  Request cancellation: ${commandLine(project, "cancel", work.itemId)}`,
+      "check that the factory's worker runs. The factory may have stopped trying to start the item. If the workflow is missing, check the server and namespace before deciding whether to end the item.",
+      "Request cancellation",
     ];
   return [
     waiting,
@@ -280,6 +283,8 @@ function endTold({ work, reason: { endReason }, progress }: Facts): Told | undef
     // An item closes only after it was delivered.
     case "delivered":
     case "closed":
+      if (endReason?.split(":")[0] === "workflow_end_unproven")
+        return [`Delivered. ${reasonText(endReason)}`, "the factory has stopped watching this item."];
       return [
         // Only a recorded merge proves one.
         `Delivered.${isMerged(progress) ? " The change is merged." : ""}`,
@@ -343,18 +348,30 @@ export function endWord({ status }: Work): string | undefined {
 /** What the owner reads. The first line says what happens now, and the second what comes next or who has to act. */
 export function workText(facts: Facts): string {
   const { work, progress, review } = facts;
-  const end = endTold(facts);
-  const [now, next] = end ?? openTold(facts);
+  const missing = progress.waitsFor?.kind === "workflow_missing";
+  const end = missing ? undefined : endTold(facts);
+  const [now, next, offer] = missing
+    ? ([reasonText("workflow_missing"), "only if you accept this risk, run this in the factory's repository."] as const)
+    : (end ?? openTold(facts));
+  const cancel =
+    !missing && !end && work.status !== "stopping" && !isMerged(progress) && work.revision !== undefined
+      ? commandLine(facts.project, "cancel", work.itemId, "--revision", work.revision)
+      : undefined;
   // Since when an approval waits is said with it. A pause and a new end of a wait are changes, too, so no step is named.
   const at = !end && facts.approvals?.length ? undefined : work.lastTransitionAt;
   return [
     now,
     `Next: ${next}`,
+    ...(missing && work.revision !== undefined
+      ? [missingWorkflowCommand(work.projectId, work.itemId, work.revision)]
+      : []),
+    ...(offer && cancel ? [`  ${offer}: ${cancel}`] : []),
     ...(end ? [] : approvalLines(facts)),
     ...reviewLines(review),
     ...(at === undefined ? [] : [`${end ? "Ended" : "Last change"}: ${minute(at)}, ${age(at)} ago`]),
     ...(facts.usage ? usageLines(facts.usage) : []),
     ...pullRequestLines(progress, end !== undefined),
+    ...(cancel && !offer ? [`Request cancellation: ${cancel}`] : []),
     `Item: ${work.itemId}`,
   ].join("\n");
 }

@@ -45,6 +45,9 @@ struct ItemPage: View {
     TitledCard(title: "Now", tone: status.attention.tone) {
       Words(status.now)
       if isFresh { Words("Next: \(status.next)") }
+      if let command = status.recoveryCommand {
+        Text(verbatim: command).factoryFont(.code).foregroundStyle(theme.textStrong).textSelection(.enabled)
+      }
       ForEach(item.approvals) { request in
         Button("Read the request") { desk.open(.approval(request.id)) }.buttonStyle(DeskButton(isMain: true))
       }

@@ -5,8 +5,11 @@ import type { AssemblyReceipt, Fence, ProvisionDisposition } from "@acharapakha/
 import { verifyLaunchContent } from "@acharapakha/factory-contracts/digest";
 import { isCurrent } from "@acharapakha/factory-domain/runs";
 import type { ContainerRuntimeResult } from "@acharapakha/factory-ports/container-runtime";
+import { RuntimeFault } from "@acharapakha/factory-ports/worker-runtime";
+import { validAddress } from "./accounts.ts";
 import type { SessionHostOptions } from "./bindings.ts";
 import { attemptPath, Resources } from "./cleanup.ts";
+import { interrupted, RuntimeLoss } from "./execute.ts";
 import { author, localSource, stageSkills } from "./materialize.ts";
 import { hash, privateParent, Refusal, read, requireHost, take } from "./private.ts";
 import type { checks } from "./probe.ts";
@@ -41,7 +44,7 @@ export async function prepare(
   requireHost(projectId === host.projectId && receipt.provider === "claude", "provider_unsupported");
   account(host.accountKind);
   requireHost(
-    typeof host.accountEmail === "string" && /^[^\s@]+@[^\s@]+$/.test(host.accountEmail),
+    Array.isArray(host.accountEmails) && host.accountEmails.length > 0 && host.accountEmails.every(validAddress),
     "account_email_required",
   );
   const binding = await host.readLaunch(structuredClone(receipt));
@@ -119,7 +122,7 @@ export async function prepare(
     const exposed = new AbortController();
     const values = (proxy: boolean) => ({
       provider: [],
-      accountEmail: Buffer.from(host.accountEmail),
+      accountEmails: host.accountEmails,
       rotated: [...sink.rotated(), ...(proxy && proxyToken ? [Buffer.from(proxyToken)] : [])],
       runToken: Buffer.from(token),
     });
@@ -146,6 +149,8 @@ export async function prepare(
       await serveWorkspaceTools({
         ...box,
         token,
+        ...(review &&
+          workspace && { review: { baseRevision: review.baseRevision, headRevision: workspace.baseRevision } }),
         scan: async (bytes) => {
           const reason = await scan(output, bytes);
           if (reason) await withhold(output, bytes, reason);
@@ -170,11 +175,14 @@ export async function prepare(
       tokenHash,
       nativeResume,
     } satisfies ProvisionDisposition;
-    async function bound(presented: Fence) {
+    async function bindingOf(presented: Fence) {
       requireHost(isCurrent(fence, presented), "attempt_superseded");
       const status = await host.binding({ projectId, fence: { ...fence }, assemblyDigest, tokenHash });
       requireHost(status === "bound", status === "attempt_superseded" ? "attempt_superseded" : "token_unbound");
-      requireHost(isDeepStrictEqual((await check.passed()).pins, pins), "material_change");
+    }
+    async function unchanged(signal: AbortSignal) {
+      signal.throwIfAborted();
+      requireHost(isDeepStrictEqual((await check.passed(signal)).pins, pins), "material_change");
     }
     return {
       resources,
@@ -187,12 +195,27 @@ export async function prepare(
       view,
       tools,
       exposed: exposed.signal,
-      bound,
+      async bound(presented: Fence, signal: AbortSignal) {
+        await bindingOf(presented);
+        try {
+          await unchanged(signal);
+        } catch (error) {
+          // A stopped version command gives no version. Only a cleanup failure outranks the stop.
+          if (error instanceof RuntimeFault && error.reason.endsWith("_left_behind"))
+            throw new RuntimeLoss(error.errorClass, error.reason);
+          interrupted(signal);
+          throw error;
+        }
+      },
       async runToken(presented: Fence, signal: AbortSignal) {
         requireHost(resources.state === "running" && !signal.aborted, "token_unbound");
-        await bound(presented);
-        requireHost(resources.state === "running" && !signal.aborted, "token_unbound");
-        return token;
+        await bindingOf(presented);
+        // Only the wait for the binding may be abandoned. The version process needs a stop and cleanup.
+        return async () => {
+          await unchanged(signal);
+          requireHost(resources.state === "running" && !signal.aborted, "token_unbound");
+          return token;
+        };
       },
     };
   } catch (error) {

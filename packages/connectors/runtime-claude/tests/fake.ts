@@ -12,6 +12,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { mock } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import {
   type ClaudeRuntime,
@@ -89,6 +90,8 @@ export interface Installed {
   /** Every start for a session, without those of the check. */
   launches(): readonly Launch[];
   allLaunches(): readonly Launch[];
+  /** Does `work` while no signal ends a process of the program, and then ends them. */
+  withoutSignals(work: () => Promise<void>): Promise<void>;
   /** Processes the program started and left running. */
   children(): readonly number[];
   dispose(): void;
@@ -118,7 +121,14 @@ export function install(): Installed {
   const control: Control = { version: "2.1.356", scenario: "completed", leaks: [] };
   const fake = join(import.meta.dirname, "fake-claude.ts");
   const writeProgram = (note: string) => {
-    writeFileSync(program, `#!/bin/sh\n# ${note}\nexec '${process.execPath}' '${fake}' '${file}' "$@"\n`);
+    // Check before Node can reuse the gate's descriptor. Dash itself reads the script on 10.
+    writeFileSync(
+      program,
+      `#!/bin/sh
+# ${note}
+[ ! -e /dev/fd/3 ] && [ ! -S /dev/fd/10 ] || exit 1
+exec '${process.execPath}' '${fake}' '${file}' "$@"\n`,
+    );
     chmodSync(program, 0o700);
   };
   const set = (change: Partial<Control>) => {
@@ -167,6 +177,21 @@ export function install(): Installed {
     },
     probe: async () => runtime.probe(await request()),
     launches: () => allLaunches().filter((launch) => !launch.checking),
+    withoutSignals: async (work) => {
+      const kill = process.kill.bind(process);
+      const deaf = mock.method(process, "kill", (pid: number, signal?: NodeJS.Signals | 0) =>
+        kill(pid, pid < 0 ? 0 : signal),
+      );
+      try {
+        await work();
+      } finally {
+        deaf.mock.restore();
+        const left = () =>
+          [...lines(`${file}.children`).map(Number), ...allLaunches().map(({ pid }) => pid)].filter(alive);
+        for (const pid of left()) kill(pid, "SIGKILL");
+        await until(() => left().length === 0, "the end of what stayed");
+      }
+    },
     children: () => lines(`${file}.children`).map(Number),
     spec: {
       project: projectId,

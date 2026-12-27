@@ -300,7 +300,7 @@ interface Props {
 }
 /** One item and its approval. The board says what still waits, and a request is shown only as long as it does. */
 export function ItemPage({ itemId, board, approvals: askedByKey, usage, fresh, now }: Props) {
-  const { card, step, mergedAs, open } = itemOf(board, itemId, now);
+  const { card, step, cancel, mergedAs, open } = itemOf(board, itemId, now);
   const { approvals, allApprovals, projectId } = board;
   const name = card?.ticket ?? itemId;
   const heading = useRef<HTMLHeadingElement>(null);
@@ -358,14 +358,16 @@ export function ItemPage({ itemId, board, approvals: askedByKey, usage, fresh, n
                 <Command command={commandFor(projectId, "resume", itemId)} label="Copy the command" />
               </>
             )}
-            {card.way && fresh && (
+            {cancel && fresh && (
               <>
                 <p>
-                  {card.way === "resume"
-                    ? "To end the item instead, at once and for good:"
-                    : "To request cancellation, run this in the factory's repository."}
+                  {card.way === "workflow_missing"
+                    ? "Only if you accept this risk, run this in the factory's repository."
+                    : card.way === "resume"
+                      ? "To end the item instead, at once and for good:"
+                      : "To request cancellation, run this in the factory's repository."}
                 </p>
-                <Line command={commandFor(projectId, "cancel", itemId)} />
+                <Line command={cancel} />
               </>
             )}
             <div className="times">

@@ -62,6 +62,9 @@ struct ItemDetailScreen: View {
     FactoryCard(tone: status.attention.tone == .danger ? .danger : nil) {
       Text(status.now).factoryFont(.bodyStrong).foregroundStyle(theme.heading).fixedSize(horizontal: false, vertical: true)
       Text("Next: \(status.next)").factoryFont(.detail).foregroundStyle(theme.text).fixedSize(horizontal: false, vertical: true)
+      if let command = status.recoveryCommand {
+        Text(verbatim: command).factoryFont(.codeSmall).foregroundStyle(theme.textStrong).textSelection(.enabled)
+      }
     }
 
     SectionHeading(title: "History")

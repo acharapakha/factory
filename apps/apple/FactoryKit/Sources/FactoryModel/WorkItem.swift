@@ -104,6 +104,7 @@ public struct ItemStatus: Hashable, Sendable {
   public let since: Date?
   /// What the owner can do about it, besides deciding an approval.
   public let offers: Set<ItemAction>
+  public internal(set) var recoveryCommand: String?
 }
 
 /// Which state of an item somebody has seen. A command about the item is only for exactly this one.

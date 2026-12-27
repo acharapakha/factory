@@ -6,9 +6,12 @@ enum Words {
     let next: String
     var offers: Set<ItemAction> = []
   }
+  static let missingWorkflowCommand = "node apps/cli/src/main.ts --project {project} cancel {item} \"End {item} even though its workflows may still run and publish\" --revision {revision}"
   /// Stands for `{nobody}` when the inbox was read in full and holds nothing for the item.
   static let nobody = " Nobody has to do anything now."
   static let sentences: [String: Sentence] = [
+    "workflowMissing": Sentence(now: "The factory could not find a workflow or part of its history. The item stays open. Check the original server and namespace and restore missing data if possible. Its workflows may still run and publish changes. (workflow_missing)", next: "only if you accept this risk, run this in the factory's repository."),
+    "delivered.unproven": Sentence(now: "Delivered. {reason}", next: "the factory has stopped watching this item."),
     "slot": Sentence(now: "Waiting for a free run slot.", next: "an agent starts as soon as another run ends.{nobody}"),
     "checkFailed": Sentence(now: "A check on the pull request failed.", next: "somebody has to run the failed check again at the code host. The factory waits for a new run to begin. Without one, nothing is merged and the item ends. The change is merged when all checks are green.", offers: [.cancel]),
     "checkFailed.until": Sentence(now: "A check on the pull request failed.", next: "somebody has to run the failed check again at the code host. The factory waits until {until} for a new run to begin. Without one, nothing is merged and the item ends. The change is merged when all checks are green.", offers: [.cancel]),
@@ -137,6 +140,7 @@ enum Words {
     "stage_assessment_escalated": "The result of a stage could not be confirmed. Check the repository.",
     "task_failed_after_retries": "The agent's run failed, or could not begin. Look at what the runner printed.",
     "protected_value_shown": "The agent met a value that must stay secret, such as a login or the address of your account. The output was withheld, and the work was stopped. Find out how the value got into the repository or the commands before you start the ticket again.",
+    "journal_unread": "After five minutes the factory still could not read how the agent's last turn ended. Check the runner and the agent's work before you start the ticket again.",
     "run_end_unproven": "An agent's run ended, but it could not be shown that nothing of it goes on and that the agent met no value that must stay secret. So the work was stopped, too. Check that the factory's runner works, and look for such a value in the repository before you start the ticket again.",
     "no_route": "The plan has no way on from this result.",
     "route_needs_a_choice": "The plan has several ways on from this result, and nothing could choose.",
@@ -179,7 +183,8 @@ enum Words {
     "cancelled_after_merge": "You cancelled it after the change was merged.",
     "workflow_gone": "You ended it after its workflow had stopped without storing an end. What it had done is lost, and nothing was merged.",
     "workflow_gone_while_shipping": "You ended it after its workflow had stopped without storing an end. It was shipping, so the change may be merged. Check the repository.",
-    "workflow_missing": "The workflow server does not know this item. Nothing was ended. Check that the factory uses the right server and that its data is intact. Try to cancel again seven days after the last sign of work or, for an unconfirmed start, the last start attempt.",
+    "workflow_end_unproven": "You ended the item without proof that all its workflows stopped. They may still run and publish changes. Check the repository before starting more work.",
+    "workflow_missing": "The factory could not find a workflow or part of its history. The item stays open. Check the original server and namespace and restore missing data if possible. Its workflows may still run and publish changes.",
     "source_update_failed": "The repository could not be updated, so the work had no current state to start from.",
     "ticket_not_stored": "The text of the ticket could not be stored. Check the factory's file folder.",
     "start_not_delivered": "The start could not be delivered. Start the ticket again.",

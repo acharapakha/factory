@@ -14,6 +14,7 @@ import { contentReaders } from "@acharapakha/factory-features/messaging/activiti
 import {
   createSessionHost,
   liveAnswers,
+  parseAccountEmails,
   Refusal,
   removeEndedMirrors,
 } from "@acharapakha/factory-features/session/activities/host";
@@ -24,13 +25,15 @@ import type { HostSettings } from "./runner.ts";
 const ACCOUNT = "host-login";
 const SERVED_TOOLS = ["evidence_read", "get_work_context", "pipeline_read", "record_evidence"];
 
-/** Claude can't be used while a ticket is open, or may be. The rest of the factory can go on without the runner. */
+export class ProgramCheckFailed extends Error {}
+
+/** A ticket is open or may be. The rest of the factory can go on without the runner. */
 export class NoAgent extends Error {}
 
-/** Reads one short line that only this user may read. The error names the place and never the content. */
+/** Reads a short file that only this user may read. The error names the place and never the content. */
 async function privateText(path: string, missing: string): Promise<string> {
   const info = await lstat(path).catch(() => undefined);
-  const text = info?.isFile() && info.size <= 4096 ? (await readFile(path, "latin1")).replace(/\n$/, "") : "";
+  const text = info?.isFile() && info.size <= 4096 ? await readFile(path, "latin1") : "";
   if (!text) throw new Error(`${missing} (${path})`);
   if (info?.uid !== process.getuid?.() || ((info?.mode ?? 0) & 0o7777) !== 0o600)
     throw new Error(`Only you may read ${path}. Run: chmod 600 '${path}'`);
@@ -38,10 +41,34 @@ async function privateText(path: string, missing: string): Promise<string> {
   return text;
 }
 
+const runnerKey = async (path: string) =>
+  (await privateText(path, "The runner has no key for the API")).replace(/\n$/, "");
+
+/** Only a definite "no" from every configured project lets the whole factory stop. */
+export async function runnerStopped(live: HostSettings["live"], projectIds: readonly ProjectId[], why: string) {
+  const key = await runnerKey(live.keyFile).catch(() => undefined);
+  async function openWork(projectId: ProjectId) {
+    if (!key) return undefined;
+    for (let left = 3; ; ) {
+      try {
+        return await liveAnswers({ url: live.url, key, projectId }).open({ projectId });
+      } catch {
+        left -= 1;
+        if (left === 0) return undefined;
+        await pause(1_000);
+      }
+    }
+  }
+  const open = await Promise.all(projectIds.map(openWork));
+  if (open.includes(true)) return new NoAgent(`${why} You can still see and cancel the open ticket`);
+  if (open.includes(undefined)) return new NoAgent(`${why} It could not be found out whether a ticket is open`);
+  return new Error(why);
+}
+
 /**
  * Opens the session host of one project on this machine and checks the installed program before any work is taken.
- * The values that no output may contain are the run's token with its digest, the runner's key and the account's
- * address. A sandbox gets no secret, so there is no secret store to read.
+ * The values that no output may contain are the run's token with its digest, the runner's key and all account
+ * addresses. A sandbox gets no secret, so there is no secret store to read.
  */
 export async function openSessionHost(
   settings: HostSettings,
@@ -50,15 +77,13 @@ export async function openSessionHost(
   report: (line: string) => void,
 ) {
   const { dataRoot, live, proxy, image, claude } = settings;
-  const accountEmail = await privateText(
-    settings.accountFile,
-    "Write the e-mail address of the Claude account that this machine is logged in with into this file",
+  const accounts = parseAccountEmails(
+    await privateText(settings.accountFile, "Write the provider addresses into this file"),
   );
-  // Plain characters only: an address with anything else in it would never be found in an output.
-  if (!/^[!-?A-~]+@[!-?A-~]+$/.test(accountEmail))
-    throw new Error(`${settings.accountFile} must hold one e-mail address and nothing else`);
-  const key = await privateText(live.keyFile, "The runner has no key for the API");
-  const answers = liveAnswers({ url: live.url, key });
+  if (!accounts.ok) throw new Error(`${settings.accountFile} ${accounts.error}`);
+  const key = await runnerKey(live.keyFile);
+  if (key.length < MIN_VALUE_BYTES) throw new Error(`${live.keyFile} must hold at least ${MIN_VALUE_BYTES} bytes`);
+  const answers = liveAnswers({ url: live.url, key, projectId });
   const root = join(dataRoot, projectId, "host");
   const files = fsArtifactStore({ root: join(dataRoot, "artifacts") });
   const stored = await files.health();
@@ -111,7 +136,7 @@ export async function openSessionHost(
     profile: { model: claude.model, effort: claude.effort },
     providerAccountRef: ACCOUNT,
     accountKind: "cli_login",
-    accountEmail,
+    accountEmails: accounts.value,
     gatewayUrl: settings.toolsUrl,
     factoryTools: toolCatalogue.flatMap(({ name }) => (SERVED_TOOLS.includes(name) ? [name] : [])),
     createRuntime: (options) => claudeRuntime({ ...options, program: claude.program }),
@@ -178,36 +203,20 @@ export async function openSessionHost(
       await put(diff);
     },
     keepAnswer: put,
+    progress: report,
     report(code, next) {
-      if (next) advice.push(next);
+      if (next && !checked) advice.push(next);
       report(`Session host: ${code}${next ? `. ${next}` : ""}`);
     },
   });
 
   // The pass lives in this process and in the connector, so each start checks again, also with the same program.
-  /** Whether a ticket is open. Undefined: the API gave no answer to any of a few questions, which is not a "no". */
-  async function openWork(): Promise<boolean | undefined> {
-    for (let left = 3; ; ) {
-      try {
-        return await answers.open({ projectId });
-      } catch {
-        left -= 1;
-        if (left === 0) return undefined;
-        await pause(1_000);
-      }
-    }
-  }
-  async function refused(outcome: string) {
+  function refused(outcome: string) {
     const why = `The Claude program did not pass the check of its closed settings: ${outcome}. ${advice.join(" ")}`;
-    const open = await openWork();
-    if (open === false) return new Error(why.trim());
-    return new NoAgent(
-      `${why.trim()} No agent runs until the factory starts again and Claude passes. ` +
-        (open ? "You can still see and cancel the open ticket" : "It could not be found out whether a ticket is open"),
-    );
+    return new ProgramCheckFailed(`${why.trim()} No agent runs until the factory starts again and Claude passes.`);
   }
-  const pins = await host.pins().catch(async () => {
-    throw await refused("unusable");
+  const pins = await host.pins().catch(() => {
+    throw refused("unusable");
   });
   const result = await registerActivities(host.activities)["session.probe.v1"]({
     ...pins,
@@ -217,7 +226,7 @@ export async function openSessionHost(
     probeGeneration: 1,
     trigger: "probe_started",
   });
-  if (result.outcome !== "isolated") throw await refused(result.outcome);
+  if (result.outcome !== "isolated") throw refused(result.outcome);
   checked = pins;
 
   // A failure only leaves copies of the repository on the disk until the next round.

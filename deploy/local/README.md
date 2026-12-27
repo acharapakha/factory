@@ -16,7 +16,7 @@ pnpm factory:secrets
 
 The last command makes the private folders in `~/.factory`. It worked when it prints `The secrets folder is …` and the list of your steps.
 
-## 1. Name the Claude account
+## 1. Name the provider accounts
 
 Write the e-mail address of the account that `claude` is logged in with. The factory never shows it, and no output of an agent may contain it.
 
@@ -25,6 +25,15 @@ Write the e-mail address of the account that `claude` is logged in with. The fac
 ```
 
 It prints nothing. If the file was there before, close it for others, too: `chmod 600 ~/.factory/runner/account`.
+
+For more than one provider, edit the same private file. Give each provider one line, including Claude. For example, the file can contain
+
+```text
+claude: you@example.com
+codex: other@example.com
+```
+
+Use plain ASCII addresses of at least eight characters. Restart after changing the file. The factory checks every listed address, ignoring letter case, even when another provider runs the ticket. Listing an address does not enable that provider.
 
 ## 2. Write the project file
 
@@ -114,7 +123,7 @@ Each line under `The factory can't start yet:` is one thing to do. Then run `pnp
 | ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
 | `there is no folder …`                                                                    | `pnpm factory:secrets`                                                               |
 | `other users can open …` or `Only you may read …`                                         | Run the `chmod` command in the line.                                                 |
-| `Write the e-mail address …` or `… must hold one e-mail address and nothing else`         | Step 1.                                                                              |
+| `Write the e-mail address …` or `… must hold one e-mail address per provider …`           | Step 1.                                                                              |
 | `Set up your approval code …` or `… must say approvalCode: true or …`                     | See "If you want a code for each approval".                                          |
 | `Write the project file …`, `… still has the example's values …` or `… needs the lines …` | Step 2. The line names the places.                                                   |
 | `Docker does not answer`                                                                  | Start Docker.                                                                        |
@@ -156,7 +165,7 @@ While a ticket is open, a problem with Claude stops only the runner: see the nex
 - **`runner … usage limit …`** `/usage` in `claude` shows when it ends.
 - **`runner … Install the version that last passed …`** Claude updated itself, and the new version is not safe to use here.
 - **`project setup … Setup failed at step …`** The line says what to check: the login of `gh` for `repository_copy`, Linear for `ticket_tracker`, `claude --version` for `runtime_release`.
-- **`project setup … The address of your Claude account appears in this repository …`** Git shows the address of every author, and an agent that reads yours ends its ticket. Use another Claude account or another repository for now.
+- **`project setup … A provider account address appears in this repository …`** An agent that reads a listed address in a file or commit ends its ticket. Use another account or another repository for now.
 - **`project setup … The project has another run slot …`** You changed `profileId` or `FACTORY_PORT`. Put the earlier value back. If no ticket was started yet, you can also give the file a new `projectId`.
 - **`project setup … The project file changed, and ticket … is still open …`** The ticket goes on with the earlier file. Put the earlier values back and start again. Once the ticket has ended or is cancelled, stop the factory, change the file and start it.
 - **`project setup … The project file changed configuration.repos …`** `configuration` and `profileId` are fixed once a ticket was started. Put the earlier value back. For another repository or tracker, give the file a new `projectId`.
@@ -166,6 +175,17 @@ While a ticket is open, a problem with Claude stops only the runner: see the nex
 - **`API … The approval code is required …`** The code's file is damaged. Setting it up again doesn't repair it. Delete `~/.factory/secrets/stepup/owner` and set the code up anew, or write `approvalCode: false`.
 - **`API …` or `worker …` about the database** The database stopped. Look at it with `pnpm stack:logs`.
 - **`worker … Temporal isn't ready …`** Run `pnpm stack:down`, then start again. Your data stays.
+
+## Check an update before stopping the factory
+
+Leave the installed build running. In a separate checkout with the proposed version, install its dependencies and use the same Compose settings as the running stack, including overrides from `.env`. Run `node deploy/local/check.ts`.
+
+The command checks the project file, local prerequisites, stack health and database compatibility. It leaves the running programs and database alone. On success it prints one line and exits 0.
+
+- `ready` means the installed schema matches.
+- `expand` means the new build adds migration steps. Back up the database before applying them.
+
+If the check fails, keep the old build running. Even on success, check outstanding work separately with the installed build's `inventory` command. The candidate doesn't try provider logins or prove that work has ended.
 
 ## When something changed while a ticket is open
 
