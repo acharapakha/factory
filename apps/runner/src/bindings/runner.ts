@@ -201,7 +201,11 @@ const record = (value: unknown): value is Record<string, unknown> =>
 /** Project files can choose profiles and destinations, never a program, key or socket. */
 export function parseHosts(env: NodeJS.ProcessEnv, { projectIds }: RunnerShellConfig): Hosts {
   const raw = env.FACTORY_PROJECT_HOSTS;
-  if (raw === undefined) return parseHostSettings(env);
+  if (raw === undefined) {
+    if (projectIds.length > 1 && allowedHosts(env.FACTORY_ALLOWED_HOSTS ?? "").length > 0)
+      throw new Error("FACTORY_ALLOWED_HOSTS is for one project. Give each project its hosts in FACTORY_PROJECT_HOSTS");
+    return parseHostSettings(env);
+  }
   const invalid = new Error("Invalid FACTORY_PROJECT_HOSTS");
   const shared = [
     "FACTORY_PROFILE_ID",

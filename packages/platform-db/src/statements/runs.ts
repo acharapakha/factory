@@ -273,13 +273,17 @@ export function decodeAttempt(row: Readonly<Record<string, unknown>>): AttemptUs
   };
 }
 
+export function itemAttempts(rows: string) {
+  return `select a.*,stage.value->>'stageId' as stage_id from (${rows}) a
+ join public.items_projection i using(project_id,item_id)
+ left join lateral jsonb_array_elements(i.route) stage(value) on stage.value->>'traversalId'=a.traversal_id
+ where a.item_id=$1 order by a.run_id,a.logical_turn_seq,a.generation`;
+}
+
 /** Reservations that could execute, including those that never reported counts. */
 export const itemAttemptUsage = declare<[string], AttemptUsage & { traversalId: C.Id; stageId: C.Id | null }>(
   "callback",
-  `select a.*,stage.value->>'stageId' as stage_id from (${attemptRows}) a
- join public.items_projection i using(project_id,item_id)
- left join lateral jsonb_array_elements(i.route) stage(value) on stage.value->>'traversalId'=a.traversal_id
- where a.item_id=$1 order by a.run_id,a.logical_turn_seq,a.generation`,
+  itemAttempts(attemptRows),
   (row) => {
     const { traversal_id: traversalId, stage_id: stageId } = row;
     if (!C.validateId(traversalId) || (stageId !== null && !C.validateId(stageId)))
@@ -395,6 +399,17 @@ export const runResult = declare<[string], string>(
   ({ result }) => {
     if (!C.validateId(result)) throw new Error("Invalid checkpoint");
     return result;
+  },
+);
+/** What a completed helper turn left behind: the digest of its scanned report in the file store. */
+export const runReport = declare<[string], C.Digest>(
+  "callback",
+  `select checkpoint->>'reportDigest' as report from public.turns
+ where run_id=$1 and checkpoint->'outcome'->>'turnOutcome'='result' and checkpoint->>'reportDigest' is not null
+ order by logical_turn_seq desc limit 1`,
+  ({ report }) => {
+    if (!C.validateDigest(report)) throw new Error("Invalid helper report");
+    return report;
   },
 );
 export const endTokens = declare<[string], void>("callback", "select public.end_run_tokens($1)", () => {});

@@ -217,6 +217,9 @@ test("instance project requests use a draft plain JSON contract and the list is 
   assert.deepEqual(projects.get.responses["200"].content["application/json"].schema, {
     $ref: "#/components/schemas/InstanceProjects_v1",
   });
+  assert.deepEqual(instanceApi.components.schemas.InstanceProjects_v1.properties.projects.items.properties.revision, {
+    $ref: "#/components/schemas/Id_v1",
+  });
   assert.deepEqual(projects.post.requestBody.content["application/json"].schema, {
     $ref: "#/components/schemas/MachineCommandOfCreateProjectRequest_v1",
   });

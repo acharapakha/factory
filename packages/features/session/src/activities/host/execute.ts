@@ -70,7 +70,13 @@ export async function execute(
     prompt: [
       content.rules,
       "Use /workspace for work. Ignore the host folder.",
-      ...(writes ? ["Commit your work with Git. Only commits are kept."] : []),
+      ...(writes
+        ? [
+            content.delegation?.variant === "helper"
+              ? "Commit your changes with Git, or end without committing to return a report alone."
+              : "Commit your work with Git. Only commits are kept.",
+          ]
+        : []),
       // Every commit and file may end up in a public repository, and the tracker is private.
       ...(readsOnly
         ? []

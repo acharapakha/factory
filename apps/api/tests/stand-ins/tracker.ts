@@ -26,6 +26,7 @@ const update = (issueId: string, fields: Partial<database.TrackerUpdate> = {}): 
 
 const mode = process.env.MODE;
 let pass = 0;
+let active = mode !== "disabled";
 mock.timers.enable({ apis: ["Date"], now: Date.now() });
 const stopped = Promise.withResolvers<void>();
 const stop = () => process.emit("SIGTERM", "SIGTERM");
@@ -47,7 +48,8 @@ mock.module("node:timers/promises", {
       if (ms < 60_000) return timers.setTimeout(ms);
       if (cancelled) return;
       mock.timers.tick(ms);
-      if (mode === "retry") record(`wait ${ms / 60_000}`);
+      if (mode === "retry" || mode === "disabled") record(`wait ${ms / 60_000}`);
+      active = true;
       if (pass >= (mode === "retry" ? 9 : mode === "isolated" ? 92 : 3)) stop();
       await timers.setImmediate();
     },
@@ -78,18 +80,36 @@ mock.module("@acharapakha/factory-platform-db", {
       resolveScope: async () => ({ ok: true, value: { projectId } }),
       close: () => record("closed"),
     }),
-    isProjectActive: async () => true,
+    isProjectActive: async () => active,
     readProjectSetup: async () => ({
       digest: "setup",
       snapshot: { values: { "project.bindings.{role}": {} } },
       setup: {
         allowedTeamIds: [teamId, "other", "lost"],
-        configuration: { connectors: [{ port: "work-source", connectorInstanceId }] },
+        configuration: { connectors: mode === "removed" ? [] : [{ port: "work-source", connectorInstanceId }] },
       },
     }),
-    reconcileTrackerUpdates: async (...args: Parameters<typeof database.reconcileTrackerUpdates>) => {
+    settleTrackerUpdates: async (...args: Parameters<typeof database.settleTrackerUpdates>) => {
       pass++;
+      if (mode === "disabled") setImmediate(stop);
+      if (pass !== 1 || !["disabled", "partial", "removed", "unavailable"].includes(mode ?? "")) return [];
+      const warnings = [];
+      for (const row of [
+        update("waiting", { teamId: "other" }),
+        update("claimed", { teamId: "other", state: "sending", claims: 1, targetStateId: "working" }),
+        update("enabled"),
+      ]) {
+        const state = args[1](row);
+        if (!state) continue;
+        record(`${row.itemId} ${state}`);
+        if (state === "needs_owner")
+          warnings.push({ itemId: row.itemId, desired: row.desired, reason: "status_updates_off" });
+      }
+      return warnings;
+    },
+    reconcileTrackerUpdates: async (...args: Parameters<typeof database.reconcileTrackerUpdates>) => {
       record("scan");
+      if (mode === "partial") return [];
       if (mode === "idle") return pass === 2 ? [] : [owner];
       if (mode === "repeat")
         return pass === 1
@@ -153,9 +173,11 @@ Object.assign(process.env, {
   FACTORY_PROJECTS: projectId,
   FACTORY_INSTANCE_ID: "instance",
   FACTORY_API_PORT: "0",
-  FACTORY_CLAUDE_PROGRAM: "/unused",
+  FACTORY_CLAUDE_PROGRAM: mode === "unavailable" ? "" : "/unused",
   ...(mode !== "off" && {
-    FACTORY_TRACKER_STATUS: JSON.stringify([{ projectId, connectorInstanceId, teamIds: [teamId, "lost"] }]),
+    FACTORY_TRACKER_STATUS: JSON.stringify(
+      mode === "disabled" ? [] : [{ projectId, connectorInstanceId, teamIds: [teamId, "lost"] }],
+    ),
   }),
 });
 

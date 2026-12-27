@@ -1744,7 +1744,11 @@ test("a lost item waits for its runs to close and keeps the ticket until shipmen
   // A late turn of the attempt finds the run stopped.
   assert.deepEqual([run?.state.tag, run?.reason, run?.active], ["cancelled", "stop", false]);
   assert.equal(run?.turn, null);
-  const tokens = await asOwner("select from public.run_tokens where run_id=$1 and revoked_at is null", [fence.runId]);
+  // Other tests use the same database, and one of them starts a run with this name.
+  const tokens = await asOwner(
+    "select from public.run_tokens where bound_project_id=$1 and run_id=$2 and revoked_at is null",
+    [projectId, fence.runId],
+  );
   assert.equal(tokens.length, 0);
   assert.deepEqual((await readAdmission(context)).activeItemIds, [id]);
   assert.equal((await start("four", "EX-5")).disposition, "declined");

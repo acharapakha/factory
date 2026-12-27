@@ -12,7 +12,7 @@ import { logicalTurnTransition } from "@acharapakha/factory-domain/runs";
 import * as db from "@acharapakha/factory-platform-db";
 import { type ControlOptions, none } from "./control.ts";
 import { refuse } from "./failures.ts";
-import { json, readAnswer, readResearch, readSealed, readSummary, type Sealed } from "./journal.ts";
+import { json, readAnswer, readReport, readResearch, readSealed, readSummary, type Sealed } from "./journal.ts";
 
 const channelRules = {
   checkpointMutations,
@@ -30,7 +30,7 @@ const channelRules = {
 function commandFor({ record, completion }: Sealed, fence: TurnCommit["fence"]): TurnCommit {
   if (completion.turnOutcome === "waiting_for" || completion.turnOutcome === "approval_requested")
     refuse("invalid_request", "A turn that waits for an answer or an approval can't be committed yet");
-  if (completion.stagedRequests.length)
+  if (completion.stagedRequests.length > 1)
     refuse("invalid_request", "A turn that posts messages or asks can't be committed yet");
   const { logicalTurn, batchId, journalId, digest: seal } = record;
   const { projectId, assignmentId, logicalTurnSeq } = logicalTurn;
@@ -40,7 +40,7 @@ function commandFor({ record, completion }: Sealed, fence: TurnCommit["fence"]):
     batchId,
     checkpointId: `checkpoint-${digest({ projectId, assignmentId, logicalTurnSeq, seal }).slice(7)}`,
     consumedDeliveryIds: completion.consumedDeliveryIds,
-    stagedRequestIds: [],
+    stagedRequestIds: completion.stagedRequests,
     evidenceIds: [],
     journalRef: journalId,
     outcomeRef: journalId,
@@ -60,6 +60,11 @@ export async function prepareCommit({ context, files }: ControlOptions, request:
   const { writer, sealed: adopted } = await db.readTurnSeal(context, { logicalTurn, fence });
   if (!isDeepStrictEqual(sealed.record.fence, writer) || (adopted && adopted !== digest(json(sealed.completion))))
     refuse("attempt_superseded", "The journal is not the one that this attempt holds");
+  if (sealed.completion.stagedRequests.length) {
+    const { delegation } = await db.readMailbox(context, { logicalTurn, fence });
+    if (!delegation || !isDeepStrictEqual(sealed.completion.stagedRequests, [delegation]))
+      refuse("invalid_request", "A turn that posts messages or asks can't be committed yet");
+  }
   const command = commandFor(sealed, fence);
   return command;
 }
@@ -77,6 +82,7 @@ export async function commitTurn({ context, files }: ControlOptions, command: Tu
   const summary = await readSummary(files, sealed);
   const research = await readResearch(files, sealed);
   const review = await readAnswer(files, sealed);
+  const report = await readReport(files, sealed);
   return db.commitTurn(
     context,
     command,
@@ -86,6 +92,7 @@ export async function commitTurn({ context, files }: ControlOptions, command: Tu
       ...(summary && { summary }),
       ...(research && { research }),
       ...(review && { review }),
+      ...(report && { report }),
       ...(completion.turnOutcome === "result" && { resultRef: journalRef }),
     },
     channelRules,

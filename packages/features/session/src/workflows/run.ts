@@ -119,6 +119,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
         "roleMode",
         "purpose",
         "predecessor",
+        "delegation",
         "stageRuntime",
       ) &&
       closed(
@@ -162,7 +163,19 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
         (start.predecessor &&
           closed(start.predecessor, "runId", "reason") &&
           id(start.predecessor.runId) &&
-          ["redirect", "failover", "revoke", "resume"].includes(start.predecessor.reason))),
+          ["redirect", "failover", "revoke", "resume"].includes(start.predecessor.reason))) &&
+      (start.delegation === undefined ||
+        (start.delegation &&
+          start.purpose === "standard" &&
+          id(start.delegation.parentRunId) &&
+          start.delegation.parentRunId !== start.runId &&
+          (start.delegation.variant === "helper"
+            ? closed(start.delegation, "variant", "parentRunId", "partIndex") &&
+              Number.isSafeInteger(start.delegation.partIndex) &&
+              start.delegation.partIndex >= 0 &&
+              start.delegation.partIndex <= 63
+            : (start.delegation.variant === "closing" || start.delegation.variant === "alone") &&
+              closed(start.delegation, "variant", "parentRunId")))),
   );
   const { projectId, itemId, traversalId, assignmentId, runId, stageRuntime } = start;
   const workflowId = `run/${runId}`;
@@ -218,13 +231,16 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
   /** No attempt of the run can write any more. */
   let fenced = !carried;
   let cancelled = false;
-  /** The owner can cancel this run alone. Its item may then start another one in the same stage. */
+  /** The owner or the item can cancel just this run and need the slot again in the same stage. */
   let cancelledAlone = false;
   function noteCancel() {
     for (const c of pending.commands) {
       if (!("kind" in c) || c.kind !== "cancel") continue;
       cancelled = true;
-      cancelledAlone ||= c.commandKey !== undefined;
+      cancelledAlone ||=
+        c.commandKey !== undefined ||
+        c.causeRef === "helper_time_over" ||
+        (c.causeRef === "unfinishable" && start.delegation?.variant === "helper");
     }
   }
   // A sealed result or a racing checkpoint can still settle a refusal.
@@ -233,6 +249,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     if (patched("bound-provider-refusal")) leavingProvider = true;
   }
   let resultRef: string | undefined;
+  let publishedPlan = false;
   let approvalPending = false;
   /** A cancel holds for good. A fence can replace it while the run is stopping, so it is kept until the run is stopped. */
   let cancel: Cause | undefined;
@@ -306,7 +323,8 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
   async function release(reason: NonNullable<wire.SlotRelease["reason"]>) {
     if (!slot) return;
     const disposition = await io.release({ ...slot, reason });
-    if (switching) requireValid(disposition.variant !== "stale_generation");
+    if (switching || publishedPlan || start.delegation?.variant === "helper")
+      requireValid(disposition.variant !== "stale_generation");
     slot = undefined;
   }
   async function teardown(bestEffort = false) {
@@ -378,6 +396,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
   const restarting = () => (restartHost ? { restartHost, ...(start.role && chosen && { profile: chosen }) } : {});
   async function read(committed: wire.CommittedTurn) {
     requireValid(settings && committed.turnOutcome);
+    publishedPlan = turn?.stagedPlan === true && committed.turnOutcome === "result" && !committed.restart;
     if (committed.restart) {
       requireValid(session && committed.turnOutcome === "continue" && !committed.resultRef);
       restartHost = session.hostId;
@@ -688,6 +707,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       selectionRevision: resolution.selectionRevision,
       sessionId,
       ...(resume ? { resumeFromDigest: resume.assemblyDigest } : {}),
+      ...(start.delegation ? { delegation: start.delegation } : {}),
     });
     if ("refused" in receipt)
       return receipt.errors.some((e) => e.variant === "auth_isolation_unsupported")
@@ -882,6 +902,8 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     try {
       prepared = await io.prepareCommit({ logicalTurn, fence, batchId: turn.batchId, journalRef, journalDigest });
       if (interrupted() && !patched("finished-turn-first")) return;
+      // Remember the plan before sending the commit. The answer can come through abandon instead.
+      turn.stagedPlan = prepared.stagedRequestIds.length > 0;
       stored = await io.commitTurn(prepared);
     } catch (error) {
       const cause = failure(error);
@@ -988,6 +1010,8 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
   }
 
   function withheld(reason: string | undefined) {
+    if (reason === "out_of_scope" && start.delegation?.variant === "helper")
+      return ApplicationFailure.nonRetryable("The helper wrote outside its declared paths", reason);
     if (reason === "brief_withheld")
       return ApplicationFailure.nonRetryable("The research brief did not pass the secret scan", reason);
     if (reason === "invalid_bug_result" || reason === "bug_result_withheld")
@@ -1668,7 +1692,6 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     });
     if (cleanupFailed || (replacing && (!removed || (switching && (slot || quota.blockFailed()))))) safe = false;
     // Another run of the item would wait for the slot this one still holds. The end of the item or its stage frees it.
-    // The factory cancels only when one of them ends.
     if (slot && (cancelled ? cancelledAlone : !completed) && patched("release-after-cleanup")) safe = false;
     if (!outcome) return { safe };
 
@@ -1677,6 +1700,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       if (told) return withProof(told, safe);
       if (cleanupFailed)
         return ApplicationFailure.nonRetryable("Host cleanup could not be confirmed", "run_end_unproven", outcome);
+      if (slot && completed && (publishedPlan || start.delegation?.variant === "helper")) return unproven(outcome);
       if (!safe && (cancelled || outcome.variant !== "completed" || !whole)) return unproven(outcome);
     };
     const error = separate ? decide() : undefined;

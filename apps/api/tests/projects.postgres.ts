@@ -38,6 +38,7 @@ import {
 } from "@acharapakha/factory-contracts";
 import { approvalScopeDigest, digest, digestBytes, stepScopeDigest } from "@acharapakha/factory-contracts/digest";
 import { gatewayStore } from "@acharapakha/factory-features/gateway/api";
+import { settleDisabledUpdates } from "@acharapakha/factory-features/intake/api";
 import {
   machineDefaults,
   parseProjectFileWithLaunch,
@@ -320,6 +321,13 @@ async function within(projectId: string, text: string) {
   await operator.query("commit");
 }
 /** Every row with the transaction that wrote it last. A row that is written again gets another one. */
+async function inside(projectId: string, query: string) {
+  await operator.query("begin");
+  await operator.query(`set local app.project_id='${projectId}'`);
+  const { rows } = await operator.query(query);
+  await operator.query("rollback");
+  return rows;
+}
 async function rows(...projects: string[]) {
   const all: unknown[] = [];
   for (const scope of [...projects, "00000000-0000-4000-8000-000000000000"]) {
@@ -1074,7 +1082,7 @@ test("a project takes a changed file once its tickets have ended, but keeps its 
   assert.deepEqual(await rows(projectId), strict);
 });
 
-async function pauseStart(t: TestContext, caller: ClientPrincipal, projectId: ProjectId) {
+async function pauseStart(t: TestContext, caller: ClientPrincipal, projectId: ProjectId, replay = false) {
   const code = `
     import { once } from "node:events";
     import { openRepositories } from "@acharapakha/factory-platform-db";
@@ -1111,7 +1119,7 @@ async function pauseStart(t: TestContext, caller: ClientPrincipal, projectId: Pr
         { commandId, schemaId: "urn:factory:intake:SubmitIntake:1", payload: { ticketRef: "EX-1" } },
         { projectId },
       );
-    console.log(JSON.stringify([await start("early"), await start("again"), reads, closed]));
+    console.log(JSON.stringify([await start("${replay ? "overtaken" : "early"}"), await start("${replay ? "overtaken" : "again"}"), reads, closed]));
     await db.close();
   `;
   const input = JSON.stringify({ caller, projectId });
@@ -1137,6 +1145,115 @@ async function pauseStart(t: TestContext, caller: ClientPrincipal, projectId: Pr
     return JSON.parse(output.slice("reading\n".length)) as [CommandReceipt, CommandReceipt, number, number];
   };
 }
+
+// Only the launcher is a stand-in. It takes the actual request through the operator, leaving readiness stale.
+test("a stop overtakes a tracker read, refuses a ticket that started first, and a start takes what came in meanwhile", async (t) => {
+  const { projectId, file, run } = project("suspend");
+  withTracker(file, "linear:agent:0b1c:example");
+  await run();
+  const login = await deviceLogins(logins, fileSecretStore).clientAuth(token).authenticate();
+  assert.ok(login.ok);
+  const finish = await pauseStart(t, login.value, projectId, true);
+  const folder = realpathSync(mkdtempSync(join(root, "controls-")));
+  const env = {
+    ...apiEnvironment(projectId),
+    FACTORY_PROJECT_REQUESTS: folder,
+    FACTORY_BOOT_ID: crypto.randomUUID(),
+    FACTORY_READINESS_FILE: join(folder, "ready"),
+    OPERATOR_ROOT: process.env.FACTORY_SECRETS_ROOT,
+  };
+  writeFileSync(
+    env.FACTORY_READINESS_FILE,
+    JSON.stringify({
+      bootId: env.FACTORY_BOOT_ID,
+      served: [projectId],
+      ready: [projectId],
+      additions: { open: true },
+    }),
+    { mode: 0o600 },
+  );
+  const control = (variant: string, commandId: string, cancel = "") => {
+    const code = `
+      import assert from "node:assert/strict";
+      import { existsSync, rmSync } from "node:fs";
+      import { setTimeout as pause } from "node:timers/promises";
+      import { openItems } from "./src/bindings/items.ts";
+      import { ownerLogin } from "./src/bindings/project-operator.ts";
+      import { projectReadiness } from "./src/bindings/readiness.ts";
+      import { projectCommand } from "./src/bindings/projects.ts";
+      const env = process.env;
+      const [variant, commandId, cancel] = process.argv.slice(1);
+      const projectId = env.FACTORY_PROJECTS;
+      const owner = await ownerLogin(env);
+      const items = await openItems(env, () => { throw new Error("no tracker"); }, { approvalCode: true }, projectReadiness(env));
+      const call = (name, body) => new Map(items.bindings).get(name)(owner, body, { projectId });
+      const row = async () => (await call("ListInstanceProjects")).projects[0];
+      try {
+        const { revision: expectedRevision } = await row();
+        assert.ok(expectedRevision);
+        const send = () => call("ControlProjectLifecycle", { commandId, expectedRevision,
+          schemaId: "urn:factory:projects:ProjectLifecycleCommand:1", payload: { variant } });
+        const pending = send();
+        const file = env.FACTORY_PROJECT_REQUESTS + "/" + projectId + ".control.json";
+        while (!existsSync(file)) await pause(10);
+        await projectCommand(["control", file], { ...env, FACTORY_SECRETS_ROOT: env.OPERATOR_ROOT });
+        // The launcher still starts or ends the programs. The answer doesn't wait for that.
+        const answered = performance.now();
+        const receipt = await pending;
+        assert.ok(performance.now() - answered < 10_000);
+        rmSync(file);
+        assert.deepEqual(await send(), receipt);
+        assert.equal((await call("GetAdmission")).projectId, projectId);
+        if (cancel) {
+          const command = { commandId: "cancel", schemaId: "urn:factory:work:CancelWork:1",
+            payload: { target: { variant: "item" }, reason: "Too late" } };
+          const { disposition } = await new Map(items.bindings).get("CancelWork")(owner, command, { projectId, id: cancel });
+          assert.equal(disposition, "accepted");
+        }
+        console.log(JSON.stringify({ receipt, state: (await row()).state }));
+      } finally {
+        await items.close();
+      }
+    `;
+    return JSON.parse(
+      execFileSync(process.execPath, ["--input-type=module", "--eval", code, variant, commandId, cancel], {
+        cwd: new URL("../", import.meta.url),
+        env,
+        timeout: 30_000,
+        encoding: "utf8",
+      }),
+    );
+  };
+  assert.partialDeepStrictEqual(control("suspend", "pause"), { state: "paused", receipt: { disposition: "applied" } });
+  assert.equal((await finish())[0].decline?.code, "unroutable");
+  // The owner may change the file while the project is stopped. Setup takes it after the start, as for any project.
+  writeFileSync(file, readFileSync(file, "utf8").replace("effort: high", "effort: medium"));
+  assert.equal(control("resume", "back").receipt.disposition, "applied");
+  assert.match(await run(), /is active/);
+  const started = await pauseStart(t, login.value, projectId);
+  assert.equal((await started())[1].disposition, "applied");
+  assert.partialDeepStrictEqual(control("suspend", "busy"), {
+    state: "ready",
+    receipt: {
+      disposition: "declined",
+      decline: { recovery: { recoveryRef: "open_item:EX-1" } },
+    },
+  });
+
+  // Why: no worker runs while the project is stopped, so a start that waited for this delivery would never come.
+  const item = "(select item_id from public.intakes where try_number is not null)";
+  await within(
+    projectId,
+    `update public.outbox set state=2,attempt_count=1 where target_ref=${item};
+     insert into public.items_projection values ('${projectId}',${item},'ticket_without_validation','closed',0,'{"variant":"stable"}','manifest','[]',1,'origin')`,
+  );
+  const [closed] = await inside(projectId, "select item_id from public.items_projection");
+  assert.equal(control("suspend", "idle", String(closed?.item_id)).receipt.disposition, "applied");
+  const waiting = () => inside(projectId, "select contract from public.outbox where state=1 and kind=1");
+  assert.deepEqual(await waiting(), [{ contract: "urn:factory:pipeline:OwnerCommand:1" }]);
+  assert.partialDeepStrictEqual(control("resume", "deliver"), { state: "ready", receipt: { disposition: "applied" } });
+  assert.equal((await waiting()).length, 1, "the worker still has it to deliver");
+});
 
 // Why: a ticket that was read under the earlier file must not start with settings that the project no longer has.
 test("a start is refused when the project gets another file while its ticket is read", async (t) => {
@@ -2392,11 +2509,10 @@ async function rejectedChange(projectId: ProjectId) {
   );
 }
 
-test("permanent archive rechecks work after confirmation, replays offline and keeps the rejected diff readable", async (t) => {
-  const { projectId, run, refused } = project("archive");
-  await run();
-  await rejectedChange(projectId);
+/** What the launcher needs to archive with the factory stopped. The owner gets a new authenticator each time. */
+async function archiving(t: TestContext, projectId: ProjectId) {
   const secrets = join(root, "secrets");
+  rmSync(secrets, { recursive: true, force: true });
   mkdirSync(secrets, { mode: 0o700 });
   const { code, env: credentials } = confirmation(secrets);
   const env = { ...credentials, HOME: root, PATH: `${root}:${process.env.PATH}`, FACTORY_PORT: "31570" };
@@ -2408,27 +2524,76 @@ echo '{"services":{"postgres":{"environment":{"POSTGRES_DB":"factory"},"ports":[
 `,
     { mode: 0o700 },
   );
-  const args = ["launcher", "archive", projectId, "--command-id", "archive-one"];
-  const attempt = () => start(args, { env }).ended;
-  // This fixture owner used another seed in the preceding settings test.
+  // An earlier test's authenticator had another seed.
   await within(
     "00000000-0000-4000-8000-000000000000",
     `delete from public.step_up_store where owner_id=(
     select principal_id from public.project_grants where target_project_id='${projectId}' and grant_kind=1)`,
   );
+  /** Runs until it asks for the code. */
+  const review = async (args: string[]) => {
+    const run = start(args, { env, terminal: true });
+    t.after(() => run.child.kill());
+    const prompting = new Promise<void>((resolve) =>
+      run.child.stdout.on("data", (text) => {
+        if (String(text).includes("Authenticator code")) resolve();
+      }),
+    );
+    await Promise.race([prompting, run.ended.then(({ output }) => assert.fail(output))]);
+    return run;
+  };
+  return { secrets, credentials, env, code, review };
+}
+
+// Why: both commands change the same state, and an archive can't be taken back.
+test("a stop during the review of an archive wins, and a stopped project is archived for good", async (t) => {
+  const { projectId, run } = project("archive-stopped");
+  await run();
+  const { credentials, code, review } = await archiving(t, projectId);
+  const folder = mkdtempSync(join(root, "control-"));
+  const bootId = crypto.randomUUID();
+  const login = await deviceLogins(logins, fileSecretStore).clientAuth(token).authenticate();
+  assert.ok(login.ok);
+  const { instanceId } = login.value.actor;
+  const control = async (variant: "suspend" | "resume") => {
+    const [row] = (await operator.query("select version from public.projects where id=$1", [projectId])).rows;
+    const file = join(folder, `${projectId}.control.json`);
+    const input = { projectId, bootId, instanceId, channel: "cli", commandId: variant, variant };
+    writeFileSync(file, JSON.stringify({ ...input, expectedRevision: String(row?.version) }), { mode: 0o600 });
+    const env = { ...credentials, FACTORY_BOOT_ID: bootId, FACTORY_PROJECTS: projectId };
+    return start(["control", file], { env }).ended;
+  };
+  const archive = ["launcher", "archive", projectId];
+  const overtaken = await review(archive);
+  const stop = await control("suspend");
+  assert.ok(stop.ok, stop.output);
+  overtaken.child.stdin.end(`${code()}\n`);
+  assert.match((await overtaken.ended).output, /project changed\. Review the archive again/);
+  assert.equal(await lifecycle(projectId), 3);
+
+  const next = await review(archive);
+  next.child.stdin.end(`${code()}\n`);
+  const { ok, output } = await next.ended;
+  assert.ok(ok, output);
+  assert.equal(await lifecycle(projectId), 4);
+  assert.match((await control("resume")).output, /archived/);
+  assert.equal(await lifecycle(projectId), 4);
+});
+
+test("permanent archive rechecks work after confirmation, replays offline and keeps the rejected diff readable", async (t) => {
+  const { projectId, run, refused } = project("archive");
+  await run();
+  await rejectedChange(projectId);
+  const { secrets, credentials, env, code, review } = await archiving(t, projectId);
+  const args = ["launcher", "archive", projectId, "--command-id", "archive-one"];
+  const attempt = () => start(args, { env }).ended;
   await operator.query("update public.projects set version=7 where id=$1", [projectId]);
   // A crashed launcher can leave a worker behind after releasing its lock.
   writeFileSync(join(root, "ps"), "#!/bin/sh\necho today\n", { mode: 0o700 });
   writeFileSync(join(root, "running.json"), JSON.stringify([{ name: "worker", pid: process.pid, since: "today" }]));
   assert.match((await attempt()).output, /earlier start still runs/);
   writeFileSync(join(root, "running.json"), "[]");
-  const first = start(args, { env, terminal: true });
-  const prompting = new Promise<void>((resolve) =>
-    first.child.stdout.on("data", (text) => {
-      if (String(text).includes("Authenticator code")) resolve();
-    }),
-  );
-  await Promise.race([prompting, first.ended.then(({ output }) => assert.fail(output))]);
+  const first = await review(args);
   try {
     assert.match((await attempt()).output, /Another start/);
     await within(projectId, `update public.approvals set state='approved'`);
@@ -2454,6 +2619,22 @@ echo '{"services":{"postgres":{"environment":{"POSTGRES_DB":"factory"},"ports":[
   );
   assert.equal(await lifecycle(projectId), 2);
   await within(projectId, "update public.approvals set state='denied'");
+  await within(
+    projectId,
+    `insert into public.intakes values
+    ('${projectId}','start','tracker','issue',1,'finished','task','{"disposition":"admitted"}','{"tracker":{"teamId":"team","stateId":"todo"}}',null,null,now());
+    insert into public.tracker_updates values ('${projectId}','finished','start','started','todo','working','verifying',null,1,null)`,
+  );
+  assert.match((await attempt()).output, /tracker_update finished/);
+  const { db, scope } = await open("gateway", projectId);
+  try {
+    assert.ok(scope.ok);
+    assert.deepEqual(await settleDisabledUpdates(scope.value, () => false), [
+      { itemId: "finished", desired: "started", reason: "status_updates_off" },
+    ]);
+  } finally {
+    await db.close();
+  }
   const next = start(args, { env, terminal: true });
   next.child.stdin.end(`${code()}\n`);
   const { ok, output } = await next.ended;

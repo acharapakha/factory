@@ -30,6 +30,8 @@ async function reconcile(
   if (!desired || previous === desired) return;
   const queued = await tx.query(sql.queueTrackerUpdate, project, source.itemId, intakeId, desired, expectedStateId);
   if (queued.length !== 1) invalid("Tracker update was not queued");
+  // A switched-off update stays superseded even when its team is enabled again.
+  if (!queued[0]) return;
   return {
     ...source,
     desired,
@@ -46,6 +48,25 @@ export function readTrackerVersion(ctx: ProjectContext) {
     const [version] = await tx.query(sql.readTrackerVersion);
     if (version === undefined) throw new Error("Missing tracker version");
     return version;
+  });
+}
+
+export function settleTrackerUpdates(
+  ctx: ProjectContext,
+  switchedOff: (update: sql.TrackerUpdate) => "superseded" | "needs_owner" | undefined,
+) {
+  return repository(ctx).run(async (tx) => {
+    await tx.query(sql.lockStarts, ctx.projectId);
+    const warnings = [];
+    for (const update of await tx.query(sql.outstandingTrackerUpdates)) {
+      const state = switchedOff(update);
+      if (!state) continue;
+      const { itemId, desired, targetStateId } = update;
+      const reason = "status_updates_off";
+      await tx.query(sql.changeTrackerUpdate, itemId, desired, state, targetStateId, reason);
+      if (state === "needs_owner") warnings.push({ itemId, desired, reason });
+    }
+    return warnings;
   });
 }
 
@@ -82,6 +103,30 @@ export function advanceTrackerUpdate(
     await tx.query(sql.lockStarts, ctx.projectId);
     await tx.query(holdItem, seen.itemId);
     const [facts] = await tx.query(sql.trackerFacts, seen.itemId);
+    if (
+      seen.state === "sending" &&
+      seen.targetStateId &&
+      (facts?.update?.state !== "sending" || facts.update.desired !== seen.desired)
+    ) {
+      const answer =
+        typeof observe === "function" ? observe(seen) : { state: "needs_owner" as const, reason: observe.missing };
+      const outcome =
+        answer?.state === "confirmed" ? "target_seen" : answer?.state === "needs_owner" ? answer.reason : "unverified";
+      const reason = `status_updates_off_${outcome}`;
+      if (!validateId(reason)) invalid("Invalid tracker answer");
+      const [recorded] = await tx.query(
+        sql.recordLateTrackerAnswer,
+        seen.itemId,
+        seen.desired,
+        seen.claims,
+        seen.targetStateId,
+        seen.connectorInstanceId,
+        seen.issueId,
+        seen.teamId,
+        reason,
+      );
+      if (recorded) return;
+    }
     if (!facts?.update) return;
     const { update } = facts;
     if (

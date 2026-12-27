@@ -24,7 +24,9 @@ import {
 } from "@acharapakha/factory-platform-db";
 import { ApplicationFailure } from "@temporalio/activity";
 import { stageChange } from "./change.ts";
+import { advanceDelegation } from "./delegation.ts";
 
+export { readHelperResult } from "./delegation.ts";
 export { readInterruption } from "./interruption.ts";
 export { workflowTiming } from "./timing.ts";
 export { stageChange };
@@ -44,6 +46,7 @@ export interface PipelineOptions {
   readonly isAccepted?: (request: StageRequest & { readonly acceptedRevisionRef: string }) => Promise<boolean>;
   readonly hostId?: string;
   readonly readResult?: (digest: Digest) => Promise<Uint8Array | undefined>;
+  readonly joinLabels?: (left: Labels, right: Labels) => Labels;
   readonly workTypes?: readonly WorkTypePackEntry[];
   /** Whether the agents of this stage change the repository. Those of a review don't. Default: they do. */
   readonly writes?: (workType: string | null | undefined, stageId: string) => boolean;
@@ -80,6 +83,7 @@ export function pipelineActivities({
   hostId,
   readResult,
   workTypes,
+  joinLabels,
   writes = () => true,
 }: PipelineOptions) {
   /** The command whose delivery key the workflow was given. Its receipt is stored before it is delivered. */
@@ -278,6 +282,11 @@ export function pipelineActivities({
     implementActivity("pipeline.takeTurn.v1", (request) => {
       own(request);
       return settle(takeStageTurn(context, request));
+    }),
+    implementActivity("pipeline.advanceDelegation.v1", (request) => {
+      own(request);
+      if (!joinLabels || !workTypes) return fail("invalid_request", "Missing delegation bindings");
+      return settle(advanceDelegation(context, workTypes, joinLabels, request));
     }),
     implementActivity("pipeline.assessStage.v1", (request) => {
       own(request);

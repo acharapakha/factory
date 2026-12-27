@@ -17,6 +17,7 @@ import {
   type RelayTargets,
   readItem,
   readStageOutputs,
+  reconcileTrackerUpdates,
   recordActivity,
   recordCitation,
   recordItemTransition,
@@ -62,6 +63,31 @@ async function session(
   assert.ok(scope.ok);
   return scope.value;
 }
+
+test("a tracker queue conflict without a switch-off record fails reconciliation", async (t) => {
+  const ctx = await session(t, (sql) => {
+    if (sql.includes("from public.intakes i"))
+      return [
+        {
+          intake_id: "start",
+          item_id: "item-1",
+          connector_id: "tracker",
+          source_object_id: "issue",
+          team_id: "team",
+          expected: "todo",
+          previous: null,
+          status: null,
+          unsettled_merge: false,
+          desired: null,
+        },
+      ];
+    return [];
+  });
+  await assert.rejects(
+    reconcileTrackerUpdates(ctx, () => "started"),
+    /Tracker update was not queued/,
+  );
+});
 
 test("a delegation with a lone surrogate is a final refusal before storage", async (t) => {
   const ctx = await session(t, () => assert.fail("Invalid plan reached storage"));
