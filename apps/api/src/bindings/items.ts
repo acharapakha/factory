@@ -9,7 +9,6 @@ import { intakeBindings } from "./intake.ts";
 import { logins } from "./logins.ts";
 import { programReach } from "./program-reach.ts";
 import { type OpenTracker, projectSource } from "./project-source.ts";
-import { openChecks } from "./scan.ts";
 import { spendBindings } from "./spend.ts";
 import { readApprovalCode } from "./step-up.ts";
 import { ticketBindings } from "./tickets.ts";
@@ -33,7 +32,6 @@ export async function openItems(
   });
   const data = env.FACTORY_DATA_ROOT;
   if (data !== undefined && !isAbsolute(data)) throw new StartError("FACTORY_DATA_ROOT must be an absolute folder.");
-  const checks = await openChecks(env);
   const source = await projectSource(tracker);
   const { db, close } = await openDatabase(login, 8);
   // Only approvals and a program's own receipts go through this.
@@ -60,5 +58,5 @@ export async function openItems(
   // Clients choose among these. A project has no stored name, so its ID stands in for one.
   const visibleProjects: VisibleProjects = async (caller) =>
     (await approving.listProjects(caller)).map((projectId) => ({ projectId, name: `project-${projectId}` }));
-  return { bindings, checks, visibleProjects, close };
+  return { bindings, visibleProjects, close };
 }

@@ -11,7 +11,12 @@ import {
   validateId,
 } from "@acharapakha/factory-contracts";
 import { type HttpOperation, operations } from "@acharapakha/factory-contracts/operations";
-import { type GatewayOptions, scanJson } from "@acharapakha/factory-features/gateway/api";
+import {
+  type GatewayOptions,
+  type ScanFailure,
+  scanJson,
+  scanProblems,
+} from "@acharapakha/factory-features/gateway/api";
 import type { ClientAuth } from "@acharapakha/factory-ports/client-auth";
 import { capabilityBindings, type VisibleProjects } from "./capabilities.ts";
 import { readInput, readStepUp, type StepUp } from "./http-input.ts";
@@ -46,20 +51,22 @@ const titles = {
 };
 type ProblemCode = keyof typeof titles;
 
-/** Thrown by a handler to answer with one of the operation's declared problems. It carries the code and nothing else. */
+/** A wire problem code and, for scan refusals, a safe category. */
 export class OperationProblem extends Error {
   readonly code: ProblemCode;
-  constructor(code: ProblemCode) {
+  readonly scan: ScanFailure | undefined;
+  constructor(code: ProblemCode, scan?: ScanFailure) {
     super(code);
     this.name = "OperationProblem";
     this.code = code;
+    this.scan = scan;
   }
 }
 
-function problemBody(code: ProblemCode): BootstrapProblem {
+function problemBody(code: ProblemCode, scan?: ScanFailure): BootstrapProblem {
   return {
     type: problemType(code),
-    title: titles[code],
+    title: scan === undefined ? titles[code] : scanProblems[scan].title,
     status: code === "scan_timeout" ? 504 : HTTP_STATUS[code],
     code,
     retryable: code === "scan_timeout" || code === "login_unavailable" || code === "POLICY_STORE_UNAVAILABLE",
@@ -70,8 +77,8 @@ function problemBody(code: ProblemCode): BootstrapProblem {
   };
 }
 
-function problem(request: IncomingMessage, response: ServerResponse, code: ProblemCode) {
-  const body = problemBody(code);
+function problem(request: IncomingMessage, response: ServerResponse, code: ProblemCode, scan?: ScanFailure) {
+  const body = problemBody(code, scan);
   response
     .writeHead(body.status, { "content-type": "application/problem+json", connection: "close" })
     .end(JSON.stringify(body), () => request.destroy());
@@ -285,7 +292,7 @@ export async function startHttp(
     if (response.destroyed) return;
     if (!input) return problem(request, response, "invalid_request");
     const check: CheckCommand = async (...text) => {
-      if (!checks) return;
+      if (!checks) throw new OperationProblem("POLICY_STORE_UNAVAILABLE", "scan_unavailable");
       const controller = new AbortController();
       if (response.destroyed) throw new OperationProblem("scan_timeout");
       response.once("close", () => controller.abort());
@@ -294,12 +301,12 @@ export async function startHttp(
       const result = await scanJson({ params, command: input.value }, checks, {
         token,
         signal: controller.signal,
-        text: [input.commandId, ...text].filter((part) => part !== undefined),
+        text: text.filter((part) => part !== undefined),
       });
-      if (result !== "clean") throw new OperationProblem(result);
+      if (result !== "clean") throw new OperationProblem(scanProblems[result].code, result);
     };
     const result: unknown =
-      checks && route.input?.kind === "command"
+      route.input?.kind === "command"
         ? await route.handler(principal, input.value, params, security.stepUp, check)
         : security.stepUp
           ? await route.handler(principal, input.value, params, security.stepUp)
@@ -312,7 +319,8 @@ export async function startHttp(
   function handle(request: IncomingMessage, response: ServerResponse) {
     request.on("error", () => response.destroy());
     void dispatch(request, response).catch((error: unknown) => {
-      if (error instanceof OperationProblem && !response.headersSent) problem(request, response, error.code);
+      if (error instanceof OperationProblem && !response.headersSent)
+        problem(request, response, error.code, error.scan);
       else response.destroy();
     });
   }

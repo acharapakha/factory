@@ -181,21 +181,55 @@ test("commands with protected values or secret patterns leave no receipt without
   const refusal = await factory("cancel", itemId, "Fix double encoding like %252520 in query string");
   assert.match(refusal.output, /Remove credentials.*encoding/);
   assert.doesNotMatch(refusal.output, /252520/);
-  for (const reason of [
-    "owner@example.invalid",
-    "OTHER@Example.invalid",
-    "synthetic-runner-key",
-    `ya29.${"x".repeat(32)}`,
-  ]) {
+  const wrapped = Buffer.from("synthetic-runner-key")
+    .toString("base64")
+    .replace(/(.{8})/g, "$1\n");
+  for (const [reason, title] of [
+    ["owner@example.invalid", "Protected value found."],
+    ["OTHER@Example.invalid", "Protected value found."],
+    ["synthetic-runner-key", "Protected value found."],
+    [wrapped, "Protected value found."],
+    [`ya29.${"x".repeat(32)}`, "Secret pattern found."],
+  ] as const) {
     await assert.rejects(
       cancel(reason),
       (error) =>
         error instanceof ApiError &&
         error.problem.code === "quarantined" &&
-        /Remove credentials/.test(error.problem.title),
+        error.problem.title === title &&
+        !JSON.stringify(error.problem).includes(JSON.stringify(reason).slice(1, -1)),
     );
   }
   assert.equal((await cancel("finished")).disposition, "accepted");
+  assert.deepEqual(await stop(), [0, null]);
+});
+
+// Why: the owner still needs the stored status and receipts while input checks are unavailable.
+test("an API without a scanner answers item reads and refuses commands before storage", async (t) => {
+  const { owner, grant, openAsClient, stop } = await setup(t, () => ({ FACTORY_SCANNER: "" }));
+  await grant(1);
+  const itemId = "item-read-only";
+  await seedItem(await openAsClient(), itemId);
+  assert.equal((await owner.getWorkStatus(itemId)).itemId, itemId);
+  const commandId = "unscanned-cancel";
+  assert.ok(validateCommandId(commandId));
+  await assert.rejects(
+    owner.cancelWork(itemId, {
+      commandId,
+      schemaId: "urn:factory:work:CancelWork:1",
+      expectedRevision: "0",
+      payload: { target: { variant: "item" }, reason: "Synthetic command text" },
+    }),
+    (error) =>
+      error instanceof ApiError &&
+      error.problem.code === "POLICY_STORE_UNAVAILABLE" &&
+      error.problem.retryable &&
+      error.problem.title === "Secret scan unavailable.",
+  );
+  await assert.rejects(
+    owner.getCommand(commandId),
+    (error) => error instanceof ApiError && error.problem.code === "access_denied",
+  );
   assert.deepEqual(await stop(), [0, null]);
 });
 

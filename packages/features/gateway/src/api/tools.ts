@@ -72,6 +72,14 @@ export interface GatewayOptions {
 
 export type GatewayConfig = GatewayOptions & { readonly timeouts: Required<Timeouts> };
 
+export const scanProblems = {
+  protected_value: { code: "quarantined", title: "Protected value found." },
+  secret_pattern: { code: "quarantined", title: "Secret pattern found." },
+  scan_unavailable: { code: "quarantined", title: "Secret scan unavailable." },
+  scan_timeout: { code: "scan_timeout", title: "The secret scan timed out. Try again." },
+} as const;
+export type ScanFailure = keyof typeof scanProblems;
+
 // Authentication, discovery and timeout errors use the open bootstrap vocabulary.
 const statuses = {
   ...HTTP_STATUS,
@@ -99,9 +107,17 @@ export function problem(code: keyof typeof statuses) {
   };
 }
 
-function failure(code: Refusal | "tool_timeout" | "scan_timeout"): CallToolResult {
-  const body = problem(code);
+function toolFailure(body: ReturnType<typeof problem>): CallToolResult {
   return { isError: true, content: [{ type: "text", text: body.title }], structuredContent: body };
+}
+
+function failure(code: Refusal | "tool_timeout"): CallToolResult {
+  return toolFailure(problem(code));
+}
+
+function scanFailure(kind: ScanFailure): CallToolResult {
+  const { code, title } = scanProblems[kind];
+  return toolFailure({ ...problem(code), title });
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -126,12 +142,12 @@ function exact(input: readonly string[], protectedValues: GatewayOptions["protec
       ? protectedValues
       : [token, digestBytes(Buffer.from(token)).slice("sha256:".length), ...protectedValues];
   // No encoded run crosses the NUL.
-  const result = scanExact(Buffer.from(input.join("\0")), values);
-  return result.ok && result.value.length === 0;
+  return scanExact(Buffer.from(input.join("\0")), values);
 }
 
 export function clean(value: unknown, token: string, { protectedValues }: Pick<GatewayOptions, "protectedValues">) {
-  return exact(parts(value), protectedValues, token);
+  const result = exact(parts(value), protectedValues, token);
+  return result.ok && result.value.length === 0;
 }
 
 /** Shared by tool arguments, answers and public commands. No scanner details leave the check. */
@@ -139,21 +155,22 @@ export async function scanJson(
   value: unknown,
   { scanner, protectedValues, timeouts }: Pick<GatewayOptions, "scanner" | "protectedValues" | "timeouts">,
   { token, text, signal }: { token?: string; text?: readonly string[]; signal?: AbortSignal } = {},
-): Promise<"clean" | "quarantined" | "scan_timeout"> {
+): Promise<"clean" | ScanFailure> {
   try {
     const input = parts(value);
-    if (!exact(input, protectedValues, token)) return "quarantined";
+    const matched = exact(input, protectedValues, token);
+    if (!matched.ok) return "scan_unavailable";
+    if (matched.value.length) return "protected_value";
     if (signal?.aborted) return "scan_timeout";
-    const source = (text ?? input).join("\n");
-    if (!source) return "clean";
-    const bytes = Buffer.from(source);
+    const bytes = Buffer.from([...input, ...(text ?? [])].join("\n"));
     const scan = await within(timeouts?.scan ?? defaults.scan, (deadline) =>
       scanner.scan(bytes, signal ? AbortSignal.any([signal, deadline]) : deadline),
     );
     if (scan === expired || signal?.aborted || (!scan.ok && scan.error.kind === "timeout")) return "scan_timeout";
-    return scan.ok === true && scan.value.length === 0 ? "clean" : "quarantined";
+    if (!scan.ok) return "scan_unavailable";
+    return scan.value.length ? "secret_pattern" : "clean";
   } catch {
-    return "quarantined";
+    return "scan_unavailable";
   }
 }
 
@@ -162,30 +179,6 @@ function sensitive(value: unknown): boolean {
   if (Array.isArray(value)) return value.some(sensitive);
   if (!isObject(value)) return false;
   return (isObject(value.labels) && value.labels.sensitive === true) || Object.values(value).some(sensitive);
-}
-
-/** Only search text and the free-form fields of a record need the pattern scanner on input. */
-const freeText = new Set([
-  "clientCallId",
-  "text",
-  "statement",
-  "verifyBy",
-  "rationale",
-  "alternatives",
-  "reason",
-  "quote",
-  "url",
-  "repo",
-  "commit",
-  "path",
-  "command",
-  "excerpt",
-  "name",
-]);
-function written(input: unknown): string[] {
-  if (Array.isArray(input)) return input.flatMap(written);
-  if (!isObject(input)) return [];
-  return Object.entries(input).flatMap(([key, value]) => (freeText.has(key) ? texts(value) : written(value)));
 }
 
 const maxOutputBytes = 1024 * 1024;
@@ -201,8 +194,8 @@ async function call(
   const { projectId } = run.assembly;
   const { handlers } = options;
   if (!validateContract(entry.inputSchemaId, input, { projectId }).ok) return failure("invalid_request");
-  const checked = await scanJson(input, options, { token, signal, text: written(input) });
-  if (checked !== "clean") return failure(checked);
+  const checked = await scanJson(input, options, { token, signal });
+  if (checked !== "clean") return scanFailure(checked);
 
   async function dispatch(signal: AbortSignal) {
     switch (entry.name) {
@@ -238,7 +231,7 @@ async function call(
     return failure("quarantined");
   if (sensitive(output)) return failure("access_denied");
   const scan = await scanJson(output, options, { token, signal });
-  if (scan !== "clean") return failure(scan);
+  if (scan !== "clean") return scanFailure(scan);
   return { content: [{ type: "text", text }], structuredContent: output };
 }
 

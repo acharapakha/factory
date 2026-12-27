@@ -31,7 +31,7 @@ export async function accountEmails(file: string, required?: readonly string[]) 
   return accounts.value;
 }
 
-export async function openChecks(env: NodeJS.ProcessEnv) {
+async function loadChecks(env: NodeJS.ProcessEnv) {
   const scanner = await openScanner({ binaryPath: env.FACTORY_SCANNER ?? "" });
   if (!scanner.ok) throw new StartError(`FACTORY_SCANNER is not available: ${scanner.error.kind}`);
   const key = await runnerKey(env);
@@ -42,4 +42,13 @@ export async function openChecks(env: NodeJS.ProcessEnv) {
   };
 }
 
-export type Checks = Awaited<ReturnType<typeof openChecks>>;
+export type Checks = Awaited<ReturnType<typeof loadChecks>>;
+
+export async function openChecks(env: NodeJS.ProcessEnv): Promise<Checks | undefined> {
+  try {
+    return await loadChecks(env);
+  } catch (error) {
+    if (!(error instanceof StartError)) throw error;
+    process.stderr.write(`API input checks unavailable. ${error.message}\n`);
+  }
+}

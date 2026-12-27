@@ -7,7 +7,7 @@ import { defaults, expired, within } from "./limits.ts";
 import { clean, type GatewayConfig, type GatewayOptions, problem, toolsFor } from "./tools.ts";
 
 export { type GatewayStoreOptions, gatewayStore } from "../store.ts";
-export { type Admission, type GatewayOptions, scanJson } from "./tools.ts";
+export { type Admission, type GatewayOptions, type ScanFailure, scanJson, scanProblems } from "./tools.ts";
 
 const address = "127.0.0.1";
 const path = "/mcp/v1";

@@ -42,13 +42,14 @@ test("the MCP client lists and calls every tool with validated, scanned results"
     const reply = await client.callTool({ name, arguments: args });
     assert.ok(!reply.isError, JSON.stringify(reply));
     assert.ok(validateToolOutput(name, reply.structuredContent).ok);
-    if (name === "record_evidence") assert.equal(scans.at(-2), "Ready\nRun the tests");
-    if (name === "evidence_read") assert.equal(scans.at(-2), "test");
+    const [serialized, ...decoded] = scans.at(-2)?.split("\n") ?? [];
+    assert.equal(serialized, JSON.stringify(args));
+    if (name === "record_evidence") assert.ok(decoded.includes("Ready") && decoded.includes("Run the tests"));
     assert.equal(scans.at(-1)?.split("\n")[0], JSON.stringify(reply.structuredContent));
     assert.deepEqual(reply.content, [{ type: "text", text: JSON.stringify(reply.structuredContent) }]);
     if (name === "get_work_context") assert.deepEqual(reply.structuredContent, briefing);
   }
-  assert.equal(scans.length, 6);
+  assert.equal(scans.length, 8);
 });
 
 // Why: discovery never grants permission to call after a live deny, or to invoke a tool from another assembly.
@@ -130,6 +131,8 @@ test("a claim with a protected value is refused before it is stored", async (t) 
     const result = await say(text);
     assert.ok(validateProblem(result.structuredContent));
     assert.equal(result.structuredContent.code, "quarantined");
+    assert.equal(result.structuredContent.title, "Protected value found.");
+    assert.ok(!JSON.stringify(result).includes(JSON.stringify(text).slice(1, -1)));
   }
   assert.equal(record.mock.callCount(), 0);
   await say("Ready");
@@ -164,23 +167,26 @@ test("pattern hits and unavailable scans prevent a record before dispatch", asyn
   const opts = options();
   const record = t.mock.fn(opts.handlers.record_evidence);
   const statement = 'private "value"\non two lines';
-  for (const scan of [
-    async (bytes: Uint8Array) =>
-      ok(
-        Buffer.from(bytes).includes(statement)
-          ? [{ kind: "rule" as const, rule: "private", startLine: 1, endLine: 2, startColumn: 1, endColumn: 5 }]
-          : [],
-      ),
-    async () => err({ kind: "workspace-failed" as const, code: "private" }),
-    async () => {
-      throw new Error("private");
-    },
-  ]) {
+  const found = { kind: "rule" as const, rule: "private", startLine: 1, endLine: 2, startColumn: 1, endColumn: 5 };
+  for (const [scan, title] of [
+    [async (bytes: Uint8Array) => ok(Buffer.from(bytes).includes(statement) ? [found] : []), "Secret pattern found."],
+    [
+      async (bytes: Uint8Array) => ok(Buffer.from(bytes).includes(JSON.stringify(statement)) ? [found] : []),
+      "Secret pattern found.",
+    ],
+    [async () => err({ kind: "workspace-failed" as const, code: "private" }), "Secret scan unavailable."],
+    [
+      async () => {
+        throw new Error("private");
+      },
+      "Secret scan unavailable.",
+    ],
+  ] as const) {
     const client = await connect(t, { ...opts, handlers: { record_evidence: record }, scanner: { scan } });
     const result = await client.callTool({ name: "record_evidence", arguments: { ...claim, statement } });
     assert.ok(validateProblem(result.structuredContent));
     assert.equal(result.structuredContent.code, "quarantined");
-    assert.match(result.structuredContent.title, /Remove credentials.*encoding/);
+    assert.equal(result.structuredContent.title, title);
     assert.ok(!JSON.stringify(result).includes("private"));
     assert.equal(record.mock.callCount(), 0);
   }
@@ -251,7 +257,7 @@ test("contract, labels, size and token checks block output before the scanner", 
     assert.equal(result.structuredContent.code, "quarantined");
     assert.ok(!JSON.stringify(result).includes("private"));
   }
-  assert.equal(scan.mock.callCount(), 0);
+  assert.equal(scan.mock.callCount(), outputs.length);
 });
 
 // Why: no partial result, scanner finding or exception detail may escape on a failed scan.

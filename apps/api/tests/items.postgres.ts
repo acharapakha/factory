@@ -77,9 +77,9 @@ async function setup(t: TestContext, { defaultWorkType = "ticket_without_validat
     });
     const source = await itemSource(PROJECT, WORK_TYPE);
     process.on("message", () => process.send([...source.asked.values()].reduce((total, count) => total + count, 0)));
-    const checks = ${scan} && {protectedValues:["protected-command"], scanner:{
+    const checks = {protectedValues: ${scan} ? ["protected-command"] : [], scanner:{
       async scan(bytes) {
-        return Buffer.from(bytes).toString().split("\\n").includes("pause")
+        return ${scan} && Buffer.from(bytes).toString().split("\\n").includes("pause")
           ? {ok:false,error:{kind:"timeout",limitMs:10}}
           : {ok:true,value:[]};
       }
