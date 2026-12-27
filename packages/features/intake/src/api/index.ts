@@ -73,8 +73,11 @@ export async function readTicket(reader: Pick<WorkSource, "getIssue">, scope: Sc
     e.sourceRevision === revision &&
     revision.length > 0;
   if (!matches(issue.authorship, "issue", id, issue.sourceRevision)) return err("invalid_source");
+  const comments = issue.comments.toSorted(
+    (a, b) => a.createdAtMs - b.createdAtMs || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+  );
   const sources = new Set([id]);
-  for (const c of issue.comments) {
+  for (const c of comments) {
     if (c.issueId !== id || sources.has(c.id) || !matches(c.authorship, "comment", c.id, c.sourceRevision))
       return err("invalid_source");
     sources.add(c.id);
@@ -88,7 +91,7 @@ export async function readTicket(reader: Pick<WorkSource, "getIssue">, scope: Sc
     identifier,
     title: quote(issue.title, id, issue.sourceRevision),
     description: quote(issue.description, id, issue.sourceRevision),
-    comments: issue.comments.map((c) => quote(c.body, c.id, c.sourceRevision)),
+    comments: comments.map((c) => quote(c.body, c.id, c.sourceRevision)),
   });
   if (Buffer.byteLength(data) > 65536) return err("ticket_too_large");
   const objective = {
@@ -104,7 +107,7 @@ export async function readTicket(reader: Pick<WorkSource, "getIssue">, scope: Sc
     identifier,
     issue.title,
     issue.description,
-    issue.comments.map(({ id, body }) => [id, body]),
+    comments.map(({ id, body }) => [id, body]),
   ];
   return ok<Ticket>({
     projectId,
@@ -114,7 +117,7 @@ export async function readTicket(reader: Pick<WorkSource, "getIssue">, scope: Sc
     teamId,
     objective,
     revision: digestBytes(Buffer.from(JSON.stringify(content))),
-    text: { title: issue.title, description: issue.description, comments: issue.comments.map((c) => c.body) },
+    text: { title: issue.title, description: issue.description, comments: comments.map((c) => c.body) },
     ...(title && { title }),
   });
 }

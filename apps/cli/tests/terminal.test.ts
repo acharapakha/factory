@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile, spawnSync } from "node:child_process";
-import { readdir } from "node:fs/promises";
+import { readdir, readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { snapshot, type TestContext, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { factoryEnvironment, terminalServer } from "./terminal-fixture.ts";
@@ -424,7 +425,13 @@ test("a failed preview cannot turn into an unchecked start", async (t) => {
   const { terminal, observed } = await setup(t, "tracker-down");
   const result = await terminal("yes", "start", "DEMO-1");
   assert.equal(result.status, 1);
-  assert.match(result.stderr, /gave no answer. Nothing was started/);
+  const message = "Linear gave no answer. Nothing was started.";
+  assert.equal(result.stderr, `factory: refused: timeout. ${message}\n`);
+  assert.deepEqual(JSON.parse((await terminal("yes", "start", "DEMO-1", "--json")).stderr), {
+    status: "refused",
+    code: "timeout",
+    message,
+  });
   assert.deepEqual((await observed()).writes, []);
 });
 
@@ -461,6 +468,16 @@ test("a changed ticket needs another yes under a new command ID", async (t) => {
   );
 });
 
+test("a changed ticket with an explicit command ID is shown without a second prompt", async (t) => {
+  const { terminal, observed } = await setup(t, "changed-ticket");
+  const result = await terminal("yes\nyes", "start", "DEMO-1", "--command-id", "fixed");
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /stale_revision/);
+  assert.ok(result.stderr.includes(shown));
+  assert.equal(result.stderr.match(/Type yes to start this ticket:/g)?.length, 1);
+  assert.equal((await observed()).writes.length, 1);
+});
+
 test("a lost start gives the complete retry command and binds its ID to the digest", async (t) => {
   const { terminal, run, observed } = await setup(t, "lost-start");
   const args = ["start", "DEMO-1", "--work-type", "bug", "--command-id", "retry"];
@@ -473,11 +490,30 @@ test("a lost start gives the complete retry command and binds its ID to the dige
   assert.equal((await observed()).writes.length, 1);
 });
 
+test("a stored start with an unexpected argument is refused", async (t) => {
+  const { run, stateDir } = await setup(t);
+  assert.equal((await run("start", "DEMO-1", "--seen", shown, "--command-id", "stored")).status, 0);
+  const [scope] = await readdir(stateDir);
+  assert.ok(scope);
+  const directory = join(stateDir, scope);
+  const [name] = await readdir(directory);
+  assert.ok(name);
+  const file = join(directory, name);
+  const intent: { start: Record<string, unknown> } = JSON.parse(await readFile(file, "utf8"));
+  intent.start.description = "unexpected text";
+  await writeFile(file, JSON.stringify(intent));
+  const result = await run("command", "stored");
+  assert.equal(result.status, 1, result.stdout);
+  assert.match(result.stderr, /receipt_store_unavailable/);
+});
+
 test("start submits the ticket reference and recovers the item receipt", async (t) => {
-  const { run, observed } = await setup(t);
-  const started = await run("start", "DEMO-1", "--work-type", "bug", "--command-id", "intake-1");
+  const { run, terminal, observed } = await setup(t);
+  const args = ["start", "DEMO-1", "--work-type", "bug", "--command-id", "intake-1"];
+  const started = await run(...args);
   assert.equal(started.status, 0, started.stderr);
   assert.equal(started.stdout, "Applied: intake-1 (proj-1). Result: item item-1.\n");
+  assert.deepEqual(await terminal("yes", ...args), started);
   const recovered = await run("command", "intake-1", "--json");
   assert.equal(recovered.status, 0, recovered.stderr);
   assert.deepEqual(JSON.parse(recovered.stdout), {

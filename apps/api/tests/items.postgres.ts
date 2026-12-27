@@ -85,7 +85,11 @@ async function setup(t: TestContext, { defaultWorkType = "ticket_without_validat
       }
     }};
     const server = await startHttp({ host: "127.0.0.1", port: 0, clientAuth: clientAuth(PROJECT), checks }, [
-      ...intakeBindings({ db, servingBuild: "test", source: async () => source }),
+      ...intakeBindings({
+        db, servingBuild: "test",
+        // Simulate removing this setup before EX-10 returns to the preview binding.
+        source: async () => source.asked.has("EX-10") ? undefined : source,
+      }),
       ...workBindings(db, "test"),
       ...spendBindings(db),
       ...commandBindings(db),
@@ -152,6 +156,15 @@ test("only the owner in person can preview a ticket", async (t) => {
   assert.deepEqual((await owner.getTicket("EX-4")).answer, { variant: "refusal", reason: "timeout" });
 });
 
+test("a preview is refused if its project setup was removed during the tracker read", async (t) => {
+  const { owner, trackerReads } = await setup(t);
+  assert.deepEqual((await owner.getTicket("EX-10")).answer, {
+    variant: "refusal",
+    reason: "project_changed",
+  });
+  assert.equal(await trackerReads(), 1);
+});
+
 // A stale start must leave the project free, and its receipt must survive later edits.
 test("a ticket that changed after it was shown is not started", async (t) => {
   const { owner, start, trackerReads } = await setup(t);
@@ -182,7 +195,7 @@ test("start stores the shown text after a label change and replays without anoth
   const { answer } = await owner.getTicket("EX-9");
   assert.ok(answer.variant === "ticket");
   assert.equal(answer.title, "Title".repeat(110));
-  assert.deepEqual(answer.comments, ["second", "first"]);
+  assert.deepEqual(answer.comments, ["first", "second"]);
   assert.equal(answer.labels.untrusted, true);
   await assert.rejects(submit(answer.revision), problem("POLICY_STORE_UNAVAILABLE"));
   const receipt = await submit(answer.revision);

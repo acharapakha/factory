@@ -41,16 +41,16 @@ const issue: WorkSourceIssue = {
   comments: [comment],
   relations: [],
 };
-function read(changes: Partial<WorkSourceIssue> = {}) {
+function read(changes: Partial<WorkSourceIssue> = {}, scope = project, identifier = "EX-1") {
   return readTicket(
     {
       async getIssue(ref: WorkSourceIssueRef) {
-        assert.deepEqual(ref, { kind: "identifier", identifier: "EX-1" });
+        assert.deepEqual(ref, { kind: "identifier", identifier });
         return { ok: true, value: { ...issue, ...changes } };
       },
     },
-    project,
-    "EX-1",
+    scope,
+    identifier,
   );
 }
 
@@ -75,22 +75,38 @@ test("read one ticket and preserve its sources", async () => {
 });
 
 // Only changes to the ticket identity or the words the agent gets should require another confirmation.
-test("the revision covers the text and the comments in order, not tracker metadata", async () => {
-  const revision = async (changes: Partial<WorkSourceIssue> = {}) => {
-    const ticket = await read(changes);
+test("the revision covers ticket identity and text, not tracker metadata", async () => {
+  const revision = async (changes: Partial<WorkSourceIssue> = {}, scope = project) => {
+    const ticket = await read(changes, scope, changes.identifier);
     assert(ticket.ok);
     return ticket.value.revision;
   };
   const original = await revision();
   const other = { ...comment, id: "another", authorship: { ...comment.authorship, sourceObjectId: "another" } };
+  assert.notEqual(await revision({ identifier: "EX-2" }), original);
+  assert.notEqual(
+    await revision({
+      id: "new",
+      authorship: { ...authorship, sourceObjectId: "new" },
+      comments: [{ ...comment, issueId: "new" }],
+    }),
+    original,
+  );
+  assert.notEqual(
+    await revision(
+      {
+        authorship: { ...authorship, connectorInstanceId: "other" },
+        comments: [{ ...comment, authorship: { ...comment.authorship, connectorInstanceId: "other" } }],
+      },
+      { ...project, connectorInstanceId: "other" },
+    ),
+    original,
+  );
   assert.notEqual(await revision({ title: "Title " }), original);
   assert.notEqual(await revision({ description: "New" }), original);
   assert.notEqual(await revision({ comments: [{ ...comment, body: "Edited" }] }), original);
   assert.notEqual(await revision({ comments: [other] }), original);
   assert.notEqual(await revision({ comments: [] }), original);
-  const both = await revision({ comments: [comment, other] });
-  assert.notEqual(both, original);
-  assert.notEqual(both, await revision({ comments: [other, comment] }));
   assert.equal(
     await revision({
       labelIds: ["urgent"],
@@ -102,6 +118,30 @@ test("the revision covers the text and the comments in order, not tracker metada
       comments: [{ ...comment, sourceRevision: "new", authorship: { ...comment.authorship, sourceRevision: "new" } }],
     }),
     original,
+  );
+});
+
+test("tracker comment order leaves the revision and the displayed and started text the same", async () => {
+  const another = (id: string, createdAtMs: number) => ({
+    ...comment,
+    id,
+    body: id,
+    createdAtMs,
+    updatedAtMs: createdAtMs,
+    authorship: { ...comment.authorship, sourceObjectId: id },
+  });
+  const early = another("z", 1);
+  const lateFirst = another("a", 2);
+  const lateSecond = another("b", 2);
+  const first = await read({ comments: [lateSecond, lateFirst, early] });
+  const second = await read({ comments: [lateFirst, early, lateSecond] });
+  assert(first.ok && second.ok);
+  assert.equal(first.value.revision, second.value.revision);
+  assert.deepEqual(first.value.text.comments, ["z", "a", "b"]);
+  const { text } = first.value.objective;
+  assert.deepEqual(
+    JSON.parse(text.slice(text.indexOf("\n") + 1)).comments.map((c: { text: string }) => c.text),
+    ["z", "a", "b"],
   );
 });
 

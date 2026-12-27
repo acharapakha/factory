@@ -3,19 +3,13 @@ import { quoted } from "./change-text.ts";
 import type { Client, createCommands } from "./commands.ts";
 import type { Verb } from "./index.ts";
 import { PROGRAM } from "./program.ts";
-import { reasonText } from "./reason-text.ts";
+import { reasonText, ticketPreviewRefusal } from "./reason-text.ts";
 import { DIGEST, ID } from "./receipt-store.ts";
 
 type Preview = Awaited<ReturnType<Client["getTicket"]>>;
 
 function lines({ projectId, key, answer }: Preview): string[] {
-  if (answer.variant === "refusal") {
-    return [
-      ["rate_limited", "timeout", "unavailable", "ambiguous_uncertain"].includes(answer.reason)
-        ? "Linear gave no answer. Nothing was started."
-        : reasonText(answer.reason),
-    ];
-  }
+  if (answer.variant === "refusal") return [ticketPreviewRefusal(answer.reason)];
   return [
     `Ticket ${key} (${projectId}). Untrusted text from the tracker:`,
     `Title: ${quoted(answer.title)}`,
@@ -48,6 +42,10 @@ export function startVerb(commands: ReturnType<typeof createCommands>): Verb {
           message: `use ${PROGRAM} start <ticket> [--work-type <type>] [--command-id <id>] [--seen <digest>]`,
         };
       }
+      if (terminal && seen === undefined && options["command-id"] !== undefined) {
+        const outcome = await commands.lookup(commandId, project);
+        if (outcome.status !== "unknown" || !outcome.unsent) return outcome;
+      }
       return commands.read(project, ["SubmitIntake", "GetCommand"], async (scope, call) => {
         const confirm = seen === undefined && terminal && scope.operations.includes("GetTicket");
         let preview = confirm ? await scope.client.getTicket(ticketRef, call) : undefined;
@@ -55,8 +53,9 @@ export function startVerb(commands: ReturnType<typeof createCommands>): Verb {
         for (;;) {
           let revision = seen;
           if (preview) {
+            if (preview.answer.variant === "refusal")
+              return { status: "refused", code: preview.answer.reason, ticketPreview: true };
             show(lines(preview));
-            if (preview.answer.variant === "refusal") return { status: "refused", code: preview.answer.reason };
             if ((await ask("Type yes to start this ticket:")) !== "yes")
               return { status: "refused", code: "start_cancelled" };
             revision = preview.answer.revision;

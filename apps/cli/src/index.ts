@@ -3,7 +3,7 @@ import type { Readable, Writable } from "node:stream";
 import { parseArgs } from "node:util";
 import { InputCancelled, NoTerminal } from "./input-errors.ts";
 import { commandLine, PROGRAM } from "./program.ts";
-import { reasonText } from "./reason-text.ts";
+import { reasonText, ticketPreviewRefusal } from "./reason-text.ts";
 import { refusalMessage } from "./refusal-message.ts";
 
 export { commandVerb, createCommands, environmentBinding } from "./commands.ts";
@@ -45,6 +45,7 @@ export type Outcome =
   | {
       readonly status: "refused";
       readonly code: string;
+      readonly ticketPreview?: true;
       readonly commandId?: string;
       readonly projects?: readonly string[] | undefined;
       /** Scheme, host and port of the API, for `api_unreachable`. */
@@ -283,7 +284,7 @@ export function createRegistry(): { add(verb: Verb): void; run(argv: readonly st
                   ? `No command with ID ${commandId} was sent from this computer to this API. Check the ID, FACTORY_API_URL and FACTORY_STATE_DIR.`
                   : retry
                     ? `The outcome is unknown. Check with "${commandLine(undefined, "command", commandId)}" or repeat this start with: ${retry}`
-                    : `the outcome is unknown, the command may not have arrived; check with "${commandLine(undefined, "command", commandId)}", or send the same command again with the same ID.`,
+                    : `The outcome is unknown. Check with "${commandLine(undefined, "command", commandId)}".`,
             );
             break;
           }
@@ -294,7 +295,12 @@ export function createRegistry(): { add(verb: Verb): void; run(argv: readonly st
             const reason = status === "declined" ? outcome.reason : undefined;
             const origin = status === "refused" ? outcome.origin : undefined;
             const refusal = origin === undefined ? refusalMessage(code) : unreachableMessage(origin);
-            const message = reason === undefined ? refusal : reasonText(reason);
+            const message =
+              status === "refused" && outcome.ticketPreview
+                ? ticketPreviewRefusal(code)
+                : reason === undefined
+                  ? refusal
+                  : reasonText(reason);
             const details = [commandId && `Command ${commandId}.`, projects && `Projects: ${projects.join(", ")}.`];
             writeLine(
               io.err,
