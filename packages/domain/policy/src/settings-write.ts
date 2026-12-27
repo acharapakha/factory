@@ -4,11 +4,13 @@
 // cannot match counts against the write.
 
 import {
+  type ClientPrincipal,
   compareSettings,
   isOrderedSettingsKey,
   isWidenableSettingsKey,
   type OrderedSettingsKey,
   type PolicyWidenDelta,
+  type Ref,
   SETTINGS_LAYERS,
   type SettingsKeyMeta,
   type SettingsPatch,
@@ -16,6 +18,11 @@ import {
   type SettingsWriteCommand,
   settingsDefaults,
   settingsKeyMeta,
+  validateClientPrincipal,
+  validateCommandId,
+  validateDigest,
+  validateProjectId,
+  validateRef,
   validateSettingsPatch,
   validateSettingsPatchForMachine,
   validateSettingsPatchForProject,
@@ -29,7 +36,8 @@ import {
   type WritableSettingsLayer,
 } from "@acharapakha/factory-contracts";
 import type { Instant } from "@acharapakha/factory-contracts/kernel";
-import { isRecord, isText } from "./input.ts";
+import { newProtectedPath } from "./compile.ts";
+import { isRecord, isText, isWithin } from "./input.ts";
 import { isVerifiedAt, type StepUpState } from "./step-up.ts";
 
 /** A privileged grant as the grant store holds it: the keys it covers for one write, and its owner citation. */
@@ -270,4 +278,121 @@ export function checkSettingsWrite(
   )
     out.push({ rule: "grant_invalid" });
   return out;
+}
+
+const PROTECTED = "policy.protected_paths";
+
+/** Facts read for the preview and read again under the project lock. */
+export type ProjectChange = {
+  readonly principal: ClientPrincipal;
+  readonly projectId: string;
+  readonly commandId: string;
+  readonly projectVersion: number;
+  readonly expectedRevision: number;
+  readonly setupDigest: string;
+  readonly snapshotRef: Ref;
+  readonly layerRevisionRefs: readonly Ref[];
+} & (
+  | { readonly operation: "archive" }
+  | {
+      readonly operation: "add_protected_path";
+      readonly path: string;
+      readonly prior: readonly string[];
+      readonly effective: readonly string[];
+    }
+);
+
+/** Hash this value in the feature. Only the project layer's entries belong in the patch. */
+export function projectChangeSubject(input: ProjectChange) {
+  const {
+    principal,
+    projectId,
+    commandId,
+    projectVersion,
+    expectedRevision,
+    setupDigest,
+    snapshotRef,
+    layerRevisionRefs,
+  } = input;
+  const pinned = (ref: Ref) =>
+    validateRef(ref) && ref.projectId === projectId && validateDigest(ref.digest) && ref.revision !== undefined;
+  if (
+    !validateClientPrincipal(principal) ||
+    !principal.verifiedOwnerChannel ||
+    !validateProjectId(projectId) ||
+    !validateCommandId(commandId) ||
+    !isWithin(projectVersion, 1, Number.MAX_SAFE_INTEGER) ||
+    !isWithin(expectedRevision, 1, Number.MAX_SAFE_INTEGER) ||
+    !validateDigest(setupDigest) ||
+    !pinned(snapshotRef) ||
+    snapshotRef.kind !== "settings_snapshot" ||
+    !Array.isArray(layerRevisionRefs) ||
+    !layerRevisionRefs.every(pinned)
+  )
+    return undefined;
+  // Setup records an optional machine, the pinned owner copy and the project, in that order.
+  const withMachine = layerRevisionRefs.length === 3 && layerRevisionRefs[0]?.kind === "settings_machine";
+  const project = layerRevisionRefs.at(-1);
+  if (
+    (!withMachine && layerRevisionRefs.length !== 2) ||
+    layerRevisionRefs.at(-2)?.kind !== "settings_user" ||
+    project?.kind !== "settings_project" ||
+    project.id !== projectId ||
+    project.revision !== String(expectedRevision)
+  )
+    return undefined;
+  const subject = {
+    kind: "project_change",
+    principal,
+    projectId,
+    commandId,
+    projectVersion,
+    expectedRevision,
+    setupDigest,
+    snapshotRef,
+    layerRevisionRefs,
+  } as const;
+  if (input.operation === "archive") return { ...subject, operation: "archive", lifecycle: "archived" } as const;
+  if (input.operation !== "add_protected_path") return undefined;
+  const { path, prior, effective } = input;
+  if (
+    !strings(prior) ||
+    !strings(effective) ||
+    !prior.every((rule) => effective.includes(rule)) ||
+    !newProtectedPath(path, effective)
+  )
+    return undefined;
+  const patch = { [PROTECTED]: [...new Set([...prior, path])].sort() };
+  return { ...subject, operation: "add_protected_path", path, patch } as const;
+}
+
+/** Check the resolved diff before committing the proposed addition. */
+export function isProtectedPathAddition(
+  path: string,
+  changes: readonly { path: { key: string }; direction: string; previous: unknown; next: unknown }[],
+): boolean {
+  const change = changes[0];
+  if (changes.length !== 1 || change?.path.key !== PROTECTED || change.direction !== "tighten") return false;
+  const before = strings(change.previous);
+  return before !== undefined && newProtectedPath(path, before) && same([...before, path], change.next);
+}
+
+/** The connector calls its subject an approval ID even for a configuration change. */
+export const projectChangeId = (projectId: string): string => `project-change:${projectId}`;
+
+/** The caller supplies the digest of the freshly reconstructed subject and the time of use. */
+export function verifiedProjectChange(
+  projectId: string,
+  digest: string,
+  state: StepUpState | undefined,
+  now: Instant,
+): boolean {
+  return (
+    validateProjectId(projectId) &&
+    validateDigest(digest) &&
+    isVerifiedAt(state, now) &&
+    state.proof.method === "totp" &&
+    state.challenge.approvalId === projectChangeId(projectId) &&
+    state.challenge.aggregateDigest === digest
+  );
 }

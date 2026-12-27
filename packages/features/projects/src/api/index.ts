@@ -13,6 +13,7 @@ import { mapping, readProjectYaml } from "../project-yaml.ts";
 import { gatedChanges } from "../store.ts";
 import { criticalPathsOf, passthroughOf } from "../switches.ts";
 
+export type { ProjectChange } from "@acharapakha/factory-domain/policy";
 export {
   githubRepository,
   machineDefaults,
@@ -32,6 +33,8 @@ export {
   serviceIdentities,
   setUpProject,
 } from "../store.ts";
+
+export { checkedProjectChange, confirmProjectChange } from "./proof.ts";
 
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const fields = [
