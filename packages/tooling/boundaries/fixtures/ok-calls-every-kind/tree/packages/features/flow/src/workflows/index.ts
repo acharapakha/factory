@@ -1,4 +1,4 @@
-import { condition, setHandler } from "@temporalio/workflow";
+import { condition, proxySinks, setHandler } from "@temporalio/workflow";
 import {
   callActivity,
   callLocalActivity,
@@ -13,6 +13,8 @@ import {
 
 // Every generated function, each called with a declared name as a literal.
 export async function flow(at: number): Promise<unknown> {
+  const { timing } = proxySinks<{ timing: { started(at: number): void } }>();
+  timing.started(at);
   let woken = false;
   setHandler(receiveSignal("flow.wake.v1"), () => {
     woken = true;

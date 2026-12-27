@@ -80,7 +80,7 @@ test("a resolved input cannot give the caller authority", () => {
 test("the gate reports each missing schema and only ready operations are published", () => {
   const r = spawnSync(process.execPath, [CLI, "check", "--only", "http"], { encoding: "utf8" });
   assert.equal(r.status, 0, r.stdout + r.stderr);
-  assert.equal(rows.length, 90);
+  assert.equal(rows.length, 92);
   const pending = rows.filter((row) => row.includes("pending: true"));
   assert.equal(pending.length, 11);
   for (const row of pending) {
@@ -116,6 +116,7 @@ test("the gate reports each missing schema and only ready operations are publish
           "items/{id}/direction",
           "items/{id}/research",
           "items/{id}/result",
+          "work/{id}/timing",
           "work/{id}/commands/steer",
           "work/{id}/commands/pause",
           "work/{id}/commands/stop",
@@ -142,6 +143,7 @@ test("the gate reports each missing schema and only ready operations are publish
           "work/{id}/talk",
           "work/{id}/talk/thread",
           "commands/{commandId}",
+          "runs/{id}/activity",
           "runs/{id}/attach",
           "runs/{id}/attach/interactive",
           "runs/{id}/attach/instructions",
@@ -495,11 +497,13 @@ test("resource commands bind duplicated IDs and applied receipts to the declared
   assert.match(doc, /"x-factory-result": \{\s*"\$ref": "#\/components\/schemas\/ResourceStatus_v1"/);
 });
 
-// Why: an owner-only grant response carries a credential and must advertise no-store.
-test("attach grants advertise owner access, scope isolation and no-store", () => {
-  const route = publicApi.paths[`${project}/runs/{id}/attach`]?.get;
-  assert.ok(route);
-  assert.deepEqual(route["x-factory-actors"], ["owner"]);
-  assert.equal(route.responses["404"].description, "access_denied");
-  assert.equal(route.responses["200"].headers["Cache-Control"].schema.const, "no-store");
+test("attach, watch and timing advertise owner access, scope isolation and no-store", () => {
+  for (const path of ["runs/{id}/attach", "runs/{id}/activity", "work/{id}/timing"] as const) {
+    const route = publicApi.paths[`${project}/${path}`].get;
+    if (path !== "runs/{id}/attach")
+      assert.ok("description" in route && route.description.includes("GetProjectCapabilities"));
+    assert.deepEqual(route["x-factory-actors"], ["owner"]);
+    assert.equal(route.responses["404"].description, "access_denied");
+    assert.equal(route.responses["200"].headers["Cache-Control"].schema.const, "no-store");
+  }
 });

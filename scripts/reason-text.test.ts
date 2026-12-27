@@ -1,14 +1,11 @@
 // The command line may import no feature, so only here can its words meet the reasons of the workflow.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { missingWorkflowCommand } from "../apps/cli/src/program.ts";
-import { reasonText } from "../apps/cli/src/reason-text.ts";
 import { commandFor } from "../apps/web/src/page/commands.ts";
-import { reasonText as boardReasonText } from "../apps/web/src/page/reason-text.ts";
+import { acceptMissingReason, missingWorkflowCommand, reasonText } from "../packages/contracts/src/words/index.ts";
 import { END_REASONS } from "../packages/features/pipeline/src/workflows/index.ts";
 import { WORK_TYPE_MISMATCH } from "../packages/platform-db/src/repositories/intakes.ts";
 import {
-  acceptMissingReason,
   GONE_WHILE_SHIPPING,
   WORKFLOW_END_UNPROVEN,
   WORKFLOW_GONE,
@@ -34,18 +31,15 @@ test("the terminal and board explain known beginnings and keep the full reason c
     ["route_to_new", "The plan leads to something that is not supported yet."],
   ] as const) {
     assert.equal(reasonText(code), `${text} (${code})`);
-    assert.equal(boardReasonText(code), reasonText(code));
   }
   for (const code of ["unknown_reason", "new:dispatch_new", "constructor"]) {
     assert.equal(reasonText(code), code);
-    assert.equal(boardReasonText(code), code);
   }
 });
 
 test("the owner sees both reasons automatic provider switching can stop", () => {
   const words = reasonText("run_needs_another_provider");
   assert.match(words, /no other provider could take over.*or.*limit.*automatic switches/i);
-  assert.equal(boardReasonText("run_needs_another_provider"), words);
 });
 
 // A later pass may already have updated the pull request before the target branch moved.
@@ -55,7 +49,6 @@ test("a move after a push tells the owner to review the pull request", () => {
     words,
     /moved after a push\. Nothing was merged\. Review the pull request before starting the ticket again\./,
   );
-  assert.equal(boardReasonText("base_moved_after_push"), words);
 });
 
 // Setup refuses a changed project file while a ticket is open. Each new start has its own spending record.
@@ -75,7 +68,6 @@ test("an unknown cost distinguishes missing reports from missing prices", () => 
 test("a journal outage explains the missing end of the last turn", () => {
   const words = reasonText("journal_unread");
   assert.match(words, /five minutes.*could not read.*last turn/i);
-  assert.equal(boardReasonText("journal_unread"), words);
 });
 
 // Why: these come from the relay when no workflow is left, so the list above does not hold them.
@@ -124,7 +116,6 @@ test("a program that doesn't fit gets the advice for what was seen", () => {
 test("a drain refusal explains what can continue on both clients", () => {
   const words = reasonText("admission_draining");
   assert.match(words, /New starts are closed.*this project.*Existing work continues/);
-  assert.equal(boardReasonText("admission_draining"), words);
 });
 
 // Why: a refused work-type selection must explain why the start was declined and name any open item under another type.
@@ -137,5 +128,4 @@ test("every work-type refusal has words for the owner", () => {
     /open ticket finish or cancel it.*pnpm factory:up again.*activate the installed version/,
   );
   assert.doesNotMatch(releaseMismatch, /selected work type/);
-  assert.equal(boardReasonText("work_type_release_mismatch"), releaseMismatch);
 });

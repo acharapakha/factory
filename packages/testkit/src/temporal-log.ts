@@ -11,6 +11,11 @@ const routineInfo = new Set([
 const routineWarnings = new Set([
   "No activities registered, not polling for activity tasks",
   "No workflows registered, not polling for workflow tasks",
+  // Tests make activities and workflows fail on purpose, and what they check is how the work goes on.
+  "Activity failed",
+  "Workflow failed",
+  // The newest test server that skips time doesn't advertise this capability, so every worker on it says so.
+  "Temporal Server 1.16.0 or newer is required to guarantee that the latest heartbeat details are preserved when an activity fails; the server did not advertise the activity_failure_include_heartbeat capability, so heartbeat details may be lost on failure",
 ]);
 const lines: string[] = [];
 let previous: { readonly passed: boolean } | undefined;
@@ -45,20 +50,25 @@ export const temporalLog = new DefaultLogger("INFO", ({ level, message, meta, ti
   }
 });
 
-// Let Core print directly. Forwarding through the SDK buffers both Core and worker logs before they reach our logger.
+// Core has to pass its messages on, or none of them could be kept back. The SDK holds all messages for a moment then.
 // Set defaults without starting a runtime, which would keep a process alive even if it never starts a worker.
 Runtime.defaultOptions = {
   logger: temporalLog,
-  telemetryOptions: { logging: { filter: { core: "WARN", other: "WARN" } } },
+  telemetryOptions: { logging: { filter: { core: "WARN", other: "WARN" }, forward: {} } },
 };
+
+/** Takes the messages that the SDK still holds, but only if there is a runtime. `Runtime.instance` would start one. */
+const flush = () => Runtime._instance?.flushLogs();
 
 beforeEach((t) => {
   // The previous test's teardown has finished by now. Keep setup output for the first test.
+  flush();
   if (previous?.passed) lines.length = 0;
   else if (previous) print();
   previous = t;
 });
 
 process.on("exit", (code) => {
+  flush();
   if (code !== 0 || previous?.passed === false) print();
 });
