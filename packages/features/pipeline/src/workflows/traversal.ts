@@ -1,6 +1,13 @@
 // One pass of the item through one stage: select the runtime, run the tasks, resolve the gates, route.
 
-import type { Id, ResolutionScope, Scope, StageRuntime, UntrustedReproduction } from "@acharapakha/factory-contracts";
+import type {
+  Id,
+  ResolutionScope,
+  Scope,
+  StageRuntime,
+  StageTurnRequest,
+  UntrustedReproduction,
+} from "@acharapakha/factory-contracts";
 import type { AssignmentId, RunId } from "@acharapakha/factory-contracts/kernel";
 import { reconcileBackoffMs } from "@acharapakha/factory-domain/effects";
 import type { StageState, ValidWorkType } from "@acharapakha/factory-domain/work";
@@ -35,7 +42,12 @@ export async function traverse(run: ItemRun, def: ValidWorkType): Promise<NextSt
     fanOut: plan.fanOut ?? false,
     previousRuntimeDigest: state.previousRuntime,
   };
-  await run.enterStage({ stageId, traversalId: scope.traversalId });
+  let claim: StageTurnRequest | null = { ...scope, claimId: uuid4() };
+  await run.enterStage({
+    stageId,
+    traversalId: scope.traversalId,
+    turnKind: ships(plan) ? "delivery" : "agent",
+  });
   await run.stage({ type: "stage_entered" });
 
   let exit: GateExit | null = null;
@@ -46,12 +58,21 @@ export async function traverse(run: ItemRun, def: ValidWorkType): Promise<NextSt
     try {
       // After a revocation: its runs have to be gone, and what they left unfinished starts again.
       await run.joinRuns();
+      const { runtime, tag } = await selectRuntime(run, scope, trigger);
+      if (tag === "planning") {
+        await run.stage({ type: "plan_accepted", taskIds: plan.tasks.map(({ taskId }) => taskId) });
+      }
+      if (claim) {
+        await takeTurn(run, claim);
+        claim = null;
+        if (plan.timeLimitMs !== undefined) limit.until = Date.now() + plan.timeLimitMs;
+      }
       for (const { tag, assignmentId } of run.taskStates()) {
         // Even a finished review belongs to the revoked runtime.
         if (tag === "cancelled" || (stageId === "review" && (tag === "done" || tag === "failed")))
           state.tasks[assignmentId] = { tag: "pending", assignmentId };
       }
-      exit = await passThrough(run, def, plan, scope, trigger, limit);
+      exit = await passThrough(run, def, plan, scope, runtime, limit);
     } catch (error) {
       state.awaitedEvidence = null;
       if (!(error instanceof RuntimeRevoked)) throw error;
@@ -73,19 +94,28 @@ export async function traverse(run: ItemRun, def: ValidWorkType): Promise<NextSt
   return next;
 }
 
+/** A revocation can interrupt a poll. Ask again with the same claim in case it already succeeded. */
+async function takeTurn(run: ItemRun, claim: StageTurnRequest): Promise<void> {
+  const hour = 60 * 60_000;
+  const hourlyAt = Date.now() + 24 * hour;
+  for (let misses = 0; ; misses += 1) {
+    await run.running();
+    if ((await run.during(run.call.takeTurn(claim))) === "granted") return;
+    // A long wait must leave room in the workflow history for the work itself.
+    const wait = Date.now() < hourlyAt ? reconcileBackoffMs(misses) : hour;
+    await run.waitUntil(() => run.state.item.tag !== "running", wait);
+  }
+}
+
 /** The stage from its runtime to its gates; a revocation throws `RuntimeRevoked` out of any wait in it. */
 async function passThrough(
   run: ItemRun,
   def: ValidWorkType,
   plan: StagePlan,
   scope: Parameters<typeof selectRuntime>[1],
-  trigger: ResolutionScope["trigger"],
+  runtime: StageRuntime,
   limit: Limit,
 ): Promise<GateExit> {
-  const { runtime, tag } = await selectRuntime(run, scope, trigger);
-  if (tag === "planning") {
-    await run.stage({ type: "plan_accepted", taskIds: plan.tasks.map(({ taskId }) => taskId) });
-  }
   if (!(await runTasksInTime(run, plan, runtime, limit))) return { result: "clean" };
   const exit: GateExit = ships(plan) ? await ship(run, def, scope) : { result: "clean" };
   return exit.result === "clean" || exit.result === "shipped" ? assess(run, scope, exit) : exit;
@@ -123,7 +153,8 @@ async function assess(
           if (!reproduction || untrustedReproduction || state.nextStageId !== "reproduce")
             return { result: "escalated", findingId: assessment.evidenceRef, reason: "invalid_bug_result" };
           await run.running();
-          untrustedReproduction = (await run.during(orNull(run.call.reproduce(reproduction)))) ?? {
+          // It runs on the host without a run of its own, so the item must not close before it is over.
+          untrustedReproduction = (await run.finish(orNull(run.call.reproduce(reproduction)))) ?? {
             resultDigest: reproduction.resultDigest,
             outcome: { variant: "refused", reason: "unavailable" },
           };
@@ -217,7 +248,7 @@ async function selectRuntime(
   }
 }
 
-/** When the stage has to be over. It is set as its first task may start, and a revocation doesn't move it. */
+/** The grant starts the clock. A revocation doesn't move it. */
 interface Limit {
   until?: number;
   /** The stage was given up, and has begun to tell its runs. */
@@ -229,8 +260,7 @@ const LATE_MS = 60_000;
 
 /** `runTasks`, and an end for its runs that no job holds up: one can wait for storage as long as that is away. */
 async function runTasksInTime(run: ItemRun, plan: StagePlan, runtime: StageRuntime, limit: Limit): Promise<boolean> {
-  if (plan.timeLimitMs === undefined) return runTasks(run, plan, runtime, limit);
-  limit.until ??= Date.now() + plan.timeLimitMs;
+  if (limit.until === undefined) return runTasks(run, plan, runtime, limit);
   const late = Math.max(1, limit.until + LATE_MS - Date.now());
   const alarm = new CancellationScope();
   alarm

@@ -41,7 +41,7 @@ import {
   watchIncident,
 } from "./maintenance.ts";
 import { readProjects } from "./projects.ts";
-import { installation, localReport } from "./recovery.ts";
+import { installation, localReport, verifiedStorage } from "./recovery.ts";
 import { type Program, supervise } from "./supervisor.ts";
 
 const REPOSITORY = realpathSync(join(import.meta.dirname, "../.."));
@@ -1256,28 +1256,35 @@ export async function runProject(
   env: NodeJS.ProcessEnv,
   program = join(import.meta.dirname, "../../apps/api/src/main.ts"),
 ) {
+  const recheck = args[0] === "recheck" && args.length === 3;
   const settings = args[0] === "settings" && (args[1] === "explain" || args[1] === "history") && args.length === 4;
   const add =
     args[0] === "settings" &&
     args[1] === "add" &&
     (args.length === 5 || (args.length === 7 && args[5] === "--command-id"));
-  if (!settings && !add && (args.length !== 1 || (args[0] !== "inventory" && args[0] !== "idle")))
+  if (!recheck && !settings && !add && (args.length !== 1 || (args[0] !== "inventory" && args[0] !== "idle")))
     throw new Error(
-      "Use factory.ts project inventory, idle, settings explain|history <project UUID> <settings key> or settings add <project UUID> policy.protected_paths <path> [--command-id <id>].",
+      "Use factory.ts project inventory, idle, recheck <project UUID> <operation>, settings explain|history <project UUID> <settings key> or settings add <project UUID> policy.protected_paths <path> [--command-id <id>].",
     );
   const problem = folderProblem(at.home);
   if (problem) throw new Error(problem);
   const { FACTORY_TOKEN, ...stackEnv } = env;
   if (!FACTORY_TOKEN) throw new Error("Set FACTORY_TOKEN to the owner's terminal login.");
   using _held = add ? await lockSettings(at) : undefined;
-  const config = await compose(selected(at, stackEnv).env, "config", "--format", "json");
+  const choice = selected(at, stackEnv);
+  const config = choice.config ?? (await compose(choice.env, "config", "--format", "json"));
   if (!config) throw new Error("Could not read the local stack's settings.");
   const stack = readStack(config);
+  if (recheck) {
+    requireClear(at);
+    if (choice.config) verifiedStorage(choice.at, config, choice.env, "recheck");
+  }
+  const command = recheck ? [join(import.meta.dirname, "recheck.ts"), ...args.slice(1)] : [program, "project", ...args];
   const defaults =
     args[1] === "explain" || add
       ? { FACTORY_DATA_ROOT: at.data, FACTORY_SANDBOX_IMAGE: (await sandboxImage(stackEnv, true)).image }
       : {};
-  const result = spawnSync(process.execPath, [program, "project", ...args], {
+  const result = spawnSync(process.execPath, command, {
     stdio: "inherit",
     env: {
       ...pick(env, PLAIN),

@@ -25,6 +25,7 @@ test("a new step of the schema waits until no ticket is open", async (t) => {
   const onBuild = `exists(select from public.active_release a join public.runtime_releases r on r.release_id=a.release_id
     where r.manifest->'components' @> '[{"kind":"workflow_build","version":"build-1"}]')`;
   await inEach(
+    "update public.outbox set state=2 where kind=1 and state=1",
     `update public.items_projection set status='closed' where not ${onBuild}`,
     `update public.intakes set record='{"disposition":"dismissed"}' where not ${onBuild}`,
   );
@@ -40,6 +41,13 @@ test("a new step of the schema waits until no ticket is open", async (t) => {
       '{"disposition":"observed"}','{}',null,null,clock_timestamp() from public.active_release where ${onBuild}`,
   );
   assert.deepEqual(await later.run(login), { openTicketsNeed: "build-1" });
-  await inEach(`update public.intakes set record='{"disposition":"dismissed"}'`);
+  // An item can record its end before the last run has left the host.
+  await inEach(
+    `update public.intakes set record='{"disposition":"dismissed"}'`,
+    `insert into public.items_projection select project_id,'held','task','failed',0,'{}',null,'[]',1,'end' from public.active_release where ${onBuild}`,
+    `insert into public.stage_turns select project_id,'held','stage','agent',1,false,true,now(),'claim',now(),null from public.active_release where ${onBuild}`,
+  );
+  assert.deepEqual(await later.run(login), { openTicketsNeed: "build-1" });
+  await inEach("update public.stage_turns set active=false,released_at=now() where item_id='held'");
   assert.equal(await later.run(login), "ready");
 });

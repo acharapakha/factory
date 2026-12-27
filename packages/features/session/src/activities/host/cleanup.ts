@@ -1,4 +1,4 @@
-import { rm } from "node:fs/promises";
+import { readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { type AssemblyReceipt, type Fence, validateAssemblyReceipt } from "@acharapakha/factory-contracts";
 import {
@@ -16,6 +16,23 @@ import { emptyRunFolders, type WorkspaceToolsServer } from "./workspace-tools/in
 
 const PROVIDERS: readonly string[] = ["claude", "codex", "agy"] satisfies ProviderKind[];
 export const isHostProvider = (provider: string): provider is ProviderKind => PROVIDERS.includes(provider);
+
+/** A reproduction has no session. The runner keeps a file for each in a folder with this name and the host's ID. */
+export const REPRODUCTIONS = "reproductions-";
+
+/** Whether no session or reproduction in this folder still awaits its cleanup. */
+export async function hostClean(root: string) {
+  const list = (folder: string) =>
+    readdir(folder).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return [];
+      throw error;
+    });
+  for (const name of await list(root)) {
+    if (name === "active.json") return false;
+    if (name.startsWith(REPRODUCTIONS) && (await list(join(root, name))).length) return false;
+  }
+  return true;
+}
 
 export function leftBehind(reason: unknown) {
   return reason === "process_left_behind" || reason === "run_folder_left_behind" || reason === "run_left_behind";
