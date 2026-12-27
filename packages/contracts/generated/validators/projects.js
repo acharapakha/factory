@@ -3218,6 +3218,7 @@ const schema63 = {
     "GetTicket",
     "GetTicketQueue",
     "GetWorkContext",
+    "GetWorkPath",
     "GetWorkProgress",
     "GetWorkReason",
     "GetWorkReview",

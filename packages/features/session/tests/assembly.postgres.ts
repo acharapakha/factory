@@ -71,7 +71,7 @@ const packs = {
 const { tools }: { tools: unknown[] } = JSON.parse(read("contracts/documents/mcp-catalogue.v1.json"));
 const catalogue = tools.map((entry) => checked(entry, validateToolCatalogueEntry));
 /** The gateway's handlers. The gateway refuses every other tool. */
-const served = ["evidence_read", "get_work_context", "pipeline_read", "record_evidence"];
+const served = ["checkpoint", "evidence_read", "get_work_context", "pipeline_read", "record_evidence"];
 const unserved = [...new Set([...lead.tools, ...validator.tools])].map((name) => `tool:${name}`);
 const skills = [
   ...new Set([
@@ -403,7 +403,7 @@ test("the tools of a session are exactly those the gateway serves, and any other
   assert.deepEqual(await open.assemble(request), refused);
   assert.deepEqual(await open.assemble(request), refused);
   assert.equal(open.files.size, 0);
-  const fewer = await setup(t, { servedTools: served.slice(1) });
+  const fewer = await setup(t, { servedTools: served.filter((name) => name !== "evidence_read") });
   assert.deepEqual(await fewer.assemble(await fewer.attempt("session")), {
     refused: true,
     errors: [missing("evidence_read")],
@@ -508,12 +508,16 @@ test("a code researcher commits one sealed brief with its source and labels", as
   assert.deepEqual(content.workspace, workspace);
   const assembly = files.get(receipt.assemblyDigest);
   assert.ok(validateSessionAssembly(assembly));
-  assert.deepEqual(assembly.toolDigests, []);
+  const factoryTools = assembly.resolvedComponents.filter(({ kind }) => kind === "tool").map(({ family }) => family);
+  assert.deepEqual(factoryTools, ["checkpoint"]);
 
   const { itemId, projectId, assignmentId, fence } = request;
   const f = fixtureHost(t);
   Object.assign(f.receipt, receipt);
   Object.assign(f.launch, content);
+  const read = f.options.readLaunch;
+  f.options.factoryTools = served;
+  f.options.readLaunch = async (receipt) => ({ ...(await read(receipt)), factoryTools });
   f.options.projectId = projectId;
   f.options.profiles = {
     [request.profileId]: {
@@ -559,7 +563,7 @@ test("a code researcher commits one sealed brief with its source and labels", as
   );
   const result = await host.run({ ...execution, logicalTurn, fence });
   assert.equal(result.variant, "completed");
-  assert.deepEqual(f.specs[0]?.tools, ["mcp__sandbox__read_file", "mcp__sandbox__search"]);
+  assert.deepEqual(f.specs[0]?.tools, ["mcp__factory__checkpoint", "mcp__sandbox__read_file", "mcp__sandbox__search"]);
   assert.deepEqual([f.sandboxes[0]?.workspace, f.sandboxes[0]?.env], ["read_only_clone", {}]);
   const { journalDigest, journalRef } = result;
   const command = await control["session.prepareCommit.v1"]({ logicalTurn, fence, batchId, journalDigest, journalRef });
@@ -761,7 +765,11 @@ test("delegation writer commits without a change, helper commits report-only, an
   const helperReceipt = assembled(await assemble(helperReq));
   const helperAssembly = files.get(helperReceipt.assemblyDigest);
   assert.ok(validateSessionAssembly(helperAssembly));
-  assert.ok(!helperAssembly.resolvedComponents.some((c) => c.family === "delegate" || c.family === "pipeline_ask"));
+  assert.ok(
+    !helperAssembly.resolvedComponents.some(
+      (c) => c.family === "delegate" || c.family === "pipeline_ask" || c.family === "checkpoint",
+    ),
+  );
   const { launch: helperLaunch } = await runOnHost(helperReq, helperReceipt, { reply: "Found the root cause" });
   assert.deepEqual(helperLaunch.delegation, {
     variant: "helper",

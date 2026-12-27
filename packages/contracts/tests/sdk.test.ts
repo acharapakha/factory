@@ -253,6 +253,7 @@ test("catalogued routes are callable, with scoped paths, queries and one depreca
     "getTicketQueue",
     "getVersions",
     "getWorkContext",
+    "getWorkPath",
     "getWorkProgress",
     "getWorkReason",
     "getWorkReview",
@@ -727,6 +728,17 @@ test("cancelling the client interrupts the delay and discards buffered rows", as
   assert.deepEqual((await pending).value, { kind: "end", reason: "cancelled" });
   assert.deepEqual((await busy.next()).value, { kind: "end", reason: "cancelled" });
   assert.equal(requests.length, 4);
+});
+
+test("the work path binds the item and checks stage visits", async (t) => {
+  const snapshot = fixture("work/WorkPath/step");
+  const invalid = { ...snapshot, passes: [{ checkpoints: [] }] };
+  const requests = replies(t, uncached(snapshot), uncached(snapshot), uncached(invalid));
+  const client = sdk.createClient(options);
+  assert.deepEqual(await client.getWorkPath("item-1"), snapshot);
+  assert.equal(requests[0]?.url, baseUrl + "/v1/projects/proj-1/work/item-1/path");
+  await assert.rejects(client.getWorkPath("other"), /Invalid response target/);
+  await assert.rejects(client.getWorkPath("item-1"), /Invalid API response/);
 });
 
 test("work timing distinguishes missing measurements and binds the item", async (t) => {

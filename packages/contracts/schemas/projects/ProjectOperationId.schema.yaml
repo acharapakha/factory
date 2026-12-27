@@ -43,6 +43,7 @@ enum:
   - GetTicket
   - GetTicketQueue
   - GetWorkContext
+  - GetWorkPath
   - GetWorkProgress
   - GetWorkReason
   - GetWorkReview

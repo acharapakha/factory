@@ -7,6 +7,7 @@ import {
   type Labels,
   type RunId,
   toolCatalogue,
+  validateCheckpointResult,
   validateEvidenceAcceptance,
   validateEvidenceView,
   validateWorkContext,
@@ -14,6 +15,7 @@ import {
 import { digestBytes } from "@acharapakha/factory-contracts/digest";
 import { ok } from "@acharapakha/factory-contracts/kernel";
 import {
+  readWorkPath,
   recordActivity,
   recordCitation,
   recordItemText,
@@ -27,6 +29,7 @@ import {
   clean,
   type LiveProject,
   now,
+  openOwner,
   openProject,
   served,
   startRun,
@@ -168,6 +171,38 @@ const ticket = (
       provenance: project.provenance(`source-${name}`, labels),
     },
   );
+
+// Even simultaneous calls at the limit cannot replace or publish a step as evidence.
+test("only the owner can read the first forty scanned checkpoints of a live run", async (t) => {
+  const project = await openProject(t);
+  const { context } = await openOwner(project);
+  const { token, itemId, logicalTurn, runId } = await startRun(project, "steps", {
+    writing: "b".repeat(40),
+    withCheckpoint: true,
+  });
+  const { connect } = await serve(t, project);
+  const { call, code, read } = await connect(token);
+  const step = { now: "Check the parser", next: ["Add a test"] };
+  assert.equal(await code("checkpoint", { now: "First", next: [token] }), "quarantined");
+  const record = async () => {
+    const { structuredContent } = await call("checkpoint", step);
+    assert.ok(validateCheckpointResult(structuredContent));
+    return structuredContent.disposition;
+  };
+  for (let i = 1; i < 40; i++) assert.equal(await record(), "recorded");
+  const last = await Promise.all([record(), record()]);
+  assert.deepEqual(last.sort(), ["enough", "recorded"]);
+  const path = await readWorkPath(context, itemId);
+  const rows = path?.passes[0]?.checkpoints ?? [];
+  assert.equal(rows.length, 40);
+  for (const [i, row] of rows.entries()) {
+    const { recordedAt, ...fields } = row;
+    assert.equal(new Date(recordedAt).toISOString(), recordedAt);
+    assert.deepEqual(fields, { runId, logicalTurnSeq: logicalTurn.logicalTurnSeq, number: i + 1, step });
+  }
+  assert.throws(() => readWorkPath(project.context, itemId), /Owner login required/);
+  assert.deepEqual((await read({ itemId })).entries, []);
+});
 
 // Why: an agent must find its work and its own records through the standard client, and only the tools that answer.
 test("a run lists its tools, records evidence and reads it back with its standing", async (t) => {

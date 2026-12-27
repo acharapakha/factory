@@ -35,6 +35,7 @@ const tools = new Set([
   ...reviewTools,
   "write_file",
   "edit_file",
+  "checkpoint",
   "evidence_read",
   "get_work_context",
   "pipeline_read",

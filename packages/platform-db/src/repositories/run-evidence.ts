@@ -10,6 +10,7 @@ import type { ProjectContext } from "../bindings.ts";
 import { StorageRefusal } from "../errors.ts";
 import { launchOf } from "../statements/assemblies.ts";
 import { binding, labelSources, mail } from "../statements/channel.ts";
+import { appendCheckpoint, checkpoints, visits } from "../statements/checkpoints.ts";
 import { byItem } from "../statements/citations.ts";
 import * as items from "../statements/items.ts";
 import { bindRemarks, pending } from "../statements/remarks.ts";
@@ -366,6 +367,71 @@ function contentOf(
       labels,
     },
   };
+}
+
+/** Lock the live turn before allocating the next number. A sealed or superseded turn cannot add a step. */
+export function recordCheckpoint(
+  ctx: ProjectContext,
+  turn: C.LogicalTurn,
+  current: C.Fence,
+  value: C.CheckpointInput,
+  check: Check,
+): Promise<C.CheckpointResult> {
+  const [logicalTurn, fence, step] = structuredClone([turn, current, value] as const);
+  if (
+    !C.validateCheckpointInput(step) ||
+    [step.now, ...(step.next ?? [])].some((text) => !text.isWellFormed() || text.includes("\0"))
+  )
+    invalid("Invalid checkpoint");
+  return repository(ctx).run(async (tx) => {
+    await reserved(tx, ctx.projectId, logicalTurn, fence, { running: true });
+    await evidence(ctx, tx, fence.runId, check);
+    const [saved] = await tx.query(
+      appendCheckpoint,
+      ctx.projectId,
+      fence.runId,
+      logicalTurn.assignmentId,
+      logicalTurn.logicalTurnSeq,
+      JSON.stringify(step),
+    );
+    return { disposition: saved ? "recorded" : "enough" };
+  });
+}
+
+/** A return trims the active route. The entry facts still name those earlier visits. */
+export function readWorkPath(ctx: ProjectContext, itemId: C.ItemId): Promise<C.WorkPath | undefined> {
+  const { owner, ownerChannel, snapshot } = repository(ctx);
+  if (!owner || !ownerChannel) invalid("Owner login required");
+  return snapshot(async (tx) => {
+    const [item] = await tx.query(items.item, itemId);
+    if (!item) return;
+    const stages = new Map(item.route.map(({ traversalId, stageId }) => [traversalId, stageId]));
+    const times = await tx.query(visits, itemId);
+    if (times.some(({ traversalId }) => !stages.has(traversalId))) {
+      const [history] = await tx.query(sql.itemEvidence, itemId, maxItemEvidence);
+      for (const { body } of history?.content?.entries ?? []) {
+        if (body.variant !== "fact" || body.factType !== "item.transition") continue;
+        const request = body.data?.value;
+        if (C.validateTransitionRecordRequest(request) && request.itemId === itemId && request.enteredStage) {
+          const { traversalId, stageId } = request.enteredStage;
+          stages.set(traversalId, stageId);
+        }
+      }
+    }
+    const passes: C.WorkPath["passes"] = (
+      times.length
+        ? times
+        : item.route.map(({ traversalId }) => ({
+            traversalId,
+            startedAt: null,
+            endedAt: null,
+          }))
+    ).map((visit) => ({ ...visit, stageId: stages.get(visit.traversalId) ?? null, checkpoints: [] }));
+    const byVisit = new Map(passes.map((pass) => [pass.traversalId, pass]));
+    for (const { traversalId, checkpoint } of await tx.query(checkpoints, itemId))
+      byVisit.get(traversalId)?.checkpoints.push(checkpoint);
+    return { projectId: ctx.projectId, itemId, passes };
+  });
 }
 
 /** Records an agent's entry once per turn and call. Changed content under the same call gives `conflict`. */

@@ -59,10 +59,10 @@ test("resolve a project and report gated changes", () => {
   assert.deepEqual(parsed.value.ownerProof, [{ key: "project.configuration", gate: "t3", line: 9 }]);
 });
 
-test("projects keep the tool digest they had before delegation", () => {
+test("projects pin checkpoint alongside the served tools", () => {
   assert.equal(
     digest([...SERVED_TOOLS]),
-    digest(["evidence_read", "get_work_context", "pipeline_read", "record_evidence"]),
+    digest(["checkpoint", "evidence_read", "get_work_context", "pipeline_read", "record_evidence"]),
   );
 });
 

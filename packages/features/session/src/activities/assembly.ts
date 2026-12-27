@@ -365,7 +365,9 @@ async function assemble(host: AssemblyHost, request: AssemblyRequest): Promise<A
     }
   }
   // A reviewer gets no tool of the factory: through them it would read what the writer said about its own work.
-  const noTools = reviews || research ? host.catalogue.map(({ name }) => `tool:${name}`) : [];
+  const noTools = host.catalogue
+    .filter(({ name }) => reviews || (research && name !== "checkpoint"))
+    .map(({ name }) => `tool:${name}`);
   const { hardDeny } = compile(values, { hardDeny: [...packs.common.hardDenyFloor, ...noTools], protectedPaths: [] });
   const result = assembleSession({
     session: {
@@ -432,7 +434,7 @@ async function assemble(host: AssemblyHost, request: AssemblyRequest): Promise<A
         continueFrom: { headRevision: delegatedHead.headRevision, journalId: delegatedHead.journalId },
       };
   }
-  if (research && (!workspace || assembly.toolDigests.length)) refuse("Research requires a clone and no factory tools");
+  if (research && !workspace) refuse("Research requires a clone");
   if (bug && (!workspace || workspace.start)) refuse("Bug work requires the original clone");
   const kind = triage ? "triage" : reproduces ? "test" : investigates ? "report" : "brief";
   const content: LaunchContent = {

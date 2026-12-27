@@ -56,6 +56,7 @@ type ToolCapability =
   | HumanStepCapability
   | "channel_messaging"
   | "delegate"
+  | "checkpoint"
   | "check_in"
   | "context_read"
   | "evidence_read"
@@ -80,6 +81,7 @@ interface ToolCapabilitySpec {
  * and verified disjoint from every human-step recipe's capabilities.
  */
 const EXPLICIT_AGENT_TOOL_CAPABILITIES: Readonly<Record<string, ToolCapabilitySpec>> = {
+  checkpoint: { requiredScope: "run.checkpoint", effects: [], capabilities: ["checkpoint"] },
   delegate: { requiredScope: "work.delegate", effects: [], capabilities: ["delegate"] },
   pipeline_send: { requiredScope: "channel.send", effects: [], capabilities: ["channel_messaging"] },
   pipeline_ask: { requiredScope: "channel.ask", effects: [], capabilities: ["channel_messaging"] },

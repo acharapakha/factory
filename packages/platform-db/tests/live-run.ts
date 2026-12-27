@@ -138,6 +138,7 @@ export async function startRun(
     expiresAt = later(),
     baseRevision,
     writing,
+    withCheckpoint = false,
     helper,
     reviews,
     research,
@@ -155,6 +156,7 @@ export async function startRun(
     research?: "brief" | "report" | "triage" | "test";
     baseRevision?: string;
     writing?: string;
+    withCheckpoint?: boolean;
     helper?: Extract<NonNullable<LaunchContent["delegation"]>, { variant: "helper" }>;
     /** The change under review. */
     diffDigest?: Digest;
@@ -195,7 +197,9 @@ export async function startRun(
     provenanceRef: "provenance",
     contractRefs: [],
   });
-  const tools = research ? [] : toolCatalogue.filter((entry) => served.includes(entry.name));
+  const tools = toolCatalogue.filter(({ name }) =>
+    name === "checkpoint" ? withCheckpoint : !research && served.includes(name),
+  );
   const assembly: SessionAssembly = {
     ...selectors,
     runId,

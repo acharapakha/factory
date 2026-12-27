@@ -26,7 +26,7 @@ const schema31 = {
     phase: { type: "string", enum: ["turn", "tool"] },
     tool: {
       description:
-        "A short name from the tools enabled for this turn. Known names are read_file, write_file, edit_file, search, run, evidence_read, get_work_context, pipeline_read and record_evidence. Always null on turn rows.",
+        "A short name from the tools enabled for this turn. Known names are read_file, write_file, edit_file, search, run, checkpoint, evidence_read, get_work_context, pipeline_read and record_evidence. Always null on turn rows.",
       type: ["string", "null"],
       pattern: "^[a-z][a-z_]{0,63}$",
     },
@@ -13371,7 +13371,8 @@ const schema161 = {
       },
     },
     research: {
-      description: "Read only the intake revision, with no network or factory tools. The host supplies the identity.",
+      description:
+        "Read only the intake revision, with no network and at most the checkpoint tool. The host supplies the identity.",
       type: "object",
       additionalProperties: false,
       required: ["kind", "itemId", "traversalId"],

@@ -21,6 +21,7 @@ import {
   type Reads,
   readTogether,
   readWork,
+  readWorkPath,
   START_NOT_DELIVERED,
 } from "@acharapakha/factory-platform-db";
 import { commandRequest, open, openForOwner, type Repositories, readCommand, storeCommand } from "./commands.ts";
@@ -314,6 +315,13 @@ export function workBindings(db: Repositories, servingBuild: string): readonly B
     ["GetWorkStatus", read(statusOf)],
     ["GetWorkReason", read(reasonOf)],
     ["GetWorkProgress", read(progressOf)],
+    [
+      "GetWorkPath",
+      async (caller, _input, { projectId, id }) => {
+        const context = await openForOwner(db, caller, projectId);
+        return context && validateItemId(id) ? readWorkPath(context, id) : undefined;
+      },
+    ],
     [
       "GetWorkReview",
       async (caller, _input, { projectId, id }) => {

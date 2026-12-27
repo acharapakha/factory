@@ -26,7 +26,7 @@ import type { HostSettings } from "./runner.ts";
 import { openTestRunner, recoverReproductions } from "./test-runner.ts";
 import type { runnerTracing } from "./tracing.ts";
 
-const SERVED_TOOLS = ["evidence_read", "get_work_context", "pipeline_read", "record_evidence"];
+const SERVED_TOOLS = ["checkpoint", "evidence_read", "get_work_context", "pipeline_read", "record_evidence"];
 
 export class ProgramCheckFailed extends Error {}
 

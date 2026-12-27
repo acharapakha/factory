@@ -28,6 +28,7 @@ const hash = digestBytes(Buffer.from(token));
 export const held = "owner@example.invalid";
 
 const schemas = new Map<string, [RegisteredSchemaId, RegisteredSchemaId]>([
+  ["checkpoint", ["urn:factory:tools:CheckpointInput:1", "urn:factory:tools:CheckpointResult:1"]],
   ["delegate", ["urn:factory:tools:DelegateInput:1", "urn:factory:tools:StagedDelegation:1"]],
   ["get_work_context", ["urn:factory:tools:GetWorkContextInput:1", "urn:factory:evidence:WorkContext:1"]],
   ["evidence_read", ["urn:factory:tools:EvidenceReadInput:1", "urn:factory:tools:EvidenceView:1"]],

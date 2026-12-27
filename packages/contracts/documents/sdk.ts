@@ -147,6 +147,7 @@ import {
   validateSubmitSteer,
   validateWorkList,
   validateWorkListInput,
+  validateWorkPath,
   validateWorkProgress,
   validateWorkReason,
   validateWorkResult,
@@ -412,6 +413,18 @@ export function createClient(options: ClientOptions) {
         (result) => result.itemId === id,
         undefined,
         { schemaId: "urn:factory:work:WorkResult:1" },
+      );
+    },
+    async getWorkPath(id: string, call?: CallOptions) {
+      return request(
+        `/v1/projects/${segment(projectId)}/work/${segment(id)}/path`,
+        "GET",
+        200,
+        validateWorkPath,
+        call,
+        (result) => result.itemId === id,
+        undefined,
+        { schemaId: "urn:factory:work:WorkPath:1", noStore: true },
       );
     },
     async getWorkTiming(id: string, call?: CallOptions) {

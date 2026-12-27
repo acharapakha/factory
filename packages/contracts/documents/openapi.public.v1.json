@@ -1587,6 +1587,120 @@
         ]
       }
     },
+    "/v1/projects/{projectId}/work/{id}/path": {
+      "get": {
+        "operationId": "GetWorkPath",
+        "description": "Check that GetProjectCapabilities lists GetWorkPath before requesting it.",
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "schema": { "$ref": "#/components/schemas/ProjectId_v1" }
+          },
+          { "name": "id", "in": "path", "required": true, "schema": { "$ref": "#/components/schemas/Id_v1" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/WorkPath_v1" } } },
+            "headers": { "Cache-Control": { "required": true, "schema": { "type": "string", "const": "no-store" } } }
+          },
+          "400": {
+            "description": "invalid_request, unsupported_version",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "access_denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "client_too_old",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "project_required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "POLICY_STORE_UNAVAILABLE, login_unavailable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-factory-actors": ["owner"],
+        "x-factory-scope": "project",
+        "x-factory-idempotency": "R",
+        "x-factory-problems": [
+          "unauthenticated",
+          "invalid_request",
+          "access_denied",
+          "unsupported_version",
+          "client_too_old",
+          "POLICY_STORE_UNAVAILABLE",
+          "project_required",
+          "login_unavailable"
+        ],
+        "x-factory-lifecycle": "draft"
+      }
+    },
     "/v1/projects/{projectId}/work/{id}/timing": {
       "get": {
         "operationId": "GetWorkTiming",
@@ -8867,6 +8981,14 @@
         "description": "Human-readable text. A field that carries it as content instantiates Content with it as the argument.",
         "type": "string"
       },
+      "TurnSeq_v1": {
+        "title": "TurnSeq",
+        "description": "The sequence number of a logical turn within its assignment (kernel TurnSeq).",
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 9007199254740991,
+        "x-factory-brand": "TurnSeq"
+      },
       "ComposeConfiguration_v1": {
         "title": "ComposeConfiguration",
         "$comment": "lifecycle: draft.",
@@ -11004,6 +11126,7 @@
           "GetTicket",
           "GetTicketQueue",
           "GetWorkContext",
+          "GetWorkPath",
           "GetWorkProgress",
           "GetWorkReason",
           "GetWorkReview",
@@ -11232,7 +11355,7 @@
           "elapsedMs": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
           "phase": { "type": "string", "enum": ["turn", "tool"] },
           "tool": {
-            "description": "A short name from the tools enabled for this turn. Known names are read_file, write_file, edit_file, search, run, evidence_read, get_work_context, pipeline_read and record_evidence. Always null on turn rows.",
+            "description": "A short name from the tools enabled for this turn. Known names are read_file, write_file, edit_file, search, run, checkpoint, evidence_read, get_work_context, pipeline_read and record_evidence. Always null on turn rows.",
             "type": ["string", "null"],
             "pattern": "^[a-z][a-z_]{0,63}$"
           },
@@ -11390,6 +11513,22 @@
                 "subjectCount": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 }
               }
             }
+          }
+        }
+      },
+      "CheckpointInput_v1": {
+        "title": "CheckpointInput",
+        "$comment": "lifecycle: draft.",
+        "description": "Untrusted progress in plain words for the owner. Never include credentials.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["now"],
+        "properties": {
+          "now": { "type": "string", "minLength": 1, "maxLength": 120, "pattern": "\\S" },
+          "next": {
+            "type": "array",
+            "maxItems": 6,
+            "items": { "type": "string", "minLength": 1, "maxLength": 120, "pattern": "\\S" }
           }
         }
       },
@@ -12284,6 +12423,60 @@
         "properties": {
           "limit": { "type": "integer", "minimum": 1, "maximum": 100 },
           "cursor": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,512}$" }
+        }
+      },
+      "WorkPath_v1": {
+        "title": "WorkPath",
+        "$comment": "lifecycle: draft.",
+        "description": "Stage visits in entry order. Start includes the queue wait. A null time or stage means it wasn't recorded or is unknown. An open visit has no end. Checkpoints are untrusted agent statements, never proof of progress. Quote them as plain text with controls escaped.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["projectId", "itemId", "passes"],
+        "properties": {
+          "projectId": { "$ref": "#/components/schemas/ProjectId_v1" },
+          "itemId": { "$ref": "#/components/schemas/ItemId_v1" },
+          "passes": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["traversalId", "stageId", "startedAt", "endedAt", "checkpoints"],
+              "properties": {
+                "traversalId": { "$ref": "#/components/schemas/Id_v1" },
+                "stageId": { "type": ["string", "null"], "pattern": "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" },
+                "startedAt": {
+                  "type": ["string", "null"],
+                  "format": "date-time",
+                  "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$"
+                },
+                "endedAt": {
+                  "type": ["string", "null"],
+                  "format": "date-time",
+                  "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$"
+                },
+                "checkpoints": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["runId", "logicalTurnSeq", "number", "recordedAt", "step"],
+                    "properties": {
+                      "runId": { "$ref": "#/components/schemas/RunId_v1" },
+                      "logicalTurnSeq": { "$ref": "#/components/schemas/TurnSeq_v1" },
+                      "number": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 40,
+                        "description": "One-based within the run."
+                      },
+                      "recordedAt": { "$ref": "#/components/schemas/Instant_v1" },
+                      "step": { "$ref": "#/components/schemas/CheckpointInput_v1" }
+                    }
+                  }
+                }
+              }
+            }
+          }
         }
       },
       "WorkProgress_v1": {

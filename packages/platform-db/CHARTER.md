@@ -263,6 +263,7 @@ Transactions use the five-second lock timeout. Retry the whole activity on a loc
 
 - `readRunEvidence(ctx, fence, select, check?)` gives the feature everything stored for the run's own item. It raises the run's labels to those `select` returns and answers after the commit.
 - `recordRunEvidence(ctx, fence, input, servingBuild, derive, check)` appends an agent's record to its open turn. The key comes from the turn and the call. A repeat gets the stored answer and other content gets `conflict`.
+- `recordCheckpoint(ctx, turn, fence, step, check)` appends scanned agent text only to `agent_checkpoints` under the live reservation. The fortieth entry ends recording for that run. `readWorkPath(ctx, itemId)` gives only a verified owner the ordered stage visits and their untrusted steps. A missing stage name or time is null.
 - `recordItemText(ctx, identity, text)` registers the ticket text (`ticket_objective`) or the reason a stage was sent back (`stage_finding`, with the assignment as `provenance.sourceObjectId`). The text must carry the `untrusted` label. Put its bytes in the project's file store first.
 - `readTurnSources`, `recordTurnObjective` and `presentObjective` serve the messaging feature. The last one raises the run's labels in the transaction that names the content digest. `withheld` says whether labels keep content from a turn: anything sensitive does, except the output of a check that sent this item's change back.
 - `countUnreadMail(ctx, fence, check)` counts the mail of the run's assignment that no turn was shown.

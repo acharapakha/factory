@@ -19,6 +19,7 @@ type Repository = Pick<ProjectConfiguration["repos"][number], "codeHostInstanceI
 /** The factory tools a run can call. Every other tool the packs name is denied to the project. */
 // Add delegate here and in the runner only for projects that opt in.
 export const SERVED_TOOLS: readonly string[] = [
+  "checkpoint",
   "evidence_read",
   "get_work_context",
   "pipeline_read",

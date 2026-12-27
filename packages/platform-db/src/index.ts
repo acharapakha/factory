@@ -142,6 +142,8 @@ export {
   type RunEvidence,
   readRunEvidence,
   readTurnSources,
+  readWorkPath,
+  recordCheckpoint,
   recordItemText,
   recordRunEvidence,
   recordRunOutline,

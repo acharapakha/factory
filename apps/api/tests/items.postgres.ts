@@ -755,6 +755,72 @@ test("a ticket is started as long as its item can do something, whatever the tra
   await expect("unstarted");
 });
 
+// The active route forgets the first visits after a return. Their stage names and times must survive.
+test("the owner sees every pass of an item that never reported a checkpoint", async (t) => {
+  const { start, owner, member, unverified, client, projectId, context, actor, asOwner } = await setup(t, {
+    scan: true,
+  });
+  const itemId = (await start("one")).resultingRef?.id;
+  assert.ok(validateItemId(itemId));
+  const names = ["implement", "review", "implement"];
+  for (const [index, stageId] of names.entries()) {
+    const eventId = `move-${index}`;
+    const traversalId = `visit-${index}`;
+    const causation = { variant: "root", correlationId: "corr" } as const;
+    await recordItemTransition(
+      context,
+      {
+        projectId,
+        itemId,
+        workflowId: `wi/${itemId}`,
+        effectSeq: index + 1,
+        causation,
+        fromState: index ? "running" : "received",
+        toState: "running",
+        enteredStage: { stageId, traversalId, turnKind: "agent" },
+      },
+      { enter: { stageId, traversalId }, turnKind: "agent" },
+      {
+        eventId,
+        contexts: [{ kind: "item", id: itemId }],
+        labels: clean,
+        servingBuild: "test",
+        causation,
+        provenance: {
+          provenanceId: eventId,
+          sourceKind: "factory_control",
+          producer: actor,
+          parentRefs: [],
+          observedAt: now,
+          labels: clean,
+        },
+      },
+    );
+  }
+  for (const caller of [member, unverified, client("chat")])
+    await assert.rejects(caller.getWorkPath(itemId), problem("access_denied"));
+  const path = await owner.getWorkPath(itemId);
+  const times = await asOwner(
+    "select queued_at,released_at from public.stage_turns where item_id=$1 order by sequence",
+    [itemId],
+  );
+  assert.equal(times.length, names.length);
+  assert.deepEqual(
+    path.passes,
+    times.map(({ queued_at, released_at }, index) => {
+      assert.ok(queued_at instanceof Date);
+      assert.ok(index === 2 ? released_at === null : released_at instanceof Date);
+      return {
+        stageId: names[index],
+        traversalId: `visit-${index}`,
+        startedAt: queued_at.toISOString(),
+        endedAt: released_at instanceof Date ? released_at.toISOString() : null,
+        checkpoints: [],
+      };
+    }),
+  );
+});
+
 // Why: the exact end and the wait for CI are what the owner acts on, and a cancel must reach the workflow as asked.
 test("status and reason follow the stored item, and stop, resume and cancel are handed to its workflow", async (t) => {
   const { start, owner, context, projectId, actor, asOwner } = await setup(t);
