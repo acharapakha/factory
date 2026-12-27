@@ -45,6 +45,29 @@ test("accepts a human session without a verified owner channel", () => {
   assert.equal(validateClientPrincipal({ ...session, verifiedOwnerChannel: false }), true);
 });
 
+const { channel: _channel, ...person } = human;
+const chat = {
+  ...person,
+  actor: { instanceId: "instance-1", actorId: "chat-1", kind: "client", onBehalfOf: "person-1", via: "my-chats" },
+  origin: "chat",
+  verifiedOwnerChannel: false,
+} as const satisfies ClientPrincipal;
+
+// Why: a record of a chat must name its login and whose authority it used, and can never pass for the owner's word.
+test("a chat is a client that acts for a person and never speaks as them", () => {
+  assert.equal(validateClientPrincipal(chat), true);
+  const { via: _via, ...unnamed } = chat.actor;
+  const { onBehalfOf: _onBehalfOf, ...alone } = chat.actor;
+  for (const wrong of [
+    { ...chat, verifiedOwnerChannel: true, channel: "api" },
+    { ...chat, channel: "api" },
+    { ...chat, actor: human.actor },
+    { ...chat, actor: unnamed },
+    { ...chat, actor: alone },
+  ])
+    assert.equal(validateClientPrincipal(wrong), false);
+});
+
 const invalidPrincipals = [
   [
     "an unverified owner channel",

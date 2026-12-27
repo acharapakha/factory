@@ -6,7 +6,7 @@ import {
   rollupSpend,
   type SpendTotal,
 } from "@acharapakha/factory-domain/usage";
-import { isOwner, type ProjectContext, readTogether } from "@acharapakha/factory-platform-db";
+import { type ProjectContext, readsAsOwner, readTogether } from "@acharapakha/factory-platform-db";
 
 const LIST_LIMIT = 500;
 type Rollup = ReturnType<typeof rollupSpend>;
@@ -66,7 +66,7 @@ function start(item: Rollup["unlinked"][number]): SpendStart {
 
 /** The owner's estimate from one snapshot. Round each subtotal only after grouping. */
 export async function projectSpend(context: ProjectContext): Promise<ProjectSpend | undefined> {
-  if (!isOwner(context)) return undefined;
+  if (!readsAsOwner(context)) return undefined;
   const report = rollupSpend(await readTogether(context, (read) => read.projectSpendRows()));
   const tickets = report.tickets.slice(0, LIST_LIMIT);
   const unlinked = report.unlinked.slice(0, LIST_LIMIT);

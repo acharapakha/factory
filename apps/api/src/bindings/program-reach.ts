@@ -1,6 +1,7 @@
 // What a program's own login can open while the owner lets programs approve: the one project whose file says so.
 import type { ActorRef, ClientPrincipal, ProjectId } from "@acharapakha/factory-contracts";
 import { isProjectActive, type openRepositories } from "@acharapakha/factory-platform-db";
+import { isChat } from "./chat-login.ts";
 import type { ProjectReady } from "./readiness.ts";
 
 type Database = Pick<ReturnType<typeof openRepositories>, "listProjects" | "resolveScope">;
@@ -13,6 +14,8 @@ export function programReach(
   ready: ProjectReady,
 ) {
   const resolveScope = async (principal: ActorRef | ClientPrincipal, ref: string) => {
+    // A chat only reads here, whether or not programs may approve.
+    if (isChat(principal)) return db.resolveScope(principal, ref);
     const sponsor = ref === project && ready(project) ? owner : undefined;
     const scope = await db.resolveScope(principal, ref, sponsor);
     if (sponsor && scope.ok && "actor" in principal && principal.actor.via && !(await isProjectActive(scope.value)))

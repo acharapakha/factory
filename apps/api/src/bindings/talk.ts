@@ -1,7 +1,14 @@
 import { validateItemId, validateSubmitSteer } from "@acharapakha/factory-contracts";
 import { writerConversation } from "@acharapakha/factory-features/human-desk/api";
 import { postRemark, StorageRefusal, writerTalk } from "@acharapakha/factory-platform-db";
-import { commandRequest, openForOwner, type Repositories, readCommand, storeCommand } from "./commands.ts";
+import {
+  commandRequest,
+  openForOwner,
+  openForOwnerOrChat,
+  type Repositories,
+  readCommand,
+  storeCommand,
+} from "./commands.ts";
 import { type Binding, OperationProblem } from "./http.ts";
 
 export function talkBindings(db: Repositories, build: string): readonly Binding[] {
@@ -9,7 +16,7 @@ export function talkBindings(db: Repositories, build: string): readonly Binding[
     (load: typeof writerConversation | typeof writerTalk): Binding[1] =>
     async (caller, _input, { projectId, id }) => {
       if (!validateItemId(id)) return;
-      const context = await openForOwner(db, caller, projectId);
+      const context = await openForOwnerOrChat(db, caller, projectId);
       if (!context) return;
       try {
         const result = await load(context, id);
