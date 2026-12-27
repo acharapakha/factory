@@ -104,7 +104,10 @@ for (const [scenario, told] of [
     "step-under-way",
     "The factory is preparing or shipping the change.\nNext: an approval is asked for if there is none yet.",
   ],
-  ["other-item", "The agent has a question.\nNext: it can't be answered in the terminal, on the board or in an app yet. You can wait or end the item.\n"],
+  [
+    "other-item",
+    "The agent has a question.\nNext: it can't be answered in the terminal, on the board or in an app yet. You can wait or end the item.\n",
+  ],
   [
     "reviewing",
     "An agent is working on the review of the change.\nNext: an approval is asked for, whatever the review says. Nobody has to do anything now.\n",
