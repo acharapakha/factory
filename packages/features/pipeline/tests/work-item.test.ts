@@ -171,6 +171,14 @@ describe("WorkItemWorkflow", () => {
       });
     }
 
+    // Why: a journal the host couldn't read needs a different explanation from a task that failed.
+    test("a journal outage reaches the owner as the reason the item failed", async () => {
+      await lab.item({ stagePlans: { build: stage(task("t1", "journal_unread")) } }, {}, async (item) => {
+        assert.partialDeepStrictEqual((await item.result()).item, { tag: "failed", reasonRef: "journal_unread" });
+        assert.partialDeepStrictEqual(records(item).at(-1), { toState: "failed", reasonRef: "journal_unread" });
+      });
+    });
+
     // Why: a person may take days. The wait must hold no slot or lease, keep its run, and give each back once.
     test("a two-day human step holds no slot and no lease", async () => {
       await lab.item({ stagePlans: { build: stage(task("t1", "held")) } }, {}, async (item) => {

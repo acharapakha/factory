@@ -19,6 +19,7 @@ import { RuntimeFault } from "@acharapakha/factory-ports/worker-runtime";
 import { aRelease } from "@acharapakha/factory-testkit";
 import { ApplicationFailure, CancelledFailure } from "@temporalio/activity";
 import { MockActivityEnvironment } from "@temporalio/testing";
+import { Refusal } from "../src/activities/host/index.ts";
 import {
   callTool,
   email,
@@ -307,9 +308,23 @@ test("journal reads check the seal, ignore partial files and refuse a different 
     type: "journal_unavailable",
   });
   writeFileSync(file, readFileSync(file, "utf8").replace('"turnOutcome":"result"', '"turnOutcome":"continue"'));
-  await assert.rejects(a.read(), { type: "journal_unavailable" });
+  await assert.rejects(a.read(), { type: "journal_invalid" });
   writeFileSync(file, "{");
+  await assert.rejects(a.read(), { type: "journal_invalid" });
+});
+
+// Why: control can refuse the live attempt or simply be down. Only the latter should keep recovery waiting.
+test("journal reads distinguish unreachable control from a superseded attempt", async (t) => {
+  const f = fixtureHost(t);
+  let offline = true;
+  f.options.original = async () => {
+    if (offline) throw new Error("no_live_answer");
+    throw new Refusal("attempt_superseded");
+  };
+  const a = await f.open();
   await assert.rejects(a.read(), { type: "journal_unavailable" });
+  offline = false;
+  await assert.rejects(a.read(), { type: "attempt_superseded" });
 });
 
 // Control stores neither mark of the presentation, so after a crash only the sealed file knows them.
@@ -340,8 +355,8 @@ test("a whole journal of another turn, attempt, batch or content is refused", as
   await a.run(execution);
   const found = await a.read();
   assert.ok(found.variant === "found");
-  const refused = (request: typeof lookup, why: string) =>
-    assert.rejects(a.calls["session.readJournal.v1"](request), { type: "journal_unavailable" }, why);
+  const refused = (request: typeof lookup, why: string, type = "journal_scope") =>
+    assert.rejects(a.calls["session.readJournal.v1"](request), { type }, why);
   for (const [why, facts] of [
     ["batch", { batchId: "other", turnContentDigest: execution.turnContentDigest }],
     ["content", { batchId: execution.batchId, turnContentDigest: hash("other") }],
@@ -363,7 +378,7 @@ test("a whole journal of another turn, attempt, batch or content is refused", as
     copyFileSync(join(f.root, `${found.journalId}.json`), join(f.root, `journal-${name}.json`));
     const request = { ...lookup, logicalTurn, runId, fence: { ...lookup.fence, runId } };
     assert.ok(validateJournalRequest(request));
-    await refused(request, "another turn's file");
+    await refused(request, "another turn's file", "journal_conflict");
   }
   assert.deepEqual(await a.read(), found);
 });

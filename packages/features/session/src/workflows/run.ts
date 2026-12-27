@@ -60,6 +60,8 @@ const FENCE_MS = 3 * 60_000;
 const CLEAR_MS = 2 * 60_000;
 const RECORDS_MS = 10 * 60_000;
 const SUMMARY_MS = 60_000;
+/** How long a recovery waits for the journal host to answer. */
+const RECOVERY_READ_MS = 5 * 60_000;
 /** How long a recovery waits for the rest of a journal before the run ends. */
 const INGESTION_WAIT_MS = 5 * 60_000;
 
@@ -665,6 +667,13 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     // A file that says only that the turn began was cut off before the host could write down what it saw.
     else if (journal?.variant !== "found" || journal.phase === "started") unread = [...unread, turn];
   }
+  async function lastJournal(hostId: string, request: wire.JournalRequest) {
+    let journal: wire.JournalRef | undefined;
+    await within(JOURNAL_READ_MS, async () => {
+      journal = await io.readJournal(hostId)(request);
+    });
+    return journal;
+  }
   /**
    * Finds out how the handed turn ended, before it or its fence is given up. After a stop or a cancel the host reports
    * only that, and its journal has the rest. It answers once the turn has ended there. `again`: the journals of earlier
@@ -677,11 +686,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     await Promise.all(
       asked.map(async (turn) => {
         const { logicalTurn, attemptId: originalAttemptId, hostId } = turn;
-        let journal: wire.JournalRef | undefined;
-        await within(JOURNAL_READ_MS, async () => {
-          journal = await io.readJournal(hostId)({ ...base, logicalTurn, originalAttemptId, fence });
-        });
-        judge(turn, journal);
+        judge(turn, await lastJournal(hostId, { ...base, logicalTurn, originalAttemptId, fence }));
       }),
     );
   }
@@ -689,6 +694,46 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
   async function settled({ logicalTurn, checkpointId, turnOutcome }: wire.CommittedTurn) {
     if (state.tag === "recovering") await move({ type: "attempt_started", turn: logicalTurn, providerEligible: true });
     await move({ type: "turn_committed", outcome: turnOutcome }, { causeRef: checkpointId });
+  }
+
+  /** Every read asks about the same lost attempt under the same replacement fence. */
+  async function recoveryJournal(hostId: string, request: wire.JournalRequest) {
+    // Older histories could go straight from a timeout to failover.
+    if (!patched("bounded-journal-recovery"))
+      return io
+        .readJournal(hostId)(request)
+        .catch((error: unknown) => {
+          if (!(failure(error) instanceof TimeoutFailure)) throw error;
+          return { variant: "host_unreachable" } as const;
+        });
+
+    const until = Date.now() + RECOVERY_READ_MS;
+    let delay = 5_000;
+    while (!interrupted() && Date.now() < until) {
+      execution = new CancellationScope({ cancellable: true });
+      try {
+        return await execution.run(() => io.readJournal(hostId, until - Date.now())(request));
+      } catch (error) {
+        if (interrupted() && isCancellation(error)) break;
+        const cause = failure(error);
+        const unavailable =
+          cause instanceof TimeoutFailure ||
+          (cause instanceof ApplicationFailure &&
+            (cause.type === "journal_unavailable" || cause.type === "host_unreachable"));
+        if (!unavailable) {
+          // A permanent refusal proves no end. Don't repeat it when closing the run.
+          if (handed) judge(handed, undefined);
+          throw error;
+        }
+      } finally {
+        execution = undefined;
+      }
+      const left = until - Date.now();
+      if (interrupted() || left <= 0 || (await condition(interrupted, Math.min(delay, left)))) break;
+      delay = Math.min(30_000, delay * 2);
+    }
+    // Make the interrupt's final check here, while a sealed turn can still be committed before the fence.
+    if (interrupted()) return lastJournal(hostId, request);
   }
 
   async function recover() {
@@ -701,22 +746,30 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     const { hostId } = session;
     const current = await attempt();
     requireValid(fenceState);
-    const journal = await io
-      .readJournal(hostId)({
-        ...base,
-        logicalTurn,
-        originalAttemptId: priorFence.attemptId,
-        fence: current,
-      })
-      .catch((error: unknown) => {
-        if (!(failure(error) instanceof TimeoutFailure)) throw error;
-        return { variant: "host_unreachable" } as const;
-      });
+    const journal = await recoveryJournal(hostId, {
+      ...base,
+      logicalTurn,
+      originalAttemptId: priorFence.attemptId,
+      fence: current,
+    });
     handed = undefined;
     judge(
       { logicalTurn, attemptId: priorFence.attemptId, hostId, stopped: false },
-      journal.variant === "host_unreachable" ? undefined : journal,
+      journal?.variant === "host_unreachable" ? undefined : journal,
     );
+    if (!journal) {
+      if (interrupted()) return;
+      log.warn("The turn journal could not be read before recovery expired", { runId, logicalTurn, hostId });
+      // The usual cleanup comes after recording failure. Ask first here, because a stored commit wins.
+      session.native = false;
+      const committed = await CancellationScope.withTimeout(END_MS, () => abandon("failover_fresh_session")).catch(
+        (error: unknown) => {
+          if (isCancellation(error)) throw overdueFailure();
+          throw error;
+        },
+      );
+      return committed ? settled(committed) : end("journal_unread", "The end of the last turn could not be read");
+    }
     if (told && patched(PROTECTED_VALUE)) return exhausted();
     const finished = journal.variant === "found" && journal.phase === "completed";
     if (interrupted() && !(finished && finishFirst)) return;
@@ -1141,11 +1194,12 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     else await records;
     return { safe, error: separate ? error : decide() };
   }
+  const overdueFailure = () => ApplicationFailure.nonRetryable("The run had to end and didn't in time", "end_overdue");
   /** A run that has nothing left to hand in comes to its end in time, whatever it hangs on. */
   async function overdue(): Promise<never> {
     await condition(() => cancelled || told !== undefined || state.tag === "failed" || state.tag === "superseded");
     await sleep(END_MS);
-    throw ApplicationFailure.nonRetryable("The run had to end and didn't in time", "end_overdue");
+    throw overdueFailure();
   }
   return CancellationScope.nonCancellable(async () => {
     cancelled ||= pending.commands.some((c) => "kind" in c && c.kind === "cancel");
