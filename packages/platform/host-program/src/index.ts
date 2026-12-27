@@ -13,7 +13,7 @@ export {
   unknown,
 } from "./lines.ts";
 export { faultsOf, HostProblem, isLeftBehind, OutputProblem } from "./problem.ts";
-export { type Command, exitCode, launch, runBriefly } from "./process.ts";
+export { type Command, exitCode, launch, runBounded, runBriefly } from "./process.ts";
 export {
   confirmProgram,
   fileDigest,
