@@ -25,6 +25,13 @@ function parseRunnerProjects(raw: string | undefined): readonly ProjectId[] {
   return projectIds;
 }
 
+/** Both HTTP addresses use the same project list and the same window of live activity. */
+export function runnerSettings(env: NodeJS.ProcessEnv) {
+  const port = optionalPort(env, "FACTORY_RUNNER_PORT");
+  if (port === undefined) return undefined;
+  return { port, projectIds: parseRunnerProjects(env.FACTORY_PROJECTS), activity: activityBuffer() };
+}
+
 /**
  * Answers the runner's questions about live runs on their own loopback port, for the holder of the key in
  * `runner/key`. Without `FACTORY_RUNNER_PORT` there is no such address. Its connections are its own, so many tool
@@ -33,11 +40,10 @@ function parseRunnerProjects(raw: string | undefined): readonly ProjectId[] {
 export async function startRunnerAnswers(
   env: NodeJS.ProcessEnv,
   checked?: HostQuestions["checked"],
-  activity = activityBuffer(),
+  settings = runnerSettings(env),
 ) {
-  const port = optionalPort(env, "FACTORY_RUNNER_PORT");
-  if (port === undefined) return undefined;
-  const projectIds = parseRunnerProjects(env.FACTORY_PROJECTS);
+  if (!settings) return undefined;
+  const { port, projectIds, activity } = settings;
   const key = await runnerKey(env);
   const principal = gateway(env);
   const login = await databaseLogin(env);

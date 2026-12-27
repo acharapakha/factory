@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
-import type { RunActivity } from "@acharapakha/factory-contracts";
-import { type readRunState, StorageRefusal } from "@acharapakha/factory-platform-db";
+import type { RunActivity, RunId } from "@acharapakha/factory-contracts";
+import { type ProjectContext, readRunState } from "@acharapakha/factory-platform-db";
 import { type ActivityBatch, type Execution, WINDOW_SIZE } from "../samples.ts";
 
 function key({ logicalTurn, fence }: Execution) {
@@ -14,17 +14,39 @@ function key({ logicalTurn, fence }: Execution) {
   ]);
 }
 
-export function requireCurrent(run: Awaited<ReturnType<typeof readRunState>>, { logicalTurn, fence }: Execution) {
-  if (
-    !run?.active ||
-    run.terminal ||
-    run.state.tag !== "in_turn" ||
-    run.state.runId !== fence.runId ||
-    !isDeepStrictEqual(run.fence, fence) ||
-    !isDeepStrictEqual(run.state.turn, logicalTurn) ||
-    !isDeepStrictEqual(run.turn, { logicalTurn, fence })
-  )
-    throw new StorageRefusal("attempt_superseded");
+export function isCurrent(run: Awaited<ReturnType<typeof readRunState>>, { logicalTurn, fence }: Execution) {
+  return (
+    run?.active &&
+    !run.terminal &&
+    run.state.tag === "in_turn" &&
+    run.state.runId === fence.runId &&
+    isDeepStrictEqual(run.fence, fence) &&
+    isDeepStrictEqual(run.state.turn, logicalTurn) &&
+    isDeepStrictEqual(run.turn, { logicalTurn, fence })
+  );
+}
+
+/** A commit can release the reservation before the workflow changes phase. Then only the phase is still known. */
+export async function readRunActivity(
+  context: ProjectContext,
+  runId: RunId,
+  activity: ReturnType<typeof activityBuffer>,
+): Promise<RunActivity | undefined> {
+  const run = await readRunState(context, runId);
+  if (!run || run.state.runId !== runId) return undefined;
+  const { generation, attemptId } = run.fence;
+  const turn = run.turn && isCurrent(run, run.turn) ? run.turn : null;
+  const snapshot = turn && activity.read(turn);
+  return {
+    projectId: context.projectId,
+    runId,
+    generation,
+    attemptId: generation === 0 ? null : attemptId,
+    phase: run.state.tag,
+    turn: turn?.logicalTurn.logicalTurnSeq ?? null,
+    asOf: new Date().toISOString(),
+    ...(snapshot ?? { role: null, startedAt: null, freshness: "absent", rows: [] }),
+  };
 }
 
 type Snapshot = Pick<RunActivity, "role" | "startedAt" | "freshness" | "rows">;
