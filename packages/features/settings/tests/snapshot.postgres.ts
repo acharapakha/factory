@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { validateItemId } from "@acharapakha/factory-contracts";
 import { openRepositories, recordItemTransition, recordSettingsLayer } from "@acharapakha/factory-platform-db";
 import { liveProject } from "@acharapakha/factory-testkit/postgres";
+import { temporalLog } from "@acharapakha/factory-testkit/temporal-log";
 import { ApplicationFailure } from "@temporalio/activity";
 import { MockActivityEnvironment } from "@temporalio/testing";
 import { settingsActivities, takeSnapshot } from "../src/activities/index.ts";
@@ -41,10 +42,10 @@ test("each turn gets the settings in force and a retry gets the stored snapshot"
     defaults,
   });
   const call = (activityId: string, request: Parameters<(typeof activities)["settings.snapshot.v1"]>[0]) =>
-    new MockActivityEnvironment({
-      activityId,
-      workflowExecution: { workflowId: "run/one", runId: projectId },
-    }).run(activities["settings.snapshot.v1"], request);
+    new MockActivityEnvironment(
+      { activityId, workflowExecution: { workflowId: "run/one", runId: projectId } },
+      { logger: temporalLog },
+    ).run(activities["settings.snapshot.v1"], request);
   const scope = { projectId };
   const first = await call("1", { scope, applyPoint: "next_session" });
   assert.equal(first.values["project.parallelism.max_sessions"], 2);

@@ -124,6 +124,7 @@ test("an empty home is told everything it lacks, and once it has it the factory 
     for (const stream of [child.stdout, child.stderr])
       createInterface({ input: stream }).on("line", (line) => {
         said.push(line);
+        // biome-ignore lint/suspicious/noUndeclaredEnvVars: This live proof runs directly.
         if (process.env.FIRST_TICKET_LOG) console.error(line);
         if (line.startsWith("The factory runs")) ready.resolve();
       });
