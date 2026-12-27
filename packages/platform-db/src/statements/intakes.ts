@@ -14,6 +14,7 @@ import {
 } from "@acharapakha/factory-contracts";
 import { counter } from "./core.ts";
 import { declare } from "./declare.ts";
+import { MAY_HAVE_APPLIED } from "./effects.ts";
 
 /** The ticket as it was read at the start. Its text is untrusted, and its labels must go wherever the text goes. */
 export interface IntakeTicket {
@@ -193,9 +194,12 @@ export const trackerFacts = declare<[string | null], TrackerFacts>(
     coalesce(c.target_state_id,i.ticket#>>'{tracker,stateId}') expected,c.desired previous,p.status,
     u.desired,u.expected_state_id,u.target_state_id,u.state,u.reason,u.claims,
     proof.revision,proof.assessment,
-    exists(select from public.operations o where o.proposal#>>'{scope,itemId}'=i.item_id
+    exists(select from public.operations o
+      cross join lateral jsonb_array_elements(o.proposal->'steps') step
+      left join public.steps s on (s.project_id,s.operation_id,s.step_id)=(o.project_id,o.operation_id,step->>'stepId')
+      where o.proposal#>>'{scope,itemId}'=i.item_id
       and o.state in ('complete','needs_owner','in_progress','compensating')
-      and o.proposal->'steps' @> '[{"actionContract":"merge"}]') unsettled_merge
+      and step->>'actionContract'='merge' and ${MAY_HAVE_APPLIED}) unsettled_merge
   from public.intakes i left join public.items_projection p using(project_id,item_id)
   left join lateral (select r.body revision,a.body->'assessment' assessment from public.ship_records a join public.ship_records r on r.kind='accepted'
       and r.body->>'integrityDecisionRef'=a.subject_id and r.subject_id=r.body->>'revisionRef'
@@ -270,11 +274,14 @@ export const trackerFacts = declare<[string | null], TrackerFacts>(
   },
 );
 
-export const queueTrackerUpdate = declare<[string, string, string, TrackerStatus, string], void>(
+export const queueTrackerUpdate = declare<[string, string, string, TrackerStatus, string], boolean>(
   "callback",
   `insert into public.tracker_updates(project_id,item_id,intake_id,desired,expected_state_id,state,claims)
-   values ($1,$2,$3,$4,$5,'pending',0)`,
-  () => {},
+   values ($1,$2,$3,$4,$5,'pending',0)
+   on conflict (project_id,item_id,desired) do update set expected_state_id=excluded.expected_state_id,
+     target_state_id=null,state='pending',reason=null,claims=0,confirmation=null
+   where tracker_updates.state='superseded' returning true`,
+  () => true,
 );
 // The project start lock orders confirmations. Take the version before reading the external ticket.
 const trackerVersion = "select coalesce(max(confirmation),0) as version from public.tracker_updates";

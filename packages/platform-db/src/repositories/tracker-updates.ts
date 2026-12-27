@@ -20,7 +20,8 @@ async function reconcile(tx: Tx, project: string, facts: Facts, decide: Desired)
   if (update?.desired === desired) return update;
   if (update) await tx.query(sql.supersedeTrackerUpdates, source.itemId);
   if (!desired || previous === desired) return;
-  await tx.query(sql.queueTrackerUpdate, project, source.itemId, intakeId, desired, expectedStateId);
+  const queued = await tx.query(sql.queueTrackerUpdate, project, source.itemId, intakeId, desired, expectedStateId);
+  if (queued.length !== 1) invalid("Tracker update was not queued");
   return {
     ...source,
     desired,

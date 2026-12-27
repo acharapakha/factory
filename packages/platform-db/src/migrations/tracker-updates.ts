@@ -26,7 +26,7 @@ export const trackerUpdates: Expansion = {
           "((state)::text = ANY (ARRAY['pending'::text, 'sending'::text, 'verifying'::text, 'confirmed'::text, 'superseded'::text, 'needs_owner'::text]))",
         ],
       },
-      ["state", "target_state_id", "reason", "claims", "confirmation"],
+      ["state", "expected_state_id", "target_state_id", "reason", "claims", "confirmation"],
     ),
   },
 };

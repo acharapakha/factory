@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { type TestContext, test } from "node:test";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import {
+  advanceTrackerUpdate,
   keepShipRecord,
   readTrackerVersion,
   reconcileTrackerUpdates,
@@ -94,6 +95,21 @@ test("an end overtakes an unsent start, and a new try supersedes the old end", a
   await admit("again");
   assert.equal(await observeTrackerUpdate(context, failed, read), undefined);
   assert.equal((await next()).itemId, "item-2");
+});
+
+test("a superseded update starts fresh from the latest confirmed state", async (t) => {
+  const { context, admit, next, projectItem } = await setup(t);
+  await admit("first");
+  const end = () => "unstarted" as const;
+  const [pending] = await reconcileTrackerUpdates(context, end);
+  assert.ok(pending);
+  await advanceTrackerUpdate(context, pending, end, () => ({ state: "sending", targetStateId: "old-todo" }));
+  await observeTrackerUpdate(context, await next(), read);
+  await observeTrackerUpdate(context, await next(), { ...read, stateId: "working" });
+  await projectItem();
+  const renewed = await next();
+  assert.deepEqual(renewed, { ...pending, expectedStateId: "working" });
+  assert.deepEqual(await next(), renewed);
 });
 
 test("the first scan after a restart skips an older try that ended offline", async (t) => {

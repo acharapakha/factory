@@ -29,6 +29,7 @@ import {
   readShipment,
 } from "@acharapakha/factory-features/broker/activities";
 import { approvalActivities, closeItemApprovals } from "@acharapakha/factory-features/human-desk/activities";
+import { trackerUpdates } from "@acharapakha/factory-features/intake/api";
 import { pipelineActivities } from "@acharapakha/factory-features/pipeline/activities";
 import {
   acceptedLookup,
@@ -295,7 +296,16 @@ async function asOperator(text: string, values: readonly unknown[]) {
 /** More items like the seeded ones, copied before a test changes these. */
 before(async () => {
   for (const table of ["items_projection", "change_summaries"])
-    for (const itemId of ["joined", "joined-late", "joined-back", "crossed", "sent-back", "rejected"])
+    for (const itemId of [
+      "joined",
+      "joined-late",
+      "joined-back",
+      "crossed",
+      "sent-back",
+      "rejected",
+      "pushed",
+      "lost-merge",
+    ])
       await asOperator(
         `insert into public.${table} select (jsonb_populate_record(t, jsonb_build_object('item_id', $1::text))).* from public.${table} t where item_id='shipped'`,
         [itemId],
@@ -723,6 +733,29 @@ test("a merge is not sent after the end that is stored with its item", async (t)
   assert.equal(f.sent.length, sent);
   await wait(2, new Date(Date.now() + 3_600_000).toISOString());
   assert.equal((await f.dispatch("merge")).receiptState, "observed");
+});
+
+test("after a push, only a merge that may have landed keeps a failed ticket out of To Do", async (t) => {
+  const pushed = await factory(t, "pushed");
+  await shipToMerge(pushed);
+  assert.deepEqual(pushed.sent, ["push", "pr"]);
+  const lost = await factory(t, "lost-merge", merged);
+  await shipToMerge(lost);
+  assert.equal((await lost.dispatch("merge")).receiptState, "uncertain");
+  await asOperator(
+    `with ended as (
+       update public.items_projection set status='failed' where project_id=$1 and item_id in ('pushed','lost-merge')
+       returning project_id,item_id,work_type
+     )
+     insert into public.intakes select project_id,item_id,'tracker',item_id,1,item_id,work_type,
+       '{"disposition":"admitted"}','{"tracker":{"teamId":"team","stateId":"working"}}','repo','base',now() from ended`,
+    [projectId],
+  );
+  const updates = await trackerUpdates(pushed.service);
+  assert.deepEqual(
+    updates.map((u) => [u.itemId, u.desired]),
+    [["pushed", "unstarted"]],
+  );
 });
 
 // Why: the code is on the main branch. An item that ends as failed would hide that, and no later change could build on it.
