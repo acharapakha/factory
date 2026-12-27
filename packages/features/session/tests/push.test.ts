@@ -494,3 +494,82 @@ test("helper scope refuses links through existing case-folded tree links and cyc
   symlinkSync("a.txt", join(runPath, "inside", "plain"));
   assert.ok((await session.checkPush(host, { ...input(commit({})), scope })).ok);
 });
+
+// Why: a new link pointing to an existing link in main reaches the protected target without naming it in the diff.
+test("a new link reaching a protected folder through an existing link is refused from the committed tree", async (t) => {
+  const { commit, input, denied, runPath } = fixture(t);
+  symlinkSync("rules/private", join(runPath, "alias"));
+  const baseRevision = commit({});
+  mkdirSync(join(runPath, "docs"));
+  symlinkSync("../alias", join(runPath, "docs/latest"));
+  const head = commit({});
+  // Altering the working folder afterward must not hide what the committed tree resolves to.
+  rmSync(join(runPath, "alias"));
+  symlinkSync("old", join(runPath, "alias"));
+  await denied({ ...input(head), baseRevision, protectedPaths: ["rules/**"] }, "protected_path");
+});
+
+// Why: symlinks in the middle of a path, multi-hop chains, cycles and overly deep chains must all be resolved strictly.
+test("links in the middle, multi-hop chains, cycles and deep chains are refused", async (t) => {
+  const { commit, input, denied, runPath } = fixture(t);
+  symlinkSync("rules", join(runPath, "alias"));
+  symlinkSync("hop2", join(runPath, "hop1"));
+  symlinkSync("rules/private", join(runPath, "hop2"));
+  const baseRevision = commit({});
+
+  // Link in the middle of a path.
+  mkdirSync(join(runPath, "docs"));
+  symlinkSync("../alias/deep", join(runPath, "docs/latest"));
+  await denied({ ...input(commit({})), baseRevision, protectedPaths: ["rules/**"] }, "protected_path");
+
+  // Two links in a row.
+  git(runPath, "reset", "--hard", baseRevision);
+  mkdirSync(join(runPath, "docs"));
+  symlinkSync("../hop1", join(runPath, "docs/latest"));
+  await denied({ ...input(commit({})), baseRevision, protectedPaths: ["rules/**"] }, "protected_path");
+
+  // Passing through a protected place on the way to an unprotected one (neither direct target nor end is protected).
+  git(runPath, "reset", "--hard", baseRevision);
+  mkdirSync(join(runPath, "rules"));
+  symlinkSync("../old", join(runPath, "rules/hop"));
+  symlinkSync("rules/hop", join(runPath, "via-protected"));
+  const midBase = commit({});
+  mkdirSync(join(runPath, "docs"));
+  symlinkSync("../via-protected", join(runPath, "docs/latest"));
+  await denied({ ...input(commit({})), baseRevision: midBase, protectedPaths: ["rules/**"] }, "protected_path");
+
+  // A circle.
+  git(runPath, "reset", "--hard", baseRevision);
+  symlinkSync("b", join(runPath, "a"));
+  symlinkSync("a", join(runPath, "b"));
+  await denied({ ...input(commit({})), baseRevision, protectedPaths: ["rules/**"] }, "protected_path");
+
+  // Too many steps.
+  git(runPath, "reset", "--hard", baseRevision);
+  for (let i = 0; i < 42; i++) symlinkSync(i === 41 ? "old" : `step-${i + 1}`, join(runPath, `step-${i}`));
+  await denied({ ...input(commit({})), baseRevision, protectedPaths: ["rules/**"] }, "protected_path");
+});
+
+// Why: redirecting an existing link can make an unchanged link lead into a protected folder, while untouched links in main stay allowed.
+test("redirecting a link on an unchanged link's way is refused, while untouched links in main and ordinary links pass", async (t) => {
+  const { commit, input, host, denied, runPath } = fixture(t);
+  mkdirSync(join(runPath, "docs"));
+  symlinkSync("safe", join(runPath, "alias"));
+  symlinkSync("../alias/private", join(runPath, "docs/latest"));
+  symlinkSync("rules/private/preexisting", join(runPath, "legacy"));
+  symlinkSync("old", join(runPath, "plain-alias"));
+  const baseRevision = commit({});
+
+  // Redirecting alias changes what unchanged docs/latest leads to, even though alias itself targets rules, not rules/private/**.
+  rmSync(join(runPath, "alias"));
+  symlinkSync("rules", join(runPath, "alias"));
+  await denied({ ...input(commit({})), baseRevision, protectedPaths: ["rules/private/**"] }, "protected_path");
+
+  // Adding an ordinary link to an unprotected file (directly or through an unprotected link) passes despite untouched legacy link in main.
+  git(runPath, "reset", "--hard", baseRevision);
+  symlinkSync("../old", join(runPath, "docs/direct"));
+  symlinkSync("../plain-alias", join(runPath, "docs/chained"));
+  assert.ok(
+    (await session.checkPush(host, { ...input(commit({})), baseRevision, protectedPaths: ["rules/private/**"] })).ok,
+  );
+});

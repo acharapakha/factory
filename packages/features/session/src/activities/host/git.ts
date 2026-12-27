@@ -163,15 +163,20 @@ export function mirror(cwd: string, length: number) {
     // --format quotes unusual names even with -z. Raw entries separate the header and path with a tab.
     const entries = await git(["ls-tree", "-r", "-t", "-z", id]);
     const names: string[] = [];
-    const symlinks = new Set<string>();
+    const symlinks = new Map<string, string>();
     for (let start = 0; start < entries.length; ) {
       const end = entries.indexOf(0, start);
       const tab = entries.indexOf(9, start);
-      requireValid(tab > start + length && end > tab + 1 && entries.toString("ascii", tab - length, tab) !== emptyTree);
+      requireValid(tab > start + length && end > tab + 1);
+      const oid = entries.toString("ascii", tab - length, tab);
+      requireValid(oid !== emptyTree);
       // Decode each path separately so retaining one name cannot pin the whole listing.
       const path = text(entries.subarray(tab + 1, end));
       names.push(path);
-      if (entries.toString("ascii", start, start + 7) === "120000 ") symlinks.add(path);
+      if (entries.toString("ascii", start, start + 12) === "120000 blob ") {
+        requireValid(objectId(oid, length));
+        symlinks.set(path, oid);
+      }
       start = end + 1;
     }
     return { names, symlinks };

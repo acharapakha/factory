@@ -114,50 +114,191 @@ function valid(input: PushInput) {
   );
 }
 
-function unsafeTarget(bytes: Buffer, links: readonly { path: string }[]) {
-  if (!bytes.length || bytes.length > 4096 || bytes.includes(0) || !isUtf8(bytes)) return true;
+const MAX_LINK_STEPS = 40;
+
+interface LinkTree {
+  readonly links: ReadonlyMap<string, string>;
+  readonly byFolded: ReadonlyMap<string, readonly string[]>;
+}
+
+function indexLinks(links: ReadonlyMap<string, string>): LinkTree {
+  const byFolded = new Map<string, string[]>();
+  for (const path of links.keys()) {
+    const folded = foldPlainPath(path);
+    if (folded === undefined) continue;
+    const group = byFolded.get(folded);
+    if (group) group.push(path);
+    else byFolded.set(folded, [path]);
+  }
+  return { links, byFolded };
+}
+
+function resolveStep(linkPath: string, bytes: Buffer): string | undefined {
+  if (!bytes.length || bytes.length > 4096 || bytes.includes(0) || !isUtf8(bytes)) return undefined;
   const target = bytes.toString("utf8");
-  if (win32.isAbsolute(target) || target.includes("\\")) return true;
+  if (win32.isAbsolute(target) || target.includes("\\")) return undefined;
   // Going up from a named directory is lexically safe but can leave the repo when that name is a link.
   const segments = target.split("/");
   const named = segments.findIndex((segment) => segment !== "" && segment !== "." && segment !== "..");
-  if (named !== -1 && segments.includes("..", named)) return true;
-  return links.some(({ path }) => {
-    const resolved = posix.join(posix.dirname(path), target);
-    return resolved === ".." || resolved.startsWith("../");
-  });
+  if (named !== -1 && segments.includes("..", named)) return undefined;
+  const resolved = posix.join(posix.dirname(linkPath), target);
+  if (resolved === ".." || resolved.startsWith("../")) return undefined;
+  const normalized = resolved.replace(/\/+$/, "");
+  if (!normalized || normalized === ".") return undefined;
+  return foldPlainPath(normalized) === undefined ? undefined : normalized;
+}
+
+function isSameOrAncestor(descendant: string, target: string): boolean {
+  return descendant === target || descendant.startsWith(`${target}/`);
+}
+
+interface LinkResolution {
+  readonly ok: boolean;
+  readonly places: readonly string[];
+  readonly traversed: ReadonlySet<string>;
 }
 
 /**
- * Whether a symlink's resolved repo-relative `target` passes through or lands on any symlink in that commit's
- * `tree`, or forms a cycle with `from` or the repository root. `tree` holds all symlink paths in the commit tree.
+ * Follow a symlink in one committed tree through every intermediate and chained link, collecting every place passed
+ * through and ended at. Fails closed on invalid or escaping targets, cycles, unnormalizable paths and overly deep chains.
  */
-export function targetTraversesLink(tree: ReadonlySet<string>, target: string, from?: string): boolean {
-  const normalized = target.replace(/\/+$/, "");
-  if (!normalized || normalized === ".") return true;
-  const segments = normalized.split("/");
-  if (segments.some((s) => s === "" || s === "." || s === "..")) return true;
-  const foldedTarget = foldPlainPath(normalized);
-  if (foldedTarget === undefined) return true;
-  if (from !== undefined) {
-    const foldedFrom = foldPlainPath(from);
-    if (foldedFrom === undefined || foldedFrom === foldedTarget || foldedFrom.startsWith(`${foldedTarget}/`))
-      return true;
+async function resolveLink(
+  tree: LinkTree,
+  from: string,
+  readBlob: (blob: string) => Promise<Buffer>,
+): Promise<LinkResolution> {
+  const places = new Set<string>();
+  const traversed = new Set<string>();
+  const blob = tree.links.get(from);
+  const foldedStart = foldPlainPath(from);
+  if (blob === undefined || foldedStart === undefined) return { ok: false, places: [], traversed };
+  const start: string = foldedStart;
+
+  const first = resolveStep(from, await readBlob(blob));
+  if (first === undefined) return { ok: false, places: [], traversed };
+  const foldedFirst = foldPlainPath(first);
+  if (foldedFirst === undefined || isSameOrAncestor(start, foldedFirst)) return { ok: false, places: [], traversed };
+
+  places.add(first);
+  let steps = 1;
+  let failed = false;
+
+  async function walk(current: string, visitedStates: ReadonlySet<string>): Promise<void> {
+    const segments = current.split("/");
+    let prefix = "";
+    for (let i = 0; i < segments.length; i++) {
+      const segment = segments[i];
+      if (segment === undefined) continue;
+      prefix = prefix ? `${prefix}/${segment}` : segment;
+      const foldedPrefix = foldPlainPath(prefix);
+      if (foldedPrefix === undefined) {
+        failed = true;
+        return;
+      }
+      const matches = tree.byFolded.get(foldedPrefix);
+      if (!matches?.length) continue;
+
+      const suffix = segments.slice(i + 1).join("/");
+      const foldedSuffix = suffix ? foldPlainPath(suffix) : "";
+      if (foldedSuffix === undefined) {
+        failed = true;
+        return;
+      }
+
+      for (const linkPath of matches) {
+        traversed.add(linkPath);
+        places.add(linkPath);
+        const foldedLink = foldPlainPath(linkPath);
+        if (foldedLink === undefined) {
+          failed = true;
+          continue;
+        }
+        const stateKey = `${foldedLink}\0${foldedSuffix}`;
+        if (visitedStates.has(stateKey)) {
+          failed = true;
+          continue;
+        }
+        steps += 1;
+        if (steps > MAX_LINK_STEPS) {
+          failed = true;
+          return;
+        }
+        const linkBlob = tree.links.get(linkPath);
+        if (linkBlob === undefined) {
+          failed = true;
+          continue;
+        }
+        const nextTarget = resolveStep(linkPath, await readBlob(linkBlob));
+        if (nextTarget === undefined) {
+          failed = true;
+          continue;
+        }
+        const foldedNext = foldPlainPath(nextTarget);
+        if (foldedNext === undefined || isSameOrAncestor(foldedLink, foldedNext)) {
+          failed = true;
+          continue;
+        }
+        places.add(nextTarget);
+        const combined = suffix ? `${nextTarget}/${suffix}` : nextTarget;
+        const foldedCombined = foldPlainPath(combined);
+        if (foldedCombined === undefined || isSameOrAncestor(start, foldedCombined)) {
+          failed = true;
+          continue;
+        }
+        places.add(combined);
+        const nextVisited = new Set(visitedStates);
+        nextVisited.add(stateKey);
+        await walk(combined, nextVisited);
+        if (steps > MAX_LINK_STEPS) return;
+      }
+    }
   }
-  if (!tree.size) return false;
-  const foldedTree = new Set<string>();
-  for (const link of tree) {
-    const folded = foldPlainPath(link);
-    if (folded !== undefined) foldedTree.add(folded);
+
+  await walk(first, new Set([`${start}\0`]));
+  return { ok: !failed, places: [...places], traversed };
+}
+
+/**
+ * Resolve every link changed in a commit and every unchanged link in that commit's tree whose way passes through a
+ * changed link. Links untouched by the change are ignored.
+ */
+async function resolveCommitLinks(
+  tree: LinkTree,
+  changedLinks: ReadonlySet<string>,
+  readBlob: (blob: string) => Promise<Buffer>,
+) {
+  const targets = new Set<string>();
+  const affected = new Set<string>();
+  let unsafeLink = false;
+  if (!changedLinks.size) return { targets, affected, unsafeLink };
+
+  for (const path of changedLinks) {
+    const resolved = await resolveLink(tree, path, readBlob);
+    if (!resolved.ok) unsafeLink = true;
+    for (const place of resolved.places) targets.add(place);
   }
-  let prefix = "";
-  for (const segment of segments) {
-    prefix = prefix ? `${prefix}/${segment}` : segment;
-    if (tree.has(prefix)) return true;
-    const folded = foldPlainPath(prefix);
-    if (folded === undefined || foldedTree.has(folded)) return true;
+  for (const path of tree.links.keys()) {
+    if (changedLinks.has(path)) continue;
+    const resolved = await resolveLink(tree, path, readBlob);
+    let touchesChanged = false;
+    for (const link of resolved.traversed) {
+      if (changedLinks.has(link)) {
+        touchesChanged = true;
+        break;
+      }
+    }
+    if (!touchesChanged) continue;
+    affected.add(path);
+    if (!resolved.ok) unsafeLink = true;
+    for (const place of resolved.places) targets.add(place);
   }
-  return false;
+  return { targets, affected, unsafeLink };
+}
+
+function addCommitLink(map: Map<string, Set<string>>, commitId: string, path: string) {
+  const set = map.get(commitId);
+  if (set) set.add(path);
+  else map.set(commitId, new Set([path]));
 }
 
 async function collect(input: PushInput, add: (bytes: Buffer) => void) {
@@ -168,11 +309,12 @@ async function collect(input: PushInput, add: (bytes: Buffer) => void) {
   // Include intermediate versions and raw blob bytes, even when the final diff is empty or binary.
   const paths = new Set(combined.files.map((file) => file.path));
   const blobs = new Set(combined.blobs);
-  const links = [...combined.symlinks];
+  const linksByCommit = new Map<string, Set<string>>();
+  for (const link of combined.symlinks) addCommitLink(linksByCommit, headRevision, link.path);
   const patches: Buffer[] = [];
   const names = new Set<string>();
   const commitChanges = new Map<string, Awaited<ReturnType<typeof git.changes>>>();
-  const commitTrees = new Map<string, ReadonlySet<string>>();
+  const commitTrees = new Map<string, LinkTree>();
   add(combined.patch);
   for (const { id, parent } of commits) {
     const change = parent === baseRevision && id === headRevision ? combined : await git.changes(parent, id);
@@ -180,12 +322,12 @@ async function collect(input: PushInput, add: (bytes: Buffer) => void) {
     patches.push(change.patch);
     if (change !== combined) {
       add(change.patch);
-      for (const link of change.symlinks) links.push(link);
+      for (const link of change.symlinks) addCommitLink(linksByCommit, id, link.path);
     }
     add(await git.read("commit", id));
     // Scan tree names once, including unchanged entries. Only changes are subject to path policy.
     const { names: treePaths, symlinks: treeLinks } = await git.tree(id);
-    commitTrees.set(id, treeLinks);
+    commitTrees.set(id, indexLinks(treeLinks));
     const fresh = treePaths.filter((path) => !names.has(path));
     add(Buffer.from(fresh.join("\n")));
     for (const path of fresh) names.add(path);
@@ -195,17 +337,29 @@ async function collect(input: PushInput, add: (bytes: Buffer) => void) {
   // Deleted paths may only exist in the base.
   const changed = [...paths];
   add(Buffer.from(changed.filter((path) => !names.has(path)).join("\n")));
-  const targets = new Set<string>();
   const blobBytes = new Map<string, Buffer>();
-  const byBlob = Map.groupBy(links, (link) => link.blob);
-  let unsafeLink = false;
   for (const blob of blobs) {
     const bytes = await git.read("blob", blob);
     blobBytes.set(blob, bytes);
     add(bytes);
-    const uses = byBlob.get(blob);
-    if (uses && unsafeTarget(bytes, uses)) unsafeLink = true;
-    for (const { path } of uses ?? []) targets.add(posix.join(posix.dirname(path), bytes.toString("utf8")));
+  }
+  async function readBlob(blob: string): Promise<Buffer> {
+    const cached = blobBytes.get(blob);
+    if (cached !== undefined) return cached;
+    const bytes = await git.read("blob", blob);
+    blobBytes.set(blob, bytes);
+    return bytes;
+  }
+  const symlinks = new Set<string>();
+  const targets = new Set<string>();
+  let unsafeLink = false;
+  for (const [commitId, changedLinks] of linksByCommit) {
+    const tree = commitTrees.get(commitId) ?? indexLinks((await git.tree(commitId)).symlinks);
+    const resolved = await resolveCommitLinks(tree, changedLinks, readBlob);
+    if (resolved.unsafeLink) unsafeLink = true;
+    for (const path of changedLinks) symlinks.add(path);
+    for (const path of resolved.affected) symlinks.add(path);
+    for (const target of resolved.targets) targets.add(target);
   }
   let scopeResult: { ancestry: boolean; changed: string[]; targets: string[]; unsafeLink: boolean } | undefined;
   if (input.scope) {
@@ -217,28 +371,23 @@ async function collect(input: PushInput, add: (bytes: Buffer) => void) {
       const scopeCommits = startHead === baseRevision ? commits : await git.commitsBetween(startHead, headRevision);
       const scopeCombined = startHead === baseRevision ? combined : await git.changes(startHead, headRevision);
       const scopePaths = new Set(scopeCombined.files.map((file) => file.path));
-      const scopeLinks: { commitId: string; link: { path: string; blob: string } }[] = scopeCombined.symlinks.map(
-        (link) => ({ commitId: headRevision, link }),
-      );
+      const scopeLinksByCommit = new Map<string, Set<string>>();
+      for (const link of scopeCombined.symlinks) addCommitLink(scopeLinksByCommit, headRevision, link.path);
       for (const { id, parents } of scopeCommits) {
         for (const p of parents) {
           const change = commitChanges.get(`${p}:${id}`) ?? (await git.changes(p, id));
           for (const { path } of change.files) scopePaths.add(path);
-          for (const link of change.symlinks) scopeLinks.push({ commitId: id, link });
+          for (const link of change.symlinks) addCommitLink(scopeLinksByCommit, id, link.path);
         }
       }
       const scopeTargets = new Set<string>();
       let scopeUnsafeLink = false;
-      for (const { commitId, link } of scopeLinks) {
-        const bytes = blobBytes.get(link.blob) ?? (await git.read("blob", link.blob));
-        if (unsafeTarget(bytes, [link])) {
-          scopeUnsafeLink = true;
-          continue;
-        }
-        const target = posix.join(posix.dirname(link.path), bytes.toString("utf8"));
-        const treeLinks = commitTrees.get(commitId) ?? (await git.tree(commitId)).symlinks;
-        if (targetTraversesLink(treeLinks, target, link.path)) scopeUnsafeLink = true;
-        else scopeTargets.add(target);
+      for (const [commitId, changedLinks] of scopeLinksByCommit) {
+        const tree = commitTrees.get(commitId) ?? indexLinks((await git.tree(commitId)).symlinks);
+        const resolved = await resolveCommitLinks(tree, changedLinks, readBlob);
+        if (resolved.unsafeLink) scopeUnsafeLink = true;
+        for (const path of resolved.affected) scopeTargets.add(path);
+        for (const target of resolved.targets) scopeTargets.add(target);
       }
       scopeResult = {
         ancestry: true,
@@ -248,8 +397,17 @@ async function collect(input: PushInput, add: (bytes: Buffer) => void) {
       };
     }
   }
-  const symlinks = [...new Set(links.map((link) => link.path))];
-  return { git, commits, combined, patches, changed, symlinks, targets: [...targets], unsafeLink, scopeResult };
+  return {
+    git,
+    commits,
+    combined,
+    patches,
+    changed,
+    symlinks: [...symlinks],
+    targets: [...targets],
+    unsafeLink,
+    scopeResult,
+  };
 }
 
 type Collected = Awaited<ReturnType<typeof collect>>;
