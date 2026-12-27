@@ -14,8 +14,8 @@ export function boot(t: TestContext) {
   const bootId = randomUUID();
   return {
     env: { FACTORY_BOOT_ID: bootId, FACTORY_READINESS_FILE: file },
-    publish(ready: readonly string[], id = bootId) {
-      writeFileSync(`${file}.next`, JSON.stringify({ bootId: id, ready }), { mode: 0o600 });
+    publish(ready: readonly string[], id = bootId, served = ready) {
+      writeFileSync(`${file}.next`, JSON.stringify({ bootId: id, served, ready }), { mode: 0o600 });
       renameSync(`${file}.next`, file);
     },
   };

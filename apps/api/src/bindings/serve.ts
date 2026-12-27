@@ -33,7 +33,7 @@ export async function serve(env: NodeJS.ProcessEnv, outside: Outside = { tracker
   );
   // Agents and the runner get an answer only once everything before works.
   const tools = await startMcp(env, items?.checks);
-  const answers = await startRunnerAnswers(env, items?.checked);
+  const answers = await startRunnerAnswers(env, items?.checked, items?.served);
   const address = server.address();
   if (address === null || typeof address === "string") throw new Error("No TCP listener");
   const boundHost = address.family === "IPv6" ? `[${address.address}]` : address.address;
@@ -49,7 +49,7 @@ export async function serve(env: NodeJS.ProcessEnv, outside: Outside = { tracker
   };
   process.on("SIGINT", stop);
   process.on("SIGTERM", stop);
-  if (env.FACTORY_PROJECTS === undefined && passthrough === undefined)
+  if (!items && env.FACTORY_PROJECTS === undefined && passthrough === undefined)
     process.stderr.write("FACTORY_PROJECTS is unset. The API accepts no starts.\n");
   process.stdout.write(`Listening on http://${boundHost}:${address.port}\n`);
 }

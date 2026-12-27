@@ -151,7 +151,7 @@ const SERVICE = `
       ...address, password: { revealText: () => password }, max: 8, ready: { open: true },
     });
     // As src/bindings/items.ts does it: only approvals and receipts open the project with the mode on for a program.
-    const ready = projectReadiness(process.env, passthrough);
+    const { ready } = projectReadiness(process.env, passthrough);
     const approving = programReach(repositories, owner, passthrough, ready);
     const bindings = [...approvalBindings({
       repositories: approving,

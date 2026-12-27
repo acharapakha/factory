@@ -433,6 +433,50 @@ test("the API names a missing runner project at startup", async () => {
   assert.ok(message.includes(missing), message);
 });
 
+// The runner reports its checks before the launcher can mark a new project ready.
+test("runner answers follow publication and still require the gateway grant", async () => {
+  const { projectId, run } = project("published");
+  await run();
+  const code = `
+    import assert from "node:assert/strict";
+    import { writeFileSync } from "node:fs";
+    import { liveAnswers } from "@acharapakha/factory-features/session/activities/host";
+    import { startRunnerAnswers } from "./src/bindings/runner.ts";
+    const { FACTORY_PROJECTS: projectId, FACTORY_BOOT_ID: bootId, FACTORY_READINESS_FILE: file } = process.env;
+    const publish = (served, id = bootId) =>
+      writeFileSync(file, JSON.stringify({ bootId: id, served, ready: [] }), { mode: 0o600 });
+    const checked = [];
+    const server = await startRunnerAnswers(process.env, async q => { checked.push(q.projectId); return true; });
+    const host = id => liveAnswers({ projectId: id, key: "k".repeat(43), url: server.url });
+    const ask = id => host(id).checked({ projectId: id, passed: [] });
+    try {
+      await assert.rejects(ask(projectId));
+      publish([projectId]);
+      assert.equal(await ask(projectId), true);
+      assert.equal(await host(projectId).open({ projectId }), false);
+      const unknown = crypto.randomUUID();
+      publish([projectId, unknown]);
+      await assert.rejects(ask(unknown));
+      publish([]);
+      await assert.rejects(ask(projectId));
+      publish([projectId], crypto.randomUUID());
+      await assert.rejects(ask(projectId));
+      assert.deepEqual(checked, [projectId]);
+    } finally {
+      await server.close();
+    }
+  `;
+  execFileSync(process.execPath, ["--input-type=module", "--eval", code], {
+    cwd: new URL("../", import.meta.url),
+    env: {
+      ...apiEnvironment(projectId),
+      FACTORY_BOOT_ID: crypto.randomUUID(),
+      FACTORY_READINESS_FILE: join(root, "ready"),
+    },
+    timeout: 30_000,
+  });
+});
+
 // A half-made project must stay closed, say which step is missing and be finished by the same command.
 test("a failed step is named, keeps the project closed and can be repeated", async () => {
   const { projectId, run, refused } = project("failing");
