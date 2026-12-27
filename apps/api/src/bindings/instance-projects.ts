@@ -155,7 +155,10 @@ export function instanceProjects({
 
   function answer(entry: Entry): RequestProjectResult {
     const { requestId, name, since } = entry.request;
-    const state = stateOf(entry, readiness.publication() ?? nothing);
+    const publication = readiness.publication();
+    const state = stateOf(entry, publication ?? nothing);
+    // Without the launcher's word the project may be running. Only a launcher that is gone runs nothing.
+    if (state === "down" && !publication && !readiness.launcherGone()) throw unavailable();
     return { requestId, name, state, since: entry.state?.since ?? since };
   }
 
