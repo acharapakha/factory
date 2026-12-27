@@ -1,5 +1,12 @@
-// security: scans a Git commit range for secrets with the SHA-256-verified pinned gitleaks
-// binary (added lines without rename hiding, commit messages and omitted blobs on stdin).
+// This job finds secrets that get into a change by accident.
+// It is no defence against someone who hides one on purpose, since they could encode it.
+//
+// Limits:
+// - We can miss lines restored from one side of a conflict and removed before the final tree.
+//   Those lines were already published in an ancestor of the base.
+// - Git may omit a file's text (binary or -diff). Gitleaks stdin takes no filename,
+//   so path-specific rules cannot match it. We check key-store names ourselves.
+// - Gitleaks can miss a failure of its own git log. We check the same command just before it runs.
 //
 //   node scripts/security.ts scan-diff --base <rev> --head <rev> --scanner <binary>
 
@@ -18,6 +25,7 @@ const SAFE_REV = /^(?!-)[^\s\0]+$/;
 const ZERO_SHA = /^0+$/;
 const EMPTY_BLOB = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391";
 const FORBIDDEN_FILE = /(?:^|\/)\.gitleaks(?:ignore|\.toml)$/;
+const KEY_STORE = /\.(?:p12|pfx|jks|keystore)$/i;
 const RAW_HEADER = /^:\d{6} (\d{6}) ([0-9a-f]+) ([0-9a-f]+) [A-Z]$/;
 const CONTROL_GLOBS = [".gitleaksignore", "*/.gitleaksignore", ".gitleaks.toml", "*/.gitleaks.toml"];
 
@@ -29,11 +37,13 @@ export type ScanCode =
   | "binary_not_file"
   | "binary_checksum_mismatch"
   | "binary_unreadable"
+  | "unexpected_scanner_rules"
   | "invalid_revision"
   | "shallow_repository"
   | "unreadable_range"
   | "empty_range"
   | "ignore_file_forbidden"
+  | "key_store_forbidden"
   | "unscanned_change"
   | "git_failed"
   | "diff_scan_failed"
@@ -61,8 +71,30 @@ export interface ScanResult {
 const fail = (code: ScanCode, commits = 0, exitCode?: number | null): ScanResult =>
   exitCode === undefined ? { ok: false, commits, code } : { ok: false, commits, code, exitCode };
 
-/** Verifies `binaryPath` is an absolute, non-link regular file matching the pinned gitleaks SHA-256. */
-export function verifyScannerBinary(binaryPath: string): ScanCode | undefined {
+// Extending the defaults can only add to their global exclusions. Use the embedded
+// config/gitleaks.toml from the pinned release and check its exact contents before editing.
+function diffRules(binary: Buffer): { config: string } | ScanCode {
+  const start = binary.indexOf("# This file has been auto-generated. Do not edit manually.");
+  const defaults = binary.subarray(start, start + 97_731);
+  const sha = createHash("sha256").update(defaults).digest("hex");
+  if (sha !== "e163e53b9e7e8a8511e77271e2b323ed057759542a6d988258afe3a1fa329caf") return "unexpected_scanner_rules";
+  const config = defaults
+    .toString()
+    .replace("regexes = [", "[[allowlists]]\nregexes = [")
+    .replace(
+      "[allowlist]",
+      `[[allowlists]]
+targetRules = ["generic-api-key"]
+# Command UUID shared by database and workflow tests.
+regexes = ["^0b0f6c1e-0c7c-5d1c-9d53-3d1f5a4a7c11$"]`,
+    )
+    // Two GitHub token rules also exclude the Octokit README.
+    .replaceAll(/\[\[rules\.allowlists\]\]\npaths = \[\n.*@octokit.*\n\]/g, "");
+  return { config: config + RULES_TOML.slice(RULES_TOML.indexOf("[[rules]]")) };
+}
+
+/** Verifies the pinned binary and returns its rules for this job. */
+export function verifyScannerBinary(binaryPath: string): ScanCode | { config: string } {
   const target = gitleaksTarget(process.platform, process.arch);
   if (target === undefined) return "unsupported_platform";
   if (!isAbsolute(binaryPath)) return "binary_path_not_absolute";
@@ -73,8 +105,9 @@ export function verifyScannerBinary(binaryPath: string): ScanCode | undefined {
     const fd = fs.openSync(binaryPath, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
     try {
       if (!fs.fstatSync(fd).isFile()) return "binary_not_file";
-      const sha = createHash("sha256").update(fs.readFileSync(fd)).digest("hex");
-      return sha === GITLEAKS.targets[target].binarySha256 ? undefined : "binary_checksum_mismatch";
+      const binary = fs.readFileSync(fd);
+      const sha = createHash("sha256").update(binary).digest("hex");
+      return sha === GITLEAKS.targets[target].binarySha256 ? diffRules(binary) : "binary_checksum_mismatch";
     } finally {
       fs.closeSync(fd);
     }
@@ -115,13 +148,34 @@ function inspectChanges(rawOut: string, statOut: string): readonly string[] | Sc
     if (m === null || t1 < 0 || t2 < 0 || entry.slice(t2 + 1) !== path) return "unscanned_change";
     if (FORBIDDEN_FILE.test(path)) return "ignore_file_forbidden";
     const [, newMode = "", oldSha = "", newSha = ""] = m;
-    if (ZERO_SHA.test(newSha) || newSha === oldSha || newSha === EMPTY_BLOB) continue;
+    if (ZERO_SHA.test(newSha) || newSha === oldSha) continue;
+    if (KEY_STORE.test(path)) return "key_store_forbidden";
+    if (newSha === EMPTY_BLOB) continue;
     if (newMode === "160000") return "unscanned_change";
     const [added, deleted] = [entry.slice(0, t1), entry.slice(t1 + 1, t2)];
     if (added === "-" || (added === "0" && deleted === "0")) omitted.add(newSha);
     else if (!/^[1-9]\d*$/.test(added) && !(added === "0" && /^[1-9]\d*$/.test(deleted))) return "unscanned_change";
   }
   return [...omitted];
+}
+
+// Gitleaks looks ahead 25,000 bytes for a blank line. Split long lines into
+// 24 KiB windows with 4 KiB of overlap so tokens at a cut survive intact.
+function stdinInput(bytes: Buffer): Buffer {
+  const parts: Buffer[] = [STDIN_PREFIX];
+  let from = 0;
+  for (let line = 0; line + 32 * 1024 < bytes.length; ) {
+    const newline = bytes.indexOf(10, line);
+    const end = newline < 0 ? bytes.length : newline;
+    if (end - line > 32 * 1024) {
+      for (let cut = line + 24 * 1024; cut < end; cut += 20 * 1024) {
+        parts.push(bytes.subarray(from, cut), Buffer.from("\n\n"));
+        from = cut - 4096;
+      }
+    }
+    line = end + 1;
+  }
+  return Buffer.concat([...parts, bytes.subarray(from)]);
 }
 
 /**
@@ -141,8 +195,8 @@ export function scanDiff(options: {
   if (!SAFE_REV.test(base) || !SAFE_REV.test(head) || ZERO_SHA.test(base) || ZERO_SHA.test(head)) {
     return fail("invalid_revision");
   }
-  const binaryError = options.verifyBinary === false ? undefined : verifyScannerBinary(binaryPath);
-  if (binaryError !== undefined) return fail(binaryError);
+  const rules = options.verifyBinary === false ? { config: RULES_TOML } : verifyScannerBinary(binaryPath);
+  if (typeof rules === "string") return fail(rules);
 
   // Gitleaks starts Git itself. Both invocations must see the same settings and objects.
   const env: NodeJS.ProcessEnv = {
@@ -153,7 +207,7 @@ export function scanDiff(options: {
     GIT_CONFIG_KEY_0: "core.fsmonitor",
     GIT_CONFIG_VALUE_0: "false",
     GIT_NO_REPLACE_OBJECTS: "1",
-    GITLEAKS_CONFIG_TOML: RULES_TOML,
+    GITLEAKS_CONFIG_TOML: rules.config,
   };
   const gitBuf = (args: readonly string[], discard = false): Buffer => {
     const result = spawnSync("git", args, {
@@ -258,7 +312,7 @@ export function scanDiff(options: {
       }
 
       const stdin = (bytes: Buffer) =>
-        run(binaryPath, ["stdin", ...common], { cwd: workDir, env, input: Buffer.concat([STDIN_PREFIX, bytes]) });
+        run(binaryPath, ["stdin", ...common], { cwd: workDir, env, input: stdinInput(bytes) });
       const messages = gitBuf(["log", "--encoding=UTF-8", "--no-show-signature", "--format=%B", range]);
       const msgRun = stdin(messages);
       if (bad(msgRun)) return fail("message_scan_failed", commits, msgRun.status);

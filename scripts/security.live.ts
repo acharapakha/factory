@@ -297,27 +297,63 @@ for (const [key, value] of [
   });
 }
 
-// Why: the pinned rules include both required paths and exceptions.
+// The scanner can split a long line in the middle of a token on stdin.
+for (const source of ["message", "blob"]) {
+  test(`scans a token across a long ${source} read boundary`, (t) => {
+    const { root, commit } = makeRepo(t);
+    const base = commit({ ".gitattributes": "*.dat -diff\n" });
+    const line = `${"x".repeat(84_730)}"${TEST_SECRET}"`;
+    const head = source === "message" ? commit({}, line) : commit({ "file.dat": line });
+    assert.equal(
+      scan(root, base, head).code,
+      source === "message" ? "message_scan_failed" : "omitted_file_scan_failed",
+    );
+  });
+}
+
+for (const [path, body] of [
+  ["store.p12", "\x30\x82\0\x01"],
+  ["store.pfx", ""],
+  ["keys/store.JKS", "fixture"],
+  ["store.keystore", "\0"],
+] as const) {
+  test(`refuses ${path} by name regardless of contents`, (t) => {
+    const { root, commit } = makeRepo(t);
+    assert.equal(scan(root, commit({}), commit({ [path]: body })).code, "key_store_forbidden");
+  });
+}
+
+// Keep path-specific rules, but never exempt provider tokens or private keys by path.
 for (const [path, body] of [
   ["config.yaml", `kind: Secret\ndata:\n  name: ${Buffer.from("sample value").toString("base64")}\n`],
   ["nuget.config", `<add key="ClearTextPassword" value="${"abcd".repeat(4)}" />`],
-  ["store.p12", "fixture"],
-  ["store.pfx", "fixture"],
   ["config.php", `'secret_key' => 'sk_${"a".repeat(29)}'`],
   ["config.tf", `password = "${"abcde".repeat(2)}"`],
   ["package-lock.json", TEST_SECRET],
+  ["pnpm-lock.yaml", TEST_SECRET],
   ["icon.svg", TEST_SECRET],
   ["jquery-3.7.1.min.js", TEST_SECRET],
+  ["gitleaks.toml", TEST_SECRET],
+  ["node_modules/@octokit/auth-token/README.md", `ghp_${TEST_SECRET.slice(-36)}`],
+  ["key.bin", `-----BEGIN PRIVATE KEY-----\n${"x".repeat(80)}\n-----END PRIVATE KEY-----`],
 ] as const) {
   test(`applies scanner path rules to ${path}`, (t) => {
     const { root, commit } = makeRepo(t);
     const result = scan(root, commit({}), commit({ [path]: body }));
-    assert.equal(result.code, body === TEST_SECRET ? "clean" : "diff_scan_failed");
+    assert.equal(result.code, "diff_scan_failed");
   });
 }
 
-// Why: a key and an unrelated value in separate files or hunks must not form one match.
 const digest = `"${"0123456789abcdef".repeat(4)}"`;
+
+test("the generic key rule accepts the test command UUID and ignores lockfile hashes", (t) => {
+  const { root, commit } = makeRepo(t);
+  const uuid = "0b0f6c1e-0c7c-5d1c-9d53-3d1f5a4a7c11";
+  const headFiles = { "test.ts": `const cancelKey = "${uuid}";`, "package-lock.json": `"token": ${digest}` };
+  assert.equal(scan(root, commit({}), commit(headFiles)).code, "clean");
+});
+
+// Why: a key and an unrelated value in separate files or hunks must not form one match.
 for (const [key, value] of [
   ["const heroku =", '"f47ac10b-58cc-4372-a567-0e02b2c3d479"'],
   ["export const token =", digest],
