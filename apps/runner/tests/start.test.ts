@@ -129,3 +129,24 @@ test("every setting of the host is required, and a second project is refused", (
   const second = `${env.FACTORY_PROJECTS},22222222-aaaa-4111-8111-111111111111`;
   assert.match(start({ ...env, FACTORY_PROJECTS: second }), /exactly one project/);
 });
+
+// Why: a malformed profile must stop startup without showing its contents or falling back to the primary model.
+test("the runner refuses malformed extra profiles and requires the configured program and address", (t) => {
+  const { env, home } = machine(t);
+  const profile = { provider: "codex", model: "test", effort: "low", modelClass: "review" };
+  for (const value of [
+    "canary",
+    "null",
+    "[]",
+    '{"second":null}',
+    JSON.stringify({ profile }),
+    JSON.stringify({ second: { ...profile, provider: "agy" } }),
+    JSON.stringify({ second: { ...profile, token: "canary" } }),
+  ]) {
+    assert.equal(start({ ...env, FACTORY_PROFILES: value }), "Runner stopped: Invalid FACTORY_PROFILES\n");
+  }
+  const both = { ...env, FACTORY_PROFILES: JSON.stringify({ second: profile }) };
+  assert.match(start(both), /Set FACTORY_CODEX_PROGRAM/);
+  assert.match(start({ ...both, FACTORY_CODEX_PROGRAM: "relative" }), /must be an absolute path/);
+  assert.match(start({ ...both, FACTORY_CODEX_PROGRAM: join(home, "codex") }), /one e-mail address per provider/);
+});

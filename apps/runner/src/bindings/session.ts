@@ -53,6 +53,7 @@ export async function openSessionHost(
   const { dataRoot, live, proxy, image, claude } = settings;
   const accounts = parseAccountEmails(
     await privateText(settings.accountFile, "Write the provider addresses into this file"),
+    Object.values(settings.profiles).map(({ provider }) => provider),
   );
   if (!accounts.ok) throw new Error(`${settings.accountFile} ${accounts.error}`);
   const key = (await privateText(live.keyFile, "The runner has no key for the API")).replace(/\n$/, "");

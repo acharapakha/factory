@@ -4,17 +4,11 @@ import {
   validateProjectConfiguration,
   validateProjectId,
   validateSettingsPatchForProject,
-  validateSettingsPatchForUser,
 } from "@acharapakha/factory-contracts";
-import { digest } from "@acharapakha/factory-contracts/digest";
 import { err, ok } from "@acharapakha/factory-contracts/kernel";
-import {
-  type ModelProfileMap,
-  type ResolutionInputs,
-  type RoleBindingMap,
-  resolve,
-} from "@acharapakha/factory-domain/settings";
+import { type ResolutionInputs, type RoleBindingMap, resolve } from "@acharapakha/factory-domain/settings";
 import { isMap, isNode, isScalar } from "yaml";
+import { profilesKey, readProfiles } from "../profiles.ts";
 import { mapping, readProjectYaml } from "../project-yaml.ts";
 import { gatedChanges } from "../store.ts";
 import { criticalPathsOf, passthroughOf } from "../switches.ts";
@@ -57,11 +51,6 @@ const fields = [
   "passthrough",
 ];
 const bindingsKey = "project.bindings.{role}";
-const profilesKey = "user.model_profiles.{id}";
-
-function reviewProfileId(id: string) {
-  return id.length <= 57 ? `${id}-review` : `review-${digest(id).slice(7, 39)}`;
-}
 
 export function parseProjectFile(text: string, defaults: ResolutionInputs) {
   const read = readProjectYaml(text);
@@ -87,17 +76,13 @@ export function parseProjectFile(text: string, defaults: ResolutionInputs) {
   }
   const input: unknown = doc.toJS();
   if (!mapping(input)) return fail("expected_project");
-  const { projectId, provider, profileId, model, effort, workType, allowedTeamIds, configuration } = input;
+  const { projectId, provider, workType, allowedTeamIds, configuration } = input;
   // The start of the factory reads these three lines each time. The project stores nothing of them, so they can change.
   const { settings = {}, approvalCode = true } = input;
   for (const key of Object.keys(input)) if (!fields.includes(key)) return fail("unknown_key", key);
   // The contract allows any text without spaces. The database knows a project by this exact form only.
   if (!validateProjectId(projectId) || !UUID.test(projectId)) return fail("invalid_project", "projectId");
   if (provider !== "claude") return fail("unsupported_provider", "provider");
-  if (!validateId(profileId) || !validateSettingsPatchForUser({ [profilesKey]: { [profileId]: null } }))
-    return fail("invalid_profile", "profileId");
-  if (!validateId(model)) return fail("invalid_model", "model");
-  if (!validateId(effort) || !/^[a-z][a-z0-9_-]{0,63}$/.test(effort)) return fail("invalid_effort", "effort");
   if (!validateId(workType)) return fail("invalid_work_type", "workType");
   if (typeof approvalCode !== "boolean") return fail("invalid_approval_code", "approvalCode");
   const passthrough = passthroughOf(input);
@@ -121,34 +106,21 @@ export function parseProjectFile(text: string, defaults: ResolutionInputs) {
   const before = resolve(defaults);
   if (!before.ok) return fail("invalid_defaults");
   const patch = { ...settings, [key]: configuration.configId };
-  const primary = { provider, model, effort, modelClass: "coding" } as const;
-  const profiles: ModelProfileMap = { [profileId]: primary };
-  const extra = input.profiles ?? {};
-  if (!mapping(extra)) return fail("invalid_profile", "profiles");
   const work = defaults.pack.workTypes?.find(({ definition }) => definition.typeId === workType);
   const roles = new Set<string>(work?.stageBindings.map((stage) => stage.primaryRole));
-  const review = work ? roles.has("validator") : workType === "ticket_with_review";
-  const reviewId = reviewProfileId(profileId);
+  const parsed = readProfiles(input, work && roles.has("validator"));
+  if (!parsed.ok) return fail(parsed.error.code, ...parsed.error.path);
+  const { profileId, primary, profiles, review, reviewId, extraIds } = parsed.value;
   const profileLines: Record<string, number> = {};
-  for (const [id, raw] of Object.entries(extra)) {
-    if (id === profileId) return fail("duplicate_profile", "profiles", id);
-    if (review && id === reviewId) return fail("reserved_review_profile", "profiles", id);
-    if (mapping(raw) && raw.provider !== "claude" && raw.provider !== "codex")
-      return fail("unsupported_profile_provider", "profiles", id);
-    const patch: unknown = { [profilesKey]: { [id]: raw } };
-    if (!validateSettingsPatchForUser(patch)) return fail("invalid_profile", "profiles", id);
-    const profile = patch[profilesKey]?.[id];
-    if (!profile || !validateId(profile.model)) return fail("invalid_profile", "profiles", id);
-    if (!defaults.pack.roles?.some((role) => role.modelClass === profile.modelClass))
+  for (const id of extraIds) {
+    if (!defaults.pack.roles?.some((role) => role.modelClass === profiles[id]?.modelClass))
       return fail("invalid_model_class", "profiles", id);
-    profiles[id] = profile;
     profileLines[id] = line("profiles", id);
   }
   const declared = Object.entries(settings[bindingsKey] ?? {});
-  const legacy = !Object.keys(extra).length && declared.every(([, entry]) => entry?.chain.length === 0);
+  const legacy = !extraIds.length && declared.every(([, entry]) => entry?.chain.length === 0);
   const explicit = !legacy && declared.length > 0;
   const bindings: RoleBindingMap = {};
-  if (review) profiles[reviewId] = { ...primary, modelClass: "review" };
   let unsupportedRoleLine: number | undefined;
   if (explicit) {
     if (!work) return err({ code: "unknown_work_type", line: line("workType"), workType });
@@ -206,7 +178,7 @@ export function parseProjectFile(text: string, defaults: ResolutionInputs) {
     provider: "claude" as const,
     profileId,
     /** What the profile runs. It belongs to the owner's settings, so it is not part of the project's own. */
-    model: { model, effort },
+    model: { model: primary.model, effort: primary.effort },
     profiles,
     profileLines,
     unsupportedRoleLine,

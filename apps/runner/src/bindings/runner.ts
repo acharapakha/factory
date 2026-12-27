@@ -1,6 +1,12 @@
 import { existsSync } from "node:fs";
 import { delimiter, isAbsolute, join } from "node:path";
-import type { ImplementedActivity, ProjectId } from "@acharapakha/factory-contracts";
+import {
+  type ImplementedActivity,
+  type ProjectId,
+  type SettingsValues,
+  validateId,
+  validateSettingsPatchForUser,
+} from "@acharapakha/factory-contracts";
 import { type ActivityName, activities as declared } from "@acharapakha/factory-contracts/temporal";
 import {
   assertNamespaceMode,
@@ -17,12 +23,14 @@ const ALLOWED_ENV: ReadonlySet<string> = new Set([
   "FACTORY_CLAUDE_EFFORT",
   "FACTORY_CLAUDE_MODEL",
   "FACTORY_CLAUDE_PROGRAM",
+  "FACTORY_CODEX_PROGRAM",
   "FACTORY_DATA_ROOT",
   "FACTORY_DOCKER_SOCKET",
   "FACTORY_HOST_ID",
   "FACTORY_MCP_URL",
   "FACTORY_NAMESPACE_MODE",
   "FACTORY_PROFILE_ID",
+  "FACTORY_PROFILES",
   "FACTORY_PROJECTS",
   "FACTORY_PROXY_ID_FILE",
   "FACTORY_PROXY_SETTINGS",
@@ -67,6 +75,8 @@ export interface HostSettings {
   readonly image: string;
   readonly scanner: string;
   readonly profileId: string;
+  readonly profiles: SettingsValues["user.model_profiles.{id}"];
+  readonly codexProgram?: string;
   readonly claude: { readonly program: string; readonly model: string; readonly effort: string };
   /** The factory tools of the agents. */
   readonly toolsUrl: string;
@@ -107,6 +117,30 @@ function claudeProgram(env: Readonly<Record<string, string | undefined>>): strin
   return found;
 }
 
+/** The primary profile is supplied separately and can never be replaced by the additional ones. */
+function workerProfiles(profileId: string, model: string, effort: string, extra?: string) {
+  const invalid = new Error("Invalid FACTORY_PROFILES");
+  let profiles: unknown;
+  try {
+    profiles = JSON.parse(extra ?? "{}");
+  } catch {
+    throw invalid;
+  }
+  if (!profiles || typeof profiles !== "object" || Array.isArray(profiles) || Object.hasOwn(profiles, profileId))
+    throw invalid;
+  const all = { ...profiles, [profileId]: { provider: "claude", model, effort, modelClass: "coding" } };
+  const key = "user.model_profiles.{id}";
+  const patch: unknown = { [key]: all };
+  if (!validateSettingsPatchForUser(patch)) throw invalid;
+  const result: HostSettings["profiles"] = {};
+  for (const [id, profile] of Object.entries(patch[key] ?? {})) {
+    if (!profile || (profile.provider !== "claude" && profile.provider !== "codex") || !validateId(profile.model))
+      throw invalid;
+    result[id] = profile;
+  }
+  return result;
+}
+
 export function parseHostSettings(env: Readonly<Record<string, string | undefined>>): HostSettings {
   const setting = (name: string) => {
     const value = env[name]?.trim();
@@ -122,17 +156,21 @@ export function parseHostSettings(env: Readonly<Record<string, string | undefine
   if (!/^[\w./:-]+@sha256:[a-f0-9]{64}$/.test(image))
     throw new Error("FACTORY_SANDBOX_IMAGE must name the image by digest: <name>@sha256:<digest>");
   const hosts = allowedHosts(env.FACTORY_ALLOWED_HOSTS ?? "");
+  const dataRoot = path("FACTORY_DATA_ROOT");
+  const profileId = setting("FACTORY_PROFILE_ID");
+  const model = setting("FACTORY_CLAUDE_MODEL");
+  const effort = setting("FACTORY_CLAUDE_EFFORT");
+  const profiles = workerProfiles(profileId, model, effort, env.FACTORY_PROFILES);
+  const needsCodex = Object.values(profiles).some(({ provider }) => provider === "codex");
   return {
-    dataRoot: path("FACTORY_DATA_ROOT"),
+    dataRoot,
     dockerSocket: path("FACTORY_DOCKER_SOCKET"),
     image,
     scanner: path("FACTORY_SCANNER"),
-    profileId: setting("FACTORY_PROFILE_ID"),
-    claude: {
-      program: claudeProgram(env),
-      model: setting("FACTORY_CLAUDE_MODEL"),
-      effort: setting("FACTORY_CLAUDE_EFFORT"),
-    },
+    profileId,
+    profiles,
+    claude: { program: claudeProgram(env), model, effort },
+    ...(needsCodex && { codexProgram: path("FACTORY_CODEX_PROGRAM") }),
     toolsUrl: setting("FACTORY_MCP_URL"),
     live: { url: setting("FACTORY_RUNNER_URL"), keyFile: path("FACTORY_RUNNER_KEY_FILE") },
     accountFile: path("FACTORY_ACCOUNT_FILE"),
