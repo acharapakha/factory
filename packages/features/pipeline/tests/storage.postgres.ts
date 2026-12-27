@@ -13,6 +13,7 @@ import {
   type RelayTargets,
   readWork,
   recordRunTransition,
+  recordWorkInterval,
   relayOnce,
   submitIntake,
 } from "@acharapakha/factory-platform-db";
@@ -79,13 +80,22 @@ test("a repeated workflow task records one dispatch and a conflict stays incompl
     startMs: 10,
     endMs: 20,
   } as const;
-  const { fn } = workflowTiming(context, namespace).timing.run;
+  const writes = Array.from({ length: 4 }, () => Promise.withResolvers<void>());
+  let next = 0;
+  const { fn } = workflowTiming(context, namespace, (ctx, interval) => {
+    const write = recordWorkInterval(ctx, interval);
+    writes[next++]?.resolve(write);
+    return write;
+  }).timing.run;
   const rows = () =>
     asOwner("select incomplete from public.work_intervals where project_id=$1 and kind='run_turn'", [projectId]);
-  await Promise.all([fn(source, dispatch), fn(source, dispatch)]);
+  fn(source, dispatch);
+  fn(source, dispatch);
+  await Promise.all(writes.slice(0, 2).map((w) => w.promise));
   assert.deepEqual(await rows(), [{ incomplete: false }]);
-  await fn(source, { ...dispatch, endMs: 21 });
-  await fn(source, dispatch);
+  fn(source, { ...dispatch, endMs: 21 });
+  fn(source, dispatch);
+  await Promise.all(writes.map((w) => w.promise));
   assert.deepEqual(await rows(), [{ incomplete: true }]);
 });
 
