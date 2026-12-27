@@ -159,6 +159,7 @@ const OTHERS: Readonly<Record<string, readonly string[]>> = {
     "outcome.waitingItems[].disposition.itemIds[]",
   ],
   "session.RunWorkflow.v1": ["delegation.parentRunId", "predecessor.runId"],
+  "session.recordAssembly.v1": ["delegation.parentRunId"],
   "session.successorStarted.v1": ["successorRunId"],
 };
 
