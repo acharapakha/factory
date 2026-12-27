@@ -62,7 +62,7 @@ docker run --detach --user 10002:10002 --read-only --cap-drop ALL --security-opt
   node:26-trixie-slim node /app/src/main.ts
 ```
 
-The user is one that no sandbox has. At its start the container has only the runtime's default network. The proxy closes every connection to its address there or from that network without an answer, so other containers can't take the places of runs, not even by a route of their own to a run's address.
+The user is one that no sandbox has. At its start the container has only the runtime's default network. The proxy closes every connection to its address there without an answer, and on a run's address every one whose caller isn't in that run's network. So other containers can't take the places of runs, not even by a route of their own.
 
 Wait for the line with `"ready":true` before you attach a run's network. The proxy would take an earlier one for the default network and close its connections. For the same reason replace the container instead of restarting it.
 

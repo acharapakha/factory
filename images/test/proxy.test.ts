@@ -231,16 +231,22 @@ test("a caller on the default network gets no answer while a run still gets thro
     socket.on("close", () => { console.log("closed", got); process.exit(); });
     socket.setTimeout(3000, () => { console.log("open", got); process.exit(); });`;
   assert.equal(docker("run", "--rm", nodeImage, "node", "-e", call, address), "connected\nclosed 0");
-  // One that may set its own routes reaches a run's address over the default network, too.
+  // One that may set its own routes reaches a run's address over the default network, too. Even more connections than a
+  // run has places leave all of them to the run.
+  const many = `const { connect } = require("net");
+    const one = () => new Promise((done) => { let got = 0; const socket = connect(8080, process.argv[1]);
+      socket.on("data", (part) => { got += part.length; }).on("error", () => {});
+      socket.on("close", () => done("closed " + got)).setTimeout(3000, () => done("open " + got)); });
+    Promise.all(Array.from({ length: 300 }, one)).then((all) => { console.log([...new Set(all)].join()); process.exit(); });`;
   const detour = [
     "sh",
     "-c",
     `ip route add "$2/32" via "$1" && exec node -e "$0" "$2"`,
-    call,
+    many,
     address,
     one.proxyAddress,
   ];
-  assert.equal(docker("run", "--rm", "--cap-add", "NET_ADMIN", routeImage, ...detour), "connected\nclosed 0");
+  assert.equal(docker("run", "--rm", "--cap-add", "NET_ADMIN", routeImage, ...detour), "closed 0");
   assert.equal(await asked(one, one.proxyAddress, one.token, registry), "open true");
 });
 
