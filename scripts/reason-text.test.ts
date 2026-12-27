@@ -1,12 +1,16 @@
 // The command line may import no feature, so only here can its words meet the reasons of the workflow.
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { missingWorkflowCommand } from "../apps/cli/src/program.ts";
 import { reasonText } from "../apps/cli/src/reason-text.ts";
+import { commandFor } from "../apps/web/src/page/commands.ts";
 import { reasonText as boardReasonText } from "../apps/web/src/page/reason-text.ts";
 import { END_REASONS } from "../packages/features/pipeline/src/workflows/index.ts";
 import { WORK_TYPE_MISMATCH } from "../packages/platform-db/src/repositories/intakes.ts";
 import {
+  acceptMissingReason,
   GONE_WHILE_SHIPPING,
+  WORKFLOW_END_UNPROVEN,
   WORKFLOW_GONE,
   WORKFLOW_MISSING,
 } from "../packages/platform-db/src/repositories/lost-items.ts";
@@ -29,7 +33,11 @@ test("a journal outage explains the missing end of the last turn", () => {
 // Why: these come from the relay when no workflow is left, so the list above does not hold them.
 test("the end of an item without a workflow has words, and names the operation that was sent", () => {
   assert.notEqual(reasonText(WORKFLOW_GONE), WORKFLOW_GONE);
-  assert.match(reasonText(WORKFLOW_MISSING), /cancel again.*seven days.*last start attempt/);
+  assert.match(reasonText(WORKFLOW_MISSING), /server and namespace.*may still run/);
+  const expected = `node apps/cli/src/main.ts --project p cancel i "${acceptMissingReason("i")}" --revision 2`;
+  assert.equal(missingWorkflowCommand("p", "i", "2"), expected);
+  assert.equal(commandFor("p", "cancel", "i", "2", true), expected);
+  assert.match(reasonText(`${WORKFLOW_END_UNPROVEN}:operation-1`), /may still.*repository.*operation-1/);
   assert.match(reasonText(`${GONE_WHILE_SHIPPING}:operation-1`), /may be merged.*operation-1/);
 });
 

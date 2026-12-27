@@ -1,5 +1,7 @@
 // The only place that makes a command to copy. Whatever is in one runs in the owner's terminal.
 
+import { acceptMissingReason } from "./reason-text.ts";
+
 /** The one shape of all IDs in the factory's contracts. No sign in it means anything to a shell. */
 const ID = /^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$/;
 export const isId = (text: string): boolean => ID.test(text);
@@ -14,15 +16,16 @@ export function approveCommand(projectId: string, approvalId: string, digest: st
 /** The command, or undefined when an ID is not one: it can come from the page's address or from an answer. */
 export function commandFor(
   projectId: string,
-  ...[verb, id, revision]:
+  ...[verb, id, revision, missing]:
     | ["list", id?: undefined]
-    | ["cancel", id: string, revision: string | undefined]
+    | ["cancel", id: string, revision: string | undefined, missing?: boolean]
     | ["status" | "approve" | "reject" | "diff" | "resume" | "start", id: string]
 ): string | undefined {
   if (!isId(projectId) || (id !== undefined && !isId(id))) return undefined;
   const words = ["node apps/cli/src/main.ts --project", projectId, verb, ...(id === undefined ? [] : [id])];
   if (verb === "cancel") {
     if (revision === undefined || !isId(revision)) return undefined;
+    if (missing) words.push(`"${acceptMissingReason(id)}"`);
     words.push("--revision", revision);
   }
   return words.join(" ");

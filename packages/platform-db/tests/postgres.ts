@@ -181,8 +181,14 @@ test("fresh install and reboot through the app and service logins", async (t) =>
   assert.equal(await gate.selfCheck(appConfig), false);
   const run = (...args: string[]) =>
     spawnSync(process.execPath, ["apps/migrate/src/main.ts", ...args], { encoding: "utf8" });
+  const check = () => {
+    const { status, stdout, stderr } = run("check");
+    return { status, stdout, stderr };
+  };
+  const stopped = { status: 1, stdout: "", stderr: "Database check stopped.\n" };
   const client = await login("factory_migrator");
   t.after(() => client.end());
+  assert.deepEqual(check(), stopped);
   const verification = run("verify");
   assert.equal(verification.status, 1);
   assert.equal(verification.stderr, "Database verification stopped.\n");
@@ -194,6 +200,12 @@ test("fresh install and reboot through the app and service logins", async (t) =>
   const history = async () => (await client.query("select xmin::text,* from public.schema_migrations")).rows;
   const before = await history();
   assert.equal(before.length, migrationPlan().checksums.length);
+  assert.deepEqual(check(), { status: 0, stdout: "ready\n", stderr: "" });
+  // The candidate adds the fixture. Even a compatible expansion must leave the running build usable.
+  const { wire, at } = await relay(t);
+  assert.equal(await plan.check({ ...config, port: at.port }), "expand");
+  assert.match(wire.sent, /begin isolation level repeatable read read only.*from public.schema_migrations/s);
+  assert.equal(await gate.selfCheck(appConfig), true);
   assert.equal(run("verify").status, 0);
   assert.equal(await plan.verify(config), "stopped");
   assert.equal(await plan.inventory(config), "expand");
@@ -206,6 +218,10 @@ test("fresh install and reboot through the app and service logins", async (t) =>
     [before.length + 1],
   );
   const newer = await history();
+  assert.deepEqual(check(), {
+    ...stopped,
+    stderr: "Database check stopped. The database schema is newer than this build.\n",
+  });
   const older = run();
   assert.deepEqual(
     [older.status, older.stdout, older.stderr],
@@ -224,6 +240,8 @@ test("fresh install and reboot through the app and service logins", async (t) =>
   );
   await client.query("delete from public.schema_migrations where sequence=$1", [newer.length]);
   await client.query("delete from public.schema_migrations where sequence=$1", [before.length]);
+  // A shorter history alone looks compatible, but its catalog still has the last step.
+  assert.deepEqual(check(), stopped);
   const behind = run("inventory");
   assert.deepEqual(
     [behind.status, behind.stdout, behind.stderr],
@@ -234,6 +252,8 @@ test("fresh install and reboot through the app and service logins", async (t) =>
     before.find((row) => row.sequence === before.length)?.checksum,
   ]);
   await client.query("update public.schema_migrations set checksum=sha256('wrong'::bytea)");
+  assert.deepEqual(check(), stopped);
+  assert.equal(await plan.check(config), "stopped");
   assert.equal(run("verify").status, 1);
   assert.equal(run().status, 1);
   assert.equal(await gate.selfCheck(appConfig), false);
@@ -2141,6 +2161,7 @@ test("resumes a scoped copy and retains the expansion without clearance", async 
     await owner.query("commit");
   }
   // The pending copy can now succeed. Verification must still leave it pending.
+  assert.equal(await copy.check(config), "stopped");
   assert.equal(await copy.verify(config), "stopped");
   assert.equal(await gate.selfCheck(appConfig), false);
   assert.equal(await copy.run(config), "ready");

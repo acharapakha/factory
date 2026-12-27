@@ -166,10 +166,14 @@ export const REASONS = new Map<string, string>([
     "workflow_gone_while_shipping",
     "You ended it after its workflow had stopped without storing an end. It was shipping, so the change may be merged. Check the repository.",
   ],
+  [
+    "workflow_end_unproven",
+    "You ended the item without proof that all its workflows stopped. They may still run and publish changes. Check the repository before starting more work.",
+  ],
   // Why a cancel was refused.
   [
     "workflow_missing",
-    "The workflow server does not know this item. Nothing was ended. Check that the factory uses the right server and that its data is intact. Try to cancel again seven days after the last sign of work or, for an unconfirmed start, the last start attempt.",
+    "The factory could not find a workflow or part of its history. The item stays open. Check the original server and namespace and restore missing data if possible. Its workflows may still run and publish changes.",
   ],
   // Why a start was refused.
   ["source_update_failed", "The repository could not be updated, so the work had no current state to start from."],
@@ -203,6 +207,9 @@ export const FAMILIES = [
   ["plan_rejected_", "The plan for the work was not usable."],
   ["route_to_", "The plan leads to something that is not supported yet."],
 ] as const;
+
+export const acceptMissingReason = (itemId: string) =>
+  `End ${itemId} even though its workflows may still run and publish`;
 
 export function reasonText(code: string): string {
   // What a reason names, such as an item, follows its code after a colon. Some of these have words of their own.

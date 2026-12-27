@@ -22,7 +22,7 @@ import {
 } from "@acharapakha/factory-platform/host-program";
 
 /** Changes when this connector starts or reads the program differently. */
-export const ADAPTER_VERSION = "claude-host-4";
+export const ADAPTER_VERSION = "claude-host-5";
 
 const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
