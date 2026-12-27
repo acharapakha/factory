@@ -46,6 +46,7 @@ import {
   type LedgerEntry,
   listCitations,
   listPositions,
+  listStageTurns,
   openRepositories,
   type ProjectContext,
   ProvisionError,
@@ -80,6 +81,7 @@ import {
   type SettingsLayerRevision,
   type SnapshotPlacement,
   submitIntake,
+  takeStageTurn,
 } from "../src/index.ts";
 import { type Expansion, migrationPlan } from "../src/migrate.ts";
 import { openDirectory, openSetupRepositories } from "../src/provision.ts";
@@ -6074,6 +6076,7 @@ async function raceWrites<A, B>(
     | "turns"
     | "runtime_releases"
     | "items_projection"
+    | "stage_turns"
     | "runtime_revocations"
     | "capacity_reservations"
     | "item_manifests",
@@ -6102,6 +6105,123 @@ async function raceWrites<A, B>(
 
 const later = "2026-01-02T00:00:00.000Z";
 const conflict = /IDEMPOTENCY_CONFLICT/;
+
+function stageItem({ ctx, who }: Awaited<ReturnType<typeof freshProjects>>, id: string) {
+  assert.ok(validateItemId(id));
+  const itemId = id;
+  const commandKey = crypto.randomUUID();
+  const move = (
+    effectSeq: number,
+    fromState: TransitionRecordRequest["fromState"],
+    toState: TransitionRecordRequest["toState"],
+    { enter, ...change }: Parameters<typeof recordItemTransition>[2] = {},
+  ) => {
+    const eventId = `${itemId}-${effectSeq}`;
+    return recordItemTransition(
+      ctx,
+      {
+        projectId: ctx.projectId,
+        itemId,
+        workflowId: `wi/${itemId}`,
+        effectSeq,
+        expectedRevision: effectSeq - 1,
+        fromState,
+        toState,
+        ...(toState === "stopping" || toState === "cancelled" ? { commandKey } : { causation: observation.causation }),
+        ...(enter && { enteredStage: enter }),
+      },
+      change,
+      {
+        ...observation,
+        eventId,
+        contexts: [{ kind: "item", id: itemId }],
+        provenance: { ...observation.provenance, producer: who, provenanceId: eventId },
+      },
+    );
+  };
+  const enter = (seq: number, traversalId: string, turnKind: "agent" | "delivery", cap?: number) =>
+    move(seq, seq === 1 ? "received" : "running", "running", {
+      enter: { stageId: turnKind === "delivery" ? "publish" : "write", traversalId },
+      turnKind,
+      ...(cap !== undefined && { edge: { edgeId: "return", cap } }),
+    });
+  const take = (traversalId: string, claimId: string) => takeStageTurn(ctx, { itemId, traversalId, claimId });
+  return { move, enter, take };
+}
+
+// Two workers can race for a traversal. Holding it must leave every other item free to run.
+test("stage turns grant one claimant per traversal, including across retries and pauses", async (t) => {
+  const project = await freshProjects(t, "claimants");
+  const { ctx, other, owner } = project;
+  const a = stageItem(project, "a");
+  const b = stageItem(project, "b");
+  await Promise.all([a.enter(1, "first", "agent"), b.enter(1, "first", "agent")]);
+  assert.deepEqual(
+    await raceWrites(
+      owner,
+      "stage_turns",
+      () => a.take("first", "one"),
+      () => a.take("first", "two"),
+    ),
+    ["granted", "waiting"],
+  );
+  assert.equal(await b.take("first", "two"), "granted");
+  assert.deepEqual(await listStageTurns(other, "agent"), []);
+  await a.move(2, "running", "paused");
+  assert.equal(await a.take("first", "one"), "granted");
+  assert.equal(await a.take("first", "two"), "waiting");
+  assert.deepEqual(
+    (await listStageTurns(ctx, "agent")).map((turn) => turn.held),
+    [true, true],
+  );
+});
+
+// No worker can take a discarded traversal, even when it left no output and its stage was visited again.
+test("stage turns hand off atomically and queue returns before new work in arrival order", async (t) => {
+  const project = await freshProjects(t, "handoff");
+  const { ctx } = project;
+  const a = stageItem(project, "a");
+  const b = stageItem(project, "b");
+  const fresh = stageItem(project, "fresh");
+  await a.enter(1, "first", "agent");
+  assert.equal(await a.take("first", "one"), "granted");
+  await a.enter(2, "second", "delivery");
+  await assert.rejects(a.take("first", "one"), /stale_revision/);
+  assert.deepEqual(await listStageTurns(ctx, "agent"), []);
+  await b.enter(1, "other", "delivery");
+  assert.deepEqual(await Promise.all([a.take("second", "one"), b.take("other", "two")]), ["granted", "granted"]);
+  assert.equal(await b.take("other", "one"), "waiting");
+  await fresh.enter(1, "new", "agent");
+  // The edge is checked after the handoff. Its refusal must roll both writes back.
+  await assert.rejects(a.enter(3, "again", "agent", 0), /Invalid edge/);
+  assert.equal(await a.take("second", "one"), "granted");
+  await a.enter(3, "again", "agent", 1);
+  await b.enter(2, "retry", "agent");
+  await a.enter(3, "again", "agent", 1);
+  assert.deepEqual(await listStageTurns(ctx, "delivery"), []);
+  assert.deepEqual(await listStageTurns(ctx, "agent"), [
+    { itemId: "a", traversalId: "again", sequence: 5, returned: true, held: false },
+    { itemId: "b", traversalId: "retry", sequence: 6, returned: true, held: false },
+    { itemId: "fresh", traversalId: "new", sequence: 4, returned: false, held: false },
+  ]);
+  await assert.rejects(a.enter(4, "second", "delivery"), /Invalid traversal/);
+  assert.equal(await a.take("again", "two"), "granted");
+});
+
+// A stop must leave the delivery occupied until the workflow records the end of its outstanding effects.
+test("stage turns stay held through stopping and release once on cancellation", async (t) => {
+  const project = await freshProjects(t, "cancel-turn");
+  const a = stageItem(project, "a");
+  await a.enter(1, "last", "delivery");
+  assert.equal(await a.take("last", "one"), "granted");
+  await a.move(2, "running", "stopping");
+  await assert.rejects(a.take("last", "one"), /stale_revision/);
+  assert.equal((await listStageTurns(project.ctx, "delivery"))[0]?.held, true);
+  const cancel = () => a.move(3, "stopping", "cancelled");
+  assert.deepEqual(await cancel(), await cancel());
+  assert.deepEqual(await listStageTurns(project.ctx, "delivery"), []);
+  await assert.rejects(a.take("last", "one"), /stale_revision/);
+});
 
 const subscription = { provider: "provider", providerAccountRef: "shared" };
 const measured = "2026-01-01T00:00:00.000Z";

@@ -83,6 +83,7 @@ tables:
   item_links: { owner: pipeline, scope: tenant }
   edge_counter_projection: { owner: pipeline, scope: tenant }
   stage_outputs: { owner: pipeline, scope: tenant }
+  stage_turns: { owner: pipeline, scope: tenant }
   citations: { owner: human-desk, scope: tenant }
   # Approvals and effects
   approvals: { owner: human-desk, scope: tenant }
