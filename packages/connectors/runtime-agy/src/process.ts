@@ -182,6 +182,8 @@ class Output {
   #blank = false;
   #empty = 0;
   #result: Result | undefined;
+  /** The session's start was told. No count may come before it: the host would take a refusal for a broken output. */
+  opened = false;
 
   constructor(plan: SessionPlan, reading: Reading, version: string) {
     this.#reading = reading;
@@ -199,6 +201,7 @@ class Output {
   read(frame: Frame): readonly Event[] {
     if (frame.kind === "session") {
       this.#reading.started();
+      this.opened = true;
       return [{ type: "session.started", nativeSessionId: frame.id, cliVersion: this.#version }];
     }
     // Without a login or with a model it doesn't know, the program says so before it names a session.
@@ -365,7 +368,7 @@ async function* readTurn(plan: SessionPlan, reading: Reading, program: Program):
       fail(error);
     }
   const usage = tokens.total();
-  if (usage) yield { type: "usage", ...usage, quality: "exact" };
+  if (usage && output.opened) yield { type: "usage", ...usage, quality: "exact" };
   if (problem !== undefined) throw problem;
   return end ?? failure("transient", "output_ended_early");
 }

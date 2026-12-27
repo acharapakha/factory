@@ -10,6 +10,7 @@ import { after, afterEach, before, beforeEach, describe, test } from "node:test"
 import { openSession, type SessionPlan } from "@acharapakha/factory-connectors/runtime-agy";
 import { HostProblem } from "@acharapakha/factory-platform/host-program";
 import type { RuntimeEvent, RuntimeValues, TurnInput } from "@acharapakha/factory-ports/worker-runtime";
+import { orderProblem } from "@acharapakha/factory-ports/worker-runtime/conformance";
 import { alive, type Control, type Installed, install, PROFILE, TOKEN, TOOLS } from "./fake.ts";
 
 const input: TurnInput<RuntimeValues> = {
@@ -132,8 +133,9 @@ describe("recordings of the real program", () => {
   for (const [scenario, last, used] of [
     ["rate-limit", { type: "turn.limit", kind: "rate", resetsAt: null, detail: "provider_limit" }, usage(0)],
     ["login-refused", error("auth", "login_refused"), usage(0)],
-    ["no-login", error("auth", "login_refused"), usage(0)],
-    ["wrong-model", error("adapter_incompatible", "start_settings_refused"), usage(0)],
+    // These two end before a session. The host takes such a refusal only when it is the whole turn.
+    ["no-login", error("auth", "login_refused")],
+    ["wrong-model", error("adapter_incompatible", "start_settings_refused")],
     // The program would let the model go on without its tools and call that a success.
     ["no-server", error("transient", "tool_server_unavailable"), usage(2)],
     // The program would ask again without end. This recording stops before its sum, so what it used is unknown.
@@ -141,6 +143,7 @@ describe("recordings of the real program", () => {
   ] as const)
     test(`${scenario} ends with its own cause`, async () => {
       const events = await play({ scenario });
+      assert.equal(orderProblem(events), undefined);
       assert.deepEqual(events.at(-1), last);
       assert.deepEqual(
         events.filter(({ type }) => type === "usage"),

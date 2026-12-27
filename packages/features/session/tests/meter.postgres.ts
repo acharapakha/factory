@@ -142,6 +142,19 @@ test("an Antigravity turn counts by its report, and without one the ticket stops
   const silent = await agy("silent", tokens(10), "two");
   assert.equal((await silent.admit()).decision, "allow");
   assert.equal((await (await agy("after", tokens(10), "two")).admit()).decision, "spend_unknown");
+  // A rate limit before the first answer reports zeros. That is a report and no gap.
+  const limited = await agy("limited", tokens(10), "four");
+  assert.equal((await limited.admit()).decision, "allow");
+  const { fence, logicalTurn } = limited.request;
+  await recordTurnUsage(project.context, {
+    runId: fence.runId,
+    generation: fence.generation,
+    turn: logicalTurn.logicalTurnSeq,
+    newInputTokens: 0,
+    cachedInputTokens: 0,
+    outputTokens: 0,
+  });
+  assert.equal((await (await agy("again", tokens(10), "four")).admit()).decision, "allow");
   // The price list has no model of this provider.
   assert.equal((await (await agy("priced", money("1"), "three")).admit()).decision, "spend_unknown");
 });

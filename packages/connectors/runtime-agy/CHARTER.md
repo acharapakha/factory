@@ -88,7 +88,7 @@ The program never puts a file into the prompt only because the prompt names it, 
 - The program doesn't name a call of its two resource readers: the line is of the type `unknown`. It is passed over, so a host tool with such a line would not be seen here. The check is what rules that out.
 - After a failure the program also writes a structured line, `AGY_ERROR`, to standard error. It decides when the result doesn't name a used-up plan itself. What the model says is never searched for a cause. Known are a used-up plan with the time until its reset, too many requests, a refused or missing login, an unavailable provider and a refused model. Others are `turn_failed`.
 - A line of an unknown type ends the turn with `unknown_frame`. Only names that are known here can follow, because the reason is stored. Run `pnpm run live-agy` for every new version of the program.
-- Cached input is part of the input, and thinking is part of the output. A turn reports its tokens once, at its end. They are the program's sum, or the tokens of the finished answers if those are higher. A sum of zero is told too. If the program ends without its sum, the turn reports no tokens, so a spending limit sees a gap and not a part as the whole.
+- Cached input is part of the input, and thinking is part of the output. A turn reports its tokens once, at its end. They are the program's sum, or the tokens of the finished answers if those are higher. A sum of zero is told too, but nothing before the session has started. If the program ends without its sum, the turn reports no tokens, so a spending limit sees a gap and not a part as the whole.
 
 ## State
 
