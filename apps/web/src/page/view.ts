@@ -30,7 +30,7 @@ export interface Card {
   readonly says: string;
   readonly way?: Way;
   readonly startedAt: string;
-  /** When the item last went a step on. An agent at work gives no sign in between. */
+  /** When the item last went a step on, or when its start failed before the first step. */
   readonly at?: string;
   readonly pullRequest?: { readonly label: string; readonly url?: string };
 }
@@ -194,6 +194,7 @@ function told(row: Row, now: number, approvalsKnown: boolean): Told {
 function cardOf(row: Row, now: number, approvalsKnown: boolean): Card {
   const { ticket, status, progress } = row;
   const [state, says, way] = told(row, now, approvalsKnown);
+  const at = status.lastTransitionAt ?? (state === "failed" ? row.startedAt : undefined);
   const { pullRequest: pull } = progress;
   return {
     itemId: status.itemId,
@@ -203,7 +204,7 @@ function cardOf(row: Row, now: number, approvalsKnown: boolean): Card {
     state,
     says,
     ...(way && { way }),
-    ...(status.lastTransitionAt !== undefined && { at: status.lastTransitionAt }),
+    ...(at !== undefined && { at }),
     ...(pull.variant === "known" && {
       pullRequest: { label: `#${pull.number}`, ...(pull.url?.startsWith("https://") && { url: pull.url }) },
     }),
@@ -262,13 +263,16 @@ export function viewOf(board: Board, now: number): View {
     .toSorted(byNeed);
   const rest = cards.filter(({ itemId }) => !open.some((approval) => approval.itemId === itemId));
   const of = (...states: State[]) => rest.filter(({ state }) => states.includes(state));
+  const failedToday = (card: Card) => card.state === "failed" && card.at !== undefined && sameDay(card.at, now);
   return {
     approvals: open,
-    look: of("stuck", "needs_you"),
+    look: [...of("stuck", "needs_you"), ...rest.filter(failedToday)],
     underWay: of("working", "waiting"),
     unknown: of("unknown"),
     // The one that ended last comes first. One without a time is last.
-    ended: of("delivered", "failed", "cancelled").toSorted((a, b) => (b.at ?? "").localeCompare(a.at ?? "")),
+    ended: of("delivered", "failed", "cancelled")
+      .filter((card) => !failedToday(card))
+      .toSorted((a, b) => (b.at ?? "").localeCompare(a.at ?? "")),
   };
 }
 
@@ -293,3 +297,5 @@ export function age(instant: string, now: number): string {
 /** Whether both are on the same day, where the browser is. */
 export const sameDay = (instant: string, now: number) =>
   new Date(instant).toDateString() === new Date(now).toDateString();
+
+export { type Blocker, evaluateQueue, inProgressText, type QueueState, queueOf } from "./queue-rules.ts";

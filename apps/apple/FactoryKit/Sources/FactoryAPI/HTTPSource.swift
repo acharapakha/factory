@@ -3,12 +3,33 @@ import Foundation
 
 import struct CryptoKit.SHA256
 
-/// The real factory. It reads what the board in the browser reads, by the same rules, and sends no command yet.
+/// The real factory. It reads what the board in the browser reads, by the same rules. The commands are in
+/// `HTTPCommands.swift`.
 public actor HTTPSource: FactorySource {
-  private let transport: Transport
-  private let project: String
-  private let every: Duration
+  public nonisolated let boardReads = BoardReads()
+  let transport: Transport
+  nonisolated let project: String
+  /// What the factory offers in this project.
+  nonisolated let operations: Set<String>
+  /// Nil for a source that only reads.
+  nonisolated let saved: SavedCommands?
+  let every: Duration
   private let within: Duration
+  struct Confirmation {
+    let digest: Digest
+    let challenge: String
+  }
+  var confirmations: [ApprovalID: Confirmation] = [:]
+  /// Commands that were sent and are not answered yet.
+  var underWay: Set<FactoryCommand.ID> = []
+  /// Told of a command that is refused because of a note that this login can't settle any more.
+  let onStuck: @Sendable (FactoryCommand) -> Void
+  /// Commands that have ended, until the owner has seen it.
+  var ended: [FactoryCommand.ID: CommandAnswer] = [:]
+  /// The questions about receipts that have no answer yet. One that is no longer here has nothing to tell any more.
+  var lookups: [FactoryCommand.ID: (id: UUID, answer: Task<Result<CommandAnswer?, SourceProblem>, Never>)] = [:]
+  /// When a receipt was last asked for, by a screen or by the session.
+  var asked: [FactoryCommand.ID: ContinuousClock.Instant] = [:]
   /// The mark of a request belongs to its exact content, so an answer stays true. Two requests can have the same digest,
   /// for it doesn't hold their ID.
   private var marks: [Asked: Critical] = [:]
@@ -18,14 +39,36 @@ public actor HTTPSource: FactorySource {
     init(_ view: Wire.ApprovalView) { (id, digest) = (view.scope.approvalId, view.scope.scopeDigest) }
   }
 
-  /// Nil for an address to which a login may not be sent: it has to be HTTPS or this device itself.
+  /// A source that only reads. Nil for an address to which a login may not be sent: it has to be HTTPS or this device
+  /// itself.
   public init?(
     address: URL, project: String, logins: any LoginStore, askEvery every: Duration = .seconds(5),
     answersWithin within: Duration = .seconds(10)
   ) {
     guard let transport = Transport(address: address, logins: logins) else { return nil }
+    self.init(transport, project: project, operations: [], saved: nil, askEvery: every, answersWithin: within)
+  }
+  /// `project` is what `discover` gave, so that only what the factory offers is ever sent. `login` is the one that
+  /// `transport` sends.
+  init(
+    _ transport: Transport, _ project: FactoryProject, login: String, commandsIn folder: URL,
+    askEvery every: Duration = .seconds(5), onStuck: @escaping @Sendable (FactoryCommand) -> Void = { _ in }
+  ) {
+    self.init(
+      transport, project: project.id, operations: project.operations,
+      saved: SavedCommands(in: folder, factory: transport.address, project: project.id, login: login), askEvery: every,
+      onStuck: onStuck)
+  }
+  private init(
+    _ transport: Transport, project: String, operations: Set<String>, saved: SavedCommands?,
+    askEvery every: Duration = .seconds(5), answersWithin within: Duration = .seconds(10),
+    onStuck: @escaping @Sendable (FactoryCommand) -> Void = { _ in }
+  ) {
+    self.onStuck = onStuck
     self.transport = transport
     self.project = project
+    self.operations = operations
+    self.saved = saved
     self.every = every
     self.within = within
   }
@@ -116,20 +159,24 @@ public actor HTTPSource: FactorySource {
     async let read = result { () throws(SourceProblem) in try await self.change(of: view, by: deadline) }
     let (critical, change) = (try await marked.get(), try await read.get())
     return ApprovalCard(
-      id: id, digest: Digest(view.scope.scopeDigest), title: written(view.title), isPending: view.state == .known(.pending),
+      id: id, digest: Digest(view.scope.scopeDigest), title: written(view.title), end: view.end,
       isDecidable: view.isDecidable, critical: critical, would: view.consequences.approve,
       isUntrusted: view.labels.untrusted || view.bundle.labels.untrusted,
       steps: view.scope.steps.map { step in
         .init(
-          id: step.stepId, action: step.action, target: written("\(step.targetRef.system) \(step.targetRef.object)"),
+          id: step.stepId, action: ApprovalCard.Step.words(step.action), target: written("\(step.targetRef.system) \(step.targetRef.object)"),
           revision: step.targetRef.revision.map(written), commit: step.artifactRevision.map(written),
           conditions: step.conditions.map { condition in
             let parameters = (condition.parameters ?? [:]).sorted { $0.key < $1.key }
-            return written(([condition.variant] + parameters.map { "\($0.key): \($0.value)" }).joined(separator: ", "))
+            return ([ApprovalCard.Step.words(condition.variant)] + parameters.map { written("\($0.key): \($0.value)") })
+              .joined(separator: ", ")
           })
       },
-      evidence: view.bundle.items.map { .init(name: "\($0.variant.word): \($0.ref.id)", digest: Digest($0.digest)) },
-      change: change)
+      evidence: view.bundle.items.map { 
+        .init(
+          name: "\($0.ref.kind == "critical_mark" ? $0.ref.kind : $0.variant.word): \($0.ref.id)", digest: Digest($0.digest))
+      },
+      change: change, isWithdrawable: view.actions.contains { $0.operationId.word == "WithdrawApproval" })
   }
 
   /// The change is shown only when its bytes are the ones that the evidence of the request names.
@@ -184,11 +231,11 @@ public actor HTTPSource: FactorySource {
     do throws(SourceProblem) {
       return try await transport.ask(read, by: deadline)
     } catch {
-      if error == .signedOut { throw error }
+      if error == .signedOut || error == .gone { throw error }
       return nil
     }
   }
-  private func result<Answer: Sendable>(
+  func result<Answer: Sendable>(
     _ ask: () async throws(SourceProblem) -> Answer
   ) async -> Result<Answer, SourceProblem> {
     do throws(SourceProblem) { return .success(try await ask()) } catch { return .failure(error) }
@@ -199,7 +246,20 @@ public actor HTTPSource: FactorySource {
     // The factory answers after 20 seconds, even while the tracker still thinks.
     let queue = try await transport.ask(read, by: .now + .seconds(25))
     try same(queue.projectId)
-    return TicketQueue(queue)
+    return try TicketQueue(queue)
+  }
+
+  public func text(of ticket: TicketKey) async throws(SourceProblem) -> TicketAnswer {
+    let read = Wire.getTicket(projectId: project, id: ticket.rawValue)
+    // The factory asks the tracker for it, as for the queue.
+    let said = try await transport.ask(read, by: .now + .seconds(25))
+    try same(said.projectId)
+    guard said.key == ticket.rawValue else { throw .noAnswer }
+    switch said.answer {
+    case .ticket(let text): return .text(TicketText(text))
+    case .refusal(let refusal): return .refused(reason: refusal.reason)
+    case .other: throw .versionsDiffer
+    }
   }
 
   public nonisolated func changes() -> AsyncStream<Void> {
@@ -211,15 +271,6 @@ public actor HTTPSource: FactorySource {
     return stream
   }
 
-  // MARK: Commands
-
-  public nonisolated var takesCommands: Bool { false }
-  public func question(for _: ApprovalID, digest _: Digest) async throws(SourceProblem) -> ApprovalQuestion {
-    throw .noAnswer
-  }
-  public func send(_: FactoryCommand) async throws(AnswerLost) -> CommandAnswer { .refused(.notOffered) }
-  public func outcome(of _: FactoryCommand) async throws(SourceProblem) -> CommandAnswer? { nil }
-
   // MARK: Checks
 
   private func same(_ answered: String) throws(SourceProblem) {
@@ -230,4 +281,19 @@ public actor HTTPSource: FactorySource {
   }
   /// What the evidence of a request names when no rule found anything.
   private static let emptyMark = digest(Data(#"{"hits":[]}"#.utf8))
+}
+
+extension Wire.ApprovalView {
+  fileprivate var end: ApprovalEnd? {
+    switch state {
+    case .known(.pending): nil
+    case .known(.approved): .approved
+    case .known(.consumed): .used
+    case .known(.denied): .denied
+    case .known(.expired): .expired
+    // Only taking an approval back gives this cause.
+    case .known(.voided): voidCause == .known(.revoked) ? .withdrawn : .voided
+    case .other: .unknown
+    }
+  }
 }
