@@ -13,7 +13,7 @@ What every connector needs that starts an installed agent program on this machin
 
 ## Boundary
 
-- **Owns** the process group, the life of one turn, the private folder, the environment allowlist, the cutting of output into lines, and the comparison of a program's files.
+- **Owns** the process group, its watcher, the life of one turn, the private folder, the environment allowlist, the cutting of output into lines, and the comparison of a program's files.
 - **Does not own** a program's arguments, the meaning of its lines, or the check that its own tools are off. Each connector does.
 - **May import** the contracts and Node built-ins. It can't import ports, so its errors are `HostProblem(errorClass, reason)`. A connector turns them into the port's fault with `faultsOf`.
 
@@ -25,6 +25,12 @@ What every connector needs that starts an installed agent program on this machin
 - `programReader(launcher, kind)`, `confirmProgram`: the program's real file, version and digest. Unchanged files are read once.
 - `programEnvironment`, `privateFolder`, `createRunFolder`, `checkUrls`, `checkToken`, `fixSettings`: they refuse anything that isn't exactly what was meant. `removeFolder` removes the file with the run token first, by itself.
 - `isLeftBehind(error)`: a process or a folder stayed. No stop and no time limit may hide that.
+
+## When the runner dies
+
+Every start waits behind a gate until a watcher in a separate session knows the group. Only the runner holds the other end of the watcher's pipe. Once the group is empty the runner dismisses the watcher. If the pipe closes without that message, the watcher kills the group, repeating for up to five seconds to catch children being started. If the watcher goes first, the runner kills the group and reports `watcher_lost` (transient).
+
+This doesn't cover a runner that hangs, the loss of both runner and watcher together, or a child that leaves the group. Private folders stay until the host removes them.
 
 ## State
 

@@ -1,11 +1,10 @@
 // One run of the program in its own process group, so that stopping it reaches every process it started.
 
-import { type ChildProcessByStdio, spawn } from "node:child_process";
 import { once } from "node:events";
-import type { Readable, Writable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import { HostProblem } from "./problem.ts";
 import type { Environment } from "./settings.ts";
+import { watched } from "./watch.ts";
 
 /** How long the program gets to end by itself after an interrupt. */
 const GRACE_MS = 1_000;
@@ -49,9 +48,6 @@ function signalGroup(id: number, signal: NodeJS.Signals | 0): boolean {
     return error instanceof Error && "code" in error && error.code === "EPERM";
   }
 }
-
-/** Names Node copies into every child from its own environment. Named here as unset, they stay behind. */
-const NOT_PASSED_ON = { NODE_V8_COVERAGE: undefined, NODE_OPTIONS: undefined };
 
 /**
  * How the program ended. Null: by a signal, or `signal` came first. It then doesn't wait: a process that nothing ends
@@ -102,19 +98,7 @@ export async function settles(work: Promise<unknown>, ms: number): Promise<boole
 }
 
 export async function launch(command: Command): Promise<Running> {
-  const { path, args, cwd } = command;
-  const options = { cwd, env: { ...NOT_PASSED_ON, ...command.env }, detached: true };
-  const child: ChildProcessByStdio<Writable, Readable, Readable | null> = command.complaint
-    ? spawn(path, args, { ...options, stdio: ["pipe", "pipe", "pipe"] })
-    : spawn(path, args, { ...options, stdio: ["pipe", "pipe", "ignore"] });
-  try {
-    await once(child, "spawn");
-  } catch {
-    throw new HostProblem("fatal", "launch_failed");
-  }
-  const id = child.pid;
-  if (id === undefined) throw new HostProblem("fatal", "launch_failed");
-  const { stdout, stderr } = child;
+  const { child, pid: id, stdin, stdout, stderr, lost, finish } = await watched(command);
   let complaint = "";
   const complained = stderr === null ? Promise.resolve() : once(stderr, "close").catch(() => {});
   stderr?.setEncoding("utf8");
@@ -129,16 +113,21 @@ export async function launch(command: Command): Promise<Running> {
     // Children must not outlive the program, also after a normal end.
     const deadline = Date.now() + GONE_MS;
     while (signalGroup(id, "SIGKILL")) {
-      if (Date.now() > deadline) throw new HostProblem("fatal", "process_left_behind");
+      if (Date.now() > deadline) {
+        finish(false);
+        throw new HostProblem("fatal", "process_left_behind");
+      }
       await delay(5);
     }
+    finish(true);
+    if (lost.aborted) throw new HostProblem("transient", "watcher_lost");
     return child.exitCode;
   })();
   ended.catch(() => {});
 
   // The program may end before it read everything; its exit then says why.
-  child.stdin.on("error", () => {});
-  child.stdin.end(command.input);
+  stdin.on("error", () => {});
+  stdin.end(command.input);
 
   let stopping: Promise<void> | undefined;
   const stop = async (): Promise<void> => {
@@ -155,6 +144,12 @@ export async function launch(command: Command): Promise<Running> {
       stderr?.destroy();
     }
   };
+
+  const unwatched = () => {
+    if (!over) signalGroup(id, "SIGKILL");
+  };
+  lost.addEventListener("abort", unwatched, { once: true });
+  if (lost.aborted) unwatched();
 
   // Once the program is gone, a reader that keeps waiting can only wait for a process outside the group.
   let reading = true;

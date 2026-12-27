@@ -121,7 +121,14 @@ export function install(): Installed {
   const control: Control = { version: "2.1.356", scenario: "completed", leaks: [] };
   const fake = join(import.meta.dirname, "fake-claude.ts");
   const writeProgram = (note: string) => {
-    writeFileSync(program, `#!/bin/sh\n# ${note}\nexec '${process.execPath}' '${fake}' '${file}' "$@"\n`);
+    // Check before Node can reuse the gate's descriptor. Dash itself reads the script on 10.
+    writeFileSync(
+      program,
+      `#!/bin/sh
+# ${note}
+[ ! -e /dev/fd/3 ] && [ ! -S /dev/fd/10 ] || exit 1
+exec '${process.execPath}' '${fake}' '${file}' "$@"\n`,
+    );
     chmodSync(program, 0o700);
   };
   const set = (change: Partial<Control>) => {
