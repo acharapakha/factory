@@ -107,7 +107,9 @@ test("the host sends what a turn used as numbers alone", async (t) => {
     },
   });
   assert.equal(await live.used(used), true);
-  assert.deepEqual(got, [used]);
+  const split = { ...used, cacheWriteTokens: used.newInputTokens };
+  assert.equal(await live.used(split), true);
+  assert.deepEqual(got, [used, split]);
 });
 
 test("in-flight usage gets the same timeout as other live answers and retries on the same host", {
@@ -145,6 +147,8 @@ test("usage rejects counts past the storage limit and distinguishes permanent re
     },
   });
   assert.equal(await live.used({ ...used, outputTokens: 1e10 }), true);
+  for (const cacheWriteTokens of [-1, 0.5, used.newInputTokens + 1])
+    await assert.rejects(live.used({ ...used, cacheWriteTokens }), Refusal);
   await assert.rejects(live.used({ ...used, outputTokens: 1e10 + 1 }), Refusal);
   assert.deepEqual(asked, ["used"]);
   for (const turn of [2, 3]) await assert.rejects(live.used({ ...used, turn }), Refusal);

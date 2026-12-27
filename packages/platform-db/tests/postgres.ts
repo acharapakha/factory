@@ -7549,3 +7549,70 @@ test("conversation links the selected option and supplies the gate only the owne
   await asOwner("update public.turns set checkpoint_id='different'");
   await assert.rejects(read(), code("rejected"));
 });
+
+// A decision must name this project's exact attempt and snapshot. A report can predate metering.
+test("turn decisions and usage detail are scoped to their complete keys", async (t) => {
+  const project = await openProject(t);
+  const { projectId, asOwner } = project;
+  const { runId, fence, logicalTurn } = await startRun(project, "meter");
+  const { generation, attemptId } = fence;
+  const turn = logicalTurn.logicalTurnSeq;
+  const [snapshot] = await asOwner("select snapshot_id from public.settings_snapshots");
+  assert.ok(snapshot);
+  const decide = (attempt: string, settings: unknown, decision: string) =>
+    asOwner(
+      `insert into public.turn_meter(project_id,run_id,generation,attempt_id,logical_turn_seq,snapshot_id,decided_at,decision)
+       values ($1,$2,$3,$4,$5,$6,clock_timestamp(),$7)`,
+      [projectId, runId, generation, attempt, turn, settings, decision],
+    );
+  await assert.rejects(decide("other", snapshot.snapshot_id, "allow"), { code: "23503" });
+  await assert.rejects(decide(attemptId, "other", "allow"), { code: "23503" });
+  await assert.rejects(decide(attemptId, snapshot.snapshot_id, "other"), { code: "23514" });
+  await decide(attemptId, snapshot.snapshot_id, "allow");
+  await assert.rejects(decide(attemptId, snapshot.snapshot_id, "spend_limit"), { code: "23505" });
+  await asOwner("update public.turn_meter set not_launched=true");
+  await assert.rejects(asOwner("update public.turn_meter set decision='spend_unknown'"), { code: "23514" });
+  await assert.rejects(
+    asOwner("insert into public.turn_usage_detail values ($1,$2,$3,$4,0,clock_timestamp())", [
+      projectId,
+      runId,
+      generation,
+      turn,
+    ]),
+    { code: "23503" },
+  );
+  const other = await openProject(t);
+  assert.deepEqual(await other.asOwner("select * from public.turn_meter"), []);
+});
+
+// A failure writing detail must leave the entire report open for retry, including its original totals.
+test("a failed usage detail insert rolls back the counts and concurrent retries keep one report", async (t) => {
+  const project = await openProject(t);
+  const { context, asOwner } = project;
+  const { runId, itemId, fence, logicalTurn } = await startRun(project, "report");
+  const send = (writes: number) =>
+    session.recordTurnUsage(context, {
+      runId,
+      generation: fence.generation,
+      turn: logicalTurn.logicalTurnSeq,
+      newInputTokens: 10,
+      cachedInputTokens: 20,
+      outputTokens: writes + 1,
+      cacheWriteTokens: writes,
+    });
+  await asOwner("alter table public.turn_usage_detail add constraint refuse_detail check (false) not valid");
+  try {
+    await assert.rejects(send(3), { code: "rejected" });
+  } finally {
+    await asOwner("alter table public.turn_usage_detail drop constraint refuse_detail");
+  }
+  assert.deepEqual(await asOwner("select * from public.turn_usage"), []);
+  await Promise.all([send(0), send(7)]);
+  const attempts = await session.readTogether(context, (read) => read.itemAttemptUsage(itemId));
+  assert.equal(attempts.length, 1);
+  const counts = attempts[0]?.counts;
+  assert.ok(counts && (counts.cacheWriteTokens === 0 || counts.cacheWriteTokens === 7));
+  assert.equal(counts.outputTokens, counts.cacheWriteTokens + 1);
+  const other = await openProject(t);
+  assert.deepEqual(await other.asOwner("select * from public.turn_usage_detail"), []);
+});

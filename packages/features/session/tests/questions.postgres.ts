@@ -112,9 +112,14 @@ test("the live attempt gets the stored facts of its own run, and a replaced one 
   for (const wrong of [{ turn: used.turn + 1 }, { generation: next.generation + 1 }])
     await assert.rejects(host.used({ ...used, ...numbers, ...wrong }), { code: "attempt_superseded" });
   await assert.rejects(host.used({ ...used, ...numbers, cachedInputTokens: 1e10 + 1 }), { code: "invalid_request" });
-  await host.used({ ...used, ...numbers });
-  await host.used({ ...used, ...numbers, outputTokens: 999 });
+  for (const cacheWriteTokens of [-1, 0.5, 16])
+    await assert.rejects(host.used({ ...used, ...numbers, cacheWriteTokens }), { code: "invalid_request" });
+  const split = { ...numbers, cacheWriteTokens: 8 };
   const attempts = () => readTogether(context, (read) => read.itemAttemptUsage(itemId));
+  await host.used({ ...used, ...split });
+  const receivedAt = (await attempts())[0]?.receivedAt;
+  assert.ok(receivedAt instanceof Date);
+  await host.used({ ...used, ...numbers, cacheWriteTokens: 0, outputTokens: 999 });
   const identity = {
     ...used,
     traversalId: run.assembly.traversalId,
@@ -123,15 +128,17 @@ test("the live attempt gets the stored facts of its own run, and a replaced one 
     model: "model",
   };
   assert.deepEqual(await attempts(), [
-    { ...identity, counts: numbers },
-    { ...identity, generation: next.generation, counts: null },
+    { ...identity, counts: split, receivedAt },
+    { ...identity, generation: next.generation, counts: null, receivedAt: null },
   ]);
   assert.equal(await readTogether(context, async (read) => (await read.itemUsage(itemId)).uncounted), 0);
   await host.used({ ...used, ...numbers, generation: next.generation });
-  await host.used({ ...used, ...numbers, generation: next.generation, cachedInputTokens: 1e10 });
+  const laterReceipt = (await attempts())[1]?.receivedAt;
+  assert.ok(laterReceipt instanceof Date);
+  await host.used({ ...used, ...split, generation: next.generation, cachedInputTokens: 1e10 });
   assert.deepEqual(
     (await attempts()).map(({ counts }) => counts),
-    [numbers, numbers],
+    [split, numbers],
   );
   await assert.rejects(host.used({ ...used, ...numbers, runId: aFence({ runId: "unknown" }).runId }));
   const usage = await readTogether(context, (read) => read.itemUsage(itemId));
@@ -199,8 +206,8 @@ test("the live attempt gets the stored facts of its own run, and a replaced one 
   // Re-enter build with a different traversal, provider and model.
   const otherRun = await startRun(project, "two", { item: "one", provider: "other", model: "other-model" });
   assert.deepEqual(await attempts(), [
-    { ...identity, stageId: null, counts: numbers },
-    { ...identity, stageId: null, generation: next.generation, counts: numbers },
+    { ...identity, stageId: null, counts: split, receivedAt },
+    { ...identity, stageId: null, generation: next.generation, counts: numbers, receivedAt: laterReceipt },
     {
       runId: otherRun.runId,
       turn: otherRun.logicalTurn.logicalTurnSeq,
@@ -210,6 +217,7 @@ test("the live attempt gets the stored facts of its own run, and a replaced one 
       provider: "other",
       model: "other-model",
       counts: null,
+      receivedAt: null,
     },
   ]);
 
@@ -296,4 +304,26 @@ test("two projects with the same run ID route binding and usage to their own sto
     usage2.attempts.map(({ outputTokens }) => outputTokens),
     [77],
   );
+});
+
+// Why: a checkpoint from before the upgrade can arrive again. Its time and split are still unknown.
+test("an older report keeps its totals and gets no detail on retry", async (t) => {
+  const project = await openProject(t);
+  const { projectId, context, asOwner, actor, db } = project;
+  const { runId, fence, logicalTurn, itemId } = await startRun(project, "old");
+  const key = { runId, generation: fence.generation, turn: logicalTurn.logicalTurnSeq };
+  await asOwner("insert into public.turn_usage values ($1,$2,$3,$4,15,1000,20)", [
+    projectId,
+    runId,
+    key.generation,
+    key.turn,
+  ]);
+  const host = hostStore({ db, principal: actor, projectId });
+  await host.used({ ...key, newInputTokens: 30, cachedInputTokens: 40, outputTokens: 50, cacheWriteTokens: 0 });
+  const original = { newInputTokens: 15, cachedInputTokens: 1000, outputTokens: 20 };
+  const totals = await readTogether(context, (read) => read.itemUsage(itemId));
+  assert.deepEqual(totals.attempts, [{ ...key, ...original }]);
+  const [attempt] = await readTogether(context, (read) => read.itemAttemptUsage(itemId));
+  assert.deepEqual(attempt?.counts, original);
+  assert.equal(attempt?.receivedAt, null);
 });
