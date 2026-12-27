@@ -10,7 +10,7 @@ import { startedItems } from "../statements/intakes.ts";
 import * as items from "../statements/items.ts";
 import { missingWorkflows } from "../statements/lost-items.ts";
 import { itemAttemptUsage, itemTurns, itemUsage, runResult } from "../statements/runs.ts";
-import { lastSnapshot } from "../statements/settings.ts";
+import { lastSnapshot, snapshotByRef } from "../statements/settings.ts";
 import * as ship from "../statements/ship.ts";
 import type { Tx } from "../transaction.ts";
 import { page, repository } from "./activity.ts";
@@ -57,6 +57,13 @@ export function reads(tx: Tx, projectId: string) {
     async settingsSnapshot(machineId: string) {
       const [snapshot] = await tx.query(lastSnapshot, known(machineId));
       return snapshot ? { snapshotId: snapshotId(snapshot), snapshot } : null;
+    },
+    /** The settings pinned by the stored stage runtime, even after later resolutions on the same machine. */
+    async settingsSnapshotByRef(ref: string) {
+      const [snapshot] = await tx.query(snapshotByRef, known(ref));
+      if (!snapshot) return null;
+      if (snapshot.projectId !== projectId || snapshotId(snapshot) !== ref) invalid("Invalid settings snapshot");
+      return snapshot;
     },
     ledger: (after: number, limit: number) => page(tx, after, limit),
     async changeSummary(itemId: string, headRevision: string) {

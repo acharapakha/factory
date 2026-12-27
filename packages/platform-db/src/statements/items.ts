@@ -220,6 +220,7 @@ export interface TraversalRun {
   readonly itemId: string;
   readonly runId: RunId;
   readonly assignmentId: AssignmentId;
+  readonly provider: string;
   /** The state of the run machine. */
   readonly phase: string;
   /** The commit that the run's stored change summary is of. Null for a run that committed no change. */
@@ -231,21 +232,22 @@ export interface TraversalRun {
  */
 export const traversalRuns = declare<[items: readonly string[], traversals: readonly string[]], TraversalRun>(
   "callback",
-  `select r.item_id,r.run_id,r.assignment_id,f.run_state->>'tag' as phase,s.head_revision
+  `select r.item_id,r.run_id,r.assignment_id,r.provider,f.run_state->>'tag' as phase,s.head_revision
  from public.runs r join public.run_fences f on (f.project_id,f.run_id)=(r.project_id,r.run_id)
  left join public.visible_change_summaries s on (s.project_id,s.item_id,s.head_revision)=(r.project_id,r.item_id,r.head_revision)
  where (r.item_id,r.traversal_id) in (select * from unnest($1::varchar[],$2::varchar[]))
  order by r.assignment_id,public.run_began_at(r.run_id),r.run_id`,
-  ({ item_id: itemId, run_id: runId, assignment_id: assignmentId, phase, head_revision: headRevision }) => {
+  ({ item_id: itemId, run_id: runId, assignment_id: assignmentId, provider, phase, head_revision: headRevision }) => {
     if (
       !validateId(itemId) ||
       !validateRunId(runId) ||
       !validateAssignmentId(assignmentId) ||
+      !validateId(provider) ||
       typeof phase !== "string" ||
       (headRevision !== null && !validateId(headRevision))
     )
       throw new Error("Invalid stored run");
-    return { itemId, runId, assignmentId, phase, headRevision };
+    return { itemId, runId, assignmentId, provider, phase, headRevision };
   },
 );
 /**

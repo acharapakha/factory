@@ -2381,6 +2381,14 @@ test("machine revisions and pointers commit together and policy stays project sc
       values: { "ci.tainted_mode": "deny" },
     });
     assert.equal((await save(bind(west, 2))).policyVersion, 2);
+    // The stage still names the first west snapshot, even after the policy changed on that machine.
+    await readTogether(ctx, async (read) => {
+      const pinned = await read.settingsSnapshotByRef(b.snapshotRef.id);
+      assert.equal(pinned?.machineId, "west");
+      assert.equal(pinned.revision, 1);
+      assert.deepEqual(pinned.values, b.values);
+      assert.equal((await read.settingsSnapshot("west"))?.snapshot.policyVersion, 2);
+    });
     assert.deepEqual(await recordSnapshot(ctx, bind(east), request, () => assert.fail("resolved replay")), a);
     await assert.rejects(save(bind({ ...east, revision: 99 }, 4)), /STALE_SHARED_LAYER/);
     await owner.query(`set app.project_id='${projectId}'`);
@@ -4012,6 +4020,7 @@ test("reads inside an effect transaction and in one snapshot see one state", asy
     (read: Reads) => read.stageOutputs(""),
     (read: Reads) => read.settingsLayer({ layer: "user", subjectId: p1 }),
     (read: Reads) => read.settingsSnapshot(""),
+    (read: Reads) => read.settingsSnapshotByRef(""),
     (read: Reads) => read.ledger(-1, 1),
     (read: Reads) => read.changeSummary("", "head"),
     (read: Reads) => read.changeSummary("ticket", ""),
@@ -4857,10 +4866,16 @@ test("assemblies pin run identity, launch content and per-head change summaries"
   assert.deepEqual(await saved(), summary);
   // The stage check finds the work of a run by this link.
   assert.equal(await head(), summary.headRevision);
+  const runs = await readTogether(ctx, (read) => read.traversalRuns(request.itemId, request.traversalId));
+  assert.deepEqual(
+    runs.map(({ provider, headRevision }) => [provider, headRevision]),
+    [[request.provider, summary.headRevision]],
+  );
   const foreign = (await repositories(t)).db;
   const other = await foreign.resolveScope(worker, p2);
   assert.ok(other.ok);
   assert.equal(await session.readChangeSummary(other.value, request.itemId, summary.headRevision), undefined);
+  assert.equal(await readTogether(other.value, (read) => read.settingsSnapshotByRef(data.snapshotId)), null);
   await assert.rejects(session.readLaunchContent(other.value, receipt), /attempt_superseded/);
   await assert.rejects(session.recordTranscript(ctx, receipt, "record", "missing", now), code("rejected"));
   await recordActivity(ctx, { ...identity("transcript"), operation: "transcript", input: {} }, async (ops) => ({
