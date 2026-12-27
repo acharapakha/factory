@@ -112,9 +112,20 @@ public struct ApprovalCard: Identifiable, Hashable, Sendable {
   public let change: ChangeAnswer
 
   public var warnings: [Line] { lines.filter(\.isWarning) }
-  /// What would be done, where and after which checks, in the factory's own lines. A confirmation repeats them. Empty when
-  /// the request doesn't say it in the known form; `steps` then say it less well.
-  public var operations: [String] { CardLines.operations(in: lines.map(\.text)) }
+  /// What stands beside the last yes, for the page above can be scrolled anywhere: what speaks against it, and then what
+  /// is done, where, how and after which checks.
+  public var finalLines: [Line] {
+    let critical =
+      switch critical {
+      case .critical(let hits): hits.map { "Critical: \($0.reason)" }
+      case .unknown: ["Nobody can say whether this is critical."]
+      case .notCritical: [String]()
+      }
+    // The factory's own lines name the branch and the way of the merge. `steps` say less, but always something.
+    let own = CardLines.operations(in: lines.map(\.text))
+    return critical.map { Line(text: $0, isWarning: true) } + warnings
+      + (own.isEmpty ? steps.enumerated().map { "\($0 + 1). \($1.inShort)" } : own).map { Line(text: $0, isWarning: false) }
+  }
 
   /// `would` is the factory's own text, one fact per line.
   public init(
@@ -139,6 +150,13 @@ public struct ApprovalCard: Identifiable, Hashable, Sendable {
     self.steps = steps
     self.evidence = evidence
     self.change = change
+  }
+}
+
+extension ApprovalCard.Step {
+  fileprivate var inShort: String {
+    let place = [target, revision, commit.map { "commit \($0.prefix(12))" }].compactMap(\.self).joined(separator: ", ")
+    return "\(action): \(place)\(conditions.isEmpty ? "" : ", if \(conditions.joined(separator: " and "))")"
   }
 }
 

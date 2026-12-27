@@ -1,18 +1,20 @@
 import Foundation
 import Observation
 
-/// Sends one command at a time and keeps what became of it.
+/// Sends one command at a time and keeps what became of it. `FactoryDesk` makes it and is the only one to send with it.
 @MainActor @Observable
 public final class CommandController {
   public private(set) var state = CommandState.ready
   /// Why this device can't say whether a command from before is waiting. Nothing may be decided then.
   public private(set) var problem: SourceProblem?
+  /// The last thing that was done, and when that was learned. It stays after `dismiss`.
+  private(set) var done: (action: FactoryCommand.Action, at: Date)?
   @ObservationIgnored private let source: any FactorySource
   @ObservationIgnored private var dismissal: Task<Void, Never>?
   @ObservationIgnored private let subject: FactoryCommand.Subject?
 
   /// It takes up a command from before that is not settled: one about `subject`, or any without that.
-  public init(_ source: any FactorySource, about subject: FactoryCommand.Subject? = nil) {
+  init(_ source: any FactorySource, about subject: FactoryCommand.Subject? = nil) {
     self.source = source
     self.subject = subject
   }
@@ -27,10 +29,9 @@ public final class CommandController {
   ) -> StartHold? {
     .now(ticket, board.state, queue.state, at: board.now())
   }
-  /// Whether exactly this is still offered: by the newest answers, at this moment. A confirmation shows its button by it
-  /// and closes when it turns false, which it also does when the item or ticket is no longer what the action has seen.
-  /// For a request `ApprovalController.offers` says it.
-  public func offers(
+  /// Whether exactly this is still offered: by the newest answers, at this moment, and for what the action has seen. For a
+  /// request `ApprovalController` says it.
+  func offers(
     _ action: FactoryCommand.Action, _ board: ScreenController<Board>, _ queue: ScreenController<TicketQueue>
   ) -> Bool {
     guard state == .ready, problem == nil, offers(action.kind), subject == nil || subject == action.subject else {
@@ -49,26 +50,25 @@ public final class CommandController {
     case .approve, .reject, .withdraw: false
     }
   }
-  /// Sends what the owner has confirmed. False when it was no longer offered, and then nothing was sent.
-  @discardableResult
-  public func send(
-    _ action: FactoryCommand.Action, _ board: ScreenController<Board>, _ queue: ScreenController<TicketQueue>
-  ) async -> Bool {
-    guard offers(action, board, queue) else { return false }
-    await send(action)
-    return true
-  }
-
-  /// Sends without a look at the board; the source still compares what the action has seen. Does nothing while another command is not settled.
-  public func send(_ action: FactoryCommand.Action) async {
+  /// The source still compares what the action has seen. Does nothing while another command is not settled.
+  func send(_ action: FactoryCommand.Action) async {
     let command = FactoryCommand(action)
     guard state.apply(.send(command)) else { return }
     do throws(AnswerLost) {
-      state.apply(.answered(command.id, try await source.send(command)))
+      settle(command, try await source.send(command))
     } catch {
       state.apply(.noAnswer(command.id))
       await ask()
     }
+  }
+  private func settle(_ command: FactoryCommand, _ answer: CommandAnswer) {
+    if state.apply(.answered(command.id, answer)), answer == .done { done = (command.action, .now) }
+  }
+  /// The owner has seen elsewhere how this one ended.
+  func seen(_ command: FactoryCommand, _ answer: CommandAnswer) {
+    state.apply(.found(command))
+    settle(command, answer)
+    if state.command?.id == command.id { dismiss() }
   }
   /// The owner has seen how it ended. Only now its note goes.
   public func dismiss() {
@@ -99,7 +99,7 @@ public final class CommandController {
     case .accepted(let command), .answerUnknown(let command), .unresolved(let command, _):
       do throws(SourceProblem) {
         let answer = try await source.outcome(of: command)
-        state.apply(answer.map { .answered(command.id, $0) } ?? .unresolved(command.id, .notKnown))
+        if let answer { settle(command, answer) } else { state.apply(.unresolved(command.id, .notKnown)) }
       } catch {
         state.apply(.unresolved(command.id, .notAsked(error)))
       }

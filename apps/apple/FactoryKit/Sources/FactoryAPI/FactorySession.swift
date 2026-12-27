@@ -21,7 +21,8 @@ public final class FactorySession {
     /// Notes that this login can't ask about: files that can't be understood, and commands of an earlier login. The
     /// owner has to know of them. They stay.
     case unclear(unreadable: Int, ofOthers: Int)
-    case open(any FactorySource)
+    /// The desk lives as long as this sign-in.
+    case open(FactoryDesk)
   }
   public enum SignInProblem: Hashable, Sendable {
     case address
@@ -37,7 +38,7 @@ public final class FactorySession {
   public private(set) var state = State.opening
   /// Shown one by one, from the first. Each stays noted until the owner has seen it.
   public private(set) var ends: [End] = []
-  /// The end to show now. It waits for the screens: they take up an approval from its note, which goes with the OK.
+  /// The end to show now. It waits for the screens, which then show the way to an approval.
   package var shownEnd: End? { if case .open = state { ends.first } else { nil } }
   /// The owner wants to send what an earlier login has sent, too, and nobody can say how that ended.
   public private(set) var stuck: FactoryCommand?
@@ -53,6 +54,7 @@ public final class FactorySession {
   @ObservationIgnored private var held: (login: String, address: URL)?
   @ObservationIgnored private var connection: (transport: Transport, login: LiveLogin)?
   @ObservationIgnored private var source: HTTPSource?
+  @ObservationIgnored private var desk: FactoryDesk?
   /// The owner knows of the unclear notes.
   @ObservationIgnored private var passedUnclear = false
   @ObservationIgnored private var isStepping = false
@@ -142,7 +144,9 @@ public final class FactorySession {
   /// The owner has seen how exactly this command ended.
   public func seen(_ id: FactoryCommand.ID) async {
     guard let index = ends.firstIndex(where: { $0.command.id == id }) else { return }
-    _ = await source?.forget(ends.remove(at: index).command)
+    let end = ends.remove(at: index)
+    desk?.seen(end.command, end.answer)
+    _ = await source?.forget(end.command)
   }
 
   /// The owner has checked what `stuck` did, or leaves it at that. Only with `sendAgain` its note goes, so that the
@@ -175,7 +179,7 @@ public final class FactorySession {
   private func leave(_ next: State) {
     turn += 1
     connection?.login.end()
-    (connection, source, ends, stuck) = (nil, nil, [], nil)
+    (connection, source, desk, ends, stuck) = (nil, nil, nil, [], nil)
     state = next
   }
 
@@ -206,16 +210,17 @@ public final class FactorySession {
     guard let project = found.first(where: { $0.id == last }) ?? (found.count == 1 ? found[0] : nil) else {
       return state = found.isEmpty ? .waiting(.gone) : .choosing(found)
     }
-    source = HTTPSource(
+    let source = HTTPSource(
       new.transport, project, login: new.login.text, commandsIn: folder, askEvery: every
     ) { [weak self, login = new.login] command in
       Task { @MainActor in if let self, self.connection?.login === login { self.stuck = command } }
     }
+    (self.source, desk) = (source, FactoryDesk(source))
     await settle()
   }
   /// The screens come only when each command from before has an end, is known to be under way, or was given up.
   private func settle() async {
-    guard let source else { return }
+    guard let source, let desk else { return }
     turn += 1
     let mine = turn
     do throws(SourceProblem) {
@@ -240,15 +245,16 @@ public final class FactorySession {
       }
       guard turn == mine else { return }
       let isClear = notes.unreadable + others == 0 || passedUnclear
-      state = isClear ? .open(source) : .unclear(unreadable: notes.unreadable, ofOthers: others)
+      state = isClear ? .open(desk) : .unclear(unreadable: notes.unreadable, ofOthers: others)
     } catch {
       if turn == mine { state = .waiting(error) }
     }
   }
-  /// What is still under way when no screen asks about it.
+  /// What is still under way when the desk doesn't know of it.
   private func follow() async {
-    guard let source else { return }
-    for command in (try? await source.unattended()) ?? [] where !ends.contains(where: { $0.command.id == command.id }) {
+    guard let source, let desk else { return }
+    for command in (try? await source.unattended()) ?? []
+    where !desk.holds(command.id) && !ends.contains(where: { $0.command.id == command.id }) {
       let answer = try? await source.outcome(of: command)
       guard source === self.source else { return }
       if let answer, answer != .accepted { ends.append(End(command: command, answer: answer)) }

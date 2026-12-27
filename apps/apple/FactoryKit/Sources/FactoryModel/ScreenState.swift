@@ -29,6 +29,8 @@ public enum ScreenState<Value: Sendable>: Sendable {
     case (.loading, .problem(let problem)), (.failed, .problem(let problem)): self = .failed(problem)
     case (.fresh(let value, let readAt), .clock(let now)) where !isFresh(at: now):
       self = .stale(value, readAt: readAt, problem: nil)
+    // What is gone stays so while it is asked again: a list that it left must not show it for that moment.
+    case (.failed(.gone), .retry): break
     case (.failed, .retry): self = .loading
     case (_, .clock), (_, .retry): break
     }
@@ -37,6 +39,13 @@ public enum ScreenState<Value: Sendable>: Sendable {
   public var value: Value? {
     switch self {
     case .fresh(let value, _), .stale(let value, _, _): value
+    case .loading, .failed: nil
+    }
+  }
+  /// When the shown answer was asked for.
+  var readAt: Date? {
+    switch self {
+    case .fresh(_, let readAt), .stale(_, let readAt, _): readAt
     case .loading, .failed: nil
     }
   }

@@ -19,7 +19,7 @@ let package = Package(
       dependencies: ["FactoryModel", "FactoryStandIn"],
       resources: [.copy("generated/cases.json")]
     ),
-    .testTarget(name: "FactoryAPITests", dependencies: ["FactoryAPI"]),
+    .testTarget(name: "FactoryAPITests", dependencies: ["FactoryAPI", "FactoryEntry"]),
     .testTarget(name: "FactoryThemeTests", dependencies: ["FactoryTheme"]),
   ],
   swiftLanguageModes: [.v6]

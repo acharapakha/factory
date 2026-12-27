@@ -1,4 +1,4 @@
-import FactoryModel
+@testable import FactoryModel
 import Foundation
 import Synchronization
 import Testing

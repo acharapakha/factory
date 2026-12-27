@@ -4,38 +4,29 @@ import FactoryTheme
 import SwiftUI
 
 /// Stands before the screens of both apps: it signs in, chooses the project and settles a command from before. The
-/// screens inside it get the source of the real factory. The app owns the one session and gives it to every window.
+/// screens inside it get the desk of the real factory. The app owns the one session and gives it to every window.
 public struct FactoryGate<Screens: View>: View {
   private let session: FactorySession
   @Environment(\.scenePhase) private var phase
   @Environment(\.factoryTheme) private var theme
-  private let screens: (any FactorySource) -> Screens
+  private let screens: (FactoryDesk) -> Screens
 
-  public init(_ session: FactorySession, @ViewBuilder screens: @escaping (any FactorySource) -> Screens) {
+  public init(_ session: FactorySession, @ViewBuilder screens: @escaping (FactoryDesk) -> Screens) {
     self.session = session
     self.screens = screens
   }
 
   public var body: some View {
     VStack(spacing: 0) {
-      if let end = session.shownEnd {
-        FactoryBanner(
-          tone: end.answer == .done ? .success : .attention, title: "A request from before has ended",
-          message: "\(end.command.action.text). \(end.answer.text)"
-        ) {
-          Button("OK") { Task { await session.seen(end.command.id) } }.controlSize(.large)
+      // In large words it can be higher than the window. Then it scrolls with its buttons, and the screens keep their half.
+      if session.shownEnd != nil || session.stuck != nil {
+        ViewThatFits(in: .vertical) {
+          notice
+          ScrollView { notice }
         }
-        .padding(FactorySpacing.sm)
-        .background(theme.background)
-        .factoryTheme(theme)
-      } else if let command = session.stuck {
-        StuckNote(session: session, command: command)
-          .padding(FactorySpacing.sm)
-          .background(theme.background)
-          .factoryTheme(theme)
       }
-      if case .open(let source) = session.state {
-        screens(source)
+      if case .open(let desk) = session.state {
+        screens(desk)
       } else {
         page
           .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -48,6 +39,25 @@ public struct FactoryGate<Screens: View>: View {
     #if os(iOS)
       .background(PrivacyCover(theme: theme))
     #endif
+  }
+
+  @ViewBuilder private var notice: some View {
+    if let end = session.shownEnd {
+      FactoryBanner(
+        tone: end.answer == .done ? .success : .attention, title: "A request from before has ended",
+        message: "\(end.command.action.text). \(end.answer.text)"
+      ) {
+        Button("OK") { Task { await session.seen(end.command.id) } }.controlSize(.large)
+      }
+      .padding(FactorySpacing.sm)
+      .background(theme.background)
+      .factoryTheme(theme)
+    } else if let command = session.stuck {
+      StuckNote(session: session, command: command)
+        .padding(FactorySpacing.sm)
+        .background(theme.background)
+        .factoryTheme(theme)
+    }
   }
 
   @ViewBuilder private var page: some View {
