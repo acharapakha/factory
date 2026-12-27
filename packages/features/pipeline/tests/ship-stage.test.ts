@@ -308,12 +308,16 @@ describe("the ship stage", () => {
     });
 
     for (const [name, ci, reason] of [
-      ["red CI", ["pending", "red"], "ci_failed"],
+      ["red CI", ["pending", "red"], "ci_log_withheld"],
       ["CI that never ends", ["pending"], "ci_wait_exhausted"],
     ] as const) {
       test(`${name} ends it unmerged`, async () => {
         const { host, fakes } = codeHost(ci);
-        await lab.item(given, fakes, async (item) => {
+        const gate: Fakes = {
+          ...fakes,
+          "gate.returnCi.v1": async () => ({ variant: "ineligible", reason: "ci_log_withheld" }),
+        };
+        await lab.item(given, gate, async (item) => {
           await approve(item, "appr-1");
           await endsWith(item, reason);
           assert.deepEqual(host.sent, PREPARED);
@@ -325,7 +329,7 @@ describe("the ship stage", () => {
     }
 
     // Why: a check that is run again right after the denial is no longer red when the gate looks.
-    test("a denial for a failed check ends it with the broker's reason, whatever the gate sees later", async () => {
+    test("a named failed check uses the denied attempt even if the check has since changed", async () => {
       const { host, fakes } = codeHost(["green"]);
       const { "effect.dispatch.v1": dispatch } = fakes;
       assert.ok(dispatch);
@@ -337,10 +341,12 @@ describe("the ship stage", () => {
           const recoveryRef = "ci_failed:unit_test";
           return { operationId, stepId, receiptState: "denied", recoveryRef, observationRefs: [] };
         },
+        "gate.returnCi.v1": async () => ({ variant: "ineligible", reason: "ci_evidence_changed" }),
       };
       await lab.item(given, denying, async (item) => {
         await approve(item, "appr-1");
-        await endsWith(item, "ci_failed:unit_test");
+        await endsWith(item, "ci_evidence_changed");
+        assert.equal(item.inputs("gate.assess.v1").length, 1);
         assert.deepEqual(host.sent, PREPARED);
       });
     });

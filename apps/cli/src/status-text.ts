@@ -100,7 +100,7 @@ function waitTold({ reason: { ciWaitUntil }, progress }: Facts, nobody: string):
       if (failed)
         return [
           `A check on the pull request failed${failed.length ? `: ${failed.join(", ")}` : ""}.`,
-          `somebody has to run the failed check again at the code host. The factory waits${until} for a new run to begin. Without one, nothing is merged and the item ends. The change is merged when all checks are green.`,
+          `you can rerun the check at the code host. The factory waits${until} for a new run to begin. If the check still fails, the factory may send the change back to the agent. A new commit needs your approval.`,
           "End the item now",
         ];
       return [

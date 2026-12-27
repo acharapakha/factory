@@ -1,7 +1,6 @@
 // The test worker's workflows: the real WorkItemWorkflow, and stand-ins for the two children other packages own.
 
 import type {
-  AutomaticReturnRequest,
   CheckInGateSignal,
   HumanStepStart,
   HumanStepWithdrawnSignal,
@@ -11,17 +10,8 @@ import type {
   VerifiedHumanOutcome,
 } from "@acharapakha/factory-contracts";
 import { ApplicationFailure, condition, defineSignal, setHandler } from "@temporalio/workflow";
-import { workflowIO } from "../src/workflows/index.ts";
 
 export { WorkItemWorkflow } from "../src/workflows/index.ts";
-
-/** Exercise the call without routing a work item back to the writer. */
-export async function requestReturn(request: AutomaticReturnRequest) {
-  let count = 0;
-  const calls = workflowIO.declaredCalls(`wi/${request.itemId}`, () => ++count);
-  const answer = await calls.returnCi(request);
-  return { answer, count };
-}
 
 /** Sent by a test to a `held` run or an open step to let it finish. */
 const finish = defineSignal("test.finish");

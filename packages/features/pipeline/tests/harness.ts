@@ -362,7 +362,7 @@ type Command = OwnerCommand extends infer C
   : never;
 
 let bundling: Promise<WorkflowBundleWithSourceMap> | undefined;
-export function bundle(): Promise<WorkflowBundleWithSourceMap> {
+function bundle(): Promise<WorkflowBundleWithSourceMap> {
   // Every worker parses the bundle and its source map. A map without the sources' text takes half the time, and an
   // error still names its file and line.
   bundling ??= bundleWorkflowCode({

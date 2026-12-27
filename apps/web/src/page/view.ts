@@ -94,7 +94,7 @@ function waitTold(
         const by = ciWaitUntil === undefined ? "soon" : `by ${clock(ciWaitUntil)}`;
         return [
           "needs_you",
-          `A check failed${names.length ? `: ${names.join(", ")}` : ""}. Run it again at the code host ${by}, or the item ends without a merge.`,
+          `A check failed${names.length ? `: ${names.join(", ")}` : ""}. You can rerun it at the code host ${by}. If it still fails, the factory may send the change back to the agent. A new commit needs your approval.`,
         ];
       }
       return ["waiting", `${checksTold(code, names.join(":"))}${ends("If they are not green by")}`];

@@ -7,7 +7,8 @@ imports: []
 external:
   - name: "@temporalio/activity"
     verdict: direct
-    reason: heartbeats of a join, which can take minutes
+    reason: Join heartbeats and the remaining attempts to read a check log
+  - { name: "@temporalio/testing", verdict: direct, dev: true, reason: Activity retries in the check log tests }
 entries: ["./activities"]
 tables:
   owns: [ship_records]
@@ -69,7 +70,8 @@ a given item and traversal. It answers false on a miss and throws when storage f
   the cancel. Any other voided approval is refused.
 - `gate.returnCi.v1` checks the broker's denied merge and classifies the failed job against its
   result on the pinned base. The worker supplies `CiReturns` to read the scanned log and commit
-  the finding for the writer. A repeat gets the first answer. Only a reference and ordinal or a
+  the finding for the writer. A failed read can retry. Only the last attempt records an unavailable
+  log. A repeat gets the first stored answer. Only a reference and ordinal or a
   fixed refusal cross the activity boundary. Without this binding the gate answers `ci_evidence_unsupported`.
 
 ## State

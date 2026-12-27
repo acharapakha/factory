@@ -1,12 +1,25 @@
 // Every reason this workflow can end an item with. The compiler refuses one that isn't here, and a test in `scripts/`
 // refuses one without words for the owner.
 
-import type { GateReasonCode, Id } from "@acharapakha/factory-contracts";
+import type { AutomaticReturn, GateReasonCode, Id } from "@acharapakha/factory-contracts";
 
-type Gate = Record<GateReasonCode, true>;
+type ReturnRefusal = Extract<AutomaticReturn, { variant: "ineligible" }>["reason"];
+type Gate = Record<GateReasonCode | ReturnRefusal, true>;
 /** Spelled out, because a type can't be listed. */
 const GATE: Gate = {
   ci_failed: true,
+  ci_evidence_changed: true,
+  ci_wait_exhausted: true,
+  ci_evidence_unsupported: true,
+  ci_joined_head_unsupported: true,
+  ci_startup_failure: true,
+  ci_cancelled: true,
+  ci_timed_out: true,
+  ci_base_failed: true,
+  ci_base_unknown: true,
+  ci_no_failed_step: true,
+  ci_log_withheld: true,
+  ci_log_unavailable: true,
   contract_unamended: true,
   head_moved: true,
   inputs_unbound: true,
@@ -35,7 +48,8 @@ const REASONS = [
   "approval_voided_repeatedly",
   // While shipping.
   "approval_lost_midway",
-  "ci_wait_exhausted",
+  "ci_returns_exhausted",
+  "ci_return_unconfirmed",
   "ci_dispatch_exhausted",
   "base_moved",
   "base_moved_after_push",
@@ -104,7 +118,7 @@ const FAMILIES = [
   "unknown_frame:",
 ] as const;
 
-export type EndReason = GateReasonCode | (typeof REASONS)[number] | `${(typeof FAMILIES)[number]}${string}`;
+export type EndReason = keyof Gate | (typeof REASONS)[number] | `${(typeof FAMILIES)[number]}${string}`;
 
 /** The reasons, with one example of every family. */
 export const END_REASONS: readonly string[] = [

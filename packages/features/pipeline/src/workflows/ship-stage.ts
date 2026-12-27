@@ -19,7 +19,7 @@ import {
   planOperation,
   type StepEvent,
 } from "@acharapakha/factory-domain/effects";
-import type { ValidWorkType } from "@acharapakha/factory-domain/work";
+import { route, type ValidWorkType } from "@acharapakha/factory-domain/work";
 import { ApplicationFailure, patched, uuid4 } from "@temporalio/workflow";
 import {
   CI_WAIT,
@@ -140,7 +140,7 @@ export async function ship(run: ItemRun, def: ValidWorkType, scope: StageScope):
     if (decision.next === "leave") {
       const denied = await recordedNo(run, scope);
       if (denied) return leave(run, ...saidNo(denied));
-      if (verdict.variant === "failed" && verdict.reasonCode === "head_moved" && state.joins < MAX_JOINS) {
+      if (decision.exit.result === "finding" && decision.exit.reason === "head_moved") {
         const end = await join(run, scope, decision.exit);
         if (end === "joined") continue;
         return end;
@@ -153,8 +153,11 @@ export async function ship(run: ItemRun, def: ValidWorkType, scope: StageScope):
     if (state.usedApprovals.some((used) => used.approvalId === approvalId)) {
       return leaveUnsent(run, scope, "gate_unusable", escalated("approval_reused", approvalId));
     }
-    // A change that the owner sent back gets the approval that its next commit needs. They can do that only twice.
-    const returned = state.usedApprovals.filter(({ answer }) => answer?.sentBack === true).length;
+    // The owner and the gate use the same return edge. Each correction needs a fresh approval.
+    const returned = def.definition.edges.reduce(
+      (count, edge) => (edge.onOutcome === "sent_back" ? count + (state.edgeCounters[edge.edgeId] ?? 0) : count),
+      0,
+    );
     if (state.usedApprovals.length >= MAX_APPROVALS + returned) {
       return leaveUnsent(run, scope, "gate_unusable", escalated("approvals_exhausted", approvalId));
     }
@@ -193,15 +196,13 @@ export async function ship(run: ItemRun, def: ValidWorkType, scope: StageScope):
         return leave(run, "approval_unusable", escalated("approval_expired", approvalId));
       case "approved": {
         move(run, "approved");
-        const end = await dispatchAll(run, scope, plan.answer, {
+        const end = await dispatchAll(run, def, scope, plan.answer, {
           operationId: proposed.operationId,
           approvalId,
           digestOf: (stepId) => stepScopeDigest(decision.scope, proposal, stepId),
         });
         if (end === "base_moved") {
-          const moved = baseMoved(approvalId);
-          if (state.joins >= MAX_JOINS) return leave(run, "target_moved", moved);
-          const joined = await join(run, scope, moved);
+          const joined = await join(run, scope, baseMoved(approvalId));
           if (joined === "joined") continue;
           return joined;
         }
@@ -294,18 +295,25 @@ const stageRequest = (run: ItemRun, { projectId, itemId, traversalId }: StageSco
 });
 
 /** The target branch moved, and this change doesn't hold its new commits. */
-const baseMoved = (findingId: Id): GateExit => ({
+const baseMoved = (findingId: Id, afterPush = false): Extract<GateExit, { result: "finding" }> => ({
   result: "finding",
   findingId,
   kind: "local_fix",
-  reason: BASE_MOVED,
+  reason: afterPush ? "base_moved_after_push" : BASE_MOVED,
 });
 
 /**
  * Joins the change with the target branch that moved before anything was sent. The joined commit is a new change, so
  * the next pass plans, assesses and asks as for any other. `moved` is the end when there is nothing to join.
  */
-async function join(run: ItemRun, scope: StageScope, moved: GateExit): Promise<"joined" | GateExit> {
+async function join(
+  run: ItemRun,
+  scope: StageScope,
+  moved: Extract<GateExit, { result: "finding" }>,
+): Promise<"joined" | GateExit> {
+  if (run.state.pushTried && patched("return-failed-checks"))
+    return leave(run, "target_moved", baseMoved(moved.findingId, true));
+  if (run.state.joins >= MAX_JOINS) return leave(run, "target_moved", moved);
   move(run, "target_moved", true);
   run.state.joins += 1;
   // The number is the record's identity, so no two joins of the item can share one, in whatever pass.
@@ -401,12 +409,14 @@ interface Authority {
  */
 async function dispatchAll(
   run: ItemRun,
+  def: ValidWorkType,
   scope: StageScope,
   { proposal, mergeStepId }: ShipPlan,
   authority: Authority,
 ): Promise<"complete" | "not_started" | "base_moved" | GateExit> {
   const { state } = run;
   const { operationId, approvalId } = authority;
+  const earlierPush = state.pushTried;
   const { operationKey } = proposal;
   const planned = planOperation(effectIntent(proposal), null);
   if (!planned.ok) return leave(run, "operation_stopped", escalated(`ship_plan_${planned.error.problem}`, approvalId));
@@ -445,7 +455,8 @@ async function dispatchAll(
     await run.waitUntil(() => state.item.tag === "running" || state.approval?.state !== "approved");
     const stepId = next.stepKey;
     const digest = authority.digestOf(stepId);
-    const targetRef = proposal.steps.find((step) => step.stepId === stepId)?.targetRef;
+    const step = proposal.steps.find((step) => step.stepId === stepId);
+    const targetRef = step?.targetRef;
     if (state.approval?.state !== "approved" || digest === undefined || targetRef === undefined) return lost();
     const until = deadline?.stepId === stepId ? deadline.at : undefined;
     if (until !== undefined && now() >= until) {
@@ -454,17 +465,25 @@ async function dispatchAll(
     // Stored again after a call that never left: the broker reads there until when it may send.
     if (until !== undefined) await run.waitsForCi(until);
     // Not `during`: a cancel must not leave between the dispatch and what is known of it.
+    const dispatchAttemptId = uuid4();
     const dispatched = await orFailure(
       run.call.dispatchStep({
         operationId,
         operationKey,
         stepId,
         scope,
-        dispatchAttemptId: uuid4(),
+        dispatchAttemptId,
         approval: { approvalId, stepScopeDigest: digest },
       }),
     );
     const answer = "answer" in dispatched ? dispatched.answer : null;
+    // A broker refusal or wait before the first push sent nothing. Remember every possible send before probing.
+    if (
+      step?.destination.effectClass === "git_push" &&
+      answer?.receiptState !== "denied" &&
+      answer?.receiptState !== "proposed"
+    )
+      state.pushTried = true;
     if (answer?.operationId !== operationId || answer.stepId !== stepId) {
       // Whether it was sent is not known, and the broker only probes what it knows to be sent.
       for (const event of unanswered(now())) apply(stepId, event);
@@ -492,20 +511,14 @@ async function dispatchAll(
     }
     if (receipt === "denied" && answer.recoveryRef === BASE_MOVED) {
       // A push that was tried can still land, also after a probe proved it absent, and a join would then go over it.
-      return plan.tag === "planned" ? "base_moved" : leave(run, "target_moved", baseMoved(approvalId));
+      return plan.tag === "planned" ? "base_moved" : leave(run, "target_moved", baseMoved(approvalId, earlierPush));
     }
     if (stepId === mergeStepId && receipt === "denied") {
       move(run, "merge_denied");
       const failed = answer.recoveryRef;
       if (failed !== undefined && isCiFailure(failed)) {
-        // By now the check may run again, so nobody else could say why.
         apply(stepId, { type: "final_check_condition_unmet" });
-        return leave(run, "ci_failed", {
-          result: "finding",
-          findingId: approvalId,
-          kind: "ship_condition_unmet",
-          reason: reported(failed),
-        });
+        return failedCheck(run, def, scope, authority, dispatchAttemptId, failed);
       }
       if (failed === ACCESS_WITHDRAWN || failed === POLICY_CHANGED || failed === "ci_dispatch_exhausted") {
         apply(stepId, { type: "final_check_denied" });
@@ -515,10 +528,12 @@ async function dispatchAll(
       const assessed = await assessGate(run, scope, operationKey, approvalId);
       const verdict = assessed === HOST_UNREADABLE ? null : assessed;
       const reason = verdict?.variant === "failed" ? verdict.reasonCode : null;
-      apply(stepId, { type: "final_check_denied" });
-      if (verdict?.variant === "failed" && reason === "head_moved") {
+      // Before the broker identified a failed merge, the workflow routed a later red assessment too.
+      const legacyRed = reason === "ci_failed" && !patched("returned-change-refusals");
+      apply(stepId, { type: legacyRed ? "final_check_condition_unmet" : "final_check_denied" });
+      if (verdict !== null && (legacyRed || reason === "head_moved")) {
         const decision = gateDecision(verdict, proposal);
-        if (decision.next === "leave") return leave(run, "target_moved", decision.exit);
+        if (decision.next === "leave") return leave(run, legacyRed ? "ci_failed" : "target_moved", decision.exit);
       }
       // A check that failed since the refusal says nothing about why it was refused.
       const unexplained =
@@ -537,6 +552,45 @@ async function dispatchAll(
   }
   move(run, "all_steps_verified");
   return "complete";
+}
+
+/** Only a recorded finding can send the change back. Older histories ended on the broker's answer. */
+async function failedCheck(
+  run: ItemRun,
+  def: ValidWorkType,
+  scope: StageScope,
+  { operationId, approvalId }: Authority,
+  dispatchAttemptId: Id,
+  failed: Id,
+): Promise<GateExit> {
+  const stop = (reason: EndReason) =>
+    leave(run, "ci_failed", {
+      result: "finding",
+      findingId: approvalId,
+      kind: "ship_condition_unmet",
+      reason,
+    });
+  const { state } = run;
+  const back = route({
+    def,
+    stageId: state.nextStageId,
+    outcome: "sent_back",
+    counters: state.edgeCounters,
+    extensions: [],
+  });
+  if (!back.ok || back.value.decision !== "take" || !patched("return-failed-checks")) return stop(reported(failed));
+  if (back.value.chosenBy === "on_cap") return stop("ci_returns_exhausted");
+  if (back.value.edge.to.variant !== "stage") return stop(reported(failed));
+
+  await run.running();
+  if (state.ciWaitUntil !== null && now() >= state.ciWaitUntil) return stop("ci_wait_exhausted");
+  const request = { ...stageRequest(run, scope), operationId, approvalId, dispatchAttemptId };
+  const answer = await run.outlast(orNull(run.call.returnCi(request)));
+  if (!answer) return leave(run, "denial_stands", escalated("ci_return_unconfirmed", approvalId));
+  if (answer.variant === "exhausted") return stop("ci_returns_exhausted");
+  if (answer.variant === "ineligible") return stop(answer.reason);
+  state.pushTried = true;
+  return leave(run, "sent_back", { result: "finding", findingId: answer.ref, kind: "sent_back" });
 }
 
 /**

@@ -50,6 +50,7 @@ const added = () =>
   ({
     shipPhase: null,
     joins: 0,
+    pushTried: false,
     ciWaitUntil: null,
     unfinishable: null,
     releasedCheckIns: [],

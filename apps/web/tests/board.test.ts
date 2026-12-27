@@ -354,7 +354,7 @@ test("the page shows what waits for the owner, and says so when it no longer kno
       : `${until.toLocaleDateString("en-GB", { day: "numeric", month: "short" })}, `,
     until.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" }),
   ];
-  const last = `Run it again at the code host by ${day}${time}, or the item ends without a merge.`;
+  const last = `You can rerun it at the code host by ${day}${time}. If it still fails, the factory may send the change back to the agent. A new commit needs your approval.`;
   await look.getByText(`A check failed: unit_test. ${last}`, { exact: true }).waitFor();
   await look.getByText("No progress is recorded. The terminal in which pnpm factory:up runs says").waitFor();
   await region("Under way").getByText("An agent works on the change.").waitFor();

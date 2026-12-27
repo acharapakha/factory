@@ -315,6 +315,7 @@ const SHIP_STEPS = {
   },
   awaiting_ci: { wait_ended: "dispatching", runtime_revoked: "planning" },
   reassessing: {
+    sent_back: "finding",
     ci_failed: "finding",
     target_moved: "finding",
     denial_stands: "escalated",

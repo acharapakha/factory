@@ -6,6 +6,7 @@ import {
   type ChecksSummary,
   hasFailed,
 } from "@acharapakha/factory-ports/code-host";
+import { asyncLocalStorage } from "@temporalio/activity";
 
 type Reason = Extract<AutomaticReturn, { variant: "ineligible" }>["reason"];
 type Attempt = CheckExecution & CheckResult;
@@ -65,9 +66,17 @@ export async function returnCi(ci: CiReturns, request: AutomaticReturnRequest): 
   const reason = unsupported(denial.checks);
   if (reason) return ci.decline(request, reason);
 
-  const log = await denial.readLog().catch(() => ({ kind: "unavailable", reason: "log_unavailable" }) as const);
-  if (log.kind === "unavailable")
+  // A thrown read is still retryable. Only a definite answer may close this request.
+  const log = await denial.readLog();
+  const activity = asyncLocalStorage.getStore();
+  activity?.cancellationSignal.throwIfAborted();
+  if (log.kind === "unavailable") {
+    // The host can also answer this way after a temporary download failure.
+    const info = activity?.info;
+    if (log.reason === "log_unavailable" && info && info.attempt < (info.retryPolicy?.maximumAttempts ?? 1))
+      throw new Error("Check log unavailable");
     return ci.decline(request, log.reason === "identity_unknown" ? "ci_evidence_changed" : `ci_${log.reason}`);
+  }
   const classification = classifyCheckFailure(log.head, log.base);
   if (classification !== "single_failure" && classification !== "repeated_failure")
     return ci.decline(request, classification);

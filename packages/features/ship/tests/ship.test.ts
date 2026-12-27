@@ -8,6 +8,7 @@ import {
   verifyApprovalScopeDigest,
   verifyStepScopeDigest,
 } from "@acharapakha/factory-contracts/digest";
+import { MockActivityEnvironment } from "@temporalio/testing";
 import {
   type CiReturns,
   clashReason,
@@ -50,6 +51,42 @@ function diagnose(prepare: CiReturns["prepare"]) {
   );
   return gate["gate.returnCi.v1"](request);
 }
+
+function withLog(readLog: () => Promise<{ kind: "unavailable"; reason: "log_unavailable" }>) {
+  const entry = {
+    kind: "check_run",
+    name: "test",
+    status: "completed",
+    conclusion: "failure",
+    appId: 1,
+    checkRunId: 2,
+    suiteId: 3,
+  } as const;
+  return diagnose(async () => ({
+    checks: { headSha: head, overall: "failed", entries: [entry] },
+    readLog,
+    record: async () => assert.fail(),
+  }));
+}
+
+test("a network error or cancellation while reading a log records no refusal", async () => {
+  for (const error of [new Error("connection lost"), new DOMException("cancelled", "AbortError")]) {
+    await assert.rejects(
+      withLog(async () => {
+        throw error;
+      }),
+      (thrown) => thrown === error,
+    );
+  }
+});
+
+// The connector also reports a failed download as an unavailable log.
+test("an unavailable log closes the request only on the last activity attempt", async () => {
+  const read = () => withLog(async () => ({ kind: "unavailable", reason: "log_unavailable" }));
+  const attempt = (attempt: number) => new MockActivityEnvironment({ attempt, retryPolicy: { maximumAttempts: 2 } });
+  await assert.rejects(attempt(1).run(read), /log unavailable/i);
+  assert.deepEqual(await attempt(2).run(read), { variant: "ineligible", reason: "ci_log_unavailable" });
+});
 
 test("a passing base must belong to the exact job and execution being recorded", async () => {
   const failed = { appId: 1, workflowId: 2, runId: 3, attempt: 1, jobId: 4, checkRunId: 5, suiteId: 6 };
