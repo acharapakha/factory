@@ -12,6 +12,12 @@ import {
 } from "@acharapakha/factory-contracts";
 import { declare } from "./declare.ts";
 
+// Match the operation's notApplied rule. A missing receipt proves nothing.
+export const MAY_HAVE_APPLIED = `(s.receipt->>'applied'='not_applied' and (
+  s.receipt->>'tag' in ('proposed','authorized','denied') or
+  (s.receipt->>'tag' in ('needs_owner','abandoned')
+   and s.receipt->>'cause' in ('retry_budget_spent','absent_past_budget')))) is not true`;
+
 interface Saved {
   operationId: string;
   proposal: EffectProposal;

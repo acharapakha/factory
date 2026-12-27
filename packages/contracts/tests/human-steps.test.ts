@@ -1003,13 +1003,10 @@ const reportSignal = {
   projectId: "proj-1",
   stepId: "hs-1",
   reportId: "rep-1",
-  commandKey: "018f0000-0000-7000-8000-0000000000a1",
-  intentRef: "intent-1",
-  messageId: "msg-1",
 };
 
 // A report may start a check or arrive during one. Neither case proves completion.
-test("reportReceived carries the committed publication keys and identifies one report to judge", () => {
+test("reportReceived identifies one report to judge", () => {
   for (const outcome of ["done", "failed", "unsure"]) {
     const payload = { ...reportSignal, outcome };
     assert.deepEqual(checkSignal("humanDesk.reportReceived.v1", payload), payload);

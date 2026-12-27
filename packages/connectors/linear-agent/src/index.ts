@@ -7,7 +7,7 @@ import type {
   WorkSourceEffectClass,
   WorkSourceEffectDeclaration,
 } from "@acharapakha/factory-ports/work-source";
-import { type AgentSettings, type Arguments, linearAgent } from "./agent.ts";
+import { type AgentSettings, type Arguments, linearAgent, type linearAgentCalls } from "./agent.ts";
 import {
   category,
   decodeMembers,
@@ -29,7 +29,7 @@ import { approved, render } from "./render.ts";
 import { id, type Scope, ticketReader } from "./tickets.ts";
 import { ticketWriter } from "./write.ts";
 
-export type { AgentSettings } from "./agent.ts";
+export { type AgentQuota, type AgentSettings, linearAgentCalls } from "./agent.ts";
 export type { AgentCommand, AgentProcess, AgentReply } from "./process.ts";
 
 export interface LinearAgentOptions extends Scope {
@@ -38,6 +38,8 @@ export interface LinearAgentOptions extends Scope {
   /** Deadline of one agent process. */
   readonly timeoutMs?: number;
   readonly now?: () => number;
+  /** One queue per project, including when a new setup replaces the reader. */
+  readonly calls?: ReturnType<typeof linearAgentCalls>;
   /** Test seam; the default starts the real process. */
   readonly run?: AgentProcess;
 }
@@ -82,7 +84,7 @@ export function linearAgentWorkSource(
   given: LinearAgentOptions,
 ): WorkSource & QueueReader & { dispose(): Promise<void> } {
   // Everything a caller hands in is copied once at the entry, so changing it later changes nothing here.
-  const { now = Date.now, run = runAgentProcess, ...settings } = given;
+  const { now = Date.now, run = runAgentProcess, calls, ...settings } = given;
   const options = structuredClone(settings);
   const { organization, allowedTeamIds } = options;
   if (options.instanceId === "") throw new Error("linearAgentWorkSource: instanceId is empty");
@@ -92,7 +94,7 @@ export function linearAgentWorkSource(
   if (allowedTeamIds.length < 1 || allowedTeamIds.length > 10 || !allowedTeamIds.every((team) => ID.test(team))) {
     throw new Error("linearAgentWorkSource: between 1 and 10 team IDs are needed");
   }
-  const agent = linearAgent(options.agent, options.timeoutMs ?? 60_000, now, run);
+  const agent = linearAgent(options.agent, options.timeoutMs ?? 60_000, now, run, calls);
   const reader = ticketReader(agent, options);
   const writer = ticketWriter(agent, reader);
 

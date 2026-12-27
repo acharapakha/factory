@@ -1,0 +1,19 @@
+{
+  "value": {
+    "projectId": "proj-1",
+    "hostId": "host-1",
+    "profiles": [
+      {
+        "variant": "refused",
+        "profileId": "prof-2",
+        "reason": "check_missing"
+      },
+      {
+        "variant": "refused",
+        "profileId": "prof-2",
+        "reason": "check_missing"
+      }
+    ]
+  },
+  "rejectedBy": "ids-distinct"
+}

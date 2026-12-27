@@ -1,0 +1,12 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:intake:AdmissionDismissal:1
+title: AdmissionDismissal
+$comment: "lifecycle: draft."
+description: End a held intake when the access step cannot unblock it.
+type: object
+additionalProperties: false
+required: [projectId, intakeId, reason]
+properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
+  intakeId: { $ref: "urn:factory:common:Id:1" }
+  reason: { type: string, enum: [access_lost_again, access_step_refused, access_step_cancelled] }

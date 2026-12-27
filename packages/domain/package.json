@@ -16,6 +16,7 @@
     "./releases": "./releases/src/index.ts",
     "./runs": "./runs/src/index.ts",
     "./settings": "./settings/src/index.ts",
+    "./usage": "./usage/src/index.ts",
     "./work": "./work/src/index.ts"
   },
   "scripts": {

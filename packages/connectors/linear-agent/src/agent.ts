@@ -6,10 +6,11 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { within } from "@acharapakha/factory-platform/host-program";
 import { Fault, malformed } from "./fault.ts";
 import { digest, LOADER } from "./gate.ts";
 import { type AgentProcess, agentEnv } from "./process.ts";
-import { answerOf, checkSurroundings, parseEvents, unavailable } from "./stream.ts";
+import { answerOf, checkSurroundings, parseEvents, rejectedUntil, unavailable } from "./stream.ts";
 
 export type ReadTool = "RetrieveEntities" | "ListIssues" | "ListTeamMembers" | "GetCurrentUser";
 export type WriteTool = "CreateIssue" | "UpdateIssue" | "PostComment";
@@ -42,7 +43,75 @@ function settingsJson(name: string, args: Arguments, onceFile: string): string {
   });
 }
 
-export function linearAgent(settings: AgentSettings, timeoutMs: number, now: () => number, run: AgentProcess) {
+export interface AgentQuota {
+  read(): Promise<{ limit: number; outage: number }>;
+  reject(observedAt: number, retryAt: number): Promise<void>;
+}
+
+// A database connection can go silent even when the server enforces a statement timeout.
+async function waitForQuota<T>(work: Promise<T>, signal?: AbortSignal) {
+  const deadline = new AbortController();
+  const timer = setTimeout(() => deadline.abort(), 5_000);
+  try {
+    return await within(work, signal ? AbortSignal.any([signal, deadline.signal]) : deadline.signal);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Share one queue across changes of the project's reader. Check again only when a call reaches the front. */
+export function linearAgentCalls(quota?: AgentQuota) {
+  let tail = Promise.resolve();
+  let local = 0;
+
+  async function ready(previous: Promise<void>, signal: AbortSignal) {
+    try {
+      await within(previous, signal);
+      signal.throwIfAborted();
+      if (!quota) return { limit: 0, outage: 0 };
+      const shared = await waitForQuota(quota.read(), signal);
+      if (Number.isFinite(shared.limit) && Number.isFinite(shared.outage)) return shared;
+    } catch {
+      if (signal.aborted) throw unavailable("the connector is closed");
+    }
+    throw unavailable("the agent's quota could not be read");
+  }
+
+  return {
+    schedule(now: () => number, signal: AbortSignal, work: () => Promise<unknown>) {
+      if (signal.aborted) return Promise.reject(unavailable("the connector is closed"));
+      const task = ready(tail, signal).then(({ limit, outage }) => {
+        if (signal.aborted) throw unavailable("the connector is closed");
+        const at = now();
+        const retryAfterMs = Math.max(local, limit) - at;
+        if (retryAfterMs > 0) throw new Fault({ kind: "rate_limited", retryAfterMs });
+        if (outage > at) throw unavailable("the provider is unavailable");
+        return work();
+      });
+      // A cancelled waiter can finish before its predecessor. The next reader must still wait for both.
+      tail = Promise.allSettled([tail, task]).then(() => {});
+      return task;
+    },
+    async reject(observedAt: number, retryAt: number) {
+      // Keep the pause here if storage fails. Otherwise a confirmed early reset can shorten it.
+      try {
+        if (quota) await waitForQuota(quota.reject(observedAt, retryAt));
+        else local = Math.max(local, retryAt);
+      } catch {
+        local = Math.max(local, retryAt);
+      }
+      throw new Fault({ kind: "rate_limited", retryAfterMs: Math.max(local, retryAt, observedAt) - observedAt });
+    },
+  };
+}
+
+export function linearAgent(
+  settings: AgentSettings,
+  timeoutMs: number,
+  now: () => number,
+  run: AgentProcess,
+  calls = linearAgentCalls(),
+) {
   const controller = new AbortController();
   const pending = new Set<Promise<unknown>>();
   const prefix = `mcp__plugin_${settings.plugin}_${settings.server}__`;
@@ -77,6 +146,7 @@ export function linearAgent(settings: AgentSettings, timeoutMs: number, now: () 
   ];
 
   async function callIn(cwd: string, tool: ReadTool | WriteTool, args: Arguments): Promise<unknown> {
+    if (controller.signal.aborted) throw unavailable("the connector is closed");
     const name = prefix + tool;
     const onceFile = join(cwd, "called");
     const reply = await run({
@@ -96,7 +166,10 @@ export function linearAgent(settings: AgentSettings, timeoutMs: number, now: () 
     if (reply.stopped === "aborted") throw unavailable("the connector is closed");
     const events = parseEvents(reply.stdout);
     const expected = { prefix, serverName, name, args };
-    checkSurroundings(events, expected, now());
+    checkSurroundings(events, expected);
+    const observedAt = now();
+    const retryAt = rejectedUntil(events, observedAt);
+    if (retryAt !== undefined) return calls.reject(observedAt, retryAt);
     if (reply.code !== 0) throw unavailable("the agent did not finish its task");
     const answer = answerOf(events, expected);
     // A read goes before every write, so a Claude Code that does not run the gate never gets to write.
@@ -108,9 +181,11 @@ export function linearAgent(settings: AgentSettings, timeoutMs: number, now: () 
     }
   }
 
-  async function call(tool: ReadTool | WriteTool, args: Arguments): Promise<unknown> {
-    const cwd = await mkdtemp(join(tmpdir(), "linear-agent-"));
-    const task = callIn(cwd, tool, args).finally(() => rm(cwd, { recursive: true, force: true }));
+  function call(tool: ReadTool | WriteTool, args: Arguments): Promise<unknown> {
+    const task = calls.schedule(now, controller.signal, async () => {
+      const cwd = await mkdtemp(join(tmpdir(), "linear-agent-"));
+      return callIn(cwd, tool, args).finally(() => rm(cwd, { recursive: true, force: true }));
+    });
     pending.add(task);
     return task.finally(() => pending.delete(task));
   }

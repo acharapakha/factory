@@ -2,11 +2,12 @@
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { databaseEnv, places, prerequisites } from "./factory.ts";
+import { selected } from "./maintenance.ts";
 
 try {
   if (process.argv.length !== 2) throw new Error("Usage: node deploy/local/check.ts");
-  const at = places();
-  const { stack } = await prerequisites(at, process.env, "update");
+  const { at, env } = selected(places(), process.env);
+  const { stack } = await prerequisites(at, env, "update");
   const migrate = join(import.meta.dirname, "../../apps/migrate/src/main.ts");
   const result = spawnSync(process.execPath, [migrate, "check"], {
     env: databaseEnv(at, stack),

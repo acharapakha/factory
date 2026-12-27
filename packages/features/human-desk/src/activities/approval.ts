@@ -38,17 +38,19 @@ function refuse(reason: string): never {
   throw new ActivityContractError("invalid_request", NAME, [reason]);
 }
 
-const knowsOfNo = (body: object) =>
-  "mark" in body && validateCriticalMark(body.mark) && body.mark.hits.some(({ rule }) => rule === "taken_back");
-
 /** The gate's own record of its assessment, never what the workflow says about it. */
 function reviewOf(body: unknown) {
   if (typeof body !== "object" || body === null) return null;
   if (!("assessment" in body && "bundle" in body && "bindingDigest" in body && "approvalScope" in body)) return null;
   const { assessment, bundle, bindingDigest, approvalScope } = body;
-  return validateGateAssessment(assessment) && validateApprovalEvidenceBundle(bundle) && validateDigest(bindingDigest)
-    ? { assessment, bundle, bindingDigest, approvalScope, knowsOfNo: knowsOfNo(body) }
-    : null;
+  if (!validateGateAssessment(assessment) || !validateApprovalEvidenceBundle(bundle) || !validateDigest(bindingDigest))
+    return null;
+  const hits = "mark" in body && validateCriticalMark(body.mark) ? body.mark.hits : [];
+  const knowsOfNo = hits.some(({ rule }) => rule === "taken_back");
+  const facts = "facts" in body ? body.facts : null;
+  const ownerInput =
+    hits.length && facts && typeof facts === "object" && "ownerInput" in facts ? facts.ownerInput : null;
+  return { assessment, bundle, bindingDigest, approvalScope, knowsOfNo, ownerInput };
 }
 
 /**
@@ -120,6 +122,10 @@ async function request(deps: ApprovalRequestDeps, input: PolicyApprovalRequest):
       approvalPolicy,
       async ({ area, labelCursor }) => {
         const before = await area.replace(itemId, [...earlier.keys()]);
+        // Older assessments could omit received remarks and answers. Delivery can change after assessment.
+        const ownerInput = (await area.ownerInput(itemId)).map(({ runId, sequence, state, ...entry }) => entry);
+        if (ownerInput.length && !isDeepStrictEqual(ownerInput, review.ownerInput))
+          throw new StorageRefusal("late_answer", "the assessment missed owner input");
         // A no that came after the assessment is in no mark, so this approval would forget it.
         const saidNo = before?.tag === "denied" || (before?.tag === "voided" && before.cause === "revoked");
         if (saidNo && !review.knowsOfNo) throw new StorageRefusal("late_answer", "the owner said no meanwhile");

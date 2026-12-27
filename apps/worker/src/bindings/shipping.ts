@@ -74,6 +74,8 @@ interface ForRuns {
   ): Promise<{ readonly headRevision: string; readonly journalId: string } | undefined>;
   /** What a review in this stage is about: the agent's own finished change, before any join with the target branch. */
   reviewed(itemId: string, traversalId: string, read: Reads): ReturnType<AssemblyHost["reviewed"]>;
+  /** The provider of the run that finished the change this stage would review. */
+  writerProvider(itemId: string, traversalId: string, read: Reads): Promise<string | undefined>;
 }
 
 /** Whether a change that the owner sends back from this pass is worked on again. Not every work type has such a way. */
@@ -155,6 +157,7 @@ export function shipping({
         ticket: named,
         ownSources,
         summary,
+        provider: run.provider,
         headRevision,
         baseRevision,
         journalId,
@@ -315,11 +318,15 @@ export function shipping({
       }
       return () => joinChange({ ...joining, projectId, dataRoot, repository }, change, leftOver);
     },
+    async writerProvider(itemId, traversalId, read) {
+      return (await finishedChange(itemId, traversalId, read))?.provider;
+    },
     async reviewed(itemId, traversalId, read) {
       const change = await finishedChange(itemId, traversalId, read);
       if (!change) return undefined;
       const { headRevision, baseRevision, journalId, summary } = change;
       return {
+        writerProvider: change.provider,
         workspace: { repository: repoId, baseRevision: headRevision },
         review: { baseRevision, diffDigest: summary.diffDigest, journalId },
       };
@@ -376,16 +383,6 @@ export function shipping({
         // This version has no validator and no declared scope. The gate names what is missing to the owner.
         validation: { status: "missing" },
         declaredScope: null,
-        steers: !itemId
-          ? { status: "missing" }
-          : {
-              status: "present",
-              steers: (await read.pendingRemarks(itemId)).map((steerId) => ({
-                steerId,
-                citationRef: steerId,
-                state: "open" as const,
-              })),
-            },
         mayReturn: change !== null && workType !== undefined && leadsBack(workType, change.item, traversalId),
         amendments: [],
         justifications: [],
@@ -429,14 +426,19 @@ export function shipping({
       const given = approval ? await read.approval(approval.approvalId) : null;
       const item = itemId ? await read.item(itemId) : null;
       const { snapshot } = await settingsNow(read);
+      // A program may have approved before the gate counted received remarks and answers.
+      const programAllowed =
+        passthrough &&
+        given?.approver?.via !== undefined &&
+        itemId !== undefined &&
+        (await read.ownerInput(itemId)).length === 0;
       return {
         identity: "valid",
         access: "allow",
         policyRevision: String(snapshot.policyVersion),
         // Whoever stops or cancels the item takes the work back.
         revocationClear: item?.status === "running",
-        // Who may decide was checked with the decision. Only the mode can have ended since.
-        approverEligible: approverStillCounts(given?.approver, passthrough),
+        approverEligible: approverStillCounts(given?.approver, programAllowed),
       };
     },
   };

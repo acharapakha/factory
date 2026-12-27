@@ -36,6 +36,7 @@ const MESSAGES = new Map<string, string>([
   ["UNVERIFIED_CLOSING_EVIDENCE", "The closing evidence needs verification."],
   ["rate_limited", "The server is limiting requests."],
   ["client_unconfigured", "Set FACTORY_API_URL to the API address."],
+  ["spend_unavailable", "This factory does not offer a cost report. Update the factory to see estimated costs."],
   ["operation_unavailable", "This operation is unavailable in the selected project."],
   ["receipt_store_unavailable", "The local receipt store is unavailable."],
   ["receipt_mismatch", "The receipt does not match the stored command."],

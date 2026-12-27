@@ -10,9 +10,11 @@ import {
 import { digest } from "@acharapakha/factory-contracts/digest";
 import type { ProjectContext } from "../bindings.ts";
 import * as sql from "../statements/capacity.ts";
+import * as quota from "../statements/quota.ts";
 import { rejectNul, repository } from "./activity.ts";
 import { labelCursor } from "./evidence.ts";
-import { conflict, invalid, superseded } from "./refusal.ts";
+import { conflict, invalid, revoked, stale, superseded } from "./refusal.ts";
+import { runtimeReleaseOf } from "./releases.ts";
 import { assertFence } from "./runs.ts";
 
 export interface CapacityPoolInput {
@@ -29,6 +31,10 @@ export interface AdmitCapacityOptions {
   reservationId: string;
   grantedAt: string;
   hostId?: string;
+  allowance?(
+    account: quota.QuotaAccount | undefined,
+    now: string,
+  ): { block: { retryAt: string } | undefined; trial: boolean };
 }
 
 export async function recordCapacityPool(ctx: ProjectContext, value: CapacityPoolInput) {
@@ -66,7 +72,7 @@ export async function readCapacityPools(ctx: ProjectContext, profileId: string, 
 export async function admitCapacitySlot(
   ctx: ProjectContext,
   value: AdmissionRequest,
-  { reservationId, grantedAt, hostId }: AdmitCapacityOptions,
+  { reservationId, grantedAt, hostId, allowance }: AdmitCapacityOptions,
 ): Promise<SlotDisposition> {
   const request = structuredClone(value);
   rejectNul(request);
@@ -84,7 +90,7 @@ export async function admitCapacitySlot(
   const unavailable = { variant: "unavailable", reason: "no_slot" } as const;
   return repository(ctx).run<SlotDisposition>(async (tx) => {
     // The fence comes before the label lock, as in a run transition.
-    await assertFence(tx, fence);
+    if ((await assertFence(tx, fence)).ended) superseded();
     await labelCursor(tx);
     const [row] = await tx.query(sql.reservation, requestId);
     if (
@@ -116,14 +122,37 @@ export async function admitCapacitySlot(
     if (last?.held) return { ...unavailable, heldBy: [runId] };
     if (last && hostId !== undefined && last.hostId !== hostId) return unavailable;
     const host = last?.hostId ?? hostId ?? null;
+    let trialAccount: { provider: string; providerAccountRef: string } | undefined;
+    if (allowance) {
+      const [manifest] = await tx.query(sql.admissionRuntime, runId, request.assignmentId, profileId);
+      if (!manifest) stale("The run has no current stage selection");
+      const release = await runtimeReleaseOf(tx, manifest);
+      if (release?.revoked) revoked();
+      const profile = release?.manifest.profiles.find((p) => p.profileId === profileId);
+      const [only, ...others] = await tx.query(sql.pools, profileId, host);
+      if (!only || others.length || only.provider !== profile?.provider) invalid("Invalid profile pool");
+      const { provider, providerAccountRef, hostId } = only;
+      const [account] = await tx.query(quota.read, provider, providerAccountRef);
+      const { block, trial } = allowance(account, grantedAt);
+      if (block) return { variant: "binding_exhausted", providerAccountRef, hostId, resetsAt: block.retryAt };
+      if (trial) trialAccount = only;
+    }
     let [pool] = await tx.query(sql.available, profileId, host);
-    if (!pool) {
-      const holders = await tx.query(sql.holders, profileId, host);
-      // A run that was killed after its last stored state never releases its slot itself.
-      for (const { requestId: abandoned, ended } of holders)
-        if (ended) await tx.query(sql.release, abandoned, grantedAt, "run_ended");
-      [pool] = await tx.query(sql.available, profileId, host);
-      if (!pool) return holders.length ? { ...unavailable, heldBy: holders.map((h) => h.runId) } : unavailable;
+    if (!pool || trialAccount) {
+      // Different profiles can use one login. Count all its grants under the same lock as the pool.
+      const holders = await tx.query(
+        sql.holders,
+        profileId,
+        host,
+        trialAccount?.provider ?? null,
+        trialAccount?.providerAccountRef ?? null,
+      );
+      for (const holder of holders)
+        if (holder.ended) await tx.query(sql.release, holder.requestId, grantedAt, "run_ended");
+      const heldBy = holders.filter((h) => !h.ended).map((h) => h.runId);
+      if (trialAccount && heldBy.length) return { ...unavailable, heldBy };
+      if (!pool) [pool] = await tx.query(sql.available, profileId, host);
+      if (!pool) return heldBy.length ? { ...unavailable, heldBy } : unavailable;
     }
     if (!(await tx.query(sql.grantSlot, requestId, reservationId, pool.poolId, grantedAt))[0]) conflict();
     return { variant: "granted", reservationIds: [reservationId], generation: fence.generation, hostId: pool.hostId };

@@ -29,7 +29,7 @@ import {
   validateSessionAssembly,
 } from "@acharapakha/factory-contracts";
 import { digest, digestBytes } from "@acharapakha/factory-contracts/digest";
-import { SERVED_TOOLS, serviceIdentities } from "@acharapakha/factory-features/projects/api";
+import { machineDefaults, SERVED_TOOLS, serviceIdentities } from "@acharapakha/factory-features/projects/api";
 import { promotionActivities } from "@acharapakha/factory-features/promotion/activities";
 import { schedulingActivities } from "@acharapakha/factory-features/scheduling/activities";
 import { type AssemblyHost, recordAssembly } from "@acharapakha/factory-features/session/activities";
@@ -652,6 +652,88 @@ test("setup refuses other logins, closed identities, changed files and loosened 
   await operator.query("delete from public.project_grants where principal_id=sha256('other')");
 });
 
+// A new reader must see the worker's pause, and a delayed refusal must not undo a confirmed early reset.
+test("the tracker and worker share a pause across new readers and early resets", async () => {
+  const { projectId, file, run } = project("quota");
+  withTracker(file, "linear:agent:0b1c:example");
+  await run();
+  const plugin = join(root, "tickets");
+  mkdirSync(join(plugin, ".claude-plugin"), { recursive: true });
+  writeFileSync(join(plugin, ".claude-plugin/plugin.json"), '{"name":"tickets"}');
+  writeFileSync(join(plugin, ".mcp.json"), '{"mcpServers":{"linear":{"url":"https://mcp.linear.app/mcp"}}}');
+  const executable = join(plugin, "stand-in");
+  const calls = join(plugin, "calls");
+  writeFileSync(
+    executable,
+    `#!/bin/sh
+echo call >> "${calls}"
+echo '{"type":"rate_limit_event","rate_limit_info":{"status":"rejected"}}'
+exit 1
+`,
+    { mode: 0o755 },
+  );
+  const code = `
+    import assert from "node:assert/strict";
+    import { serviceIdentities } from "@acharapakha/factory-features/projects/api";
+    import { openRepositories, readQuotaAccount, recordQuotaActivity } from "@acharapakha/factory-platform-db";
+    import { linearTracker, projectSource } from "./src/bindings/project-source.ts";
+    import { ticketBindings } from "./src/bindings/tickets.ts";
+    import { trackerQuota } from "./src/bindings/tracker-quota.ts";
+    const projectId = process.argv[1];
+    const { FACTORY_APP_PASSWORD, POSTGRES_PORT, PGDATABASE } = process.env;
+    const db = openRepositories({
+      host: "127.0.0.1", port: Number(POSTGRES_PORT), database: PGDATABASE, max: 2,
+      password: { revealText: () => FACTORY_APP_PASSWORD }, ready: { open: true },
+    });
+    const worker = serviceIdentities("local").worker;
+    const scope = await db.resolveScope(worker, projectId);
+    assert.ok(scope.ok);
+    const account = { provider: "claude", providerAccountRef: "host-login" };
+    const quota = trackerQuota(async () => scope.value);
+    const stored = () => readQuotaAccount(scope.value, account);
+    async function ask(reason = "rate_limited") {
+      const source = await projectSource(linearTracker(process.env), db, process.env);
+      const queue = new Map(ticketBindings(db, source)).get("GetTicketQueue");
+      const result = await queue(worker, { refresh: "now" }, { projectId });
+      assert.equal(result.failure?.reason, reason);
+    }
+    const now = Date.now();
+    const at = (ms) => new Date(now + ms).toISOString();
+    const poll = {
+      ...account, observedAt: at(-1), origin: "rpc", variant: "observed", evidenceRef: "poll",
+      measurementQuality: "reported", windows: [{ kind: "5h", unit: "percent", remaining: 80, limitReached: false }],
+    };
+    const record = (effectSeq, write) => recordQuotaActivity(scope.value,
+      { workflowId: "worker", operation: "quota", input: {}, effectSeq }, async ({ area }) => ({ result: await write(area) }));
+    await record(1, area => area.observe({
+      ...poll, observedAt: at(-300_000), evidenceRef: "empty",
+      windows: [{ kind: "5h", unit: "percent", remaining: 0, limitReached: true }],
+    }));
+    await record(2, area => area.retry(account, "outage", () => ({
+      observedAt: at(-240_000), retryAt: at(-210_000), consecutiveFailures: 1,
+    })));
+    assert.deepEqual(await quota.read(), { limit: now - 270_000, outage: now - 210_000 });
+    await quota.reject(now - 180_000, now + 60_000);
+    await quota.reject(now - 150_000, now + 10_000);
+    assert.equal((await stored()).limit.retryAt, at(60_000));
+    await ask();
+    await record(3, area => area.observe(poll, () => true));
+    await quota.reject(now - 1000, now + 120_000);
+    assert.equal((await stored()).limit.retryAt, at(-1));
+    await ask();
+    const { limit } = await stored();
+    assert.equal(Date.parse(limit.retryAt) - Date.parse(limit.observedAt), 30_000);
+    await ask();
+    await db.close();
+  `;
+  execFileSync(process.execPath, ["--input-type=module", "--eval", code, projectId], {
+    cwd: new URL("../", import.meta.url),
+    env: { ...environment(), FACTORY_CLAUDE_PROGRAM: executable, FACTORY_LINEAR_PLUGIN: plugin },
+    timeout: 30_000,
+  });
+  assert.equal(readFileSync(calls, "utf8"), "call\n");
+});
+
 // A wrong organization or team would show only when the first ticket is started, and then the file was fixed for ever.
 test("the tracker is asked before the project opens, and a typo can be repaired until a ticket was started", async () => {
   const { projectId, file, write, run, refused } = project("tracked");
@@ -777,7 +859,9 @@ async function pauseStart(t: TestContext, caller: ClientPrincipal, projectId: Pr
     });
     const { reader } = await itemSource(projectId);
     let reads = 0;
+    let closed = 0;
     const source = await projectSource(({ connectorInstanceId, allowedTeamIds: [teamId] }) => ({
+      async dispose() { closed++; },
       async getIssue(ref) {
         if (reads++ === 0) {
           console.log("reading");
@@ -789,7 +873,7 @@ async function pauseStart(t: TestContext, caller: ClientPrincipal, projectId: Pr
         const own = { teamId, state: { ...state, teamId }, authorship: { ...authorship, connectorInstanceId } };
         return { ok: true, value: { ...value, ...own } };
       },
-    }));
+    }), db, { FACTORY_INSTANCE_ID: "local" });
     const submit = new Map(intakeBindings({ db, servingBuild: "test", source })).get("SubmitIntake");
     const start = (commandId) =>
       submit(
@@ -797,7 +881,7 @@ async function pauseStart(t: TestContext, caller: ClientPrincipal, projectId: Pr
         { commandId, schemaId: "urn:factory:intake:SubmitIntake:1", payload: { ticketRef: "EX-1" } },
         { projectId },
       );
-    console.log(JSON.stringify([await start("early"), await start("again"), reads]));
+    console.log(JSON.stringify([await start("early"), await start("again"), reads, closed]));
     await db.close();
   `;
   const input = JSON.stringify({ caller, projectId });
@@ -820,7 +904,7 @@ async function pauseStart(t: TestContext, caller: ClientPrincipal, projectId: Pr
   return async () => {
     child.stdin.end();
     assert.equal((await closed)[0], 0);
-    return JSON.parse(output.slice("reading\n".length)) as [CommandReceipt, CommandReceipt, number];
+    return JSON.parse(output.slice("reading\n".length)) as [CommandReceipt, CommandReceipt, number, number];
   };
 }
 
@@ -836,7 +920,8 @@ test("a start is refused when the project gets another file while its ticket is 
   write("project.parallelism.max_sessions: 2", "ticket_with_review");
   withTracker(file, reference);
   await run();
-  const [early, again] = await finish();
+  const [early, again, , closed] = await finish();
+  assert.equal(closed, 1);
   assert.deepEqual(early.decline?.recovery, { variant: "ref", recoveryRef: "project_changed" });
   assert.equal(again.disposition, "applied");
 });
@@ -918,17 +1003,10 @@ test("a run of the small ticket type is admitted, gets its profile and is assemb
   assert.ok(ticket);
   const at = new Date().toISOString();
   const labels = { sensitive: false, untrusted: false, sSources: [], uSources: [] };
-  const disabled = { adapter: "disabled", image: "disabled" };
-  const defaults = {
-    host: {
-      providers: { claude: disabled, codex: disabled, agy: disabled },
-      capabilities: [],
-      artifactsRoot: join(data, "artifacts"),
-      localDecisionEndpoint: "http://localhost",
-      localDecisionModel: "none",
-    },
-    pack: { common, presets },
-  };
+  const defaults = machineDefaults(
+    { image: environment().FACTORY_SANDBOX_IMAGE, dataRoot: data, codex: false },
+    { common, presets },
+  );
   // As the worker does it: a service can't open the reserved project that holds the owner's settings.
   const settings = { context, machineId: "mac", workTypes: [ticket], defaults };
   const snapshot: AssemblyHost["snapshot"] = (identity, request) => takeSnapshot(settings, identity, request);
@@ -936,7 +1014,12 @@ test("a run of the small ticket type is admitted, gets its profile and is assemb
   const itemId = "item";
   assert.ok(validateItemId(itemId));
   const promotion = promotionActivities({ context, workTypes: [{ packId: "ticket", entry: ticket }], snapshot });
-  const scheduling = schedulingActivities({ context, hostId: "mac" });
+  const scheduling = schedulingActivities({
+    context,
+    hostId: "mac",
+    packs: { roles, workTypes, digests },
+    writerProvider: async () => undefined,
+  });
   const workType = ticket.definition.typeId;
   const manifest = await promotion["releases.resolveItemManifest.v1"]({
     projectId,
@@ -989,6 +1072,14 @@ test("a run of the small ticket type is admitted, gets its profile and is assemb
     testRunRules,
   );
   const { assignmentId } = aLogicalTurn();
+  const resolved = await promotion["releases.resolveRuntime.v1"]({
+    ...stage,
+    itemManifestRef: manifest.manifestId,
+    workflowId: `run/${runId}`,
+    effectSeq: 1,
+    trigger: { variant: "provision_session", assignmentId, sessionId: "session" },
+  });
+  assert.deepEqual(resolved, runtime);
   const { runtimeManifestRef, selectionRevision } = runtime;
   const choice = await scheduling["scheduling.chooseProfile.v1"]({
     ...stage,

@@ -1,0 +1,17 @@
+id: humanDesk.progressStep.v1
+kind: activity
+execution: control
+owner: human-desk
+callers:
+  - humanDesk.HumanStepWorkflow
+input: urn:factory:human-desk:StepProgress:1
+output: urn:factory:tools:HumanStepRef:1
+identity: workflowEffectSeq
+authority: workflowControl
+evidence: []
+failures:
+  - invalid_request
+  - access_denied
+  - IDEMPOTENCY_CONFLICT
+lifecycle: draft
+version: 1.0.0

@@ -2,6 +2,7 @@ import { isAbsolute, join } from "node:path";
 import { fsArtifactStore } from "@acharapakha/factory-connectors/artifacts-fs";
 import type { Digest, ProjectId } from "@acharapakha/factory-contracts";
 import type { HostQuestions } from "@acharapakha/factory-features/session/api";
+import { admissionBindings } from "./admission.ts";
 import { approvalBindings } from "./approvals.ts";
 import type { VisibleProjects } from "./capabilities.ts";
 import { commandBindings } from "./commands.ts";
@@ -11,9 +12,11 @@ import { logins } from "./logins.ts";
 import { programReach } from "./program-reach.ts";
 import { type OpenTracker, projectSource } from "./project-source.ts";
 import { resultBindings } from "./result.ts";
+import { parseRunnerProjects } from "./runner.ts";
 import { openChecks } from "./scan.ts";
 import { spendBindings } from "./spend.ts";
 import { readApprovalCode } from "./step-up.ts";
+import { stepBindings } from "./steps.ts";
 import { talkBindings } from "./talk.ts";
 import { ticketBindings } from "./tickets.ts";
 import { workBindings } from "./work.ts";
@@ -34,6 +37,7 @@ export async function openItems(
   const owner = await logins.owner().catch(() => {
     throw new StartError("The logins in FACTORY_LOGIN_ROOT can't be read");
   });
+  const projects = new Set<string>(parseRunnerProjects(env.FACTORY_PROJECTS));
   const data = env.FACTORY_DATA_ROOT;
   if (data !== undefined && !isAbsolute(data)) throw new StartError("FACTORY_DATA_ROOT must be an absolute folder.");
   const checks = await openChecks(env, login.password);
@@ -42,23 +46,42 @@ export async function openItems(
     passed.set(projectId, new Set(pins));
     return true;
   };
-  const source = await projectSource(tracker);
-  const { db, close } = await openDatabase(login, 8);
+  const { db: database, close } = await openDatabase(login, 8);
+  // An update drains the listed projects. A grant elsewhere must never let a start bypass it.
+  const db: Pick<typeof database, "resolveScope" | "listProjects"> = {
+    async resolveScope(caller, ref, sponsor) {
+      if (!projects.has(ref)) return { ok: false, error: "not_found" };
+      return database.resolveScope(caller, ref, sponsor);
+    },
+    async listProjects(caller) {
+      return (await database.listProjects(caller)).filter((id) => projects.has(id));
+    },
+  };
+  const source = await projectSource(tracker, db, env).catch(async (error: unknown) => {
+    await close();
+    throw error;
+  });
   // Only approvals and a program's own receipts go through this.
   const approving = programReach(db, owner, passthrough);
   const files = data === undefined ? undefined : fsArtifactStore({ root: join(data, "artifacts") });
   const bindings = [
+    ...admissionBindings(db, servingBuild),
     ...resultBindings(db, files),
     ...intakeBindings({ db, servingBuild, source, passed }),
     ...workBindings(db, servingBuild),
     ...talkBindings(db, servingBuild),
     ...spendBindings(db),
+    ...stepBindings(db, servingBuild),
     ...commandBindings(approving),
     ...ticketBindings(db, source),
     // Before the first login there is nobody who could approve.
     ...(owner
       ? approvalBindings({
-          repositories: approving,
+          repositories: {
+            // Approvals check installation ownership separately from the grant on the served project.
+            resolveScope: (caller, ref) =>
+              ref === "_instance" ? database.resolveScope(caller, ref) : approving.resolveScope(caller, ref),
+          },
           owner,
           approvalCode,
           passthrough: passthrough !== undefined,

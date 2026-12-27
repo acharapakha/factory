@@ -251,6 +251,9 @@ export const REASONS = new Map<string, string>([
     "The factory could not find a workflow or part of its history. The item stays open. Check the original server and namespace and restore missing data if possible. Its workflows may still run and publish changes.",
   ],
   // Why a start was refused.
+  ["access_lost_again", "The repository became unreadable again. Check the GitHub login before starting again."],
+  ["access_step_refused", "The factory could not prepare the GitHub instructions. Check the project setup."],
+  ["access_step_cancelled", "The wait for GitHub read access was cancelled."],
   ["ticket_changed", "The ticket has changed since you saw it. Nothing was started."],
   ["source_update_failed", "The repository could not be updated, so the work had no current state to start from."],
   ["ticket_not_stored", "The text of the ticket could not be stored. Check the factory's file folder."],
@@ -265,6 +268,10 @@ export const REASONS = new Map<string, string>([
   ["project_not_set_up", "This project is not set up for tickets."],
   ["closed_ticket", "The ticket is closed or archived."],
   ["outside_project", "The ticket belongs to a team outside this project."],
+  [
+    "admission_draining",
+    "New starts are closed while this project drains. Existing work continues. Try again when starts reopen.",
+  ],
   ["not_found", "The tracker has no such ticket."],
   ["ticket_too_large", "The ticket and its comments are too long."],
   [

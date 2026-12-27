@@ -83,6 +83,10 @@ export const ACTIVITY_VALIDATORS: Readonly<Record<ActivityName, ActivityValidato
     validateInput: (v) => contractErrors(["urn:factory:human-desk:OpenStepRequest:1"], v),
     validateOutput: (v) => contractResultErrors(["urn:factory:human-desk:OpenStepResult:1"], v),
   },
+  "humanDesk.progressStep.v1": {
+    validateInput: (v) => contractErrors(["urn:factory:human-desk:StepProgress:1"], v),
+    validateOutput: (v) => contractResultErrors(["urn:factory:tools:HumanStepRef:1"], v),
+  },
   "humanDesk.recordReport.v1": {
     validateInput: (v) => contractErrors(["urn:factory:human-desk:RecordReportRequest:1"], v),
     validateOutput: (v) => contractResultErrors(["urn:factory:human-desk:RecordReportReceipt:1"], v),
@@ -103,6 +107,10 @@ export const ACTIVITY_VALIDATORS: Readonly<Record<ActivityName, ActivityValidato
   "intake.admitLinked.v1": {
     validateInput: (v) => contractErrors(["urn:factory:intake:LinkedIntakeRequest:1"], v),
     validateOutput: (v) => contractResultErrors(["urn:factory:intake:AdmissionResult:1"], v),
+  },
+  "intake.dismissAdmission.v1": {
+    validateInput: (v) => contractErrors(["urn:factory:intake:AdmissionDismissal:1"], v),
+    validateOutput: (v) => contractResultErrors(["urn:factory:intake:AdmissionAssessment:1"], v),
   },
   "intake.prepareAdmission.v1": {
     validateInput: (v) => contractErrors(["urn:factory:intake:IntakeRef:1"], v),
@@ -333,6 +341,10 @@ export const ACTIVITY_VALIDATORS: Readonly<Record<ActivityName, ActivityValidato
     validateInput: (v) => contractErrors(["urn:factory:session:TeardownRequest:1"], v),
     validateOutput: (v) => contractResultErrors(["urn:factory:session:TeardownResult:1"], v),
   },
+  "session.workerStatus.v1": {
+    validateInput: (v) => contractErrors(["urn:factory:session:WorkerStatusRequest:1"], v),
+    validateOutput: (v) => contractResultErrors(["urn:factory:session:WorkerStatus:1"], v),
+  },
   "settings.recordItemExtension.v1": {
     validateInput: (v) => contractErrors(["urn:factory:settings:ItemExtensionRequest:1"], v),
     validateOutput: (v) => contractResultErrors(["urn:factory:settings:ItemExtensionReceipt:1"], v),
@@ -348,5 +360,9 @@ export const ACTIVITY_VALIDATORS: Readonly<Record<ActivityName, ActivityValidato
   "usage.quotaState.v1": {
     validateInput: (v) => contractErrors(["urn:factory:usage:QuotaQuery:1"], v),
     validateOutput: (v) => contractResultErrors(["urn:factory:usage:QuotaState:1"], v),
+  },
+  "usage.recordQuotaTurn.v1": {
+    validateInput: (v) => contractErrors(["urn:factory:usage:QuotaTurn:1"], v),
+    validateOutput: (v) => contractResultErrors(["urn:factory:usage:ObservationDisposition:1"], v),
   },
 };

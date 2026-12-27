@@ -1,0 +1,10 @@
+{
+  "value": {
+    "projectId": "proj-1",
+    "mode": "manual",
+    "maxOpen": 1,
+    "revision": 1,
+    "draining": true,
+    "activeItemIds": ["item-one"]
+  }
+}

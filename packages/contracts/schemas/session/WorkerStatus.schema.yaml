@@ -1,0 +1,50 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:session:WorkerStatus:1
+title: WorkerStatus
+$comment: "lifecycle: draft."
+description: >-
+  One answer per configured profile. Ready pins still match the isolation check. Scheduling compares
+  them with the selected release and the host checks again at launch.
+type: object
+additionalProperties: false
+required: [projectId, hostId, profiles]
+properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
+  hostId: { $ref: "urn:factory:common:Id:1" }
+  profiles:
+    type: array
+    items:
+      type: object
+      discriminator: { propertyName: variant }
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required:
+            [
+              variant,
+              profileId,
+              provider,
+              providerAccountRef,
+              pollQuota,
+              adapterVersion,
+              cliVersion,
+              cliDigest,
+              configDigest,
+            ]
+          properties:
+            variant: { const: ready }
+            profileId: { $ref: "urn:factory:common:Id:1" }
+            provider: { type: string, pattern: "^[a-z][a-z0-9_-]{0,63}$" }
+            providerAccountRef: { $ref: "urn:factory:common:Id:1" }
+            pollQuota: { type: boolean }
+            adapterVersion: { $ref: "urn:factory:common:Id:1" }
+            cliVersion: { $ref: "urn:factory:common:Id:1" }
+            cliDigest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: bytes }
+            configDigest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: canonical }
+        - type: object
+          additionalProperties: false
+          required: [variant, profileId, reason]
+          properties:
+            variant: { const: refused }
+            profileId: { $ref: "urn:factory:common:Id:1" }
+            reason: { type: string, enum: [check_missing, program_changed, program_unavailable] }

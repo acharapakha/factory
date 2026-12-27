@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { fsArtifactStore } from "@acharapakha/factory-connectors/artifacts-fs";
-import type { githubCodeHost } from "@acharapakha/factory-connectors/github";
+import { type githubCodeHost, githubReadGuide } from "@acharapakha/factory-connectors/github";
 import { err, ok } from "@acharapakha/factory-contracts/kernel";
 import type { BrokerDependencies } from "@acharapakha/factory-features/broker/activities";
 import {
@@ -17,6 +17,7 @@ import {
   readCapacityPools,
   readProjectSetup,
   readRuntimeRelease,
+  type StoredSetup,
 } from "@acharapakha/factory-platform-db";
 import type { CodeHost } from "@acharapakha/factory-ports/code-host";
 import { calledActivities, controlActivities } from "./activities.ts";
@@ -40,6 +41,19 @@ export interface Outside {
 /** The open tickets need another build. The rest of the factory goes on without this worker. */
 export class OtherBuild extends Error {}
 
+export function stepReader(place: Place, repoId: string, stored: Pick<StoredSetup, "digest" | "snapshot">) {
+  const guide = githubReadGuide(place);
+  return (
+    guide &&
+    stored.snapshot && {
+      ...guide,
+      repoId,
+      setupDigest: stored.digest,
+      reminders: stored.snapshot.values["human_step.remind_schedule"],
+    }
+  );
+}
+
 /** The project as it was set up, or why this worker can't serve it. */
 async function readSetup(context: ProjectContext, { projectId, hostId, buildId }: WorkerConfig) {
   const [stored, release] = await Promise.all([readProjectSetup(context), readRuntimeRelease(context)]);
@@ -58,8 +72,10 @@ async function readSetup(context: ProjectContext, { projectId, hostId, buildId }
   const place = repo && githubRepository(repo);
   if (!repo || !place || others.length > 0) throw new Error(`Project ${projectId} must name one repository on GitHub`);
   const providers = release.manifest.profiles.map(({ provider }) => provider);
+  const reader = stepReader(place, repo.repoId, stored);
   const codex = stored.snapshot?.values["machine.providers.codex"].adapter === "codex";
   return {
+    reader,
     repoId: repo.repoId,
     baseRef: repo.baseRef,
     connectorInstanceId: repo.codeHostInstanceId,
@@ -91,14 +107,16 @@ export async function serve(config: WorkerConfig, report: (line: string) => void
     const scanner = await openScanner({ binaryPath: config.scanner });
     if (!scanner.ok) throw new Error(`The scanner is not available: ${scanner.error.kind}`);
     const { hostname, account, repo } = place;
-    const host = outside
-      ? outside.codeHost(place)
-      : workerGitHub(
-          { gh: { hostname, account, allowedRepos: [repo] } },
-          scanner.value,
-          config.accountFile,
-          repository.providers,
-        );
+    const openHost = () =>
+      outside
+        ? outside.codeHost(place)
+        : workerGitHub(
+            { gh: { hostname, account, allowedRepos: [repo] } },
+            scanner.value,
+            config.accountFile,
+            repository.providers,
+          );
+    const host = openHost();
     closing.push(async () => host.dispose?.());
     const packs = await loadPacks();
     const activities = controlActivities({
@@ -108,6 +126,7 @@ export async function serve(config: WorkerConfig, report: (line: string) => void
       machineId: hostId,
       dataRoot,
       repository,
+      reader: repository.reader,
       service: actor,
       criticalPaths,
       passthrough,
@@ -120,7 +139,11 @@ export async function serve(config: WorkerConfig, report: (line: string) => void
       host,
       async updateSource() {
         const path = repositoryPath(dataRoot, projectId, repoId);
-        const copied = await host.mirrorRepository({ repo: place.repo, branch: baseRef, path });
+        // The mirror checks read access itself. Reopen the login even after a successful check.
+        const source = openHost();
+        const copied = await source
+          .mirrorRepository({ repo: place.repo, branch: baseRef, path })
+          .finally(() => source.dispose?.());
         if (copied.ok) return ok({ repository: repoId, baseRevision: copied.value.revision });
         const { kind } = copied.error;
         // GitHub may answer again. Everything else needs a person.

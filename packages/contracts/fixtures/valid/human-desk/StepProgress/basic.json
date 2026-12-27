@@ -1,0 +1,10 @@
+{
+  "value": {
+    "scope": { "projectId": "proj-1" },
+    "stepId": "hs-1",
+    "workflowId": "hs/hs-1",
+    "effectSeq": 1,
+    "state": "verifying",
+    "nextCheckAt": "2026-01-01T10:00:00.000Z"
+  }
+}

@@ -107,7 +107,9 @@ test("the host sends what a turn used as numbers alone", async (t) => {
     },
   });
   assert.equal(await live.used(used), true);
-  assert.deepEqual(got, [used]);
+  const split = { ...used, cacheWriteTokens: used.newInputTokens };
+  assert.equal(await live.used(split), true);
+  assert.deepEqual(got, [used, split]);
 });
 
 test("in-flight usage gets the same timeout as other live answers and retries on the same host", {
@@ -117,9 +119,7 @@ test("in-flight usage gets the same timeout as other live answers and retries on
   t.after(() => pending.resolve(true));
   const { url, asked } = await open(t, { used: () => pending.promise });
   const f = fixtureHost(t);
-  const failure = Promise.withResolvers<string>();
   f.options.used = liveAnswers({ url, key, timeoutMs: 200 }).used;
-  f.options.report = failure.resolve;
   f.state.turn = async function* () {
     yield { type: "session.started", nativeSessionId: "native", cliVersion: f.pins.cliVersion };
     yield { type: "usage", inputTokens: 10, cachedTokens: 7, outputTokens: 2, quality: "exact" };
@@ -128,7 +128,7 @@ test("in-flight usage gets the same timeout as other live answers and retries on
   const host = await f.open();
   await host.ready();
   assert.equal((await host.run(execution)).variant, "completed");
-  assert.equal(await failure.promise, "usage_store_failed");
+  assert.deepEqual(f.errors, ["usage_store_failed"]);
   assert.deepEqual(asked, ["used"]);
   pending.resolve(true);
   await host.retryUsage();
@@ -145,6 +145,8 @@ test("usage rejects counts past the storage limit and distinguishes permanent re
     },
   });
   assert.equal(await live.used({ ...used, outputTokens: 1e10 }), true);
+  for (const cacheWriteTokens of [-1, 0.5, used.newInputTokens + 1])
+    await assert.rejects(live.used({ ...used, cacheWriteTokens }), Refusal);
   await assert.rejects(live.used({ ...used, outputTokens: 1e10 + 1 }), Refusal);
   assert.deepEqual(asked, ["used"]);
   for (const turn of [2, 3]) await assert.rejects(live.used({ ...used, turn }), Refusal);

@@ -135,6 +135,27 @@ const ACTIVITY_PAIR_CHECKS: {
       : ["checkpointId: the observations belong to another"],
   "session.abandonTurn.v1": (input, output) =>
     sameTurn(input.logicalTurn, output.logicalTurn) ? [] : ["logicalTurn: abandoned another"],
+  "scheduling.chooseProfile.v1": (input, output) => {
+    if (output.variant !== "selected") return [];
+    if (input.profileId !== undefined && (input.profileId !== output.profileId || input.provider !== output.provider))
+      return ["profileId: changed the requested profile or provider"];
+    if (
+      input.workerStatus &&
+      !input.workerStatus.profiles.some(
+        (p) =>
+          p.variant === "ready" &&
+          p.profileId === output.profileId &&
+          p.provider === output.provider &&
+          p.providerAccountRef === output.providerAccountRef,
+      )
+    )
+      return ["workerStatus: the selected profile and account were not ready"];
+    return [];
+  },
+  "session.workerStatus.v1": (input, output) =>
+    input.projectId === output.projectId && input.hostId === output.hostId
+      ? []
+      : ["hostId: status belongs to another host or project"],
   "session.pollQuota.v1": (input, output) =>
     input.provider === output.provider && input.providerAccountRef === output.providerAccountRef
       ? []
@@ -172,7 +193,8 @@ const ACTIVITY_PAIR_CHECKS: {
 };
 
 /** Failure codes raised by implementActivity at the activity boundary. */
-export type ActivityContractErrorCode = "invalid_request" | "contract_violation";
+export type ActivityContractErrorCode =
+  "invalid_request" | "contract_violation" | "UNVERIFIED_CLOSING_EVIDENCE" | "IDEMPOTENCY_CONFLICT";
 
 /**
  * Typed non-retryable error thrown when an activity receives an invalid input (`invalid_request`)

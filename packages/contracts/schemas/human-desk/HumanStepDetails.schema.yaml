@@ -1,0 +1,18 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:human-desk:HumanStepDetails:1
+title: HumanStepDetails
+$comment: "lifecycle: draft."
+description: The assignee's view and its revision and latest notice, read together.
+type: object
+additionalProperties: false
+required: [view, revision]
+properties:
+  view: { $ref: "urn:factory:human-desk:HumanStepView:1" }
+  revision: { $ref: "urn:factory:common:Id:1" }
+  latestNotice:
+    type: object
+    additionalProperties: false
+    required: [notice, sentAt]
+    properties:
+      notice: { type: string, enum: [instructions, reminder, diagnosis, verification_delayed, outcome] }
+      sentAt: { $ref: "urn:factory:common:Instant:1" }

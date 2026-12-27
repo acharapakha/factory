@@ -345,7 +345,8 @@ test("the transition fact preserves its scoped request and projection change", a
     if (sql.includes("feed_heads")) return [{ position: "2" }];
     if (sql.includes("activity_results")) return [{}];
     if (sql.includes("items_projection") || sql.includes("fact_feed")) return [];
-    if (sql.includes("public.intakes") || sql.includes("item_manifests")) return [];
+    if (sql.includes("public.intakes") || sql.includes("item_manifests") || sql.includes("public.human_steps"))
+      return [];
     throw new Error("unexpected query");
   });
   const itemId = "one";
@@ -418,6 +419,9 @@ const dispatch = {
   contract: "urn:factory:human-desk:HumanStepCancelledSignal:1",
   payload: { projectId, stepId: "step", reason: "owner_cancelled" },
 };
+/** Every query succeeds, but no stored step has settled the signal. */
+const answer = (sql: string, row: object) =>
+  sql.includes("with due") ? [row] : sql.includes("public.human_steps") ? [] : [{}];
 const targets: RelayTargets = {
   async check() {
     return "absent";
@@ -474,7 +478,7 @@ test("relay timeout aborts wake, check and dispatch and prevents a late resend",
 // A permanent refusal and an exhausted retry window need distinct operator outcomes.
 test("failed wake and expired dispatch stop polling with safe reasons", async (t) => {
   let row = wake;
-  const ctx = await session(t, (sql) => (sql.includes("with due") ? [row] : [{}]));
+  const ctx = await session(t, (sql) => answer(sql, row));
   const denied = await relayOnce(ctx, {
     ...targets,
     async publishWake() {
@@ -516,7 +520,7 @@ test("ended intake uses only evidence for its own row and exposes rejection on f
       },
     },
   };
-  const ctx = await session(t, (sql) => (sql.includes("with due") ? [row] : [{}]));
+  const ctx = await session(t, (sql) => answer(sql, row));
   for (const attempt of [1, 2]) {
     row.attempt_count = attempt;
     const rejected = await relayOnce(ctx, targets);
@@ -629,7 +633,7 @@ test("idle pollers resume dispatch while wakes wait and drain on abort", { timeo
 // A known refusal must not share the code of an exhausted transport failure.
 test("permanent dispatch errors stop at once and uncertain lookups expire without resending", async (t) => {
   let row = dispatch;
-  const ctx = await session(t, (sql) => (sql.includes("with due") ? [row] : [{}]));
+  const ctx = await session(t, (sql) => answer(sql, row));
   const refused = await relayOnce(ctx, {
     ...targets,
     async dispatch() {
@@ -692,6 +696,7 @@ type Stored = { run_id: string; unfinished?: boolean };
 function lostItem(t: TestContext) {
   const state = {
     status: "running",
+    step: false,
     reason: undefined as string | undefined,
     runs: [] as Stored[],
     /** What the finishing transaction finds. */
@@ -746,6 +751,7 @@ function lostItem(t: TestContext) {
             preconditions: { reason: state.reason },
           },
         ];
+      if (sql.includes("from public.human_steps")) return state.step ? [{ step_id: "waiting" }] : [];
       if (sql.includes("for no key update")) {
         if (state.locked === "item") throw busy();
         return [{}];
@@ -863,7 +869,8 @@ function lostItem(t: TestContext) {
       ...targets,
       dispatch: async () => answer,
       async inspect(target) {
-        const found = presence[target.kind === "run" ? target.runId : target.itemId];
+        const found =
+          presence[target.kind === "run" ? target.runId : target.kind === "human_step" ? target.stepId : target.itemId];
         if (!found) throw new Error("offline");
         return found;
       },
@@ -972,6 +979,7 @@ test("an item stays open while its end or the end of one of its runs is not conf
   for (const [name, presence, change] of [
     ["the server can't be asked", {}, {}],
     ["the item works", { "item-1": open }, {}],
+    ["the admission child works", { "item-1": closed(), waiting: open }, { step: true }],
     ["a stored run works", { "item-1": closed(), "run-1": open }, { runs: [{ run_id: "run-1" }] }],
     ["a run that is in no table works", { "item-1": closed("run-1"), "run-1": open }, {}],
     [

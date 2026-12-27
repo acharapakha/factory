@@ -22,6 +22,7 @@ import type {
 import { readCandidates } from "./queue.ts";
 
 export { readQueue, withQueueWork } from "./queue.ts";
+export { observeTrackerUpdate, type TrackerObservation, trackerUpdates } from "./status.ts";
 
 interface Scope {
   projectId: ProjectId;
@@ -35,6 +36,7 @@ interface Ticket {
   id: string;
   identifier: string;
   teamId: string;
+  stateId: string;
   objective: { text: string; labels: Labels };
   revision: Digest;
   text: { title: string; description: string; comments: string[] };
@@ -63,6 +65,7 @@ export async function readTicket(reader: Pick<WorkSource, "getIssue">, scope: Sc
   if (issue.identifier !== identifier) return err("identifier_mismatch");
   const { id, teamId, state } = issue;
   if (!allowedTeamIds.includes(teamId) || state.teamId !== teamId) return err("outside_project");
+  if (!validateId(state.id)) return err("invalid_source");
   if (issue.archived || !["triage", "backlog", "unstarted", "started"].includes(state.category))
     return err("closed_ticket");
   const matches = (e: ObjectAuthorshipEvidence, kind: "issue" | "comment", objectId: string, revision: string) =>
@@ -115,6 +118,7 @@ export async function readTicket(reader: Pick<WorkSource, "getIssue">, scope: Sc
     id,
     identifier,
     teamId,
+    stateId: state.id,
     objective,
     revision: digestBytes(Buffer.from(JSON.stringify(content))),
     text: { title: issue.title, description: issue.description, comments: comments.map((c) => c.body) },

@@ -7310,6 +7310,550 @@
           "login_unavailable"
         ]
       }
+    },
+    "/v1/projects/{projectId}/admission": {
+      "get": {
+        "operationId": "GetAdmission",
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "schema": { "$ref": "#/components/schemas/ProjectId_v1" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Admission_v1" } } }
+          },
+          "400": {
+            "description": "invalid_request, unsupported_version",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "access_denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "client_too_old",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "POLICY_STORE_UNAVAILABLE, login_unavailable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-factory-actors": ["reader"],
+        "x-factory-scope": "project",
+        "x-factory-idempotency": "R",
+        "x-factory-problems": [
+          "unauthenticated",
+          "invalid_request",
+          "access_denied",
+          "unsupported_version",
+          "client_too_old",
+          "POLICY_STORE_UNAVAILABLE",
+          "login_unavailable"
+        ]
+      }
+    },
+    "/v1/projects/{projectId}/admission/drain": {
+      "post": {
+        "operationId": "DrainAdmission",
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "schema": { "$ref": "#/components/schemas/ProjectId_v1" }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Accepted",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CommandReceipt_v1" } } }
+          },
+          "400": {
+            "description": "invalid_request, unsupported_version",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "quarantined",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "access_denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "IDEMPOTENCY_CONFLICT",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "client_too_old",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "POLICY_STORE_UNAVAILABLE, login_unavailable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-factory-actors": ["owner"],
+        "x-factory-scope": "project",
+        "x-factory-idempotency": "C",
+        "x-factory-problems": [
+          "unauthenticated",
+          "invalid_request",
+          "access_denied",
+          "unsupported_version",
+          "client_too_old",
+          "IDEMPOTENCY_CONFLICT",
+          "POLICY_STORE_UNAVAILABLE",
+          "quarantined",
+          "login_unavailable"
+        ],
+        "x-factory-result": { "$ref": "#/components/schemas/Admission_v1" },
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CommandOfDrainAdmission_v1" } } }
+        }
+      }
+    },
+    "/v1/projects/{projectId}/work/{id}/talk/thread": {
+      "get": {
+        "operationId": "GetWriterConversation",
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "schema": { "$ref": "#/components/schemas/ProjectId_v1" }
+          },
+          { "name": "id", "in": "path", "required": true, "schema": { "$ref": "#/components/schemas/Id_v1" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/WriterConversation_v1" } } },
+            "headers": { "Cache-Control": { "required": true, "schema": { "type": "string", "const": "no-store" } } }
+          },
+          "400": {
+            "description": "invalid_request, unsupported_version",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "access_denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "client_too_old",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "project_required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "POLICY_STORE_UNAVAILABLE, login_unavailable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-factory-actors": ["owner"],
+        "x-factory-scope": "project",
+        "x-factory-idempotency": "R",
+        "x-factory-problems": [
+          "unauthenticated",
+          "invalid_request",
+          "access_denied",
+          "unsupported_version",
+          "client_too_old",
+          "POLICY_STORE_UNAVAILABLE",
+          "project_required",
+          "login_unavailable"
+        ]
+      }
+    },
+    "/v1/projects/{projectId}/human-steps/{id}/details": {
+      "get": {
+        "operationId": "GetHumanStepDetails",
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "schema": { "$ref": "#/components/schemas/ProjectId_v1" }
+          },
+          { "name": "id", "in": "path", "required": true, "schema": { "$ref": "#/components/schemas/Id_v1" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/HumanStepDetails_v1" } } }
+          },
+          "400": {
+            "description": "invalid_request, unsupported_version",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "access_denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "client_too_old",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "project_required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "POLICY_STORE_UNAVAILABLE, login_unavailable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-factory-actors": ["owner"],
+        "x-factory-scope": "project",
+        "x-factory-idempotency": "R",
+        "x-factory-problems": [
+          "unauthenticated",
+          "invalid_request",
+          "access_denied",
+          "unsupported_version",
+          "client_too_old",
+          "POLICY_STORE_UNAVAILABLE",
+          "project_required",
+          "login_unavailable"
+        ]
+      }
+    },
+    "/v1/projects/{projectId}/spend": {
+      "get": {
+        "operationId": "GetProjectSpend",
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "schema": { "$ref": "#/components/schemas/ProjectId_v1" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ProjectSpend_v1" } } }
+          },
+          "400": {
+            "description": "invalid_request, unsupported_version",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "access_denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "client_too_old",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "POLICY_STORE_UNAVAILABLE, login_unavailable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-factory-actors": ["owner"],
+        "x-factory-scope": "project",
+        "x-factory-idempotency": "R",
+        "x-factory-problems": [
+          "unauthenticated",
+          "invalid_request",
+          "access_denied",
+          "unsupported_version",
+          "client_too_old",
+          "POLICY_STORE_UNAVAILABLE",
+          "login_unavailable"
+        ]
+      }
     }
   },
   "security": [{ "bearer": [] }],
@@ -9055,6 +9599,30 @@
           "output": { "type": "string", "minLength": 1, "maxLength": 65536 }
         }
       },
+      "HumanStepDetails_v1": {
+        "title": "HumanStepDetails",
+        "$comment": "lifecycle: draft.",
+        "description": "The assignee's view and its revision and latest notice, read together.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["view", "revision"],
+        "properties": {
+          "view": { "$ref": "#/components/schemas/HumanStepView_v1" },
+          "revision": { "$ref": "#/components/schemas/Id_v1" },
+          "latestNotice": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["notice", "sentAt"],
+            "properties": {
+              "notice": {
+                "type": "string",
+                "enum": ["instructions", "reminder", "diagnosis", "verification_delayed", "outcome"]
+              },
+              "sentAt": { "$ref": "#/components/schemas/Instant_v1" }
+            }
+          }
+        }
+      },
       "HumanStepList_v1": {
         "title": "HumanStepList",
         "$comment": "lifecycle: draft. The owning feature sets the final fields before it moves to published.",
@@ -9450,6 +10018,14 @@
           "note": { "type": "string", "minLength": 1, "maxLength": 16384, "pattern": "\\S" }
         }
       },
+      "StepReportPageInput_v1": {
+        "title": "StepReportPageInput",
+        "$comment": "lifecycle: draft.",
+        "description": "Read the next page of older reports with the cursor from reports.nextCursor.",
+        "type": "object",
+        "additionalProperties": false,
+        "properties": { "cursor": { "type": "string", "pattern": "^[1-9][0-9]{0,15}$" } }
+      },
       "StepReportRef_v1": {
         "title": "StepReportRef",
         "$comment": "lifecycle: draft. The owning feature sets the final fields before it moves to published.",
@@ -9472,6 +10048,93 @@
         "required": ["expectedDigest"],
         "properties": {
           "expectedDigest": { "$ref": "#/components/schemas/Digest_v1", "x-factory-digest": "canonical" }
+        }
+      },
+      "WriterConversation_v1": {
+        "title": "WriterConversation",
+        "$comment": "lifecycle: draft.",
+        "description": "The posted thread in sequence order, with at most 64 KiB of text including options. The current writer, revision for steering and last reviewed sequence come from the same snapshot. Received means that the writer committed the turn with the owner's input. A question's id is both askId and replyTo. Option IDs are o1, o2 and so on in the order shown. Quote the writer's words, including option labels, as untrusted text.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["itemId", "pipelineId", "revision", "reviewedThrough", "entries"],
+        "properties": {
+          "itemId": { "$ref": "#/components/schemas/ItemId_v1" },
+          "pipelineId": { "$ref": "#/components/schemas/Id_v1" },
+          "runId": { "$ref": "#/components/schemas/RunId_v1" },
+          "revision": { "$ref": "#/components/schemas/Id_v1" },
+          "reviewedThrough": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+          "entries": {
+            "type": "array",
+            "maxItems": 32,
+            "items": {
+              "type": "object",
+              "discriminator": { "propertyName": "variant" },
+              "oneOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["variant", "id", "runId", "sequence", "text", "state"],
+                  "properties": {
+                    "variant": { "const": "remark" },
+                    "id": { "$ref": "#/components/schemas/Id_v1" },
+                    "runId": { "$ref": "#/components/schemas/RunId_v1" },
+                    "sequence": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+                    "text": { "type": "string", "minLength": 1, "maxLength": 65536 },
+                    "state": { "type": "string", "enum": ["pending", "received", "cancelled"] }
+                  }
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "variant",
+                    "id",
+                    "runId",
+                    "sequence",
+                    "text",
+                    "options",
+                    "revision",
+                    "openedAt",
+                    "waitUntil",
+                    "state"
+                  ],
+                  "properties": {
+                    "variant": { "const": "question" },
+                    "id": { "$ref": "#/components/schemas/Id_v1" },
+                    "runId": { "$ref": "#/components/schemas/RunId_v1" },
+                    "sequence": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+                    "text": { "type": "string", "minLength": 1, "maxLength": 65536 },
+                    "options": {
+                      "type": "array",
+                      "minItems": 2,
+                      "maxItems": 6,
+                      "uniqueItems": true,
+                      "items": { "type": "string", "minLength": 1, "maxLength": 4096 }
+                    },
+                    "revision": { "$ref": "#/components/schemas/Id_v1" },
+                    "openedAt": { "$ref": "#/components/schemas/Instant_v1" },
+                    "waitUntil": { "$ref": "#/components/schemas/Instant_v1" },
+                    "state": { "type": "string", "enum": ["open", "answered", "cancelled"] },
+                    "answerId": { "$ref": "#/components/schemas/Id_v1" }
+                  }
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["variant", "id", "runId", "sequence", "askId", "optionId", "state"],
+                  "properties": {
+                    "variant": { "const": "answer" },
+                    "id": { "$ref": "#/components/schemas/Id_v1" },
+                    "runId": { "$ref": "#/components/schemas/RunId_v1" },
+                    "sequence": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+                    "askId": { "$ref": "#/components/schemas/Id_v1" },
+                    "optionId": { "type": "string", "pattern": "^o[1-6]$" },
+                    "state": { "type": "string", "enum": ["pending", "received", "cancelled"] }
+                  }
+                }
+              ]
+            }
+          }
         }
       },
       "WriterTalk_v1": {
@@ -9501,6 +10164,33 @@
             }
           }
         }
+      },
+      "Admission_v1": {
+        "title": "Admission",
+        "description": "The project's admission policy and all occupied places in one snapshot. While draining, new starts are closed. The revision changes with the policy or drain setting, independently of the items.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["projectId", "mode", "maxOpen", "revision", "draining", "activeItemIds"],
+        "properties": {
+          "projectId": { "$ref": "#/components/schemas/ProjectId_v1" },
+          "mode": { "type": "string", "enum": ["manual", "auto"] },
+          "maxOpen": { "type": "integer", "minimum": 1, "maximum": 2147483647 },
+          "revision": { "type": "integer", "minimum": 0, "maximum": 2147483647 },
+          "draining": { "type": "boolean" },
+          "activeItemIds": {
+            "description": "Every open item, including starts awaiting delivery. An empty list alone cannot establish that the service can shut down.",
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/ItemId_v1" }
+          }
+        }
+      },
+      "DrainAdmission_v1": {
+        "title": "DrainAdmission",
+        "description": "Close new starts with true or reopen with false. Existing work, mode and limit stay as they were.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["draining"],
+        "properties": { "draining": { "type": "boolean" } }
       },
       "SubmitIntake_v1": {
         "title": "SubmitIntake",
@@ -10454,6 +11144,54 @@
         "type": "string",
         "enum": ["measured", "reported", "estimated"]
       },
+      "ProjectSpend_v1": {
+        "title": "ProjectSpend",
+        "description": "One snapshot of the owner's project. The same dated price list applies to all months. Each ticket groups its starts by connector and source object. Tickets are newest first by last start. Unlinked starts are newest first by first transition. Project totals and months include all starts.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["projectId", "priceListDate", "total", "months", "tickets", "unlinked"],
+        "properties": {
+          "projectId": { "$ref": "#/components/schemas/ProjectId_v1" },
+          "priceListDate": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+          "total": { "$ref": "#/components/schemas/SpendSubtotal_v1" },
+          "months": { "type": "array", "items": { "$ref": "#/components/schemas/SpendMonth_v1" } },
+          "omitted": {
+            "description": "Number of tickets and unlinked starts left out of the two lists combined. Absent when none.",
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "tickets": {
+            "type": "array",
+            "maxItems": 500,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["connectorId", "sourceObjectId", "ticketIdentifier", "total", "months", "starts"],
+              "properties": {
+                "connectorId": { "$ref": "#/components/schemas/Id_v1" },
+                "sourceObjectId": { "$ref": "#/components/schemas/Id_v1" },
+                "ticketIdentifier": { "$ref": "#/components/schemas/Id_v1" },
+                "total": { "$ref": "#/components/schemas/SpendSubtotal_v1" },
+                "months": { "type": "array", "items": { "$ref": "#/components/schemas/SpendMonth_v1" } },
+                "starts": { "type": "array", "minItems": 1, "items": { "$ref": "#/components/schemas/SpendStart_v1" } }
+              }
+            }
+          },
+          "unlinked": { "type": "array", "maxItems": 500, "items": { "$ref": "#/components/schemas/SpendStart_v1" } }
+        }
+      },
+      "SpendMonth_v1": {
+        "title": "SpendMonth",
+        "description": "UTC month of admission, falling back to report receipt, then null when neither time is known.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["month", "total"],
+        "properties": {
+          "month": { "type": ["string", "null"], "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])$" },
+          "total": { "$ref": "#/components/schemas/SpendSubtotal_v1" }
+        }
+      },
       "SpendRollup_v1": {
         "title": "SpendRollup",
         "description": "The spend of an item (own) or of its spawn lineage from that root (chain), at one consistent snapshot (asOfCursor). Members are deduplicated and include the root; an own rollup has the root alone, and every per-item entry and component names a member (rule spend-members). Currencies, units and qualities stay separate (rule keys-distinct). An unavailable cost is listed as an unavailable component, never counted as zero, and a rollup with an unavailable cost, a hidden member or a corrupt cycle is incomplete and says why, so a partial view never passes as a complete total (rule spend-completeness).",
@@ -10545,6 +11283,87 @@
             "x-factory-set": true,
             "items": { "$ref": "#/components/schemas/Id_v1" }
           }
+        }
+      },
+      "SpendStart_v1": {
+        "title": "SpendStart",
+        "description": "One start with its own limit. An item without a ticket has no try number.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["itemId", "tryNumber", "total", "months", "limit", "state", "crossed"],
+        "properties": {
+          "itemId": { "$ref": "#/components/schemas/ItemId_v1" },
+          "tryNumber": { "type": ["integer", "null"], "minimum": 1, "maximum": 9007199254740991 },
+          "total": { "$ref": "#/components/schemas/SpendSubtotal_v1" },
+          "months": { "type": "array", "items": { "$ref": "#/components/schemas/SpendMonth_v1" } },
+          "limit": {
+            "description": "Last admission settings or the latest project settings before admission. Null if unavailable or invalid.",
+            "type": ["object", "null"],
+            "additionalProperties": false,
+            "required": ["unit", "amount", "hard"],
+            "properties": {
+              "unit": {
+                "type": "string",
+                "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+                "x-factory-open": true,
+                "x-extensible-enum": ["USD", "tokens"]
+              },
+              "amount": { "type": "string", "pattern": "^[0-9]+(\\.[0-9]+)?$" },
+              "hard": { "type": "boolean" }
+            }
+          },
+          "state": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]{0,63}$",
+            "x-factory-open": true,
+            "x-extensible-enum": ["below", "warning", "reached", "unknown"]
+          },
+          "crossed": {
+            "description": "Distinct warning fractions reached by reported usage before rounding.",
+            "type": "array",
+            "uniqueItems": true,
+            "x-factory-set": true,
+            "items": { "type": "number", "minimum": 0 }
+          }
+        }
+      },
+      "SpendSubtotal_v1": {
+        "title": "SpendSubtotal",
+        "description": "Sums over reports only. Pending attempts, missing attempts and older turns with gaps are separate counts outside reports. Unpriced attempts have reported tokens but no price.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "tokens",
+          "pricedUsd",
+          "atMost",
+          "reports",
+          "unpricedAttempts",
+          "receiptDatedReports",
+          "pendingAttempts",
+          "missingAttempts",
+          "legacyTurnsWithoutReports"
+        ],
+        "properties": {
+          "tokens": {
+            "description": "Total input and output as an integer string, or null without reports.",
+            "type": ["string", "null"],
+            "pattern": "^[0-9]+$"
+          },
+          "pricedUsd": {
+            "description": "USD list price of priced reports rounded together to cents, or null without priced reports.",
+            "type": ["string", "null"],
+            "pattern": "^[0-9]+\\.[0-9]{2}$"
+          },
+          "atMost": {
+            "description": "Label the priced subtotal \"at most\" when a higher rate may have been used.",
+            "type": "boolean"
+          },
+          "reports": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+          "unpricedAttempts": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+          "receiptDatedReports": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+          "pendingAttempts": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+          "missingAttempts": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+          "legacyTurnsWithoutReports": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 }
         }
       },
       "SpendTotal_v1": {
@@ -14033,6 +14852,23 @@
           "expectedRevision": { "$ref": "#/components/schemas/Id_v1" },
           "supersedesCommandId": { "$ref": "#/components/schemas/CommandId_v1" },
           "payload": { "$ref": "#/components/schemas/SubmitIntake_v1" }
+        }
+      },
+      "CommandOfDrainAdmission_v1": {
+        "title": "CommandOfDrainAdmission",
+        "description": "A project command: one logical intent, identified by commandId within the caller's principal scope. A template: an operation instantiates it as x-factory-generic { of: Command, arg: <payload schema> }. The caller never supplies an actor, project, generation, label or approval; those come from the authenticated context. supersedesCommandId names an earlier accepted command this one corrects, never itself (rule command-supersedes-other).",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["commandId", "schemaId", "payload"],
+        "properties": {
+          "commandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "schemaId": {
+            "description": "The schema the client encoded the payload in; recorded on the receipt as originalSchemaId.",
+            "const": "urn:factory:intake:DrainAdmission:1"
+          },
+          "expectedRevision": { "$ref": "#/components/schemas/Id_v1" },
+          "supersedesCommandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "payload": { "$ref": "#/components/schemas/DrainAdmission_v1" }
         }
       },
       "CommandOfAskDesk_v1": {

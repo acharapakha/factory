@@ -1,18 +1,29 @@
 import { validateItemId, validateSubmitSteer } from "@acharapakha/factory-contracts";
-import { postRemark, writerTalk } from "@acharapakha/factory-platform-db";
+import { writerConversation } from "@acharapakha/factory-features/human-desk/api";
+import { postRemark, StorageRefusal, writerTalk } from "@acharapakha/factory-platform-db";
 import { commandRequest, openForOwner, type Repositories, readCommand, storeCommand } from "./commands.ts";
 import { type Binding, OperationProblem } from "./http.ts";
 
 export function talkBindings(db: Repositories, build: string): readonly Binding[] {
+  const read =
+    (load: typeof writerConversation | typeof writerTalk): Binding[1] =>
+    async (caller, _input, { projectId, id }) => {
+      if (!validateItemId(id)) return;
+      const context = await openForOwner(db, caller, projectId);
+      if (!context) return;
+      try {
+        const result = await load(context, id);
+        if (result === null) throw new OperationProblem("POLICY_STORE_UNAVAILABLE");
+        return result;
+      } catch (error) {
+        // A posted question can be addressed to a different owner.
+        if (error instanceof StorageRefusal && error.code === "invalid_request") return;
+        throw error;
+      }
+    };
   return [
-    [
-      "GetWriterTalk",
-      async (caller, _input, { projectId, id }) => {
-        if (!validateItemId(id)) return;
-        const context = await openForOwner(db, caller, projectId);
-        return context && writerTalk(context, id);
-      },
-    ],
+    ["GetWriterTalk", read(writerTalk)],
+    ["GetWriterConversation", read(writerConversation)],
     [
       "SubmitSteer",
       async (caller, input, { projectId, id }, _stepUp, check) => {

@@ -33,6 +33,7 @@ import type { HumanReportRequest } from "../types/human-desk/HumanReportRequest.
 import type { HumanStepCancelledSignal } from "../types/human-desk/HumanStepCancelledSignal.ts";
 import type { HumanStepCancelRequest } from "../types/human-desk/HumanStepCancelRequest.ts";
 import type { HumanStepClosedSignal } from "../types/human-desk/HumanStepClosedSignal.ts";
+import type { HumanStepDetails } from "../types/human-desk/HumanStepDetails.ts";
 import type { HumanStepList } from "../types/human-desk/HumanStepList.ts";
 import type { HumanStepListInput } from "../types/human-desk/HumanStepListInput.ts";
 import type { HumanStepObservationRequest } from "../types/human-desk/HumanStepObservationRequest.ts";
@@ -63,10 +64,13 @@ import type { StepNotificationReceipt } from "../types/human-desk/StepNotificati
 import type { StepNotificationRequest } from "../types/human-desk/StepNotificationRequest.ts";
 import type { StepObservation } from "../types/human-desk/StepObservation.ts";
 import type { StepObservationRef } from "../types/human-desk/StepObservationRef.ts";
+import type { StepProgress } from "../types/human-desk/StepProgress.ts";
+import type { StepReportPageInput } from "../types/human-desk/StepReportPageInput.ts";
 import type { StepReportRef } from "../types/human-desk/StepReportRef.ts";
 import type { VerifiedHumanOutcome } from "../types/human-desk/VerifiedHumanOutcome.ts";
 import type { WithdrawApproval } from "../types/human-desk/WithdrawApproval.ts";
 import type { WithdrawWaiterResult } from "../types/human-desk/WithdrawWaiterResult.ts";
+import type { WriterConversation } from "../types/human-desk/WriterConversation.ts";
 import type { WriterTalk } from "../types/human-desk/WriterTalk.ts";
 
 /** A standalone Ajv validator: a type guard that leaves its errors on the function. */
@@ -109,6 +113,7 @@ export declare const validateHumanReportRequest: Validator<HumanReportRequest>;
 export declare const validateHumanStepCancelRequest: Validator<HumanStepCancelRequest>;
 export declare const validateHumanStepCancelledSignal: Validator<HumanStepCancelledSignal>;
 export declare const validateHumanStepClosedSignal: Validator<HumanStepClosedSignal>;
+export declare const validateHumanStepDetails: Validator<HumanStepDetails>;
 export declare const validateHumanStepList: Validator<HumanStepList>;
 export declare const validateHumanStepListInput: Validator<HumanStepListInput>;
 export declare const validateHumanStepObservationRequest: Validator<HumanStepObservationRequest>;
@@ -139,8 +144,11 @@ export declare const validateStepNotificationReceipt: Validator<StepNotification
 export declare const validateStepNotificationRequest: Validator<StepNotificationRequest>;
 export declare const validateStepObservation: Validator<StepObservation>;
 export declare const validateStepObservationRef: Validator<StepObservationRef>;
+export declare const validateStepProgress: Validator<StepProgress>;
+export declare const validateStepReportPageInput: Validator<StepReportPageInput>;
 export declare const validateStepReportRef: Validator<StepReportRef>;
 export declare const validateVerifiedHumanOutcome: Validator<VerifiedHumanOutcome>;
 export declare const validateWithdrawApproval: Validator<WithdrawApproval>;
 export declare const validateWithdrawWaiterResult: Validator<WithdrawWaiterResult>;
+export declare const validateWriterConversation: Validator<WriterConversation>;
 export declare const validateWriterTalk: Validator<WriterTalk>;

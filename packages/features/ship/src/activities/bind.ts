@@ -12,14 +12,14 @@ import type { GateFacts } from "@acharapakha/factory-domain/decisions";
 import { joinLabels, matchProtected, outsideScope, STORED_DATA } from "@acharapakha/factory-domain/policy";
 import { baseMoved, type CodeHost, host_unreadable, unreadForNow } from "@acharapakha/factory-ports/code-host";
 import { fingerprint, isJson } from "./identity.ts";
-import { type MarkInputs, markInputs } from "./mark.ts";
+import { type MarkInputs, markInputs, ownerFacts } from "./mark.ts";
 import { matchPlan, stepProblem } from "./plan.ts";
-import type { ShipSnapshot } from "./types.ts";
+import type { AssessmentFacts, ShipSnapshot } from "./types.ts";
 
 export type GateHost = Pick<CodeHost, "liveFacts">;
 
 export interface Bound {
-  facts: GateFacts;
+  facts: AssessmentFacts;
   baseRevision: string;
   steps: StepScopeFacts[];
   bundle: ApprovalEvidenceBundle;
@@ -186,6 +186,8 @@ export async function bind(
   )
     return "evidence";
 
+  const ownerInput = ownerFacts(data.ownerInput);
+  if (!ownerInput) return "ownerInput";
   const observed = await observe(host, data, diagnosis);
   if (typeof observed === "string") return observed;
   const paths = summary.files.map((file) => file.path);
@@ -194,7 +196,7 @@ export async function bind(
   // The approval names the files of the summary, so the rules must have seen each of them.
   const critical = markInputs(data.critical, paths, policy.oneWayPaths);
   if (!critical) return "changedFiles";
-  const facts: GateFacts = {
+  const facts: AssessmentFacts = {
     gateKind: input.gateKind,
     headRevision,
     policy: settings.policy,
@@ -214,7 +216,7 @@ export async function bind(
           evidenceRefs: declaredScope.evidenceRefs,
         }
       : { status: "missing" },
-    steers: data.steers,
+    ...ownerInput,
     amendments: data.amendments,
     justifications: data.justifications,
     evidenceRefs: [...new Set(evidence.map((e) => e.ref.id))],

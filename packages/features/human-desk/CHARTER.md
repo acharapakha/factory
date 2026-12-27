@@ -5,7 +5,17 @@ purpose: Coordinate human-only steps, ask the owner for approvals, and decide de
 owner: core
 imports: []
 tables:
-  owns: [citations, approvals, step_up_challenges, release_receipts]
+  owns:
+    [
+      human_steps,
+      step_observations,
+      step_notices,
+      step_reports,
+      citations,
+      approvals,
+      step_up_challenges,
+      release_receipts,
+    ]
 external:
   - name: "@temporalio/workflow"
     verdict: direct
@@ -24,8 +34,18 @@ external:
     reason: reads the shipped work types in a test
 entries: ["./activities", "./api", "./workflows"]
 activities:
-  imports: [contracts, domain-ledger, domain-policy, kernel, platform-db]
-  implements: [approval.readAnswer.v1, approval.request.v1]
+  imports: [contracts, domain-handover, domain-ledger, domain-policy, kernel, platform-db, platform-scan]
+  implements:
+    - approval.readAnswer.v1
+    - approval.request.v1
+    - humanDesk.notifyStep.v1
+    - humanDesk.observeStep.v1
+    - humanDesk.openStep.v1
+    - humanDesk.progressStep.v1
+    - humanDesk.recordReport.v1
+    - humanDesk.recordStep.v1
+    - humanDesk.requestStep.v1
+    - humanDesk.withdrawWaiter.v1
 api:
   imports: [contracts, domain-ledger, domain-policy, kernel, platform-db, ports/artifact-store, ports/step-up]
 workflow:
@@ -36,10 +56,10 @@ workflow:
       - humanDesk.notifyStep.v1
       - humanDesk.observeStep.v1
       - humanDesk.openStep.v1
+      - humanDesk.progressStep.v1
       - humanDesk.recordReport.v1
       - humanDesk.recordStep.v1
       - humanDesk.withdrawWaiter.v1
-      - messaging.publishOwner.v1
   receives:
     signals:
       - humanDesk.reportReceived.v1
@@ -80,6 +100,12 @@ delivery and the closing transaction, including late reports and waiter notifica
 ## Interface
 
 ### Human steps
+
+`stepActivities` from `./activities` binds one admission waiter to the owner's GitHub read guide.
+It keeps observations, wait deadlines and notices on the desk. A stored withdrawal reserves
+cancellation. Owner declines and shared waiters have no local entry yet.
+
+`listHumanSteps` and `getHumanStep` from `./api` read the assignee’s open step and the stored guide, latest observation and notice. A direct read can also name a closed step. `reportHumanStep` accepts a typed outcome from the assignee. A report stays on the local desk. The first judgment determines whether it starts a check. Unjudged reports at closure and later reports are marked late.
 
 The `./workflows` entry exposes `humanDesk.HumanStepWorkflow.v1` for one `HumanStepStart`
 at `hs/<stepId>`. It returns the committed `VerifiedHumanOutcome`. Only a met external

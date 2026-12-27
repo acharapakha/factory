@@ -122,6 +122,8 @@ export function declaredCalls(workflowId: string, count: () => number) {
     (input: Omit<I, "workflowId" | "effectSeq">): Promise<O> =>
       call({ ...input, workflowId, effectSeq: count() } as I);
   return {
+    dismissAdmission: counted(((i) =>
+      callActivity("intake.dismissAdmission.v1", CONTROL, i)) as Activity<"intake.dismissAdmission.v1">),
     prepareAdmission: counted(((i) =>
       callActivity("intake.prepareAdmission.v1", ADMISSION, i)) as Activity<"intake.prepareAdmission.v1">),
     assessCheckIn: counted(((i) => callActivity("checkIn.assess.v1", CONTROL, i)) as Activity<"checkIn.assess.v1">),

@@ -61,7 +61,11 @@ export interface ShipSnapshot {
   settings: { snapshotId: string; policy: GateFacts["policy"]; mergePolicy: GateFacts["mergePolicy"] } | null;
   validation: GateFacts["validation"];
   declaredScope: { globs: string[]; contractTests: string[]; evidenceRefs: string[] } | null;
-  steers: GateFacts["steers"];
+  /** All owner citations on the item, including those received in earlier passes. */
+  ownerInput: (
+    | { kind: "remark"; id: string; digest: Digest }
+    | { kind: "answer"; id: string; digest: Digest; askId: string; optionId: string }
+  )[];
   amendments: GateFacts["amendments"];
   justifications: GateFacts["justifications"];
   actor: ActorRef;
@@ -84,11 +88,13 @@ export interface ShipSnapshot {
   evidence: ApprovalEvidenceBundle["items"];
 }
 
+export type AssessmentFacts = GateFacts & Pick<ShipSnapshot, "ownerInput">;
+
 export interface AssessmentRecord {
   assessment: GateAssessment;
   /** Exact review bytes are the canonical JSON of this assessment before the approval link. */
   review?: GateAssessment;
-  facts?: GateFacts;
+  facts?: AssessmentFacts;
   bindingDigest?: Digest;
   bundle?: ApprovalEvidenceBundle;
   approvalScope?: ApprovalScope;

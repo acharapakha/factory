@@ -29,6 +29,8 @@ Provides GitHub App and GitHub CLI authentication, branch pushes, pull requests,
 
 ## Interface
 
+- `githubReadGuide(place)` describes the browser login and checks the named account and repository on github.com with a fresh CLI binding. Its `diagnoseAccess` option preserves a missing repository and treats malformed replies as unknown.
+
 - `githubCodeHost(options)` exposes `capabilities()`, `health(repo?)`, `pushBranch(input)`, `probeRef(input)`, `verifyWebhook(input)`, `checkAccess(repo, permissionSet)` and `dispose()`. The application supplies App and installation IDs and a private key callback, or a `gh` hostname, account and allowed repositories. Either can supply a webhook secret callback. See the [package guide](README.md).
 - Health checks the live installation or login. The login uses the existing `service_account` capability and omits App identifiers. With a repository it also checks read access. The connector's `checkAccess(repo, permissionSet)` returns the installation grants or the verified repository roles for that login, or a typed refusal.
 - `pushBranch` atomically updates a SHA-1 or SHA-256 branch with a lease. With a non-null `expectedOldSha`, `headSha` must be a strict descendant in the mirror. An unchanged, amended or rewritten commit is refused with reason `non_fast_forward` once the ancestry is known. Missing or unreadable history is `host_unreadable`. These local refusals are marked `notSent` and precede the request for write access. It rejects linked or alternate object stores before requesting write access. For both `pushBranch` and `headIncludesBase`, the host owns the mirror, fills it by fetch and keeps it stable during a call.

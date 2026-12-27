@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { type TestContext, test } from "node:test";
 import { ApiError, createClient } from "@acharapakha/factory-contracts/sdk";
@@ -207,4 +207,14 @@ test("an answer is not shown when the project's file changed during the question
   while ((await change()).asked < 2);
   await reply(2);
   assert.deepEqual(await waiting, { projectId: "proj-1", source: "tracker", asking: true });
+});
+
+// Why: the gateway opens quota storage even when the API serves items without the tool server.
+test("a missing instance stops the ticket source before its first question", () => {
+  const code = `
+    import assert from "node:assert/strict";
+    import { projectSource } from "./src/bindings/project-source.ts";
+    await assert.rejects(projectSource(() => undefined, {}, {}), /FACTORY_INSTANCE_ID/);
+  `;
+  execFileSync(process.execPath, ["--input-type=module", "--eval", code], { cwd: new URL("../", import.meta.url) });
 });

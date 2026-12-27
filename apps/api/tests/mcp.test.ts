@@ -107,6 +107,7 @@ test("startup names unusable scan settings without printing their values", (t) =
   writeFileSync(env.FACTORY_ACCOUNT_FILE, "a@b.co\n", { mode: 0o600 });
   const items = {
     FACTORY_MCP_PORT: undefined,
+    FACTORY_PROJECTS: "11111111-aaaa-4111-8111-000000000012",
     PGHOST: "127.0.0.1",
     PGPORT: "1",
     FACTORY_LOGIN_ROOT: join(root, "logins"),

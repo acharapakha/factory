@@ -9,6 +9,7 @@ name: ci
 #   security (zizmor workflow scan, real-binary scanner tests, full-range diff secret scan; runs at once)
 #   prepare ── isolation (required PostgreSQL and NATS proofs)
 #   prepare ── local-stack (stack, migration or workflow changes)
+#   prepare ── launcher-tests (same changes as local-stack: start, stop, resume, backup and update of a local factory)
 #   prepare ── trace-storage (same changes as local-stack: expiry, purge and overload of the local traces)
 #   prepare ── images (only when images/, the proxy, the Docker connector, the workspace tools, their ports, their toolchain inputs or this file changed):
 #              build the sandbox image, start it with its container profile and check it from inside
@@ -244,12 +245,27 @@ jobs:
           mode: restore
       - run: docker compose -f deploy/local/compose.yaml config -q
       - run: shellcheck --severity=info deploy/local/stack.sh deploy/local/check.sh deploy/local/nats/*.sh deploy/local/postgres/*.sh deploy/local/temporal/*.sh deploy/local/jaeger/*.sh deploy/local/test/*.sh
-      - run: node --test deploy/local/test/factory.test.ts deploy/local/test/recovery.test.ts deploy/local/test/stack.test.ts deploy/local/test/bootstrap.test.ts deploy/local/test/compose-rendered.test.ts deploy/local/test/trace-gate.test.mjs
-        timeout-minutes: 2
       # Run stack:up and stack:check once, then test recovery with those accounts.
       - run: deploy/local/test/nats.test.sh --stack
       # A volume from before the Postgres roles, with workflow data, upgrades in place.
       - run: deploy/local/test/upgrade.test.sh
+
+  launcher-tests:
+    # The launcher's own tests, with stand-ins for Docker and the services. They take minutes, so they run beside
+    # local-stack instead of holding it up.
+    needs: prepare
+    if: needs.prepare.outputs.local-stack == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/setup
+        with:
+          mode: restore
+      - run: node --test deploy/local/test/factory.test.ts deploy/local/test/recovery.test.ts deploy/local/test/stack.test.ts deploy/local/test/bootstrap.test.ts deploy/local/test/compose-rendered.test.ts deploy/local/test/trace-gate.test.mjs
+        timeout-minutes: 5
 
   trace-storage:
     # Mostly waits for traces to expire, so it runs beside local-stack. It needs no packages.
@@ -380,6 +396,7 @@ jobs:
         security,
         isolation,
         local-stack,
+        launcher-tests,
         trace-storage,
         images,
         container-runtime,
@@ -405,7 +422,7 @@ jobs:
           node scripts/isolation.ts gate "$ISOLATION_REQUIRED" "$ISOLATION_RESULT"
           # A job that depends on the changed files ran if prepare said "true", and was skipped only if it said "false".
           echo "$NEEDS" | jq -e '. as $needs
-            | {"local-stack": "local-stack", "trace-storage": "local-stack", images: "images", "container-runtime": "container-runtime", "live-path": "live-path", mac: "mac", ios: "ios"}
+            | {"local-stack": "local-stack", "launcher-tests": "local-stack", "trace-storage": "local-stack", images: "images", "container-runtime": "container-runtime", "live-path": "live-path", mac: "mac", ios: "ios"}
             | to_entries
             | map(select($needs[.key].result != {"true": "success", "false": "skipped"}[$needs.prepare.outputs[.value] // ""]) | .key)
             | if . == [] then true else error("not run as prepare asked: \(join(", "))") end' > /dev/null

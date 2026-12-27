@@ -10,6 +10,7 @@ import type {
   ConversationInput,
   CreateProjectRequest,
   DiscardDraft,
+  DrainAdmission,
   EnrollmentControl,
   EnrollmentPrepare,
   HumanReportRequest,
@@ -32,6 +33,7 @@ import type {
   SendBackApproval,
   SettingsExplainRequest,
   SpendRollup,
+  StepReportPageInput,
   StopWork,
   SubmitApprovalDecision,
   SubmitIntake,
@@ -71,16 +73,21 @@ import {
   validateDeskPage,
   validateDiscardDraft,
   validateHumanReportRequest,
+  validateHumanStepDetails,
   validateHumanStepList,
   validateHumanStepListInput,
   validateHumanStepView,
   validateInboxInput,
   validateIssueApprovalChallenge,
   validateSendBackApproval,
+  validateStepReportPageInput,
   validateWithdrawApproval,
+  validateWriterConversation,
   validateWriterTalk,
 } from "../generated/validators/human-desk.js";
 import {
+  validateAdmission,
+  validateDrainAdmission,
   validateSubmitIntake,
   validateTicketQueue,
   validateTicketQueueInput,
@@ -123,7 +130,7 @@ import {
   validateResourceRegisterInput,
   validateResourceRetireInput,
 } from "../generated/validators/tools.js";
-import { validateSpendRollup } from "../generated/validators/usage.js";
+import { validateProjectSpend, validateSpendRollup } from "../generated/validators/usage.js";
 import {
   validateCancelWork,
   validatePauseWork,
@@ -201,6 +208,48 @@ export function createClient(options: ClientOptions) {
           result.commandId === body.commandId &&
           result.originalSchemaId === body.schemaId &&
           result.operationName === "SubmitIntake",
+        body,
+        { schemaId: "urn:factory:commands:CommandReceipt:1" },
+      );
+    },
+    async getAdmission(call?: CallOptions) {
+      return request(
+        `/v1/projects/${segment(projectId)}/admission`,
+        "GET",
+        200,
+        validateAdmission,
+        call,
+        undefined,
+        undefined,
+        { schemaId: "urn:factory:intake:Admission:1" },
+      );
+    },
+    async drainAdmission(body: Command<DrainAdmission, "urn:factory:intake:DrainAdmission:1">, call?: CallOptions) {
+      if (
+        !body ||
+        Object.keys(body).some(
+          (key) => !["commandId", "schemaId", "expectedRevision", "supersedesCommandId", "payload"].includes(key),
+        ) ||
+        body.schemaId !== "urn:factory:intake:DrainAdmission:1" ||
+        !validateDrainAdmission(body.payload) ||
+        !validateCommandId(body.commandId) ||
+        (body.expectedRevision !== undefined && !validateId(body.expectedRevision)) ||
+        (body.supersedesCommandId !== undefined && !validateCommandId(body.supersedesCommandId)) ||
+        checkRules(body).length
+      )
+        throw new TypeError("Invalid request");
+
+      return request(
+        `/v1/projects/${segment(projectId)}/admission/drain`,
+        "POST",
+        202,
+        validateCommandReceipt,
+        call,
+        (result) =>
+          result.commandId === body.commandId &&
+          result.originalSchemaId === body.schemaId &&
+          result.operationName === "DrainAdmission" &&
+          (result.resultingRef === undefined || result.resultingRef.schemaId === "urn:factory:intake:Admission:1"),
         body,
         { schemaId: "urn:factory:commands:CommandReceipt:1" },
       );
@@ -339,6 +388,18 @@ export function createClient(options: ClientOptions) {
         { schemaId: "urn:factory:usage:SpendRollup:1" },
       );
     },
+    async getProjectSpend(call?: CallOptions) {
+      return request(
+        `/v1/projects/${segment(projectId)}/spend`,
+        "GET",
+        200,
+        validateProjectSpend,
+        call,
+        undefined,
+        undefined,
+        { schemaId: "urn:factory:usage:ProjectSpend:1" },
+      );
+    },
     async getInbox(filters: InboxInput = {}, call?: CallOptions) {
       if (!validateInboxInput(filters)) throw new TypeError("Invalid request");
       const query = new URLSearchParams();
@@ -390,6 +451,18 @@ export function createClient(options: ClientOptions) {
         (result) => result.itemId === id,
         undefined,
         { schemaId: "urn:factory:human-desk:WriterTalk:1" },
+      );
+    },
+    async getWriterConversation(id: string, call?: CallOptions) {
+      return request(
+        `/v1/projects/${segment(projectId)}/work/${segment(id)}/talk/thread`,
+        "GET",
+        200,
+        validateWriterConversation,
+        call,
+        (result) => result.itemId === id,
+        undefined,
+        { schemaId: "urn:factory:human-desk:WriterConversation:1", noStore: true },
       );
     },
     async getConversation(id: string, filters: ConversationInput = {}, call?: CallOptions) {
@@ -876,9 +949,14 @@ export function createClient(options: ClientOptions) {
         { schemaId: "urn:factory:human-desk:HumanStepList:1" },
       );
     },
-    async getHumanStep(id: string, call?: CallOptions) {
+    async getHumanStep(id: string, filters: StepReportPageInput = {}, call?: CallOptions) {
+      if (!validateStepReportPageInput(filters)) throw new TypeError("Invalid request");
+      const query = new URLSearchParams();
+      for (const [name, value] of Object.entries(filters)) {
+        if (value !== undefined) query.set(name, String(value));
+      }
       return request(
-        `/v1/projects/${segment(projectId)}/human-steps/${segment(id)}`,
+        `/v1/projects/${segment(projectId)}/human-steps/${segment(id)}${query.size ? `?${query.toString()}` : ""}`,
         "GET",
         200,
         validateHumanStepView,
@@ -886,6 +964,18 @@ export function createClient(options: ClientOptions) {
         (result) => result.stepId === id,
         undefined,
         { schemaId: "urn:factory:human-desk:HumanStepView:1" },
+      );
+    },
+    async getHumanStepDetails(id: string, call?: CallOptions) {
+      return request(
+        `/v1/projects/${segment(projectId)}/human-steps/${segment(id)}/details`,
+        "GET",
+        200,
+        validateHumanStepDetails,
+        call,
+        (result) => result.view.stepId === id,
+        undefined,
+        { schemaId: "urn:factory:human-desk:HumanStepDetails:1" },
       );
     },
     async humanReport(

@@ -13,6 +13,17 @@ export function clientAuth(projectId: string) {
   return (credential: string): ClientAuth<ClientPrincipal> => ({
     async authenticate() {
       const owner = principal(`owner-${projectId}`);
+      if (credential === "token-program") {
+        const { channel, ...identity } = owner;
+        const actor = {
+          ...owner.actor,
+          kind: "client",
+          actorId: "helper",
+          via: "helper",
+          onBehalfOf: owner.actor.actorId,
+        } as const;
+        return { ok: true, value: { ...identity, actor, origin: "connector", verifiedOwnerChannel: false } };
+      }
       if (credential === "token-phone" && owner.verifiedOwnerChannel)
         return { ok: true, value: { ...owner, channel: "ios", clientId: "phone", sessionId: "mobile" } };
       if (credential === "token-unverified") {

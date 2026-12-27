@@ -8,6 +8,9 @@ Each ADR records one architecture decision for the factory: its context, the dec
 - **Front matter:** `id`, `feature`, `version`, `status`, `date`, `repos`, `supersedes`, `superseded_by`, `related`, `knowledge_links`.
 - **IDs** (`ADR-NNNN`) are unique and never reused. A new version keeps its ADR's ID; the index links the current version.
 - **Seam or foundational:** every ADR says which it is. A _foundational_ decision is hard to reverse and other parts build on it. A _seam_ is a contract plus a default, swappable by configuration.
+- **Lifecycle and repositories:** an ADR ships with the commit that adds it (`proposed` while under review, `accepted` once current, and `superseded` when a later version merges with a forward `superseded_by` link; a cancelled draft never becomes current). Keep ADRs in each affected repository at `docs/adr/<feature-slug>.v<N>.md` and cross-reference public copies.
+- **Public only and freshness:** cite public commits or ADRs and a date, never private tracker codes, links or text; private ticket mappings stay in the ledger. An ADR's `date` and `version` remain visible, with no automatic freshness check.
+- **Explanatory pages:** short explanatory pages that sit beside ADRs live in [`docs/knowledge/`](../knowledge/README.md).
 
 ## Index
 

@@ -4,6 +4,7 @@ import { getEventListeners } from "node:events";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
+import spend from "../fixtures/valid/usage/ProjectSpend/estimate.json" with { type: "json" };
 import research from "../fixtures/valid/work/WorkResult/brief.json" with { type: "json" };
 import waiting from "../fixtures/valid/work/WorkStatus/waiting.json" with { type: "json" };
 import { lintedSchemas } from "../scripts/generate.ts";
@@ -65,6 +66,31 @@ test("the ticket preview requires no-store and the requested key", async (t) => 
   await assert.rejects(client.getTicket("EX-1"), /Invalid API response/);
 });
 
+test("the conversation is uncached, bound to one item and limited to 32 entries", async (t) => {
+  const thread = fixture("human-desk/WriterConversation/empty");
+  const reply = (count: number) => {
+    const entries = Array.from({ length: count }, (_, i) => ({
+      variant: "remark",
+      id: `remark-${i}`,
+      runId: "writer",
+      sequence: i + 1,
+      text: "Keep it",
+      state: "received",
+    }));
+    return Response.json(
+      { ...thread, entries, revision: String(count), reviewedThrough: count },
+      { headers: { "cache-control": "no-store" } },
+    );
+  };
+  const requests = replies(t, reply(32), reply(33), reply(0), Response.json(thread));
+  const client = sdk.createClient(options);
+  assert.equal((await client.getWriterConversation("item")).entries.length, 32);
+  assert.equal(requests[0]?.cache, "no-store");
+  await assert.rejects(client.getWriterConversation("item"), /Invalid API response/);
+  await assert.rejects(client.getWriterConversation("other"), /Invalid response target/);
+  await assert.rejects(client.getWriterConversation("item"), /Invalid API response/);
+});
+
 test("intake posts only a ticket reference and optional work type inside the project command", async (t) => {
   const schemaId = "urn:factory:intake:SubmitIntake:1";
   const commandId = "cmd-1";
@@ -100,6 +126,60 @@ test("the work status client binds the result to the requested project and item"
   assert.equal(requests[0]?.url, `${baseUrl}/v1/projects/proj-1/work/item-1`);
   await assert.rejects(client.getWorkStatus("other"), /Invalid response target/);
   await assert.rejects(client.getWorkStatus("item-1"), /invalid/i);
+});
+
+test("the spend report is bound to the project and rejects floating-point money", async (t) => {
+  const report = spend.value;
+  const requests = replies(
+    t,
+    Response.json(report),
+    Response.json({ ...report, projectId: "other" }),
+    Response.json({ ...report, total: { ...report.total, pricedUsd: 2 } }),
+  );
+  const client = sdk.createClient(options);
+  assert.deepEqual(await client.getProjectSpend(), report);
+  assert.equal(requests[0]?.url, `${baseUrl}/v1/projects/proj-1/spend`);
+  await assert.rejects(client.getProjectSpend(), /Invalid API response/);
+  await assert.rejects(client.getProjectSpend(), /Invalid API response/);
+});
+
+test("the spend client accepts future limit units and states with valid names", async (t) => {
+  const first = spend.value.tickets[0]?.starts[0];
+  assert.ok(first);
+  const report = (unit: string, state: string) => ({
+    ...spend.value,
+    unlinked: [{ ...first, tryNumber: null, limit: { ...first.limit, unit }, state }],
+  });
+  const future = report("EUR", "near_limit");
+  replies(t, Response.json(future), Response.json(report("$", "below")), Response.json(report("USD", "Bad")));
+  const client = sdk.createClient(options);
+  assert.deepEqual(await client.getProjectSpend(), future);
+  await assert.rejects(client.getProjectSpend(), /Invalid API response/);
+  await assert.rejects(client.getProjectSpend(), /Invalid API response/);
+});
+
+test("the spend client bounds both lists and accepts a whole omission count", async (t) => {
+  const { tickets } = spend.value;
+  const first = tickets[0]?.starts[0];
+  assert.ok(first);
+  const full = {
+    ...spend.value,
+    tickets: Array.from({ length: 500 }, () => tickets[0]),
+    unlinked: Array.from({ length: 500 }, () => ({ ...first, tryNumber: null })),
+  };
+  const invalid = [
+    { tickets: [...full.tickets, tickets[0]] },
+    { unlinked: [...full.unlinked, first] },
+    { omitted: 0.5 },
+  ];
+  replies(
+    t,
+    ...invalid.map((fields) => Response.json({ ...spend.value, ...fields })),
+    Response.json({ ...full, omitted: 2 }),
+  );
+  const client = sdk.createClient(options);
+  for (const _ of invalid) await assert.rejects(client.getProjectSpend(), /Invalid API response/);
+  assert.equal((await client.getProjectSpend()).omitted, 2);
 });
 
 test("the work status client accepts new states and enforces omission rules", async (t) => {
@@ -139,7 +219,9 @@ test("catalogued routes are callable, with scoped paths, queries and one depreca
     "controlProjectLifecycle",
     "createProject",
     "discardDraft",
+    "drainAdmission",
     "forceReleaseLease",
+    "getAdmission",
     "getApproval",
     "getApprovalChallenge",
     "getApprovalMark",
@@ -152,6 +234,7 @@ test("catalogued routes are callable, with scoped paths, queries and one depreca
     "getEffectiveSettings",
     "getEntryEvidence",
     "getHumanStep",
+    "getHumanStepDetails",
     "getInbox",
     "getInboxEntry",
     "getInstanceEffectiveSettings",
@@ -159,6 +242,7 @@ test("catalogued routes are callable, with scoped paths, queries and one depreca
     "getLeaseQueuePosition",
     "getMachineCommand",
     "getProjectCapabilities",
+    "getProjectSpend",
     "getResult",
     "getSettingsChallenge",
     "getSpend",
@@ -170,6 +254,7 @@ test("catalogued routes are callable, with scoped paths, queries and one depreca
     "getWorkReason",
     "getWorkReview",
     "getWorkStatus",
+    "getWriterConversation",
     "getWriterTalk",
     "humanReport",
     "issueApprovalChallenge",

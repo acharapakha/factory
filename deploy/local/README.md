@@ -191,6 +191,41 @@ The command checks the project file, local prerequisites, stack health and datab
 
 If the check fails, keep the old build running. Even on success, check outstanding work separately with the installed build's `inventory` command. The candidate doesn't try provider logins or prove that work has ended.
 
+## Drain for an update
+
+Keep the installed checkout as your working directory. Use the same environment as at startup and an owner login in `FACTORY_TOKEN`. The API serves the projects in `FACTORY_PROJECTS`, defaulting to the project file. The worker and runner still serve only the project in that file.
+
+1. After checking the candidate, run `node "$candidate/deploy/local/update.ts" drain`. The owner must see every configured project. Each project's admission read must confirm that new starts are closed. Existing work can continue. If a project's revision changes during inspection, the command checks all work again. If admission is open, it stops. It waits up to an hour for project setup, open items, deliveries, approvals, effects, runs, turns, host cleanup and running workflows. A timeout leaves the old build running and starts closed.
+2. For the first update from a build with inventory but no admission commands, use `legacy` in place of `drain`. Start no tickets during this update. A build without inventory can't be checked this way: first update it to one that has the command and adds no migration steps. Never use this as a fallback for an unavailable admission read.
+3. Stop the verified old launcher. With only its stack running, repeat the check with `stopped`. It checks the start lock, recorded processes, API, tools and runner ports, and proxy before looking for late work. If work remains, restart the old build. Stop the stack and take a verified backup before expansion.
+4. Install the checked commit and start with `pnpm factory:up --after-update`. This closes admission before the API listens, including on the first upgrade. It reopens admission only after the API, worker and runner are ready. If restoring a backup, restore its matching build too.
+
+To abandon an update while the API runs, use `node "$candidate/deploy/local/update.ts" abort` with the same owner login and settings. This reopens every configured project without changing its mode or limit. An ordinary restart leaves the gate as it was. If reopening fails, the command tries to close admission again. If it cannot confirm that every project is closed, treat admission as open. With the API running, use `drain` to close it or `abort` to reopen it.
+
+## Maintenance on a managed installation
+
+From the installed checkout, after a successful setup and with the launcher and stack stopped, run `node deploy/local/maintenance.ts init` once. Run `pnpm factory:up` to record the new Compose settings. Unmanaged homes keep their existing startup behavior.
+
+The private `maintenance/selection.json` in the factory home selects the data folder and doubles as the Compose override for the external Postgres volume. Keep the whole maintenance folder outside backups of project data. An unfinished switch, a missing register, a different incident generation or an open incident blocks managed starts and copies. Use the launcher for a managed stack. Direct `stack:*` commands do not select the pair or take the start lock.
+
+- Run `node deploy/local/maintenance.ts backup COMMAND [ARG...]` with a clean checkout. If the launcher is running, the helper checks for work before requesting a temporary stop. It takes the start lock, checks again with only Postgres and Temporal running, stops the stack and runs the command under the lock. A busy or unreadable installation skips the command.
+- After every attempt, including a failure, run `node deploy/local/factory.ts resume --maintenance`. This starts the original installation only if a temporary restart is pending. If the launcher crashed or could not cancel the restart, check the installation before resuming manually. An ordinary successful resume also clears the request. To leave a temporarily stopped installation off, run `node deploy/local/maintenance.ts stop`.
+- For a managed update, keep the drain and verified launcher stop above. Use `node deploy/local/update.ts stopped COMMAND [ARG...]` in the installed checkout for the final inspection and offline work. It holds the same lock through the command. Without `init`, `stopped` still checks for work but refuses a command. Start with `--after-update` only after that command returns.
+
+Both commands pass `FACTORY_DATA_ROOT`, `FACTORY_POSTGRES_VOLUME` and `COMPOSE_FILE` to the offline program. Keep it in the foreground and keep its helpers in the same process group. On interruption the launcher waits for the group to stop before releasing the lock. The helper supplies no archive format or verification.
+
+## Stop for a suspected secret
+
+From the installed checkout run `node deploy/local/incident.ts stop PROJECT DETECTION ENTRY...` with lowercase UUIDs. Supply the project, a fresh detection ID and the affected entry IDs. Use `empty` in place of the entries if there are none. **Never supply the value, a log line or a description.** Keep the detection ID for the owner.
+
+The command records the incident outside project data before it waits for the launcher to stop. It needs no login, network service or database. It cancels pending restarts and stops the local Compose stack, including a stack running before the launcher started. If it reports that starts are blocked but cannot verify shutdown, check the remaining programs and Docker. Repeat the stop with the same IDs. Keep the private register in `maintenance/register.json` (or `incident.json` before adopting maintenance).
+
+Only the owner can answer in a terminal, with their own `FACTORY_TOKEN`. These commands start only the existing Postgres service for ownership and challenge checks and stop it again. A missing database leaves the installation blocked. Each question expires after five minutes.
+
+- For a false alarm run `node deploy/local/incident.ts false-positive DETECTION`. After the last false alarm is cleared, start manually.
+- Otherwise revoke the credential at its issuer. Run `node deploy/local/incident.ts rotation DETECTION TIME REFERENCE` with the UTC time in `YYYY-MM-DDTHH:mm:ss.sssZ` form and a UUID pointing to the evidence. Only the digest of that pair goes into the register. Both this and the false alarm command ask for the approval code, or for `yes` with `approvalCode: false`.
+- Check a single removal target with `node deploy/local/incident.ts confirm DETECTION ENTRY`, or use `empty` for an explicitly empty set. This always requires an authenticator code. This check changes no entries and grants no reusable approval. A real incident stays blocked pending remediation.
+
 ## When something changed while a ticket is open
 
 A ticket keeps the versions it started with. Claude updates itself, so a start can find another one. The factory then starts anyway, and the line `Open tickets keep what they started with …` says what is different and how to go back.

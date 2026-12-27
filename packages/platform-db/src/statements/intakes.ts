@@ -3,14 +3,18 @@ import {
   type ItemId,
   type ItemState,
   type Labels,
+  validateAcceptedRevision,
   validateContract,
+  validateGateAssessment,
   validateId,
   validateIntakeRecord,
   validateItemId,
   validateItemState,
   validateLabels,
 } from "@acharapakha/factory-contracts";
+import { counter } from "./core.ts";
 import { declare } from "./declare.ts";
+import { MAY_HAVE_APPLIED } from "./effects.ts";
 
 /** The ticket as it was read at the start. Its text is untrusted, and its labels must go wherever the text goes. */
 export interface IntakeTicket {
@@ -18,6 +22,8 @@ export interface IntakeTicket {
   readonly objective: { readonly text: string; readonly labels: Labels };
   /** Under the objective's labels. Absent for a start from before titles were kept. */
   readonly title?: string;
+  /** Original state of the issue. Absent for starts before status tracking. */
+  readonly tracker?: { readonly teamId: string; readonly stateId: string };
 }
 export interface Intake {
   readonly record: IntakeRecord;
@@ -33,6 +39,16 @@ export interface Intake {
 function isTicket(v: unknown): v is IntakeTicket {
   if (!v || typeof v !== "object" || !("identifier" in v) || !("objective" in v)) return false;
   const { identifier, objective } = v;
+  if ("tracker" in v) {
+    const { tracker } = v;
+    if (
+      !tracker ||
+      typeof tracker !== "object" ||
+      !("teamId" in tracker && validateId(tracker.teamId)) ||
+      !("stateId" in tracker && validateId(tracker.stateId))
+    )
+      return false;
+  }
   if ("title" in v && typeof v.title !== "string") return false;
   if (!validateId(identifier) || !objective || typeof objective !== "object") return false;
   return (
@@ -76,6 +92,40 @@ export const lockStarts = declare<[string], void>(
   () => {},
 );
 
+export interface AdmissionPolicy {
+  readonly mode: "manual" | "auto";
+  readonly maxOpen: number;
+  readonly revision: number;
+  readonly draining: boolean;
+}
+
+export const admissionPolicy = declare<[], AdmissionPolicy>(
+  "callback",
+  "select mode,max_open,revision,draining from public.admission_policy",
+  ({ mode, max_open: maxOpen, revision, draining }) => {
+    if (
+      (mode !== "manual" && mode !== "auto") ||
+      typeof maxOpen !== "number" ||
+      !Number.isSafeInteger(maxOpen) ||
+      maxOpen < 1 ||
+      typeof revision !== "number" ||
+      !Number.isSafeInteger(revision) ||
+      revision < 1 ||
+      typeof draining !== "boolean"
+    )
+      throw new Error("Invalid stored admission policy");
+    return { mode, maxOpen, revision, draining };
+  },
+);
+
+export const saveAdmissionPolicy = declare<[string, string, number, number, boolean], void>(
+  "callback",
+  `insert into public.admission_policy (project_id,mode,max_open,revision,draining) values ($1,$2,$3,$4,$5)
+   on conflict (project_id) do update set mode=excluded.mode,max_open=excluded.max_open,
+     revision=excluded.revision,draining=excluded.draining`,
+  () => {},
+);
+
 interface LatestTry extends Intake {
   readonly status: ItemState | null;
   /** The relay knows the start never arrived. */
@@ -83,9 +133,11 @@ interface LatestTry extends Intake {
 }
 // A dead first claim was refused or expired before sending. Later claims need proof
 // that no earlier send could have lost its reply.
-export const UNDELIVERED = `exists(select from public.outbox o where o.project_id=i.project_id and o.kind=1
-  and o.target_ref=i.item_id and o.dedupe_key=i.intake_id and o.state=3
+const undelivered = (alias: "i" | "newer") => `exists(select from public.outbox o
+  where o.project_id=${alias}.project_id and o.kind=1
+  and o.target_ref=${alias}.item_id and o.dedupe_key=${alias}.intake_id and o.state=3
   and (o.attempt_count=1 or o.delivery_outcome='never_sent'))`;
+export const UNDELIVERED = undelivered("i");
 const latest = `select i.${columns.replaceAll(",", ",i.")},p.status,${UNDELIVERED} as undelivered
  from public.intakes i left join public.items_projection p on (p.project_id,p.item_id)=(i.project_id,i.item_id)
  where i.try_number is not null and`;
@@ -140,5 +192,177 @@ export const insertIntake = declare<
 export const settleIntake = declare<[string, string, string | null, string | null], void>(
   "callback",
   "update public.intakes set record=$2,repository=$3,base_revision=$4 where intake_id=$1",
+  () => {},
+);
+
+export type TrackerStatus = "started" | "completed" | "unstarted";
+export interface TrackerUpdate {
+  readonly itemId: string;
+  readonly connectorInstanceId: string;
+  readonly issueId: string;
+  readonly teamId: string;
+  readonly desired: TrackerStatus;
+  readonly expectedStateId: string;
+  readonly targetStateId: string | null;
+  readonly state: "pending" | "sending" | "verifying" | "needs_owner";
+  readonly reason: string | null;
+  readonly claims: number;
+}
+interface TrackerFacts {
+  intakeId: string;
+  source: Pick<TrackerUpdate, "itemId" | "connectorInstanceId" | "issueId" | "teamId">;
+  status: ItemState | null;
+  accepted: boolean;
+  unsettledMerge: boolean;
+  previous: TrackerStatus | null;
+  expectedStateId: string;
+  update?: TrackerUpdate;
+}
+const isStatus = (v: unknown): v is TrackerStatus => v === "started" || v === "completed" || v === "unstarted";
+
+// The accepted record names an approval, not an item. Follow its assessment to the current route,
+// including when the item ended before it could record the stage evidence.
+export const trackerFacts = declare<[string | null], TrackerFacts>(
+  "callback",
+  `select i.intake_id,i.item_id,i.connector_id,i.source_object_id,i.ticket#>>'{tracker,teamId}' team_id,
+    coalesce(c.target_state_id,i.ticket#>>'{tracker,stateId}') expected,c.desired previous,p.status,
+    u.desired,u.expected_state_id,u.target_state_id,u.state,u.reason,u.claims,
+    proof.revision,proof.assessment,
+    exists(select from public.operations o
+      cross join lateral jsonb_array_elements(o.proposal->'steps') step
+      left join public.steps s on (s.project_id,s.operation_id,s.step_id)=(o.project_id,o.operation_id,step->>'stepId')
+      where o.proposal#>>'{scope,itemId}'=i.item_id
+      and o.state in ('complete','needs_owner','in_progress','compensating')
+      and step->>'actionContract'='merge' and ${MAY_HAVE_APPLIED}) unsettled_merge
+  from public.intakes i left join public.items_projection p using(project_id,item_id)
+  left join lateral (select r.body revision,a.body->'assessment' assessment from public.ship_records a join public.ship_records r on r.kind='accepted'
+      and r.body->>'integrityDecisionRef'=a.subject_id and r.subject_id=r.body->>'revisionRef'
+      and r.record_id=r.body->>'revisionDigest'
+      where a.kind='assessment' and a.subject_id=a.body#>>'{assessment,approvalId}'
+      and a.body#>>'{assessment,gateKind}'='ship' and a.body#>>'{assessment,scope,projectId}'=i.project_id::text
+      and a.body#>>'{assessment,scope,itemId}'=i.item_id
+      and exists(select from jsonb_array_elements(p.route) e
+        where e->>'traversalId'=a.body#>>'{assessment,scope,traversalId}') limit 1) proof on true
+  left join public.tracker_updates u on u.item_id=i.item_id and u.state not in ('confirmed','superseded')
+  left join lateral (select desired,target_state_id from public.tracker_updates
+    where item_id=i.item_id and state='confirmed' order by confirmation desc limit 1) c on true
+  where i.try_number is not null and i.record->>'disposition'='admitted' and i.ticket ? 'tracker'
+    and ($1::varchar is null or i.item_id=$1) and not exists(
+      select from public.intakes newer where newer.connector_id=i.connector_id
+        and newer.source_object_id=i.source_object_id and newer.try_number>i.try_number
+        and newer.record->>'disposition'<>'dismissed' and not ${undelivered("newer")})
+    and c.desired is distinct from 'completed'
+    and (c.desired is distinct from 'unstarted' or proof.revision is not null)
+  order by i.received_at,i.intake_id`,
+  (row) => {
+    const {
+      intake_id: intakeId,
+      item_id: itemId,
+      connector_id: connectorInstanceId,
+      source_object_id: issueId,
+      team_id: teamId,
+      expected: expectedStateId,
+      previous,
+      status,
+      revision,
+      assessment,
+      unsettled_merge: unsettledMerge,
+      desired,
+      state,
+      expected_state_id: expected,
+      target_state_id: targetStateId,
+      reason,
+      claims,
+    } = row;
+    const accepted = validateAcceptedRevision(revision) && validateGateAssessment(assessment);
+    if (
+      !validateId(intakeId) ||
+      !validateItemId(itemId) ||
+      !validateId(connectorInstanceId) ||
+      !validateId(issueId) ||
+      !validateId(teamId) ||
+      !validateId(expectedStateId) ||
+      (previous !== null && !isStatus(previous)) ||
+      (status !== null && !validateItemState(status)) ||
+      typeof unsettledMerge !== "boolean"
+    )
+      throw new Error("Invalid tracker facts");
+    const source = { itemId, connectorInstanceId, issueId, teamId };
+    const facts = { intakeId, source, status, accepted, unsettledMerge, previous, expectedStateId };
+    if (desired === null) return facts;
+    if (
+      !isStatus(desired) ||
+      !validateId(expected) ||
+      !optional(targetStateId) ||
+      !optional(reason) ||
+      typeof claims !== "number" ||
+      !Number.isSafeInteger(claims) ||
+      claims < 0 ||
+      (state !== "pending" && state !== "sending" && state !== "verifying" && state !== "needs_owner")
+    )
+      throw new Error("Invalid tracker update");
+    return {
+      ...facts,
+      update: { ...source, desired, expectedStateId: expected, targetStateId, state, reason, claims },
+    };
+  },
+);
+
+export const queueTrackerUpdate = declare<[string, string, string, TrackerStatus, string], boolean>(
+  "callback",
+  `insert into public.tracker_updates(project_id,item_id,intake_id,desired,expected_state_id,state,claims)
+   values ($1,$2,$3,$4,$5,'pending',0)
+   on conflict (project_id,item_id,desired) do update set expected_state_id=excluded.expected_state_id,
+     target_state_id=null,state='pending',reason=null,claims=0,confirmation=null
+   where tracker_updates.state='superseded' returning true`,
+  () => true,
+);
+// The project start lock orders confirmations. Take the version before reading the external ticket.
+const trackerVersion = "select coalesce(max(confirmation),0) as version from public.tracker_updates";
+export const readTrackerVersion = declare<[], number>("callback", trackerVersion, (row) => counter(row.version));
+
+export const changeTrackerUpdate = declare<
+  [string, TrackerStatus, TrackerUpdate["state"] | "confirmed", string | null, string | null],
+  void
+>(
+  "callback",
+  `update public.tracker_updates set state=$3,target_state_id=$4,reason=$5,
+    claims=claims+case when $3::varchar='sending' then 1 else 0 end,
+    confirmation=case when $3::varchar='confirmed' then (${trackerVersion})+1 end
+    where item_id=$1 and desired=$2`,
+  () => {},
+);
+export const trackerStartConflict = declare<[string, string, number], string>(
+  "callback",
+  `select u.state from public.tracker_updates u join public.intakes i using(project_id,intake_id)
+   where i.connector_id=$1 and i.source_object_id=$2 and (u.state in ('sending','verifying') or u.confirmation>$3)
+   order by u.confirmation nulls first limit 1`,
+  ({ state }) => (state === "confirmed" ? "ticket_changed" : "tracker_write_unsettled"),
+);
+export const supersedeEarlierTries = declare<[string, string, number], void>(
+  "callback",
+  `update public.tracker_updates u set state='superseded' from public.intakes i
+   where u.intake_id=i.intake_id and i.connector_id=$1 and i.source_object_id=$2 and i.try_number<$3
+     and u.state in ('pending','needs_owner')`,
+  () => {},
+);
+export const supersedeTrackerUpdates = declare<[string], void>(
+  "callback",
+  "update public.tracker_updates set state='superseded' where item_id=$1 and state in ('pending','needs_owner')",
+  () => {},
+);
+
+// Before the first item row exists, its intake serializes step creation with stopping the item.
+export const lockOrigin = declare<[string], void>(
+  "callback",
+  "select intake_id from public.intakes where item_id=$1 and try_number is not null for update",
+  () => {},
+);
+
+// The same first-answer rule as recordAdmission. An item can stop before its first assessment returns.
+export const dismissObserved = declare<[string, string], void>(
+  "callback",
+  `update public.intakes set record=record || jsonb_build_object('disposition','dismissed','rejectionRef',$2::text)
+   where item_id=$1 and try_number is not null and record->>'disposition'='observed'`,
   () => {},
 );

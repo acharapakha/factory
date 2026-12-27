@@ -1,5 +1,6 @@
 import * as C from "@acharapakha/factory-contracts";
 import { byItem } from "./citations.ts";
+import { counter } from "./core.ts";
 import { declare } from "./declare.ts";
 
 // A stop can be resumed. The same fence bump on exit from an error leaves no turn to receive a remark.
@@ -28,26 +29,39 @@ export const writer = declare<[string], { runId: C.RunId; assignmentId: C.Assign
   },
 );
 
-export const remarks = declare<[string], C.WriterTalk["entries"][number]>(
+type Remark = C.WriterTalk["entries"][number] & { sequence: number; digest: C.Digest } & (
+    | { kind: "remark" }
+    | { kind: "answer"; askId: string; optionId: string }
+  );
+
+export const remarks = declare<[string], Remark>(
   "callback",
   `with writers as (${writers})
- select m.citation_id,m.run_id,c.body->>'text' as words,
+ select m.project_id,m.item_id,m.citation_id,m.run_id,m.sequence,c.body,a.ask_id,a.option_id,a.run_id as asker,
  case when t.checkpoint_id is not null then 'received'
  when w.run_id is not null then 'pending'
  else 'cancelled' end as state
  from public.owner_remarks m left join writers w using(run_id,assignment_id)
  left join public.turns t using(project_id,run_id,assignment_id,logical_turn_seq)
  left join public.visible_citations c using(project_id,item_id,citation_id)
+ left join public.asks a on a.project_id=m.project_id and a.answer_id=m.citation_id
  where m.item_id=$1 order by m.sequence`,
-  ({ citation_id: id, run_id: runId, words: text, state }) => {
+  (row) => {
+    const { citation_id: id, run_id: runId, state, ask_id: askId, option_id: optionId } = row;
+    const citation = byItem.decode(row);
     if (
-      !C.validateId(id) ||
+      citation.citationId !== id ||
+      citation.projectId !== row.project_id ||
+      citation.itemId !== row.item_id ||
       !C.validateRunId(runId) ||
-      typeof text !== "string" ||
       (state !== "received" && state !== "pending" && state !== "cancelled")
     )
       throw new Error("Invalid remark");
-    return { id, runId, text, state };
+    const entry: C.WriterTalk["entries"][number] = { id, runId, text: citation.text, state };
+    const saved = { ...entry, sequence: counter(row.sequence), digest: citation.textDigest };
+    if (askId === null) return { ...saved, kind: "remark" };
+    if (!C.validateId(askId) || !C.validateId(optionId) || row.asker !== runId) throw new Error("Invalid answer");
+    return { ...saved, kind: "answer", askId, optionId };
   },
 );
 export const post = declare<[string, string, string, number, string, string], void>(

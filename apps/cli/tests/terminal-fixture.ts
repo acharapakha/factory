@@ -7,6 +7,7 @@ import { join } from "node:path";
 import type { TestContext } from "node:test";
 
 interface Observed {
+  readonly costReads: number;
   readonly writes: readonly {
     readonly operationName: string;
     readonly payload: unknown;
@@ -16,27 +17,65 @@ interface Observed {
   readonly applied: number;
 }
 
-export async function terminalServer(t: TestContext, scenario = "pending") {
+export async function terminalServer(t: TestContext, scenario = "pending", report?: object | null) {
   const child = spawn(
     process.execPath,
     [
       "--input-type=module",
       "--eval",
       `
-    import { startHttp } from "./src/bindings/http.ts";
+    import { OperationProblem, startHttp } from "./src/bindings/http.ts";
     import { terminalFixture } from "./tests/fixtures/terminal-service.ts";
-    const { options, bindings, observed } = terminalFixture(process.env.SCENARIO);
+    const scenario = process.env.SCENARIO;
+    const talk = scenario.startsWith("talk-");
+    const { options, bindings, observed } = terminalFixture(talk ? "agent-at-work" : scenario);
+    if (talk) bindings.push(["GetWriterConversation", () => {
+      if (scenario === "talk-denied") return undefined;
+      if (scenario === "talk-lost") throw new Error("Lost connection");
+      throw new OperationProblem("POLICY_STORE_UNAVAILABLE");
+    }]);
+    if (scenario.startsWith("paused")) {
+      let moved = false;
+      const status = bindings.find(([name]) => name === "GetWorkStatus");
+      const read = status[1];
+      status[1] = (...args) => {
+        const work = read(...args);
+        const items = [{ assignmentId: "task-1", state: "unknown", run: { runId: "run-1", phase: "superseded" } }];
+        if (scenario === "paused-with-stop")
+          items.push({ assignmentId: "task-2", state: "unknown", run: { runId: "run-2", phase: "stopped" } });
+        const tasks = { variant: "known", items, omitted: 0 };
+        return { ...work, tasks, status: moved ? "running" : "paused", revision: moved ? "8" : "7" };
+      };
+      if (scenario === "paused-meanwhile") {
+        const resume = bindings.find(([name]) => name === "ResumeWork");
+        const write = resume[1];
+        resume[1] = (...args) => {
+          moved = true;
+          const receipt = write(...args);
+          if (args[1].expectedRevision === "8") return receipt;
+          delete receipt.resultingRef;
+          receipt.disposition = "declined";
+          receipt.decline = { code: "stale_revision", recovery: { variant: "none" } };
+          return receipt;
+        };
+      }
+    }
+    let costReads = 0;
+    if (process.env.REPORT) bindings.push(["GetProjectSpend", () => {
+      costReads++;
+      return JSON.parse(process.env.REPORT) ?? undefined;
+    }]);
     const server = await startHttp(options, bindings);
-    if (process.env.SCENARIO === "disconnect") server.prependListener("request", (request) => {
+    if (scenario === "disconnect") server.prependListener("request", (request) => {
       if (request.url.includes("item-1")) request.destroy();
     });
-    process.on("message", () => process.send(observed()));
+    process.on("message", () => process.send({ ...observed(), costReads }));
     process.send("http://127.0.0.1:" + server.address().port);
   `,
     ],
     {
       cwd: new URL("../../api/", import.meta.url),
-      env: { SCENARIO: scenario },
+      env: { SCENARIO: scenario, REPORT: JSON.stringify(report) },
       stdio: ["ignore", "pipe", "pipe", "ipc"],
     },
   );

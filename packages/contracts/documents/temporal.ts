@@ -40,9 +40,11 @@ import type { RecordStepReceipt } from "../generated/types/human-desk/RecordStep
 import type { RecordStepRequest } from "../generated/types/human-desk/RecordStepRequest.ts";
 import type { StepNotificationReceipt } from "../generated/types/human-desk/StepNotificationReceipt.ts";
 import type { StepNotificationRequest } from "../generated/types/human-desk/StepNotificationRequest.ts";
+import type { StepProgress } from "../generated/types/human-desk/StepProgress.ts";
 import type { VerifiedHumanOutcome } from "../generated/types/human-desk/VerifiedHumanOutcome.ts";
 import type { WithdrawWaiterResult } from "../generated/types/human-desk/WithdrawWaiterResult.ts";
 import type { AdmissionAssessment } from "../generated/types/intake/AdmissionAssessment.ts";
+import type { AdmissionDismissal } from "../generated/types/intake/AdmissionDismissal.ts";
 import type { AdmissionResult } from "../generated/types/intake/AdmissionResult.ts";
 import type { IntakeRef } from "../generated/types/intake/IntakeRef.ts";
 import type { LinkedIntakeRequest } from "../generated/types/intake/LinkedIntakeRequest.ts";
@@ -178,6 +180,8 @@ import type { TurnAbandonRequest } from "../generated/types/session/TurnAbandonR
 import type { TurnExecution } from "../generated/types/session/TurnExecution.ts";
 import type { TurnExecutionResult } from "../generated/types/session/TurnExecutionResult.ts";
 import type { TurnReservationRequest } from "../generated/types/session/TurnReservationRequest.ts";
+import type { WorkerStatus } from "../generated/types/session/WorkerStatus.ts";
+import type { WorkerStatusRequest } from "../generated/types/session/WorkerStatusRequest.ts";
 import type { ItemExtensionReceipt } from "../generated/types/settings/ItemExtensionReceipt.ts";
 import type { ItemExtensionRequest } from "../generated/types/settings/ItemExtensionRequest.ts";
 import type { SettingsSnapshotActivatedEvent } from "../generated/types/settings/SettingsSnapshotActivatedEvent.ts";
@@ -200,6 +204,7 @@ import type { ObservationDisposition } from "../generated/types/usage/Observatio
 import type { QuotaObservation } from "../generated/types/usage/QuotaObservation.ts";
 import type { QuotaQuery } from "../generated/types/usage/QuotaQuery.ts";
 import type { QuotaState } from "../generated/types/usage/QuotaState.ts";
+import type { QuotaTurn } from "../generated/types/usage/QuotaTurn.ts";
 import type { ArchitectureOutcomeRef } from "../generated/types/work/ArchitectureOutcomeRef.ts";
 import type { OutcomeInputs } from "../generated/types/work/OutcomeInputs.ts";
 
@@ -223,11 +228,13 @@ export const activityNames = [
   "humanDesk.notifyStep.v1",
   "humanDesk.observeStep.v1",
   "humanDesk.openStep.v1",
+  "humanDesk.progressStep.v1",
   "humanDesk.recordReport.v1",
   "humanDesk.recordStep.v1",
   "humanDesk.requestStep.v1",
   "humanDesk.withdrawWaiter.v1",
   "intake.admitLinked.v1",
+  "intake.dismissAdmission.v1",
   "intake.prepareAdmission.v1",
   "knowledge.recordAdr.v1",
   "lease.acquire.v1",
@@ -285,10 +292,12 @@ export const activityNames = [
   "session.reserveTurn.v1",
   "session.runTurn.v1",
   "session.teardown.v1",
+  "session.workerStatus.v1",
   "settings.recordItemExtension.v1",
   "settings.snapshot.v1",
   "usage.observe.v1",
   "usage.quotaState.v1",
+  "usage.recordQuotaTurn.v1",
 ] as const;
 export type ActivityName = (typeof activityNames)[number];
 
@@ -326,6 +335,7 @@ export const activities = {
   "humanDesk.notifyStep.v1": { kind: "activity", name: "humanDesk.notifyStep.v1", execution: "control" } as const,
   "humanDesk.observeStep.v1": { kind: "activity", name: "humanDesk.observeStep.v1", execution: "control" } as const,
   "humanDesk.openStep.v1": { kind: "activity", name: "humanDesk.openStep.v1", execution: "control" } as const,
+  "humanDesk.progressStep.v1": { kind: "activity", name: "humanDesk.progressStep.v1", execution: "control" } as const,
   "humanDesk.recordReport.v1": { kind: "activity", name: "humanDesk.recordReport.v1", execution: "control" } as const,
   "humanDesk.recordStep.v1": { kind: "activity", name: "humanDesk.recordStep.v1", execution: "control" } as const,
   "humanDesk.requestStep.v1": { kind: "activity", name: "humanDesk.requestStep.v1", execution: "control" } as const,
@@ -335,6 +345,7 @@ export const activities = {
     execution: "control",
   } as const,
   "intake.admitLinked.v1": { kind: "activity", name: "intake.admitLinked.v1", execution: "control" } as const,
+  "intake.dismissAdmission.v1": { kind: "activity", name: "intake.dismissAdmission.v1", execution: "control" } as const,
   "intake.prepareAdmission.v1": { kind: "activity", name: "intake.prepareAdmission.v1", execution: "control" } as const,
   "knowledge.recordAdr.v1": { kind: "activity", name: "knowledge.recordAdr.v1", execution: "control" } as const,
   "lease.acquire.v1": { kind: "activity", name: "lease.acquire.v1", execution: "control" } as const,
@@ -456,6 +467,7 @@ export const activities = {
   "session.reserveTurn.v1": { kind: "activity", name: "session.reserveTurn.v1", execution: "control" } as const,
   "session.runTurn.v1": { kind: "activity", name: "session.runTurn.v1", execution: "host" } as const,
   "session.teardown.v1": { kind: "activity", name: "session.teardown.v1", execution: "host" } as const,
+  "session.workerStatus.v1": { kind: "activity", name: "session.workerStatus.v1", execution: "host" } as const,
   "settings.recordItemExtension.v1": {
     kind: "activity",
     name: "settings.recordItemExtension.v1",
@@ -464,6 +476,7 @@ export const activities = {
   "settings.snapshot.v1": { kind: "activity", name: "settings.snapshot.v1", execution: "control" } as const,
   "usage.observe.v1": { kind: "activity", name: "usage.observe.v1", execution: "control" } as const,
   "usage.quotaState.v1": { kind: "activity", name: "usage.quotaState.v1", execution: "control" } as const,
+  "usage.recordQuotaTurn.v1": { kind: "activity", name: "usage.recordQuotaTurn.v1", execution: "control" } as const,
 } as const;
 
 /** Async function signatures of every declared Temporal activity. */
@@ -486,11 +499,13 @@ export interface AllActivities {
   readonly "humanDesk.notifyStep.v1": (input: StepNotificationRequest) => Promise<StepNotificationReceipt>;
   readonly "humanDesk.observeStep.v1": (input: HumanStepObservationRequest) => Promise<ExternalObservation>;
   readonly "humanDesk.openStep.v1": (input: OpenStepRequest) => Promise<OpenStepResult>;
+  readonly "humanDesk.progressStep.v1": (input: StepProgress) => Promise<HumanStepRef>;
   readonly "humanDesk.recordReport.v1": (input: RecordReportRequest) => Promise<RecordReportReceipt>;
   readonly "humanDesk.recordStep.v1": (input: RecordStepRequest) => Promise<RecordStepReceipt>;
   readonly "humanDesk.requestStep.v1": (input: HumanStepRequest) => Promise<HumanStepRef | HumanStepRefusal>;
   readonly "humanDesk.withdrawWaiter.v1": (input: HumanStepWithdrawnSignal) => Promise<WithdrawWaiterResult>;
   readonly "intake.admitLinked.v1": (input: LinkedIntakeRequest) => Promise<AdmissionResult>;
+  readonly "intake.dismissAdmission.v1": (input: AdmissionDismissal) => Promise<AdmissionAssessment>;
   readonly "intake.prepareAdmission.v1": (input: IntakeRef) => Promise<AdmissionAssessment>;
   readonly "knowledge.recordAdr.v1": (input: OutcomeInputs) => Promise<ArchitectureOutcomeRef>;
   readonly "lease.acquire.v1": (input: LeaseRequest) => Promise<LeaseDisposition>;
@@ -552,10 +567,12 @@ export interface AllActivities {
   readonly "session.reserveTurn.v1": (input: TurnReservationRequest) => Promise<LogicalTurn>;
   readonly "session.runTurn.v1": (input: TurnExecution) => Promise<TurnExecutionResult>;
   readonly "session.teardown.v1": (input: TeardownRequest) => Promise<TeardownResult>;
+  readonly "session.workerStatus.v1": (input: WorkerStatusRequest) => Promise<WorkerStatus>;
   readonly "settings.recordItemExtension.v1": (input: ItemExtensionRequest) => Promise<ItemExtensionReceipt>;
   readonly "settings.snapshot.v1": (input: SettingsSnapshotRequest) => Promise<SettingsSnapshotResult>;
   readonly "usage.observe.v1": (input: QuotaObservation) => Promise<ObservationDisposition>;
   readonly "usage.quotaState.v1": (input: QuotaQuery) => Promise<QuotaState>;
+  readonly "usage.recordQuotaTurn.v1": (input: QuotaTurn) => Promise<ObservationDisposition>;
 }
 
 /** Every declared Temporal child workflow name. */

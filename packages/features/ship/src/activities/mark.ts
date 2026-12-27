@@ -5,11 +5,13 @@ import {
   type GateAssessment,
   type Labels,
   validateCriticalMark,
+  validateDigest,
+  validateId,
 } from "@acharapakha/factory-contracts";
 import { type CriticalHit, criticalChange, criticalFindings } from "@acharapakha/factory-domain/policy";
 import type { Reads } from "@acharapakha/factory-platform-db";
 import { fingerprint, recordId } from "./identity.ts";
-import type { ShipSnapshot } from "./types.ts";
+import type { AssessmentFacts, ShipSnapshot } from "./types.ts";
 
 type Known = NonNullable<ShipSnapshot["critical"]>;
 export type MarkInputs = { changes: CriticalHit[] } & Omit<Known, "files" | "paths" | "afterRed">;
@@ -27,12 +29,39 @@ export function markInputs(
   return { ...known, changes: criticalChange(files, [...oneWayPaths, ...paths], afterRed) };
 }
 
+// Bind the citations and choices, never their words. Delivery does not settle a remark.
+export function ownerFacts(input: ShipSnapshot["ownerInput"]): Pick<AssessmentFacts, "ownerInput" | "steers"> | null {
+  if (!Array.isArray(input)) return null;
+  const ownerInput: ShipSnapshot["ownerInput"] = [];
+  for (const entry of input) {
+    if (!validateId(entry?.id) || !validateDigest(entry.digest)) return null;
+    const { kind, id, digest } = entry;
+    if (kind === "remark") ownerInput.push({ kind, id, digest });
+    else if (kind === "answer" && validateId(entry.askId) && validateId(entry.optionId))
+      ownerInput.push({ kind, id, digest, askId: entry.askId, optionId: entry.optionId });
+    else return null;
+  }
+  return {
+    ownerInput,
+    steers: {
+      status: "present",
+      steers: ownerInput.flatMap(({ kind, id }) =>
+        kind === "remark" ? [{ steerId: id, citationRef: id, state: "open" as const }] : [],
+      ),
+    },
+  };
+}
+
 /** `labels` are those of the evidence, which can be private although the change itself is not. */
 export const markOf = (
   { changes, ...known }: MarkInputs,
   findings: GateAssessment["findings"],
   labels: Labels,
-): CriticalMark => ({ hits: [...changes, ...criticalFindings({ ...known, findings, labels })] });
+  ownerInput: ShipSnapshot["ownerInput"],
+): CriticalMark => {
+  const answered = ownerInput.flatMap((entry) => (entry.kind === "answer" ? [entry.askId] : []));
+  return { hits: [...changes, ...criticalFindings({ ...known, findings, labels, answered })] };
+};
 
 const KIND = "critical_mark";
 export const markEvidence = (

@@ -55,6 +55,7 @@ const ACTIVITIES: Readonly<Record<ActivityName, ContractPlaces>> = {
   "humanDesk.notifyStep.v1": { ...stepOnly, ...SCOPE, step: ["stepId", "observation.stepId?"] },
   "humanDesk.observeStep.v1": { ...stepOnly, ...SCOPE, step: STEP },
   "humanDesk.openStep.v1": { ...stepOnly, ...SCOPE, step: STEP },
+  "humanDesk.progressStep.v1": { ...stepOnly, ...SCOPE, step: STEP, workflowId: "workflowId" },
   "humanDesk.recordReport.v1": { ...stepOnly, project: PROJECT, step: STEP },
   "humanDesk.recordStep.v1": {
     ...stepOnly,
@@ -65,13 +66,14 @@ const ACTIVITIES: Readonly<Record<ActivityName, ContractPlaces>> = {
   "humanDesk.requestStep.v1": { ...itemOnly, ...SCOPE },
   "humanDesk.withdrawWaiter.v1": { ...stepOnly, project: PROJECT, step: STEP },
   "intake.admitLinked.v1": { ...itemOnly, project: PROJECT },
+  "intake.dismissAdmission.v1": { ...itemOnly, project: PROJECT },
   "intake.prepareAdmission.v1": { ...itemOnly, project: PROJECT },
   "knowledge.recordAdr.v1": { ...itemOnly, project: [], item: ["itemId", "outcome.itemId"] },
   "lease.acquire.v1": { ...itemOnly, project: [] },
   "lease.release.v1": { ...itemOnly, project: [] },
   "messaging.bindBatch.v1": { ...runOnly, project: TURN, run: FENCE },
   "messaging.present.v1": { ...runOnly, project: TURN, run: FENCE },
-  "messaging.publishOwner.v1": { workflows: ["work_item", "human_step"], project: PROJECT },
+  "messaging.publishOwner.v1": { ...itemOnly, project: PROJECT },
   "messaging.redirect.v1": { workflows: ["run", "work_item"], project: PROJECT, run: ["deadRunId"] },
   "messaging.resolveWait.v1": { workflows: ["run", "work_item"], project: PROJECT, item: ITEM },
   // A union: one variant names the project in its turn, the others at the top.
@@ -120,7 +122,7 @@ const ACTIVITIES: Readonly<Record<ActivityName, ContractPlaces>> = {
   "remediation.tombstone.v1": { ...itemOnly, project: PROJECT },
   "remediation.verifyRotation.v1": { ...itemOnly, project: PROJECT },
   "scheduling.admit.v1": { ...runOnly, project: PROJECT, run: RUN_AND_FENCE },
-  "scheduling.chooseProfile.v1": { ...runOnly, project: PROJECT, run: FENCE },
+  "scheduling.chooseProfile.v1": { ...runOnly, project: ["projectId", "workerStatus.projectId?"], run: FENCE },
   "scheduling.release.v1": { ...runOnly, project: PROJECT, run: RUN_AND_FENCE },
   "session.abandonTurn.v1": { ...runOnly, project: TURN, run: FENCE },
   "session.bindRunToken.v1": { ...runOnly, project: PROJECT, run: FENCE },
@@ -153,6 +155,7 @@ const ACTIVITIES: Readonly<Record<ActivityName, ContractPlaces>> = {
     run: FENCE,
   },
   "session.teardown.v1": { ...runOnly, project: PROJECT, run: RUN_AND_FENCE },
+  "session.workerStatus.v1": { ...runOnly, project: PROJECT },
   "settings.recordItemExtension.v1": { ...itemOnly, project: PROJECT, item: ITEM },
   "settings.snapshot.v1": {
     workflows: ["work_item", "run"],
@@ -162,6 +165,7 @@ const ACTIVITIES: Readonly<Record<ActivityName, ContractPlaces>> = {
   },
   "usage.observe.v1": { ...runOnly, project: [] },
   "usage.quotaState.v1": { ...runOnly, project: [] },
+  "usage.recordQuotaTurn.v1": { ...runOnly, project: TURN, run: FENCE },
 };
 
 const SIGNALS: Readonly<Record<SignalName, ContractPlaces>> = {

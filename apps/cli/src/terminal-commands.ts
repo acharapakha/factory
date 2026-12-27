@@ -13,7 +13,9 @@ import { ID } from "./receipt-store.ts";
 import { resultVerb } from "./result.ts";
 import type { Review } from "./review-text.ts";
 import { returnsOf, sendBackVerb } from "./send-back.ts";
+import { statusCosts } from "./spend-text.ts";
 import { type Progress, type Reason, type Usage, workText } from "./status-text.ts";
+import { stepsVerb, stepText } from "./steps.ts";
 import { steerVerb, talkVerb } from "./talk.ts";
 import { withdrawVerb } from "./withdraw.ts";
 
@@ -263,7 +265,8 @@ function stopVerb(commands: Commands): Verb {
 function resumeVerb(commands: Commands): Verb {
   return {
     name: "resume",
-    summary: "Let the stopped run of <item> go on, or the named one: resume <item> [<run>].",
+    summary:
+      "Use resume <item> to let a paused item or its stopped run go on. Use resume <item> <run> for a particular run.",
     options: commandOption,
     async run({ args, options, project }) {
       const [id, named] = args;
@@ -271,13 +274,16 @@ function resumeVerb(commands: Commands): Verb {
       if (args.length < 1 || args.length > 2 || !id || !ID.test(id) || typeof commandId !== "string")
         return { status: "usage", message: `use ${PROGRAM} resume <item> [<run>] [--command-id <id>]` };
       return commands.read(project, ["GetWorkStatus", "ResumeWork", "GetCommand"], async (scope, request) => {
-        const { tasks, revision } = await scope.client.getWorkStatus(id, request);
-        const runs = tasks.variant === "known" ? tasks.items.flatMap(({ run }) => run ?? []) : [];
-        // A run that is still being stopped takes the command right after that.
+        const { status, tasks, revision } = await scope.client.getWorkStatus(id, request);
+        const item = status === "paused" && named === undefined;
+        const runs = !item && tasks.variant === "known" ? tasks.items.flatMap(({ run }) => run ?? []) : [];
+        // A stop can hold up the replacement of a superseded run. Its ID still names that wait.
         const [run, ...others] = runs.filter(
-          ({ runId, phase }) => ["stopping", "stopped"].includes(phase) && runId === (named ?? runId),
+          ({ runId, phase }) =>
+            (named === undefined || runId === named) &&
+            (phase === "stopping" || phase === "stopped" || (status === "paused" && phase === "superseded")),
         );
-        if (!run) return { status: "refused", code: "no_stopped_run" };
+        if (!item && !run) return { status: "refused", code: "no_stopped_run" };
         if (others.length)
           return { status: "usage", message: "several runs are stopped; name one of those in status --json" };
         if (revision === undefined) return { status: "refused", code: "request_failed" };
@@ -285,7 +291,7 @@ function resumeVerb(commands: Commands): Verb {
           commandId,
           project: scope.project,
           operation: "ResumeWork",
-          input: { id, expectedRevision: revision, runId: run.runId },
+          input: { id, expectedRevision: revision, ...(run && { runId: run.runId }) },
           send: (client, command, { id, expectedRevision, runId }, call) =>
             client.resumeWork(
               id,
@@ -293,7 +299,7 @@ function resumeVerb(commands: Commands): Verb {
                 commandId: command,
                 schemaId: "urn:factory:work:ResumeWork:1",
                 expectedRevision,
-                payload: { target: { variant: "run", runId } },
+                payload: { target: runId === undefined ? { variant: "item" } : { variant: "run", runId } },
               },
               call,
             ),
@@ -308,7 +314,12 @@ function resumeVerb(commands: Commands): Verb {
   };
 }
 
-function readStatus(commands: Commands, project: string | undefined, id: string): Promise<Outcome> {
+function readStatus(
+  commands: Commands,
+  project: string | undefined,
+  id: string,
+  { json = false, showCosts = false } = {},
+): Promise<Outcome> {
   return commands.read(project, ["GetWorkStatus"], async (scope, call) => {
     const { client, operations } = scope;
     let work = await client.getWorkStatus(id, call);
@@ -334,10 +345,47 @@ function readStatus(commands: Commands, project: string | undefined, id: string)
         if (tries === 3) return { status: "refused", code: "request_failed" };
       }
     }
+    // A resumed writer may be idle while its question is still open. Members can read status alone.
+    const talk =
+      (work.status === "running" || work.status === "paused") && operations.includes("GetWriterConversation")
+        ? await client.getWriterConversation(id, call).catch((error: unknown) => {
+            if (!(error instanceof ApiError)) throw error;
+            return error.problem.code === "access_denied" ? undefined : null;
+          })
+        : undefined;
+    const question = talk?.entries.find(
+      (entry) => entry.variant === "question" && entry.state === "open" && entry.runId === talk.runId,
+    );
+    let step: string | undefined;
+    if (
+      !json &&
+      work.status === "received" &&
+      operations.includes("ListHumanSteps") &&
+      operations.includes("GetHumanStepDetails")
+    ) {
+      try {
+        const [waiting] = (await client.listHumanSteps({ itemId: work.itemId }, call)).items;
+        if (waiting) {
+          const details = await client.getHumanStepDetails(waiting.stepId, call);
+          if (details.view.waiters.items.some((w) => w.itemId === id && !w.endedAs))
+            step = stepText(details, operations.includes("HumanReport"));
+        }
+      } catch (error) {
+        if (!(error instanceof ApiError && error.problem.code === "access_denied"))
+          step = "The factory could not check for a step that needs you.";
+      }
+    }
     const open = (await openApprovals(scope, call))(id);
     const returns = await returnsOf(scope, open?.map(({ approvalId }) => approvalId) ?? [], call);
     const approvals = open?.map((one) => ({ ...one, returns: returns.get(one.approvalId) })) ?? null;
     const usage = operations.includes("GetSpend") ? await usageOf(client, id, call) : null;
+    let costs: string[] = [];
+    if (showCosts) {
+      const report = operations.includes("GetProjectSpend")
+        ? await client.getProjectSpend(call).catch(() => null)
+        : null;
+      costs = report ? statusCosts(report, id) : ["Cost unavailable."];
+    }
     const given = operations.includes("GetInbox") ? await givenApprovals(client, id, call) : null;
     const givenLines = (given ?? []).map(
       ({ approvalId, title, canTakeBack }) =>
@@ -350,6 +398,7 @@ function readStatus(commands: Commands, project: string | undefined, id: string)
         ...reason,
         ...progress,
         ...review,
+        openQuestionId: talk === null ? null : question?.id,
         waitingApprovals: approvals?.map(({ approvalId }) => approvalId) ?? null,
         returns: [...returns.values()],
         usage,
@@ -358,14 +407,17 @@ function readStatus(commands: Commands, project: string | undefined, id: string)
       text: [
         workText({
           work,
+          openQuestion: talk === null ? null : question !== undefined,
+          step,
           reason,
           progress,
           review,
           approvals,
           usage,
           readable: operations.includes(READ_CHANGE),
-          project,
+          project: step ? scope.project : project,
         }),
+        ...costs,
         ...givenLines,
       ].join("\n"),
     };
@@ -436,14 +488,16 @@ export function terminalVerbs(commands: Commands): readonly Verb[] {
   return [
     startVerb(commands),
     listVerb(commands),
+    stepsVerb(commands),
     {
       name: "status",
       summary: "Show progress on <item>.",
-      run: async ({ args, project }) => {
+      run: async ({ args, project, options }) => {
         const [id] = args;
         if (args.length !== 1 || id === undefined || !ID.test(id))
           return { status: "usage", message: `use ${PROGRAM} status <item>` };
-        return readStatus(commands, project, id);
+        const json = options.json === true;
+        return readStatus(commands, project, id, { json, showCosts: !json });
       },
     },
     talkVerb(commands),

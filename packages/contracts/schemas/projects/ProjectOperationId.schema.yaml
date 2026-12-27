@@ -15,7 +15,9 @@ enum:
   - ControlEnrollment
   - ControlProjectLifecycle
   - DiscardDraft
+  - DrainAdmission
   - ForceReleaseLease
+  - GetAdmission
   - GetApproval
   - GetApprovalChallenge
   - GetApprovalMark
@@ -27,10 +29,12 @@ enum:
   - GetEffectiveSettings
   - GetEntryEvidence
   - GetHumanStep
+  - GetHumanStepDetails
   - GetInbox
   - GetInboxEntry
   - GetLeaseQueuePosition
   - GetProjectCapabilities
+  - GetProjectSpend
   - GetResult
   - GetSettingsChallenge
   - GetSpend
@@ -41,6 +45,7 @@ enum:
   - GetWorkReason
   - GetWorkReview
   - GetWorkStatus
+  - GetWriterConversation
   - GetWriterTalk
   - HumanReport
   - IssueApprovalChallenge

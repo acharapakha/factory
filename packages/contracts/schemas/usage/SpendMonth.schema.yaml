@@ -1,0 +1,10 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:usage:SpendMonth:1
+title: SpendMonth
+description: UTC month of admission, falling back to report receipt, then null when neither time is known.
+type: object
+additionalProperties: false
+required: [month, total]
+properties:
+  month: { type: [string, "null"], pattern: "^[0-9]{4}-(0[1-9]|1[0-2])$" }
+  total: { $ref: "urn:factory:usage:SpendSubtotal:1" }

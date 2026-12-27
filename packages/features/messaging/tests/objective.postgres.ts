@@ -649,7 +649,11 @@ for (const postFirst of [true, false])
       (await talk())?.entries.map((e) => e.state),
       ["pending"],
     );
-    assert.deepEqual(await readTogether(s.context, (r) => r.pendingRemarks(run.itemId)), [receipt.resultingRef?.id]);
+    const input = () =>
+      readTogether(s.context, async (r) =>
+        (await r.ownerInput(run.itemId)).map(({ kind, id, state }) => [kind, id, state]),
+      );
+    assert.deepEqual(await input(), [["remark", receipt.resultingRef?.id, "pending"]]);
     const second = await next();
     assert.ok(second.content.objective.includes(JSON.stringify(text)));
     await finish(second.execution, "continue");
@@ -657,7 +661,7 @@ for (const postFirst of [true, false])
       (await talk())?.entries.map((e) => e.state),
       ["received"],
     );
-    assert.deepEqual(await readTogether(s.context, (r) => r.pendingRemarks(run.itemId)), []);
+    assert.deepEqual(await input(), [["remark", receipt.resultingRef?.id, "received"]]);
     const third = await next();
     assert.equal(third.content.objective, first.content.objective);
     assert.equal((await finish(third.execution)).turnOutcome, "result");
@@ -772,7 +776,11 @@ test("only a writer that can still take a turn keeps a remark pending", async (t
       pending ? ["pending", runId] : ["cancelled", undefined],
       [status, tag, reason, interrupt].join(" "),
     );
-    assert.deepEqual(await readTogether(s.context, (r) => r.pendingRemarks(itemId)), pending ? [resultingRef?.id] : []);
+    const input = await readTogether(s.context, (r) => r.ownerInput(itemId));
+    assert.deepEqual(
+      input.map(({ kind, id, state }) => [kind, id, state]),
+      [["remark", resultingRef?.id, pending ? "pending" : "cancelled"]],
+    );
   }
   await s.asOwner("update public.items_projection set status='running',route='[]'");
   assert.equal((await talk())?.entries[0]?.state, "cancelled");

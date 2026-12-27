@@ -11,8 +11,9 @@ import * as items from "../statements/items.ts";
 import { missingWorkflows } from "../statements/lost-items.ts";
 import { continuation, remarks } from "../statements/remarks.ts";
 import { itemAttemptUsage, itemTurns, itemUsage, runResult } from "../statements/runs.ts";
-import { lastSnapshot } from "../statements/settings.ts";
+import { lastSnapshot, snapshotByRef } from "../statements/settings.ts";
 import * as ship from "../statements/ship.ts";
+import { spendAttempts, spendStarts } from "../statements/spend.ts";
 import type { Tx } from "../transaction.ts";
 import { page, repository } from "./activity.ts";
 import { intakeOf, ticketsAtWork } from "./intakes.ts";
@@ -53,8 +54,9 @@ export function reads(tx: Tx, projectId: string) {
     /** The journal of the turn that gave the run's result. */
     runResult: async (runId: string) => (await tx.query(runResult, known(runId)))[0] ?? null,
     continuation: async (runId: string) => (await tx.query(continuation, known(runId)))[0] ?? null,
-    async pendingRemarks(itemId: string) {
-      return (await tx.query(remarks, known(itemId))).filter((r) => r.state === "pending").map((r) => r.id);
+    /** All owner evidence for the gate, including inputs already received by an earlier writer. */
+    async ownerInput(itemId: string) {
+      return (await tx.query(remarks, known(itemId))).map(({ text: _, ...entry }) => entry);
     },
     stageOutputs: (itemId: string) => tx.query(items.outputs, known(itemId)),
     settingsLayer: async (source: Source) => (await latest(tx, projectId, source)) ?? null,
@@ -62,6 +64,13 @@ export function reads(tx: Tx, projectId: string) {
     async settingsSnapshot(machineId: string) {
       const [snapshot] = await tx.query(lastSnapshot, known(machineId));
       return snapshot ? { snapshotId: snapshotId(snapshot), snapshot } : null;
+    },
+    /** The settings pinned by the stored stage runtime, even after later resolutions on the same machine. */
+    async settingsSnapshotByRef(ref: string) {
+      const [snapshot] = await tx.query(snapshotByRef, known(ref));
+      if (!snapshot) return null;
+      if (snapshot.projectId !== projectId || snapshotId(snapshot) !== ref) invalid("Invalid settings snapshot");
+      return snapshot;
     },
     ledger: (after: number, limit: number) => page(tx, after, limit),
     async changeSummary(itemId: string, headRevision: string) {
@@ -91,6 +100,9 @@ export function reads(tx: Tx, projectId: string) {
       const [seconds = 0] = await tx.query(agentSeconds, itemId);
       const [position = 0] = await tx.query(head);
       return { ...counted, attempts: await tx.query(itemUsage, itemId), agentSeconds: seconds, position };
+    },
+    async projectSpendRows() {
+      return { projectId, starts: await tx.query(spendStarts), attempts: await tx.query(spendAttempts) };
     },
     itemAttemptUsage: (itemId: string) => tx.query(itemAttemptUsage, known(itemId)),
     /** The bodies stored under a record ID. */

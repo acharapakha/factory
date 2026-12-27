@@ -19337,27 +19337,17 @@ const schema224 = {
   title: "RunStart",
   $comment: "lifecycle: draft.",
   description:
-    "The requested binding and execution mode of this assignment. Control verifies them against the recorded assignment and runtime selection. A successor identifies its predecessor. Allocate fresh attempt and session IDs deterministically in workflow history. A native resume keeps the original session ID. This contract does not authorize native transfer across runs. Such a transfer requires a verified predecessor link. Without one, use fresh failover.",
+    "Request either an exact provider and profileId or the role whose binding to resolve. Control checks the request against the recorded assignment and runtime selection. A successor identifies its predecessor. Allocate fresh attempt and session IDs deterministically in workflow history. A native resume keeps the original session ID. This contract does not authorize native transfer across runs. Such a transfer requires a verified predecessor link. Without one, use fresh failover.",
   type: "object",
   additionalProperties: false,
-  required: [
-    "projectId",
-    "itemId",
-    "traversalId",
-    "assignmentId",
-    "runId",
-    "provider",
-    "profileId",
-    "roleMode",
-    "purpose",
-    "stageRuntime",
-  ],
+  required: ["projectId", "itemId", "traversalId", "assignmentId", "runId", "roleMode", "purpose", "stageRuntime"],
   properties: {
     projectId: { $ref: "urn:factory:common:ProjectId:1" },
     itemId: { $ref: "urn:factory:common:ItemId:1" },
     traversalId: { $ref: "urn:factory:common:Id:1" },
     assignmentId: { $ref: "urn:factory:common:AssignmentId:1" },
     runId: { $ref: "urn:factory:common:RunId:1" },
+    role: { type: "string", pattern: "^[a-z][a-z0-9_-]{0,63}$" },
     provider: { type: "string", pattern: "^[a-z][a-z0-9_-]{0,63}$" },
     profileId: { $ref: "urn:factory:common:Id:1" },
     roleMode: { type: "string", enum: ["default", "code", "web"] },
@@ -19963,13 +19953,13 @@ function validate84(
       }
       errors++;
     }
-    if (data.provider === undefined) {
+    if (data.roleMode === undefined) {
       const err5 = {
         instancePath,
         schemaPath: "#/required",
         keyword: "required",
-        params: { missingProperty: "provider" },
-        message: "must have required property '" + "provider" + "'",
+        params: { missingProperty: "roleMode" },
+        message: "must have required property '" + "roleMode" + "'",
       };
       if (vErrors === null) {
         vErrors = [err5];
@@ -19978,13 +19968,13 @@ function validate84(
       }
       errors++;
     }
-    if (data.profileId === undefined) {
+    if (data.purpose === undefined) {
       const err6 = {
         instancePath,
         schemaPath: "#/required",
         keyword: "required",
-        params: { missingProperty: "profileId" },
-        message: "must have required property '" + "profileId" + "'",
+        params: { missingProperty: "purpose" },
+        message: "must have required property '" + "purpose" + "'",
       };
       if (vErrors === null) {
         vErrors = [err6];
@@ -19993,13 +19983,13 @@ function validate84(
       }
       errors++;
     }
-    if (data.roleMode === undefined) {
+    if (data.stageRuntime === undefined) {
       const err7 = {
         instancePath,
         schemaPath: "#/required",
         keyword: "required",
-        params: { missingProperty: "roleMode" },
-        message: "must have required property '" + "roleMode" + "'",
+        params: { missingProperty: "stageRuntime" },
+        message: "must have required property '" + "stageRuntime" + "'",
       };
       if (vErrors === null) {
         vErrors = [err7];
@@ -20008,44 +19998,48 @@ function validate84(
       }
       errors++;
     }
-    if (data.purpose === undefined) {
-      const err8 = {
-        instancePath,
-        schemaPath: "#/required",
-        keyword: "required",
-        params: { missingProperty: "purpose" },
-        message: "must have required property '" + "purpose" + "'",
-      };
-      if (vErrors === null) {
-        vErrors = [err8];
-      } else {
-        vErrors.push(err8);
-      }
-      errors++;
-    }
-    if (data.stageRuntime === undefined) {
-      const err9 = {
-        instancePath,
-        schemaPath: "#/required",
-        keyword: "required",
-        params: { missingProperty: "stageRuntime" },
-        message: "must have required property '" + "stageRuntime" + "'",
-      };
-      if (vErrors === null) {
-        vErrors = [err9];
-      } else {
-        vErrors.push(err9);
-      }
-      errors++;
-    }
     for (const key0 in data) {
       if (!func1.call(schema224.properties, key0)) {
-        const err10 = {
+        const err8 = {
           instancePath,
           schemaPath: "#/additionalProperties",
           keyword: "additionalProperties",
           params: { additionalProperty: key0 },
           message: "must NOT have additional properties",
+        };
+        if (vErrors === null) {
+          vErrors = [err8];
+        } else {
+          vErrors.push(err8);
+        }
+        errors++;
+      }
+    }
+    if (data.projectId !== undefined) {
+      let data0 = data.projectId;
+      if (typeof data0 === "string") {
+        if (!pattern4.test(data0)) {
+          const err9 = {
+            instancePath: instancePath + "/projectId",
+            schemaPath: "urn:factory:common:ProjectId:1/pattern",
+            keyword: "pattern",
+            params: { pattern: "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" },
+            message: 'must match pattern "' + "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" + '"',
+          };
+          if (vErrors === null) {
+            vErrors = [err9];
+          } else {
+            vErrors.push(err9);
+          }
+          errors++;
+        }
+      } else {
+        const err10 = {
+          instancePath: instancePath + "/projectId",
+          schemaPath: "urn:factory:common:ProjectId:1/type",
+          keyword: "type",
+          params: { type: "string" },
+          message: "must be string",
         };
         if (vErrors === null) {
           vErrors = [err10];
@@ -20055,13 +20049,13 @@ function validate84(
         errors++;
       }
     }
-    if (data.projectId !== undefined) {
-      let data0 = data.projectId;
-      if (typeof data0 === "string") {
-        if (!pattern4.test(data0)) {
+    if (data.itemId !== undefined) {
+      let data1 = data.itemId;
+      if (typeof data1 === "string") {
+        if (!pattern4.test(data1)) {
           const err11 = {
-            instancePath: instancePath + "/projectId",
-            schemaPath: "urn:factory:common:ProjectId:1/pattern",
+            instancePath: instancePath + "/itemId",
+            schemaPath: "urn:factory:common:ItemId:1/pattern",
             keyword: "pattern",
             params: { pattern: "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" },
             message: 'must match pattern "' + "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" + '"',
@@ -20075,8 +20069,8 @@ function validate84(
         }
       } else {
         const err12 = {
-          instancePath: instancePath + "/projectId",
-          schemaPath: "urn:factory:common:ProjectId:1/type",
+          instancePath: instancePath + "/itemId",
+          schemaPath: "urn:factory:common:ItemId:1/type",
           keyword: "type",
           params: { type: "string" },
           message: "must be string",
@@ -20089,13 +20083,13 @@ function validate84(
         errors++;
       }
     }
-    if (data.itemId !== undefined) {
-      let data1 = data.itemId;
-      if (typeof data1 === "string") {
-        if (!pattern4.test(data1)) {
+    if (data.traversalId !== undefined) {
+      let data2 = data.traversalId;
+      if (typeof data2 === "string") {
+        if (!pattern4.test(data2)) {
           const err13 = {
-            instancePath: instancePath + "/itemId",
-            schemaPath: "urn:factory:common:ItemId:1/pattern",
+            instancePath: instancePath + "/traversalId",
+            schemaPath: "urn:factory:common:Id:1/pattern",
             keyword: "pattern",
             params: { pattern: "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" },
             message: 'must match pattern "' + "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" + '"',
@@ -20109,8 +20103,8 @@ function validate84(
         }
       } else {
         const err14 = {
-          instancePath: instancePath + "/itemId",
-          schemaPath: "urn:factory:common:ItemId:1/type",
+          instancePath: instancePath + "/traversalId",
+          schemaPath: "urn:factory:common:Id:1/type",
           keyword: "type",
           params: { type: "string" },
           message: "must be string",
@@ -20123,13 +20117,13 @@ function validate84(
         errors++;
       }
     }
-    if (data.traversalId !== undefined) {
-      let data2 = data.traversalId;
-      if (typeof data2 === "string") {
-        if (!pattern4.test(data2)) {
+    if (data.assignmentId !== undefined) {
+      let data3 = data.assignmentId;
+      if (typeof data3 === "string") {
+        if (!pattern4.test(data3)) {
           const err15 = {
-            instancePath: instancePath + "/traversalId",
-            schemaPath: "urn:factory:common:Id:1/pattern",
+            instancePath: instancePath + "/assignmentId",
+            schemaPath: "urn:factory:common:AssignmentId:1/pattern",
             keyword: "pattern",
             params: { pattern: "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" },
             message: 'must match pattern "' + "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" + '"',
@@ -20143,8 +20137,8 @@ function validate84(
         }
       } else {
         const err16 = {
-          instancePath: instancePath + "/traversalId",
-          schemaPath: "urn:factory:common:Id:1/type",
+          instancePath: instancePath + "/assignmentId",
+          schemaPath: "urn:factory:common:AssignmentId:1/type",
           keyword: "type",
           params: { type: "string" },
           message: "must be string",
@@ -20157,13 +20151,13 @@ function validate84(
         errors++;
       }
     }
-    if (data.assignmentId !== undefined) {
-      let data3 = data.assignmentId;
-      if (typeof data3 === "string") {
-        if (!pattern4.test(data3)) {
+    if (data.runId !== undefined) {
+      let data4 = data.runId;
+      if (typeof data4 === "string") {
+        if (!pattern4.test(data4)) {
           const err17 = {
-            instancePath: instancePath + "/assignmentId",
-            schemaPath: "urn:factory:common:AssignmentId:1/pattern",
+            instancePath: instancePath + "/runId",
+            schemaPath: "urn:factory:common:RunId:1/pattern",
             keyword: "pattern",
             params: { pattern: "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" },
             message: 'must match pattern "' + "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" + '"',
@@ -20177,8 +20171,8 @@ function validate84(
         }
       } else {
         const err18 = {
-          instancePath: instancePath + "/assignmentId",
-          schemaPath: "urn:factory:common:AssignmentId:1/type",
+          instancePath: instancePath + "/runId",
+          schemaPath: "urn:factory:common:RunId:1/type",
           keyword: "type",
           params: { type: "string" },
           message: "must be string",
@@ -20191,16 +20185,16 @@ function validate84(
         errors++;
       }
     }
-    if (data.runId !== undefined) {
-      let data4 = data.runId;
-      if (typeof data4 === "string") {
-        if (!pattern4.test(data4)) {
+    if (data.role !== undefined) {
+      let data5 = data.role;
+      if (typeof data5 === "string") {
+        if (!pattern9.test(data5)) {
           const err19 = {
-            instancePath: instancePath + "/runId",
-            schemaPath: "urn:factory:common:RunId:1/pattern",
+            instancePath: instancePath + "/role",
+            schemaPath: "#/properties/role/pattern",
             keyword: "pattern",
-            params: { pattern: "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" },
-            message: 'must match pattern "' + "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" + '"',
+            params: { pattern: "^[a-z][a-z0-9_-]{0,63}$" },
+            message: 'must match pattern "' + "^[a-z][a-z0-9_-]{0,63}$" + '"',
           };
           if (vErrors === null) {
             vErrors = [err19];
@@ -20211,8 +20205,8 @@ function validate84(
         }
       } else {
         const err20 = {
-          instancePath: instancePath + "/runId",
-          schemaPath: "urn:factory:common:RunId:1/type",
+          instancePath: instancePath + "/role",
+          schemaPath: "#/properties/role/type",
           keyword: "type",
           params: { type: "string" },
           message: "must be string",
@@ -20226,9 +20220,9 @@ function validate84(
       }
     }
     if (data.provider !== undefined) {
-      let data5 = data.provider;
-      if (typeof data5 === "string") {
-        if (!pattern9.test(data5)) {
+      let data6 = data.provider;
+      if (typeof data6 === "string") {
+        if (!pattern9.test(data6)) {
           const err21 = {
             instancePath: instancePath + "/provider",
             schemaPath: "#/properties/provider/pattern",
@@ -20260,9 +20254,9 @@ function validate84(
       }
     }
     if (data.profileId !== undefined) {
-      let data6 = data.profileId;
-      if (typeof data6 === "string") {
-        if (!pattern4.test(data6)) {
+      let data7 = data.profileId;
+      if (typeof data7 === "string") {
+        if (!pattern4.test(data7)) {
           const err23 = {
             instancePath: instancePath + "/profileId",
             schemaPath: "urn:factory:common:Id:1/pattern",
@@ -20294,8 +20288,8 @@ function validate84(
       }
     }
     if (data.roleMode !== undefined) {
-      let data7 = data.roleMode;
-      if (typeof data7 !== "string") {
+      let data8 = data.roleMode;
+      if (typeof data8 !== "string") {
         const err25 = {
           instancePath: instancePath + "/roleMode",
           schemaPath: "#/properties/roleMode/type",
@@ -20310,7 +20304,7 @@ function validate84(
         }
         errors++;
       }
-      if (!(data7 === "default" || data7 === "code" || data7 === "web")) {
+      if (!(data8 === "default" || data8 === "code" || data8 === "web")) {
         const err26 = {
           instancePath: instancePath + "/roleMode",
           schemaPath: "#/properties/roleMode/enum",
@@ -20327,8 +20321,8 @@ function validate84(
       }
     }
     if (data.purpose !== undefined) {
-      let data8 = data.purpose;
-      if (typeof data8 !== "string") {
+      let data9 = data.purpose;
+      if (typeof data9 !== "string") {
         const err27 = {
           instancePath: instancePath + "/purpose",
           schemaPath: "#/properties/purpose/type",
@@ -20343,7 +20337,7 @@ function validate84(
         }
         errors++;
       }
-      if (!(data8 === "standard" || data8 === "released_question" || data8 === "check_in_validator")) {
+      if (!(data9 === "standard" || data9 === "released_question" || data9 === "check_in_validator")) {
         const err28 = {
           instancePath: instancePath + "/purpose",
           schemaPath: "#/properties/purpose/enum",
@@ -20374,9 +20368,9 @@ function validate84(
       }
     }
     if (data.predecessor !== undefined) {
-      let data10 = data.predecessor;
-      if (data10 && typeof data10 == "object" && !Array.isArray(data10)) {
-        if (data10.runId === undefined) {
+      let data11 = data.predecessor;
+      if (data11 && typeof data11 == "object" && !Array.isArray(data11)) {
+        if (data11.runId === undefined) {
           const err29 = {
             instancePath: instancePath + "/predecessor",
             schemaPath: "#/properties/predecessor/required",
@@ -20391,7 +20385,7 @@ function validate84(
           }
           errors++;
         }
-        if (data10.reason === undefined) {
+        if (data11.reason === undefined) {
           const err30 = {
             instancePath: instancePath + "/predecessor",
             schemaPath: "#/properties/predecessor/required",
@@ -20406,7 +20400,7 @@ function validate84(
           }
           errors++;
         }
-        for (const key1 in data10) {
+        for (const key1 in data11) {
           if (!(key1 === "runId" || key1 === "reason")) {
             const err31 = {
               instancePath: instancePath + "/predecessor",
@@ -20423,10 +20417,10 @@ function validate84(
             errors++;
           }
         }
-        if (data10.runId !== undefined) {
-          let data11 = data10.runId;
-          if (typeof data11 === "string") {
-            if (!pattern4.test(data11)) {
+        if (data11.runId !== undefined) {
+          let data12 = data11.runId;
+          if (typeof data12 === "string") {
+            if (!pattern4.test(data12)) {
               const err32 = {
                 instancePath: instancePath + "/predecessor/runId",
                 schemaPath: "urn:factory:common:RunId:1/pattern",
@@ -20457,9 +20451,9 @@ function validate84(
             errors++;
           }
         }
-        if (data10.reason !== undefined) {
-          let data12 = data10.reason;
-          if (typeof data12 !== "string") {
+        if (data11.reason !== undefined) {
+          let data13 = data11.reason;
+          if (typeof data13 !== "string") {
             const err34 = {
               instancePath: instancePath + "/predecessor/reason",
               schemaPath: "#/properties/predecessor/properties/reason/type",
@@ -20474,7 +20468,7 @@ function validate84(
             }
             errors++;
           }
-          if (!(data12 === "redirect" || data12 === "failover" || data12 === "revoke" || data12 === "resume")) {
+          if (!(data13 === "redirect" || data13 === "failover" || data13 === "revoke" || data13 === "resume")) {
             const err35 = {
               instancePath: instancePath + "/predecessor/reason",
               schemaPath: "#/properties/predecessor/properties/reason/enum",
@@ -20793,7 +20787,7 @@ const schema243 = {
     causeRef: { $ref: "urn:factory:common:Id:1" },
   },
 };
-const pattern200 = new RegExp("^run/[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$", "u");
+const pattern201 = new RegExp("^run/[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$", "u");
 const schema246 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:common:Causation:1",
@@ -21904,7 +21898,7 @@ function validate88(
     if (data.workflowId !== undefined) {
       let data2 = data.workflowId;
       if (typeof data2 === "string") {
-        if (!pattern200.test(data2)) {
+        if (!pattern201.test(data2)) {
           const err11 = {
             instancePath: instancePath + "/workflowId",
             schemaPath: "#/properties/workflowId/pattern",
@@ -26708,3 +26702,1070 @@ function validate113(
   return errors === 0;
 }
 validate113.evaluated = { props: true, dynamicProps: false, dynamicItems: false };
+export const validateWorkerStatus = validate119;
+const schema310 = {
+  $schema: "https://json-schema.org/draft/2020-12/schema",
+  $id: "urn:factory:session:WorkerStatus:1",
+  title: "WorkerStatus",
+  $comment: "lifecycle: draft.",
+  description:
+    "One answer per configured profile. Ready pins still match the isolation check. Scheduling compares them with the selected release and the host checks again at launch.",
+  type: "object",
+  additionalProperties: false,
+  required: ["projectId", "hostId", "profiles"],
+  properties: {
+    projectId: { $ref: "urn:factory:common:ProjectId:1" },
+    hostId: { $ref: "urn:factory:common:Id:1" },
+    profiles: {
+      type: "array",
+      items: {
+        type: "object",
+        discriminator: { propertyName: "variant" },
+        oneOf: [
+          {
+            type: "object",
+            additionalProperties: false,
+            required: [
+              "variant",
+              "profileId",
+              "provider",
+              "providerAccountRef",
+              "pollQuota",
+              "adapterVersion",
+              "cliVersion",
+              "cliDigest",
+              "configDigest",
+            ],
+            properties: {
+              variant: { const: "ready" },
+              profileId: { $ref: "urn:factory:common:Id:1" },
+              provider: { type: "string", pattern: "^[a-z][a-z0-9_-]{0,63}$" },
+              providerAccountRef: { $ref: "urn:factory:common:Id:1" },
+              pollQuota: { type: "boolean" },
+              adapterVersion: { $ref: "urn:factory:common:Id:1" },
+              cliVersion: { $ref: "urn:factory:common:Id:1" },
+              cliDigest: { $ref: "urn:factory:common:Digest:1", "x-factory-digest": "bytes" },
+              configDigest: { $ref: "urn:factory:common:Digest:1", "x-factory-digest": "canonical" },
+            },
+          },
+          {
+            type: "object",
+            additionalProperties: false,
+            required: ["variant", "profileId", "reason"],
+            properties: {
+              variant: { const: "refused" },
+              profileId: { $ref: "urn:factory:common:Id:1" },
+              reason: { type: "string", enum: ["check_missing", "program_changed", "program_unavailable"] },
+            },
+          },
+        ],
+      },
+    },
+  },
+};
+function validate119(
+  data,
+  { instancePath = "", parentData, parentDataProperty, rootData = data, dynamicAnchors = {} } = {},
+) {
+  /*# sourceURL="urn:factory:session:WorkerStatus:1" */
+  let vErrors = null;
+  let errors = 0;
+  const evaluated0 = validate119.evaluated;
+  if (evaluated0.dynamicProps) {
+    evaluated0.props = undefined;
+  }
+  if (evaluated0.dynamicItems) {
+    evaluated0.items = undefined;
+  }
+  if (data && typeof data == "object" && !Array.isArray(data)) {
+    if (data.projectId === undefined) {
+      const err0 = {
+        instancePath,
+        schemaPath: "#/required",
+        keyword: "required",
+        params: { missingProperty: "projectId" },
+        message: "must have required property '" + "projectId" + "'",
+      };
+      if (vErrors === null) {
+        vErrors = [err0];
+      } else {
+        vErrors.push(err0);
+      }
+      errors++;
+    }
+    if (data.hostId === undefined) {
+      const err1 = {
+        instancePath,
+        schemaPath: "#/required",
+        keyword: "required",
+        params: { missingProperty: "hostId" },
+        message: "must have required property '" + "hostId" + "'",
+      };
+      if (vErrors === null) {
+        vErrors = [err1];
+      } else {
+        vErrors.push(err1);
+      }
+      errors++;
+    }
+    if (data.profiles === undefined) {
+      const err2 = {
+        instancePath,
+        schemaPath: "#/required",
+        keyword: "required",
+        params: { missingProperty: "profiles" },
+        message: "must have required property '" + "profiles" + "'",
+      };
+      if (vErrors === null) {
+        vErrors = [err2];
+      } else {
+        vErrors.push(err2);
+      }
+      errors++;
+    }
+    for (const key0 in data) {
+      if (!(key0 === "projectId" || key0 === "hostId" || key0 === "profiles")) {
+        const err3 = {
+          instancePath,
+          schemaPath: "#/additionalProperties",
+          keyword: "additionalProperties",
+          params: { additionalProperty: key0 },
+          message: "must NOT have additional properties",
+        };
+        if (vErrors === null) {
+          vErrors = [err3];
+        } else {
+          vErrors.push(err3);
+        }
+        errors++;
+      }
+    }
+    if (data.projectId !== undefined) {
+      let data0 = data.projectId;
+      if (typeof data0 === "string") {
+        if (!pattern4.test(data0)) {
+          const err4 = {
+            instancePath: instancePath + "/projectId",
+            schemaPath: "urn:factory:common:ProjectId:1/pattern",
+            keyword: "pattern",
+            params: { pattern: "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" },
+            message: 'must match pattern "' + "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" + '"',
+          };
+          if (vErrors === null) {
+            vErrors = [err4];
+          } else {
+            vErrors.push(err4);
+          }
+          errors++;
+        }
+      } else {
+        const err5 = {
+          instancePath: instancePath + "/projectId",
+          schemaPath: "urn:factory:common:ProjectId:1/type",
+          keyword: "type",
+          params: { type: "string" },
+          message: "must be string",
+        };
+        if (vErrors === null) {
+          vErrors = [err5];
+        } else {
+          vErrors.push(err5);
+        }
+        errors++;
+      }
+    }
+    if (data.hostId !== undefined) {
+      let data1 = data.hostId;
+      if (typeof data1 === "string") {
+        if (!pattern4.test(data1)) {
+          const err6 = {
+            instancePath: instancePath + "/hostId",
+            schemaPath: "urn:factory:common:Id:1/pattern",
+            keyword: "pattern",
+            params: { pattern: "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" },
+            message: 'must match pattern "' + "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" + '"',
+          };
+          if (vErrors === null) {
+            vErrors = [err6];
+          } else {
+            vErrors.push(err6);
+          }
+          errors++;
+        }
+      } else {
+        const err7 = {
+          instancePath: instancePath + "/hostId",
+          schemaPath: "urn:factory:common:Id:1/type",
+          keyword: "type",
+          params: { type: "string" },
+          message: "must be string",
+        };
+        if (vErrors === null) {
+          vErrors = [err7];
+        } else {
+          vErrors.push(err7);
+        }
+        errors++;
+      }
+    }
+    if (data.profiles !== undefined) {
+      let data2 = data.profiles;
+      if (Array.isArray(data2)) {
+        const len0 = data2.length;
+        for (let i0 = 0; i0 < len0; i0++) {
+          let data3 = data2[i0];
+          if (data3 && typeof data3 == "object" && !Array.isArray(data3)) {
+            const tag0 = data3.variant;
+            if (typeof tag0 == "string") {
+              if (tag0 === "ready") {
+                if (data3 && typeof data3 == "object" && !Array.isArray(data3)) {
+                  if (data3.variant === undefined) {
+                    const err8 = {
+                      instancePath: instancePath + "/profiles/" + i0,
+                      schemaPath: "#/properties/profiles/items/oneOf/0/required",
+                      keyword: "required",
+                      params: { missingProperty: "variant" },
+                      message: "must have required property '" + "variant" + "'",
+                    };
+                    if (vErrors === null) {
+                      vErrors = [err8];
+                    } else {
+                      vErrors.push(err8);
+                    }
+                    errors++;
+                  }
+                  if (data3.profileId === undefined) {
+                    const err9 = {
+                      instancePath: instancePath + "/profiles/" + i0,
+                      schemaPath: "#/properties/profiles/items/oneOf/0/required",
+                      keyword: "required",
+                      params: { missingProperty: "profileId" },
+                      message: "must have required property '" + "profileId" + "'",
+                    };
+                    if (vErrors === null) {
+                      vErrors = [err9];
+                    } else {
+                      vErrors.push(err9);
+                    }
+                    errors++;
+                  }
+                  if (data3.provider === undefined) {
+                    const err10 = {
+                      instancePath: instancePath + "/profiles/" + i0,
+                      schemaPath: "#/properties/profiles/items/oneOf/0/required",
+                      keyword: "required",
+                      params: { missingProperty: "provider" },
+                      message: "must have required property '" + "provider" + "'",
+                    };
+                    if (vErrors === null) {
+                      vErrors = [err10];
+                    } else {
+                      vErrors.push(err10);
+                    }
+                    errors++;
+                  }
+                  if (data3.providerAccountRef === undefined) {
+                    const err11 = {
+                      instancePath: instancePath + "/profiles/" + i0,
+                      schemaPath: "#/properties/profiles/items/oneOf/0/required",
+                      keyword: "required",
+                      params: { missingProperty: "providerAccountRef" },
+                      message: "must have required property '" + "providerAccountRef" + "'",
+                    };
+                    if (vErrors === null) {
+                      vErrors = [err11];
+                    } else {
+                      vErrors.push(err11);
+                    }
+                    errors++;
+                  }
+                  if (data3.pollQuota === undefined) {
+                    const err12 = {
+                      instancePath: instancePath + "/profiles/" + i0,
+                      schemaPath: "#/properties/profiles/items/oneOf/0/required",
+                      keyword: "required",
+                      params: { missingProperty: "pollQuota" },
+                      message: "must have required property '" + "pollQuota" + "'",
+                    };
+                    if (vErrors === null) {
+                      vErrors = [err12];
+                    } else {
+                      vErrors.push(err12);
+                    }
+                    errors++;
+                  }
+                  if (data3.adapterVersion === undefined) {
+                    const err13 = {
+                      instancePath: instancePath + "/profiles/" + i0,
+                      schemaPath: "#/properties/profiles/items/oneOf/0/required",
+                      keyword: "required",
+                      params: { missingProperty: "adapterVersion" },
+                      message: "must have required property '" + "adapterVersion" + "'",
+                    };
+                    if (vErrors === null) {
+                      vErrors = [err13];
+                    } else {
+                      vErrors.push(err13);
+                    }
+                    errors++;
+                  }
+                  if (data3.cliVersion === undefined) {
+                    const err14 = {
+                      instancePath: instancePath + "/profiles/" + i0,
+                      schemaPath: "#/properties/profiles/items/oneOf/0/required",
+                      keyword: "required",
+                      params: { missingProperty: "cliVersion" },
+                      message: "must have required property '" + "cliVersion" + "'",
+                    };
+                    if (vErrors === null) {
+                      vErrors = [err14];
+                    } else {
+                      vErrors.push(err14);
+                    }
+                    errors++;
+                  }
+                  if (data3.cliDigest === undefined) {
+                    const err15 = {
+                      instancePath: instancePath + "/profiles/" + i0,
+                      schemaPath: "#/properties/profiles/items/oneOf/0/required",
+                      keyword: "required",
+                      params: { missingProperty: "cliDigest" },
+                      message: "must have required property '" + "cliDigest" + "'",
+                    };
+                    if (vErrors === null) {
+                      vErrors = [err15];
+                    } else {
+                      vErrors.push(err15);
+                    }
+                    errors++;
+                  }
+                  if (data3.configDigest === undefined) {
+                    const err16 = {
+                      instancePath: instancePath + "/profiles/" + i0,
+                      schemaPath: "#/properties/profiles/items/oneOf/0/required",
+                      keyword: "required",
+                      params: { missingProperty: "configDigest" },
+                      message: "must have required property '" + "configDigest" + "'",
+                    };
+                    if (vErrors === null) {
+                      vErrors = [err16];
+                    } else {
+                      vErrors.push(err16);
+                    }
+                    errors++;
+                  }
+                  for (const key1 in data3) {
+                    if (!func1.call(schema310.properties.profiles.items.oneOf[0].properties, key1)) {
+                      const err17 = {
+                        instancePath: instancePath + "/profiles/" + i0,
+                        schemaPath: "#/properties/profiles/items/oneOf/0/additionalProperties",
+                        keyword: "additionalProperties",
+                        params: { additionalProperty: key1 },
+                        message: "must NOT have additional properties",
+                      };
+                      if (vErrors === null) {
+                        vErrors = [err17];
+                      } else {
+                        vErrors.push(err17);
+                      }
+                      errors++;
+                    }
+                  }
+                  if (data3.variant !== undefined) {
+                    if ("ready" !== data3.variant) {
+                      const err18 = {
+                        instancePath: instancePath + "/profiles/" + i0 + "/variant",
+                        schemaPath: "#/properties/profiles/items/oneOf/0/properties/variant/const",
+                        keyword: "const",
+                        params: { allowedValue: "ready" },
+                        message: "must be equal to constant",
+                      };
+                      if (vErrors === null) {
+                        vErrors = [err18];
+                      } else {
+                        vErrors.push(err18);
+                      }
+                      errors++;
+                    }
+                  }
+                  if (data3.profileId !== undefined) {
+                    let data5 = data3.profileId;
+                    if (typeof data5 === "string") {
+                      if (!pattern4.test(data5)) {
+                        const err19 = {
+                          instancePath: instancePath + "/profiles/" + i0 + "/profileId",
+                          schemaPath: "urn:factory:common:Id:1/pattern",
+                          keyword: "pattern",
+                          params: { pattern: "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" },
+                          message: 'must match pattern "' + "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" + '"',
+                        };
+                        if (vErrors === null) {
+                          vErrors = [err19];
+                        } else {
+                          vErrors.push(err19);
+                        }
+                        errors++;
+                      }
+                    } else {
+                      const err20 = {
+                        instancePath: instancePath + "/profiles/" + i0 + "/profileId",
+                        schemaPath: "urn:factory:common:Id:1/type",
+                        keyword: "type",
+                        params: { type: "string" },
+                        message: "must be string",
+                      };
+                      if (vErrors === null) {
+                        vErrors = [err20];
+                      } else {
+                        vErrors.push(err20);
+                      }
+                      errors++;
+                    }
+                  }
+                  if (data3.provider !== undefined) {
+                    let data6 = data3.provider;
+                    if (typeof data6 === "string") {
+                      if (!pattern9.test(data6)) {
+                        const err21 = {
+                          instancePath: instancePath + "/profiles/" + i0 + "/provider",
+                          schemaPath: "#/properties/profiles/items/oneOf/0/properties/provider/pattern",
+                          keyword: "pattern",
+                          params: { pattern: "^[a-z][a-z0-9_-]{0,63}$" },
+                          message: 'must match pattern "' + "^[a-z][a-z0-9_-]{0,63}$" + '"',
+                        };
+                        if (vErrors === null) {
+                          vErrors = [err21];
+                        } else {
+                          vErrors.push(err21);
+                        }
+                        errors++;
+                      }
+                    } else {
+                      const err22 = {
+                        instancePath: instancePath + "/profiles/" + i0 + "/provider",
+                        schemaPath: "#/properties/profiles/items/oneOf/0/properties/provider/type",
+                        keyword: "type",
+                        params: { type: "string" },
+                        message: "must be string",
+                      };
+                      if (vErrors === null) {
+                        vErrors = [err22];
+                      } else {
+                        vErrors.push(err22);
+                      }
+                      errors++;
+                    }
+                  }
+                  if (data3.providerAccountRef !== undefined) {
+                    let data7 = data3.providerAccountRef;
+                    if (typeof data7 === "string") {
+                      if (!pattern4.test(data7)) {
+                        const err23 = {
+                          instancePath: instancePath + "/profiles/" + i0 + "/providerAccountRef",
+                          schemaPath: "urn:factory:common:Id:1/pattern",
+                          keyword: "pattern",
+                          params: { pattern: "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" },
+                          message: 'must match pattern "' + "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" + '"',
+                        };
+                        if (vErrors === null) {
+                          vErrors = [err23];
+                        } else {
+                          vErrors.push(err23);
+                        }
+                        errors++;
+                      }
+                    } else {
+                      const err24 = {
+                        instancePath: instancePath + "/profiles/" + i0 + "/providerAccountRef",
+                        schemaPath: "urn:factory:common:Id:1/type",
+                        keyword: "type",
+                        params: { type: "string" },
+                        message: "must be string",
+                      };
+                      if (vErrors === null) {
+                        vErrors = [err24];
+                      } else {
+                        vErrors.push(err24);
+                      }
+                      errors++;
+                    }
+                  }
+                  if (data3.pollQuota !== undefined) {
+                    if (typeof data3.pollQuota !== "boolean") {
+                      const err25 = {
+                        instancePath: instancePath + "/profiles/" + i0 + "/pollQuota",
+                        schemaPath: "#/properties/profiles/items/oneOf/0/properties/pollQuota/type",
+                        keyword: "type",
+                        params: { type: "boolean" },
+                        message: "must be boolean",
+                      };
+                      if (vErrors === null) {
+                        vErrors = [err25];
+                      } else {
+                        vErrors.push(err25);
+                      }
+                      errors++;
+                    }
+                  }
+                  if (data3.adapterVersion !== undefined) {
+                    let data9 = data3.adapterVersion;
+                    if (typeof data9 === "string") {
+                      if (!pattern4.test(data9)) {
+                        const err26 = {
+                          instancePath: instancePath + "/profiles/" + i0 + "/adapterVersion",
+                          schemaPath: "urn:factory:common:Id:1/pattern",
+                          keyword: "pattern",
+                          params: { pattern: "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" },
+                          message: 'must match pattern "' + "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" + '"',
+                        };
+                        if (vErrors === null) {
+                          vErrors = [err26];
+                        } else {
+                          vErrors.push(err26);
+                        }
+                        errors++;
+                      }
+                    } else {
+                      const err27 = {
+                        instancePath: instancePath + "/profiles/" + i0 + "/adapterVersion",
+                        schemaPath: "urn:factory:common:Id:1/type",
+                        keyword: "type",
+                        params: { type: "string" },
+                        message: "must be string",
+                      };
+                      if (vErrors === null) {
+                        vErrors = [err27];
+                      } else {
+                        vErrors.push(err27);
+                      }
+                      errors++;
+                    }
+                  }
+                  if (data3.cliVersion !== undefined) {
+                    let data10 = data3.cliVersion;
+                    if (typeof data10 === "string") {
+                      if (!pattern4.test(data10)) {
+                        const err28 = {
+                          instancePath: instancePath + "/profiles/" + i0 + "/cliVersion",
+                          schemaPath: "urn:factory:common:Id:1/pattern",
+                          keyword: "pattern",
+                          params: { pattern: "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" },
+                          message: 'must match pattern "' + "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" + '"',
+                        };
+                        if (vErrors === null) {
+                          vErrors = [err28];
+                        } else {
+                          vErrors.push(err28);
+                        }
+                        errors++;
+                      }
+                    } else {
+                      const err29 = {
+                        instancePath: instancePath + "/profiles/" + i0 + "/cliVersion",
+                        schemaPath: "urn:factory:common:Id:1/type",
+                        keyword: "type",
+                        params: { type: "string" },
+                        message: "must be string",
+                      };
+                      if (vErrors === null) {
+                        vErrors = [err29];
+                      } else {
+                        vErrors.push(err29);
+                      }
+                      errors++;
+                    }
+                  }
+                  if (data3.cliDigest !== undefined) {
+                    let data11 = data3.cliDigest;
+                    if (typeof data11 === "string") {
+                      if (!pattern10.test(data11)) {
+                        const err30 = {
+                          instancePath: instancePath + "/profiles/" + i0 + "/cliDigest",
+                          schemaPath: "urn:factory:common:Digest:1/pattern",
+                          keyword: "pattern",
+                          params: { pattern: "^sha256:[0-9a-f]{64}$" },
+                          message: 'must match pattern "' + "^sha256:[0-9a-f]{64}$" + '"',
+                        };
+                        if (vErrors === null) {
+                          vErrors = [err30];
+                        } else {
+                          vErrors.push(err30);
+                        }
+                        errors++;
+                      }
+                    } else {
+                      const err31 = {
+                        instancePath: instancePath + "/profiles/" + i0 + "/cliDigest",
+                        schemaPath: "urn:factory:common:Digest:1/type",
+                        keyword: "type",
+                        params: { type: "string" },
+                        message: "must be string",
+                      };
+                      if (vErrors === null) {
+                        vErrors = [err31];
+                      } else {
+                        vErrors.push(err31);
+                      }
+                      errors++;
+                    }
+                  }
+                  if (data3.configDigest !== undefined) {
+                    let data12 = data3.configDigest;
+                    if (typeof data12 === "string") {
+                      if (!pattern10.test(data12)) {
+                        const err32 = {
+                          instancePath: instancePath + "/profiles/" + i0 + "/configDigest",
+                          schemaPath: "urn:factory:common:Digest:1/pattern",
+                          keyword: "pattern",
+                          params: { pattern: "^sha256:[0-9a-f]{64}$" },
+                          message: 'must match pattern "' + "^sha256:[0-9a-f]{64}$" + '"',
+                        };
+                        if (vErrors === null) {
+                          vErrors = [err32];
+                        } else {
+                          vErrors.push(err32);
+                        }
+                        errors++;
+                      }
+                    } else {
+                      const err33 = {
+                        instancePath: instancePath + "/profiles/" + i0 + "/configDigest",
+                        schemaPath: "urn:factory:common:Digest:1/type",
+                        keyword: "type",
+                        params: { type: "string" },
+                        message: "must be string",
+                      };
+                      if (vErrors === null) {
+                        vErrors = [err33];
+                      } else {
+                        vErrors.push(err33);
+                      }
+                      errors++;
+                    }
+                  }
+                } else {
+                  const err34 = {
+                    instancePath: instancePath + "/profiles/" + i0,
+                    schemaPath: "#/properties/profiles/items/oneOf/0/type",
+                    keyword: "type",
+                    params: { type: "object" },
+                    message: "must be object",
+                  };
+                  if (vErrors === null) {
+                    vErrors = [err34];
+                  } else {
+                    vErrors.push(err34);
+                  }
+                  errors++;
+                }
+                var props0 = true;
+              } else if (tag0 === "refused") {
+                if (data3 && typeof data3 == "object" && !Array.isArray(data3)) {
+                  if (data3.variant === undefined) {
+                    const err35 = {
+                      instancePath: instancePath + "/profiles/" + i0,
+                      schemaPath: "#/properties/profiles/items/oneOf/1/required",
+                      keyword: "required",
+                      params: { missingProperty: "variant" },
+                      message: "must have required property '" + "variant" + "'",
+                    };
+                    if (vErrors === null) {
+                      vErrors = [err35];
+                    } else {
+                      vErrors.push(err35);
+                    }
+                    errors++;
+                  }
+                  if (data3.profileId === undefined) {
+                    const err36 = {
+                      instancePath: instancePath + "/profiles/" + i0,
+                      schemaPath: "#/properties/profiles/items/oneOf/1/required",
+                      keyword: "required",
+                      params: { missingProperty: "profileId" },
+                      message: "must have required property '" + "profileId" + "'",
+                    };
+                    if (vErrors === null) {
+                      vErrors = [err36];
+                    } else {
+                      vErrors.push(err36);
+                    }
+                    errors++;
+                  }
+                  if (data3.reason === undefined) {
+                    const err37 = {
+                      instancePath: instancePath + "/profiles/" + i0,
+                      schemaPath: "#/properties/profiles/items/oneOf/1/required",
+                      keyword: "required",
+                      params: { missingProperty: "reason" },
+                      message: "must have required property '" + "reason" + "'",
+                    };
+                    if (vErrors === null) {
+                      vErrors = [err37];
+                    } else {
+                      vErrors.push(err37);
+                    }
+                    errors++;
+                  }
+                  for (const key2 in data3) {
+                    if (!(key2 === "variant" || key2 === "profileId" || key2 === "reason")) {
+                      const err38 = {
+                        instancePath: instancePath + "/profiles/" + i0,
+                        schemaPath: "#/properties/profiles/items/oneOf/1/additionalProperties",
+                        keyword: "additionalProperties",
+                        params: { additionalProperty: key2 },
+                        message: "must NOT have additional properties",
+                      };
+                      if (vErrors === null) {
+                        vErrors = [err38];
+                      } else {
+                        vErrors.push(err38);
+                      }
+                      errors++;
+                    }
+                  }
+                  if (data3.variant !== undefined) {
+                    if ("refused" !== data3.variant) {
+                      const err39 = {
+                        instancePath: instancePath + "/profiles/" + i0 + "/variant",
+                        schemaPath: "#/properties/profiles/items/oneOf/1/properties/variant/const",
+                        keyword: "const",
+                        params: { allowedValue: "refused" },
+                        message: "must be equal to constant",
+                      };
+                      if (vErrors === null) {
+                        vErrors = [err39];
+                      } else {
+                        vErrors.push(err39);
+                      }
+                      errors++;
+                    }
+                  }
+                  if (data3.profileId !== undefined) {
+                    let data14 = data3.profileId;
+                    if (typeof data14 === "string") {
+                      if (!pattern4.test(data14)) {
+                        const err40 = {
+                          instancePath: instancePath + "/profiles/" + i0 + "/profileId",
+                          schemaPath: "urn:factory:common:Id:1/pattern",
+                          keyword: "pattern",
+                          params: { pattern: "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" },
+                          message: 'must match pattern "' + "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" + '"',
+                        };
+                        if (vErrors === null) {
+                          vErrors = [err40];
+                        } else {
+                          vErrors.push(err40);
+                        }
+                        errors++;
+                      }
+                    } else {
+                      const err41 = {
+                        instancePath: instancePath + "/profiles/" + i0 + "/profileId",
+                        schemaPath: "urn:factory:common:Id:1/type",
+                        keyword: "type",
+                        params: { type: "string" },
+                        message: "must be string",
+                      };
+                      if (vErrors === null) {
+                        vErrors = [err41];
+                      } else {
+                        vErrors.push(err41);
+                      }
+                      errors++;
+                    }
+                  }
+                  if (data3.reason !== undefined) {
+                    let data15 = data3.reason;
+                    if (typeof data15 !== "string") {
+                      const err42 = {
+                        instancePath: instancePath + "/profiles/" + i0 + "/reason",
+                        schemaPath: "#/properties/profiles/items/oneOf/1/properties/reason/type",
+                        keyword: "type",
+                        params: { type: "string" },
+                        message: "must be string",
+                      };
+                      if (vErrors === null) {
+                        vErrors = [err42];
+                      } else {
+                        vErrors.push(err42);
+                      }
+                      errors++;
+                    }
+                    if (
+                      !(data15 === "check_missing" || data15 === "program_changed" || data15 === "program_unavailable")
+                    ) {
+                      const err43 = {
+                        instancePath: instancePath + "/profiles/" + i0 + "/reason",
+                        schemaPath: "#/properties/profiles/items/oneOf/1/properties/reason/enum",
+                        keyword: "enum",
+                        params: { allowedValues: schema310.properties.profiles.items.oneOf[1].properties.reason.enum },
+                        message: "must be equal to one of the allowed values",
+                      };
+                      if (vErrors === null) {
+                        vErrors = [err43];
+                      } else {
+                        vErrors.push(err43);
+                      }
+                      errors++;
+                    }
+                  }
+                } else {
+                  const err44 = {
+                    instancePath: instancePath + "/profiles/" + i0,
+                    schemaPath: "#/properties/profiles/items/oneOf/1/type",
+                    keyword: "type",
+                    params: { type: "object" },
+                    message: "must be object",
+                  };
+                  if (vErrors === null) {
+                    vErrors = [err44];
+                  } else {
+                    vErrors.push(err44);
+                  }
+                  errors++;
+                }
+                if (props0 !== true) {
+                  props0 = true;
+                }
+              } else {
+                const err45 = {
+                  instancePath: instancePath + "/profiles/" + i0,
+                  schemaPath: "#/properties/profiles/items/discriminator",
+                  keyword: "discriminator",
+                  params: { error: "mapping", tag: "variant", tagValue: tag0 },
+                  message: 'value of tag "variant" must be in oneOf',
+                };
+                if (vErrors === null) {
+                  vErrors = [err45];
+                } else {
+                  vErrors.push(err45);
+                }
+                errors++;
+              }
+            } else {
+              const err46 = {
+                instancePath: instancePath + "/profiles/" + i0,
+                schemaPath: "#/properties/profiles/items/discriminator",
+                keyword: "discriminator",
+                params: { error: "tag", tag: "variant", tagValue: tag0 },
+                message: 'tag "variant" must be string',
+              };
+              if (vErrors === null) {
+                vErrors = [err46];
+              } else {
+                vErrors.push(err46);
+              }
+              errors++;
+            }
+          } else {
+            const err47 = {
+              instancePath: instancePath + "/profiles/" + i0,
+              schemaPath: "#/properties/profiles/items/type",
+              keyword: "type",
+              params: { type: "object" },
+              message: "must be object",
+            };
+            if (vErrors === null) {
+              vErrors = [err47];
+            } else {
+              vErrors.push(err47);
+            }
+            errors++;
+          }
+        }
+      } else {
+        const err48 = {
+          instancePath: instancePath + "/profiles",
+          schemaPath: "#/properties/profiles/type",
+          keyword: "type",
+          params: { type: "array" },
+          message: "must be array",
+        };
+        if (vErrors === null) {
+          vErrors = [err48];
+        } else {
+          vErrors.push(err48);
+        }
+        errors++;
+      }
+    }
+  } else {
+    const err49 = {
+      instancePath,
+      schemaPath: "#/type",
+      keyword: "type",
+      params: { type: "object" },
+      message: "must be object",
+    };
+    if (vErrors === null) {
+      vErrors = [err49];
+    } else {
+      vErrors.push(err49);
+    }
+    errors++;
+  }
+  validate119.errors = vErrors;
+  return errors === 0;
+}
+validate119.evaluated = { props: true, dynamicProps: false, dynamicItems: false };
+export const validateWorkerStatusRequest = validate120;
+const schema320 = {
+  $schema: "https://json-schema.org/draft/2020-12/schema",
+  $id: "urn:factory:session:WorkerStatusRequest:1",
+  title: "WorkerStatusRequest",
+  $comment: "lifecycle: draft.",
+  description: "Ask the machine named by the settings snapshot about its checked profiles before requesting a slot.",
+  type: "object",
+  additionalProperties: false,
+  required: ["projectId", "hostId"],
+  properties: { projectId: { $ref: "urn:factory:common:ProjectId:1" }, hostId: { $ref: "urn:factory:common:Id:1" } },
+};
+function validate120(
+  data,
+  { instancePath = "", parentData, parentDataProperty, rootData = data, dynamicAnchors = {} } = {},
+) {
+  /*# sourceURL="urn:factory:session:WorkerStatusRequest:1" */
+  let vErrors = null;
+  let errors = 0;
+  const evaluated0 = validate120.evaluated;
+  if (evaluated0.dynamicProps) {
+    evaluated0.props = undefined;
+  }
+  if (evaluated0.dynamicItems) {
+    evaluated0.items = undefined;
+  }
+  if (data && typeof data == "object" && !Array.isArray(data)) {
+    if (data.projectId === undefined) {
+      const err0 = {
+        instancePath,
+        schemaPath: "#/required",
+        keyword: "required",
+        params: { missingProperty: "projectId" },
+        message: "must have required property '" + "projectId" + "'",
+      };
+      if (vErrors === null) {
+        vErrors = [err0];
+      } else {
+        vErrors.push(err0);
+      }
+      errors++;
+    }
+    if (data.hostId === undefined) {
+      const err1 = {
+        instancePath,
+        schemaPath: "#/required",
+        keyword: "required",
+        params: { missingProperty: "hostId" },
+        message: "must have required property '" + "hostId" + "'",
+      };
+      if (vErrors === null) {
+        vErrors = [err1];
+      } else {
+        vErrors.push(err1);
+      }
+      errors++;
+    }
+    for (const key0 in data) {
+      if (!(key0 === "projectId" || key0 === "hostId")) {
+        const err2 = {
+          instancePath,
+          schemaPath: "#/additionalProperties",
+          keyword: "additionalProperties",
+          params: { additionalProperty: key0 },
+          message: "must NOT have additional properties",
+        };
+        if (vErrors === null) {
+          vErrors = [err2];
+        } else {
+          vErrors.push(err2);
+        }
+        errors++;
+      }
+    }
+    if (data.projectId !== undefined) {
+      let data0 = data.projectId;
+      if (typeof data0 === "string") {
+        if (!pattern4.test(data0)) {
+          const err3 = {
+            instancePath: instancePath + "/projectId",
+            schemaPath: "urn:factory:common:ProjectId:1/pattern",
+            keyword: "pattern",
+            params: { pattern: "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" },
+            message: 'must match pattern "' + "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" + '"',
+          };
+          if (vErrors === null) {
+            vErrors = [err3];
+          } else {
+            vErrors.push(err3);
+          }
+          errors++;
+        }
+      } else {
+        const err4 = {
+          instancePath: instancePath + "/projectId",
+          schemaPath: "urn:factory:common:ProjectId:1/type",
+          keyword: "type",
+          params: { type: "string" },
+          message: "must be string",
+        };
+        if (vErrors === null) {
+          vErrors = [err4];
+        } else {
+          vErrors.push(err4);
+        }
+        errors++;
+      }
+    }
+    if (data.hostId !== undefined) {
+      let data1 = data.hostId;
+      if (typeof data1 === "string") {
+        if (!pattern4.test(data1)) {
+          const err5 = {
+            instancePath: instancePath + "/hostId",
+            schemaPath: "urn:factory:common:Id:1/pattern",
+            keyword: "pattern",
+            params: { pattern: "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" },
+            message: 'must match pattern "' + "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" + '"',
+          };
+          if (vErrors === null) {
+            vErrors = [err5];
+          } else {
+            vErrors.push(err5);
+          }
+          errors++;
+        }
+      } else {
+        const err6 = {
+          instancePath: instancePath + "/hostId",
+          schemaPath: "urn:factory:common:Id:1/type",
+          keyword: "type",
+          params: { type: "string" },
+          message: "must be string",
+        };
+        if (vErrors === null) {
+          vErrors = [err6];
+        } else {
+          vErrors.push(err6);
+        }
+        errors++;
+      }
+    }
+  } else {
+    const err7 = {
+      instancePath,
+      schemaPath: "#/type",
+      keyword: "type",
+      params: { type: "object" },
+      message: "must be object",
+    };
+    if (vErrors === null) {
+      vErrors = [err7];
+    } else {
+      vErrors.push(err7);
+    }
+    errors++;
+  }
+  validate120.errors = vErrors;
+  return errors === 0;
+}
+validate120.evaluated = { props: true, dynamicProps: false, dynamicItems: false };

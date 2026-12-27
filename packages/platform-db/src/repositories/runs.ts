@@ -382,17 +382,19 @@ export async function readRunItem(ctx: ProjectContext, runId: C.RunId) {
 }
 /** Stores what one attempt at a turn used. A repeat keeps the first numbers. An attempt that never held the turn is refused. */
 export async function recordTurnUsage(ctx: ProjectContext, usage: sql.TurnUsage): Promise<void> {
-  const { runId, generation, turn, newInputTokens, cachedInputTokens, outputTokens } = usage;
+  const { runId, generation, turn, newInputTokens, cachedInputTokens, outputTokens, cacheWriteTokens } = usage;
   const numbers = [generation, turn, newInputTokens, cachedInputTokens, outputTokens] as const;
   if (
     !C.validateRunId(runId) ||
+    (cacheWriteTokens !== undefined &&
+      (!Number.isSafeInteger(cacheWriteTokens) || cacheWriteTokens < 0 || cacheWriteTokens > newInputTokens)) ||
     !numbers.every((n) => Number.isSafeInteger(n) && n >= 0 && n <= C.MAX_TURN_USAGE_COUNT)
   )
     invalid("usage");
   await repository(ctx).run(async (tx) => {
     // Its numbers would stay, and the attempt that does hold the turn could no longer store its own.
     if (!(await tx.query(sql.heldTurn, runId, generation, turn))[0]) superseded();
-    await tx.query(sql.saveUsage, ctx.projectId, runId, ...numbers);
+    await tx.query(sql.saveUsage, ctx.projectId, runId, ...numbers, cacheWriteTokens ?? null);
   });
 }
 /** The runs among these whose item has ended. A run that isn't stored is not among them. */

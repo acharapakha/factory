@@ -7,6 +7,7 @@ description: >-
 type: object
 additionalProperties: false
 properties:
+  itemId: { $ref: "urn:factory:common:ItemId:1" }
   state: { type: string, enum: [open] }
   limit: { type: integer, minimum: 1, maximum: 100 }
   cursor: { type: string, pattern: "^[A-Za-z0-9_-]{1,512}$" }

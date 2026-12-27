@@ -26,7 +26,7 @@ Messaging owns mailbox custody across attempts and logical turns, and what a tur
 ## Boundary
 
 The session checkpoint alone may also update staged requests and deliveries and publish messages.
-Ask and spawn tables are reserved in the registry. Storage refuses those requests.
+The `asks` table links each question to one staged request. Only a posted message makes the question visible to its respondent. An answer links to a citation in `owner_remarks` and uses its turn binding. The spawn table remains reserved. Staging and publishing questions and spawns are still refused.
 Intake stores the ticket text. A return from shipping names either a citation of the owner's words or a finding for the writing assignment. Messaging only reads them.
 
 ## Interface

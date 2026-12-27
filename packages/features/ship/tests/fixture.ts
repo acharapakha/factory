@@ -170,7 +170,7 @@ export async function fixture(overrides: Partial<ShipSource> = {}) {
     settings: { snapshotId: "settings", policy: "always_ask", mergePolicy: "ship_gate" },
     validation: { status: "missing" },
     declaredScope: { globs: ["src/**"], contractTests: [], evidenceRefs: [] },
-    steers: { status: "present", steers: [] },
+    ownerInput: [],
     mayReturn: false,
     amendments: [],
     justifications: [],

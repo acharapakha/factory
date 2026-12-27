@@ -3,7 +3,7 @@ import { type HostQuestions, hostStore, serveHostQuestions } from "@acharapakha/
 import { databaseLogin, gateway, openDatabase, optionalPort, StartError } from "./database.ts";
 import { runnerKey } from "./scan.ts";
 
-function parseRunnerProjects(raw: string | undefined): readonly ProjectId[] {
+export function parseRunnerProjects(raw: string | undefined): readonly ProjectId[] {
   const trimmed = raw?.trim() ?? "";
   if (!trimmed) throw new StartError("FACTORY_PROJECTS must name at least one project");
   const projectIds: ProjectId[] = [];

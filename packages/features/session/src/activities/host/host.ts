@@ -7,6 +7,7 @@ import {
   implementActivity,
   type ProvisionDisposition,
   type TurnExecution,
+  validateQuotaObservation,
 } from "@acharapakha/factory-contracts";
 import { verifyTurnContent } from "@acharapakha/factory-contracts/digest";
 import { isCurrent } from "@acharapakha/factory-domain/runs";
@@ -98,16 +99,18 @@ export async function createSessionHost(options: SessionHostOptions) {
       return failed(error);
     }
   }
-  async function runTurn(request: TurnExecution) {
+  async function runTurn(
+    request: TurnExecution,
+    record: ReturnType<typeof journal>,
+    usage: ReturnType<typeof attemptUsage>,
+    activitySignal: AbortSignal | undefined,
+  ) {
     const p = active;
-    const record = journal(root, request);
     const end = Promise.withResolvers<void>();
     recorded = end.promise;
     /** The program may have got the turn. */
     let started = false;
     let owned = false;
-    const context = asyncLocalStorage.getStore();
-    const heartbeat = context && setInterval(() => context.heartbeat(), 5_000);
     async function sealed() {
       // A record without a result, or one that can't be read, doesn't show that nothing was sent.
       started = true;
@@ -117,7 +120,6 @@ export async function createSessionHost(options: SessionHostOptions) {
       return previous?.result;
     }
     try {
-      context?.heartbeat();
       const { logicalTurn, fence } = request;
       if (!p) {
         requireHost(logicalTurn.projectId === host.projectId, "receipt_mismatch");
@@ -134,13 +136,7 @@ export async function createSessionHost(options: SessionHostOptions) {
       );
       owned = true;
       executing = new AbortController();
-      const signal = AbortSignal.any([
-        executing.signal,
-        p.exposed,
-        ...(context
-          ? [context.cancellationSignal, AbortSignal.timeout(Math.max(1, context.info.startToCloseTimeoutMs - 15000))]
-          : []),
-      ]);
+      const signal = AbortSignal.any([executing.signal, p.exposed, ...(activitySignal ? [activitySignal] : [])]);
       interrupted(signal);
       await p.bound(fence, signal);
       const previous = await sealed();
@@ -154,7 +150,6 @@ export async function createSessionHost(options: SessionHostOptions) {
       await p.bound(fence, signal);
       if (p.resources.state === "binding_token") p.resources.move("bound");
       p.resources.move("start");
-      const usage = attemptUsage(host, request, record.journalId, send);
       const events = await execute(host, p, request, text, signal, usage);
       // A call can outlive the program that made it, and what its output shows decides about the turn.
       await p.tools.endCalls();
@@ -191,7 +186,6 @@ export async function createSessionHost(options: SessionHostOptions) {
       }
       throw failure("turn_lost", loss, errors);
     } finally {
-      clearInterval(heartbeat);
       executing = undefined;
       end.resolve();
       recorded = undefined;
@@ -207,7 +201,29 @@ export async function createSessionHost(options: SessionHostOptions) {
       }),
     ),
     implementActivity("session.provision.v1", (request) => serial(() => provision(request))),
-    implementActivity("session.runTurn.v1", (request) => serial(() => runTurn(request))),
+    implementActivity("session.runTurn.v1", async (request) => {
+      const record = journal(root, request);
+      const usage = attemptUsage(host, request, record.journalId, send);
+      let activitySignal: AbortSignal | undefined;
+      let heartbeat: NodeJS.Timeout | undefined;
+      try {
+        return await serial(() => {
+          const context = asyncLocalStorage.getStore();
+          if (context) {
+            context.heartbeat();
+            heartbeat = setInterval(() => context.heartbeat(), 5_000);
+            activitySignal = AbortSignal.any([
+              context.cancellationSignal,
+              AbortSignal.timeout(Math.max(1, context.info.startToCloseTimeoutMs - 15000)),
+            ]);
+          }
+          return runTurn(request, record, usage, activitySignal);
+        });
+      } finally {
+        // The journal and cleanup have their own outcome, and teardown can proceed while the send settles.
+        await usage.settled(activitySignal).finally(() => clearInterval(heartbeat));
+      }
+    }),
     // Control can give a turn up while it still ends here. Only its end shows whether another try is allowed.
     implementActivity("session.readJournal.v1", async (request) => {
       const { runId, fence, originalAttemptId } = request;
@@ -267,6 +283,18 @@ export async function createSessionHost(options: SessionHostOptions) {
         return { sessionId, disposition: "removed" } as const;
       });
     }),
+    implementActivity("session.workerStatus.v1", async ({ projectId, hostId }) => {
+      if (projectId !== host.projectId || hostId !== host.hostId) throw failure("invalid_request");
+      const signal = AbortSignal.timeout(10_000);
+      const statuses = await Promise.all(
+        Object.keys(host.profiles).map(
+          (profileId) =>
+            profiles.get(profileId)?.status(signal) ??
+            ({ variant: "refused", profileId, reason: "program_unavailable" } as const),
+        ),
+      );
+      return { projectId, hostId, profiles: statuses };
+    }),
     implementActivity("session.pollQuota.v1", async ({ projectId, provider, providerAccountRef }) => {
       if (
         projectId !== host.projectId ||
@@ -275,6 +303,21 @@ export async function createSessionHost(options: SessionHostOptions) {
         )
       )
         throw failure("access_denied");
+      // Profiles can share a login. Only a current isolation pass permits starting the program.
+      const signal = AbortSignal.timeout(10_000);
+      for (const check of profiles.values()) {
+        if (check.provider !== provider || check.providerAccountRef !== providerAccountRef || !check.runtime.pollQuota)
+          continue;
+        if ((await check.status(signal)).variant !== "ready") continue;
+        const reading = await check.runtime.pollQuota(providerAccountRef).catch(() => null);
+        if (
+          validateQuotaObservation(reading) &&
+          reading.provider === provider &&
+          reading.providerAccountRef === providerAccountRef
+        )
+          return reading;
+        break;
+      }
       return { provider, providerAccountRef, observedAt: new Date().toISOString(), variant: "unavailable" };
     }),
   ] as const;

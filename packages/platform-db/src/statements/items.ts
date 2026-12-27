@@ -173,9 +173,60 @@ export const takeEdge = declare<[string, string, string, number | null, number],
 );
 export const usedTraversal = declare<[string, string], boolean>(
   "callback",
-  "select 1 from public.stage_outputs where item_id=$1 and traversal_id=$2 limit 1",
+  `select 1 from public.stage_outputs where item_id=$1 and traversal_id=$2
+   union all select 1 from public.stage_turns where item_id=$1 and traversal_id=$2 limit 1`,
   () => true,
 );
+
+export type TurnKind = "agent" | "delivery";
+export const releaseStageTurn = declare<[string, string], TurnKind>(
+  "callback",
+  `update public.stage_turns set active=false,released_at=clock_timestamp()
+   where item_id=$1 and traversal_id=$2 and active returning kind`,
+  ({ kind }) => {
+    if (kind !== "agent" && kind !== "delivery") throw new Error("Invalid stage turn");
+    return kind;
+  },
+);
+export const queueStageTurn = declare<[string, string, string, TurnKind, boolean], void>(
+  "callback",
+  `insert into public.stage_turns(project_id,item_id,traversal_id,kind,sequence,returned,active,queued_at)
+   select $1,$2,$3,$4,coalesce(max(sequence),0)+1,$5,true,clock_timestamp()
+   from public.stage_turns where project_id=$1`,
+  () => {},
+);
+export const stageTurn = declare<[string, string], { claimId: string | null; status: ItemState }>(
+  "callback",
+  `select t.claim_id,i.status from public.stage_turns t join public.items_projection i using(project_id,item_id)
+   where t.item_id=$1 and t.traversal_id=$2 and t.active and i.route -> -1 ->> 'traversalId'=t.traversal_id`,
+  ({ claim_id: claimId, status }) => {
+    if ((claimId !== null && !validateId(claimId)) || !validateItemState(status))
+      throw new Error("Invalid stage claim");
+    return { claimId, status };
+  },
+);
+export const claimStageTurn = declare<[string, string, string], boolean>(
+  "callback",
+  `update public.stage_turns set claim_id=$3,claimed_at=clock_timestamp()
+   where item_id=$1 and traversal_id=$2 and active and claim_id is null returning true`,
+  () => true,
+);
+export const stageTurns = declare<
+  [TurnKind],
+  { itemId: string; traversalId: string; sequence: number; returned: boolean; held: boolean }
+>(
+  "callback",
+  `select item_id,traversal_id,sequence,returned,claim_id is not null as held
+   from public.stage_turns t join public.items_projection i using(project_id,item_id)
+   where t.kind=$1 and t.active and (t.claim_id is not null or i.status <> 'stopping')
+   order by returned desc,sequence`,
+  ({ item_id: itemId, traversal_id: traversalId, sequence, returned, held }) => {
+    if (!validateId(itemId) || !validateId(traversalId) || typeof returned !== "boolean" || typeof held !== "boolean")
+      throw new Error("Invalid stage turn");
+    return { itemId, traversalId, sequence: counter(sequence), returned, held };
+  },
+);
+
 export const saveOutput = declare<[string, string, string, string, string, string | null], boolean>(
   "callback",
   `insert into public.stage_outputs values ($1,$2,$3,$4,$5,$6) on conflict do nothing returning true`,
@@ -220,6 +271,7 @@ export interface TraversalRun {
   readonly itemId: string;
   readonly runId: RunId;
   readonly assignmentId: AssignmentId;
+  readonly provider: string;
   /** The state of the run machine. */
   readonly phase: string;
   /** The commit that the run's stored change summary is of. Null for a run that committed no change. */
@@ -231,21 +283,22 @@ export interface TraversalRun {
  */
 export const traversalRuns = declare<[items: readonly string[], traversals: readonly string[]], TraversalRun>(
   "callback",
-  `select r.item_id,r.run_id,r.assignment_id,f.run_state->>'tag' as phase,s.head_revision
+  `select r.item_id,r.run_id,r.assignment_id,r.provider,f.run_state->>'tag' as phase,s.head_revision
  from public.runs r join public.run_fences f on (f.project_id,f.run_id)=(r.project_id,r.run_id)
  left join public.visible_change_summaries s on (s.project_id,s.item_id,s.head_revision)=(r.project_id,r.item_id,r.head_revision)
  where (r.item_id,r.traversal_id) in (select * from unnest($1::varchar[],$2::varchar[]))
  order by r.assignment_id,public.run_began_at(r.run_id),r.run_id`,
-  ({ item_id: itemId, run_id: runId, assignment_id: assignmentId, phase, head_revision: headRevision }) => {
+  ({ item_id: itemId, run_id: runId, assignment_id: assignmentId, provider, phase, head_revision: headRevision }) => {
     if (
       !validateId(itemId) ||
       !validateRunId(runId) ||
       !validateAssignmentId(assignmentId) ||
+      !validateId(provider) ||
       typeof phase !== "string" ||
       (headRevision !== null && !validateId(headRevision))
     )
       throw new Error("Invalid stored run");
-    return { itemId, runId, assignmentId, phase, headRevision };
+    return { itemId, runId, assignmentId, provider, phase, headRevision };
   },
 );
 /**

@@ -5,16 +5,27 @@ import fs from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
 import { setTimeout } from "node:timers/promises";
-import { MockActivityEnvironment } from "@temporalio/testing";
+import { fileURLToPath } from "node:url";
+import { Context } from "@temporalio/activity";
+import { MockActivityEnvironment, TestWorkflowEnvironment } from "@temporalio/testing";
+import { Worker } from "@temporalio/worker";
 import { Refusal } from "../src/activities/host/index.ts";
-import { execution, fixtureHost } from "./host-fixture.ts";
+import { email, execution, fixtureHost } from "./host-fixture.ts";
 
-const measurement = { type: "usage", inputTokens: 10, cachedTokens: 7, outputTokens: 2, quality: "exact" } as const;
+const measurement = {
+  type: "usage",
+  inputTokens: 10,
+  cachedTokens: 7,
+  cacheWriteTokens: 2,
+  outputTokens: 2,
+  quality: "exact",
+} as const;
 const counts = {
   runId: execution.fence.runId,
   generation: execution.fence.generation,
   turn: execution.logicalTurn.logicalTurnSeq,
   newInputTokens: 3,
+  cacheWriteTokens: 2,
   cachedInputTokens: 7,
   outputTokens: 2,
 };
@@ -220,69 +231,179 @@ if (process.send) {
       await running;
       await host.end();
     }
-    assert.deepEqual(sent, [{ ...counts, newInputTokens: 6, cachedInputTokens: 14, outputTokens: 4 }]);
+    assert.deepEqual(sent, [
+      { ...counts, newInputTokens: 6, cacheWriteTokens: 4, cachedInputTokens: 14, outputTokens: 4 },
+    ]);
   });
 
-  test("a failed usage checkpoint update removes the previous count", async (t) => {
-    const f = fixtureHost(t);
-    const sent: unknown[] = [];
-    f.options.used = async (used) => {
-      sent.push(used);
-      throw new Error("network unavailable");
-    };
-    const host = await f.open();
-    await host.ready();
-    let writing = false;
-    const { open } = fs;
-    t.mock.method(fs, "open", async (...args: Parameters<typeof open>) => {
-      if (writing && String(args[0]).startsWith(spool(f)) && String(args[0]).endsWith(".partial")) {
-        throw new Error("no space");
-      }
-      return open(...args);
-    });
-    f.state.turn = async function* () {
-      yield { type: "session.started", nativeSessionId: "native", cliVersion: f.pins.cliVersion };
-      yield measurement;
-      assert.equal((await fs.readdir(spool(f))).length, 1);
-      writing = true;
-      yield measurement;
-      yield terminal;
-    };
-    assert.equal((await host.run(execution)).variant, "completed");
-    await host.end();
-    f.options.used = async (used) => {
-      sent.push(used);
-      return true;
-    };
-    await (await f.open(false)).retryUsage();
-    assert.deepEqual(f.errors, ["usage_checkpoint_failed"]);
-    assert.deepEqual(sent, []);
-  });
-
-  for (const cause of ["stop", "deadline"]) {
-    test(`a late ${cause} leaves a clean turn sealed while the usage store is silent`, {
-      timeout: 5_000,
-    }, async (t) => {
+  for (const stuck of [false, true]) {
+    test(`only current counts are sent when checkpoint removal ${stuck ? "fails" : "succeeds"} after a failed update`, async (t) => {
       const f = fixtureHost(t);
-      measuredTurn(f);
-      const sending = Promise.withResolvers<void>();
-      f.options.used = () => {
-        sending.resolve();
-        return new Promise(() => {});
+      const sent: unknown[] = [];
+      f.options.used = async (used) => {
+        sent.push(used);
+        if (sent.length === 1) throw new Error("network unavailable");
+        return true;
       };
       const host = await f.open();
       await host.ready();
-      const activity = new MockActivityEnvironment({ startToCloseTimeoutMs: cause === "deadline" ? 15_500 : 60_000 });
-      const result = activity.run(host.run, execution);
+      let writing = false;
+      const { open, rm } = fs;
+      if (stuck)
+        t.mock.method(fs, "rm", async (...args: Parameters<typeof rm>) => {
+          if (String(args[0]).startsWith(spool(f))) throw new Error("read only");
+          return rm(...args);
+        });
+      t.mock.method(fs, "open", async (...args: Parameters<typeof open>) => {
+        if (writing && String(args[0]).startsWith(spool(f)) && String(args[0]).endsWith(".partial")) {
+          throw new Error("no space");
+        }
+        return open(...args);
+      });
+      f.state.turn = async function* () {
+        yield { type: "session.started", nativeSessionId: "native", cliVersion: f.pins.cliVersion };
+        yield measurement;
+        assert.equal((await fs.readdir(spool(f))).length, 1);
+        writing = true;
+        yield measurement;
+        yield terminal;
+      };
+      assert.equal((await host.run(execution)).variant, "completed");
+      await host.end();
+      if (stuck) await host.retryUsage();
+      else await (await f.open(false)).retryUsage();
+      assert.deepEqual(sent, [
+        { ...counts, newInputTokens: 6, cacheWriteTokens: 4, cachedInputTokens: 14, outputTokens: 4 },
+      ]);
+      assert.deepEqual(f.errors, [
+        "usage_checkpoint_failed",
+        ...(stuck ? ["usage_checkpoint_remove_failed"] : []),
+        "usage_store_failed",
+      ]);
+      assert.equal((await fs.readdir(spool(f))).length, stuck ? 1 : 0);
+    });
+  }
+
+  for (const exposed of [false, true]) {
+    test(`a slow usage send leaves ${exposed ? "exposure" : "completion"} sealed and cleaned up`, {
+      timeout: 5_000,
+    }, async (t) => {
+      const f = fixtureHost(t);
+      const sending = Promise.withResolvers<void>();
+      const reply = Promise.withResolvers<true>();
+      const cleaning = Promise.withResolvers<void>();
+      let answered = false;
+      f.options.used = () => {
+        sending.resolve();
+        return reply.promise;
+      };
+      const stop = f.options.view.stop;
+      f.options.view.stop = async (view) => {
+        await stop(view);
+        cleaning.resolve();
+      };
+      f.state.turn = async function* () {
+        yield { type: "session.started", nativeSessionId: "native", cliVersion: f.pins.cliVersion };
+        yield measurement;
+        if (exposed) yield { type: "assistant.text", text: email };
+        yield terminal;
+      };
+      const host = await f.open();
+      await host.ready();
+      const turn = host.run(execution).finally(() => {
+        answered = true;
+      });
+      const result = exposed ? assert.rejects(turn, { type: "turn_lost" }) : turn;
+      try {
+        await sending.promise;
+        await cleaning.promise;
+        assert.equal((await host.end()).disposition, "absent");
+        assert.equal(answered, false);
+        const found = await host.read();
+        assert.ok(found.variant === "found");
+        assert.equal(found.phase, exposed ? "lost" : "completed");
+        assert.equal(found.loss?.reason, exposed ? "protected_value_shown" : undefined);
+      } finally {
+        if (exposed) reply.reject(new Error("unavailable"));
+        else reply.resolve(true);
+        const outcome = await result;
+        if (!exposed) assert.equal(outcome?.variant, "completed");
+      }
+      assert.equal((await fs.readdir(spool(f))).length, exposed ? 1 : 0);
+    });
+  }
+
+  test("a heartbeat delivers cancellation while a sealed turn waits for usage", async (t) => {
+    const env = await TestWorkflowEnvironment.createTimeSkipping();
+    t.after(() => env.teardown());
+    const f = fixtureHost(t);
+    measuredTurn(f);
+    const sending = Promise.withResolvers<AbortSignal>();
+    const reply = Promise.withResolvers<true>();
+    f.options.used = () => {
+      sending.resolve(Context.current().cancellationSignal);
+      return reply.promise;
+    };
+    const host = await f.open();
+    await host.ready();
+    const taskQueue = "turn";
+    const worker = await Worker.create({
+      connection: env.nativeConnection,
+      taskQueue,
+      workflowsPath: fileURLToPath(new URL("./test-workflows.ts", import.meta.url)),
+      activities: { "session.runTurn.v1": host.run },
+      maxHeartbeatThrottleInterval: "1s",
+    });
+    await worker.runUntil(async () => {
+      const handle = await env.client.workflow.start("CancellableTurn", {
+        workflowId: "turn",
+        taskQueue,
+        args: [execution],
+      });
+      const result = handle.result();
+      try {
+        const signal = await Promise.race([sending.promise, result.then(() => assert.fail("usage never sent"))]);
+        // A replay waits for the host slot, so the first turn has finished cleanup before we cancel.
+        const sealed = await host.run(execution);
+        assert.equal(sealed.variant, "completed");
+        assert.equal(signal.aborted, false);
+        await handle.cancel();
+        assert.deepEqual(await Promise.race([result, setTimeout(12_000, undefined, { ref: false })]), sealed);
+        assert.equal(signal.aborted, true);
+        assert.equal((await fs.readdir(spool(f))).length, 1);
+      } finally {
+        reply.resolve(true);
+        await result;
+      }
+    });
+  });
+
+  test("a late deadline leaves a clean turn sealed while the usage store is silent", {
+    timeout: 5_000,
+  }, async (t) => {
+    const f = fixtureHost(t);
+    measuredTurn(f);
+    const sending = Promise.withResolvers<void>();
+    const reply = Promise.withResolvers<true>();
+    f.options.used = () => {
+      sending.resolve();
+      return reply.promise;
+    };
+    const host = await f.open();
+    await host.ready();
+    const activity = new MockActivityEnvironment({ startToCloseTimeoutMs: 15_500 });
+    const result = activity.run(host.run, execution);
+    try {
       await sending.promise;
       await setTimeout(600);
-      if (cause === "stop") activity.cancel();
       assert.equal((await result).variant, "completed");
       assert.ok(f.steps.includes("workspace"));
       assert.deepEqual(await host.run(execution), await result);
       assert.equal((await fs.readdir(spool(f))).length, 1);
-    });
-  }
+    } finally {
+      reply.resolve(true);
+    }
+  });
 
   test("a throwing reporter cannot lose a turn or prevent a live usage retry", async (t) => {
     const f = fixtureHost(t);
@@ -310,15 +431,17 @@ if (process.send) {
     assert.deepEqual(await fs.readdir(spool(f)), []);
   });
 
-  const { inputTokens, cachedTokens, outputTokens, ...event } = measurement;
+  const { inputTokens, cachedTokens, outputTokens, cacheWriteTokens, ...event } = measurement;
   const invalidCounts = {
     "missing cached input": { ...event, inputTokens, outputTokens },
     "missing input": { ...event, cachedTokens, outputTokens },
     "missing output": { ...event, inputTokens, cachedTokens },
     "cached input above total input": { ...measurement, cachedTokens: 11 },
+    // The total split would still look valid after adding the preceding measurement.
+    "cache writes above new input": { ...measurement, cacheWriteTokens: 4 },
     "count above the limit": { ...measurement, outputTokens: 1e10 + 1 },
   } as const;
-  for (const outcome of ["limited", "failed", "interrupted", ...Object.keys(invalidCounts)] as const) {
+  for (const outcome of ["limited", "failed", "interrupted", "unknown split", ...Object.keys(invalidCounts)] as const) {
     test(`usage of a ${outcome} turn`, { timeout: 10_000 }, async (t) => {
       const f = fixtureHost(t);
       const invalid = Object.entries(invalidCounts).find(([name]) => name === outcome)?.[1];
@@ -339,6 +462,10 @@ if (process.send) {
         } else if (outcome === "failed") {
           yield measurement;
           yield { type: "error", errorClass: "transient", detail: "provider_unavailable" };
+        } else if (outcome === "unknown split") {
+          yield { ...event, inputTokens, cachedTokens, outputTokens };
+          yield measurement;
+          yield terminal;
         } else if (invalid) {
           yield invalid;
           yield { type: "turn.completed", stopReason: "end" };
@@ -364,8 +491,14 @@ if (process.send) {
         assert.deepEqual(await fs.readdir(spool(f)), []);
         assert.deepEqual(sent, []);
       } else {
+        const { cacheWriteTokens: _, ...withoutSplit } = counts;
+        const twice = { ...withoutSplit, newInputTokens: 6, cachedInputTokens: 14, outputTokens: 4 };
         assert.deepEqual(sent, [
-          outcome === "failed" ? { ...counts, newInputTokens: 6, cachedInputTokens: 14, outputTokens: 4 } : counts,
+          outcome === "failed"
+            ? { ...twice, cacheWriteTokens: 2 * cacheWriteTokens }
+            : outcome === "unknown split"
+              ? { ...twice, newInputTokens: 9, cachedInputTokens: 21, outputTokens: 6 }
+              : counts,
         ]);
       }
     });

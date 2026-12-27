@@ -5,11 +5,11 @@ import type {
   HumanStepObservationRequest,
   HumanStepStart,
   HumanStepWithdrawnSignal,
-  PublishOwnerRequest,
   RecordReportReceipt,
   RecordReportRequest,
   RecordStepRequest,
   StepNotificationRequest,
+  StepProgress,
 } from "@acharapakha/factory-contracts";
 import { type ActivityOptions, ApplicationFailure } from "@temporalio/workflow";
 import { callActivity } from "./generated/calls.ts";
@@ -94,14 +94,6 @@ export async function judge(request: RecordReportRequest): Promise<RecordReportR
   return { reportSeq: result.reportSeq, disposition: result.disposition };
 }
 
-export async function publish(request: PublishOwnerRequest) {
-  const result = await callActivity("messaging.publishOwner.v1", control, request);
-  if (!object(result)) invalidReply();
-  if (result.variant !== "posted")
-    throw ApplicationFailure.nonRetryable("Human report was not posted", "publication_failed");
-  if (result.messageId !== request.messageId) invalidReply();
-}
-
 export async function withdraw(request: HumanStepWithdrawnSignal) {
   const result = await callActivity("humanDesk.withdrawWaiter.v1", control, request);
   if (!object(result) || (result.variant !== "no_waiters" && result.variant !== "waiters_remain")) invalidReply();
@@ -111,4 +103,9 @@ export async function withdraw(request: HumanStepWithdrawnSignal) {
 export async function record(request: RecordStepRequest) {
   const result = await callActivity("humanDesk.recordStep.v1", control, request);
   if (!object(result) || result.stepId !== request.stepId || !id(result.factRef)) invalidReply();
+}
+
+export async function progress(request: StepProgress) {
+  const result = await callActivity("humanDesk.progressStep.v1", control, request);
+  if (!object(result) || result.stepId !== request.stepId || result.state !== request.state) invalidReply();
 }

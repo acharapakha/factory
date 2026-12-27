@@ -160,6 +160,12 @@ for (const [name, input, result, change] of [
     { logicalTurn: { ...turn, logicalTurnSeq: 8 } },
   ],
   [
+    "session.workerStatus.v1",
+    fixture("session/WorkerStatusRequest/base"),
+    fixture("session/WorkerStatus/base"),
+    { hostId: "other" },
+  ],
+  [
     "session.pollQuota.v1",
     fixture("session/QuotaPollRequest/basic"),
     fixture("usage/QuotaObservation/unavailable"),
@@ -416,33 +422,58 @@ test("stripped objectives reach execution on their original batch with exactly t
   }
 });
 
-test("exhausted bindings route quota polls without a slot or an active attempt", async () => {
-  for (const [name, request, result] of [
-    [
-      "scheduling.chooseProfile.v1",
-      fixture("scheduling/ProfileChoiceRequest/base"),
-      fixture("scheduling/ProfileChoice/exhausted"),
-    ],
-    [
-      "scheduling.admit.v1",
-      fixture("scheduling/AdmissionRequest/basic"),
-      fixture("scheduling/SlotDisposition/exhausted"),
-    ],
-  ] as const) {
-    const { hostId, ...withoutHost } = result;
-    await assert.rejects(call(name, withoutHost)(request), { code: "contract_violation" });
-    assert.deepEqual(await call(name, result)(request), result);
-    assert.ok(typeof hostId === "string");
-    assert.equal(hostQueue(hostId), "run.quota-host");
-    const provider =
-      name === "scheduling.chooseProfile.v1" ? result.provider : fixture("scheduling/ProfileChoice/base").provider;
-    const poll = { projectId: request.projectId, provider, providerAccountRef: result.providerAccountRef };
-    const observation = fixture("usage/QuotaObservation/observed");
-    assert.deepEqual(await call("session.pollQuota.v1", observation)(poll), observation);
-    // Only a recorded reading can end the wait, so recording needs no attempt either.
-    const recorded = fixture("usage/ObservationDisposition/accepted");
-    assert.deepEqual(await call("usage.observe.v1", recorded)(observation), recorded);
+test("a partial profile never becomes a wider choice", async () => {
+  const request = fixture("scheduling/ProfileChoiceRequest/base");
+  const choose = call("scheduling.chooseProfile.v1", fixture("scheduling/ProfileChoice/base"));
+  const start = fixture("session/RunStart/role");
+  const { role, ...unbound } = start;
+  assert.ok(!validateContract("urn:factory:session:RunStart:1", unbound).ok);
+  for (const partial of [{ provider: "claude" }, { profileId: "main" }]) {
+    assert.ok(!validateContract("urn:factory:session:RunStart:1", { ...unbound, ...partial }).ok);
+    await assert.rejects(choose({ ...request, ...partial }), { code: "invalid_request" });
   }
+});
+
+test("selection keeps an exact pair and uses only a ready account for a role", async () => {
+  const name = "scheduling.chooseProfile.v1";
+  const request = fixture("scheduling/ProfileChoiceRequest/base");
+  const role = fixture("scheduling/ProfileChoiceRequest/role");
+  const chosen = { ...fixture("scheduling/ProfileChoice/base"), provider: "claude" };
+  const exact = { ...request, provider: "claude", profileId: "prof-1" };
+  for (const input of [request, exact, role]) assert.deepEqual(await call(name, chosen)(input), chosen);
+  for (const change of [{ provider: "other" }, { profileId: "prof-2" }]) {
+    const choose = call(name, { ...chosen, ...change });
+    await assert.rejects(choose(exact), { code: "contract_violation" });
+    await assert.rejects(choose(role), { code: "contract_violation" });
+  }
+  for (const change of [{ profileId: "absent" }, { providerAccountRef: "other" }])
+    await assert.rejects(call(name, { ...chosen, ...change })(role), { code: "contract_violation" });
+});
+
+test("an exhausted binding gives one retry time for the whole chain", async () => {
+  const request = fixture("scheduling/ProfileChoiceRequest/role");
+  const result = fixture("scheduling/ProfileChoice/exhausted");
+  const { retryAt, ...missing } = result;
+  assert.deepEqual(await call("scheduling.chooseProfile.v1", result)(request), result);
+  await assert.rejects(call("scheduling.chooseProfile.v1", missing)(request), { code: "contract_violation" });
+});
+
+test("exhausted admission routes a quota poll without a slot or an active attempt", async () => {
+  const name = "scheduling.admit.v1";
+  const request = fixture("scheduling/AdmissionRequest/basic");
+  const result = fixture("scheduling/SlotDisposition/exhausted");
+  const { hostId, ...withoutHost } = result;
+  await assert.rejects(call(name, withoutHost)(request), { code: "contract_violation" });
+  assert.deepEqual(await call(name, result)(request), result);
+  assert.ok(typeof hostId === "string");
+  assert.equal(hostQueue(hostId), "run.quota-host");
+  const provider = fixture("scheduling/ProfileChoice/base").provider;
+  const poll = { projectId: request.projectId, provider, providerAccountRef: result.providerAccountRef };
+  const observation = fixture("usage/QuotaObservation/observed");
+  assert.deepEqual(await call("session.pollQuota.v1", observation)(poll), observation);
+  // Only a recorded reading can end the wait, so recording needs no attempt either.
+  const recorded = fixture("usage/ObservationDisposition/accepted");
+  assert.deepEqual(await call("usage.observe.v1", recorded)(observation), recorded);
 });
 
 test("a dead run can find pending deliveries to redirect without a reservation", async () => {

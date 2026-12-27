@@ -7,7 +7,6 @@ import {
 } from "@acharapakha/factory-contracts";
 import { digestBytes } from "@acharapakha/factory-contracts/digest";
 import type { ProjectContext } from "../bindings.ts";
-import { item } from "../statements/items.ts";
 import * as sql from "../statements/remarks.ts";
 import { shareFence } from "../statements/runs.ts";
 import { repository } from "./activity.ts";
@@ -15,21 +14,16 @@ import { appendQuote, checkedQuote } from "./citing.ts";
 import { labelCursor } from "./evidence.ts";
 import { type CommandRequest, disposeCommand } from "./receipts.ts";
 import { invalid } from "./refusal.ts";
+import { fitsRemark, readConversation, thread } from "./talk.ts";
 
-export function writerTalk(ctx: ProjectContext, itemId: ItemId) {
-  const { owner, ownerChannel, snapshot } = repository(ctx);
-  if (!owner || !ownerChannel) invalid("Owner login required");
-  return snapshot(async (tx): Promise<WriterTalk | undefined> => {
-    if (!(await tx.query(item, itemId))[0]) return undefined;
-    const writers = await tx.query(sql.writer, itemId);
-    const entries = await tx.query(sql.remarks, itemId);
-    return {
-      itemId,
-      revision: String(entries.length),
-      entries: [...entries],
-      ...(writers.length === 1 && writers[0] && { runId: writers[0].runId }),
-    };
-  });
+export async function writerTalk(ctx: ProjectContext, itemId: ItemId): Promise<WriterTalk | undefined> {
+  const talk = await readConversation(ctx, itemId);
+  if (!talk) return undefined;
+  const { revision, runId } = talk;
+  const entries = talk.entries
+    .filter((r) => r.kind === "remark")
+    .map(({ id, runId, text, state }) => ({ id, runId, text, state }));
+  return { itemId, revision, entries, ...(runId && { runId }) };
 }
 
 /** Post and checkpoint both hold the project label lock before checking what the other committed. */
@@ -67,10 +61,10 @@ export function postRemark(ctx: ProjectContext, input: CommandRequest) {
         variant: "declined",
         decline: { code: "attempt_superseded", recovery: { variant: "ref", recoveryRef: "writer_finished" } },
       };
-    const prior = await tx.query(sql.remarks, itemId);
-    if (preconditions.expectedRevision !== String(prior.length))
+    const prior = await thread(tx, itemId, actor.actorId);
+    if (preconditions.expectedRevision !== prior.revision)
       return { variant: "declined", decline: { code: "stale_revision", recovery: { variant: "none" } } };
-    if (prior.length >= 32 || prior.reduce((n, r) => n + Buffer.byteLength(r.text), Buffer.byteLength(text)) > 65536)
+    if (!fitsRemark(prior, text))
       return {
         variant: "declined",
         decline: { code: "invalid_request", recovery: { variant: "ref", recoveryRef: "conversation_full" } },
@@ -106,7 +100,7 @@ export function postRemark(ctx: ProjectContext, input: CommandRequest) {
       { actor, ownerChannel: channel, projectId },
     );
     await appendQuote(tx, quote, cursor);
-    await tx.query(sql.post, projectId, id, itemId, prior.length + 1, runId, writer.assignmentId);
+    await tx.query(sql.post, projectId, id, itemId, prior.reviewedThrough + 1, runId, writer.assignmentId);
     return {
       variant: "applied",
       resultingRef: {

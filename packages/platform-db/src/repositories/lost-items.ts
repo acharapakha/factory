@@ -12,6 +12,7 @@ import {
 import { digest } from "@acharapakha/factory-contracts/digest";
 import type { ProjectContext } from "../bindings.ts";
 import * as approvals from "../statements/approvals.ts";
+import { ofItem } from "../statements/human-steps.ts";
 import { item as storedItem } from "../statements/items.ts";
 import * as sql from "../statements/lost-items.ts";
 import * as runs from "../statements/runs.ts";
@@ -33,7 +34,9 @@ export const acceptMissingReason = (itemId: string) =>
   `End ${itemId} even though its workflows may still run and publish`;
 
 export type WorkflowTarget =
-  { readonly kind: "work_item"; readonly itemId: string } | { readonly kind: "run"; readonly runId: string };
+  | { readonly kind: "work_item"; readonly itemId: string }
+  | { readonly kind: "human_step"; readonly stepId: string }
+  | { readonly kind: "run"; readonly runId: string };
 /** What the workflow server says. `runs` are those that a closed item started. Reject when it can't be asked. */
 export type WorkflowPresence =
   | { readonly state: "open" | "missing" }
@@ -77,6 +80,16 @@ export async function confirmLost(
   if (found.state === "open") return "uncertain";
   let unproven = found.state !== "closed";
   if (unproven && !acceptMissing) return WORKFLOW_MISSING;
+  // Admission children terminate with their parent. Wait for the server to carry that out before freeing the item.
+  const [stepId] = await run((tx) => tx.query(ofItem, itemId));
+  if (stepId) {
+    const { state } = await inspect({ kind: "human_step", stepId });
+    if (state === "open") return "uncertain";
+    if (state !== "closed") {
+      if (!acceptMissing) return WORKFLOW_MISSING;
+      unproven = true;
+    }
+  }
   const started = "runs" in found ? found.runs : [];
   const known = await run((tx) => tx.query(sql.itemRuns, itemId, started));
   // Also inspect runs that stored their end before cleaning up their host.

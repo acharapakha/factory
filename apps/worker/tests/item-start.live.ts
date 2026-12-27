@@ -3,15 +3,20 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { setTimeout } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { githubReadGuide } from "@acharapakha/factory-connectors/github";
 import {
+  ActivityContractError,
   type ImplementedActivity,
   type ItemId,
   implementActivity,
+  registerActivities,
   validateItemId,
 } from "@acharapakha/factory-contracts";
-import { digestBytes } from "@acharapakha/factory-contracts/digest";
+import { digest, digestBytes } from "@acharapakha/factory-contracts/digest";
 import { activities, activityNames } from "@acharapakha/factory-contracts/temporal";
+import { stepActivities } from "@acharapakha/factory-features/human-desk/activities";
 import { intakeActivities } from "@acharapakha/factory-features/intake/activities";
 import { pipelineActivities } from "@acharapakha/factory-features/pipeline/activities";
 import {
@@ -46,14 +51,47 @@ const base = "a".repeat(40);
 test("a stored start runs on a Temporal server, and a cancel ends it, also when its workflow was terminated", {
   timeout: 120_000,
 }, async (t) => {
-  const { context, projectId, actor, openAsClient } = await openProject(t);
+  const { context, projectId, actor, openAsClient, asOwner } = await openProject(t);
   const owner = await openAsClient();
   const server = await TestWorkflowEnvironment.createFromExistingServer({ address });
-  t.after(() => server.teardown());
+  let stop: (() => Promise<void>) | undefined;
+  t.after(async () => {
+    try {
+      await stop?.();
+    } finally {
+      await server.teardown();
+    }
+  });
   const { connection, nativeConnection } = server;
   await ensureProjectNamespace(connection, projectId);
   const world = new World(projectId);
   let working = Promise.withResolvers<void>();
+  let denial: string | undefined;
+  let readable = false;
+  let broken = false;
+  let copies = 0;
+  let waiting = Promise.withResolvers<string>();
+  const guide = githubReadGuide(
+    { hostname: "github.com", account: "reader", repo: { owner: "example", name: "shop" } },
+    {
+      exec: async () => "test",
+      transport: async ({ url }) =>
+        url.endsWith("/user")
+          ? Response.json({ login: "reader" })
+          : readable
+            ? Response.json({ full_name: "example/shop", permissions: { pull: true } })
+            : new Response(null, { status: 404 }),
+    },
+  );
+  assert.ok(guide);
+  const steps = stepActivities({
+    context,
+    service: actor,
+    build: "test",
+    scanner: { scan: async () => ({ ok: true, value: [] }) },
+    reader: { ...guide, repoId: "repo-1", setupDigest: digest(["setup"]), reminders: ["1h"] },
+  });
+  const desk = registerActivities(steps);
   const intake = intakeActivities({
     context,
     producer: actor,
@@ -63,7 +101,10 @@ test("a stored start runs on a Temporal server, and a cancel ends it, also when 
         value: { projectId: project, digest: digestBytes(bytes), size: bytes.length },
       }),
     },
-    updateSource: async () => ({ ok: true, value: { repository: "repo-1", baseRevision: base } }),
+    updateSource: async () => {
+      copies++;
+      return denial ? { ok: false, error: denial } : { ok: true, value: { repository: "repo-1", baseRevision: base } };
+    },
   });
   const pipeline = pipelineActivities({
     context,
@@ -72,6 +113,18 @@ test("a stored start runs on a Temporal server, and a cancel ends it, also when 
     closeApprovals: async () => {},
   });
   const bound: ImplementedActivity[] = [
+    // Shorten the poll on this real-time server. Every observation still uses a fresh GitHub reader.
+    implementActivity("humanDesk.openStep.v1", async (input) => {
+      if (broken) throw new ActivityContractError("invalid_request", "humanDesk.openStep.v1", []);
+      return { ...(await desk["humanDesk.openStep.v1"](input)), reconcileIntervalMs: 300 };
+    }),
+    implementActivity("humanDesk.progressStep.v1", async (input) => {
+      const result = await desk["humanDesk.progressStep.v1"](input);
+      waiting.resolve(input.stepId);
+      return result;
+    }),
+    ...steps,
+    implementActivity("intake.dismissAdmission.v1", intake["intake.dismissAdmission.v1"]),
     implementActivity("intake.prepareAdmission.v1", intake["intake.prepareAdmission.v1"]),
     implementActivity("pipeline.recordTransition.v1", pipeline["pipeline.recordTransition.v1"]),
     implementActivity("releases.resolveItemManifest.v1", async (input) => {
@@ -95,10 +148,10 @@ test("a stored start runs on a Temporal server, and a cancel ends it, also when 
     registrations: [{ role: "control", projectId, workflowBundle, activities: registered }],
   });
   const running = workers.run();
-  t.after(async () => {
+  stop = async () => {
     workers.shutdown();
     await running;
-  });
+  };
 
   const client = clientFor(connection, projectId);
   const relay = async () => {
@@ -171,5 +224,77 @@ test("a stored start runs on a Temporal server, and a cancel ends it, also when 
   assert.equal((await endOf(lost))[0], "running");
   await cancel("cancel-lost", lost);
   assert.deepEqual(await endOf(lost), ["failed", "workflow_gone"]);
-  assert.notEqual(await next("four"), lost);
+  const instance = "00000000-0000-4000-8000-000000000000";
+  const key = digest(["owner", projectId]).slice(7);
+  await asOwner("insert into public.projects values ($1,3,2,1) on conflict do nothing", [instance]);
+  await asOwner("insert into public.principals values (decode($1,'hex'),1,1)", [key]);
+  for (const id of [projectId, instance])
+    await asOwner("insert into public.project_grants values (decode($1,'hex'),$2,1,1,1)", [key, id]);
+  const step = (id: ItemId) => asOwner("select state,waiter from public.human_steps where item_id=$1", [id]);
+  const result = (itemId: ItemId) => client.result(buildRoute({ kind: "work_item", projectId, itemId }));
+
+  // No report. The child checks the private repository again and only the new fetch supplies the base.
+  assert.equal(copies, 2);
+  denial = "permission_denied";
+  working = Promise.withResolvers<void>();
+  const held = await next("four");
+  await waiting.promise;
+  assert.equal((await readItemIntake(context, held))?.record.disposition, "observed");
+  assert.deepEqual(await endOf(held), [undefined, undefined]);
+  denial = undefined;
+  readable = true;
+  await working.promise;
+  assert.equal(copies, 4);
+  assert.deepEqual(await step(held), [{ state: "done", waiter: "done" }]);
+  assert.equal((await readItemIntake(context, held))?.baseRevision, base);
+  assert.equal(await relay(), "delivered"); // The closing signal cannot admit it twice.
+  await cancel("end-four", held);
+  await result(held);
+  assert.equal((await readItemIntake(context, held))?.record.disposition, "admitted");
+
+  denial = "auth_failed";
+  const again = await next("again");
+  await result(again);
+  assert.equal((await readItemIntake(context, again))?.record.rejectionRef, "access_lost_again");
+  assert.equal(copies, 6);
+  await relay(); // Closing signal to the already finished item.
+
+  broken = true;
+  const failed = await next("broken");
+  await assert.rejects(result(failed));
+  assert.equal((await readItemIntake(context, failed))?.record.disposition, "dismissed");
+  assert.deepEqual(await step(failed), [{ state: "cancelled", waiter: "cancelled" }]);
+
+  broken = false;
+  readable = false;
+  waiting = Promise.withResolvers<string>();
+  const stopped = await next("stopped");
+  await waiting.promise;
+  await cancel("end-stopped", stopped);
+  await result(stopped);
+  assert.equal((await readItemIntake(context, stopped))?.record.rejectionRef, "item_cancelled");
+  assert.deepEqual(await step(stopped), [{ state: "cancelled", waiter: "cancelled" }]);
+  waiting = Promise.withResolvers<string>();
+  // Even the loss of the parent must leave neither a polling child nor an occupied project.
+  const abandoned = await next("abandoned");
+  const stepId = await waiting.promise;
+  await connection.workflowService.terminateWorkflowExecution({
+    namespace,
+    workflowExecution: { workflowId: `wi/${abandoned}` },
+  });
+  const route = buildRoute({ kind: "human_step", projectId, stepId });
+  for (let tries = 0; (await client.inspect(route)).state === "open"; tries++) {
+    assert.ok(tries < 200, "the admission child survived its parent");
+    await setTimeout(50);
+  }
+  await cancel("end-abandoned", abandoned);
+  assert.equal((await readItemIntake(context, abandoned))?.record.disposition, "dismissed");
+  assert.deepEqual(await step(abandoned), [{ state: "cancelled", waiter: "cancelled" }]);
+  denial = undefined;
+  working = Promise.withResolvers<void>();
+  const restarted = await next("restart");
+  assert.notEqual(restarted, abandoned);
+  await working.promise;
+  await cancel("end-restart", restarted);
+  await result(restarted);
 });

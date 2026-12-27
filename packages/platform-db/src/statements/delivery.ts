@@ -69,6 +69,29 @@ export const sameDelivery = declare<Delivery, boolean>(
     is not distinct from ($4,$5,$6,$7,$8,$9,$10)`,
   () => true,
 );
+
+// A refusal alone cannot tell a finished workflow from a lost one. Match the exact stored signal.
+export const settledStepSignal = declare<[string], boolean>(
+  "callback",
+  `select true from public.outbox o
+   join public.human_steps h on h.step_id=o.target_ref
+   join public.step_reports r on r.step_id=h.step_id and r.report_id=o.dedupe_key
+   where o.id=$1 and o.contract='urn:factory:human-desk:HumanReportRef:1'
+     and h.outcome is not null and r.disposition='late_report'
+     and o.payload->>'stepId'=h.step_id and o.payload->>'reportId'=r.report_id and o.payload->>'outcome'=r.outcome
+   union all
+   select true from public.outbox o
+   join public.human_steps h on h.item_id=o.target_ref and h.assignment_id=o.payload->>'assignmentId'
+     and h.outcome=o.payload->'outcome'
+   left join public.items_projection p on p.item_id=h.item_id
+   where o.id=$1 and o.contract='urn:factory:human-desk:HumanStepClosedSignal:1'
+     and (p.status in ('closed','failed','cancelled') or (p.item_id is null and exists (
+       select from public.intakes i where i.item_id=h.item_id and i.try_number is not null
+         and i.record->>'disposition'='dismissed'
+     )))`,
+  () => true,
+);
+
 export const consume = declare<[string, string, string], boolean>(
   "callback",
   "insert into public.inbox(project_id,consumer,event_id) values ($1,$2,$3) on conflict do nothing returning true",

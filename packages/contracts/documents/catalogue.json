@@ -683,13 +683,13 @@
       "family": "human-desk",
       "name": "HumanReportRef",
       "major": 1,
-      "digest": "sha256:edfabff786b55e9394342fcb1bc061daf980e2bfe989972748271c894d19714c"
+      "digest": "sha256:632066295f61347d00e413527d9cf8bccb088d2ed13c64c3d35bf116426e1a15"
     },
     "urn:factory:human-desk:HumanReportRequest:1": {
       "family": "human-desk",
       "name": "HumanReportRequest",
       "major": 1,
-      "digest": "sha256:d6d4e3f5fd99769bd2755d095d036e413f37050aecfbb2277d0e705964fa74ce"
+      "digest": "sha256:3871cf2a0caf250b1ab5e6cc2e480b90de9eac8430a23457869ead6e1f8e7d60"
     },
     "urn:factory:human-desk:HumanStepCancelRequest:1": {
       "family": "human-desk",
@@ -709,6 +709,12 @@
       "major": 1,
       "digest": "sha256:469be1eae8c7f96068f882b404ff3d942a6cbf25b29e57e2bf747d6879f9e15e"
     },
+    "urn:factory:human-desk:HumanStepDetails:1": {
+      "family": "human-desk",
+      "name": "HumanStepDetails",
+      "major": 1,
+      "digest": "sha256:ff467dcc41e9a91a31acb26c877ba2049849f1934b9dba3924d4e8fa855db892"
+    },
     "urn:factory:human-desk:HumanStepList:1": {
       "family": "human-desk",
       "name": "HumanStepList",
@@ -719,7 +725,7 @@
       "family": "human-desk",
       "name": "HumanStepListInput",
       "major": 1,
-      "digest": "sha256:ae3a456a1e5daa60c4d4481e89aeb96c444f42ec0d08fb5e0c3d0f378bf515e7"
+      "digest": "sha256:26da452fe155a63f0b242a13744b8ea5e60d2b0006ce9cd9e5470db800335410"
     },
     "urn:factory:human-desk:HumanStepObservationRequest:1": {
       "family": "human-desk",
@@ -851,7 +857,7 @@
       "family": "human-desk",
       "name": "RecordStepRequest",
       "major": 1,
-      "digest": "sha256:3281774883400ae9497a649cb25820f4896ffa5da9df1148473e40dc38c29494"
+      "digest": "sha256:bc8b4b7d213980c0ba49399589f4cfc0bab6d4918f03a388f6b62733b3159fdb"
     },
     "urn:factory:human-desk:RemindSchedule:1": {
       "family": "human-desk",
@@ -889,6 +895,18 @@
       "major": 1,
       "digest": "sha256:15a1597d024470558b38ddd3f6c1fff97364383c2ed1fb650af88db8a7c8fc54"
     },
+    "urn:factory:human-desk:StepProgress:1": {
+      "family": "human-desk",
+      "name": "StepProgress",
+      "major": 1,
+      "digest": "sha256:b5741c0f7c40fc6ba3d708d109f8b32927cee64f4880b290670ba3f4c48c4987"
+    },
+    "urn:factory:human-desk:StepReportPageInput:1": {
+      "family": "human-desk",
+      "name": "StepReportPageInput",
+      "major": 1,
+      "digest": "sha256:d9419da3d52e97ca345c953ff70b8a435dd5acfe948b93ec38639a7798801666"
+    },
     "urn:factory:human-desk:StepReportRef:1": {
       "family": "human-desk",
       "name": "StepReportRef",
@@ -913,11 +931,23 @@
       "major": 1,
       "digest": "sha256:4ddfa31216e7796ae0bc4fe4b9f2dccd61e2fb2340ce6e0e5eebe738cf0a8fc6"
     },
+    "urn:factory:human-desk:WriterConversation:1": {
+      "family": "human-desk",
+      "name": "WriterConversation",
+      "major": 1,
+      "digest": "sha256:29a816b2245167f715f4aef8ed8ed3628bcb3e002a0564f0569f31853dab594f"
+    },
     "urn:factory:human-desk:WriterTalk:1": {
       "family": "human-desk",
       "name": "WriterTalk",
       "major": 1,
       "digest": "sha256:31f41767b0f552f21b2f8b8aaf638491e70206897fd8f9da65e9a596dd93c617"
+    },
+    "urn:factory:intake:Admission:1": {
+      "family": "intake",
+      "name": "Admission",
+      "major": 1,
+      "digest": "sha256:291898d330f65fec0b8f9230c85955ac3f255300979f9117746530e9c0b31988"
     },
     "urn:factory:intake:AdmissionAssessment:1": {
       "family": "intake",
@@ -925,11 +955,23 @@
       "major": 1,
       "digest": "sha256:c0f0eb37d846fa25a07805a31693204dc4898717e0af305d883912393db90a46"
     },
+    "urn:factory:intake:AdmissionDismissal:1": {
+      "family": "intake",
+      "name": "AdmissionDismissal",
+      "major": 1,
+      "digest": "sha256:acb2ded099540293bc6b4dc40402fb4e5cba32e371d5de410276e2b5471eb96a"
+    },
     "urn:factory:intake:AdmissionResult:1": {
       "family": "intake",
       "name": "AdmissionResult",
       "major": 1,
       "digest": "sha256:5b70da098cc4a077a0201455a37c2abee371c0bb4bc66ade3f3f064534001237"
+    },
+    "urn:factory:intake:DrainAdmission:1": {
+      "family": "intake",
+      "name": "DrainAdmission",
+      "major": 1,
+      "digest": "sha256:5a02822255036a72e2abf8f275981d26334bf709eba5d8a6b36987ec21cbbdf2"
     },
     "urn:factory:intake:IngressResult:1": {
       "family": "intake",
@@ -1385,7 +1427,7 @@
       "family": "projects",
       "name": "ProjectOperationId",
       "major": 1,
-      "digest": "sha256:06018c80ee7396577b329141696528a55cec5ed1557ea65991b73aa6dd04439e"
+      "digest": "sha256:74402b90e81272c1f142345cfd5ca28a6cb9bfc23cf358db7617903e41c7330f"
     },
     "urn:factory:publication:Publication:1": {
       "family": "publication",
@@ -1949,13 +1991,13 @@
       "family": "scheduling",
       "name": "ProfileChoice",
       "major": 1,
-      "digest": "sha256:c91d2318f2fc5dc08207449c8081a407932ec33ed56a9baf42fd3032e44ecfdd"
+      "digest": "sha256:af2b05c7b3934db7ccb16cca211f9bfb9a321b6024352c221488d9b586a666fc"
     },
     "urn:factory:scheduling:ProfileChoiceRequest:1": {
       "family": "scheduling",
       "name": "ProfileChoiceRequest",
       "major": 1,
-      "digest": "sha256:847049dd82af0ff397b06fd0fc10d6dac4fe5aece6cea2a9abbda220010f96a1"
+      "digest": "sha256:1b3b289655508d4656dc647287acd798403f9cb7bf81cf6fbfee5573d50051ee"
     },
     "urn:factory:scheduling:ReleaseDisposition:1": {
       "family": "scheduling",
@@ -2195,7 +2237,7 @@
       "family": "session",
       "name": "RunStart",
       "major": 1,
-      "digest": "sha256:5a3db04d6c7537c4cc2b7146fde68f852e73214c8d45843fb7a6031e212586f5"
+      "digest": "sha256:5b596674778c145907f72bc5e0acee111d8603684d9e23eae76b88f63cce9955"
     },
     "urn:factory:session:RunTransitionReceipt:1": {
       "family": "session",
@@ -2298,6 +2340,18 @@
       "name": "TurnReservationRequest",
       "major": 1,
       "digest": "sha256:d8de47731cb24c56d3db17affd9b542c6023a55745f87e54b67a33b9d3e1ae86"
+    },
+    "urn:factory:session:WorkerStatus:1": {
+      "family": "session",
+      "name": "WorkerStatus",
+      "major": 1,
+      "digest": "sha256:83b3278af751953acadbaaf23aa9728b2955e3ebd7704d62fc5ccf5c590de6dd"
+    },
+    "urn:factory:session:WorkerStatusRequest:1": {
+      "family": "session",
+      "name": "WorkerStatusRequest",
+      "major": 1,
+      "digest": "sha256:cbd082092970d3bf313607017b01cd8226e26e9c0a48bcca420e8225e4d3b1d0"
     },
     "urn:factory:settings:EffectiveSettings:1": {
       "family": "settings",
@@ -2851,6 +2905,12 @@
       "major": 1,
       "digest": "sha256:65791a63b0091c1522dc1404b2ab0e5a1cb53df1485c985822966a847827f20e"
     },
+    "urn:factory:usage:ProjectSpend:1": {
+      "family": "usage",
+      "name": "ProjectSpend",
+      "major": 1,
+      "digest": "sha256:9f82a75a9fd14f9af66e3d959db2b40c1a8f3832eff3612728ae19bae77fe1fc"
+    },
     "urn:factory:usage:QuotaObservation:1": {
       "family": "usage",
       "name": "QuotaObservation",
@@ -2869,17 +2929,41 @@
       "major": 1,
       "digest": "sha256:a76a45b17232d779fa7572193aaba89f5aee348b104220673205d31b2a8b0c2c"
     },
+    "urn:factory:usage:QuotaTurn:1": {
+      "family": "usage",
+      "name": "QuotaTurn",
+      "major": 1,
+      "digest": "sha256:52c38146da30a181a3b5e8d5b6dcfca0ca19b54154ac0ce35f19ee6c448992e7"
+    },
     "urn:factory:usage:QuotaWindow:1": {
       "family": "usage",
       "name": "QuotaWindow",
       "major": 1,
       "digest": "sha256:d2c62465f27ead1b6fc23129762a7bf26b8a5855698e6c0c9274f962f0036a60"
     },
+    "urn:factory:usage:SpendMonth:1": {
+      "family": "usage",
+      "name": "SpendMonth",
+      "major": 1,
+      "digest": "sha256:3a555750e44b782bca2d98d7239c44833bfb2696933eedaecc8f77c4c9993aca"
+    },
     "urn:factory:usage:SpendRollup:1": {
       "family": "usage",
       "name": "SpendRollup",
       "major": 1,
       "digest": "sha256:f21980eed9d63367fa78fc991b13ae1054a5975a1f9c5ddb714a0a95585e6944"
+    },
+    "urn:factory:usage:SpendStart:1": {
+      "family": "usage",
+      "name": "SpendStart",
+      "major": 1,
+      "digest": "sha256:41a75a74d006f633a0167fd2bb4f09de139640d1c7a8100f7837fce38416bf41"
+    },
+    "urn:factory:usage:SpendSubtotal:1": {
+      "family": "usage",
+      "name": "SpendSubtotal",
+      "major": 1,
+      "digest": "sha256:3b347d8ee2652de6b1796d21d3c41cae7ab13e540c44e4b338db3c8b25e7b237"
     },
     "urn:factory:usage:SpendTotal:1": {
       "family": "usage",
@@ -3438,6 +3522,26 @@
       "version": "1.0.0"
     },
     {
+      "id": "humanDesk.progressStep.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "human-desk",
+      "callers": ["humanDesk.HumanStepWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:human-desk:StepProgress:1",
+      "inputDigest": "sha256:b5741c0f7c40fc6ba3d708d109f8b32927cee64f4880b290670ba3f4c48c4987",
+      "output": ["urn:factory:tools:HumanStepRef:1"],
+      "outputDigests": {
+        "urn:factory:tools:HumanStepRef:1": "sha256:1935f22c3695cbbee307a9d2275687731101d9b538c880f860a3904e9c2fb43c"
+      },
+      "identity": "workflowEffectSeq",
+      "authority": "workflowControl",
+      "evidence": [],
+      "failures": ["invalid_request", "access_denied", "IDEMPOTENCY_CONFLICT"],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
       "id": "humanDesk.recordReport.v1",
       "kind": "activity",
       "execution": "control",
@@ -3465,7 +3569,7 @@
       "callers": ["humanDesk.HumanStepWorkflow"],
       "receivers": [],
       "input": "urn:factory:human-desk:RecordStepRequest:1",
-      "inputDigest": "sha256:3281774883400ae9497a649cb25820f4896ffa5da9df1148473e40dc38c29494",
+      "inputDigest": "sha256:bc8b4b7d213980c0ba49399589f4cfc0bab6d4918f03a388f6b62733b3159fdb",
       "output": ["urn:factory:human-desk:RecordStepReceipt:1"],
       "outputDigests": {
         "urn:factory:human-desk:RecordStepReceipt:1": "sha256:767fd0c7a0257ddb1ce6c454d3d27d88fc928824da1d028f4604550c650df0cb"
@@ -3484,7 +3588,7 @@
       "callers": ["humanDesk.dispatcher"],
       "receivers": ["humanDesk.HumanStepWorkflow"],
       "input": "urn:factory:human-desk:HumanReportRef:1",
-      "inputDigest": "sha256:edfabff786b55e9394342fcb1bc061daf980e2bfe989972748271c894d19714c",
+      "inputDigest": "sha256:632066295f61347d00e413527d9cf8bccb088d2ed13c64c3d35bf116426e1a15",
       "output": [],
       "outputDigests": {},
       "identity": "reportId",
@@ -3586,6 +3690,26 @@
       "authority": "workflowControl",
       "evidence": ["LinkedItemAdmitted"],
       "failures": ["invalid_request", "IDEMPOTENCY_CONFLICT", "access_denied"],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "intake.dismissAdmission.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "intake",
+      "callers": ["pipeline.WorkItemWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:intake:AdmissionDismissal:1",
+      "inputDigest": "sha256:acb2ded099540293bc6b4dc40402fb4e5cba32e371d5de410276e2b5471eb96a",
+      "output": ["urn:factory:intake:AdmissionAssessment:1"],
+      "outputDigests": {
+        "urn:factory:intake:AdmissionAssessment:1": "sha256:c0f0eb37d846fa25a07805a31693204dc4898717e0af305d883912393db90a46"
+      },
+      "identity": "commandId",
+      "authority": "workflowControl",
+      "evidence": ["IntakeDismissed"],
+      "failures": ["invalid_request", "access_denied", "project_required", "unroutable"],
       "lifecycle": "draft",
       "version": "1.0.0"
     },
@@ -3721,7 +3845,7 @@
       "kind": "activity",
       "execution": "control",
       "owner": "messaging",
-      "callers": ["pipeline.WorkItemWorkflow", "humanDesk.HumanStepWorkflow"],
+      "callers": ["pipeline.WorkItemWorkflow"],
       "receivers": [],
       "input": "urn:factory:messaging:PublishOwnerRequest:1",
       "inputDigest": "sha256:24431c830d6fffb72f50ab12c011ade758bb5190abf88b68adad6d3a4c2780b0",
@@ -4821,10 +4945,10 @@
       "callers": ["session.RunWorkflow"],
       "receivers": [],
       "input": "urn:factory:scheduling:ProfileChoiceRequest:1",
-      "inputDigest": "sha256:847049dd82af0ff397b06fd0fc10d6dac4fe5aece6cea2a9abbda220010f96a1",
+      "inputDigest": "sha256:1b3b289655508d4656dc647287acd798403f9cb7bf81cf6fbfee5573d50051ee",
       "output": ["urn:factory:scheduling:ProfileChoice:1"],
       "outputDigests": {
-        "urn:factory:scheduling:ProfileChoice:1": "sha256:c91d2318f2fc5dc08207449c8081a407932ec33ed56a9baf42fd3032e44ecfdd"
+        "urn:factory:scheduling:ProfileChoice:1": "sha256:af2b05c7b3934db7ccb16cca211f9bfb9a321b6024352c221488d9b586a666fc"
       },
       "identity": "none",
       "authority": "activeAttempt",
@@ -4861,7 +4985,7 @@
       "callers": ["pipeline.WorkItemWorkflow"],
       "receivers": [],
       "input": "urn:factory:session:RunStart:1",
-      "inputDigest": "sha256:5a3db04d6c7537c4cc2b7146fde68f852e73214c8d45843fb7a6031e212586f5",
+      "inputDigest": "sha256:5b596674778c145907f72bc5e0acee111d8603684d9e23eae76b88f63cce9955",
       "output": ["urn:factory:session:RunOutcome:1"],
       "outputDigests": {
         "urn:factory:session:RunOutcome:1": "sha256:71d3dfcca533c52bab4f3c9af4132c7c1dcedf7a803f7023243369d2c35f8ec1"
@@ -5324,6 +5448,26 @@
       "version": "1.0.0"
     },
     {
+      "id": "session.workerStatus.v1",
+      "kind": "activity",
+      "execution": "host",
+      "owner": "session",
+      "callers": ["session.RunWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:session:WorkerStatusRequest:1",
+      "inputDigest": "sha256:cbd082092970d3bf313607017b01cd8226e26e9c0a48bcca420e8225e4d3b1d0",
+      "output": ["urn:factory:session:WorkerStatus:1"],
+      "outputDigests": {
+        "urn:factory:session:WorkerStatus:1": "sha256:83b3278af751953acadbaaf23aa9728b2955e3ebd7704d62fc5ccf5c590de6dd"
+      },
+      "identity": "none",
+      "authority": "workflowControl",
+      "evidence": [],
+      "failures": ["invalid_request"],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
       "id": "settings.recordItemExtension.v1",
       "kind": "activity",
       "execution": "control",
@@ -5407,6 +5551,26 @@
       "evidence": [],
       "failures": ["invalid_request"],
       "lifecycle": "published",
+      "version": "1.0.0"
+    },
+    {
+      "id": "usage.recordQuotaTurn.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "accounting",
+      "callers": ["session.RunWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:usage:QuotaTurn:1",
+      "inputDigest": "sha256:52c38146da30a181a3b5e8d5b6dcfca0ca19b54154ac0ce35f19ee6c448992e7",
+      "output": ["urn:factory:usage:ObservationDisposition:1"],
+      "outputDigests": {
+        "urn:factory:usage:ObservationDisposition:1": "sha256:65791a63b0091c1522dc1404b2ab0e5a1cb53df1485c985822966a847827f20e"
+      },
+      "identity": "logicalTurnAndFence",
+      "authority": "workflowControl",
+      "evidence": [],
+      "failures": ["invalid_request", "stale_revision", "IDEMPOTENCY_CONFLICT"],
+      "lifecycle": "draft",
       "version": "1.0.0"
     }
   ],
@@ -6095,6 +6259,32 @@
       "outputDigest": "sha256:1ba61c42494cce854bade8f05872776c9ef9ab532b786ddf5841450776befde6"
     },
     {
+      "operationId": "DrainAdmission",
+      "method": "POST",
+      "path": "/v1/projects/{projectId}/admission/drain",
+      "actors": ["owner"],
+      "scope": "project",
+      "idempotency": "C",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "IDEMPOTENCY_CONFLICT",
+        "POLICY_STORE_UNAVAILABLE",
+        "quarantined",
+        "login_unavailable"
+      ],
+      "status": 202,
+      "inputSchemaId": "urn:factory:intake:DrainAdmission:1",
+      "outputSchemaId": "urn:factory:commands:CommandReceipt:1",
+      "resultSchemaId": "urn:factory:intake:Admission:1",
+      "inputDigest": "sha256:5a02822255036a72e2abf8f275981d26334bf709eba5d8a6b36987ec21cbbdf2",
+      "outputDigest": "sha256:1ba61c42494cce854bade8f05872776c9ef9ab532b786ddf5841450776befde6",
+      "resultDigest": "sha256:291898d330f65fec0b8f9230c85955ac3f255300979f9117746530e9c0b31988"
+    },
+    {
       "operationId": "ForceReleaseLease",
       "method": "POST",
       "path": "/v1/projects/{projectId}/leases/{leaseId}/force-release",
@@ -6119,6 +6309,26 @@
       "inputDigest": "sha256:78d5b43601a98e7a639abe8c89a356da8e6847dded75549d3a76787daa3f8b68",
       "outputDigest": "sha256:1ba61c42494cce854bade8f05872776c9ef9ab532b786ddf5841450776befde6",
       "resultDigest": "sha256:6f09ae93f0928e9d024fee7761782fe4530b30af6d57f0def200c80af65e880d"
+    },
+    {
+      "operationId": "GetAdmission",
+      "method": "GET",
+      "path": "/v1/projects/{projectId}/admission",
+      "actors": ["reader"],
+      "scope": "project",
+      "idempotency": "R",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "POLICY_STORE_UNAVAILABLE",
+        "login_unavailable"
+      ],
+      "status": 200,
+      "outputSchemaId": "urn:factory:intake:Admission:1",
+      "outputDigest": "sha256:291898d330f65fec0b8f9230c85955ac3f255300979f9117746530e9c0b31988"
     },
     {
       "operationId": "GetApproval",
@@ -6377,8 +6587,31 @@
         "login_unavailable"
       ],
       "status": 200,
+      "inputSchemaId": "urn:factory:human-desk:StepReportPageInput:1",
       "outputSchemaId": "urn:factory:human-desk:HumanStepView:1",
+      "inputDigest": "sha256:d9419da3d52e97ca345c953ff70b8a435dd5acfe948b93ec38639a7798801666",
       "outputDigest": "sha256:341422d6dc5510a413c6ba2b32c502346f6f1ed1c8089882edbe11d9dade61cc"
+    },
+    {
+      "operationId": "GetHumanStepDetails",
+      "method": "GET",
+      "path": "/v1/projects/{projectId}/human-steps/{id}/details",
+      "actors": ["owner"],
+      "scope": "project",
+      "idempotency": "R",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "POLICY_STORE_UNAVAILABLE",
+        "project_required",
+        "login_unavailable"
+      ],
+      "status": 200,
+      "outputSchemaId": "urn:factory:human-desk:HumanStepDetails:1",
+      "outputDigest": "sha256:ff467dcc41e9a91a31acb26c877ba2049849f1934b9dba3924d4e8fa855db892"
     },
     {
       "operationId": "GetInbox",
@@ -6531,6 +6764,26 @@
       "status": 200,
       "outputSchemaId": "urn:factory:projects:ProjectCapabilities:1",
       "outputDigest": "sha256:a573f257b77f369ed674fe4b2ec444d1af0442ee7d5837dc6eb5d06606850b94"
+    },
+    {
+      "operationId": "GetProjectSpend",
+      "method": "GET",
+      "path": "/v1/projects/{projectId}/spend",
+      "actors": ["owner"],
+      "scope": "project",
+      "idempotency": "R",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "POLICY_STORE_UNAVAILABLE",
+        "login_unavailable"
+      ],
+      "status": 200,
+      "outputSchemaId": "urn:factory:usage:ProjectSpend:1",
+      "outputDigest": "sha256:9f82a75a9fd14f9af66e3d959db2b40c1a8f3832eff3612728ae19bae77fe1fc"
     },
     {
       "operationId": "GetResult",
@@ -6752,6 +7005,28 @@
       "outputDigest": "sha256:1b8d9649f1bd9aa499287b3d5540126fb82c7a9497805aeb110c974f3d1877cd"
     },
     {
+      "operationId": "GetWriterConversation",
+      "method": "GET",
+      "path": "/v1/projects/{projectId}/work/{id}/talk/thread",
+      "noStore": true,
+      "actors": ["owner"],
+      "scope": "project",
+      "idempotency": "R",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "POLICY_STORE_UNAVAILABLE",
+        "project_required",
+        "login_unavailable"
+      ],
+      "status": 200,
+      "outputSchemaId": "urn:factory:human-desk:WriterConversation:1",
+      "outputDigest": "sha256:29a816b2245167f715f4aef8ed8ed3628bcb3e002a0564f0569f31853dab594f"
+    },
+    {
       "operationId": "GetWriterTalk",
       "method": "GET",
       "path": "/v1/projects/{projectId}/work/{id}/talk",
@@ -6789,13 +7064,14 @@
         "stale_revision",
         "POLICY_STORE_UNAVAILABLE",
         "project_required",
+        "quarantined",
         "login_unavailable"
       ],
       "status": 202,
       "requiresRevision": true,
       "inputSchemaId": "urn:factory:human-desk:HumanReportRequest:1",
       "outputSchemaId": "urn:factory:commands:CommandReceipt:1",
-      "inputDigest": "sha256:d6d4e3f5fd99769bd2755d095d036e413f37050aecfbb2277d0e705964fa74ce",
+      "inputDigest": "sha256:3871cf2a0caf250b1ab5e6cc2e480b90de9eac8430a23457869ead6e1f8e7d60",
       "outputDigest": "sha256:1ba61c42494cce854bade8f05872776c9ef9ab532b786ddf5841450776befde6"
     },
     {
@@ -6898,7 +7174,7 @@
       "status": 200,
       "inputSchemaId": "urn:factory:human-desk:HumanStepListInput:1",
       "outputSchemaId": "urn:factory:human-desk:HumanStepList:1",
-      "inputDigest": "sha256:ae3a456a1e5daa60c4d4481e89aeb96c444f42ec0d08fb5e0c3d0f378bf515e7",
+      "inputDigest": "sha256:26da452fe155a63f0b242a13744b8ea5e60d2b0006ce9cd9e5470db800335410",
       "outputDigest": "sha256:d5b85c0c7e187afececf80601256a9de90396003f888de6f795c7aa7e6725957"
     },
     {
@@ -7566,6 +7842,7 @@
     "gate-question-answer",
     "gate-scope",
     "gate-verdict-findings",
+    "human-report-outcome",
     "human-step-size",
     "human-step-verified",
     "human-step-view",
@@ -7601,6 +7878,7 @@
     "probe-evidence-bound",
     "probe-outcome-consistent",
     "problem-consistent",
+    "profile-binding",
     "proposal-approval",
     "publication-mapping-bound",
     "publication-readiness",

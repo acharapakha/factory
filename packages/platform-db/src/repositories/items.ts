@@ -12,11 +12,13 @@ import {
 import { canonicalJson, digest, type JsonValue } from "@acharapakha/factory-contracts/digest";
 import type { Result } from "@acharapakha/factory-contracts/kernel";
 import type { ProjectContext } from "../bindings.ts";
+import * as steps from "../statements/human-steps.ts";
+import { dismissObserved } from "../statements/intakes.ts";
 import * as sql from "../statements/items.ts";
 import { item as storedManifest } from "../statements/releases.ts";
 import type { Tx } from "../transaction.ts";
 import { recordActivityWith, repository } from "./activity.ts";
-import type { LedgerEntry } from "./evidence.ts";
+import { type LedgerEntry, labelCursor } from "./evidence.ts";
 import { intakeOf } from "./intakes.ts";
 import type { Intent } from "./outbox.ts";
 import { conflict, invalid, stale } from "./refusal.ts";
@@ -36,6 +38,8 @@ interface Change {
   links?: ItemLink[];
   edge?: { edgeId: string; cap?: number };
   enter?: Pick<sql.Traversal, "stageId" | "traversalId">;
+  /** Supplied by the pipeline from the stage plan when entering a traversal that needs a claim. */
+  turnKind?: sql.TurnKind;
   headRevision?: string;
 }
 type Fact = Omit<Extract<LedgerEntry, { eventId: string }>, "aggregate" | "body" | "labelCursor" | "inputs">;
@@ -48,6 +52,29 @@ export async function readItem(ctx: ProjectContext, itemId: string) {
 export async function readStageOutputs(ctx: ProjectContext, itemId: string) {
   if (!validateId(itemId)) throw new Error("Invalid item");
   return repository(ctx).run((tx) => tx.query(sql.outputs, itemId));
+}
+
+export async function listStageTurns(ctx: ProjectContext, kind: sql.TurnKind) {
+  if (kind !== "agent" && kind !== "delivery") invalid("Invalid stage turn kind");
+  return repository(ctx).run((tx) => tx.query(sql.stageTurns, kind));
+}
+
+/** Only this traversal is exclusive. The pool decides how many runs can work at once. */
+export async function takeStageTurn(
+  ctx: ProjectContext,
+  { itemId, traversalId, claimId }: { itemId: string; traversalId: string; claimId: string },
+): Promise<"granted" | "waiting"> {
+  if (!validateId(itemId) || !validateId(traversalId) || !validateId(claimId)) invalid("Invalid stage claim");
+  return repository(ctx).run(async (tx) => {
+    await labelCursor(tx);
+    const [turn] = await tx.query(sql.stageTurn, itemId, traversalId);
+    if (!turn || turn.status === "stopping" || turn.status === "closed" || isOutcome(turn.status))
+      stale("STALE_TRAVERSAL");
+    if (turn.claimId !== null) return turn.claimId === claimId ? "granted" : "waiting";
+    if (turn.status !== "running") return "waiting";
+    if (!(await tx.query(sql.claimStageTurn, itemId, traversalId, claimId))[0]) stale("STALE_TRAVERSAL");
+    return "granted";
+  });
 }
 
 /** One read of an item: its state and since when, the intake that made it and the runs of its current traversal. */
@@ -134,9 +161,9 @@ export const itemArea = (tx: Tx, project: string) => ({
       }
     }
     const route = prior?.route ?? [];
+    const active = route.at(-1);
     if (stageEvidence) {
       const { traversalId, stageId, outputs } = stageEvidence;
-      const active = route.at(-1);
       if (active?.traversalId !== traversalId || active.stageId !== stageId) stale("STALE_TRAVERSAL");
       if (new Set(outputs.map((o) => o.outputId)).size !== outputs.length) throw new Error("Duplicate stage output");
       for (const { outputId, outputRef } of outputs) {
@@ -149,6 +176,9 @@ export const itemArea = (tx: Tx, project: string) => ({
       }
     }
     const enter = change.enter ?? request.enteredStage;
+    const { turnKind } = change;
+    if (turnKind !== undefined && (!enter || (turnKind !== "agent" && turnKind !== "delivery")))
+      invalid("Invalid stage turn");
     const { edge } = change;
     if (enter) {
       if (
@@ -158,7 +188,7 @@ export const itemArea = (tx: Tx, project: string) => ({
         (await tx.query(sql.usedTraversal, itemId, enter.traversalId))[0]
       )
         invalid("Invalid traversal");
-      const traversalSeq = (route.at(-1)?.traversalSeq ?? route.length) + 1;
+      const traversalSeq = (active?.traversalSeq ?? route.length) + 1;
       const previous = route.findIndex((r) => r.stageId === enter.stageId);
       if (previous >= 0) route.splice(previous);
       route.push({ ...enter, traversalSeq });
@@ -192,6 +222,24 @@ export const itemArea = (tx: Tx, project: string) => ({
       endReason,
       request.ciWaitUntil ?? null,
     );
+    if (enter || isOutcome(toState) || toState === "closed") {
+      const [previous] = active ? await tx.query(sql.releaseStageTurn, itemId, active.traversalId) : [];
+      if (enter && turnKind) {
+        // Both owner and automatic returns cross the same boundary, regardless of the stage names.
+        const returned = previous === "delivery" && turnKind === "agent";
+        await tx.query(sql.queueStageTurn, project, itemId, enter.traversalId, turnKind, returned);
+      }
+    }
+    // Also used by lost-item cancellation. A late fetch cannot reopen a stopped intake.
+    if (fromState === "received" && (toState === "stopping" || toState === "failed"))
+      await tx.query(dismissObserved, itemId, toState === "stopping" ? "item_cancelled" : "workflow_failed");
+    if ((fromState === "received" || fromState === "stopping") && (toState === "failed" || toState === "cancelled")) {
+      const [stepId] = await tx.query(steps.orphan, itemId);
+      if (stepId) {
+        const outcome = { variant: "cancelled", stepId, reason: "item_cancelled" };
+        await tx.query(steps.close, stepId, outcome.variant, JSON.stringify(outcome));
+      }
+    }
     for (const link of change.links ?? [])
       await tx.query(sql.link, project, link.sourceItemId, itemId, link.kind, link.evidenceRef);
     if (edge) {
@@ -378,9 +426,17 @@ export async function recordItemTransition(
   if (
     Object.keys(change).some(
       (key) =>
-        !["expectedRevision", "workType", "cohort", "manifestId", "links", "edge", "enter", "headRevision"].includes(
-          key,
-        ),
+        ![
+          "expectedRevision",
+          "workType",
+          "cohort",
+          "manifestId",
+          "links",
+          "edge",
+          "enter",
+          "turnKind",
+          "headRevision",
+        ].includes(key),
     ) ||
     (change.links !== undefined && !Array.isArray(change.links)) ||
     (change.edge !== undefined &&

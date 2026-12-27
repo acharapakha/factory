@@ -116,6 +116,7 @@ export type { HumanReportRequest } from "./types/human-desk/HumanReportRequest.t
 export type { HumanStepCancelledSignal } from "./types/human-desk/HumanStepCancelledSignal.ts";
 export type { HumanStepCancelRequest } from "./types/human-desk/HumanStepCancelRequest.ts";
 export type { HumanStepClosedSignal } from "./types/human-desk/HumanStepClosedSignal.ts";
+export type { HumanStepDetails } from "./types/human-desk/HumanStepDetails.ts";
 export type { HumanStepList } from "./types/human-desk/HumanStepList.ts";
 export type { HumanStepListInput } from "./types/human-desk/HumanStepListInput.ts";
 export type { HumanStepObservationRequest } from "./types/human-desk/HumanStepObservationRequest.ts";
@@ -146,13 +147,19 @@ export type { StepNotificationReceipt } from "./types/human-desk/StepNotificatio
 export type { StepNotificationRequest } from "./types/human-desk/StepNotificationRequest.ts";
 export type { StepObservation } from "./types/human-desk/StepObservation.ts";
 export type { StepObservationRef } from "./types/human-desk/StepObservationRef.ts";
+export type { StepProgress } from "./types/human-desk/StepProgress.ts";
+export type { StepReportPageInput } from "./types/human-desk/StepReportPageInput.ts";
 export type { StepReportRef } from "./types/human-desk/StepReportRef.ts";
 export type { VerifiedHumanOutcome } from "./types/human-desk/VerifiedHumanOutcome.ts";
 export type { WithdrawApproval } from "./types/human-desk/WithdrawApproval.ts";
 export type { WithdrawWaiterResult } from "./types/human-desk/WithdrawWaiterResult.ts";
+export type { WriterConversation } from "./types/human-desk/WriterConversation.ts";
 export type { WriterTalk } from "./types/human-desk/WriterTalk.ts";
+export type { Admission } from "./types/intake/Admission.ts";
 export type { AdmissionAssessment } from "./types/intake/AdmissionAssessment.ts";
+export type { AdmissionDismissal } from "./types/intake/AdmissionDismissal.ts";
 export type { AdmissionResult } from "./types/intake/AdmissionResult.ts";
+export type { DrainAdmission } from "./types/intake/DrainAdmission.ts";
 export type { IngressResult } from "./types/intake/IngressResult.ts";
 export type { IntakeRecord } from "./types/intake/IntakeRecord.ts";
 export type { IntakeRef } from "./types/intake/IntakeRef.ts";
@@ -381,6 +388,8 @@ export type { TurnExecution } from "./types/session/TurnExecution.ts";
 export type { TurnExecutionResult } from "./types/session/TurnExecutionResult.ts";
 export type { TurnLoss } from "./types/session/TurnLoss.ts";
 export type { TurnReservationRequest } from "./types/session/TurnReservationRequest.ts";
+export type { WorkerStatus } from "./types/session/WorkerStatus.ts";
+export type { WorkerStatusRequest } from "./types/session/WorkerStatusRequest.ts";
 export type { EffectiveSettings } from "./types/settings/EffectiveSettings.ts";
 export type { EnrollmentCheck } from "./types/settings/EnrollmentCheck.ts";
 export type { EnrollmentControl } from "./types/settings/EnrollmentControl.ts";
@@ -473,11 +482,16 @@ export type { ToolCatalogueEntry } from "./types/tools/ToolCatalogueEntry.ts";
 export type { UsageGetInput } from "./types/tools/UsageGetInput.ts";
 export type { MeasurementQuality } from "./types/usage/MeasurementQuality.ts";
 export type { ObservationDisposition } from "./types/usage/ObservationDisposition.ts";
+export type { ProjectSpend } from "./types/usage/ProjectSpend.ts";
 export type { QuotaObservation } from "./types/usage/QuotaObservation.ts";
 export type { QuotaQuery } from "./types/usage/QuotaQuery.ts";
 export type { QuotaState } from "./types/usage/QuotaState.ts";
+export type { QuotaTurn } from "./types/usage/QuotaTurn.ts";
 export type { QuotaWindow } from "./types/usage/QuotaWindow.ts";
+export type { SpendMonth } from "./types/usage/SpendMonth.ts";
 export type { SpendRollup } from "./types/usage/SpendRollup.ts";
+export type { SpendStart } from "./types/usage/SpendStart.ts";
+export type { SpendSubtotal } from "./types/usage/SpendSubtotal.ts";
 export type { SpendTotal } from "./types/usage/SpendTotal.ts";
 export type { UsageEntry } from "./types/usage/UsageEntry.ts";
 export type { UsageQuantity } from "./types/usage/UsageQuantity.ts";
@@ -639,6 +653,7 @@ export {
   validateHumanStepCancelledSignal,
   validateHumanStepCancelRequest,
   validateHumanStepClosedSignal,
+  validateHumanStepDetails,
   validateHumanStepList,
   validateHumanStepListInput,
   validateHumanStepObservationRequest,
@@ -669,15 +684,21 @@ export {
   validateStepNotificationRequest,
   validateStepObservation,
   validateStepObservationRef,
+  validateStepProgress,
+  validateStepReportPageInput,
   validateStepReportRef,
   validateVerifiedHumanOutcome,
   validateWithdrawApproval,
   validateWithdrawWaiterResult,
+  validateWriterConversation,
   validateWriterTalk,
 } from "./validators/human-desk.js";
 export {
+  validateAdmission,
   validateAdmissionAssessment,
+  validateAdmissionDismissal,
   validateAdmissionResult,
+  validateDrainAdmission,
   validateIngressResult,
   validateIntakeRecord,
   validateIntakeRef,
@@ -932,6 +953,8 @@ export {
   validateTurnExecutionResult,
   validateTurnLoss,
   validateTurnReservationRequest,
+  validateWorkerStatus,
+  validateWorkerStatusRequest,
 } from "./validators/session.js";
 export {
   validateEnrollmentCheck,
@@ -1038,11 +1061,16 @@ export {
 export {
   validateMeasurementQuality,
   validateObservationDisposition,
+  validateProjectSpend,
   validateQuotaObservation,
   validateQuotaQuery,
   validateQuotaState,
+  validateQuotaTurn,
   validateQuotaWindow,
+  validateSpendMonth,
   validateSpendRollup,
+  validateSpendStart,
+  validateSpendSubtotal,
   validateSpendTotal,
   validateUsageEntry,
   validateUsageQuantity,
