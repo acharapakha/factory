@@ -130,6 +130,10 @@ const last = (lines: readonly string[]) =>
     .slice(-60)
     .join("\n");
 
+/** The factory says that it runs a moment before it takes requests. */
+const takesProjects = (tool: Tool) =>
+  until("the open queue", 30_000, async () => (await tool.call("projects")).json.acceptsProjects || undefined);
+
 /** The chat looks again until the project is ready, as the tool tells it to. */
 const isReady = (tool: Tool, { said }: Machine) =>
   until("the second project", 400_000, async () => {
@@ -210,6 +214,7 @@ test(
     const [first = ""] = /^projectId: (.*)$/m.exec(file)?.slice(1) ?? [];
     const tool = await home.tool();
     t.after(() => tool.close());
+    await takesProjects(tool);
     let refusals = 0;
     const refused = async (request: Record<string, string>) => {
       const { isError, json } = await tool.call("project_add", request);
@@ -337,6 +342,7 @@ test("a request goes on after the launcher dies in each of its steps", only("cra
   assert.ok(factory.runs, last(said));
   const tool = await home.tool();
   t.after(() => tool.close());
+  await takesProjects(tool);
   const steps = ["in the lookup of docs", "in the setup of docs", "after the setup of docs", "in the start of docs"];
   const [firstStep = "", ...others] = steps;
   writeFileSync(dying, firstStep);
@@ -413,6 +419,7 @@ test("an added project outlives a restored backup, an ended update and an update
   const [first = ""] = /^projectId: (.*)$/m.exec(readFileSync(join(at.home, "project.yaml"), "utf8"))?.slice(1) ?? [];
   const tool = await home.tool();
   t.after(() => tool.close());
+  await takesProjects(tool);
   const asked = await tool.call("project_add", { repository: "octo/docs", team: "Documents" });
   assert.equal(asked.isError, false, JSON.stringify(asked.json));
   const second = await isReady(tool, home);
@@ -484,14 +491,14 @@ test("an added project outlives a restored backup, an ended update and an update
   const early = await tool.call("start", { ticket: "DOC-2", project: second, digest: read.digest });
   assert.match(JSON.stringify(early.json), /admission_draining/);
   assert.match(await update("abort"), /Admission is open\./);
-  await until("the open queue", 10_000, async () => (await tool.call("projects")).json.acceptsProjects || undefined);
+  await takesProjects(tool);
   await open();
 
   await stopForUpdate();
   factory = await home.start("--after-update");
   assert.ok(factory.runs, last(said));
   assert.match(factory.lines().join("\n"), /Admission is open\./);
-  await until("the open queue", 10_000, async () => (await tool.call("projects")).json.acceptsProjects || undefined);
+  await takesProjects(tool);
   await open();
   const again = await tool.call("project_add", { repository: "octo/docs", team: "Documents", name: "other" });
   assert.match(again.json.message, /already belongs to the project docs\./);
