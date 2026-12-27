@@ -25,6 +25,7 @@ import {
   type CommandReceipt,
   type ProjectId,
   type SettingsValues,
+  validateContract,
   validateItemId,
   validateLaunchContent,
   validateProjectId,
@@ -110,6 +111,13 @@ const command = `
     },
     async team(query) {
       if (query === "Other") return {ok:false, code:"team_not_found", matches:[{key:"DOC", name:"Docs"}]};
+      if (query === "Many") {
+        const matches = Array.from({length:250}, (_, i) => ({key:"DOC" + i, name:"\u{1f98a}".repeat(100)}));
+        return {ok:false, code:"team_ambiguous", matches};
+      }
+      if (query === "Same") {
+        return {ok:false, code:"team_ambiguous", matches:[{key:"DOC", name:"Docs"}, {key:"DOC", name:"Other"}]};
+      }
       if (query !== "Docs") return broken();
       return {ok:true, organization:{id:"org", slug:"example"}, team:{id:"new-team", key:"DOC", name:"Docs"}};
     },
@@ -2055,7 +2063,7 @@ async function find(first: string, linearTeam = "Docs", conditions?: Conditions)
   const result = await start(["find", file, first, projectId], conditions).ended;
   assert.ok(result.ok, result.output);
   assert.equal(statSync(found).mode & 0o777, 0o600);
-  return { draft, projectId, found: JSON.parse(readFileSync(found, "utf8")) };
+  return { draft, projectId, file: found, found: JSON.parse(readFileSync(found, "utf8")) };
 }
 
 async function readDraft(file: string) {
@@ -2097,6 +2105,7 @@ criticalPaths: ["**/keys/**", "local/**"]
     team: { key: "DOC", name: "Docs" },
     profile: "main",
     model: "claude-test-1",
+    effort: "high",
     workType: "ticket_with_review",
     allowedHosts: [],
     skippedPaths: ["tools/release/**", "local/**"],
@@ -2131,6 +2140,28 @@ criticalPaths: ["**/keys/**", "local/**"]
   const missing = await find(file, "Other");
   assert.deepEqual(missing.found, { ok: false, code: "team_not_found", matches: [{ key: "DOC", name: "Docs" }] });
   assert.ok(!existsSync(missing.draft));
+  // The refusal must be one that a client can be shown: it names at least two different teams and fits its record.
+  const many = await find(file, "Many");
+  const { ok, ...ambiguous } = many.found;
+  assert.equal(ok, false);
+  assert.equal(ambiguous.code, "team_ambiguous");
+  assert.ok(ambiguous.matches.length > 100 && ambiguous.matches.length < 250);
+  assert.ok(
+    validateContract("urn:factory:projects:InstanceProjects:1", {
+      acceptsProjects: true,
+      projects: [
+        {
+          name: "docs",
+          repository: "octo/docs",
+          linearTeam: "Many",
+          state: "refused",
+          problem: { step: "checking", ...ambiguous },
+        },
+      ],
+    }).ok,
+  );
+  assert.ok(statSync(many.file).size < 63 * 1024);
+  assert.deepEqual((await find(file, "Same")).found, { ok: false, code: "linear_login" });
   write();
   const changed = await find(file);
   assert.deepEqual(changed.found, { ok: false, code: "project_files_invalid" });
