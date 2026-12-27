@@ -3,7 +3,7 @@ import { id, key, scoped } from "./scoped.ts";
 
 const broker = "platform";
 // Only this primitive can change a count. The caller has persisted the new receipt in this transaction.
-const apply = `
+const applied = (spent: string) => `
 declare
  p uuid := current_setting('app.project_id')::uuid;
  a public.approvals%rowtype;
@@ -24,12 +24,14 @@ begin
  else
    update public.step_invocations set state=$5 where project_id=p and approval_id=$1 and step_scope_digest=$2
      and operation_id=$3 and step_id=$4 and state='reserved' and attempt_ref=$6
-     and (($5='consumed' and s.receipt->>'tag' in ('observed','verified'))
+     and (($5='consumed' and ${spent})
        or ($5='released' and s.receipt->>'applied'='not_applied'
          and (s.receipt->>'tag' in ('proposed','denied') or s.receipt->>'invocation'='released')));
  end if;
  return found;
 end;`;
+const seen = "s.receipt->>'tag' in ('observed','verified')";
+const apply = applied(seen);
 const args = "text, text, text, text, text, text";
 export const effects: Expansion = {
   tables: {
@@ -95,4 +97,14 @@ export const effects: Expansion = {
     ["routine", "public", "apply_invocation", args, "boolean", apply],
     ["grant", "function", "public", "apply_invocation", args, "factory_app", "EXECUTE"],
   ],
+};
+
+// A use can also be spent on a write that nobody can explain, once the owner has dealt with it by hand.
+const withHandled = applied(`(${seen} or s.receipt @> '{"tag":"abandoned","handled":"by_hand"}')`);
+export const handledEffects: Expansion = {
+  tables: {},
+  sql: [
+    `CREATE OR REPLACE FUNCTION public.apply_invocation(${args}) RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$${withHandled}$$`,
+  ],
+  facts: [["routine", "public", "apply_invocation", args, "boolean", withHandled]],
 };

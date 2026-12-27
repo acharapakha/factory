@@ -112,6 +112,36 @@ test("a conflicting target goes to the owner, who may adopt it", () => {
   assert.deepEqual(run.effects.at(-1), { type: "record_completion", stepKey: "push", how: "owner_adopted" });
 });
 
+// Why: the push of a dead sender can land after its absence released the step. Whatever the owner says about it, the step
+// must no longer count as never applied, and only an answer "by hand" may say that nobody waits for it.
+test("an effect found after its release goes to the owner and stays possibly applied", () => {
+  const released = step(reconciling, [{ type: "probe_absent_authoritative", at: instant(T0 + 6 * MINUTE) }]).state;
+  const denied = step(released, [{ type: "final_check_denied" }]).state;
+  assert.deepEqual([released.tag, denied.tag], ["proposed", "denied"]);
+  for (const from of [released, denied]) {
+    const found = step(from, [{ type: "found_after_release" }]);
+    assert.partialDeepStrictEqual(found.state, {
+      tag: "needs_owner",
+      cause: "found_after_release",
+      applied: "unknown",
+    });
+    const adopted = step(found.state, [{ type: "owner_adopt", decisionRef: "d" }]).state;
+    assert.partialDeepStrictEqual(adopted, { tag: "verified", how: "owner_adopted", applied: "unknown" });
+    const byHand = step(found.state, [{ type: "owner_abandon", decisionRef: "d", handled: "by_hand" }]).state;
+    assert.partialDeepStrictEqual(byHand, { tag: "abandoned", handled: "by_hand", applied: "unknown" });
+  }
+  // Also where an absence had been proved, or where the use was still reserved.
+  const conflict = step(reconciling, [{ type: "probe_present_conflicting" }]).state;
+  const absent = step(reconciling, [{ type: "probe_absent_authoritative", at: instant(T0 + 3 * HOUR) }]).state;
+  for (const [from, invocation] of [
+    [conflict, "consumed"],
+    [absent, "released"],
+  ] as const) {
+    const { state } = step(from, [{ type: "owner_abandon", decisionRef: "d", handled: "by_hand" }]);
+    assert.partialDeepStrictEqual(state, { applied: "unknown", invocation });
+  }
+});
+
 // Why: an event the state does not accept is a typed rejection that keeps the state and event, never a silent
 // no-op (the rejection path is shared by every transition, so one case covers it).
 test("an unaccepted event is rejected as invalid_transition with the state and event", () => {
