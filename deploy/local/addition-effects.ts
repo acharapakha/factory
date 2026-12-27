@@ -103,6 +103,8 @@ export function additionEffects({
   say: (line: string) => void;
 }): AdditionEffects {
   const read_ = new Map<string, LocalProject>();
+  /** Commands whose program has run, so the stored state may have changed. A second look only follows that state. */
+  const sent = new Set<string>();
 
   /** Every program that gets the owner's login passes here, and none may be of another build. */
   async function sameBuild() {
@@ -154,7 +156,8 @@ export function additionEffects({
 
   async function saveProjects(projectId?: string) {
     const known = added.known();
-    const served = new Set<string>(added.active().map((p) => p.projectId));
+    const running = added.active().filter((p) => !added.needsSetup(p.projectId));
+    const served = new Set<string>(running.map((p) => p.projectId));
     // A project that this start knew and doesn't serve had no successful setup.
     if (projectId && !known.some((p) => p.projectId === projectId)) served.add(projectId);
     try {
@@ -179,16 +182,19 @@ export function additionEffects({
       const project = added.served().find((p) => p.projectId === projectId);
       if (!project || input.bootId !== added.bootId || signal.aborted) return;
       // The operator must finish before the launcher touches the pair. Even a failed child may have committed.
-      try {
-        if (input.variant === "resume") added.checkResume(project);
-        await sameBuild();
-      } catch {
-        say(`Check the project files and restart the factory before changing project ${projectId}.`);
-        return;
+      if (!sent.has(input.commandId)) {
+        try {
+          if (input.variant === "resume") added.checkResume(project);
+          await sameBuild();
+        } catch {
+          say(`Check the project files and restart the factory before changing project ${projectId}.`);
+          return;
+        }
+        sent.add(input.commandId);
+        const job = jobs.control(project, file, added.bootId);
+        await programs.start(`control-${projectId}`, [rehearse(job)]);
+        if (signal.aborted) return;
       }
-      const job = jobs.control(project, file, added.bootId);
-      await programs.start(`control-${projectId}`, [rehearse(job)]);
-      if (signal.aborted) return;
       const state = (await stored(signal)).get(projectId)?.lifecycle;
       if (signal.aborted) return;
       if (state === "suspended") {
@@ -197,21 +203,22 @@ export function additionEffects({
         } finally {
           await programs.end(projectId);
         }
-      } else if (state === "active" && added.idle(projectId)) {
-        added.resume(projectId);
-        try {
-          // A full start skipped setup while suspended. Refresh the installed release before starting its worker.
-          project.checkFile();
-          if (added.needsSetup(projectId)) {
-            if ((await step(projectId, jobs.setup(project))) === "stopped") return;
-            added.setUp(projectId);
+      } else if (state === "active" && input.variant === "resume") {
+        if (added.idle(projectId)) {
+          added.resume(projectId);
+          try {
+            // A full start skipped setup while suspended. Refresh the installed release before starting its worker.
+            project.checkFile();
+            if (added.needsSetup(projectId)) {
+              if ((await step(projectId, jobs.setup(project))) === "stopped") return;
+              added.setUp(projectId);
+            }
+            await startPair(project, signal);
+          } catch {
+            say(`Project ${projectId} is active but down. The next full start tries again.`);
           }
-          await startPair(project, signal);
-        } catch {
-          say(`Project ${projectId} is active but down. The next full start tries again.`);
-        } finally {
-          added.publish();
         }
+        added.publish();
       } else return;
       if (!signal.aborted) await saveProjects();
     },

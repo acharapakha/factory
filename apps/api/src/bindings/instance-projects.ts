@@ -196,8 +196,14 @@ export function instanceProjects({
     if (file === "conflict") throw new OperationProblem("IDEMPOTENCY_CONFLICT");
     // A long addition may still own the queue. Never claim a refusal when the outcome is unknown.
     const until = Date.now() + 20_000;
-    while (existsSync(file) && Date.now() < until && !readiness.launcherGone()) await pause(200);
-    const result = await receipt();
+    // The launcher keeps the file until the programs run, but the answer is stored long before.
+    let result: Awaited<ReturnType<typeof receipt>>;
+    for (;;) {
+      const last = !existsSync(file) || Date.now() >= until || readiness.launcherGone();
+      result = await receipt();
+      if (result || last) break;
+      await pause(200);
+    }
     await checkLogin?.();
     if (result) return result;
     if (existsSync(file)) throw new Error("Lifecycle command has no answer yet");

@@ -1192,8 +1192,11 @@ test("a stop overtakes a tracker read, refuses a ticket that started first, and 
         const file = env.FACTORY_PROJECT_REQUESTS + "/" + projectId + ".control.json";
         while (!existsSync(file)) await pause(10);
         await projectCommand(["control", file, digest], { ...env, FACTORY_SECRETS_ROOT: env.OPERATOR_ROOT });
-        rmSync(file);
+        // The launcher still starts or ends the programs. The answer doesn't wait for that.
+        const answered = performance.now();
         const receipt = await pending;
+        assert.ok(performance.now() - answered < 10_000);
+        rmSync(file);
         assert.deepEqual(await send(), receipt);
         assert.equal((await call("GetAdmission")).projectId, projectId);
         if (cancel) {

@@ -709,6 +709,9 @@ export function prepare(at: Places, { passwords }: Pick<Stack, "passwords">): vo
   for (const name of readdirSync(proxy))
     if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.json$/.test(name)) rmSync(join(proxy, name));
   clearProxy(join(proxy, "settings.json"));
+  // A command belongs to the start that it was given to. A new one for its project would find its place taken.
+  for (const name of readdirSync(requestFolder(at)))
+    if (name.endsWith(".control.json")) rmSync(join(requestFolder(at), name));
 }
 
 /** One project that can't start must not keep the others closed, so the owner can end the update without it. */

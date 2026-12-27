@@ -127,7 +127,8 @@ export function launch(
       return false;
     });
     expected = selected.length;
-    compatible(selected);
+    // A stopped project is served too, and its owner may start it at any time.
+    compatible([...selected, ...projects.filter((p) => paused.has(p.projectId))]);
     check(selected);
     for (const project of selected) project.checkFile();
     return selected.map(
@@ -149,12 +150,16 @@ export function launch(
     for (const project of selected) project.checkFile();
     const recoveryOnly = satOut.includes("recovery check");
     // A project stays readable even if its worker or runner subsequently stops.
-    if (restored) selected = selected.filter((p) => !paused.has(p.projectId));
+    if (restored) {
+      selected = selected.filter((p) => !paused.has(p.projectId));
+      for (const id of paused) idle.add(id);
+    }
+    const readsOnly = recoveryOnly || (!!restored && !selected.length);
     const readable = [...selected, ...projects.filter((p) => paused.has(p.projectId))];
     served = readable.map((p) => p.projectId);
     publish([]);
     // Keep the shared ports and proxy for a later start, even if the last project was suspended.
-    const api = jobs.api(selected.length ? selected : readable.slice(0, 1), recoveryOnly);
+    const api = jobs.api(readable, readsOnly);
     const start: Program[] = [];
     if (afterUpdate && readable.length) {
       lost = updateSet().filter(
@@ -164,7 +169,7 @@ export function launch(
     }
     start.push(rehearse({ ...api, env: { ...api.env, FACTORY_BOOT_ID: bootId, FACTORY_READINESS_FILE: file } }));
     if (!readable[0] || (!selected.length && restored)) return start;
-    if (selected[0]) start.push(...jobs.board(selected[0]).map(rehearse));
+    start.push(...jobs.board(readable[0]).map(rehearse));
     if (recoveryOnly) return start;
     const proxy = jobs.proxy;
     if (restored) {

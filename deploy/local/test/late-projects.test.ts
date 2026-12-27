@@ -14,7 +14,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { suite, type TestContext, test } from "node:test";
 import { setTimeout as pause } from "node:timers/promises";
 import {
@@ -80,9 +80,11 @@ const api = `${helpers}
     if (env.FACTORY_BOOT_ID !== bootId || env.FACTORY_PROJECTS !== projectId || !env.FACTORY_TOKEN) process.exit(1);
     store({ ...rows().find((r) => r.projectId === projectId), lifecycle: variant === "suspend" ? "suspended" : "active" });
     if (once("lost-answer")) process.exit(1);
+    if (once("new-checkout")) writeFileSync("head", "b".repeat(40));
   } else if (verb === "abandon") {
     store({ ...rows().find((r) => r.projectId === request), lifecycle: "provisioning_failed", step: "access", unused: true });
-  } else if (verb === "setup" && added) {
+  } else if (verb === "setup" && !added && once("fail-first-setup")) process.exit(1);
+  else if (verb === "setup" && added) {
     appendFileSync("setups", env.FACTORY_PROJECTS + "\\n");
     writeFileSync("setup-pid", String(process.pid));
     while (existsSync("slow-setup")) await new Promise((done) => setTimeout(done, 20));
@@ -352,6 +354,8 @@ suite("projects that are asked for later", { concurrency: 4 }, () => {
     assert.deepEqual(lines("started"), before);
     assert.deepEqual([readiness().served, readiness().ready], [[PROJECT], []]);
     assert.ok(read("api").FACTORY_RUNNER_PORT);
+    assert.equal(read("api").FACTORY_PROJECTS, PROJECT);
+    assert.match(next.text(), /Starting board/);
     await control(PROJECT, "resume", next.text);
     assert.equal(rows()[0]?.lifecycle, "active");
     assert.deepEqual(readiness().ready, [PROJECT], next.text());
@@ -362,7 +366,7 @@ suite("projects that are asked for later", { concurrency: 4 }, () => {
 
   // Why: the projects share the API, the proxy and the launcher. A stop may cost only the project that it names.
   test("another project's programs stay up while the first one is stopped and started", async (t) => {
-    const { launch, readiness, lines, ask, control } = await factory(t);
+    const { at, launch, readiness, lines, ask, control, put, putJson, snapshot } = await factory(t);
     const up = await launch();
     const { projectId } = await (await ask()).to("ready", up.text);
     const [first, other] = [lines("started").slice(0, 2), lines("started").slice(2)];
@@ -375,7 +379,71 @@ suite("projects that are asked for later", { concurrency: 4 }, () => {
     running(other);
     assert.equal(lines("started").length, 6);
     running(lines("started").slice(4));
+
+    // A resume keeps the stopped project readable, doesn't start it and doesn't call it broken.
+    await control(PROJECT, "suspend", up.text);
     await up.stop();
+    put("mounted", "");
+    const inventory = [PROJECT, projectId].flatMap((each) => snapshot({ projectId: each }).projects);
+    putJson("inventory", {
+      state: "complete",
+      projects: inventory.map((p) => (p.projectId === PROJECT ? { ...p, lifecycle: "suspended" } : p)),
+    });
+    const since = new Date().toISOString();
+    writePrivate(join(at.home, "project-requests/hold.json"), JSON.stringify({ kind: "update", since, projects: [] }));
+    const resumed = await launch("resume");
+    assert.deepEqual(readiness().served.toSorted(), [PROJECT, projectId].toSorted(), resumed.text());
+    assert.deepEqual(readiness().ready, [projectId], resumed.text());
+    assert.match(resumed.text(), /The update is not finished/);
+    assert.doesNotMatch(resumed.text(), /Not running/);
+    await resumed.stop();
+  });
+
+  // Why: the command is stored by then. Forgetting it would leave the programs running and say that all is well.
+  test("a stop whose checkout changes meanwhile asks for a restart, which follows what was stored", async (t) => {
+    const { launch, readiness, lines, put, control } = await factory(t);
+    const up = await launch();
+    put("new-checkout", "");
+    void control(PROJECT, "suspend", up.text).catch(() => {});
+    await until(() => JSON.stringify(readiness().additions).includes("restart_needed"), up.text);
+    await up.stop();
+    const next = await launch();
+    assert.deepEqual([readiness().served, readiness().ready, lines("started").length], [[PROJECT], [], 2]);
+    await next.stop();
+  });
+
+  // Why: the API would serve nobody. It takes a project with passthrough only alone, and a stopped one is served too.
+  test("a project with passthrough does not start beside a stopped one", async (t) => {
+    const { launch, projectFile, putJson, claims, lines } = await factory(t);
+    projectFile(1, (text) => text.replace("passthrough: false", "passthrough: true"));
+    projectFile(2);
+    putJson("rows", [
+      { projectId: PROJECT, lifecycle: "active", claims: claims(1) },
+      { projectId: id(2), lifecycle: "suspended", claims: claims(2) },
+    ]);
+    const refused = await launch();
+    assert.match(refused.text(), /Set passthrough: false/);
+    assert.deepEqual(lines("started"), []);
+  });
+
+  // Why: a resume starts what the record names. A project whose setup failed was not checked with this build.
+  test("a start whose setup fails stays out of the record", async (t) => {
+    const { at, launch, readiness, put, control } = await factory(t);
+    // An earlier start left it, and it isn't even readable.
+    const stale = join(at.home, "project-requests", `${PROJECT}.control.json`);
+    mkdirSync(dirname(stale), { mode: 0o700 });
+    writePrivate(stale, "{");
+    const recorded = () => JSON.parse(readFileSync(join(at.home, "installation.json"), "utf8")).projectId;
+    const up = await launch();
+    assert.ok(!existsSync(stale));
+    await control(PROJECT, "suspend", up.text);
+    await up.stop();
+    const next = await launch();
+    put("fail-first-setup", "");
+    await control(PROJECT, "resume", next.text);
+    assert.match(next.text(), /is active but down/);
+    assert.deepEqual([readiness().ready, recorded()], [[], ""]);
+    await next.stop();
   });
 
   // Why: this is what the queue is for. The owner asks once, and nobody edits a file or starts anything again.

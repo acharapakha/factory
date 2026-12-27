@@ -435,9 +435,13 @@ export function additions({
           await effects.control(input, file, signal);
           rmSync(file);
           retryAt.delete(file);
-        } catch {
-          reportOnce(`Could not confirm project ${input.projectId}. Will check again.`);
-          retryAt.set(file, now() + retryDelay);
+        } catch (error) {
+          // The programs of another checkout can't tell what was stored. The closed queue says that a start is needed.
+          const changed = error instanceof FactoryChanged;
+          reportOnce(
+            `Could not confirm project ${input.projectId}. ${changed ? "Restart the factory" : "Will check again"}.`,
+          );
+          retryAt.set(file, changed ? Infinity : now() + retryDelay);
         } finally {
           busy = false;
         }
