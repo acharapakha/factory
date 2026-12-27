@@ -1049,12 +1049,15 @@ test("the update check reports missing prerequisites while the installed factory
     .replace(/<[^>]*>/g, "value")
     .replace("effort: high", "effort: bogus");
   writeFileSync(join(at.home, "project.yaml"), project);
+  const tools = join(user, "tools");
+  mkdirSync(tools);
+  writeFileSync(join(tools, "docker"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
   const server = createServer();
   t.after(() => void server.close());
   await once(server.listen(18_790, "127.0.0.1"), "listening");
   const { status, stdout, stderr } = spawnSync(process.execPath, ["deploy/local/check.ts"], {
     cwd: repository,
-    env: { HOME: user, PATH: "/bin:/usr/bin", FACTORY_PORT: "18790" },
+    env: { HOME: user, PATH: `${tools}:/bin:/usr/bin`, FACTORY_PORT: "18790" },
     encoding: "utf8",
   });
   assert.equal(status, 1);
