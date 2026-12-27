@@ -2,7 +2,7 @@
 // `pnpm factory:secrets` makes the private folder for its passwords and keys.
 
 import { execFile, spawnSync } from "node:child_process";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import {
   chmodSync,
   existsSync,
@@ -25,6 +25,7 @@ import { readProfiles, type WorkerProfiles } from "../../packages/features/proje
 import { mapping, readProjectYaml } from "../../packages/features/projects/src/project-yaml.ts";
 import { criticalPathsOf, passthroughOf } from "../../packages/features/projects/src/switches.ts";
 import { parseAccountEmails } from "../../packages/features/session/src/activities/host/accounts.ts";
+import { acceptPause, cancelResume, restartRequested, selected } from "./maintenance.ts";
 import { installation, localReport, startup } from "./recovery.ts";
 import { type Program, supervise } from "./supervisor.ts";
 
@@ -393,7 +394,7 @@ const forBoard = ({ home }: Places, own: ReturnType<typeof addresses>): Env => (
 const boardAddress = (own: ReturnType<typeof addresses>) => `http://factory.localhost:${own.board}`;
 
 /** Why this isn't a private folder of this user, or undefined. */
-function folderProblem(path: string): string | undefined {
+export function folderProblem(path: string): string | undefined {
   if (!existsSync(path)) return `there is no folder ${path}. Run: pnpm factory:secrets`;
   const info = lstatSync(path);
   if (!info.isDirectory() || realpathSync(path) !== path) return `${path} must be a real folder, not a link or a file`;
@@ -420,7 +421,7 @@ function openEntries(folder: string): string[] {
   return [...found, ...inside];
 }
 /** Why this isn't a private file of this user, or undefined. */
-function fileProblem(path: string, info = lstatSync(path)): string | undefined {
+export function fileProblem(path: string, info = lstatSync(path)): string | undefined {
   if (!info.isFile() || info.uid !== process.getuid?.()) return `${path} must be a file of yours, not a link`;
   return (info.mode & 0o7777) === 0o600 ? undefined : `Only you may read ${path}. Run: chmod 600 '${path}'`;
 }
@@ -531,7 +532,7 @@ export function makeSecrets(at: Places): string {
 }
 
 /** Writes a file for this user only, whole or not at all. The new file is this start's own: no link can lead it away. */
-function writePrivate(path: string, text: string, mode = 0o600): void {
+export function writePrivate(path: string, text: string, mode = 0o600): void {
   const next = `${path}.${randomBytes(8).toString("hex")}.new`;
   writeFileSync(next, text, { mode, flag: "wx" });
   try {
@@ -900,48 +901,70 @@ export async function up(
   at: Places,
   env: NodeJS.ProcessEnv,
   rehearse: (program: Program) => Program = (program) => program,
-  kind: "start" | "after-update" | "resume" = "start",
+  kind: "start" | "after-update" | "resume" | "maintenance" = "start",
 ): Promise<void> {
   const say = (line: string) => console.log(line);
   const own = addresses(env);
   // Without a private home there is nothing to hold, and this start ends before it changes anything.
   const homeProblem = folderProblem(at.home);
   using _held = homeProblem === undefined ? onlyStart(at) : undefined;
-  const resume = kind === "resume";
+  const choice = selected(at, env);
+  at = choice.at;
+  env = choice.env;
+  const temporary = kind === "maintenance";
+  const requested = () => choice.pair && restartRequested(at, choice.pair);
+  if (temporary && !requested()) return;
+  const resume = kind === "resume" || temporary;
   const afterUpdate = kind === "after-update";
   const mode = resume ? "resume" : "start";
   const { stack, state, machine, commit, config, settings } = await prerequisites(at, env, mode, homeProblem);
+  if (choice.config && config !== choice.config) throw new Refused("The selected stack changed.");
   const unchanged = async () => {
     const [current, resolved] = await Promise.all([readBuild(env), settings()]);
     return current?.commit === commit && current.build === machine.build && resolved === config;
   };
   const binding = installation(at, config, env, { machine, commit }, own.host, PROXY_IMAGE, writePrivate, unchanged);
   if (resume) await binding.check(state === "up");
+  else if (choice.pair) binding.checkStack(state === "up");
   prepare(at, stack);
   const { token, boardToken } = await startLogins(at, env, say, !resume);
 
   const stop = new AbortController();
-  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(signal, () => stop.abort());
+  const maintenance = choice.pair ? randomUUID() : undefined;
+  let unwatch: (() => void) | undefined;
+  const ownerStop = () => {
+    stop.abort();
+    if (maintenance) cancelResume(at);
+  };
+  const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+  for (const signal of signals) process.on(signal, ownerStop);
   const save = async (programs: readonly Started[]) => {
-    const all = [{ name: SELF, pid: process.pid }, ...programs];
+    const all = [{ name: SELF, pid: process.pid, maintenance }, ...programs];
     const known = await Promise.all(all.map(async (each) => ({ ...each, since: await startOf(each.pid) })));
     writePrivate(at.running, JSON.stringify(known));
   };
   let ready = false;
-  await save([]);
   try {
+    if (temporary && !requested()) return;
+    await save([]);
     await supervise({
       programs: startup(
         plan(at, stack, machine, env, { stackRuns: state === "up", token, boardToken, afterUpdate }),
         binding,
         resume,
         rehearse,
+        !!choice.pair,
       ),
       signal: stop.signal,
       report: say,
       running: save,
       onReady: (without, off) => {
+        if (temporary && !requested()) return stop.abort();
         ready = true;
+        if (maintenance && !off.includes("recovery check")) {
+          cancelResume(at);
+          unwatch = acceptPause(at, maintenance, stop);
+        }
         if (off.includes("recovery check")) without = "proxy, runner and worker";
         else if (off.includes("runner")) without = without ? `runner and ${without}` : "runner";
         say(
@@ -957,6 +980,8 @@ export async function up(
     if (afterUpdate && !ready) throw new Error("Startup after the update was interrupted.");
     say("The factory is stopped.");
   } finally {
+    unwatch?.();
+    for (const signal of signals) process.off(signal, ownerStop);
     writePrivate(at.running, "[]");
   }
 }
@@ -988,7 +1013,7 @@ export async function runProject(
   if (problem) throw new Error(problem);
   const { FACTORY_TOKEN, ...stackEnv } = env;
   if (!FACTORY_TOKEN) throw new Error("Set FACTORY_TOKEN to the owner's terminal login.");
-  const config = await compose(stackEnv, "config", "--format", "json");
+  const config = await compose(selected(at, stackEnv).env, "config", "--format", "json");
   if (!config) throw new Error("Could not read the local stack's settings.");
   const stack = readStack(config);
   const result = spawnSync(process.execPath, [program, "project", ...args], {
@@ -1007,10 +1032,11 @@ if (import.meta.main) {
   const [command, ...rest] = process.argv.slice(2);
   const afterUpdate = command === "up" && rest.length === 1 && rest[0] === "--after-update";
   const resume = command === "resume";
+  const temporary = resume && rest.length === 1 && rest[0] === "--maintenance";
   try {
     if (command === "project") process.exitCode = await runProject(rest, places(), process.env);
     else if (
-      (!afterUpdate && rest.length > 0) ||
+      (!afterUpdate && !temporary && rest.length > 0) ||
       !["up", "resume", "recovery", "secrets", "board"].includes(command ?? "")
     )
       throw new Error("Usage: factory.ts up [--after-update]|resume|recovery|secrets|board|project");
@@ -1022,11 +1048,18 @@ if (import.meta.main) {
       if (problem) throw new Error(problem);
       const running = await leftOver(at);
       console.log("Local programs:", running.map(({ name }) => name).join(", ") || "none confirmed");
-      const config = await compose(process.env, "config", "--format", "json");
+      const { env } = selected(at, process.env);
+      const config = await compose(env, "config", "--format", "json");
       if (!config) throw new Error("Cannot read the stack settings.");
-      const result = await localReport(at, config, readStack(config), process.env);
+      const result = await localReport(at, config, readStack(config), env);
       if (result.state !== "consistent") process.exitCode = 1;
-    } else await up(places(), process.env, undefined, resume ? "resume" : afterUpdate ? "after-update" : "start");
+    } else
+      await up(
+        places(),
+        process.env,
+        undefined,
+        temporary ? "maintenance" : resume ? "resume" : afterUpdate ? "after-update" : "start",
+      );
   } catch (error) {
     if (command === "recovery") console.error("Recovery check: incomplete.");
     console.error(error instanceof Error ? error.message : String(error));

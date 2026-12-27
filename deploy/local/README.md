@@ -202,6 +202,18 @@ Keep the installed checkout as your working directory. Use the same environment 
 
 To abandon an update while the API runs, use `node "$candidate/deploy/local/update.ts" abort` with the same owner login and settings. This reopens every configured project without changing its mode or limit. An ordinary restart leaves the gate as it was. If reopening fails, the command tries to close admission again. If it cannot confirm that every project is closed, treat admission as open. With the API running, use `drain` to close it or `abort` to reopen it.
 
+## Maintenance on a managed installation
+
+From the installed checkout, after a successful setup and with the launcher and stack stopped, run `node deploy/local/maintenance.ts init` once. Run `pnpm factory:up` to record the new Compose settings. Unmanaged homes keep their existing startup behavior.
+
+The private `maintenance/selection.json` in the factory home selects the data folder and doubles as the Compose override for the external Postgres volume. Keep the whole maintenance folder outside backups of project data. An unfinished switch, a missing register, a different incident generation or an open incident blocks managed starts and copies. Use the launcher for a managed stack. Direct `stack:*` commands do not select the pair or take the start lock.
+
+- Run `node deploy/local/maintenance.ts backup COMMAND [ARG...]` with a clean checkout. If the launcher is running, the helper checks for work before requesting a temporary stop. It takes the start lock, checks again with only Postgres and Temporal running, stops the stack and runs the command under the lock. A busy or unreadable installation skips the command.
+- After every attempt, including a failure, run `node deploy/local/factory.ts resume --maintenance`. This starts the original installation only if a temporary restart is pending. Retry an interrupted restart before another backup. An ordinary successful resume also clears the request. To leave a temporarily stopped installation off, run `node deploy/local/maintenance.ts stop`.
+- For a managed update, keep the drain and verified launcher stop above. Use `node deploy/local/update.ts stopped COMMAND [ARG...]` in the installed checkout for the final inspection and offline work. It holds the same lock through the command. Start with `--after-update` only after that command returns.
+
+Both commands pass `FACTORY_DATA_ROOT`, `FACTORY_POSTGRES_VOLUME` and `COMPOSE_FILE` to the offline program. Keep it in the foreground. The helper supplies no archive format or verification.
+
 ## When something changed while a ticket is open
 
 A ticket keeps the versions it started with. Claude updates itself, so a start can find another one. The factory then starts anyway, and the line `Open tickets keep what they started with …` says what is different and how to go back.

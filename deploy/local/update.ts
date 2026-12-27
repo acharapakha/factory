@@ -21,6 +21,7 @@ import {
   readStack,
   type Stack,
 } from "./factory.ts";
+import { offline, runLocked, selected } from "./maintenance.ts";
 
 const run = promisify(execFile);
 const hour = 3_600_000;
@@ -157,11 +158,7 @@ export async function waitForUpdate(
   }
 }
 
-async function main(env: NodeJS.ProcessEnv) {
-  const [action] = process.argv.slice(2);
-  if (process.argv.length !== 3 || !action || !["drain", "legacy", "stopped", "abort"].includes(action))
-    throw new Refused("Usage: update.ts drain|legacy|stopped|abort");
-  const at = places();
+export function servedProjects(at: Places, env: NodeJS.ProcessEnv) {
   const project = readProject(at);
   if (Array.isArray(project)) throw new Refused(project.join("\n"));
   const projects = (env.FACTORY_PROJECTS ?? project.projectId).split(",").map((id) => id.trim());
@@ -171,6 +168,17 @@ async function main(env: NodeJS.ProcessEnv) {
     new Set(projects).size !== projects.length
   )
     throw new Refused("Check FACTORY_PROJECTS and the project file.");
+  return projects;
+}
+
+async function main(env: NodeJS.ProcessEnv) {
+  const [action, ...command] = process.argv.slice(2);
+  if (!action || !["drain", "legacy", "stopped", "abort"].includes(action) || (command.length && action !== "stopped"))
+    throw new Refused("Usage: update.ts drain|legacy|stopped [COMMAND [ARG...]]|abort");
+  const home = places();
+  using _held = action === "stopped" ? onlyStart(home) : undefined;
+  const { at, env: chosen, volume, config: managed } = selected(home, env, "deploy/local");
+  const projects = servedProjects(at, env);
   let owner: Owner | undefined;
   if (action === "abort" || action === "drain") {
     owner = { baseUrl: `http://127.0.0.1:${addresses(env).api}`, token: env.FACTORY_TOKEN ?? "" };
@@ -183,19 +191,26 @@ async function main(env: NodeJS.ProcessEnv) {
       return;
     }
   }
-  using _held = action === "stopped" ? onlyStart(at) : undefined;
   if (action === "stopped") {
     const found = await previousStart(at, env, "stopped");
     if (found.length) throw new Refused(found.join("\n"));
   }
-  const { FACTORY_TOKEN: _token, ...settings } = env;
-  const config = await run("docker", ["compose", "config", "--format", "json"], {
-    cwd: "deploy/local",
-    env: settings,
-    ...limits,
-  });
-  const stack = readStack(config.stdout);
-  await waitForUpdate(owner, projects, () => blockers(at, stack, projects), action === "stopped" ? 0 : hour);
+  const { FACTORY_TOKEN: _token, ...settings } = chosen;
+  const config =
+    managed ??
+    (
+      await run("docker", ["compose", "config", "--format", "json"], {
+        cwd: "deploy/local",
+        env: settings,
+        ...limits,
+      })
+    ).stdout;
+  const stack = readStack(config);
+  const inspect = () =>
+    waitForUpdate(owner, projects, () => blockers(at, stack, projects), action === "stopped" ? 0 : hour);
+  if (managed && command.length) await offline(at, settings, managed, inspect);
+  else await inspect();
+  runLocked(at, settings, command, volume);
 }
 
 if (import.meta.main) {
