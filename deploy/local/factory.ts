@@ -386,7 +386,8 @@ function programs(
             !recoveryOnly && {
               FACTORY_MCP_PORT: String(own.tools),
               FACTORY_RUNNER_PORT: String(own.runner),
-              ...(permissions.length && { FACTORY_TRACKER_STATUS: JSON.stringify(permissions) }),
+              // An empty list switches off outstanding updates. Recovery omits the setting.
+              FACTORY_TRACKER_STATUS: JSON.stringify(permissions),
             }),
           FACTORY_SCANNER: machine.scanner,
           FACTORY_ACCOUNT_FILE: accountFile(at),

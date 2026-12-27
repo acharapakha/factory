@@ -84,12 +84,29 @@ mock.module("@acharapakha/factory-platform-db", {
       snapshot: { values: { "project.bindings.{role}": {} } },
       setup: {
         allowedTeamIds: [teamId, "other", "lost"],
-        configuration: { connectors: [{ port: "work-source", connectorInstanceId }] },
+        configuration: { connectors: mode === "removed" ? [] : [{ port: "work-source", connectorInstanceId }] },
       },
     }),
-    reconcileTrackerUpdates: async (...args: Parameters<typeof database.reconcileTrackerUpdates>) => {
+    settleTrackerUpdates: async (...args: Parameters<typeof database.settleTrackerUpdates>) => {
       pass++;
+      if (pass !== 1 || !["disabled", "partial", "removed", "unavailable"].includes(mode ?? "")) return [];
+      const warnings = [];
+      for (const row of [
+        update("waiting", { teamId: "other" }),
+        update("claimed", { teamId: "other", state: "sending", claims: 1, targetStateId: "working" }),
+        update("enabled"),
+      ]) {
+        const state = args[1](row);
+        if (!state) continue;
+        record(`${row.itemId} ${state}`);
+        if (state === "needs_owner")
+          warnings.push({ itemId: row.itemId, desired: row.desired, reason: "status_updates_off" });
+      }
+      return warnings;
+    },
+    reconcileTrackerUpdates: async (...args: Parameters<typeof database.reconcileTrackerUpdates>) => {
       record("scan");
+      if (mode === "partial") return [];
       if (mode === "idle") return pass === 2 ? [] : [owner];
       if (mode === "repeat")
         return pass === 1
@@ -153,9 +170,11 @@ Object.assign(process.env, {
   FACTORY_PROJECTS: projectId,
   FACTORY_INSTANCE_ID: "instance",
   FACTORY_API_PORT: "0",
-  FACTORY_CLAUDE_PROGRAM: "/unused",
+  FACTORY_CLAUDE_PROGRAM: mode === "unavailable" ? "" : "/unused",
   ...(mode !== "off" && {
-    FACTORY_TRACKER_STATUS: JSON.stringify([{ projectId, connectorInstanceId, teamIds: [teamId, "lost"] }]),
+    FACTORY_TRACKER_STATUS: JSON.stringify(
+      mode === "disabled" ? [] : [{ projectId, connectorInstanceId, teamIds: [teamId, "lost"] }],
+    ),
   }),
 });
 

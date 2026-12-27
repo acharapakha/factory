@@ -142,6 +142,7 @@ test("no package entry opens a transaction", () => {
     "reserveTurn",
     "revokeRuntimeRelease",
     "scanMailbox",
+    "settleTrackerUpdates",
     "stageDelegation",
     "stageMessage",
     "stepUpStore",

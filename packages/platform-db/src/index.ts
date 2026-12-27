@@ -179,6 +179,7 @@ export {
   advanceTrackerUpdate,
   readTrackerVersion,
   reconcileTrackerUpdates,
+  settleTrackerUpdates,
   type TrackerStatus,
   type TrackerUpdate,
 } from "./repositories/tracker-updates.ts";
