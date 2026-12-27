@@ -11,7 +11,7 @@ activities:
   imports: [contracts, kernel, platform-db, ports/artifact-store]
   implements: [intake.prepareAdmission.v1]
 tables:
-  owns: [intakes]
+  owns: [intakes, admission_policy]
 external:
   - { name: "@temporalio/activity", verdict: direct, reason: Final activity failures }
   - { name: "@temporalio/testing", verdict: direct, dev: true, reason: An activity with a heartbeat in its tests }
@@ -37,4 +37,5 @@ The app supplies a project-scoped reader. The reader must refuse incomplete page
 
 ## State
 
-The `intakes` table: one row for each start of a ticket, with its text, its try and its outcome.
+The `intakes` table holds each start of a ticket, with its text, its try and its outcome.
+The project's `admission_policy` holds the start mode, open ticket limit, revision and drain flag.

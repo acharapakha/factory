@@ -76,6 +76,40 @@ export const lockStarts = declare<[string], void>(
   () => {},
 );
 
+export interface AdmissionPolicy {
+  readonly mode: "manual" | "auto";
+  readonly maxOpen: number;
+  readonly revision: number;
+  readonly draining: boolean;
+}
+
+export const admissionPolicy = declare<[], AdmissionPolicy>(
+  "callback",
+  "select mode,max_open,revision,draining from public.admission_policy",
+  ({ mode, max_open: maxOpen, revision, draining }) => {
+    if (
+      (mode !== "manual" && mode !== "auto") ||
+      typeof maxOpen !== "number" ||
+      !Number.isSafeInteger(maxOpen) ||
+      maxOpen < 1 ||
+      typeof revision !== "number" ||
+      !Number.isSafeInteger(revision) ||
+      revision < 1 ||
+      typeof draining !== "boolean"
+    )
+      throw new Error("Invalid stored admission policy");
+    return { mode, maxOpen, revision, draining };
+  },
+);
+
+export const saveAdmissionPolicy = declare<[string, string, number, number, boolean], void>(
+  "callback",
+  `insert into public.admission_policy (project_id,mode,max_open,revision,draining) values ($1,$2,$3,$4,$5)
+   on conflict (project_id) do update set mode=excluded.mode,max_open=excluded.max_open,
+     revision=excluded.revision,draining=excluded.draining`,
+  () => {},
+);
+
 interface LatestTry extends Intake {
   readonly status: ItemState | null;
   /** The relay knows the start never arrived. */

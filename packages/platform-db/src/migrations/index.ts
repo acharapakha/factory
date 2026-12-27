@@ -1,4 +1,5 @@
 import type { Expansion } from "../schema.ts";
+import { admission } from "./admission.ts";
 import { approvals } from "./approvals.ts";
 import { assemblies } from "./assemblies.ts";
 import { capacity } from "./capacity.ts";
@@ -47,4 +48,5 @@ export const migrations: readonly Expansion[] = [
   factTime,
   turnUsage,
   commandChannels,
+  admission,
 ];

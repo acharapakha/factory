@@ -41,10 +41,13 @@ export { effectTransaction } from "./repositories/effects.ts";
 export type { Artifact, LedgerEntry } from "./repositories/evidence.ts";
 export {
   type AdmissionOutcome,
+  type AdmissionPolicy,
+  changeAdmission,
   DUPLICATE_START,
   type Intake,
   type IntakeTicket,
   OPEN_ITEM,
+  readAdmission,
   readIntake,
   readItemIntake,
   readOpenIntake,

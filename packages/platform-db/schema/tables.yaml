@@ -122,6 +122,7 @@ tables:
   turn_usage: { owner: session, scope: tenant }
   project_setups: { owner: projects, scope: tenant }
   intakes: { owner: intake, scope: tenant }
+  admission_policy: { owner: intake, scope: tenant }
 co_writes:
   activity: session.commitTurn
   owner: messaging
