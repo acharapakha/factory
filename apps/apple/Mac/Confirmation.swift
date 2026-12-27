@@ -4,7 +4,7 @@ import Foundation
 import SwiftUI
 
 /// The question for one yes. It belongs to one decision and to the facts that it showed.
-struct Confirmation: Equatable {
+struct Confirmation: Equatable, Identifiable {
   enum What: Hashable {
     case command(FactoryCommand.Kind)
     case giveUp
@@ -19,8 +19,8 @@ struct Confirmation: Equatable {
   let what: What
   let place: Desk.Place
   let facts: Facts
-  /// Only for an approval: the factory has said how this one has to be confirmed.
-  var isPrepared = false
+  /// An approval waits here until the factory has said how this one has to be confirmed.
+  var isPrepared: Bool
 }
 
 /// The words around one command: on its button, on its confirmation and what can't be undone.
@@ -81,7 +81,7 @@ struct ApprovalInShort: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: FactorySpacing.xs) {
-      ForEach(card.warningsInShort, id: \.self) { Words($0, .detail, tone: .danger) }
+      ForEach(Array(card.warningsInShort.enumerated()), id: \.offset) { Words($1, .detail, tone: .danger) }
       ForEach(Array(card.inShort.enumerated()), id: \.offset) { Words($1, .detail) }
     }
   }
@@ -96,8 +96,9 @@ extension ApprovalCard {
       }
     return critical + warnings.map(\.text)
   }
-  /// Each step with where it is done, and what is checked right before it.
-  var inShort: [String] {
+  /// Each step with where it is done, and what is checked before the merge. The factory's own lines say it best.
+  var inShort: [String] { operations.isEmpty ? stepsInShort : operations }
+  private var stepsInShort: [String] {
     steps.enumerated().map { index, step in
       let place = [step.target, step.revision, step.commit.map { "commit \($0.prefix(12))" }].compactMap(\.self)
       let checked = step.conditions.isEmpty ? "" : ", if \(step.conditions.joined(separator: " and "))"

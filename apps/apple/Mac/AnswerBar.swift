@@ -172,6 +172,8 @@ struct AnswerBar: View {
         said
         ScrollView { said }
       }
+      // Never in the part that scrolls: in large words nobody would find it there.
+      input.layoutPriority(1)
       ViewThatFits(in: .horizontal) {
         HStack(spacing: FactorySpacing.md) { buttons }
         VStack(alignment: .leading, spacing: FactorySpacing.sm) { buttons }
@@ -193,23 +195,25 @@ struct AnswerBar: View {
         heading(text.title, text.tone ?? .attention)
         if confirming.what == .command(.approve), let card = approval?.card.state.value { ApprovalInShort(card: card) }
         Words(text.consequence)
-        switch confirming.what {
-        case .command(.approve):
-          if !confirming.isPrepared {
-            Words("Asking the factory how to confirm it", .detail)
-          } else if let problem = approval?.questionProblem {
-            Words("The factory can't be asked to confirm it. Nothing was sent. \(problem.textOnce)", tone: .danger)
-          } else if approval?.question == .code {
-            field("One-time code from your authenticator") { SecureField("", text: $words) }
-          }
-        case .command(.reject): field("Why (needed)") { reason }
-        case .command(.cancel): field("Why (if you want to say it)") { reason }
-        case .command(.withdraw), .command(.start), .command(.resume), .giveUp: EmptyView()
-        }
       } else {
         heading(answer.title, answer.tone)
         Words(answer.text)
       }
+    }
+  }
+  @ViewBuilder private var input: some View {
+    switch confirming?.what {
+    case .command(.approve):
+      if confirming?.isPrepared == false {
+        Words("Asking the factory how to confirm it", .detail)
+      } else if let problem = approval?.questionProblem {
+        Words("The factory can't be asked to confirm it. Nothing was sent. \(problem.textOnce)", tone: .danger)
+      } else if approval?.question == .code {
+        field("One-time code from your authenticator") { SecureField("", text: $words) }
+      }
+    case .command(.reject): field("Why (needed)") { reason }
+    case .command(.cancel): field("Why (if you want to say it)") { reason }
+    case .command(.withdraw), .command(.start), .command(.resume), .giveUp, nil: EmptyView()
     }
   }
   private var reason: some View { TextField("", text: $words, axis: .vertical).lineLimit(1...4) }
@@ -245,7 +249,7 @@ struct AnswerBar: View {
         // It takes two keys, so that a key pressed twice confirms nothing.
         DeskAction(text.confirm, key: .return, .command, tone: text.tone, isMain: text.tone == nil) {
           words = ""
-          Task { await desk.carryOut(typed) }
+          Task { await desk.carryOut(confirming.id, typed) }
         }
         .disabled(!isComplete(confirming, typed))
       }

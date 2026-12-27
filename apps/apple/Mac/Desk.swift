@@ -13,20 +13,25 @@ final class Desk {
   /// A request as it was when the owner opened it.
   @Observable
   final class Decision {
-    let summary: ApprovalSummary
+    /// Nil when only the note of its approval is known, from before this start of the app.
+    let summary: ApprovalSummary?
     let controller: ApprovalController
     /// The review stands with the item, not with the request.
     let detail: ScreenController<ItemDetail>?
     /// When the owner has read that it is approved. Whether that can be taken back is what a card from after that says.
     fileprivate(set) var approvedAt: Date?
-    /// One question at a time: the factory knows only the last one.
-    @ObservationIgnored fileprivate var preparing: Task<Void, Never>?
 
     init(_ summary: ApprovalSummary, board: ScreenController<Board>, _ source: any FactorySource) {
       self.summary = summary
       controller = ApprovalController(summary, board: board, source)
       detail = summary.item.map { .detail(of: $0, source) }
     }
+    init(noted id: ApprovalID, _ digest: Digest, board: ScreenController<Board>, _ source: any FactorySource) {
+      (summary, detail) = (nil, nil)
+      controller = ApprovalController(id, digest: digest, board: board, source)
+    }
+    var id: ApprovalID { controller.id }
+    var title: String { summary?.title ?? controller.card.state.value?.title ?? "Request \(id)" }
     var isWithdrawalOpen: Bool {
       switch controller.card.state {
       case .fresh(let card, let readAt), .stale(let card, let readAt, _):
@@ -67,6 +72,10 @@ final class Desk {
   private(set) var note: String?
   private(set) var decisions: [ApprovalID: Decision] = [:]
   private(set) var errands: [Place: Errand] = [:]
+  /// One question at a time for each request, wherever the owner goes: the factory knows only the last one.
+  @ObservationIgnored private var preparing: [ApprovalID: Task<Void, Never>] = [:]
+  /// Whether the approvals from before this start of the app are taken up.
+  @ObservationIgnored private var isRestored = false
   /// Only asked what is offered. It sends nothing.
   @ObservationIgnored private let offering: CommandController
 
@@ -96,7 +105,7 @@ final class Desk {
       let known = decisions[id]
       // A decision stays until its end was read, so that no other one is given beside it or takes its result.
       if let summary = board.state.value?.approvals.first(where: { $0.id == id }),
-        known?.controller.command.state ?? .ready == .ready, known?.summary.digest != summary.digest
+        known?.controller.command.state ?? .ready == .ready, known?.controller.digest != summary.digest
       {
         decisions[id] = Decision(summary, board: board, source)
       }
@@ -121,9 +130,9 @@ final class Desk {
 
   /// Opens what the request asks for now, after it has changed. Whoever has gone elsewhere meanwhile stays there.
   func openAnew(_ decision: Decision) async {
-    let place = Place.approval(decision.summary.id)
+    let place = Place.approval(decision.id)
     await board.refresh()
-    if page == .needsYou, self.place == place, decisions[decision.summary.id] === decision { open(place) }
+    if page == .needsYou, self.place == place, decisions[decision.id] === decision { open(place) }
   }
 
   /// Asks again for all that is on the screen.
@@ -160,9 +169,12 @@ final class Desk {
     switch place {
     case .approval(let id): return decisions[id].map { Answer($0.controller) }
     case .item(let id):
-      let isListed = board.state.value?.item(id)?.status(in: board.state).offers.isEmpty == false
-      return answer(place, [.resume(id), .cancel(id, reason: nil)], isListed)
-    case .ticket(let key): return answer(place, [.start(key)], hold(on: key) == nil)
+      let item = board.state.value?.item(id)
+      let seen = item?.record.version
+      return answer(
+        place, [.resume(id, seen: seen), .cancel(id, seen: seen, reason: nil)],
+        item?.status(in: board.state).offers.isEmpty == false)
+    case .ticket(let key): return answer(place, [.start(key, seen: listed(key))], hold(on: key) == nil)
     }
   }
   private func answer(_ place: Place, _ actions: [FactoryCommand.Action], _ isListed: Bool) -> Answer? {
@@ -177,10 +189,10 @@ final class Desk {
       confirming = nil
       return
     }
-    let mine = Confirmation(what: what, place: place, facts: facts)
+    let mine = Confirmation(what: what, place: place, facts: facts, isPrepared: what != .command(.approve))
     confirming = mine
-    guard what == .command(.approve), case .approval(let id) = place, let decision = decisions[id] else { return }
-    decision.preparing = Task { [before = decision.preparing] in
+    guard !mine.isPrepared, case .approval(let id) = place, let decision = decisions[id] else { return }
+    preparing[id] = Task { [before = preparing[id]] in
       await before?.value
       // Whoever has gone back meanwhile gets no question, and an earlier question never answers for a later one.
       guard confirming?.id == mine.id else { return }
@@ -212,16 +224,19 @@ final class Desk {
     }
     guard answer(place)?.offers.contains(.command(kind)) == true else { return nil }
     return switch place {
-    case .approval(let id): decisions[id].map { .request($0.summary.digest) }
+    case .approval(let id): decisions[id].map { .request($0.controller.digest) }
     case .item(let id): board.state.value?.item(id).map { .item($0.record) }
     case .ticket(let key): listed(key).map(Confirmation.Facts.ticket)
     }
   }
 
-  /// Does what the owner has confirmed, if it is still that. `words` is the code or the reason.
-  func carryOut(_ words: String = "") async {
+  /// Does what the owner has said yes to in exactly this confirmation, if it is still so. `words` is the code or the
+  /// reason.
+  func carryOut(_ id: Confirmation.ID, _ words: String = "") async {
     checkConfirmation()
-    guard let confirming, let command = command(confirming.place) else { return }
+    guard let confirming, confirming.id == id, confirming.isPrepared, let command = command(confirming.place) else {
+      return
+    }
     let place = confirming.place
     self.confirming = nil
     guard case .command(let kind) = confirming.what else {
@@ -230,14 +245,16 @@ final class Desk {
     }
     let approval = if case .approval(let id) = place { decisions[id]?.controller } else { ApprovalController?.none }
     let isSent =
-      switch (place, kind) {
-      case (.approval, .approve): await approval?.approve(code: words.isEmpty ? nil : words) ?? false
-      case (.approval, .reject): await approval?.reject(reason: words) ?? false
-      case (.approval, .withdraw): await approval?.withdraw() ?? false
-      case (.item(let id), .resume): await command.send(.resume(id), board, queue)
-      case (.item(let id), .cancel):
-        await command.send(.cancel(id, reason: words.isEmpty ? nil : words), board, queue)
-      case (.ticket(let key), .start): await command.send(.start(key), board, queue)
+      switch (confirming.facts, kind) {
+      case (.request, .approve): await approval?.approve(code: words.isEmpty ? nil : words) ?? false
+      case (.request, .reject): await approval?.reject(reason: words) ?? false
+      case (.request, .withdraw): await approval?.withdraw() ?? false
+      // These carry what the confirmation showed. The source compares it with what is so now.
+      case (.item(let item), .resume): await command.send(.resume(item.id, seen: item.version), board, queue)
+      case (.item(let item), .cancel):
+        await command.send(
+          .cancel(item.id, seen: item.version, reason: words.isEmpty ? nil : words), board, queue)
+      case (.ticket(let ticket), .start): await command.send(.start(ticket.key, seen: ticket), board, queue)
       default: false
       }
     if !isSent { note = "This is not offered any more. Nothing was sent." }
@@ -263,7 +280,7 @@ final class Desk {
       let answer = Answer(decision.controller)
       let isAsked = decision.controller.command.state == .ready && !decision.controller.canWithdraw
       return Sent(
-        place: .approval(decision.summary.id), title: decision.summary.title,
+        place: .approval(decision.id), title: decision.title,
         state: isAsked ? "You approved this. Not known now whether it can be taken back." : answer.title,
         tone: isAsked ? .info : answer.tone)
     }
@@ -274,7 +291,7 @@ final class Desk {
   }
   private func title(_ place: Place) -> String {
     switch place {
-    case .approval(let id): decisions[id]?.summary.title ?? "Request \(id)"
+    case .approval(let id): decisions[id]?.title ?? "Request \(id)"
     case .item(let id): board.state.value?.item(id)?.title ?? "Item \(id)"
     case .ticket(let key): ticket(key)?.title ?? "Ticket \(key)"
     }
@@ -282,16 +299,33 @@ final class Desk {
 
   /// Keeps asking about what was sent from pages that are closed now. An open page asks by itself.
   func follow() async {
+    await restore()
     for await _ in source.changes() { await followOnce() }
   }
-  private func followOnce() async {
+  /// Takes up the approvals of which the owner has not seen the end before the app was started anew. Without that nothing
+  /// would lead to one that can still be taken back, for the factory no longer lists it.
+  private func restore() async {
+    guard !isRestored, let noted = try? await source.unsettled() else { return }
+    for case .approve(let id, let digest, _) in noted.map(\.action) where decisions[id] == nil {
+      let decision = Decision(noted: id, digest, board: board, source)
+      await decision.controller.command.ask()
+      if decision.controller.command.problem != nil { return }
+      // The owner was quicker with the OK. Then only a card can say more.
+      if decision.controller.command.state == .ready { decision.approvedAt = .now }
+      if decisions[id] == nil { decisions[id] = decision }
+      await decision.controller.card.refresh()
+    }
+    isRestored = true
+  }
+  func followOnce() async {
+    await restore()
     let open = page == .needsYou ? place : nil
     for each in sent where each.place != open && command(each.place)?.state.isUnsettled == true {
       await command(each.place)?.ask()
     }
     // A card can hold a long change, so it is read again only for as long as it can say something new.
     for decision in decisions.values
-    where .approval(decision.summary.id) != open && decision.controller.command.state == .ready
+    where .approval(decision.id) != open && decision.controller.command.state == .ready
       && decision.isWithdrawalOpen
     { await decision.controller.card.refresh() }
     tidy()

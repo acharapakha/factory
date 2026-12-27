@@ -9,7 +9,7 @@ struct DecisionPage: View {
   let decision: Desk.Decision
 
   var body: some View {
-    AnsweredPage(desk: desk, place: .approval(decision.summary.id)) {
+    AnsweredPage(desk: desk, place: .approval(decision.id)) {
       heading
       if let card = decision.controller.card.state.value {
         if case .stale(_, let readAt, _) = decision.controller.card.state {
@@ -18,7 +18,7 @@ struct DecisionPage: View {
           }
         }
         // What was opened stays on the page only as long as it is what the request asks for.
-        if card.digest == decision.summary.digest { parts(card) }
+        if card.digest == decision.controller.digest { parts(card) }
       }
     }
     .task { await decision.controller.run() }
@@ -26,14 +26,14 @@ struct DecisionPage: View {
   }
 
   private var heading: some View {
-    let summary = decision.summary
-    let item = desk.board.state.value?.item(summary.item)
+    let critical = decision.summary?.critical ?? decision.controller.card.state.value?.critical
+    let item = decision.summary.flatMap { desk.board.state.value?.item($0.item) }
     return VStack(alignment: .leading, spacing: FactorySpacing.sm) {
-      FactoryStateChip(summary.critical.word, tone: summary.critical == .notCritical ? .neutral : .danger)
-      Text(verbatim: summary.title).factoryFont(.h2).foregroundStyle(theme.textStrong)
+      if let critical { FactoryStateChip(critical.word, tone: critical == .notCritical ? .neutral : .danger) }
+      Text(verbatim: decision.title).factoryFont(.h2).foregroundStyle(theme.textStrong)
         .fixedSize(horizontal: false, vertical: true)
         .accessibilityAddTraits(.isHeader)
-      Words("Asked \(Clock.short(summary.askedAt))", .detail)
+      if let summary = decision.summary { Words("Asked \(Clock.short(summary.askedAt))", .detail) }
       if let item {
         Button("Item \(item.ticket.rawValue)") { desk.open(.item(item.id)) }
           .buttonStyle(.link).factoryFont(.bodyStrong).foregroundStyle(theme.link)

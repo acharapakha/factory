@@ -12,7 +12,7 @@
   @testable import FactoryAPI
   @testable import FactoryMacScreens
 
-  /// One after another: they share the main thread, and some of them count on time.
+  /// One after another: they share the main thread. None counts on time: they wait for what can be seen.
   @Suite(.serialized) struct Screens {
     /// The made-up factory, a hundred times faster.
     private func made(_ scenario: Scenario, pace: Double = 0.01) async -> Desk {
@@ -32,9 +32,10 @@
       return decision
     }
 
-    /// The made-up factory, in which a test can change something. Like the real one it keeps a note of each command until
-    /// it is told to forget it.
+    /// The made-up factory, in which a test can change something and hold back an answer. Like the real one it keeps a note
+    /// of each command until it is told to forget it. It gives a sign only when a test wants one.
     private actor TestSource: FactorySource {
+      enum Call: Hashable { case board, approval, detail, queue, question }
       nonisolated let inner: StandInSource
       nonisolated let kinds: Set<FactoryCommand.Kind>
       /// No command gets an answer, and there is never a receipt.
@@ -42,11 +43,14 @@
       nonisolated let problem: SourceProblem?
       private(set) var sent: [FactoryCommand] = []
       private(set) var notes: [FactoryCommand]
-      private(set) var reads: [String: Int] = [:]
+      private(set) var calls: [Call: Int] = [:]
+      private(set) var waiting: [Call: [CheckedContinuation<Void, Never>]] = [:]
       private(set) var mostQuestionsAtOnce = 0
+      private var held: Set<Call> = []
       private var questions = 0
       var canForget = true
       var isCardSilent = false
+      var isOffline = false
       var newDigest: Digest?
       var edit: @Sendable (inout ItemRecord) -> Void = { _ in }
       var editQueue: @Sendable (TicketQueue) -> TicketQueue = { $0 }
@@ -58,8 +62,21 @@
         (self.kinds, self.isDeaf, self.problem, self.notes) = (kinds, isDeaf, problem, notes)
       }
       func set(_ change: @Sendable (isolated TestSource) -> Void) { change(self) }
+      func hold(_ call: Call) { held.insert(call) }
+      /// Lets the oldest one go on, or all and those that follow.
+      func release(_ call: Call, all: Bool = true) {
+        if all { held.remove(call) }
+        for _ in 0..<(all ? waiting[call]?.count ?? 0 : 1) { waiting[call]?.removeFirst().resume() }
+      }
+      func isWaiting(_ call: Call, _ count: Int = 1) -> Bool { waiting[call]?.count ?? 0 == count }
 
+      private func pass(_ call: Call) async throws(SourceProblem) {
+        calls[call, default: 0] += 1
+        if held.contains(call) { await withCheckedContinuation { waiting[call, default: []].append($0) } }
+        if isOffline { throw .offline }
+      }
       func board() async throws(SourceProblem) -> Board {
+        try await pass(.board)
         let board = try await inner.board()
         let records = board.items.map { item in
           var record = item.record
@@ -76,26 +93,31 @@
           knowsAllApprovals: board.knowsAllApprovals)
       }
       func approval(_ id: ApprovalID) async throws(SourceProblem) -> ApprovalCard {
-        reads["approval", default: 0] += 1
+        try await pass(.approval)
         if isCardSilent { throw .noAnswer }
-        return try await inner.approval(id)
+        let card = try await inner.approval(id)
+        return ApprovalCard(
+          id: card.id, digest: newDigest ?? card.digest, title: card.title, end: card.end,
+          isDecidable: card.isDecidable,
+          critical: card.critical, would: card.lines.map(\.text).joined(separator: "\n"), isUntrusted: card.isUntrusted,
+          steps: card.steps, evidence: card.evidence, change: card.change, isWithdrawable: card.isWithdrawable)
       }
       func detail(of item: ItemID) async throws(SourceProblem) -> ItemDetail {
-        reads["detail", default: 0] += 1
+        try await pass(.detail)
         return try await inner.detail(of: item)
       }
       func queue(_ refresh: QueueRefresh) async throws(SourceProblem) -> TicketQueue {
-        reads["queue", default: 0] += 1
+        try await pass(.queue)
         return editQueue(try await inner.queue(refresh))
       }
-      nonisolated func changes() -> AsyncStream<Void> { inner.changes() }
+      nonisolated func changes() -> AsyncStream<Void> { AsyncStream { _ in } }
       nonisolated func takes(_ kind: FactoryCommand.Kind) -> Bool { kinds.contains(kind) }
       func question(for approval: ApprovalID, digest: Digest) async throws(SourceProblem) -> ApprovalQuestion {
         questions += 1
         mostQuestionsAtOnce = max(mostQuestionsAtOnce, questions)
-        try? await Task.sleep(for: .milliseconds(200))
-        questions -= 1
-        return .yes
+        defer { questions -= 1 }
+        try await pass(.question)
+        return try await inner.question(for: approval, digest: digest)
       }
       func send(_ command: FactoryCommand) async throws(AnswerLost) -> CommandAnswer {
         sent.append(command)
@@ -115,24 +137,42 @@
         return canForget
       }
     }
+    /// Waits for what can be seen. The limit is only for a test that fails.
+    private static func until(
+      _ location: SourceLocation = #_sourceLocation, _ isSo: () async throws -> Bool
+    ) async throws {
+      let end = ContinuousClock.now + .seconds(30)
+      while try await !isSo() {
+        try #require(ContinuousClock.now < end, "It never came", sourceLocation: location)
+        try await Task.sleep(for: .milliseconds(5))
+      }
+    }
+    /// Gives everything that is under way many turns. Only for what must not happen: too few of them never fail a test.
+    private func turns(_ source: TestSource) async {
+      for _ in 0..<200 {
+        await Task.yield()
+        _ = await source.sent
+      }
+    }
     /// Confirms something and says yes to it.
     private func say(_ kind: FactoryCommand.Kind, about place: Desk.Place, _ words: String = "", at desk: Desk)
       async throws
     {
       desk.confirm(.command(kind), about: place)
-      if kind == .approve { try await prepared(desk) }
-      await desk.carryOut(words)
+      guard let id = desk.confirming?.id else { return }
+      try await Self.until { desk.confirming?.isPrepared != false }
+      await desk.carryOut(id, words)
     }
-    private func prepared(_ desk: Desk) async throws {
-      for _ in 0..<200 where desk.confirming?.isPrepared != true { try await Task.sleep(for: .milliseconds(10)) }
-      try #require(desk.confirming?.isPrepared == true)
+    /// Says yes to what is being confirmed.
+    private func yes(_ desk: Desk, _ words: String = "") async throws {
+      await desk.carryOut(try #require(desk.confirming?.id), words)
     }
     private func first(_ desk: Desk, _ offer: ItemAction) throws -> Desk.Place {
       .item(try #require(desk.board.state.value?.items.first { $0.status.offers.contains(offer) }).id)
     }
 
     @Test func aLostAnswerIsNoSuccessAndBringsNoSecondOne() async throws {
-      let desk = await made(.answerLost, pace: 0.1)
+      let desk = await made(TestSource(.everyday, isDeaf: true))
       let decision = try await opened(desk)
       await decision.controller.prepare()
       await decision.controller.approve()
@@ -143,34 +183,35 @@
       // Whoever leaves and comes back finds the same answer, though the request is gone from the list.
       desk.leave()
       await desk.board.refresh()
-      #expect(desk.sent.map(\.place) == [.approval(decision.summary.id)])
-      desk.open(.approval(decision.summary.id))
-      #expect(desk.decision(decision.summary.id) === decision)
+      #expect(desk.sent.map(\.place) == [.approval(decision.id)])
+      desk.open(.approval(decision.id))
+      #expect(desk.decision(decision.id) === decision)
     }
 
     @Test func anUnsettledAnswerSurvivesAChangedRequest() async throws {
-      let desk = await made(TestSource(.changedWhileOpen, isDeaf: true))
+      let source = TestSource(.everyday, isDeaf: true)
+      let desk = await made(source)
       let decision = try await opened(desk)
-      let id = decision.summary.id
+      let id = decision.id
       await decision.controller.prepare()
       await decision.controller.approve()
-      try await Task.sleep(for: .milliseconds(300))
+      await source.set { $0.newDigest = "changed" }
       await desk.board.refresh()
-      #expect(desk.board.state.value?.approvals.first { $0.id == id }?.digest != decision.summary.digest)
       desk.open(.approval(id))
       #expect(desk.decision(id) === decision)
       #expect(Answer(decision.controller).offers == [.ask, .giveUp])
 
       // Only the owner ends the waiting, and then has to read what is asked now.
       desk.confirm(.giveUp, about: .approval(id))
-      await desk.carryOut()
+      try await yes(desk)
       #expect(Answer(decision.controller).offers == [.openAnew])
     }
 
     @Test func anOldRequestOffersNoAnswer() async throws {
-      let decision = try await opened(await made(.goesOffline, pace: 0.3))
+      let source = TestSource(.everyday)
+      let decision = try await opened(await made(source))
       #expect(Answer(decision.controller).offers == [.command(.approve), .command(.reject)])
-      try await Task.sleep(for: .milliseconds(3_500))
+      await source.set { $0.isOffline = true }
       await decision.controller.card.refresh()
       #expect(Answer(decision.controller).offers.isEmpty)
     }
@@ -181,13 +222,14 @@
     }
 
     @Test func aChangedRequestHasToBeOpenedAnew() async throws {
-      let desk = await made(.changedWhileOpen)
+      let source = TestSource(.everyday)
+      let desk = await made(source)
       let decision = try await opened(desk)
-      try await Task.sleep(for: .milliseconds(300))
+      await source.set { $0.newDigest = "changed" }
       await decision.controller.card.refresh()
       #expect(Answer(decision.controller).offers == [.openAnew])
       await desk.openAnew(decision)
-      let next = try #require(desk.decision(decision.summary.id))
+      let next = try #require(desk.decision(decision.id))
       await next.controller.card.refresh()
       #expect(Answer(next.controller).offers == [.command(.approve), .command(.reject)])
     }
@@ -321,7 +363,7 @@
       await source.set { $0.edit = { if $0.id == id { $0.facts.stage = "review" } } }
       await desk.board.refresh()
       #expect(kinds(desk.answer(place)).contains(.cancel))
-      await desk.carryOut("No longer needed")
+      try await yes(desk, "No longer needed")
       #expect(await source.sent.isEmpty)
       #expect(desk.confirming == nil)
       #expect(desk.note?.contains("has changed") == true)
@@ -346,9 +388,8 @@
       // An open page closes it by itself.
       let keys = try await Keys(free)
       await free.queue.refresh()
-      try await Task.sleep(for: .milliseconds(200))
+      try await Self.until { free.confirming == nil }
       keys.window.close()
-      #expect(free.confirming == nil)
       #expect(await next.sent.isEmpty)
       #expect(free.note?.contains("has changed") == true)
     }
@@ -365,12 +406,12 @@
       let text = Asking(givingUp: desk.command(place)?.state.command?.action).consequence
       #expect(text.contains("End item") && text.contains("doesn't cancel"))
       await source.set { $0.canForget = false }
-      await desk.carryOut()
+      try await yes(desk)
       #expect(desk.note?.contains("can't stop asking") == true)
       #expect(desk.command(place)?.state.isUnsettled == true)
       await source.set { $0.canForget = true }
       desk.confirm(.giveUp, about: place)
-      await desk.carryOut()
+      try await yes(desk)
       #expect(await source.notes.isEmpty)
       #expect(desk.command(place)?.state == .ready)
     }
@@ -379,59 +420,143 @@
       let source = TestSource(.refused)
       let desk = await made(source)
       let decision = try await opened(desk)
-      let place = Desk.Place.approval(decision.summary.id)
+      let place = Desk.Place.approval(decision.id)
       try await say(.reject, about: place, "Not now", at: desk)
       await source.set { $0.newDigest = "changed" }
       await desk.board.refresh()
       desk.leave()
       desk.open(place)
-      #expect(desk.decision(decision.summary.id) === decision)
+      #expect(desk.decision(decision.id) === decision)
       #expect(desk.answer(place)?.title == "Your answer was not carried out")
       desk.understood(place)
       desk.open(place)
-      #expect(desk.decision(decision.summary.id)?.summary.digest == "changed")
+      #expect(desk.decision(decision.id)?.controller.digest == "changed")
 
       // A receipt from before the start of the app says that it is about something else.
-      let old = FactoryCommand(.reject(decision.summary.id, digest: "earlier", reason: ""))
+      let old = FactoryCommand(.reject(decision.id, digest: "earlier", reason: ""))
       let next = await made(TestSource(.everyday, isDeaf: true, notes: [old]))
       let reopened = try await opened(next)
       await reopened.controller.command.ask()
       #expect(next.answer(place)?.text.hasPrefix("It was about what this asked before.") == true)
     }
 
-    @Test func eachConfirmationWaitsForItsOwnQuestion() async throws {
+    /// The item and the ticket have changed at the factory, and nothing on this device knows it.
+    @Test func whatChangedUnseenIsNotDone() async throws {
       let source = TestSource(.everyday)
       let desk = await made(source)
-      let place = Desk.Place.approval(try await opened(desk).summary.id)
+      let place = Desk.Place.item("item-35")
+      let seen = try #require(desk.board.state.value?.item("item-35")?.record.version)
+      desk.open(place)
+      desk.confirm(.command(.cancel), about: place)
+      _ = try await source.inner.send(FactoryCommand(.resume("item-35", seen: seen)))
+      #expect(desk.isConfirmationValid)
+      try await yes(desk)
+      #expect(await source.sent.map(\.action) == [.cancel("item-35", seen: seen, reason: nil)])
+      #expect(desk.answer(place)?.title == "Your request was not carried out")
+      #expect(desk.answer(place)?.text.contains("has changed since it was shown") == true)
+      #expect(desk.board.state.value?.item("item-35")?.status.attention == .working)
+
+      let next = TestSource(.nothingOpen)
+      let free = await made(next)
+      await free.queue.refresh()
+      let ticket = try #require(free.listed("LIB-51"))
+      free.open(.ticket("LIB-51"))
+      free.confirm(.command(.start), about: .ticket("LIB-51"))
+      _ = try await next.inner.send(FactoryCommand(.start("LIB-51", seen: ticket)))
+      try await yes(free)
+      #expect(await next.sent.map(\.action) == [.start("LIB-51", seen: ticket)])
+      #expect(free.answer(.ticket("LIB-51"))?.text.contains("has changed since it was shown") == true)
+    }
+
+    @Test func aYesCountsOnlyForItsOwnConfirmation() async throws {
+      let source = TestSource(.everyday)
+      let desk = await made(source)
+      let decision = try await opened(desk)
+      let place = Desk.Place.approval(decision.id)
+      await source.hold(.question)
       desk.confirm(.command(.approve), about: place)
-      try await Task.sleep(for: .milliseconds(50))
+      let first = try #require(desk.confirming?.id)
+      try await Self.until { await source.isWaiting(.question) }
       desk.goBack()
       desk.confirm(.command(.approve), about: place)
-      // The first question has its answer by now. It says nothing about the second.
-      try await Task.sleep(for: .milliseconds(230))
+      let second = try #require(desk.confirming?.id)
+      // The first question gets its answer. The second is asked only then, and waits.
+      await source.release(.question, all: false)
+      try await Self.until { await source.calls[.question] == 2 }
       #expect(desk.confirming?.isPrepared == false)
-      await desk.carryOut()
+      await desk.carryOut(first)
+      await desk.carryOut(second)
+      #expect(desk.confirming?.id == second)
+      #expect(await source.sent.isEmpty)
+      await source.release(.question)
+      try await Self.until { desk.confirming?.isPrepared == true }
+      await desk.carryOut(first)
+      #expect(await source.sent.isEmpty)
+      await desk.carryOut(second)
+      #expect(await source.sent.count == 1)
+    }
+
+    @Test func aRequestHasOneQuestionAtATimeWhereverTheOwnerGoes() async throws {
+      let source = TestSource(.everyday)
+      let desk = await made(source)
+      let place = Desk.Place.approval(try await opened(desk).id)
+      await source.hold(.question)
+      desk.confirm(.command(.approve), about: place)
+      try await Self.until { await source.isWaiting(.question) }
+      desk.open(.item("item-38"))
+      _ = try await opened(desk)
+      desk.confirm(.command(.approve), about: place)
+      await turns(source)
+      await source.release(.question)
+      try await Self.until { desk.confirming?.isPrepared == true }
+      #expect(await source.calls[.question] == 2)
       #expect(await source.mostQuestionsAtOnce == 1)
     }
 
-    @Test func theConfirmationNamesWhatIsDoneAndWhere() async throws {
-      let decision = try await opened(await made(.everyday))
-      let card = try #require(decision.controller.card.state.value)
-      #expect(card.inShort.count == 3)
-      let merge = try #require(card.inShort.last)
-      for part in ["merging the pull request", "example/library-map", "main", "7be24a5a3f60", "checks have passed"] {
-        #expect(merge.contains(part))
+    @Test func theConfirmationNamesWhatIsDoneAndWhere() throws {
+      func card(_ would: [String]) -> ApprovalCard {
+        // As the real factory gives them: the target names the pull request, and the revisions are commits.
+        ApprovalCard(
+          id: "a", digest: "d", title: "", end: nil, isDecidable: true,
+          critical: .critical([.init(rule: "sign_in", reason: "It changes a login.", subjects: [], subjectCount: 0)]),
+          would: would.joined(separator: "\n"), isUntrusted: true,
+          steps: [
+            .init(
+              id: "merge", action: "merging the pull request", target: "code-host example/map#118",
+              revision: "51aa7e90",
+              commit: "7be24a5a3f60c8d2", conditions: ["all required checks have passed, head: 7be24a5a3f60"])
+          ], evidence: [], change: .none)
       }
-      #expect(card.warningsInShort.contains("Critical: It changes how somebody signs in."))
-      #expect(card.warningsInShort.contains { $0.contains("totp-check") })
+      let real = card([
+        "PUBLISH THE TICKET'S CODE OR ADDRESS. Everyone who can read the repository could then read it. It is in:",
+        "  the branch \"work/lib-7\"", "If that must not happen, reject this change. It would also:",
+        "Do these steps, each at most once:",
+        "1. Push commit 7be24a5a3f60 to the branch \"work/lib-7\" of example/map.",
+        "2. Update pull request #118 into \"main\".", "3. Merge it into \"main\" at 51aa7e90 (method: squash).",
+        "Checks before the merge: these must pass: \"unit\".", "Checks now: failed.",
+      ])
+      let said = real.inShort.joined(separator: "\n")
+      for part in ["example/map", "work/lib-7", "#118 into \"main\"", "method: squash", "must pass: \"unit\""] {
+        #expect(said.contains(part), "\(part)")
+      }
+      let warnings = real.warningsInShort
+      #expect(warnings.first == "Critical: It changes a login.")
+      for part in ["PUBLISH THE TICKET'S CODE", "work/lib-7", "Checks now: failed"] {
+        #expect(warnings.contains { $0.contains(part) }, "\(part)")
+      }
+      // A request in another form still says what it can.
+      #expect(
+        card([]).inShort == [
+          "1. merging the pull request: code-host example/map#118, 51aa7e90, commit 7be24a5a3f60, if all required checks have passed, head: 7be24a5a3f60"
+        ])
       #expect(Asking(.withdraw, canTakeBack: true).consequence.contains("only you can approve"))
     }
 
     @Test func anApprovalStaysInReachUntilACardSaysWhetherItCanBeTakenBack() async throws {
-      let source = TestSource(.everyday, pace: 0.2)
+      let source = TestSource(.everyday, pace: 0.5)
       let desk = await made(source)
       let decision = try await opened(desk)
-      let place = Desk.Place.approval(decision.summary.id)
+      let place = Desk.Place.approval(decision.id)
       await source.set { $0.isCardSilent = true }
       try await say(.approve, about: place, at: desk)
       // First the owner reads how it ended.
@@ -439,50 +564,71 @@
       #expect(await source.notes.count == 1)
       desk.understood(place)
       desk.leave()
-      try await Task.sleep(for: .milliseconds(100))
-      #expect(await source.notes.isEmpty)
+      try await Self.until { await source.notes.isEmpty }
       #expect(desk.sent.map(\.place) == [place])
       await source.set { $0.isCardSilent = false }
-      let following = Task { await desk.follow() }
-      try await Task.sleep(for: .milliseconds(300))
-      following.cancel()
+      await desk.followOnce()
       desk.open(place)
       #expect(kinds(desk.answer(place)) == [.withdraw])
       try await say(.withdraw, about: place, at: desk)
       #expect(desk.answer(place)?.title == "You took the approval back")
       desk.understood(place)
       desk.leave()
-      try await Task.sleep(for: .milliseconds(200))
-      desk.open(.item("item-38"))
-      #expect(desk.sent.isEmpty)
+      try await Self.until {
+        await desk.followOnce()
+        return desk.sent.isEmpty
+      }
+    }
+
+    @Test func anApprovalFromBeforeTheStartCanStillBeTakenBack() async throws {
+      let source = TestSource(.everyday, pace: 0.5)
+      let before = await made(source)
+      let decision = try await opened(before)
+      let place = Desk.Place.approval(decision.id)
+      try await say(.approve, about: place, at: before)
+
+      // The app ends before the owner has read it, and starts again. The factory no longer lists the request.
+      let desk = await made(source)
+      #expect(desk.board.state.value?.approvals.contains { $0.id == decision.id } == false)
+      let following = Task { await desk.follow() }
+      defer { following.cancel() }
+      try await Self.until { desk.sent.map(\.title) == ["Ask for a second factor before a change of address"] }
+      // The banner above the screens has its own OK, and it takes the note away.
+      let note = try #require(await source.notes.first)
+      #expect(await source.forget(note))
+      desk.open(place)
+      #expect(desk.answer(place)?.title == "You approved this")
+      desk.understood(place)
+      desk.leave()
+      try await Self.until { desk.decision(decision.id)?.controller.canWithdraw == true }
+      desk.open(place)
+      try await say(.withdraw, about: place, at: desk)
+      #expect(desk.answer(place)?.title == "You took the approval back")
     }
 
     @Test func aCardIsReadOnlyWhileItCanSaySomethingNew() async throws {
       for kind in [FactoryCommand.Kind.reject, .approve] {
-        let source = TestSource(.everyday, pace: 0.05)
+        let source = TestSource(.everyday, pace: 0.5)
         let desk = await made(source)
         let decision = try await opened(desk)
-        let place = Desk.Place.approval(decision.summary.id)
+        let place = Desk.Place.approval(decision.id)
         try await say(kind, about: place, kind == .reject ? "Not now" : "", at: desk)
         desk.leave()
         #expect(desk.sent.map(\.state) == [kind == .reject ? "You rejected this" : "You approved this"])
-        try await expectNoCardRead(source, desk)
+        var read = await source.calls[.approval]
+        await desk.followOnce()
+        #expect(await source.calls[.approval] == read)
         guard kind == .reject else { continue }
 
         // Read, and still opened behind the board.
         desk.open(place)
         desk.understood(place)
         desk.page = .board
-        try await Task.sleep(for: .milliseconds(200))
-        try await expectNoCardRead(source, desk)
+        try await Self.until { await source.calls[.approval] != read && !decision.controller.card.isAsking }
+        read = await source.calls[.approval]
+        await desk.followOnce()
+        #expect(await source.calls[.approval] == read)
       }
-    }
-    private func expectNoCardRead(_ source: TestSource, _ desk: Desk) async throws {
-      let before = await source.reads["approval"]
-      let following = Task { await desk.follow() }
-      try await Task.sleep(for: .milliseconds(200))
-      following.cancel()
-      #expect(await source.reads["approval"] == before)
     }
 
     @Test func aClosedPageLeavesNothingBehind() async throws {
@@ -494,7 +640,8 @@
     }
 
     @Test func anItemOffersWhatTheFactoryListsAndNothingWhenThatIsOld() async throws {
-      let desk = await made(.goesOffline, pace: 0.3)
+      let source = TestSource(.everyday)
+      let desk = await made(source)
       // What the pages say about these made-up items, not what the code works out.
       let expected: [ItemID: Set<FactoryCommand.Kind>] = [
         "item-35": [.resume, .cancel], "item-38": [.cancel], "item-40": [], "item-31": [],
@@ -505,7 +652,7 @@
       }
       desk.open(.item("item-35"))
       desk.confirm(.command(.resume), about: .item("item-35"))
-      try await Task.sleep(for: .milliseconds(3_500))
+      await source.set { $0.isOffline = true }
       await desk.board.refresh()
       #expect(desk.answer(.item("item-35")) == nil)
       desk.checkConfirmation()
@@ -532,9 +679,10 @@
       desk.open(.item("item-38"))
       try await say(.cancel, about: .item("item-38"), "No longer needed", at: desk)
       #expect(desk.answer(.item("item-38"))?.title == "The factory ends this item")
-      try await Task.sleep(for: .milliseconds(300))
-      await desk.board.refresh()
-      #expect(desk.board.state.value?.item("item-38")?.status.attention == .cancelled)
+      try await Self.until {
+        await desk.board.refresh()
+        return desk.board.state.value?.item("item-38")?.status.attention == .cancelled
+      }
     }
 
     @Test func aStartedTicketKeepsItsPage() async throws {
@@ -557,9 +705,8 @@
       desk.leave()
       #expect(desk.sent.map(\.tone) == [.attention])
       let following = Task { await desk.follow() }
-      try await Task.sleep(for: .milliseconds(1_800))
+      try await Self.until { desk.sent.map(\.state) == ["The factory ends this item"] }
       following.cancel()
-      #expect(desk.sent.map(\.state) == ["The factory ends this item"])
 
       let source = TestSource(.everyday, isDeaf: true)
       let deaf = await made(source)
@@ -586,16 +733,16 @@
       let source = TestSource(.everyday)
       let desk = await made(source)
       await desk.queue.refresh()
-      func reads(at place: Desk.Place) async -> Set<String> {
+      func reads(at place: Desk.Place) async -> Set<TestSource.Call> {
         desk.open(place)
-        let before = await source.reads
+        let before = await source.calls
         await desk.refresh()
-        let after = await source.reads
+        let after = await source.calls
         return Set(after.filter { $1 > before[$0] ?? 0 }.keys)
       }
-      #expect(await reads(at: .approval("approval-41")) == ["approval", "detail"])
-      #expect(await reads(at: .item("item-38")) == ["detail"])
-      #expect(await reads(at: .ticket("LIB-51")) == ["queue"])
+      #expect(await reads(at: .approval("approval-41")) == [.board, .approval, .detail])
+      #expect(await reads(at: .item("item-38")) == [.board, .detail])
+      #expect(await reads(at: .ticket("LIB-51")) == [.board, .queue])
     }
 
     @Test func whoeverHasGoneElsewhereIsNotTakenBack() async throws {
@@ -603,53 +750,88 @@
       let desk = await made(source)
       let decision = try await opened(desk)
       await source.set { $0.newDigest = "changed" }
+      await source.hold(.board)
       let opening = Task { await desk.openAnew(decision) }
-      await Task.yield()
+      try await Self.until { await source.isWaiting(.board) }
       desk.open(.item("item-38"))
+      await source.release(.board)
       await opening.value
       #expect(desk.place == .item("item-38"))
-      desk.open(.approval(decision.summary.id))
-      #expect(desk.decision(decision.summary.id)?.summary.digest == "changed")
+      desk.open(.approval(decision.id))
+      #expect(desk.decision(decision.id)?.controller.digest == "changed")
     }
 
     // MARK: Keys
 
-    /// Presses keys in a window that is never on the screen. The keyboard of this Mac is not touched.
     private static let down = "\u{F701}"
+    /// What the desk says at one moment. A view that has it has been drawn with all of it.
+    private struct Moment: Equatable {
+      let page: Desk.Page
+      let place: Desk.Place?
+      let confirming: FactoryMacScreens.Confirmation?
+      let answer: Answer?
+      init(_ desk: Desk) {
+        (page, place, confirming) = (desk.page, desk.place, desk.confirming)
+        answer = desk.place.flatMap(desk.answer)
+      }
+    }
+    @MainActor private final class Drawn { var last: Moment? }
+    private struct Watched: View {
+      let desk: Desk
+      let drawn: Drawn
+      var body: some View {
+        DeskView(desk: desk).onChange(of: Moment(desk), initial: true) { drawn.last = $1 }
+      }
+    }
+    /// Presses keys in a window that is never on the screen. The keyboard of this Mac is not touched.
     private struct Keys {
       let window: NSWindow
-      init(_ desk: Desk) async throws { try await self.init(DeskView(desk: desk)) }
-      init(_ view: some View) async throws {
-        window = NSWindow(
-          contentRect: CGRect(x: 0, y: 0, width: 1_180, height: 900), styleMask: [.titled], backing: .buffered,
-          defer: false)
-        window.isReleasedWhenClosed = false
-        window.contentView = NSHostingView(rootView: view.factoryTheme(.solarizedDark))
-        window.layoutIfNeeded()
-        try await Task.sleep(for: .milliseconds(300))
+      private var isDrawn: () -> Bool = { true }
+      init(_ desk: Desk, _ text: DynamicTypeSize = .large, size: CGSize = CGSize(width: 1_180, height: 900))
+        async throws
+      {
+        let drawn = Drawn()
+        try await self.init(Watched(desk: desk, drawn: drawn).environment(\.dynamicTypeSize, text), size: size)
+        isDrawn = { drawn.last == Moment(desk) }
       }
-      @discardableResult
-      func press(_ key: String, _ modifiers: NSEvent.ModifierFlags = []) async throws -> Bool {
+      init(_ view: some View, size: CGSize = CGSize(width: 1_180, height: 900)) async throws {
+        window = NSWindow(
+          contentRect: CGRect(origin: .zero, size: size), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let host = NSHostingView(rootView: view.factoryTheme(.solarizedDark))
+        host.sizingOptions = [.minSize]
+        window.contentView = host
+        window.setContentSize(size)
+        window.layoutIfNeeded()
+      }
+      /// Presses once, when all that the desk says is drawn. False when nothing takes the key.
+      func tryKey(_ key: String, _ modifiers: NSEvent.ModifierFlags = []) async throws -> Bool {
+        try await Screens.until { isDrawn() }
         let event = try #require(
           NSEvent.keyEvent(
             with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0, windowNumber: window.windowNumber,
             context: nil, characters: key, charactersIgnoringModifiers: key, isARepeat: false,
             keyCode: key == "\r" ? 36 : key == "\u{1b}" ? 53 : key == Screens.down ? 125 : 0))
-        let isTaken = window.performKeyEquivalent(with: event)
-        try await Task.sleep(for: .milliseconds(200))
-        return isTaken
+        return window.performKeyEquivalent(with: event)
       }
-    }
-
-    private func fields(_ view: NSView?) -> [NSTextField] {
-      guard let view else { return [] }
-      return ((view as? NSTextField).map { $0.isEditable ? [$0] : [] } ?? []) + view.subviews.flatMap(fields)
-    }
-    private func type(_ text: String, into field: NSTextField, of keys: Keys) async throws {
-      #expect(keys.window.makeFirstResponder(field))
-      let editor = try #require(field.currentEditor() as? NSTextView)
-      editor.insertText(text, replacementRange: editor.selectedRange())
-      try await Task.sleep(for: .milliseconds(100))
+      /// Presses until something takes it, which happens once.
+      func press(
+        _ key: String, _ modifiers: NSEvent.ModifierFlags = [], _ location: SourceLocation = #_sourceLocation
+      ) async throws {
+        try await Screens.until(location) { try await tryKey(key, modifiers) }
+      }
+      var fields: [NSTextField] { Self.fields(window.contentView) }
+      private static func fields(_ view: NSView?) -> [NSTextField] {
+        guard let view else { return [] }
+        return ((view as? NSTextField).map { $0.isEditable ? [$0] : [] } ?? []) + view.subviews.flatMap(fields)
+      }
+      func type(_ text: String, into index: Int = 0) async throws {
+        try await Screens.until { fields.count > index }
+        let field = fields[index]
+        #expect(window.makeFirstResponder(field))
+        let editor = try #require(field.currentEditor() as? NSTextView)
+        editor.insertText(text, replacementRange: editor.selectedRange())
+      }
     }
 
     @Test func eachCommandNeedsASecondKeyAndEscapeSendsNothing() async throws {
@@ -660,24 +842,23 @@
         (.everyday, .item("item-38"), "e", "The factory ends this item"),
         (.nothingOpen, .ticket("LIB-51"), "s", "The factory has taken this ticket"),
       ]
-      let (work, free) = (TestSource(.everyday, pace: 0.3), TestSource(.nothingOpen, pace: 0.3))
+      let (work, free) = (TestSource(.everyday, pace: 0.5), TestSource(.nothingOpen, pace: 0.5))
       let desks = [Scenario.everyday: (work, await made(work)), .nothingOpen: (free, await made(free))]
       for (scenario, place, key, end) in steps {
         let (source, desk) = try #require(desks[scenario])
         await desk.queue.refresh()
         desk.open(place)
         let keys = try await Keys(desk)
-        try await Task.sleep(for: .milliseconds(200))
         let count = await source.sent.count
-        #expect(try await keys.press(key, [.command, .shift]), "\(key)")
-        try await keys.press("\u{1b}")
-        #expect(await source.sent.count == count, "\(key)")
-        #expect(desk.place == place)
         try await keys.press(key, [.command, .shift])
-        try await Task.sleep(for: .milliseconds(400))
+        #expect(desk.confirming != nil)
+        try await keys.press("\u{1b}")
+        #expect(desk.confirming == nil && desk.place == place, "\(key)")
+        #expect(await source.sent.count == count, "\(key)")
+        try await keys.press(key, [.command, .shift])
         try await keys.press("\r", .command)
+        try await Self.until { desk.answer(place)?.title == end }
         #expect(await source.sent.count == count + 1, "\(key)")
-        #expect(desk.answer(place)?.title == end)
         try await keys.press("\r")
         #expect(desk.command(place)?.state == .ready, "\(key)")
         keys.window.close()
@@ -687,20 +868,19 @@
     @Test func aRejectionNeedsAReasonAndIsSentWithTheKeys() async throws {
       let source = TestSource(.everyday)
       let desk = await made(source)
-      let place = Desk.Place.approval(try await opened(desk).summary.id)
+      let place = Desk.Place.approval(try await opened(desk).id)
       let keys = try await Keys(desk)
-      #expect(try await keys.press("j", [.command, .shift]))
+      try await keys.press("j", [.command, .shift])
+      try await Self.until { keys.fields.count == 1 }
+      #expect(try await !keys.tryKey("\r", .command))
+      try await keys.type("Not like this")
       try await keys.press("\r", .command)
-      #expect(await source.sent.isEmpty)
-      let reasonField = try #require(fields(keys.window.contentView).first)
-      try await type("Not like this", into: reasonField, of: keys)
-      try await keys.press("\r", .command)
+      try await Self.until { desk.answer(place)?.title == "You rejected this" }
       guard case .reject(_, _, let reason) = await source.sent.first?.action else {
         Issue.record("nothing was rejected")
         return
       }
       #expect(reason == "Not like this")
-      #expect(desk.answer(place)?.title == "You rejected this")
       try await keys.press("\r")
       try await keys.press("\u{1b}")
       #expect(desk.place == nil)
@@ -712,19 +892,45 @@
       desk.open(.item("item-38"))
       try await say(.cancel, about: .item("item-38"), at: desk)
       let keys = try await Keys(desk)
-      #expect(try await keys.press("k", [.command, .shift]))
+      try await keys.press("k", [.command, .shift])
+      #expect(desk.confirming?.what == .giveUp)
       #expect(await source.notes.count == 1)
       try await keys.press("\r", .command)
-      #expect(await source.notes.isEmpty)
+      try await Self.until { await source.notes.isEmpty }
     }
 
-    @Test func theCodeIsNotShown() async throws {
-      let desk = await made(.code)
-      _ = try await opened(desk)
-      let keys = try await Keys(desk)
-      try await keys.press("a", [.command, .shift])
-      try await Task.sleep(for: .milliseconds(200))
-      #expect(fields(keys.window.contentView).map { $0 is NSSecureTextField } == [true])
+    /// The smallest window with the largest words. The queue at the side has no room there.
+    private static let (smallest, largest) = (CGSize(width: 760, height: 520), DynamicTypeSize.accessibility5)
+
+    @Test func escapeLeavesAPageOnWhichNothingCanBeSent() async throws {
+      let desk = await made(TestSource(.everyday))
+      await desk.queue.refresh()
+      for place in [Desk.Place.item("item-30"), .ticket("LIB-51"), .ticket("LIB-45")] {
+        desk.open(place)
+        #expect(desk.answer(place) == nil)
+        let keys = try await Keys(desk, Self.largest, size: Self.smallest)
+        try await keys.press("\u{1b}")
+        #expect(desk.place == nil)
+        keys.window.close()
+      }
+    }
+
+    @Test func theCodeIsNotShownAndItsFieldAlwaysIs() async throws {
+      for (text, size) in [(DynamicTypeSize.large, CGSize(width: 1_180, height: 900)), (Self.largest, Self.smallest)] {
+        let desk = await made(TestSource(.code))
+        _ = try await opened(desk)
+        let keys = try await Keys(desk, text, size: size)
+        try await keys.press("a", [.command, .shift])
+        try await Self.until { keys.fields.count == 1 }
+        keys.window.layoutIfNeeded()
+        let field = keys.fields[0]
+        #expect(field is NSSecureTextField)
+        let content = try #require(keys.window.contentView)
+        #expect(content.bounds.contains(field.convert(field.bounds, to: content)))
+        // What scrolls can be out of sight.
+        #expect(field.enclosingScrollView == nil)
+        keys.window.close()
+      }
     }
 
     @Test func aTicketIsReachedAndOpenedWithTheKeysAlone() async throws {
@@ -751,18 +957,16 @@
       let running = Task { await session.run() }
       defer { running.cancel() }
       let keys = try await Keys(FactoryGate(session) { _ in Text("In") })
-      let found = fields(keys.window.contentView)
-      try #require(found.count == 2)
-      try await type("http://127.0.0.1:9", into: found[0], of: keys)
-      try await type("made-up", into: found[1], of: keys)
-      #expect(try await keys.press("\r"))
-      try await Task.sleep(for: .milliseconds(500))
-      guard case .signedOut(let problem?) = session.state else {
-        Issue.record("\(session.state)")
-        return
+      try await keys.type("http://127.0.0.1:9", into: 0)
+      try await keys.type("made-up", into: 1)
+      try await keys.press("\r")
+      var problem: FactorySession.SignInProblem?
+      try await Self.until {
+        if case .signedOut(let found?) = session.state { problem = found }
+        return problem != nil
       }
       #expect(problem == .source(.offline))
-      #expect(!problem.text.contains("keeps trying"))
+      #expect(problem?.text.contains("keeps trying") == false)
     }
   }
 

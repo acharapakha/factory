@@ -61,7 +61,7 @@
         desk.confirm(.command(kind), about: place)
         try await save(DeskView(desk: desk), "confirm-\(name)", theme, text, CGSize(width: 1_180, height: 900))
         guard text == .large else { continue }
-        await desk.carryOut(kind == .approve ? "123456" : "No longer needed")
+        await desk.carryOut(try #require(desk.confirming?.id), kind == .approve ? "123456" : "No longer needed")
         try await save(DeskView(desk: desk), "after-\(name)", theme, text, CGSize(width: 1_180, height: 900))
       }
     }
@@ -72,7 +72,7 @@
       await desk.board.refresh()
       desk.open(.item("item-38"))
       desk.confirm(.command(.cancel), about: .item("item-38"))
-      await desk.carryOut()
+      await desk.carryOut(try #require(desk.confirming?.id))
       desk.confirm(.giveUp, about: .item("item-38"))
       try await save(
         DeskView(desk: desk), "confirm-giveUp-\(theme.id)", theme, .large, CGSize(width: 1_180, height: 900))
@@ -82,7 +82,7 @@
       for _ in 0..<300 where kind == .approve && desk.confirming?.isPrepared != true {
         try await Task.sleep(for: .milliseconds(10))
       }
-      await desk.carryOut()
+      await desk.carryOut(try #require(desk.confirming?.id))
     }
 
     /// The pages before the screens, with a login store and settings that end with the test.
