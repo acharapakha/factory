@@ -124,7 +124,7 @@ test("the version has to fit what changed since the last release", (t) => {
   const state = { type: "string", enum: ["open", "shut"], properties: {} };
   const http = {
     paths: { "/v1/work": {} },
-    components: { State: state, One: { oneOf: [{ $ref: "A" }, { $ref: "B" }] } },
+    components: { State: state, One: { oneOf: [{ $ref: "A" }, { $ref: "B", deprecated: true }] } },
   };
   const components = (changes: object) => ({ http: { components: { ...http.components, ...changes } } });
   const make = (name: string, version: string, changes: { words?: object; http?: object; example?: string } = {}) => {
@@ -152,7 +152,7 @@ test("the version has to fit what changed since the last release", (t) => {
   // Explanations and the order of a list change nothing for a client.
   const explained = { ...state, description: "The state", $comment: "Draft", examples: ["open"] };
   check("1.9.1", components({ State: explained }))();
-  check("1.9.1", components({ One: { oneOf: [{ $ref: "B" }, { $ref: "A" }] } }))();
+  check("1.9.1", components({ One: { oneOf: [{ deprecated: true, $ref: "B" }, { $ref: "A" }] } }))();
 
   const additions = [
     { words: { status: { ...words.status, open: "Open" } } },
@@ -161,7 +161,7 @@ test("the version has to fit what changed since the last release", (t) => {
     components({ State: { ...state, enum: ["open", "shut", "new"] } }),
     components({ State: { ...state, enum: [null, "open"] } }),
     components({ State: { ...state, type: ["string", "null"] } }),
-    components({ One: { oneOf: [{ $ref: "A" }, { $ref: "C" }] } }),
+    components({ One: { oneOf: [{ $ref: "A" }, { $ref: "C", deprecated: true }] } }),
     // A field with the name of an explanation is a field.
     components({ State: { ...state, properties: { description: { type: "string" } } } }),
   ];
@@ -169,7 +169,7 @@ test("the version has to fit what changed since the last release", (t) => {
     assert.throws(check("1.9.1", change), /New since the release 1\.9\.0: .*1\.10\.0/);
     check("1.10.0", change)();
   }
-  for (const status of [{}, null, { done: "Done" }]) {
+  for (const status of [{}, null, { done: null }, { done: "Done" }]) {
     assert.throws(check("1.10.0", { words: { status } }), /words\.status.* is lost .*new major/);
     check("2.0.0", { words: { status } })();
   }
