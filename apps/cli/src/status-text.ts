@@ -5,7 +5,7 @@ import type { Returns } from "./send-back.ts";
 import { isMerged, minute, type Progress, type Reason, statusSentence, type Work } from "./status-sentence.ts";
 import { span, usageLines } from "./usage-text.ts";
 
-export type { Progress, Reason, Work };
+export { type Progress, type Reason, statusSentence, type Work };
 export type Usage = Awaited<ReturnType<Client["getSpend"]>>;
 /** An approval that an item waits for, and since when. */
 export interface OpenApproval {

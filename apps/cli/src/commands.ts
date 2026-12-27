@@ -1,5 +1,6 @@
+import { readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { ApiError, type CallOptions, createClient } from "@acharapakha/factory-contracts/sdk";
 import type { Outcome, Verb } from "./index.ts";
 import { InputCancelled, NoTerminal } from "./input-errors.ts";
@@ -38,14 +39,35 @@ class Refusal extends Error {
   }
 }
 
+/** The login in a file of its own. It wins over FACTORY_TOKEN, so an agent in the owner's terminal keeps its own login. */
+function tokenIn(file: string): string {
+  try {
+    const stat = statSync(file);
+    if (stat.isFile() && stat.uid === process.getuid?.() && (stat.mode & 0o077) === 0 && stat.size <= 4096)
+      return readFileSync(file, "utf8").trim();
+  } catch {
+    // Said below, without the path.
+  }
+  throw new Refusal("unauthenticated");
+}
+
 export function environmentBinding(): Binding {
-  const { FACTORY_API_URL, FACTORY_STATE_DIR, FACTORY_TOKEN } = process.env;
+  const { FACTORY_API_URL, FACTORY_STATE_DIR, FACTORY_TOKEN_FILE: file } = process.env;
   // "localhost:8090" parses, with "localhost:" as its protocol.
   if (!FACTORY_API_URL || !["http:", "https:"].includes(URL.parse(FACTORY_API_URL)?.protocol ?? "")) {
     throw new Refusal("client_unconfigured");
   }
-  if (!FACTORY_TOKEN?.trim()) throw new Refusal("unauthenticated");
-  return { baseUrl: FACTORY_API_URL, token: FACTORY_TOKEN, stateDir: FACTORY_STATE_DIR || join(homedir(), ".factory") };
+  const token = file ? tokenIn(file) : process.env.FACTORY_TOKEN;
+  if (!token?.trim()) throw new Refusal("unauthenticated");
+  // Commands of two logins don't share a folder.
+  const stateDir = FACTORY_STATE_DIR || (file ? `${resolve(file)}.state` : join(homedir(), ".factory"));
+  return { baseUrl: FACTORY_API_URL, token, stateDir };
+}
+
+/** For a program that an agent's app starts: it inherits the owner's environment, so FACTORY_TOKEN never counts. */
+export function agentBinding(): Binding {
+  if (!process.env.FACTORY_TOKEN_FILE) throw new Refusal("agent_login_missing");
+  return environmentBinding();
 }
 
 function supportsPublicV1(versions: Versions): boolean {
@@ -136,15 +158,20 @@ export function createCommands(binding: () => Binding, { requestMs = 30_000, dis
     return { client, store: receiptStore(stateDir, base) };
   }
 
+  async function choices(client: ReturnType<typeof context>["client"]) {
+    const discovery = client();
+    if (!supportsPublicV1(await discovery.getVersions(request))) throw new Refusal("unsupported_version");
+    const { authorizedChoices, versions } = await discovery.getCapabilities(request);
+    if (!supportsPublicV1(versions)) throw new Refusal("unsupported_version");
+    return authorizedChoices;
+  }
+
   async function discover(
     client: ReturnType<typeof context>["client"],
     project: string | undefined,
     operations: readonly string[],
   ) {
-    const discovery = client();
-    if (!supportsPublicV1(await discovery.getVersions(request))) throw new Refusal("unsupported_version");
-    const { authorizedChoices, versions } = await discovery.getCapabilities(request);
-    if (!supportsPublicV1(versions)) throw new Refusal("unsupported_version");
+    const authorizedChoices = await choices(client);
     if (project === undefined && authorizedChoices.length > 1) throw new Refusal("project_required", authorizedChoices);
     const selected =
       project === undefined ? authorizedChoices[0] : authorizedChoices.find((choice) => choice === project);
@@ -169,6 +196,22 @@ export function createCommands(binding: () => Binding, { requestMs = 30_000, dis
   }
 
   return {
+    /** The projects that this login opens. */
+    async projects(): Promise<Outcome> {
+      try {
+        const { client } = context();
+        const projects = await Promise.all(
+          (await choices(client)).map(async (id) => {
+            const { projectId, name } = await client(id).getProjectCapabilities(request);
+            return { projectId, name };
+          }),
+        );
+        const text = projects.map(({ projectId, name }) => `${projectId}  ${JSON.stringify(name)}`);
+        return { status: "ok", data: { projects }, text: text.join("\n") || "This login opens no project." };
+      } catch (error) {
+        return knownFailure(error) ?? unreachable(error) ?? { status: "refused", code: "request_failed" };
+      }
+    },
     async read(
       project: string | undefined,
       operations: readonly string[],

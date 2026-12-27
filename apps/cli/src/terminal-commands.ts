@@ -5,7 +5,7 @@ import type { Client, createCommands } from "./commands.ts";
 import { criticalOf, criticalRefusal } from "./critical.ts";
 import { diffVerb, READ_CHANGE } from "./diff-verb.ts";
 import type { Outcome, Verb } from "./index.ts";
-import { startVerb } from "./intake.ts";
+import { startVerb, ticketVerb } from "./intake.ts";
 import { listVerb } from "./list-verb.ts";
 import { itemOfApproval, openApprovals } from "./open-approvals.ts";
 import { commandLine, missingWorkflowCommand, PROGRAM } from "./program.ts";
@@ -14,7 +14,7 @@ import { directionVerb, resultVerb } from "./result.ts";
 import type { Review } from "./review-text.ts";
 import { returnsOf, sendBackVerb } from "./send-back.ts";
 import { statusCosts } from "./spend-text.ts";
-import { type Progress, type Reason, type Usage, workText } from "./status-text.ts";
+import { type Progress, type Reason, statusSentence, type Usage, workText } from "./status-text.ts";
 import { stepsVerb, stepText } from "./steps.ts";
 import { steerVerb, talkVerb } from "./talk.ts";
 import { withdrawVerb } from "./withdraw.ts";
@@ -318,7 +318,7 @@ function readStatus(
   commands: Commands,
   project: string | undefined,
   id: string,
-  { json = false, showCosts = false } = {},
+  { showCosts = false } = {},
 ): Promise<Outcome> {
   return commands.read(project, ["GetWorkStatus"], async (scope, call) => {
     const { client, operations } = scope;
@@ -358,7 +358,6 @@ function readStatus(
     );
     let step: string | undefined;
     if (
-      !json &&
       work.status === "received" &&
       operations.includes("ListHumanSteps") &&
       operations.includes("GetHumanStepDetails")
@@ -391,9 +390,14 @@ function readStatus(
       ({ approvalId, title, canTakeBack }) =>
         `Approved: ${approvalId} ${JSON.stringify(title)}${canTakeBack ? `. Take it back with: ${commandLine(project, "withdraw", approvalId)}` : ""}`,
     );
+    const openQuestion = talk === null ? null : question !== undefined;
+    const facts = { work, reason, progress, openQuestion, step, openApprovals: approvals?.length ?? null };
+    const { now, next } = statusSentence(facts, Date.now());
     return {
       status: "ok",
       data: {
+        now,
+        next,
         ...work,
         ...reason,
         ...progress,
@@ -407,7 +411,7 @@ function readStatus(
       text: [
         workText({
           work,
-          openQuestion: talk === null ? null : question !== undefined,
+          openQuestion,
           step,
           reason,
           progress,
@@ -486,6 +490,7 @@ function cancelVerb(commands: Commands): Verb {
 
 export function terminalVerbs(commands: Commands): readonly Verb[] {
   return [
+    ticketVerb(commands),
     startVerb(commands),
     listVerb(commands),
     stepsVerb(commands),
@@ -496,8 +501,7 @@ export function terminalVerbs(commands: Commands): readonly Verb[] {
         const [id] = args;
         if (args.length !== 1 || id === undefined || !ID.test(id))
           return { status: "usage", message: `use ${PROGRAM} status <item>` };
-        const json = options.json === true;
-        return readStatus(commands, project, id, { json, showCosts: !json });
+        return readStatus(commands, project, id, { showCosts: options.json !== true });
       },
     },
     talkVerb(commands),

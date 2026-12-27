@@ -12,6 +12,10 @@ const MESSAGES = new Map<string, string>([
   ["stale_revision", "The target revision has changed."],
   ["attempt_superseded", "A later attempt superseded this one."],
   ["access_denied", "The requested resource is unavailable to this login."],
+  [
+    "agent_login_missing",
+    "Set FACTORY_TOKEN_FILE to the file with the agent's own login. FACTORY_TOKEN is not used here, because it can be the owner's. The owner makes the file as deploy/local/README.md says under \"Let an agent use the factory\".",
+  ],
   ["project_required", "Choose a project with --project."],
   ["unroutable", "The request has no eligible route."],
   ["client_too_old", "Upgrade the client to continue."],
@@ -104,6 +108,20 @@ const MESSAGES = new Map<string, string>([
   ["request_failed", "The API request failed."],
 ]);
 
+/** With a login from a file it is an agent that reads this. It must not be told to make itself a login. */
+const FOR_AGENTS = new Map<string, string>([
+  [
+    "unauthenticated",
+    "The file in FACTORY_TOKEN_FILE holds no valid login. It is missing, others can read it, or the login is more than 30 days old, revoked or replaced. Ask the owner for a new one.",
+  ],
+  [
+    "access_denied",
+    "This login may not do that, or there is no such thing. A program's own login can't start tickets or read them, the queue or status yet. It reads only approvals and their changes, and only where the owner lets programs approve. Don't try again: ask the owner.",
+  ],
+]);
+
 export function refusalMessage(code: string): string {
+  const own = process.env.FACTORY_TOKEN_FILE ? FOR_AGENTS.get(code) : undefined;
+  if (own) return own;
   return MESSAGES.get(code) ?? "The request was refused.";
 }

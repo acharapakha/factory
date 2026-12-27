@@ -20,6 +20,25 @@ function lines({ projectId, key, answer }: Preview): string[] {
   ];
 }
 
+/** Shows a ticket as a start would use it. The digest at its end is what `start --seen` takes. */
+export function ticketVerb(commands: ReturnType<typeof createCommands>): Verb {
+  return {
+    name: "ticket",
+    summary: "Read <ticket> as the factory would start it, with the digest for start --seen.",
+    async run({ args, project }) {
+      const [key] = args;
+      if (args.length !== 1 || !key || !ID.test(key))
+        return { status: "usage", message: `use ${PROGRAM} ticket <ticket>` };
+      return commands.read(project, ["GetTicket"], async ({ client }, call) => {
+        const preview = await client.getTicket(key, call);
+        if (preview.answer.variant === "refusal")
+          return { status: "refused", code: preview.answer.reason, ticketPreview: true };
+        return { status: "ok", data: preview, text: lines(preview).join("\n") };
+      });
+    },
+  };
+}
+
 export function startVerb(commands: ReturnType<typeof createCommands>): Verb {
   return {
     name: "start",
