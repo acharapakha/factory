@@ -23,7 +23,7 @@ import { dirname, isAbsolute, join, relative } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { deviceLogins } from "../../packages/connectors/client-auth-file/src/index.ts";
 import { fileSecretStore } from "../../packages/connectors/secrets-file/src/index.ts";
-import { githubRepository, machineDefaults } from "../../packages/features/projects/src/api/index.ts";
+import { machineDefaults } from "../../packages/features/projects/src/api/index.ts";
 import { readProfiles, type WorkerProfiles } from "../../packages/features/projects/src/profiles.ts";
 import { mapping, readProjectYaml } from "../../packages/features/projects/src/project-yaml.ts";
 import { criticalPathsOf, passthroughOf } from "../../packages/features/projects/src/switches.ts";
@@ -292,6 +292,18 @@ function programs(
       cwd,
       env: { ...plain, ...database, FACTORY_LOGIN_ROOT: logins, FACTORY_TOKEN: token },
     } satisfies Program,
+    abandon: (projectId: string): Program => ({
+      name: "project abandon",
+      command: [node, "apps/api/src/main.ts", "project", "abandon", projectId],
+      cwd,
+      env: {
+        ...plain,
+        ...database,
+        FACTORY_INSTANCE_ID: INSTANCE_ID,
+        FACTORY_LOGIN_ROOT: logins,
+        FACTORY_TOKEN: token,
+      },
+    }),
     close: (projects: readonly Project[]): Program => ({
       name: "close admission",
       command: [node, "deploy/local/close.ts"],
@@ -821,10 +833,12 @@ const installed = (env: NodeJS.ProcessEnv, name: string) =>
     .map((folder) => join(folder, name))
     .find((path) => isAbsolute(path) && existsSync(path));
 
+/** What no other project may work on too. */
+export type Claims = { readonly repositories: readonly string[]; readonly teams: readonly string[] };
+
 export interface LocalProject extends Project {
   readonly label: string;
-  /** On GitHub, as owner/name. */
-  readonly repositories: readonly string[];
+  readonly claims: Claims;
   readonly allowedHosts: readonly string[];
   checkFile(): void;
 }
@@ -858,11 +872,7 @@ async function readLocal(at: Places, env: NodeJS.ProcessEnv, draft?: { file: str
         model,
         profiles: { [profileId]: _, ...extraProfiles },
       } = project;
-      const repositories = project.configuration.repos.flatMap((entry) => {
-        const { repo } = githubRepository(entry) ?? {};
-        return repo ? [`${repo.owner}/${repo.name}`] : [];
-      });
-      return { ...launch, projectId, profileId, ...model, extraProfiles, repositories };
+      return { ...launch, projectId, profileId, ...model, extraProfiles };
     }),
   };
 }

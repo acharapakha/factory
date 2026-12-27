@@ -23,6 +23,7 @@ import {
   readState,
   requestKey,
   requestPaths,
+  stateFor,
   store,
 } from "./project-requests.ts";
 import type { ProjectReadiness, Publication } from "./readiness.ts";
@@ -43,7 +44,7 @@ function entryAt(folder: string, key: string): Entry | undefined {
   const request = readRequest(paths.request);
   if (!request) return undefined;
   try {
-    return { request, state: readState(paths.state) };
+    return { request, state: stateFor(request, readState(paths.state)) };
   } catch {
     // The launcher's log names the file.
     return { request, state: undefined };

@@ -4,7 +4,16 @@ import assert from "node:assert/strict";
 import { type ChildProcess, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { suite, type TestContext, test } from "node:test";
 import { setTimeout as pause } from "node:timers/promises";
@@ -45,6 +54,7 @@ const binding = (name: string) =>
 const api = `${helpers}
   const [, , command, verb, request, , projectId] = process.argv;
   const rows = () => JSON.parse(readFileSync("rows", "utf8"));
+  const store = (row) => writeFileSync("rows", JSON.stringify([...rows().filter((r) => r.projectId !== row.projectId), row]));
   if (command === "login") console.log(verb === "list" ? "[]" : "token");
   else if (verb === "inventory") {
     console.log(JSON.stringify({ projects: rows() }));
@@ -64,14 +74,18 @@ const api = `${helpers}
         skippedPaths: [] }));
       if (once("crash-find")) kill();
     }
+  } else if (verb === "abandon") {
+    store({ ...rows().find((r) => r.projectId === request), lifecycle: "provisioning_failed", step: "access", unused: true });
   } else if (verb === "setup" && added) {
     appendFileSync("setups", env.FACTORY_PROJECTS + "\\n");
     writeFileSync("setup-pid", String(process.pid));
     while (existsSync("slow-setup")) await new Promise((done) => setTimeout(done, 20));
     const failed = existsSync("fail-setup");
-    const row = { projectId: env.FACTORY_PROJECTS, lifecycle: failed ? "provisioning_failed" : "active",
-      ...(failed && { step: "repository_copy" }) };
-    writeFileSync("rows", JSON.stringify([...rows().filter((r) => r.projectId !== row.projectId), row]));
+    const text = readFileSync(request, "utf8");
+    const claims = { repositories: ["github.com/octo/" + /externalRepoId: octo:(\\w+)/.exec(text)[1]],
+      teams: [JSON.stringify(["org", /allowedTeamIds: \\[(\\w+)/.exec(text)[1]])] };
+    const lifecycle = failed ? "provisioning_failed" : existsSync("unfinished-setup") ? "provisioning" : "active";
+    store({ projectId: env.FACTORY_PROJECTS, claims, lifecycle, ...(failed && { step: "repository_copy", unused: true }) });
     if (once("crash-setup")) kill();
     // The activation is what counts, not how the program ends after it.
     if (failed || existsSync("late-failure")) process.exit(1);
@@ -160,7 +174,8 @@ async function factory(t: TestContext) {
     rmSync(folder, { recursive: true });
   };
   draft();
-  putJson("rows", [{ projectId: PROJECT, lifecycle: "active" }]);
+  const claims = (n: number) => ({ repositories: [`github.com/octo/repo${n}`], teams: [`["org","team${n}"]`] });
+  putJson("rows", [{ projectId: PROJECT, lifecycle: "active", claims: claims(1) }]);
   put("conditions.mjs", conditions);
   put("apps/api/src/main.ts", api);
   put("apps/worker/src/main.ts", program("Worker"));
@@ -244,9 +259,9 @@ done`;
     };
   };
   /** As the owner's terminal asks. */
-  async function ask(name = "docs") {
+  async function ask(name = "docs", linearTeam = "Docs") {
     const requestId = randomUUID();
-    await client.requestProject({ requestId, repository: "octo/repo2", linearTeam: "Docs", name });
+    await client.requestProject({ requestId, repository: "octo/repo2", linearTeam, name });
     return progress({ instanceId: instanceId ?? "", principalScopeId: "owner", requestId });
   }
   /** As a chat of the owner asks. */
@@ -274,9 +289,26 @@ done`;
     return progress(request);
   }
   const files = () => (existsSync(join(at.home, "projects")) ? readdirSync(join(at.home, "projects")) : []);
-  const stored = () => (home.read("rows") as { projectId: string }[]).map(({ projectId }) => projectId);
+  const rows = () => home.read("rows") as { projectId: string; lifecycle: string }[];
+  const stored = () => rows().map(({ projectId }) => projectId);
   const remove = (name: string) => rmSync(join(root, name));
-  return { ...home, draft, lines, readiness, clean, launch, client, ask, askInChat, leave, files, stored, remove };
+  return {
+    ...home,
+    claims,
+    draft,
+    lines,
+    readiness,
+    clean,
+    launch,
+    client,
+    ask,
+    askInChat,
+    leave,
+    files,
+    rows,
+    stored,
+    remove,
+  };
 }
 
 const running = (started: readonly string[]) => {
@@ -317,7 +349,12 @@ suite("projects that are asked for later", { concurrency: 4 }, () => {
       ],
     );
     const again = await (await ask("again")).to("refused", up.text);
-    assert.deepEqual(again.problem, { step: "checking", code: "repository_in_use", subject: "docs" });
+    assert.deepEqual(again.problem, {
+      step: "checking",
+      code: "repository_in_use",
+      subject: "docs",
+      subjectId: projectId,
+    });
     assert.notEqual(again.projectId, projectId);
     assert.deepEqual(readiness().ready, [PROJECT, projectId]);
     await up.stop();
@@ -387,7 +424,7 @@ suite("projects that are asked for later", { concurrency: 4 }, () => {
     remove("not-found");
     await refused("name_in_use", { subject: "factory" }, "factory");
     draft((text) => text.replace("team2", "team1"));
-    await refused("team_in_use", { subject: "factory" });
+    await refused("team_in_use", { subject: "factory", subjectId: PROJECT });
     draft((text) => text.replace("passthrough: false", "passthrough: true"));
     await refused("passthrough_on");
     draft();
@@ -409,7 +446,8 @@ suite("projects that are asked for later", { concurrency: 4 }, () => {
 
     remove("fail-setup");
     const { projectId } = await (await ask()).to("ready", up.text);
-    assert.equal(projectId, failed.projectId, "the second try made a second project");
+    // What failed was never active and has no work. It stays behind and stands in nobody's way.
+    assert.deepEqual(stored(), [PROJECT, failed.projectId, projectId]);
     await up.stop();
   });
 
@@ -446,10 +484,11 @@ suite("projects that are asked for later", { concurrency: 4 }, () => {
     assert.deepEqual([readiness().ready, files()], [[], []]);
     assert.equal(request.read()?.state, "setting_up");
     remove("slow-setup");
-    // The stopped setup had not claimed the project yet, so nothing of it is left to finish.
+    // The stopped setup had not claimed the project yet. The request was accepted, so it is carried out all the same.
+    const { projectId } = request.read() ?? {};
     const next = await launch();
-    assert.equal((await request.to("refused", next.text)).problem?.code, "setup_failed");
-    await (await ask()).to("ready", next.text);
+    assert.equal((await request.to("ready", next.text)).projectId, projectId);
+    assert.equal(lines("setups").length, 2);
     await next.stop();
   });
 
@@ -504,7 +543,7 @@ suite("projects that are asked for later", { concurrency: 4 }, () => {
 
   // Why: the owner's own files come first. An addition never replaces one, whenever it appeared.
   for (const mode of [0o600, 0])
-    test(`a file with mode ${mode.toString(8)} that appears during setup is kept, and the project waits for the next request`, async (t) => {
+    test(`a file with mode ${mode.toString(8)} that appears during setup is kept, and the project keeps its repository`, async (t) => {
       const { at, put, lines, readiness, launch, ask, stored, remove } = await factory(t);
       put("slow-setup", "");
       const up = await launch();
@@ -519,16 +558,18 @@ suite("projects that are asked for later", { concurrency: 4 }, () => {
       chmodSync(own, 0o600);
       assert.equal(readFileSync(own, "utf8"), "mine");
       assert.deepEqual(readiness().served, [PROJECT]);
-      // It is active all the same. A second project would work on the same repository and team.
+      // It is active all the same. A second project would work on the same repository and team, however one asks.
       rmSync(own);
-      assert.equal((await (await ask()).to("ready", up.text)).projectId, projectId);
+      const again = await (await ask("again", "DOC")).to("refused", up.text);
+      const inTheWay = { subject: "docs", subjectId: projectId };
+      assert.deepEqual(again.problem, { step: "checking", code: "repository_in_use", ...inTheWay });
       assert.deepEqual(stored(), [PROJECT, projectId]);
       await up.stop();
     });
 
   // Why: the API refuses a list of projects that don't fit together, so a wrong one would take the first one along.
   test("a project that no longer fits after a crash stays out, and the first one is served", async (t) => {
-    const { put, projectFile, readiness, clean, launch, ask, files, stored } = await factory(t);
+    const { at, put, projectFile, readiness, clean, launch, ask, files, stored } = await factory(t);
     put("crash-inventory", "");
     const up = await launch();
     const request = await ask();
@@ -541,10 +582,73 @@ suite("projects that are asked for later", { concurrency: 4 }, () => {
     assert.deepEqual([files(), readiness().served, readiness().ready], [[], [PROJECT], [PROJECT]]);
     await changed.stop();
     projectFile(1);
+    // It belongs to the owner now. Its draft is the file that serves it.
+    const folder = join(at.home, "project-requests");
+    const [left] = readdirSync(folder).filter((name) => name.endsWith(".draft.yaml"));
+    mkdirSync(join(at.home, "projects"), { mode: 0o700 });
+    renameSync(join(folder, left ?? ""), join(at.home, "projects/docs.yaml"));
     const next = await launch();
-    assert.equal((await (await ask()).to("ready", next.text)).projectId, projectId);
+    assert.deepEqual(readiness().ready, [PROJECT, projectId], next.text());
     assert.deepEqual(stored(), [PROJECT, projectId]);
     await next.stop();
+  });
+
+  // Why: what runs was started with the old file. The new project would be checked against settings that don't run.
+  test("a running project's file that changes during setup keeps the new project out", async (t) => {
+    const { put, lines, projectFile, readiness, launch, ask, files, remove } = await factory(t);
+    put("slow-setup", "");
+    const up = await launch();
+    const request = await ask();
+    await until(() => lines("setups").length === 1, up.text);
+    projectFile(1, (text) => `${text}# edited\n`);
+    remove("slow-setup");
+    assert.equal((await request.to("refused", up.text)).problem?.code, "project_files_invalid");
+    assert.deepEqual([files(), readiness().served, readiness().ready], [[], [PROJECT], [PROJECT]]);
+    await up.stop();
+  });
+
+  // Why: two projects would push to one repository or take the tickets of one team, also when one has no file now.
+  test("what any project ever worked on is refused, and what never came to life is not in the way", async (t) => {
+    const { putJson, rows, claims, launch, ask, stored } = await factory(t);
+    const up = await launch();
+    const first = rows();
+    const other = id(5);
+    const team = { repositories: ["github.com/octo/elsewhere"], teams: claims(2).teams };
+    for (const [row, code] of [
+      [{ lifecycle: "active", claims: claims(2) }, "repository_in_use"],
+      [{ lifecycle: "archived", claims: team }, "team_in_use"],
+      [{ lifecycle: "provisioning_failed", step: "settings", claims: claims(2) }, "repository_in_use"],
+      [{ lifecycle: "active" }, "setup_failed"],
+    ] as const) {
+      putJson("rows", [...first, { projectId: other, ...row }]);
+      const { problem } = await (await ask()).to("refused", up.text);
+      assert.deepEqual([problem?.code, problem?.step], [code, "checking"]);
+    }
+    putJson("rows", [
+      ...first,
+      { projectId: other, lifecycle: "provisioning_failed", unused: true, claims: claims(2) },
+    ]);
+    const { projectId } = await (await ask()).to("ready", up.text);
+    assert.deepEqual(stored(), [PROJECT, other, projectId]);
+    await up.stop();
+  });
+
+  // Why: a project in provisioning holds up every update and recovery, and nobody would ever finish this one.
+  test("an interrupted setup that can't be finished is marked as failed", async (t) => {
+    const { at, put, lines, launch, ask, rows, remove } = await factory(t);
+    for (const name of ["slow-setup", "unfinished-setup"]) put(name, "");
+    const up = await launch();
+    const request = await ask();
+    await until(() => lines("setups").length === 1, up.text);
+    mkdirSync(join(at.home, "projects"), { mode: 0o700 });
+    writeFileSync(join(at.home, "projects/docs.yaml"), "mine", { mode: 0o600 });
+    remove("slow-setup");
+    assert.equal((await request.to("refused", up.text)).problem?.code, "name_in_use");
+    assert.deepEqual(
+      rows().map(({ lifecycle }) => lifecycle),
+      ["active", "provisioning_failed"],
+    );
+    await up.stop();
   });
 
   // Why: "ready" tells the owner that tickets can start, and the API takes none before the checks are confirmed.
@@ -562,10 +666,30 @@ suite("projects that are asked for later", { concurrency: 4 }, () => {
       await up.stop();
     });
 
+  // Why: the next start publishes readiness before its runners have checks. The request still says ready only after them.
+  test("a project whose checks stay silent after a crash is down, and its programs are gone", async (t) => {
+    const { put, lines, readiness, clean, launch, ask } = await factory(t);
+    put("crash-worker", "");
+    const up = await launch();
+    const request = await ask();
+    await until(up.ended, up.text);
+    assert.equal(request.read()?.state, "starting");
+    await clean();
+    put("started", "");
+    put("silent-checks", "");
+    const next = await launch();
+    const { projectId } = await request.to("down", next.text);
+    assert.deepEqual(readiness().ready, [PROJECT]);
+    const its = lines("started").filter((line) => line.includes(projectId));
+    assert.equal(its.length, 2);
+    for (const line of its) assert.throws(() => running([line]), { code: "ESRCH" });
+    await next.stop();
+  });
+
   // Why: the programs come from the checkout. Those of another build may not join the ones that run.
   for (const during of ["setup", "record"])
     test(`a checkout that changes during ${during} starts no program of the new project`, async (t) => {
-      const { root, put, lines, launch, ask, remove } = await factory(t);
+      const { root, put, lines, readiness, launch, ask, remove } = await factory(t);
       put(`slow-${during}`, "");
       const up = await launch();
       const request = await ask();
@@ -573,8 +697,14 @@ suite("projects that are asked for later", { concurrency: 4 }, () => {
       put("head", "b".repeat(40));
       remove(`slow-${during}`);
       if (during === "record") await request.to("down", up.text);
-      else assert.equal((await request.to("refused", up.text)).problem?.code, "factory_outdated");
+      else await until(() => JSON.stringify(readiness().additions).includes("restart_needed"), up.text);
       assert.equal(lines("started").length, 2);
       await up.stop();
+      if (during === "record") return;
+      // The project is half made, so the build that began it goes on with it.
+      put("head", "a".repeat(40));
+      const next = await launch();
+      await request.to("ready", next.text);
+      await next.stop();
     });
 });

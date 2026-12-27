@@ -20,7 +20,8 @@ import {
   requestPaths,
 } from "../../apps/api/src/bindings/project-requests.ts";
 import { digestBytes } from "../../packages/contracts/src/digest.ts";
-import { type AdditionEffects, repository } from "./additions.ts";
+import { validateProjectId } from "../../packages/contracts/src/index.ts";
+import { type AdditionEffects, FactoryChanged } from "./additions.ts";
 import { folderProblem, type LocalProject, type Programs } from "./factory.ts";
 import { compatible, inventory, type launch } from "./launch.ts";
 import { ProjectConflict, projectFileProblem } from "./projects.ts";
@@ -103,8 +104,17 @@ export function additionEffects({
 }): AdditionEffects {
   const read_ = new Map<string, LocalProject>();
 
+  /** Every program that gets the owner's login passes here, and none may be of another build. */
+  async function sameBuild() {
+    if (!(await unchanged())) throw new FactoryChanged("The checkout changed.");
+  }
+  async function stored(signal: AbortSignal) {
+    await sameBuild();
+    return inventory(rehearse(jobs.inventory), signal);
+  }
   /** Runs a step as this project's only program, so a stop ends it like every other one. */
   async function step(projectId: string, program: Program) {
+    await sameBuild();
     const result = await programs.start(projectId, [{ ...rehearse(program), name: `${program.name} ${projectId}` }]);
     if (result.is === "stopped") return "stopped" as const;
     if (result.is !== "ready") throw new Error(`${program.name} failed.`);
@@ -132,44 +142,47 @@ export function additionEffects({
       } catch {
         return { problem: checking("project_files_invalid") };
       }
-      // The lookup runs with the owner's login, so it may not be code of another build.
-      if (!(await unchanged())) return { problem: checking("factory_outdated") };
       rmSync(paths.found, { force: true });
       return (await step(projectId, jobs.find(first, paths.request, projectId))) ?? answered(paths.found);
     },
 
-    async filed(projectId, request) {
-      try {
-        // The files of now, not those of this start. A project whose file is gone can be taken up.
-        const project = (await read()).find((p) => p.projectId === projectId);
-        return !!project?.repositories.some((name) => repository(name) === repository(request.repository));
-      } catch {
-        // The check of the set says what is wrong with the files. Until then no second ID may work on the repository.
-        return false;
-      }
-    },
-
-    async checkSet({ projectId, request: { name }, draft, destination }) {
+    async checkSet({ projectId, request: { name }, draft, destination }, signal) {
       const served = added.served();
       if (served.length >= MAX_PROJECTS) return checking("too_many_projects");
-      if (!(await unchanged())) return checking("factory_outdated");
       let all: readonly LocalProject[];
       try {
+        // They run by the files of their start. With others, the check below would be about projects that don't run.
+        for (const project of served) project.checkFile();
         all = await read({ file: draft, name });
       } catch (error) {
         const code = projectFileProblem(error, destination);
+        if (code === "name_in_use") return checking(code, name);
         if (!(error instanceof ProjectConflict) || code === "project_files_invalid") return checking(code);
         const other = [error.file, error.earlier].find((file) => file !== destination && file !== draft);
-        return checking(code, other && labelOf(other));
+        const subjectId = (await read().catch(() => [])).find(({ file }) => file === other)?.projectId;
+        return { ...checking(code, other && labelOf(other)), ...(validateProjectId(subjectId) && { subjectId }) };
       }
       const project = all.find((p) => p.projectId === projectId);
       if (!project) return checking("project_files_invalid");
       // Files that this start left out count too, except archived ones: the next start takes them.
-      const next = all.filter((p) => !added.idle(p.projectId));
+      const next = [...served, ...all.filter((p) => !added.idle(p.projectId))];
       try {
         compatible(next);
       } catch {
         return checking(next.some((p) => p.passthrough) ? "passthrough_on" : "project_files_invalid");
+      }
+      // A project can have lost its file or never got one, and it still works on its repository and team.
+      for (const [id, { claims, unused, lifecycle }] of await stored(signal)) {
+        if (id === projectId || unused || !validateProjectId(id)) continue;
+        if (!claims?.repositories || !claims.teams) {
+          say(`Cannot tell what project ${id} works on, so no project is added.`);
+          return checking("setup_failed");
+        }
+        const { repositories, teams } = project.claims;
+        const repository = claims.repositories.find((each) => repositories.includes(each));
+        if (!repository && !claims.teams.some((each) => teams.includes(each))) continue;
+        say(`Project ${id} (${lifecycle}) already has ${repository ?? "the Linear team"} that ${name} asks for.`);
+        return { ...checking(repository ? "repository_in_use" : "team_in_use"), subjectId: id };
       }
       read_.set(projectId, project);
       return undefined;
@@ -180,7 +193,9 @@ export function additionEffects({
       return step(work.projectId, jobs.setup({ ...project, file: work.draft }));
     },
 
-    inventory: async (projectId, signal) => (await inventory(rehearse(jobs.inventory), signal)).get(projectId),
+    abandon: ({ projectId }) => step(projectId, jobs.abandon(projectId)),
+
+    inventory: async (projectId, signal) => (await stored(signal)).get(projectId),
 
     async place(work, mode, signal) {
       const { draft, draftDigest, destination } = work;
@@ -236,7 +251,16 @@ export function additionEffects({
 
     async start(work, mode, signal) {
       const { projectId, request } = work;
-      if (mode === "recover") return added.ready(projectId) ? "ready" : "down";
+      if (mode === "recover") {
+        if (!added.ready(projectId)) return "down";
+        // The start doesn't wait for this. The request does, as it would have without the crash.
+        if (await added.confirmed(projectId, signal)) return "ready";
+        if (signal.aborted) return "stopped";
+        added.withdraw(projectId);
+        await programs.end(projectId);
+        say(`The API confirmed no program checks for project ${request.name}, so its programs were ended.`);
+        return "down";
+      }
       const project = await projectOf(work, true);
       if (!(await unchanged())) {
         say(`Project ${request.name} is set up, but the checkout changed. Start the factory again to serve it.`);

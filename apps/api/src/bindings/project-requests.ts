@@ -60,6 +60,8 @@ export type ProjectRequestState = {
   state: (typeof states)[number];
   projectId: ProjectId;
   since: string;
+  /** `since` of the request that it belongs to. A request whose old files were half removed can come again. */
+  requestedAt?: string;
   draftDigest?: Digest;
   found?: ProjectRequestFound;
   problem?: ProjectRequestProblem;
@@ -182,13 +184,21 @@ export function isProjectRequestProblem(value: unknown): value is ProjectRequest
 
 function isState(value: unknown): value is ProjectRequestState {
   return (
-    fields(value, ["state", "projectId", "since"], ["draftDigest", "found", "problem"]) &&
+    fields(value, ["state", "projectId", "since"], ["requestedAt", "draftDigest", "found", "problem"]) &&
+    (!("requestedAt" in value) || validateInstant(value.requestedAt)) &&
     states.some((state) => state === value.state) &&
     uuid(value.projectId) &&
     (!("draftDigest" in value) || validateDigest(value.draftDigest)) &&
     (value.state === "checking" || value.state === "refused" || "draftDigest" in value) &&
-    listed(Object.fromEntries(Object.entries(value).filter(([field]) => field !== "draftDigest")))
+    listed(
+      Object.fromEntries(Object.entries(value).filter(([field]) => field !== "draftDigest" && field !== "requestedAt")),
+    )
   );
+}
+
+/** The state if it belongs to this request, and not to an expired one with the same ID. */
+export function stateFor({ since }: ProjectRequest, state: ProjectRequestState | undefined) {
+  return state?.requestedAt === undefined || state.requestedAt === since ? state : undefined;
 }
 
 function isHold(value: unknown): value is ProjectRequestHold {

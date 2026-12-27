@@ -23,7 +23,7 @@ import {
 } from "../../../apps/api/src/bindings/project-requests.ts";
 import { digestBytes } from "../../../packages/contracts/src/digest.ts";
 import { validateProjectId } from "../../../packages/contracts/src/index.ts";
-import { type AdditionEffects, additions } from "../additions.ts";
+import { type AdditionEffects, additions, FactoryChanged } from "../additions.ts";
 
 const instanceId = "local";
 const since = "2026-01-02T03:04:05.000Z";
@@ -78,7 +78,6 @@ function fixture(t: TestContext) {
       writeFileSync(work.draft, draft, { flag: "wx", mode: 0o600 });
       return { found };
     },
-    filed: async () => false,
     async checkSet() {
       await visit("checkSet");
       return undefined;
@@ -95,6 +94,11 @@ function fixture(t: TestContext) {
       });
       if (!staysProvisioning) rows.set(work.projectId, { lifecycle: "active" });
       if (crashAfterSetup) throw new Error("Setup child failed after activation.");
+      return undefined;
+    },
+    async abandon(work) {
+      await visit("abandon");
+      rows.set(work.projectId, { lifecycle: "provisioning_failed", step: "access" });
       return undefined;
     },
     async inventory(id) {
@@ -141,7 +145,14 @@ function fixture(t: TestContext) {
     await store(folder, input);
     if (state) put(paths.state, JSON.stringify(state));
     if (state?.draftDigest) put(paths.draft, draft);
-    return { paths, destination: join(projectsFolder, `${input.name}.yaml`), state: () => readState(paths.state) };
+    const read = () => {
+      const current = readState(paths.state);
+      if (!current) return undefined;
+      const { requestedAt, ...rest } = current;
+      assert.ok(requestedAt === undefined || requestedAt === input.since);
+      return rest;
+    };
+    return { paths, destination: join(projectsFolder, `${input.name}.yaml`), state: read };
   }
   function boot(stop = new AbortController(), report = (line: string) => messages.push(line), until?: number) {
     return additions({
@@ -211,13 +222,18 @@ const create = { state: "ready", steps: commit.slice(1) };
 const observe = { state: "ready", steps: recover };
 const failed = refused("storage_root");
 const unclaimed = refused("checking");
+// The last launcher may have ended before the setup began. If this one leaves no row either, it has failed.
+const begun = { ...unclaimed, steps: ["setup", "inventory", "place compare"] };
+// A setup left in provisioning would hold up updates and recovery.
+const givenUp = { ...unclaimed, steps: ["abandon"] };
+const takenAndGivenUp = { ...taken, steps: ["abandon"] };
 const inventoryCases = [
   // lifecycle, absent with draft, absent without draft, matching, conflicting
-  [undefined, unclaimed, unclaimed, taken, taken],
+  [undefined, begun, unclaimed, taken, taken],
   ["provisioning_failed", failed, failed, taken, taken],
   ["suspended", unclaimed, unclaimed, stopped, taken],
   ["archived", unclaimed, unclaimed, stopped, taken],
-  ["provisioning", retry, unclaimed, taken, taken],
+  ["provisioning", retry, givenUp, takenAndGivenUp, takenAndGivenUp],
   ["active", create, lost, observe, conflict],
 ] as const;
 for (const [lifecycle, absent, missing, matched, different] of inventoryCases) {
@@ -408,93 +424,114 @@ test("a changed draft cannot be used for a provisioning retry", async (t) => {
   f.rows.set(projectId, { lifecycle: "provisioning" });
   f.put(r.paths.draft, "different draft");
   await f.boot().poll();
-  assert.deepEqual(f.trace, ["inventory", "place compare"]);
+  assert.deepEqual(f.trace, ["inventory", "place compare", "abandon"]);
   assert.equal(r.state()?.state, "refused");
   assert.deepEqual(r.state()?.problem, setupFailed("checking"));
   assert.throws(() => readFileSync(r.destination), { code: "ENOENT" });
 });
 
-test("a new request reuses the failed ID only for the same repository and team", async (t) => {
-  const f = fixture(t);
-  const old = { ...settingUp, state: "refused", problem: setupFailed("storage_root") } as const;
-  const prior = await f.request({}, old);
-  f.rows.set(projectId, { lifecycle: "provisioning_failed", step: "storage_root" });
-  const other = await f.request({
-    requestId: "00000000-0000-4000-8000-000000000002",
-    linearTeam: "Site",
-    name: "site",
-  });
-  const repeat = await f.request({
-    requestId: "00000000-0000-4000-8000-000000000003",
-    repository: "https://github.com/Octo/Docs.GiT",
-    name: "manual",
-    since: "2026-01-02T03:05:05.000Z",
-  });
-  const queue = f.boot();
-  await queue.poll();
-  assert.notEqual(other.state()?.projectId, projectId);
-  await queue.poll();
-  assert.equal(repeat.state()?.projectId, projectId);
-  assert.equal(repeat.state()?.state, "ready");
-  assert.deepEqual(prior.state(), old);
-});
-
 const repeated = { requestId: "00000000-0000-4000-8000-000000000003", since: "2026-01-02T03:05:05.000Z" };
 
-// Why: the owner's list joins requests and projects by ID. Under the ID of a served project, a second request for the
-// same repository would show as ready while it is still being checked.
-test("a second request for a served project gets an ID of its own", async (t) => {
+// Why: an existing project is the owner's, whatever became of its request. Another chat may not change what it does.
+for (const [before, lifecycle] of [
+  [{ ...settingUp, state: "ready" }, "active"],
+  [{ ...settingUp, state: "down", problem: nameInUse }, "active"],
+  [{ ...settingUp, state: "refused", problem: setupFailed("storage_root") }, "provisioning_failed"],
+] as const)
+  test(`a request for what a project that is ${before.state} works on gets an ID of its own`, async (t) => {
+    const f = fixture(t);
+    const prior = await f.request({}, before);
+    f.rows.set(projectId, { lifecycle });
+    const next = await f.request(repeated);
+    await f.boot().poll();
+    assert.equal(next.state()?.state, "ready");
+    assert.notEqual(next.state()?.projectId, projectId);
+    assert.deepEqual(prior.state(), before);
+    assert.equal(f.rows.get(projectId)?.lifecycle, lifecycle);
+  });
+
+// Why: the database knows projects by ID only, and the owner by the name that was asked for.
+test("a refusal names the project in the way by its request if it has no file", async (t) => {
   const f = fixture(t);
-  const prior = await f.request();
+  await f.request({ name: "first" }, { ...settingUp, state: "down", problem: nameInUse });
+  f.effects.checkSet = async () => ({ code: "repository_in_use", step: "checking", subjectId: projectId });
+  const next = await f.request(repeated);
   await f.boot().poll();
-  assert.equal(prior.state()?.state, "ready");
-  const served = prior.state()?.projectId;
-  f.effects.filed = async (id) => id === served;
-  f.effects.checkSet = async () => ({ code: "repository_in_use", step: "checking", subject: "docs" });
-  const next = await f.request({ ...repeated, name: "again" });
-  await f.boot().poll();
-  assert.equal(next.state()?.problem?.code, "repository_in_use");
-  assert.notEqual(next.state()?.projectId, served);
-  assert.equal(prior.state()?.state, "ready");
+  assert.deepEqual(next.state()?.problem, {
+    code: "repository_in_use",
+    step: "checking",
+    subjectId: projectId,
+    subject: "first",
+  });
 });
 
 // Why: the set can change during a long setup or after a crash. Then the new project may not take the others along.
-test("a project that no longer fits stays out with the reason, and the next request takes it up", async (t) => {
+test("a project that no longer fits stays out with the reason", async (t) => {
   const f = fixture(t);
   const prior = await f.request({}, settingUp);
   f.rows.set(projectId, { lifecycle: "active" });
   const problem = { code: "passthrough_on", step: "checking" } as const;
-  const { place } = f.effects;
   f.effects.place = async () => problem;
   await f.boot().poll();
   assert.deepEqual(prior.state(), { ...settingUp, state: "refused", problem });
   assert.deepEqual(f.trace, ["inventory"]);
-  f.effects.place = place;
-  // It is the only word on what the active project works on, so it outlives the week of other refusals.
-  f.advance(8 * 24 * 60 * 60_000);
-  const next = await f.request(repeated);
-  await f.boot().poll();
-  assert.equal(next.state()?.state, "ready");
-  assert.equal(next.state()?.projectId, projectId);
 });
 
-// Why: two active projects would both take the tickets of one team and push to one repository.
-test("an active project without its file keeps its repository and team", async (t) => {
+// Why: the state is written before the setup begins, so a crash between the two leaves an accepted request undone.
+test("a setup that never began is run at the next start, and once only", async (t) => {
+  for (const works of [true, false]) {
+    const f = fixture(t);
+    const r = await f.request({}, settingUp);
+    const { setup } = f.effects;
+    if (!works)
+      f.effects.setup = async () => {
+        f.trace.push("setup");
+        return undefined;
+      };
+    else f.effects.setup = setup;
+    await f.boot().poll();
+    assert.equal(f.trace.filter((step) => step === "setup").length, 1);
+    assert.equal(r.state()?.state, works ? "ready" : "refused");
+    assert.equal(r.state()?.projectId, projectId);
+  }
+});
+
+// Why: the programs come from the checkout, and these ones get the owner's login.
+for (const [step, before, after] of [
+  ["find", undefined, "refused"],
+  ["checkSet", undefined, "refused"],
+  ["setup", undefined, "setting_up"],
+  ["inventory", settingUp, "setting_up"],
+  ["place", settingUp, "setting_up"],
+] as const)
+  test(`a checkout that changed before ${step} ends as ${after}`, async (t) => {
+    const f = fixture(t);
+    const r = await f.request({}, before);
+    f.rows.set(projectId, { lifecycle: "active" });
+    f.effects[step] = async () => {
+      throw new FactoryChanged("The checkout changed.");
+    };
+    const queue = f.boot();
+    await queue.poll();
+    assert.equal(r.state()?.state, after);
+    assert.deepEqual(
+      r.state()?.problem,
+      after === "refused" ? { step: "checking", code: "factory_outdated" } : undefined,
+    );
+    assert.deepEqual(queue.status(), after === "refused" ? { open: true } : closed);
+  });
+
+// Why: an expiry can end between two files. The same ID is then a new request beside the old answer.
+test("a state that a request with the same ID left behind doesn't answer the new one", async (t) => {
   const f = fixture(t);
-  const prior = await f.request({}, settingUp);
-  f.rows.set(projectId, { lifecycle: "active" });
-  f.put(prior.destination, "mine");
+  const old = await f.request({}, { ...checking, state: "refused", problem: nameInUse, requestedAt: since });
+  assert.equal(old.state()?.state, "refused");
+  rmSync(old.paths.request);
+  f.advance(8 * 24 * 60 * 60_000);
+  const again = await f.request({ since: "2026-01-10T03:05:04.000Z" });
   await f.boot().poll();
-  assert.equal(prior.state()?.state, "down");
-  rmSync(prior.destination);
-  const next = await f.request(repeated);
-  await f.boot().poll();
-  assert.equal(next.state()?.projectId, projectId);
-  assert.equal(next.state()?.state, "ready");
-  assert.deepEqual([...f.rows.keys()], [projectId]);
-  // One project is one row in the owner's list, and a refused request says that the log knows why.
-  assert.equal(prior.state()?.state, "refused");
-  assert.ok(f.messages.some((line) => line.includes(prior.paths.request) && line.includes("took over")));
+  assert.equal(again.state()?.state, "ready");
+  assert.notEqual(again.state()?.projectId, projectId);
 });
 
 // Why: maintenance takes a queue that isn't busy for idle and freezes the set of projects.
@@ -592,7 +629,6 @@ for (const [index, step] of stages.entries()) {
 
 test("requests run by age, and a hold waits for the current request while closing the queue", async (t) => {
   const f = fixture(t);
-  // It names the repository of the older one, so the queue asks whether that project still works on it.
   const newer = await f.request({ name: "newer", since: "2026-01-02T05:05:05.000Z" });
   const older = await f.request({
     name: "older",
@@ -625,7 +661,7 @@ test("requests run by age, and a hold waits for the current request while closin
   await queue.poll();
   assert.equal(newer.state()?.state, "ready");
   assert.equal(alien.state(), undefined);
-  assert.deepEqual(f.trace, ["find older", ...creation, "inventory", "find newer", ...creation]);
+  assert.deepEqual(f.trace, ["find older", ...creation, "find newer", ...creation]);
 });
 
 const nextRequest = {
@@ -758,9 +794,10 @@ test("a failure still fits when discovery filled the state file", async (t) => {
   paths.push("x".repeat((room % 1003) - 3));
   const r = await f.request({}, { ...settingUp, found: { ...found, skippedPaths: paths } });
   assert.equal(r.state()?.state, "setting_up");
+  f.rows.set(projectId, { lifecycle: "provisioning_failed", step: "storage_root" });
   await f.boot().poll();
   assert.equal(r.state()?.state, "refused");
-  assert.deepEqual(r.state()?.problem, setupFailed("checking"));
+  assert.deepEqual(r.state()?.problem, setupFailed("storage_root"));
 });
 
 test("an unsafe draft cannot be linked even if its digest matches", async (t) => {
@@ -776,6 +813,7 @@ test("an unsafe draft cannot be linked even if its digest matches", async (t) =>
 test("the state reader can open a journal written under a restrictive umask", async (t) => {
   const f = fixture(t);
   const r = await f.request({}, settingUp);
+  f.rows.set(projectId, { lifecycle: "provisioning_failed", step: "storage_root" });
   const mask = process.umask(0o777);
   try {
     await f.boot().poll();

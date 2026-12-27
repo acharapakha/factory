@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import type { ProjectAdditions } from "../../apps/api/src/bindings/project-requests.ts";
 import { uuid } from "../../packages/contracts/src/formats.ts";
-import type { LocalProject, Programs } from "./factory.ts";
+import type { Claims, LocalProject, Programs } from "./factory.ts";
 import { type installation, resumeChecks } from "./recovery.ts";
 import type { Program, ProgramStage, StartupProgress } from "./supervisor.ts";
 
@@ -11,7 +11,13 @@ import type { Program, ProgramStage, StartupProgress } from "./supervisor.ts";
 const CONFIRM_MS = 30_000;
 
 const lifecycles = ["active", "archived", "provisioning", "provisioning_failed", "suspended"] as const;
-type Stored = { readonly lifecycle: (typeof lifecycles)[number]; readonly step?: string };
+type Stored = {
+  readonly lifecycle: (typeof lifecycles)[number];
+  readonly step?: string;
+  readonly claims?: Partial<Claims>;
+  /** Its setup failed, and it was never active and has no work. */
+  readonly unused?: boolean;
+};
 
 /** The operator checks owner access to every project and never returns a partial list. */
 export function inventory(
@@ -24,9 +30,14 @@ export function inventory(
       try {
         const { projects }: { projects: (Stored & { projectId: string })[] } = JSON.parse(out);
         const states = new Map<string, Stored>();
-        for (const { projectId, lifecycle, step } of projects) {
+        for (const { projectId, lifecycle, step, claims, unused } of projects) {
           if (!uuid(projectId) || !lifecycles.includes(lifecycle) || states.has(projectId)) throw new Error();
-          states.set(projectId, { lifecycle, ...(typeof step === "string" && { step }) });
+          states.set(projectId, {
+            lifecycle,
+            ...(typeof step === "string" && { step }),
+            ...(claims && { claims }),
+            unused: unused === true,
+          });
         }
         resolve(states);
       } catch {
@@ -295,6 +306,12 @@ export function launch(
         signal.removeEventListener("abort", no);
         waits.delete(id);
       }
+    },
+    /** Takes back that it is ready. Its programs end next. */
+    withdraw(id: string) {
+      selected = selected.filter((p) => p.projectId !== id);
+      ready = ready.filter((other) => other !== id);
+      publish(ready);
     },
     /** False if its runner said something else than that it serves this project on this machine. */
     admit(project: LocalProject, { ready: lines }: Pick<StartupProgress, "ready">) {

@@ -23,6 +23,7 @@ import { criticalPathsOf, isAllowedHost, passthroughOf } from "../switches.ts";
 
 export type { ProjectChange } from "@acharapakha/factory-domain/policy";
 export {
+  claimsOf,
   githubRepository,
   machineDefaults,
   type Packs,
@@ -33,6 +34,7 @@ export {
   SERVED_TOOLS,
 } from "../release.ts";
 export {
+  abandonSetup,
   checkWorkType,
   type SetupHost,
   type SetupInput,

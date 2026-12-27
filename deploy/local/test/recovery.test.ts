@@ -1435,7 +1435,9 @@ test("only a project with setup, worker and registered host is admitted", async 
   const names = { [PROJECT]: "factory", [id(3)]: "repo3", [id(4)]: "repo4", [id(6)]: "repo6" };
   const additions = { open: false, because: "maintenance" };
   assert.deepEqual(initial, { bootId, served, ready: [], names, additions });
-  assert.deepEqual({ ...read("admission"), additions }, { bootId, served, ready: [id(4)], names, additions });
+  // Whether the queue is open by then depends on when the stand-in looks. Other tests wait for that.
+  const { additions: _, ...admission } = read("admission");
+  assert.deepEqual(admission, { bootId, served, ready: [id(4)], names });
   assert.deepEqual(read("stop"), initial);
   projectFile(4);
   put("mounted", "");
