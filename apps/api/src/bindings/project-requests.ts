@@ -83,6 +83,7 @@ export function isProjectAdditions(value: unknown): value is ProjectAdditions {
 }
 
 const requestLimit = 4096;
+export const stateLimit = 64 * 1024;
 const keyPattern = /^[0-9a-f]{64}$/;
 const repositoryPattern =
   /^(?:https:\/\/github\.com\/)?[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}\/([A-Za-z0-9_.-]{1,100})$/;
@@ -285,8 +286,6 @@ export function readRequest(file: string): ProjectRequest | undefined {
     throw new Error("Project request record does not match its file name.");
   return request;
 }
-
-const stateLimit = 64 * 1024;
 
 export function encodeState(state: ProjectRequestState): string | undefined {
   const text = JSON.stringify(state);

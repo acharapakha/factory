@@ -38,14 +38,16 @@ const found = {
   team: { key: "DOC", name: "Docs" },
   profile: "main",
   model: "model",
+  effort: "high",
   workType: "ticket_with_review",
   allowedHosts: [] as const,
   skippedPaths: [],
 };
 const checking = { state: "checking", projectId, since } satisfies ProjectRequestState;
 const settingUp = { ...checking, state: "setting_up", draftDigest, found } satisfies ProjectRequestState;
-const setupFailed = (step: string) => ({ code: "setup_failed", step }) as const;
-const nameInUse = { code: "name_in_use", step: "setting_up" } as const;
+const setupFailed = <Step extends string>(step: Step) => ({ code: "setup_failed", step }) as const;
+const nameInUse = { code: "name_in_use", step: "checking", subject: "docs" } as const;
+const databaseUnavailable = { code: "database_unavailable", step: "checking" } as const;
 type Row = Awaited<ReturnType<AdditionEffects["inventory"]>>;
 
 function fixture(t: TestContext) {
@@ -191,27 +193,27 @@ const closed = { open: false, because: "restart_needed", busy: false };
 
 // Stored setting_up, before this boot has placed a file. Only an absent file
 // needs the private draft. A second provisioning result must wait for restart.
-const refused = (step: string) => ({ state: "refused", problem: setupFailed(step) });
+const refused = (step: "storage_root" | "checking") => ({ state: "refused", problem: setupFailed(step) });
 const taken = { state: "refused", problem: nameInUse };
 const conflict = { state: "down", problem: nameInUse };
-const lost = { state: "down", problem: setupFailed("setting_up") };
+// No setup step failed for an active project, so the list cannot name one. The log says what was lost.
+const lost = { state: "down", log: "draft" };
+// The closed queue says that a restart is needed.
 const retry = {
   state: "setting_up",
-  problem: setupFailed("setting_up"),
   steps: ["setup", "inventory", "place compare"],
 };
 const create = { state: "ready", steps: commit.slice(1) };
 const observe = { state: "ready", steps: recover };
 const failed = refused("storage_root");
 const unclaimed = refused("checking");
-const inactive = refused("setting_up");
 const inventoryCases = [
   // lifecycle, absent with draft, absent without draft, matching, conflicting
   [undefined, unclaimed, unclaimed, taken, taken],
   ["provisioning_failed", failed, failed, taken, taken],
-  ["suspended", inactive, inactive, conflict, taken],
-  ["archived", inactive, inactive, conflict, taken],
-  ["provisioning", retry, inactive, taken, taken],
+  ["suspended", unclaimed, unclaimed, conflict, taken],
+  ["archived", unclaimed, unclaimed, conflict, taken],
+  ["provisioning", retry, unclaimed, taken, taken],
   ["active", create, lost, observe, conflict],
 ] as const;
 for (const [lifecycle, absent, missing, matched, different] of inventoryCases) {
@@ -238,6 +240,7 @@ for (const [lifecycle, absent, missing, matched, different] of inventoryCases) {
         const problem = "problem" in expected ? expected.problem : undefined;
         if (problem === nameInUse)
           assert.ok(f.messages.some((line) => line.includes(r.paths.draft) && line.includes(r.destination)));
+        if ("log" in expected) assert.ok(f.messages.some((line) => line.includes(r.paths.draft)));
         assert.deepEqual(f.trace, trace);
         assert.deepEqual(r.state(), { ...settingUp, state, ...(problem && { problem }) });
         if (file || state === "ready") assert.equal(readFileSync(r.destination, "utf8"), file ?? draft);
@@ -400,7 +403,7 @@ test("a changed draft cannot be used for a provisioning retry", async (t) => {
   await f.boot().poll();
   assert.deepEqual(f.trace, ["inventory", "place compare"]);
   assert.equal(r.state()?.state, "refused");
-  assert.deepEqual(r.state()?.problem, setupFailed("setting_up"));
+  assert.deepEqual(r.state()?.problem, setupFailed("checking"));
   assert.throws(() => readFileSync(r.destination), { code: "ENOENT" });
 });
 
@@ -546,7 +549,7 @@ test("a delayed inventory blocks new claims but not recovery of a placed project
   f.unavailable();
   const queue = f.boot();
   await queue.poll();
-  assert.deepEqual(old.state()?.problem, setupFailed("inventory"));
+  assert.deepEqual(old.state(), { ...settingUp, problem: databaseUnavailable });
   const newer = await f.request(nextRequest);
   await queue.poll();
   assert.equal(newer.state(), undefined);
@@ -567,6 +570,28 @@ test("a delayed inventory blocks new claims but not recovery of a placed project
   assert.deepEqual(f.trace, ["inventory", "start recover", "inventory", "place commit"]);
   assert.equal(old.state()?.state, "down");
   assert.equal(readFileSync(old.destination, "utf8"), "owner file");
+});
+
+test("a request stops blaming the database once it answers, even if setup still needs a restart", async (t) => {
+  const f = fixture(t);
+  const r = await f.request({}, settingUp);
+  f.rows.set(projectId, { lifecycle: "provisioning" });
+  f.retainProvisioning();
+  f.unavailable();
+  const queue = f.boot();
+  await queue.poll();
+  assert.deepEqual(r.state()?.problem, databaseUnavailable);
+  assert.deepEqual(queue.status(), { open: true });
+  f.available();
+  f.advance(60_000);
+  let during: ProjectRequestState | undefined;
+  f.pause(async (step) => {
+    if (step === "setup") during = r.state();
+  });
+  await queue.poll();
+  assert.deepEqual(during, settingUp);
+  assert.deepEqual(r.state(), settingUp);
+  assert.deepEqual(queue.status(), closed);
 });
 
 for (const delay of ["stopped", "backoff"]) {
@@ -590,20 +615,21 @@ for (const delay of ["stopped", "backoff"]) {
   });
 }
 
-test("an invalid inventory step falls back to a readable failure", async (t) => {
+test("an inventory step that no client knows is logged and refused as a failed check", async (t) => {
   const f = fixture(t);
   const r = await f.request({}, settingUp);
-  f.rows.set(projectId, { lifecycle: "provisioning_failed", step: "" });
+  f.rows.set(projectId, { lifecycle: "provisioning_failed", step: "later_step" });
   await f.boot().poll();
   assert.equal(r.state()?.state, "refused");
-  assert.deepEqual(r.state()?.problem, setupFailed("setting_up"));
+  assert.deepEqual(r.state()?.problem, setupFailed("checking"));
+  assert.ok(f.messages.some((line) => line.includes("later_step")));
 });
 
 for (const fault of ["invalid discovery", "oversized discovery", "invalid problem"]) {
   test(`${fault} is refused before setup with a readable state`, async (t) => {
     const f = fixture(t);
     const r = await f.request();
-    if (fault === "invalid problem") f.effects.checkSet = async () => setupFailed("");
+    if (fault === "invalid problem") f.effects.checkSet = async () => ({ code: "name_in_use", step: "checking" });
     else
       f.effects.find = async (work) => {
         f.put(work.draft, draft);
@@ -618,8 +644,11 @@ for (const fault of ["invalid discovery", "oversized discovery", "invalid proble
 
 test("a failure still fits when discovery filled the state file", async (t) => {
   const f = fixture(t);
-  const bytes = 64 * 1024 - Buffer.byteLength(JSON.stringify(settingUp)) - 2;
-  const r = await f.request({}, { ...settingUp, found: { ...found, skippedPaths: ["x".repeat(bytes)] } });
+  // Each path adds its 1,000 characters, two quotes and a comma.
+  const room = 64 * 1024 - Buffer.byteLength(JSON.stringify(settingUp)) + 1;
+  const paths = Array.from({ length: Math.floor(room / 1003) }, () => "x".repeat(1000));
+  paths.push("x".repeat((room % 1003) - 3));
+  const r = await f.request({}, { ...settingUp, found: { ...found, skippedPaths: paths } });
   assert.equal(r.state()?.state, "setting_up");
   await f.boot().poll();
   assert.equal(r.state()?.state, "refused");
@@ -633,7 +662,6 @@ test("an unsafe draft cannot be linked even if its digest matches", async (t) =>
   f.rows.set(projectId, { lifecycle: "active" });
   await f.boot().poll();
   assert.equal(r.state()?.state, "down");
-  assert.deepEqual(r.state()?.problem, setupFailed("setting_up"));
   assert.deepEqual(f.trace, ["inventory", "place compare"]);
 });
 
