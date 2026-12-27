@@ -21,8 +21,10 @@ export const active = declare<[], { releaseId: string; revision: number }>(
 );
 
 /** Started tickets whose workflow still runs or is about to. Only the build they started on can end them. */
-export const OPEN_WORK = `select from public.items_projection where status not in ('failed','closed','cancelled')
- union all select from public.intakes i where i.try_number is not null and i.record->>'disposition'<>'dismissed'
+export const OPEN_WORK = `select item_id,status,revision,null as intake_id
+ from public.items_projection where status not in ('failed','closed','cancelled')
+ union all select i.item_id,null,null,i.intake_id from public.intakes i
+ where i.try_number is not null and i.record->>'disposition'<>'dismissed'
   and not exists(select from public.items_projection p where p.item_id=i.item_id)
   and not ${UNDELIVERED}`;
 export const hasOpenItem = declare<[], boolean>("callback", `select from (${OPEN_WORK}) as open limit 1`, () => true);

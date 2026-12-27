@@ -439,7 +439,13 @@ test("a program that fails or ends by itself stops the others and is named", asy
 test("a program that the others don't need can fail or end, and the others go on", async (t) => {
   const back = "Start all of it again.";
   const aside = (log: string, more: string): Program => ({ ...lasting("board", log, more), aside: back });
-  const dies = "setTimeout(() => { console.error('lost'); process.exit(4); }, 50)";
+  // It waits until all have started, however slow the computer is.
+  const started = join(home(t), "started");
+  const dies = `setInterval(() => {
+    if (!require("node:fs").existsSync(${JSON.stringify(started)})) return;
+    console.error('lost');
+    process.exit(4);
+  }, 5)`;
   /** Stops everything as soon as this was reported. */
   const until = (last: RegExp) => {
     const stop = new AbortController();
@@ -449,7 +455,10 @@ test("a program that the others don't need can fail or end, and the others go on
       reported.push(line);
       if (last.test(line)) stop.abort();
     };
-    const onReady = (_: string | undefined, off: readonly string[]) => void offs.push(off);
+    const onReady = (_: string | undefined, off: readonly string[]) => {
+      offs.push(off);
+      writeFileSync(started, "");
+    };
     return { more: { signal: stop.signal, report, onReady, againAfterMs: [10, 10] }, reported, offs };
   };
 
@@ -485,7 +494,8 @@ test("a program that the others don't need can fail or end, and the others go on
     const { result, noted } = await run(
       t,
       (log) => [{ ...aside(log, ""), ...change }, lasting("worker", log)],
-      never.more,
+      // No second start, which could fall into the stop and be noted after it.
+      { ...never.more, againAfterMs: [60_000] },
     );
     assert.equal(result, "stopped");
     assert.ok(noted.includes("start worker") && noted.at(-1) === "stop worker");
@@ -798,7 +808,7 @@ test("a stored password is never replaced, and no link leads a new one away", (t
 });
 
 // Why: no output may contain the address. One that differs by a single byte from the real one would never be found.
-test("the account's file must hold one plain address that only the owner can read", (t) => {
+test("the private account file accepts one plain address per provider", (t) => {
   const user = home(t);
   assert.equal(factory("secrets", user).status, 0);
   const at = places(join(user, ".factory"));
@@ -810,9 +820,40 @@ test("the account's file must hold one plain address that only the owner can rea
   };
   assert.equal(problem("someone@example.com\n"), undefined);
   assert.match(problem("a@b.co\n") ?? "", /at least 8 bytes/);
+  const first = "claude: someone@example.com";
+  const second = "codex: other@example.com";
+  assert.equal(problem(`${first}\n${second}\n`), undefined);
+  assert.equal(problem(`${second}\n${first}`), undefined);
+  for (const content of [
+    second,
+    `${first}\n${first}`,
+    `${first}\n${second}\n\n`,
+    `${first}\nunknown: other@example.com`,
+    `${first}\nother@example.com`,
+    `${first}\ncodex: a@b.co`,
+    `${first}\ncodex: "other@example.com"`,
+    `${first}\ncodex: 'other@example.com'`,
+    `${first}\ncodex: <other@example.com>`,
+    `${first}\n${second},`,
+    `${first}\n${second};`,
+    "codex=other@example.com",
+    "codex:other@example.com",
+    "a@b.co",
+  ]) {
+    const message = problem(content) ?? "";
+    assert.match(message, /must hold one e-mail address per provider/, content);
+    assert.doesNotMatch(message, /@/, content);
+  }
   for (const content of ["", "someone", "someone@example.com\0", " someone@example.com", "a@b.c\nd@e.f\n", "é@b.c"])
     assert.match(problem(content) ?? "", /one e-mail address/, JSON.stringify(content));
   for (const mode of [0o700, 0o644]) assert.match(problem("a@b.c", mode) ?? "", /chmod 600/);
+});
+
+// Why: the owner searches for the message printed at startup or during project setup.
+test("the local guide explains both account address errors", () => {
+  const guide = readFileSync(join(repository, "deploy/local/README.md"), "utf8");
+  assert.match(guide, /A provider account address appears in this repository.*Use another account/);
+  assert.match(guide, /must hold one e-mail address per provider.*Step 1/);
 });
 
 // Why: the owner writes this one file, so the example must have every line that a start reads.

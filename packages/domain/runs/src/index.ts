@@ -45,6 +45,7 @@ export {
   type RuntimeCapabilityFacts,
   type SkippedProfile,
 } from "./next-profile.ts";
+export { createProgressWatch, hasProgressWarning, observeProgress } from "./progress-watch.ts";
 export {
   applyProviderHealthEvents,
   createProviderHealth,

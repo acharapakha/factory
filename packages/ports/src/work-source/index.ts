@@ -374,6 +374,8 @@ export interface QueueDependency {
 /** An open ticket that is marked as to do (`unstarted`) or already being worked on (`started`). */
 export interface QueueTicket {
   readonly sourceId?: string;
+  /** Required for automatic choice. Compare with the revision from getIssueFacts. */
+  readonly sourceRevision?: string;
   /** The human-facing key, such as `ISS-123`. */
   readonly key: string;
   /** Untrusted text. */

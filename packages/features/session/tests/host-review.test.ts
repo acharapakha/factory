@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
-import { email, execution, fixtureHost, hash } from "./host-fixture.ts";
+import { callTool, execution, fixtureHost, hash, secondEmail } from "./host-fixture.ts";
 
 const head = "1".repeat(40);
 const review = {
@@ -41,6 +41,15 @@ function reviewing(t: TestContext, ...last: string[]) {
 test("a review reads the sealed copy, without a network, a tool of the factory or a way to write", async (t) => {
   const text = JSON.stringify(approve);
   const f = reviewing(t, text.slice(0, 20), text.slice(20));
+  const turn = f.state.turn;
+  assert.ok(turn);
+  let diff = "";
+  f.state.turn = async function* (input) {
+    for await (const event of turn(input)) {
+      yield event;
+      if (event.type === "tool.requested") diff = await callTool(f, `git diff ${review.baseRevision} ${head}`);
+    }
+  };
   f.options.repository = async () => assert.fail("a review doesn't use the repository");
   const sources: unknown[] = [];
   const { prepare } = f.options.workspace;
@@ -51,16 +60,15 @@ test("a review reads the sealed copy, without a network, a tool of the factory o
   const a = await f.open();
   await a.ready();
   const result = await a.run(execution);
+  assert.equal(JSON.parse(diff).result.isError, false, diff);
   assert.equal(result.variant, "completed");
   assert.equal(result.wipCommit, undefined);
   assert.deepEqual(sources, [{ path: join(f.root, `${review.journalId}.git`), baseRevision: head }]);
   assert.deepEqual([f.sandboxes[0]?.workspace, f.sandboxes[0]?.env], ["read_only_clone", {}]);
   const [spec] = f.specs;
   assert.ok(spec?.tools?.length);
-  assert.deepEqual(
-    spec.tools,
-    f.pins.expectedTools.filter((name) => name.startsWith("mcp__sandbox__")),
-  );
+  assert.deepEqual(spec.tools, ["mcp__sandbox__read_file", "mcp__sandbox__search", "mcp__sandbox__run"]);
+  assert.ok(spec.tools.every((tool) => f.pins.expectedTools.includes(tool)));
   assert.doesNotMatch(spec.prompt, /[Cc]ommit your work|commit message/);
   assert.deepEqual(
     f.kept.map((kept) => JSON.parse(kept)),
@@ -128,7 +136,7 @@ for (const [name, last] of [
 
 // Why: JSON can write a value so that the scan of the raw text misses it. The owner would then be shown the value.
 test("an answer with a protected value written in another way is withheld", async (t) => {
-  const f = reviewing(t, JSON.stringify({ ...approve, summary: email }).replace("@", "\\u0040"));
+  const f = reviewing(t, JSON.stringify({ ...approve, summary: secondEmail }).replace("@", "\\u0040"));
   const a = await f.open();
   await a.ready();
   await assert.rejects(a.run(execution), { type: "turn_lost" });

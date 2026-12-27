@@ -89,6 +89,7 @@ function toTicket(raw: RawQueueTicket, dependsOn: readonly QueueDependency[]): Q
   return {
     key: keyOf(identifier),
     sourceId: raw.id,
+    sourceRevision: new Date(raw.updatedAt).toISOString(),
     title,
     url,
     category,
