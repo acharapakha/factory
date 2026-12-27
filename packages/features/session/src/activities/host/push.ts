@@ -182,6 +182,7 @@ function checkPaths(
 ): Result<Digest, PushError> {
   const { protectedPaths, maskedPaths, contractTests, amendedTests } = input;
   function redirects(rules: readonly string[]) {
+    if (!symlinks.length) return false;
     // A link may end at a segment boundary or anywhere inside a recursive wildcard.
     const prefixes = new Set<string>();
     for (const rule of rules) {
