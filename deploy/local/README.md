@@ -342,7 +342,9 @@ Both commands name the kinds of work still open. These can be intakes, items, ru
 
 `idle` exits with 0 for idle, 2 for open work and 1 if it could not complete the check. **Neither command closes admission.** Close admission before checking for an update. A new ticket can otherwise start as soon as its project has been checked.
 
-An ended item with a retained stage turn still counts as work. If its workflow disappeared before recording the end, cancel the item first. The worker checks outstanding operations once a minute. If it reports that an operation needs the owner, check the change on the code host. To accept a matching result or abandon the remaining unsent steps after proof, use your owner login and the IDs from the recovery report.
+An ended item with a retained stage turn still counts as work. If its workflow disappeared before recording the end, cancel the item first. The worker checks outstanding operations once a minute. After a verified push and pull request, it can give back the turn if the merge was never claimed or all attempts were refused. It checks that the branch still has the same commit and that the same pull request is open or closed without a merge. If GitHub is unavailable, the worker tries again on the next check.
+
+If it reports that an operation needs the owner, check the change on the code host. To accept a matching result or abandon the remaining unsent steps after proof, use your owner login and the IDs from the recovery report.
 
 ```sh
 node deploy/local/factory.ts project recheck PROJECT OPERATION

@@ -32,6 +32,7 @@ import type {
   CodeHostLiveFacts,
   CodeHostProbeObservation,
   CodeHostRepo,
+  LivePrState,
   MergeMethod,
   MergeReceipt,
   PrReceipt,
@@ -167,6 +168,18 @@ export interface FailedCheck extends Pick<CheckEntry, "name" | "kind" | "appId">
   readonly times: number;
 }
 
+export interface FactoryResolution {
+  factory: true;
+  decisionRef: string;
+  evidence: Pick<
+    LivePrState,
+    "prNumber" | "state" | "merged" | "headRef" | "headSha" | "baseRef" | "representationDigest"
+  > & {
+    checkedAtMs: number;
+    branchSha: string;
+  };
+}
+
 export interface BrokerOperation {
   operationId: string;
   proposal: EffectProposal;
@@ -176,7 +189,7 @@ export interface BrokerOperation {
   steps: Snapshot[];
   attempts: Attempt[];
   observations: Observation[];
-  resolution?: { owner: ActorRef; decisionRef: string; evidenceRef?: string };
+  resolution?: FactoryResolution | { owner: ActorRef; decisionRef: string; evidenceRef?: string };
   /** What the owner said about a push that was found after it had been given up. It is said once. */
   pushAnswer?: {
     answer: "accept" | "by-hand";
