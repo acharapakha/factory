@@ -17,6 +17,7 @@ const token = randomBytes(32).toString("base64url");
 const scope = { kind: "sandbox", projectId: "p", runId: "r", assignmentId: "a" } as const;
 
 interface Script {
+  readonly review?: WorkspaceToolsOptions["review"];
   /** What a command writes, once it is let go. */
   readonly output?: (command: string) => string | Promise<string>;
   readonly sweepExit?: number;
@@ -40,7 +41,8 @@ async function serve(t: TestContext, script: Script = {}, scan: WorkspaceToolsOp
   const runtime: WorkspaceToolsOptions["runtime"] = {
     async exec(_id, _scope, { argv }: ExecSpec) {
       const sweep = argv.some((part) => part.includes("kill -KILL"));
-      const command = sweep ? "sweep" : argv[0] === "node" ? "file" : String(argv.at(-1));
+      const run = argv[0] === "git" ? argv.join(" ") : String(argv.at(-1));
+      const command = sweep ? "sweep" : argv[0] === "node" ? "file" : run;
       log.push(command);
       if (sweep && script.firstSweep && log.filter((entry) => entry === "sweep").length === 1) {
         if (script.firstSweep === "unanswered") return broken;
@@ -86,7 +88,14 @@ async function serve(t: TestContext, script: Script = {}, scan: WorkspaceToolsOp
       return { ok: true, value: { exitCode: 137, oomKillSeen: false, error: null } };
     },
   };
-  const server = await serveWorkspaceTools({ runtime, containerId: "c", scope, token, scan });
+  const server = await serveWorkspaceTools({
+    runtime,
+    containerId: "c",
+    scope,
+    token,
+    scan,
+    ...(script.review && { review: script.review }),
+  });
   assert.ok(server.ok);
   t.after(() => server.value.close());
   const { url } = server.value;
@@ -140,6 +149,25 @@ test("a token that can be guessed is refused", async () => {
   assert.deepEqual(await serveWorkspaceTools(options), { ok: false, error: { kind: "weak_token" } });
 });
 
+// Why: a revision passed to Git must be a full object ID, never a flag or a moving name.
+test("a review needs two full commit IDs of the same length", async (t) => {
+  const runtime = { exec: async () => assert.fail(), stop: async () => assert.fail() };
+  const baseRevision = "a".repeat(40);
+  for (const headRevision of ["--stat", "HEAD", "b".repeat(64)]) {
+    const review = { baseRevision, headRevision };
+    const server = await serveWorkspaceTools({
+      runtime,
+      containerId: "c",
+      scope,
+      token,
+      review,
+      scan: async () => undefined,
+    });
+    if (server.ok) t.after(() => server.value.close());
+    assert.deepEqual(server, { ok: false, error: { kind: "invalid_review" } });
+  }
+});
+
 // Why: a CLI connects only if the start, the list and unknown requests are answered as the protocol says.
 test("the protocol's start, tool list and refusals", async (t) => {
   const { post, call, url } = await serve(t);
@@ -164,6 +192,64 @@ test("the protocol's start, tool list and refusals", async (t) => {
     () => 413,
   );
   assert.equal(large, 413);
+});
+
+// Why: the CLI checks the list, but a client can also call a tool it never saw listed.
+test("a reviewer can read, search and run only the diff of the assigned commits", async (t) => {
+  const base = "a".repeat(40);
+  const head = "b".repeat(40);
+  const diff = `git diff ${base} ${head}`;
+  const { post, call, log } = await serve(t, {
+    review: { baseRevision: base, headRevision: head },
+    output: (command) => (command === "file" ? '{"ok":true,"text":"found"}' : "+added"),
+  });
+  const reply = await post({ jsonrpc: "2.0", id: 1, method: "tools/list" });
+  const { tools } = JSON.parse(await reply.text()).result;
+  assert.deepEqual(
+    tools.map(({ name }: { name: string }) => name),
+    ["read_file", "search", "run"],
+  );
+  assert.match(tools[2].description, /binary.*unreadable.*ask_owner.*unsure/);
+  assert.match(await call("write_file", { path: "a", content: "x" }), /^-32602/);
+  assert.match(await call("edit_file", { path: "a", old_text: "x", new_text: "y" }), /^-32602/);
+  for (const command of [
+    "id",
+    `git diff ${head} ${base}`,
+    `git diff --stat ${head} ${base}`,
+    `git diff --stat ${base} ${head} -- a`,
+    `git diff --name-only ${base} ${head}`,
+    `${diff} --stat`,
+    `${diff} a`,
+    `${diff} --`,
+    `${diff} -- `,
+    `${diff} -- a\0b`,
+    `${diff}\nid`,
+  ])
+    assert.match(await call("run", { command }), /^Error: /);
+  assert.match(await call("run", { command: diff, timeout_seconds: 1 }), /^Error: /);
+  assert.deepEqual(log, []);
+  assert.match(await call("read_file", { path: "a" }), /found/);
+  assert.match(await call("search", { pattern: "x" }), /found/);
+  assert.match(await call("run", { command: diff }), /\+added/);
+  assert.deepEqual(log, [
+    "file",
+    "file",
+    `git -c core.quotePath=false --literal-pathspecs diff --no-ext-diff --no-textconv --text ${base} ${head} --`,
+    "sweep",
+  ]);
+});
+
+// Only a new file can be reviewed in full from the checkout when the diff is cut.
+test("a cut diff tells the reviewer when to read the file and when to report the gap", async (t) => {
+  const review = { baseRevision: "a".repeat(40), headRevision: "b".repeat(40) };
+  const output = (command: string) =>
+    command.endsWith(" -- added") ? `new file mode 100644\n${"+added\n".repeat(10_000)}` : "-removed\n".repeat(100_000);
+  const { call } = await serve(t, { review, output });
+  const pins = `${review.baseRevision} ${review.headRevision}`;
+  const note = async (command: string) => (await call("run", { command })).split("\n")[0] ?? "";
+  assert.match(await note(`git diff ${pins} -- added`), /CUT:.*new file.*read_file.*whole.*ask_owner.*unsure/);
+  assert.match(await note(`git diff ${pins} -- large`), /CUT:.*ask_owner.*unsure/);
+  assert.match(await note(`git diff --stat ${pins}`), /CUT:.*file by file.*ask_owner.*unsure/);
 });
 
 test("arguments that don't fit the tool never reach the container", async (t) => {

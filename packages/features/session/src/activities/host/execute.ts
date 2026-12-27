@@ -17,7 +17,8 @@ import type { attemptUsage } from "./used.ts";
 import { WORKSPACE_TOOL_NAMES } from "./workspace-tools/index.ts";
 
 type Event = RuntimeEvent<Values>;
-export const WORKSPACE_TOOLS = WORKSPACE_TOOL_NAMES.map((name) => `mcp__sandbox__${name}`);
+const sandboxTool = (name: string) => `mcp__sandbox__${name}`;
+export const WORKSPACE_TOOLS = WORKSPACE_TOOL_NAMES.map(sandboxTool);
 export class RuntimeLoss extends Error {
   readonly classification: TurnLoss["errorClass"];
   constructor(kind: TurnLoss["errorClass"], detail: string) {
@@ -57,7 +58,7 @@ export async function execute(
     workspaceToolsUrl: tools.url,
     profile: host.profile,
     // The gateway gives a reviewer none of the factory's tools.
-    ...(content.review && { tools: WORKSPACE_TOOLS }),
+    ...(content.review && { tools: tools.names.map(sandboxTool) }),
     prompt: [
       content.rules,
       "Use /workspace for work. Ignore the host folder.",
