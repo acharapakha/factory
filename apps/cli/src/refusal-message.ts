@@ -49,6 +49,8 @@ const MESSAGES = new Map<string, string>([
     "change_differs",
     "What the service sent is not the change that this approval is bound to. Nothing of it is shown. Don't approve it.",
   ],
+  ["start_cancelled", "Nothing was started."],
+  ["preview_unavailable", "Update the factory before starting a ticket with --seen. Nothing was started."],
   ["approval_cancelled", "Approval cancelled."],
   ["approval_not_given", "This request is not approved, so there is nothing to take back."],
   [

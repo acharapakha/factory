@@ -751,7 +751,7 @@ async function pauseStart(t: TestContext, caller: ClientPrincipal, projectId: Pr
         return { ok: true, value: { ...value, ...own } };
       },
     }));
-    const [[, submit]] = intakeBindings({ db, servingBuild: "test", source });
+    const submit = new Map(intakeBindings({ db, servingBuild: "test", source })).get("SubmitIntake");
     const start = (commandId) =>
       submit(
         caller,

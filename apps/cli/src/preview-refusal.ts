@@ -1,0 +1,8 @@
+import { reasonText } from "./reason-text.ts";
+
+/** Says why the tracker's ticket can't be shown before a start. */
+export function ticketPreviewRefusal(code: string): string {
+  return ["rate_limited", "timeout", "unavailable", "ambiguous_uncertain"].includes(code)
+    ? "Linear gave no answer. Nothing was started."
+    : reasonText(code);
+}
