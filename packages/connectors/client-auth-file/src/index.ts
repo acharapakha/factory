@@ -28,7 +28,18 @@ const MAX_BYTES = 1024 * 1024;
 const LIFETIME = 30 * 24 * 60 * 60 * 1000;
 
 export class LoginError extends Error {
-  readonly code: "folder" | "none" | "store" | "locked" | "clock" | "name" | "unknown" | "via" | "channel" | "changed";
+  readonly code:
+    | "folder"
+    | "none"
+    | "store"
+    | "locked"
+    | "clock"
+    | "name"
+    | "unknown"
+    | "via"
+    | "channel"
+    | "changed"
+    | "chats";
 
   constructor(code: LoginError["code"]) {
     super(code);
@@ -95,13 +106,14 @@ function issuePrincipal(
   instanceId: string,
   via?: string,
   channel: ClientPrincipal["channel"] = "api",
+  origin: "connector" | "chat" = "connector",
 ): ClientPrincipal {
   const session = { kind: "client", accountId: "owner", clientId: randomUUID(), sessionId: randomUUID() } as const;
   if (via !== undefined) {
     return {
       ...session,
       principalScopeId: session.clientId,
-      origin: "connector",
+      origin,
       verifiedOwnerChannel: false,
       actor: { instanceId, kind: "client", actorId: session.clientId, onBehalfOf: "owner", via },
     };
@@ -170,16 +182,21 @@ export function deviceLogins(root: string, files: (options: { root: string }) =>
   const load = () => read(files({ root }));
   return {
     clientAuth: bindClientAuth(load, now),
-    async create(device: string, via?: string, channel?: string) {
+    /** With `chats` the login is for the owner's chats. Its records name `device` as the one that acted. */
+    async create(device: string, via?: string, channel?: string, chats = false) {
       if (!NAME.test(device) || (via !== undefined && !NAME.test(via))) return fail("name");
       if (
         channel !== undefined &&
         (via !== undefined || (channel !== "api" && channel !== "web" && channel !== "macos" && channel !== "ios"))
       )
         return fail("channel");
+      if (chats && (via !== undefined || channel !== undefined)) return fail("chats");
       return update((devices) => {
         const index = devices.findIndex((d) => d.device === device);
         const prior = devices[index]?.principal;
+        // Neither way: a chat's credential must never come to stand for more, nor another login's for a chat.
+        if (prior && (chats || via !== undefined || channel !== undefined) && (prior.origin === "chat") !== chats)
+          return fail("chats");
         if (prior && via !== undefined && prior.actor.via !== via) return fail("via");
         if (prior && channel !== undefined && prior.channel !== channel) return fail("changed");
         const time = now();
@@ -192,7 +209,12 @@ export function deviceLogins(root: string, files: (options: { root: string }) =>
           return fail("clock");
         const principal = prior
           ? { ...prior, sessionId: randomUUID() }
-          : issuePrincipal(devices[0]?.principal.actor.instanceId ?? randomUUID(), via, channel);
+          : issuePrincipal(
+              devices[0]?.principal.actor.instanceId ?? randomUUID(),
+              chats ? device : via,
+              channel,
+              chats ? "chat" : "connector",
+            );
         let credential = randomBytes(32).toString("base64url");
         const digest = hash(credential).toString("hex");
         devices[index < 0 ? devices.length : index] = {
@@ -225,6 +247,7 @@ export function deviceLogins(root: string, files: (options: { root: string }) =>
         revoked,
         ...(principal.verifiedOwnerChannel && { channel: principal.channel }),
         ...(principal.actor.via && { via: principal.actor.via }),
+        ...(principal.origin === "chat" && { chats: true }),
       }));
     },
     async revoke(device: string) {

@@ -6,7 +6,7 @@ import {
 } from "@acharapakha/factory-contracts";
 import { getHumanStep, listHumanSteps, reportHumanStep } from "@acharapakha/factory-features/human-desk/api";
 import { StorageRefusal } from "@acharapakha/factory-platform-db";
-import { openForOwner, type Repositories, readCommand, storeCommand } from "./commands.ts";
+import { openForOwner, openForOwnerOrChat, type Repositories, readCommand, storeCommand } from "./commands.ts";
 import { type Binding, OperationProblem } from "./http.ts";
 
 export function stepBindings(db: Repositories, servingBuild: string): readonly Binding[] {
@@ -14,7 +14,7 @@ export function stepBindings(db: Repositories, servingBuild: string): readonly B
     [
       "ListHumanSteps",
       async (caller, input, { projectId }) => {
-        const context = await openForOwner(db, caller, projectId);
+        const context = await openForOwnerOrChat(db, caller, projectId);
         if (!context || !validateHumanStepListInput(input)) return undefined;
         if (input.cursor) throw new OperationProblem("cursor_expired");
         return listHumanSteps(context, input);
@@ -23,7 +23,7 @@ export function stepBindings(db: Repositories, servingBuild: string): readonly B
     [
       "GetHumanStep",
       async (caller, input, { projectId, id }) => {
-        const context = await openForOwner(db, caller, projectId);
+        const context = await openForOwnerOrChat(db, caller, projectId);
         return context && validateId(id) && validateStepReportPageInput(input)
           ? (await getHumanStep(context, id, input))?.view
           : undefined;
@@ -32,7 +32,7 @@ export function stepBindings(db: Repositories, servingBuild: string): readonly B
     [
       "GetHumanStepDetails",
       async (caller, _input, { projectId, id }) => {
-        const context = await openForOwner(db, caller, projectId);
+        const context = await openForOwnerOrChat(db, caller, projectId);
         return context && validateId(id) ? getHumanStep(context, id) : undefined;
       },
     ],

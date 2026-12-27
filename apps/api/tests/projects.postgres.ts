@@ -12,6 +12,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -24,13 +25,19 @@ import {
   type CommandReceipt,
   type ProjectId,
   type SettingsValues,
+  validateContract,
   validateItemId,
   validateLaunchContent,
   validateProjectId,
   validateSessionAssembly,
 } from "@acharapakha/factory-contracts";
 import { digest, digestBytes } from "@acharapakha/factory-contracts/digest";
-import { machineDefaults, SERVED_TOOLS, serviceIdentities } from "@acharapakha/factory-features/projects/api";
+import {
+  machineDefaults,
+  parseProjectFileWithLaunch,
+  SERVED_TOOLS,
+  serviceIdentities,
+} from "@acharapakha/factory-features/projects/api";
 import { promotionActivities } from "@acharapakha/factory-features/promotion/activities";
 import { schedulingActivities } from "@acharapakha/factory-features/scheduling/activities";
 import { type AssemblyHost, recordAssembly } from "@acharapakha/factory-features/session/activities";
@@ -73,6 +80,17 @@ writeFileSync(
   { mode: 0o600 },
 );
 
+function rejectClose(driver: "Client" | "Pool") {
+  return `
+    import { ${driver} as Driver } from "pg";
+    const end = Driver.prototype.end;
+    Driver.prototype.end = function (...args) {
+      const closing = end.apply(this, args);
+      return closing?.then(() => { throw new Error("close failed"); });
+    };
+  `;
+}
+
 /** The real command with a stand-in for GitHub, and for Temporal unless it runs. One of them can fail or wait. */
 const command = `
   import { execFileSync } from "node:child_process";
@@ -91,6 +109,22 @@ const command = `
   };
   const broken = async () => { throw new Error("driver said gho_synthetic_canary"); };
   const outside = {
+    async repository(repository) {
+      if (repository !== "octo/docs") return broken();
+      return {ok:true, hostname:"github.com", account:"author", repo:{owner:"octo", name:"docs"}, baseBranch:"trunk"};
+    },
+    async team(query) {
+      if (query === "Other") return {ok:false, code:"team_not_found", matches:[{key:"DOC", name:"Docs"}]};
+      if (query === "Many") {
+        const matches = Array.from({length:250}, (_, i) => ({key:"DOC" + i, name:"\u{1f98a}".repeat(100)}));
+        return {ok:false, code:"team_ambiguous", matches};
+      }
+      if (query === "Same") {
+        return {ok:false, code:"team_ambiguous", matches:[{key:"DOC", name:"Docs"}, {key:"DOC", name:"Other"}]};
+      }
+      if (query !== "Docs") return broken();
+      return {ok:true, organization:{id:"org", slug:"example"}, team:{id:"new-team", key:"DOC", name:"Docs"}};
+    },
     async copy({ repo }, branch, path) {
       if (fail === "copy") return broken();
       if (wait === "copy") await pause();
@@ -132,7 +166,7 @@ const command = `
   }`;
 interface Conditions {
   terminal?: boolean;
-  fail?: "copy" | "namespace";
+  fail?: "copy" | "namespace" | "close";
   /** What the target branch lacks on GitHub, or a read that fails. */
   rule?: string;
   wait?: "copy" | "namespace";
@@ -144,7 +178,8 @@ interface Conditions {
 }
 function start(args: string[], { env, ...conditions }: Conditions = {}) {
   const input = JSON.stringify({ args, live: process.env.TEMPORAL_ADDRESS !== undefined, ...conditions });
-  const child = spawn(process.execPath, ["--input-type=module", "--eval", command, input], {
+  const script = conditions.fail === "close" ? rejectClose("Pool") + command : command;
+  const child = spawn(process.execPath, ["--input-type=module", "--eval", script, input], {
     cwd: new URL("../", import.meta.url),
     env: { ...environment(), ...env },
   });
@@ -301,16 +336,9 @@ test("project commands distinguish idle, open work and an incomplete check", asy
   rmSync(file);
   // A driver can reject at shutdown even though the command already has its answer.
   const read = (verb: string, expected: number, failClose?: "Client" | "Pool") => {
-    const inject = `
-      import { ${failClose} as Driver } from "pg";
-      const end = Driver.prototype.end;
-      Driver.prototype.end = function (...args) {
-        const closing = end.apply(this, args);
-        return closing?.then(() => { throw new Error("close failed"); });
-      };
-      await import("./src/main.ts");
-    `;
-    const args = failClose ? ["--input-type=module", "--eval", inject, "main"] : ["src/main.ts"];
+    const args = failClose
+      ? ["--input-type=module", "--eval", `${rejectClose(failClose)}await import("./src/main.ts");`, "main"]
+      : ["src/main.ts"];
     const { status, stdout, stderr } = spawnSync(process.execPath, [...args, "project", verb], {
       cwd: new URL("../", import.meta.url),
       env: environment(),
@@ -527,6 +555,11 @@ test("a failed step is named, keeps the project closed and can be repeated", asy
     assert.match(text, new RegExp(`failed at step ${step}.*isn't open yet`));
     if (step === "runtime_release") assert.match(text, /profile main.*claude --version/i);
     assert.equal(await lifecycle(projectId), 5);
+    const inventory = await start(["inventory"]).ended;
+    assert.ok(inventory.ok, inventory.output);
+    assert.partialDeepStrictEqual(JSON.parse(inventory.output).projects, [
+      { projectId, lifecycle: "provisioning_failed", step },
+    ]);
     const { db, scope } = await open("worker", projectId);
     assert.equal(scope.ok, false);
     await db.close();
@@ -1446,6 +1479,42 @@ for (const [writer, reviewer, type, second] of [
   });
 }
 
+// Why: the service can start before the first login. A chat's login made after that must not wait for a restart.
+test("a chat reads with a login that was made after the service started", async () => {
+  const { projectId, write, run } = project("first-login");
+  write();
+  await run();
+  const env = apiEnvironment(projectId);
+  const empty = mkdtempSync(join(root, "logins-"));
+  const code = `
+    import assert from "node:assert/strict";
+    import { copyFileSync } from "node:fs";
+    import { openItems } from "./src/bindings/items.ts";
+    import { logins } from "./src/bindings/logins.ts";
+    import { projectReadiness } from "./src/bindings/readiness.ts";
+    const [projectId, store] = process.argv.slice(1);
+    const items = await openItems(process.env, () => { throw new Error("no tracker"); }, { approvalCode: true }, projectReadiness(process.env));
+    try {
+      copyFileSync(store, process.env.FACTORY_LOGIN_ROOT + "/logins");
+      const token = (await logins.create("chats", undefined, undefined, true))();
+      const login = await logins.clientAuth(token).authenticate();
+      assert.ok(login.ok);
+      const [, read] = items.bindings.find(([name]) => name === "GetAdmission");
+      assert.equal((await read(login.value, {}, { projectId }))?.projectId, projectId);
+      assert.deepEqual((await items.visibleProjects(login.value)).map((project) => project.projectId), [projectId]);
+      const [, list] = items.bindings.find(([name]) => name === "ListInstanceProjects");
+      assert.equal((await list(login.value))?.acceptsProjects, false);
+    } finally {
+      await items.close();
+    }
+  `;
+  execFileSync(process.execPath, ["--input-type=module", "--eval", code, projectId, join(logins, "logins")], {
+    cwd: new URL("../", import.meta.url),
+    env: { ...env, FACTORY_LOGIN_ROOT: empty },
+    timeout: 30_000,
+  });
+});
+
 /** As the package manager installs it: a small script before the program. */
 function installAgy(version: string) {
   const agy = join(root, "agy");
@@ -1990,7 +2059,7 @@ test("settings history lists only this key's additions and links terminal snapsh
 
 // A terminal addition has to survive the same setup file, including its generated denies and file-only protections.
 test("settings add confirms one new path and recovers its receipt after restart", async (t) => {
-  const { projectId, write, run } = project("addition");
+  const { projectId, file, write, run } = project("addition");
   write("policy.protected_paths: [tools/old/**]\n  project.parallelism.max_sessions: 1");
   await run();
   const { db, scope } = await open("worker", projectId);
@@ -2042,6 +2111,11 @@ test("settings add confirms one new path and recovers its receipt after restart"
     ...before.snapshot.values,
     [protectedPaths]: [...before.snapshot.values[protectedPaths], path].sort(),
   });
+  await t.test("a new project inherits a protection the terminal added outside the file", async () => {
+    const { draft } = await find(file);
+    const parsed = await readDraft(draft);
+    assert.deepEqual(parsed.project.settings[protectedPaths], [path]);
+  });
   // Terminal snapshots have no setup activity recording the defaults.
   const explanation = await setting(projectId, "explain", "project.parallelism.max_sessions");
   assert.equal(explanation.contributors[0].layer, "installed_defaults");
@@ -2076,4 +2150,157 @@ test("settings add confirms one new path and recovers its receipt after restart"
   assert.ok(replay.ok, replay.output);
   assert.deepEqual(JSON.parse(replay.output), receipt);
   assert.deepEqual(await rows(projectId), saved);
+});
+
+async function find(first: string, linearTeam = "Docs", conditions?: Conditions) {
+  const login = await deviceLogins(logins, fileSecretStore).clientAuth(token).authenticate();
+  assert.ok(login.ok);
+  const {
+    actor: { instanceId },
+    principalScopeId,
+  } = login.value;
+  const requestId = crypto.randomUUID();
+  const identity = { instanceId, principalScopeId, requestId };
+  const key = digest(identity).slice(7);
+  const file = join(root, `${key}.request.json`);
+  const request = { ...identity, name: "docs", repository: "octo/docs", linearTeam, since: new Date().toISOString() };
+  writeFileSync(file, JSON.stringify(request), { mode: 0o600 });
+  const draft = join(root, `${key}.draft.yaml`);
+  if (linearTeam === "Other") writeFileSync(draft, "earlier draft", { mode: 0o600 });
+  const found = join(root, `${key}.found.json`);
+  const projectId = crypto.randomUUID();
+  const result = await start(["find", file, first, projectId], conditions).ended;
+  assert.ok(result.ok, result.output);
+  assert.equal(statSync(found).mode & 0o777, 0o600);
+  return { draft, projectId, file: found, found: JSON.parse(readFileSync(found, "utf8")) };
+}
+
+async function readDraft(file: string) {
+  assert.equal(statSync(file).mode & 0o777, 0o600);
+  const defaults = machineDefaults({ image: "none", dataRoot: "/" }, await loadPacks());
+  const parsed = parseProjectFileWithLaunch(readFileSync(file, "utf8"), defaults);
+  assert.ok(parsed.ok);
+  return parsed.value;
+}
+
+test("find changes the repository and team while keeping review, profiles and effective denies", async () => {
+  const { file, write, run } = project("first");
+  const bindings = { lead: { chain: ["main"] }, validator: { chain: ["second"] } };
+  const settings = `"project.bindings.{role}": ${JSON.stringify(bindings)}
+  policy.protected_paths: ["**/secrets/**", "tools/release/**"]
+  project.parallelism.max_sessions: 1`;
+  const configure = (deny: boolean) => {
+    write(settings + (deny ? "\n  policy.hard_deny: [effect:git_push]" : ""), "ticket_with_review");
+    appendFileSync(
+      file,
+      `profiles:
+  second: { provider: claude, model: test, effort: high, modelClass: review }
+allowedHosts: [docs.example.org]
+approvalCode: false
+criticalPaths: ["**/keys/**", "local/**"]
+`,
+    );
+  };
+  configure(true);
+  await run();
+  configure(false);
+  await run();
+  const { draft, projectId, found } = await find(file);
+  assert.deepEqual(found, {
+    ok: true,
+    repository: "octo/docs",
+    account: "author",
+    baseBranch: "trunk",
+    team: { key: "DOC", name: "Docs" },
+    profile: "main",
+    model: "claude-test-1",
+    effort: "high",
+    workType: "ticket_with_review",
+    allowedHosts: [],
+    skippedPaths: ["tools/release/**", "local/**"],
+  });
+  const { project: next, launch } = await readDraft(draft);
+  assert.equal(next.projectId, projectId);
+  assert.equal(next.workType, "ticket_with_review");
+  assert.deepEqual(next.bindings, bindings);
+  assert.deepEqual(next.profiles.second, { provider: "claude", model: "test", effort: "high", modelClass: "review" });
+  assert.deepEqual(next.allowedTeamIds, ["new-team"]);
+  assert.deepEqual(next.configuration.repos, [
+    {
+      repoId: "main",
+      codeHostInstanceId: "github:gh:github.com:author",
+      externalRepoId: "octo:docs",
+      baseRef: "trunk",
+    },
+  ]);
+  assert.deepEqual(
+    next.configuration.connectors.map((c) => c.connectorInstanceId),
+    ["github:gh:github.com:author", "linear:agent:org:example"],
+  );
+  assert.equal(next.settings["project.parallelism.max_sessions"], 1);
+  assert.ok(next.settings["policy.hard_deny"]?.includes("effect:git_push"));
+  assert.deepEqual(next.settings[protectedPaths], ["**/secrets/**"]);
+  assert.deepEqual(launch, {
+    approvalCode: false,
+    passthrough: false,
+    criticalPaths: ["**/keys/**"],
+    allowedHosts: [],
+  });
+  const missing = await find(file, "Other");
+  assert.deepEqual(missing.found, { ok: false, code: "team_not_found", matches: [{ key: "DOC", name: "Docs" }] });
+  assert.ok(!existsSync(missing.draft));
+  // The refusal must be one that a client can be shown: it names at least two different teams and fits its record.
+  const many = await find(file, "Many");
+  const { ok, ...ambiguous } = many.found;
+  assert.equal(ok, false);
+  assert.equal(ambiguous.code, "team_ambiguous");
+  assert.ok(ambiguous.matches.length > 100 && ambiguous.matches.length < 250);
+  assert.ok(
+    validateContract("urn:factory:projects:InstanceProjects:1", {
+      acceptsProjects: true,
+      projects: [
+        {
+          name: "docs",
+          repository: "octo/docs",
+          linearTeam: "Many",
+          state: "refused",
+          problem: { step: "checking", ...ambiguous },
+        },
+      ],
+    }).ok,
+  );
+  assert.ok(statSync(many.file).size < 63 * 1024);
+  assert.deepEqual((await find(file, "Same")).found, { ok: false, code: "linear_login" });
+  write();
+  const changed = await find(file);
+  assert.deepEqual(changed.found, { ok: false, code: "project_files_invalid" });
+  assert.ok(!existsSync(changed.draft));
+});
+
+test("a completed lookup survives a pool close failure", async () => {
+  const { file, run } = project("close");
+  await run();
+  const completed = await find(file, "Docs", { fail: "close" });
+  assert.equal(completed.found.ok, true);
+  await readDraft(completed.draft);
+});
+
+test("suspended and archived projects cannot supply drafts", async () => {
+  const { file, projectId, run } = project("pattern");
+  await run();
+  for (const lifecycle of [3, 4]) {
+    await operator.query("update public.projects set lifecycle=$1 where id=$2", [lifecycle, projectId]);
+    const refused = await find(file);
+    assert.deepEqual(refused.found, { ok: false, code: "project_files_invalid" });
+    assert.ok(!existsSync(refused.draft));
+  }
+});
+
+test("a list of skipped paths must fit in the stored answer even after JSON escaping", async () => {
+  const { file, run } = project("long-path");
+  await run();
+  appendFileSync(file, `criticalPaths: ['${"\\".repeat(33000)}']\n`);
+  const refused = await find(file);
+  assert.deepEqual(refused.found, { ok: false, code: "project_files_invalid" });
+  assert.ok(!existsSync(refused.draft));
 });

@@ -30,8 +30,9 @@ export async function thread(tx: Tx, itemId: string, actorId: string) {
 }
 
 export function readConversation(ctx: ProjectContext, itemId: ItemId) {
-  const { actor, owner, ownerChannel, snapshot } = repository(ctx);
-  if (!owner || !ownerChannel) invalid("Owner login required");
+  const { actor, owner, ownerChannel, chatOf, snapshot } = repository(ctx);
+  const reader = owner && ownerChannel ? actor : chatOf;
+  if (!reader) invalid("Owner login required");
   return snapshot(async (tx) => {
     if (!(await tx.query(item, itemId))[0]) return undefined;
     const writers = await tx.query(writer, itemId);
@@ -39,7 +40,7 @@ export function readConversation(ctx: ProjectContext, itemId: ItemId) {
       itemId,
       pipelineId: itemId,
       ...(writers.length === 1 && writers[0] && { runId: writers[0].runId }),
-      ...(await thread(tx, itemId, actor.actorId)),
+      ...(await thread(tx, itemId, reader.actorId)),
     };
   });
 }

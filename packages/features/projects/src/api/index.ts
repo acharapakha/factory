@@ -1,5 +1,7 @@
 import {
   checkRules,
+  type ProjectConfiguration,
+  type SettingsValues,
   validateId,
   validateProjectConfiguration,
   validateProjectId,
@@ -13,10 +15,10 @@ import {
   resolve,
   validateBindingChains,
 } from "@acharapakha/factory-domain/settings";
-import { isMap, isNode, isScalar } from "yaml";
+import { isMap, isNode, isScalar, stringify } from "yaml";
 import { profilesKey, readProfiles } from "../profiles.ts";
 import { mapping, readProjectYaml } from "../project-yaml.ts";
-import { gatedChanges } from "../store.ts";
+import { fileIdentity, gatedChanges } from "../store.ts";
 import { criticalPathsOf, isAllowedHost, passthroughOf } from "../switches.ts";
 
 export type { ProjectChange } from "@acharapakha/factory-domain/policy";
@@ -240,4 +242,52 @@ export function parseProjectFileWithLaunch(text: string, defaults: ResolutionInp
     },
     launch: { approvalCode, passthrough, criticalPaths, allowedHosts },
   });
+}
+
+/** Inherit file choices only from the setup in force. A terminal addition changes the snapshot, not the file digest. */
+export function draftProjectFile(
+  { project, launch }: Extract<ReturnType<typeof parseProjectFileWithLaunch>, { ok: true }>["value"],
+  defaults: ResolutionInputs,
+  stored: { digest: string; values: SettingsValues },
+  target: { projectId: string; allowedTeamIds: string[]; configuration: ProjectConfiguration },
+) {
+  const { fileDigest } = fileIdentity(project);
+  if (fileDigest(project.settings) !== stored.digest) return;
+  const base = resolve(defaults);
+  if (!base.ok) return;
+  const skipped = new Set<string>();
+  const general = (path: string) => {
+    if (path.startsWith("**/")) return true;
+    skipped.add(path);
+    return false;
+  };
+  const { "project.configuration": _configuration, ...settings } = project.settings;
+  // Terminal additions accept literal paths and subtrees only. Keep all snapshot-only protections.
+  const declared = new Set(settings["policy.protected_paths"]);
+  for (const key of ["policy.hard_deny", "policy.protected_paths"] as const) {
+    const shipped = new Set(base.value.values[key]);
+    const extra = stored.values[key].filter((entry) => !shipped.has(entry));
+    const entries =
+      key === "policy.protected_paths" ? extra.filter((path) => !declared.has(path) || general(path)) : extra;
+    if (entries.length) settings[key] = entries;
+    else delete settings[key];
+  }
+  // Generated reviewers must be generated again. Only declared profiles have a line in the file.
+  const profiles = Object.fromEntries(Object.keys(project.profileLines).map((id) => [id, project.profiles[id]]));
+  const text = stringify({
+    ...target,
+    provider: project.provider,
+    profileId: project.profileId,
+    ...project.model,
+    ...(Object.keys(profiles).length && { profiles }),
+    workType: project.workType,
+    approvalCode: launch.approvalCode,
+    criticalPaths: launch.criticalPaths.filter(general),
+    allowedHosts: [],
+    passthrough: false,
+    settings,
+  });
+  const parsed = parseProjectFile(text, defaults);
+  if (!parsed.ok) return;
+  return { text, skippedPaths: [...skipped] };
 }

@@ -26,7 +26,7 @@ import {
   WORK_TYPE_MISMATCH,
   WORK_TYPE_RELEASE_MISMATCH,
 } from "@acharapakha/factory-platform-db";
-import { commandRequest, openForOwner, type Repositories, readCommand, storeCommand } from "./commands.ts";
+import { commandRequest, openForOwnerOrChat, type Repositories, readCommand, storeCommand } from "./commands.ts";
 import { type Binding, OperationProblem } from "./http.ts";
 import type { ProjectReady } from "./readiness.ts";
 
@@ -113,7 +113,7 @@ export function intakeBindings({
     [
       "GetTicket",
       async (caller, _input, { projectId, id: key = "" }): Promise<TicketText | undefined> => {
-        const context = await openForOwner(db, caller, projectId);
+        const context = await openForOwnerOrChat(db, caller, projectId);
         if (!context) return undefined;
         const target = { projectId: context.projectId, key };
         const refuse = (reason: string): TicketText => ({ ...target, answer: { variant: "refusal", reason } });
@@ -130,8 +130,8 @@ export function intakeBindings({
     ],
     [
       "SubmitIntake",
-      async (caller, input, { projectId }, _stepUp, check) => {
-        const context = await openForOwner(db, caller, projectId);
+      async (caller, input, { projectId }, _stepUp, check, _cleanResult, checkLogin) => {
+        const context = await openForOwnerOrChat(db, caller, projectId);
         if (!context) return undefined;
         await check?.();
         const command = readCommand(input);
@@ -202,6 +202,8 @@ export function intakeBindings({
           return decline("ticket_changed", "stale_revision");
         const { connectorInstanceId, id, identifier, objective, title, teamId, stateId } = ticket.value;
         const selectedType = chosen.value.definition.typeId;
+        // The tracker can take a minute to answer. A login that ended meanwhile starts nothing.
+        await checkLogin?.();
         return store(
           submitIntake(
             context,

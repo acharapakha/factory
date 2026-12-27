@@ -561,6 +561,8 @@ export async function chosenBrief(tx: Tx, itemId: string) {
 /** Check the same visit under the transition lock. The signal carries no authority or research text. */
 export function submitDirection(ctx: ProjectContext, request: CommandRequest, choices: number) {
   const { projectId } = ctx;
+  const { owner, ownerChannel } = repository(ctx);
+  if (!owner || !ownerChannel) invalid("Owner login required");
   const { target: itemId, payload, preconditions } = structuredClone(request);
   if (
     !validateSubmitDirection(payload) ||
