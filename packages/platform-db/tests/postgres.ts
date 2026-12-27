@@ -83,6 +83,7 @@ import { type Expansion, migrationPlan } from "../src/migrate.ts";
 import { openDirectory, openSetupRepositories } from "../src/provision.ts";
 import { authorities, declareForLiveProofOnly, recordAudit } from "../src/statements.ts";
 import { type TurnWrite, write } from "./kill-child.ts";
+import { openOwner, openProject, startRun } from "./live-run.ts";
 import { rebuildFromLedger } from "./rebuild-items.ts";
 
 const [first, second] = aProjectPair();
@@ -5240,9 +5241,9 @@ function publicationTo(
   sender: string,
   { assignmentId, runId }: Pick<LogicalTurn, "assignmentId"> & Pick<Fence, "runId">,
   staged: readonly Awaited<ReturnType<typeof session.stageMessage>>[],
+  pipelineId = "pipeline",
 ) {
   const projectId = staged[0]?.requestIdentity.logicalTurn.projectId ?? assert.fail();
-  const pipelineId = "pipeline";
   return {
     pipelineId,
     roster: [{ projectId, assignmentId, runId, role: "reader", pipelineId, eligible: true }],
@@ -6046,6 +6047,8 @@ async function blockedWriter(owner: Client, table: string, blocker: number | nul
 async function raceWrites<A, B>(
   owner: Client,
   table:
+    | "owner_remarks"
+    | "messages"
     | "attempts"
     | "turns"
     | "runtime_releases"
@@ -6765,4 +6768,188 @@ test("a project is set up by the operator alone and opens for its services only 
   await assert.rejects(directory.claim({ ...claim(a), projectId: absent }), refused("not_available"));
   await raw.query("delete from public.projects where id=$1", [absent]);
   await raw.query("delete from public.project_grants where grant_kind=1 and target_project_id=$1", [instance]);
+});
+
+async function conversation(t: TestContext) {
+  const project = await openProject(t);
+  const writer = await startRun(project, "writer", { writing: "a".repeat(40) });
+  const { itemId, runId } = writer;
+  const { context: owner } = await openOwner(project);
+  const read = () => session.readConversation(owner, itemId);
+  const post = (revision: number, text = "Keep the old command") =>
+    session.postRemark(owner, {
+      commandId: crypto.randomUUID(),
+      operationName: "SubmitSteer",
+      originalSchemaId: "urn:factory:work:SubmitSteer:1",
+      target: itemId,
+      servingBuild: "test",
+      causation: { variant: "root", correlationId: "remark" },
+      preconditions: { expectedRevision: String(revision) },
+      payload: { variant: "direct", target: { variant: "run", runId }, text, reviewedThrough: revision },
+    });
+  return { project, writer, owner, read, post };
+}
+
+// Both sources must take their place under the same lock, even if the other has already prepared its write.
+for (const ownerFirst of [true, false])
+  test(`conversation order with the ${ownerFirst ? "owner" : "writer"} posting first`, async (t) => {
+    const { project, writer, read, post } = await conversation(t);
+    const { context: ctx } = project;
+    const { itemId, runId, logicalTurn, fence } = writer;
+    const recipient = await startRun(project, "reader");
+    const { command, batch } = turnInput(logicalTurn, fence);
+    const input = commandForBatch(command);
+    await session.bindBatch(ctx, input, batch, channelRules, digest("objective"));
+    const staged = await session.stageMessage(ctx, input, proposedMessage("notice"), channelRules);
+    command.stagedRequestIds = [staged.requestIdentity];
+    const publication = publicationTo(runId, recipient, [staged], itemId);
+    const commit = () => session.commitTurn(ctx, command, { ...completion(command), publication }, channelRules);
+    const lock = await login("factory_migrator");
+    t.after(() => lock.end());
+    const receipt = ownerFirst
+      ? (await raceWrites(lock, "owner_remarks", () => post(0), commit))[0]
+      : (await raceWrites(lock, "messages", commit, () => post(0)))[1];
+    if (ownerFirst) assert.equal(receipt.disposition, "applied");
+    else assert.equal(receipt.decline?.code, "stale_revision");
+    const last = ownerFirst ? 2 : 1;
+    assert.equal((await read())?.reviewedThrough, last);
+    assert.equal((await post(last)).disposition, "applied");
+    assert.deepEqual(
+      (
+        await project.asOwner(`select sequence from public.messages union all
+        select sequence from public.owner_remarks order by sequence`)
+      ).map((r) => Number(r.sequence)),
+      ownerFirst ? [1, 2, 3] : [1, 2],
+    );
+  });
+
+// Seed the question at its storage boundary. The tool and the checkpoint still refuse questions.
+async function question(t: TestContext) {
+  const fixture = await conversation(t);
+  const { project, writer, read } = fixture;
+  const { projectId, asOwner } = project;
+  const { logicalTurn, runId, assignmentId, itemId } = writer;
+  const empty = { itemId, pipelineId: itemId, runId, revision: "0", reviewedThrough: 0, entries: [] };
+  const options = ["No", "Yes"];
+  const text = "Warn?";
+  const requestIdentity = { logicalTurn, publicationSlot: 1 };
+  const proposal = { question: text, options, to: { variant: "human" } };
+  const inputDigest = digest(proposal);
+  const request = {
+    requestIdentity,
+    state: "staged",
+    inputDigest,
+    proposalRef: "ask",
+    originatingFence: writer.fence,
+    adoptedFences: [],
+  };
+  await asOwner(`insert into public.staged_messages values ($1,$2,1,1,'pipeline_ask',decode($3,'hex'),$4)`, [
+    projectId,
+    assignmentId,
+    inputDigest.slice(7),
+    JSON.stringify(request),
+  ]);
+  await asOwner(
+    `insert into public.asks(project_id,ask_id,run_id,assignment_id,logical_turn_seq,publication_slot,proposal,open)
+      values ($1,'ask',$2,$3,1,1,$4,false)`,
+    [projectId, runId, assignmentId, JSON.stringify(proposal)],
+  );
+  assert.deepEqual(await read(), empty);
+  const message: C.Message = {
+    projectId,
+    messageId: "ask",
+    pipelineId: itemId,
+    sequence: 1,
+    correlationId: "ask",
+    identity: { variant: "turn", requestIdentity },
+    from: { kind: "run", instanceId: "local", actorId: runId },
+    address: "human",
+    resolvedAssignmentIds: [],
+    kind: "question",
+    artifactRefs: [],
+    createdAt: now,
+    body: {
+      schemaId: "urn:factory:messaging:TypedMessageBody:1",
+      value: { variant: "inline", data: { variant: "question", text, options } },
+      labels: clear,
+      provenanceRef: "ask",
+      disclosureScopeRef: "local",
+    },
+  };
+  await asOwner("insert into public.messages values ($1,'ask',$2,1,1,$3,1,$4)", [
+    projectId,
+    assignmentId,
+    itemId,
+    JSON.stringify(message),
+  ]);
+  await asOwner("update public.staged_messages set request=$1", [
+    JSON.stringify({ ...request, state: "posted", dispositionRef: "checkpoint" }),
+  ]);
+  await asOwner("update public.turns set reserved=false,checkpoint_id='checkpoint'");
+  await asOwner(
+    `update public.asks set open=true,message_id=ask_id,respondent_id='owner',
+    revision='v1',opened_at=$1,wait_until=$2`,
+    [now, later],
+  );
+  return { ...fixture, empty, text, options };
+}
+
+// The two projects use the same writer and item IDs. Only the addressed owner can see the posted question.
+test("conversation hides staging and reserves room for an answer while the question is open", async (t) => {
+  const { project, writer, read, post, owner, empty, text, options } = await question(t);
+  const { context, asOwner } = project;
+  const { runId, itemId } = writer;
+  assert.throws(() => session.readConversation(context, itemId), /Owner login required/);
+  const other = await conversation(t);
+  assert.deepEqual(await other.read(), empty);
+  assert.deepEqual(await other.project.asOwner("select ask_id from public.asks"), []);
+  assert.deepEqual((await read())?.entries, [
+    {
+      kind: "question",
+      id: "ask",
+      runId,
+      sequence: 1,
+      text,
+      options,
+      revision: "v1",
+      respondentId: "owner",
+      state: "open",
+      openedAt: now,
+      waitUntil: later,
+      answerId: null,
+    },
+  ]);
+  // Ten bytes for question and options plus three for the longer reply.
+  assert.deepEqual((await post(1, "é".repeat(32762))).decline?.recovery, {
+    variant: "ref",
+    recoveryRef: "conversation_full",
+  });
+  assert.equal((await post(1, "é".repeat(32761))).disposition, "applied");
+  await assert.rejects(asOwner("update public.asks set open=false,cancel_reason='item_cancelled'"), { code: "23514" });
+  await asOwner("update public.asks set open=false,cancel_reason='item_cancelled',proof_ref='cancel'");
+  assert.equal((await read())?.entries[0]?.state, "cancelled");
+  assert.equal((await session.writerTalk(owner, itemId))?.entries.length, 1);
+});
+
+// A selection is its own citation. The label stays with the question and is never attributed to the owner.
+test("conversation links the selected option and supplies the gate only the owner's evidence", async (t) => {
+  const { project, writer, read, post, owner } = await question(t);
+  const { context, asOwner } = project;
+  const { itemId, runId } = writer;
+  // Seed the same citation and turn binding a selection will use.
+  const id = (await post(1, "o2")).resultingRef?.id;
+  assert.ok(id);
+  await asOwner("update public.asks set open=false,answer_id=$1,option_id='o2'", [id]);
+  const digest = digestBytes(Buffer.from("o2"));
+  const answer = { kind: "answer", id, runId, sequence: 2, state: "pending", askId: "ask", optionId: "o2", digest };
+  const thread = await read();
+  assert.equal(thread?.entries[0]?.state, "answered");
+  assert.deepEqual(thread?.entries[1], { ...answer, text: "o2" });
+  assert.deepEqual(await session.readTogether(context, (r) => r.ownerInput(itemId)), [answer]);
+  assert.deepEqual(await session.readTogether(context, (r) => r.pendingRemarks(itemId)), []);
+  assert.deepEqual((await session.writerTalk(owner, itemId))?.entries, []);
+  await asOwner("update public.asks set respondent_id='another'");
+  await assert.rejects(read(), /Wrong respondent/);
+  await asOwner("update public.turns set checkpoint_id='different'");
+  await assert.rejects(read(), code("rejected"));
 });

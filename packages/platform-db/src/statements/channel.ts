@@ -64,7 +64,10 @@ export const finish = declare<[...Turn, number, string], void>(
 );
 export const sequence = declare<[string], number>(
   "callback",
-  "select coalesce(max(sequence),0) as last from public.messages where pipeline_id=$1",
+  `select coalesce(greatest(
+    (select max(sequence) from public.messages where pipeline_id=$1),
+    (select max(sequence) from public.owner_remarks where item_id=$1)
+  ),0) as last`,
   (r) => counter(r.last),
 );
 export const post = declare<[string, string, ...Turn, number, string, number, string], void>(

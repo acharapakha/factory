@@ -200,8 +200,8 @@ function initial(): Expansion {
     owner: "messaging",
     tables: ["deliveries", "messages", "staged_messages", "asks", "spawn_intents"],
   };
-  // Reserve the entire checkpoint exception before enabling questions or spawns.
-  for (const name of ["asks", "spawn_intents"]) approved.push([name, { owner: "messaging", scope: "tenant" }]);
+  // Spawns are still reserved in the checkpoint exception.
+  approved.push(["spawn_intents", { owner: "messaging", scope: "tenant" }]);
   requireValid(isDeepStrictEqual(doc.toJS({ maxAliasCount: 0 }), { tables: Object.fromEntries(approved), co_writes }));
   return {
     tables: { schema_migrations: history },
