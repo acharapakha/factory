@@ -1,9 +1,9 @@
-import { setTimeout as pause } from "node:timers/promises";
 import { ApiError, type CallOptions } from "@acharapakha/factory-contracts/sdk";
 import { commandLine, PROGRAM, quoted } from "@acharapakha/factory-contracts/words";
 import type { Client, createCommands } from "./commands.ts";
 import { criticalOf } from "./critical.ts";
 import type { Outcome, Verb } from "./index.ts";
+import { lookUntil, MAX_WAIT_SECONDS, waitSeconds } from "./wait.ts";
 
 interface Scope {
   readonly client: Client;
@@ -79,32 +79,12 @@ async function openSteps({ client }: Scope, call: CallOptions) {
   };
 }
 
-const INTERVAL_MS = 10_000;
-const MAX_WAIT_SECONDS = 86_400;
-/** What a factory that restarts gives. Any other refusal won't pass by waiting. */
-const LOST: readonly string[] = ["api_unreachable", "request_failed"];
-
-function nothingWaits(outcome: Outcome): boolean {
-  if (outcome.status !== "ok") return false;
-  const { approvals, questions, steps, unknown } = outcome.data as Record<
+function nothingWaits(data: object): boolean {
+  const { approvals, questions, steps, unknown } = data as Record<
     "approvals" | "questions" | "steps" | "unknown",
     readonly unknown[]
   >;
   return [approvals, questions, steps, unknown].every((list) => list.length === 0);
-}
-
-/** Looks until something waits, a part is unknown or the time is over. The last look is the answer. */
-async function lookUntil(look: () => Promise<Outcome>, seconds: number): Promise<Outcome> {
-  const end = performance.now() + seconds * 1000;
-  let answered = false;
-  for (;;) {
-    const outcome = await look();
-    answered ||= outcome.status === "ok";
-    const lost = outcome.status === "refused" && LOST.includes(outcome.code);
-    const left = end - performance.now();
-    if (left <= 0 || !(nothingWaits(outcome) || (answered && lost))) return outcome;
-    await pause(Math.min(INTERVAL_MS, left));
-  }
 }
 
 /** Everything that waits for the owner. What this login can't read is named, so that silence never looks like "nothing". */
@@ -163,11 +143,10 @@ export function waitingVerb(commands: ReturnType<typeof createCommands>): Verb {
     usage: "[--wait <seconds>] [--json]",
     options: { wait: { type: "string" } },
     async run({ args, options: { wait }, project }) {
-      const seconds = typeof wait === "string" && /^\d+$/.test(wait) ? Number(wait) : undefined;
-      const valid = seconds !== undefined && seconds >= 1 && seconds <= MAX_WAIT_SECONDS;
-      if (args.length || (wait !== undefined && !valid))
+      const seconds = waitSeconds(wait);
+      if (args.length || (wait !== undefined && seconds === undefined))
         return { status: "usage", message: `use ${PROGRAM} waiting [--wait <1 to ${MAX_WAIT_SECONDS} seconds>]` };
-      return seconds === undefined ? look(project) : lookUntil(() => look(project), seconds);
+      return seconds === undefined ? look(project) : lookUntil(() => look(project), seconds, nothingWaits);
     },
   };
 }
