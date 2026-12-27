@@ -346,16 +346,41 @@ test("a caller that never sends its greeting is closed", async (t) => {
   assert.deepEqual(await answers(1), ["timed_out"]);
 });
 
+/** Each side closes only when the test says so. A log line then tells how many connections were still closing. */
+const holdClosing = `
+  import { Socket } from "node:net";
+  const release = { client: Promise.withResolvers(), upstream: Promise.withResolvers() };
+  process.on("message", (side) => release[side].resolve());
+  const closing = new Set();
+  const { _destroy } = Socket.prototype;
+  Socket.prototype._destroy = function (error, done) {
+    closing.add(this);
+    this.once("close", () => closing.delete(this));
+    release[this.server ? "client" : "upstream"].promise.then(() => _destroy.call(this, error, done));
+  };
+  const send = process.send.bind(process);
+  process.send = (message) =>
+    send(message.entry ? { entry: { ...message.entry, closing: closing.size } } : message);
+`;
+
 // Why: a connection that stays open would keep a way out that the settings already took away.
 test("taking a host off the list closes its open connections, and the log says so afterwards", async (t) => {
   const kept = "kept.example.com";
-  const { tunnel, ask, write, line, lines, reached } = await setup(t, { runs: [run([host, kept])] });
+  const { tunnel, ask, write, line, lines, reached, child } = await setup(t, {
+    runs: [run([host, kept])],
+    beforeStart: holdClosing,
+  });
   const socket = await tunnel();
   const other = await ask(`${kept}:443`);
   assert.ok(reached[0]);
   const closed = [once(socket, "close"), once(reached[0], "close")];
   write([run([kept])]);
-  await line({ settings: "applied", closed: 1 });
+  await line({ answer: "host_removed", closing: 2 });
+  child.send("client");
+  await closed[0];
+  child.send("upstream");
+  const applied = await line({ settings: "applied", closed: 1 });
+  assert.equal(applied?.closing, 0, "the log said so while a connection was still closing");
   assert.deepEqual(
     lines().map(({ answer, settings }) => answer ?? settings),
     ["applied", "host_removed", "applied"],
