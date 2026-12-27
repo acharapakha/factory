@@ -35,6 +35,7 @@ import { operatorError } from "./logins.ts";
 import { addPath } from "./project-add.ts";
 import { type Discovery, findProject, findUsage } from "./project-find.ts";
 import {
+  abandonProject,
   type Env,
   openProjectDatabase,
   ownerLogin,
@@ -470,6 +471,7 @@ export async function projectCommand(
   if (verb === "find") return findProject(args.slice(1), env, readProjectFile, outside);
   if (verb === "settings") return (file === "add" ? addPath : projectSettings)(args.slice(1), env);
   if ((verb === "inventory" || verb === "idle") && args.length === 1) return projectOperator(verb, env);
+  if (verb === "abandon" && file && args.length === 2) return abandonProject(file, env);
   if (verb === "archive" || verb === "delete")
     throw new SetupProblem("Archiving or deleting a project isn't supported yet.");
   if ((verb !== "setup" && verb !== "check") || !file || args.length !== 2)

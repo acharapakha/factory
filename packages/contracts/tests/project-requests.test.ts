@@ -95,7 +95,8 @@ test("conflicts identify the other project by name", () => {
     const refused = { ...request, state: "refused" };
     const problem = { step: "checking", code };
     assert.ok(list([{ ...refused, problem: { ...problem, subject: "factory" } }]));
-    assert.ok(!list([{ ...refused, problem }]));
+    // The caller may not see the project that has the repository or team. The name is what they asked for.
+    assert.equal(list([{ ...refused, problem }]), code !== "name_in_use");
     assert.ok(!list([{ ...refused, problem: { ...problem, subject: "api_v2.yaml" } }]));
   }
 });

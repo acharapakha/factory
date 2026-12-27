@@ -209,6 +209,12 @@ export const everStarted = declare<[], boolean>(
   "select from (select from public.intakes union all select from public.items_projection) as started limit 1",
   () => true,
 );
+/** The services get their access when a project first becomes active, and the row stays when it is closed. */
+export const everActive = declare<[string], boolean>(
+  "private",
+  `select from public.project_grants where target_project_id=$1 and grant_kind=${grantKind.member} limit 1`,
+  () => true,
+);
 export const saveSetup = declare<[string, string, string], void>(
   "private",
   `insert into public.project_setups values ($1,$2,decode($3,'hex'),null,null,null,clock_timestamp())

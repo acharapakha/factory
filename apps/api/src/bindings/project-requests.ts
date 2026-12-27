@@ -51,6 +51,8 @@ export type ProjectRequestProblem = {
   step: NonNullable<InstanceProjects["projects"][number]["problem"]>["step"];
   code: ProjectRequestProblemCode;
   subject?: string;
+  /** The project that `subject` names. Never sent: the API names it only to a login that can open this project. */
+  subjectId?: ProjectId;
   matches?: readonly Team[];
 };
 
@@ -58,6 +60,8 @@ export type ProjectRequestState = {
   state: (typeof states)[number];
   projectId: ProjectId;
   since: string;
+  /** `since` of the request that it belongs to. A request whose old files were half removed can come again. */
+  requestedAt?: string;
   draftDigest?: Digest;
   found?: ProjectRequestFound;
   problem?: ProjectRequestProblem;
@@ -153,12 +157,19 @@ function isRequest(value: unknown): value is ProjectRequest {
   );
 }
 
+/** An ID that is none stays, so that the contract refuses the problem. */
+function withoutId(problem: unknown): unknown {
+  if (typeof problem !== "object" || problem === null || !("subjectId" in problem)) return problem;
+  const { subjectId, ...rest } = problem;
+  return uuid(subjectId) ? rest : problem;
+}
+
 /** Whether the contract lets a client see this. One bad row would make it refuse the whole list. */
-function listed(row: Readonly<Record<string, unknown>>): boolean {
+function listed({ problem, ...row }: Readonly<Record<string, unknown>>): boolean {
   const request = { name: "name", repository: "owner/repository", linearTeam: "team" };
   return validateContract("urn:factory:projects:InstanceProjects:1", {
     acceptsProjects: true,
-    projects: [{ ...request, ...row }],
+    projects: [{ ...request, ...row, ...(problem !== undefined && { problem: withoutId(problem) }) }],
   }).ok;
 }
 
@@ -173,13 +184,21 @@ export function isProjectRequestProblem(value: unknown): value is ProjectRequest
 
 function isState(value: unknown): value is ProjectRequestState {
   return (
-    fields(value, ["state", "projectId", "since"], ["draftDigest", "found", "problem"]) &&
+    fields(value, ["state", "projectId", "since"], ["requestedAt", "draftDigest", "found", "problem"]) &&
+    (!("requestedAt" in value) || validateInstant(value.requestedAt)) &&
     states.some((state) => state === value.state) &&
     uuid(value.projectId) &&
     (!("draftDigest" in value) || validateDigest(value.draftDigest)) &&
     (value.state === "checking" || value.state === "refused" || "draftDigest" in value) &&
-    listed(Object.fromEntries(Object.entries(value).filter(([field]) => field !== "draftDigest")))
+    listed(
+      Object.fromEntries(Object.entries(value).filter(([field]) => field !== "draftDigest" && field !== "requestedAt")),
+    )
   );
+}
+
+/** The state if it belongs to this request, and not to an expired one with the same ID. */
+export function stateFor({ since }: ProjectRequest, state: ProjectRequestState | undefined) {
+  return state?.requestedAt === undefined || state.requestedAt === since ? state : undefined;
 }
 
 function isHold(value: unknown): value is ProjectRequestHold {

@@ -118,7 +118,7 @@ If a command crashes, first confirm that no login command is running. Then remov
 
 ### Projects of the installation
 
-`RequestProject` asks for one more project and `ListInstanceProjects` shows the projects and the requests. Both take the owner in person or a chat of the owner, and in both cases the owner must own the installation (`_instance`). Everybody else gets `access_denied`. `src/bindings/instance-projects.ts` holds these rules.
+`RequestProject` asks for one more project and `ListInstanceProjects` shows the projects and the requests. Both take the owner in person or a chat of the owner, and in both cases the owner must own the installation (`_instance`). Everybody else gets `access_denied`. A refusal because of another project names it only to a login that can open that project. What the lookup found is shown to the owner, not to a chat: it includes the first project's profile and the protected paths that were left out. `src/bindings/instance-projects.ts` holds these rules.
 
 The API creates no project. It checks the request, scans it for secrets and stores it in the private folder `FACTORY_PROJECT_REQUESTS`, an absolute path. The launcher carries it out. The answer comes after the request is on disk.
 
@@ -204,6 +204,8 @@ node apps/api/src/main.ts project setup project.yaml
 In the file, a GitHub repository has the `codeHostInstanceId` `github:gh:<hostname>:<account>` and the `externalRepoId` `<owner>:<name>`. The installed `gh` supplies the login. Only the remote Git calls and one read of the target branch's rules receive it. If GitHub doesn't require checks and an up-to-date branch there, or doesn't say, the command's answer has a line about it. That never refuses a setup and changes nothing on GitHub.
 
 A `work-source` connector has the `connectorInstanceId` `linear:agent:<organization ID>:<organization name>`. Before a project opens, its login is asked for the organization and every team. An active project isn't asked again.
+
+`project abandon <project ID>` is the launcher's, for an interrupted setup that can't be finished. It marks the project as failed at step `access`, so that it holds up no update or recovery. A project that isn't in provisioning stays as it is.
 
 The launcher's `project find <request> <first file> <project ID>` runs only while checking a request. It needs the owner's own login, and the request must be of the same installation. Whoever may ask, such as a chat, can have made it. Only an active project can supply the settings. It looks up the repository and team, then writes `<key>.draft.yaml` and a JSON summary `<key>.found.json` with `ok: true` beside the request. A refusal writes `ok: false`, a code and possible team matches. Both exit successfully. The launcher checks the whole set of files before setup.
 

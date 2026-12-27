@@ -3190,8 +3190,8 @@ function instanceProjectRules(
       )
     )
       fail(problemPath, "The problem must apply to the project's state");
-    if ((code === "team_in_use" || code === "repository_in_use" || code === "name_in_use") && subject === undefined)
-      fail(`${problemPath}/subject`, "Name the conflicting project");
+    // Without a subject the repository or team belongs to a project that this caller may not see.
+    if (code === "name_in_use" && subject === undefined) fail(`${problemPath}/subject`, "Name the taken name");
     if (code === "team_ambiguous") {
       const keys = new Set(
         Array.isArray(matches)
