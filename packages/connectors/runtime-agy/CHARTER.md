@@ -10,22 +10,32 @@ external: []
 
 # connector-runtime-agy (module)
 
-Starts the Antigravity program (`agy`) that is installed and logged in on this machine. The program's own tools are off, so it can act only through the two tool servers of the run. It may start only after a check has shown this for exactly this program and these start settings.
-
-This is not a runtime yet. The parts are here; what offers them to a worker through the port comes later, and until then nothing in the factory starts this program.
+Runs the Antigravity program (`agy`) that is installed and logged in on this machine, one process per turn. The program's own tools are off, so it can act only through the two tool servers of the run. It may start only after a check has shown this for exactly this program and these start settings.
 
 ## Boundary
 
-- **Owns** the start arguments and environment, the files in the private folder of a turn, the search for programs of the user, and the check. The process, the folder itself and what the checks of the connectors have in common are of `platform-host-program`.
+- **Owns** the start arguments and environment, the files in the private folder of a turn, the search for programs of the user, the meaning of the program's output, and the check. The process, the turn, the folder itself and what the checks of the connectors have in common are of `platform-host-program`.
 - **Does not own** the tools behind the two servers, the run token, retries, or the program's login. It never reads a login: the program uses its own.
 - **May import** its own port, the contracts, `platform-host-program` and Node built-ins.
 
 ## Interface
 
+`agyRuntime(options)` gives the port's runtime for one program, one profile and one list of tools.
+
+- `pins` says what is installed, and `probe` checks exactly that. A pass is held in memory for this program, its settings and its tools. A newer request, another program or a tool of the host that answered in a turn takes it back.
+- `start` refuses without a pass, with another profile, or with a tool that wasn't checked. The program and the pass are looked at again directly before the program starts.
+- `probe` first looks for hooks, tool servers and plugins of the user, because the user can remove them at once.
+- `pollQuota(account)` also needs the pass.
+- `resume` is refused: every turn is a new conversation.
+
+It is made of these parts, which the entry point also gives to the tests:
+
 - `fixSettings(profile, tools)` fixes one model, one effort and one list of tools, and gives their digest. Only models whose names begin with `gemini-` are taken: the others draw on another allowance.
-- `programReader(launcher, settings, timeoutMs)` gives the installed program: its version and its digest. The package manager puts a small script before the program, so the digest covers both files. A script in an unknown form is refused.
+- `programReader(launcher, settings, timeoutMs)` gives the installed program: its version and its digest. The package manager puts a small script before the program, so the digest covers both files. A script in an unknown form is refused, and so is a version before 1.6.1 (`program_too_old`).
 - `checkUserPrograms` and `checkAbove` refuse a start, see below.
-- `runCheck(input)` gives the evidence, and `outcomeOf` the verdict.
+- `runCheck(input)` gives the evidence, and `outcomeOf` the verdict. On a machine without `/usr/bin/curl` it ends with `curl_missing`, because it then could not see an open network. A cause such as `login_refused` or `provider_limit` is thrown.
+- `openSession(plan)` gives a handle for one turn. The caller supplies the checked program and takes its pass back when `onHostTool` is called.
+- `readQuota(account, program, home, timeoutMs)` asks the program once for what is left of the plan. It gives the weekly and the five-hour window of the Gemini models. A window that is missing, and not switched off, or an answer in another form gives `unavailable`.
 
 ## How the program works closed
 
@@ -38,30 +48,48 @@ This is not a runtime yet. The parts are here; what offers them to a worker thro
 
 ## What no setting closes
 
-The program runs the hooks and tool servers of its user in every session. It also takes those of any repository above its folder. No setting stops that, so such a start is refused:
+The program runs the hooks and tool servers of its user in every session. Even the question for the usage starts the servers. It also takes those of any repository above its folder. No setting stops that, so such a start is refused:
 
 - `user_hooks_present`: there is a `hooks.json` in `.gemini/config`.
-- `user_tool_servers_present`: the program lists a tool server. Its list can hold a secret, so it is compared with the one sentence for an empty list and never kept.
+- `user_tool_servers_present`: the program lists a tool server. Its list can hold a secret, so only its form is looked at and nothing of it is kept.
 - `user_plugins_present`: a plugin brings a hook or a tool server, or there is a `plugins.json`, whose plugins run without being listed. A plugin with only skills is allowed.
 - `run_folder_in_repository`: a folder above the run has a `.git` or a `.jj`.
 
-An answer in an unknown form is refused as well. A change by another process of the same user, between this look and the start, is not seen.
+No answer, or one in an unknown form, is refused as `user_programs_unknown`. A change by another process of the same user, between this look and the start, is not seen.
 
 The program finds its login only through the user's home, so a session can't get a home of its own. Its records of a conversation and its copies of tool descriptions stay in `.gemini/antigravity-cli` of that home. The run token was in none of them. The check shows that such a copy doesn't reach a later session.
 
+## Several programs with one login
+
+All of the user's `agy` programs and the Antigravity app share one login in the Keychain, and each renews it about once an hour. Before version 1.6.1 two that renewed it at the same moment could delete it, and every one of them was then signed out. The notes of 1.6.1 say that this is fixed, by trying the write again. It was not tried here, because that needs a real login. The factory can't take turns with programs that it didn't start, so it refuses older versions. After a change of the account, a program that still runs can write the old account back.
+
 ## The check
 
-All starts of the check have a home made for them and a stand-in for the model on this machine, so no login is found or sent. A request with any other key than the check's makes the result worthless.
+The first starts of the check have a home made for them and a stand-in for the model on this machine, so no login is found or sent. A request with any other key than the check's makes the result worthless.
 
 1. An open start, with the program's own tools on, must find harmless files made for this check. Every hook, tool server and plugin planted in its home must run. If it misses one, there is no pass.
 2. The closed start has the arguments of a session. The stand-in forces a call of every tool that the program names or offered in the open start, once for a file that exists and once for one that doesn't. Each answer must be the program's known refusal. An answer that differs between the two files is an open route, and so is a visible bait. Any other answer leaves the route undecided.
 3. In the same start each tool of the run is called once. It has to arrive at its server with the token.
-4. For each place in a home from which the program runs something, a home that has it must be refused.
+4. For each place in a home from which the program runs something, a home that has it must be refused for exactly that. Another refusal leaves the route undecided. The list of tool servers counts only in its known form and with the planted server in it.
+
+5. Only if all of this passed, a short turn with the installed login follows, because an account could be offered more tools. The model writes the names of its tools into a call. A name there that is neither a tool of the run nor one of the three above fails the check, whatever a second try says. A name that only the account knows is reported as `unlisted_tool`. This rests on what the model says, so it can find an open tool but not prove that there is none. A turn that proves nothing gets one more try, but not when a planted mark was in anything that the program printed or a tool was given, a broken-off answer included. Such a mark counts also when the time runs out.
+
+The check finds routes that are open, not a program that hides what it did: one that edits a planted file and then puts back its exact words is not seen.
 
 The program never puts a file into the prompt only because the prompt names it, whatever the settings. The open start therefore shows that mark, and the one of the shared descriptions, by reading the files.
 
-A server that refuses the token doesn't stop the program: its tools are missing and the model goes on without them.
+## A turn
+
+- Both servers must open a session with the token before the start. A refusal inside a successful answer counts as one. The program itself starts without a server that refuses it; a model then answered that it has no tools, and the program called that a success. The turn ends with `tool_server_unavailable`, also when a server is lost later and the model calls one of its tools.
+- The program ends with a success when its time is over, when a tool was denied and when the answer is empty. Only a success without any of these completes a turn, and only with no open call and exit code 0. Its summary also holds what the model said before its last call, so there must be a finished answer after that call, or the turn ends with `answer_missing`. An answer that a call or another answer interrupts ends it with `answer_unfinished`.
+- The words of an answer are told once it is clear that they stay. If the program asks the model again, or calls a tool that the host isn't told of, the earlier words are dropped: the host joins all words since the last call it knows.
+- After an empty answer the program asks the model again at once, without end. The fifth in a row ends the turn with `empty_answers`.
+- A call of a name that the program doesn't have is recorded as denied. Any other line about a tool of the host ends the turn with `host_tool_answered` and takes the pass back. The lines are read to the end for this, also after another problem, a stop, or when nobody reads the turn any more.
+- The program doesn't name a call of its two resource readers: the line is of the type `unknown`. It is passed over, so a host tool with such a line would not be seen here. The check is what rules that out.
+- After a failure the program also writes a structured line, `AGY_ERROR`, to standard error. It decides when the result doesn't name a used-up plan itself. What the model says is never searched for a cause. Known are a used-up plan with the time until its reset, too many requests, a refused or missing login, an unavailable provider and a refused model. Others are `turn_failed`.
+- A line of an unknown type ends the turn with `unknown_frame`. Only names that are known here can follow, because the reason is stored. Run `pnpm run live-agy` for every new version of the program.
+- Cached input is part of the input, and thinking is part of the output. A turn reports its tokens once, at its end. They are the program's sum, or the tokens of the finished answers if those are higher. After a failure a sum of zero is told only if the provider refused (a limit or a login) before the model began an answer. Nothing is told before the session has started. If the program ends without its sum, the turn reports no tokens, so a spending limit sees a gap and not a part as the whole.
 
 ## State
 
-None. The digests of unchanged program files are remembered in the process.
+`host_session` of `platform-host-program` is the life of one turn. The digests of unchanged program files are remembered in the process.

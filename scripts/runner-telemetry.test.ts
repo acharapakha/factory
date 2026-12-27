@@ -100,11 +100,20 @@ test("redaction precedes release and an unrecognized Codex model never leaves th
     assert.ok(validateFence(next));
     tracing.start({ ...execution, fence: next }, "codex", "gpt-6-luna")(false);
     release();
+    tracing.start(execution, "agy", "gemini-4-neon-high")(false);
   }
   const bytes = requests.join("");
-  assert.equal(bytes.match(/session\.turn/g)?.length, 2, bytes);
-  for (const value of ["unknown", "openai", "gpt-6-luna", "[REDACTED:TELEMETRY]"]) assert.ok(bytes.includes(value));
-  for (const value of [KEY, account, attempt, "PrivateCustomerName"]) assert.ok(!bytes.includes(value));
+  assert.equal(bytes.match(/session\.turn/g)?.length, 3, bytes);
+  for (const value of [
+    "unknown",
+    "openai",
+    "gpt-6-luna",
+    "google.gemini",
+    "gemini-4-neon-high",
+    "[REDACTED:TELEMETRY]",
+  ])
+    assert.ok(bytes.includes(value));
+  for (const value of [KEY, account, attempt, "PrivateCustomerName", "anthropic"]) assert.ok(!bytes.includes(value));
 });
 
 // A registration fault in one project says nothing about a turn still running in another.
