@@ -15,7 +15,7 @@ import {
   validateReviewAnswer,
   validateTurnExecution,
 } from "@acharapakha/factory-contracts";
-import { digest, type JsonValue, readResearchBrief } from "@acharapakha/factory-contracts/digest";
+import { digest, type JsonValue, readResearchResult } from "@acharapakha/factory-contracts/digest";
 import { Context } from "@temporalio/activity";
 import { refuse } from "./failures.ts";
 
@@ -134,12 +134,12 @@ export async function readSealed(files: JournalFiles, logicalTurn: LogicalTurn, 
   };
 }
 
-export async function readBrief(files: JournalFiles, { resultDigest }: Sealed) {
+export async function readResearch(files: JournalFiles, { resultDigest }: Sealed) {
   if (!resultDigest) return undefined;
   const bytes = await awaited("result_not_found", () => files.readResult(resultDigest));
-  const brief = readResearchBrief(bytes, resultDigest);
-  if (!brief) refuse("IDEMPOTENCY_CONFLICT", "The brief differs from the sealed one");
-  return { brief, resultDigest };
+  const result = readResearchResult(bytes, resultDigest);
+  if (!result) refuse("IDEMPOTENCY_CONFLICT", "The result differs from the sealed one");
+  return { result, resultDigest };
 }
 
 /** What a review found. Storage compares it with the change that the run was started for. */

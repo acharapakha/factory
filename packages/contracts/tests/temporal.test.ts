@@ -414,6 +414,12 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     identity: "logicalTurn",
   },
   {
+    id: "pipeline.directionReceived.v1",
+    kind: "signal",
+    callers: ["pipeline.dispatcher"],
+    identity: "none",
+  },
+  {
     id: "pipeline.humanStepClosed.v1",
     kind: "signal",
     callers: ["humanDesk.dispatcher"],

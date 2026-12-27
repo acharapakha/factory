@@ -178,6 +178,7 @@ export function controlActivities(options: ControlOptions): readonly Implemented
         servingBuild: build,
         closeApprovals: (itemId) => closeItemApprovals(context, itemId),
         isAccepted: acceptedLookup(context),
+        readResult: journalFiles(options).readResult,
         writes,
       }),
     ),

@@ -47,12 +47,14 @@ async function run(
   {
     release,
     research = false,
+    report = false,
     version,
     programVersion,
     ...change
   }: Partial<HostQuestions> & {
     release?: string;
     research?: boolean;
+    report?: boolean;
     version?: string;
     programVersion?: string;
   } = {},
@@ -93,7 +95,9 @@ async function run(
     sandboxImageDigest: image,
     skills: [],
     rules: "Use the tools.",
-    ...(research && { research: { kind: "brief" as const, itemId, traversalId: "traversal" } }),
+    ...(research && {
+      research: { kind: report ? ("report" as const) : ("brief" as const), itemId, traversalId: "traversal" },
+    }),
     workspace: { repository: "sample", baseRevision: git("rev-parse", "HEAD") },
   };
   const { adapterVersion, configDigest, cliVersion, cliDigest } = await claudeRuntime({
@@ -238,6 +242,41 @@ test("a research sandbox reads the pinned source on an internal network and seal
   assert.ok(kept.ok);
   assert.deepEqual(JSON.parse(Buffer.from(kept.value).toString()).body, body);
 });
+
+// The line must exist in the pinned file. A final newline does not add another line.
+for (const line of [1, 2])
+  test(`research report citing notes line ${line}`, async (t) => {
+    const body = {
+      findings: "Sample",
+      references: [{ path: "notes", line }],
+      unverified: "None",
+      recommendations: "Read notes",
+      followUps: "None",
+    };
+    const { calls, execution, files, host, projectId } = await run(t, JSON.stringify(JSON.stringify(body)), {
+      research: true,
+      report: true,
+    });
+    const turn = calls["session.runTurn.v1"](execution);
+    if (line === 2) {
+      await assert.rejects(turn, { type: "turn_lost" });
+      assert.match(
+        JSON.stringify(
+          readdirSync(host)
+            .filter((n) => n.endsWith(".json"))
+            .map((n) => readFileSync(join(host, n), "utf8")),
+        ),
+        /invalid_report/,
+      );
+      return;
+    }
+    const done = await turn;
+    assert.equal(done.variant, "completed");
+    const journal = JSON.parse(readFileSync(join(host, `${done.journalRef}.json`), "utf8"));
+    const file = await files.get(projectId, journal.resultDigest);
+    assert.ok(file.ok);
+    assert.deepEqual(JSON.parse(Buffer.from(file.value).toString()).body, body);
+  });
 
 // Why: the worker reads the change from the file store and the commit from the mirror, and nothing else tells it.
 test("a finished turn leaves its commit, its summary and its diff where the worker reads them", async (t) => {

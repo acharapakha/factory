@@ -328,10 +328,35 @@ export function terminalFixture(scenario: string) {
       }),
     ],
     [
-      "GetResult",
+      "GetResearchResult",
       () => {
         const scope = { projectId: "proj-1", itemId: "item-1" };
         if (scenario === "result-unavailable") return { ...scope, result: { variant: "unavailable" } };
+        if (scenario === "report") {
+          const report = {
+            ...scope,
+            kind: "report",
+            traversalId: "next",
+            runId: "run-2",
+            sourceRevision: "b".repeat(40),
+            body: {
+              findings: "A\n# Ship",
+              references: [{ path: "notes", line: 1 }],
+              unverified: "Order",
+              recommendations: "Measure",
+              followUps: "Time both",
+            },
+          };
+          return {
+            ...scope,
+            result: {
+              variant: "report",
+              report,
+              resultDigest: digest(report),
+              labels: { untrusted: true, sensitive: false, uSources: ["agent"], sSources: [] },
+            },
+          };
+        }
         const brief = {
           ...scope,
           traversalId: "visit",
@@ -348,6 +373,7 @@ export function terminalFixture(scenario: string) {
           ...scope,
           result: {
             variant: "brief",
+            ...(scenario === "choose" && { expectedRevision: "7" }),
             resultDigest: scenario === "result-changed" ? digest("other") : digest(brief),
             labels: { untrusted: true, sensitive: false, uSources: ["agent"], sSources: [] },
             brief,
@@ -583,6 +609,8 @@ export function terminalFixture(scenario: string) {
       },
     ],
     write("SubmitIntake"),
+    ["GetResult", () => undefined],
+    write("SubmitDirection"),
     [
       "GetTicket",
       (_principal, _input, { id }) => ({

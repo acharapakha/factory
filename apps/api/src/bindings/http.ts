@@ -299,17 +299,17 @@ export async function startHttp(
       if (result !== "clean") throw new OperationProblem(result);
     };
     const cleanResult = async (value: unknown) => (await scan(value)) === "clean";
+    const researchRead = route.operationId === "GetResult" || route.operationId === "GetResearchResult";
     const result: unknown =
-      route.operationId === "GetResult"
-        ? await route.handler(principal, input.value, params, undefined, undefined, cleanResult)
+      researchRead || route.operationId === "SubmitDirection"
+        ? await route.handler(principal, input.value, params, undefined, check, cleanResult)
         : checks && route.input?.kind === "command"
           ? await route.handler(principal, input.value, params, security.stepUp, check)
           : security.stepUp
             ? await route.handler(principal, input.value, params, security.stepUp)
             : await route.handler(principal, input.value, params);
     if (result === undefined) return problem(request, response, "access_denied");
-    if (route.operationId === "GetTicket" || route.operationId === "GetResult")
-      response.setHeader("cache-control", "no-store");
+    if (route.operationId === "GetTicket" || researchRead) response.setHeader("cache-control", "no-store");
     // The contract asks for this header, so that no browser shows evidence as a page.
     sendJson(response, route.status, result, route.operationId === "GetEntryEvidence");
   }

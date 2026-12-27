@@ -4,6 +4,7 @@
 import type {
   BoundIntakeSignal,
   CheckInOccurrence,
+  DirectionReceived,
   HumanStepClosedSignal,
   HumanStepRequestedSignal,
   MigrationRequiredSignal,
@@ -111,6 +112,10 @@ export async function WorkItemWorkflow(input: WorkItemInput): Promise<WorkItemRe
     const signal = raw as BoundIntakeSignal;
     if (signal.projectId === state.projectId) run.intakeSignal = signal;
   });
+  setHandler(receiveSignal("pipeline.directionReceived.v1"), (raw) => {
+    const { projectId, itemId, traversalId } = raw as DirectionReceived;
+    if (projectId === state.projectId && itemId === state.itemId) run.directionVisit = traversalId;
+  });
   setHandler(receiveSignal("pipeline.approvalResolved.v1"), (raw) => {
     const resolved = raw as PipelineApprovalResolved;
     if (resolved.projectId === state.projectId) noteAnswer(state, resolved);
@@ -216,7 +221,8 @@ async function work(run: ItemRun, def: ValidWorkType): Promise<boolean> {
     await (merged ? run.runningAfterMerge() : run.running());
     if (next.to === "stopped") await run.stop(next.reason);
     if (next.to === "delivered") {
-      await run.item({ type: "pipeline_completed", committedOutputs: [], dispositions: [] }, undefined, next.evidence);
+      const committedOutputs = [...(state.committedOutputs ?? []), ...next.evidence.outputs.map((o) => o.outputId)];
+      await run.item({ type: "pipeline_completed", committedOutputs, dispositions: [] }, undefined, next.evidence);
       return false;
     }
     if (next.to === "stage") state.nextStageId = next.stageId;

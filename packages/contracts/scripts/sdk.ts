@@ -68,7 +68,7 @@ export function targetField(path: string, schema: JsonObject): string | undefine
   ] as const)
     if (path.endsWith(suffix)) return hasId(field) ? field : undefined;
   const kind =
-    path.includes("/work/{id}") || path.endsWith("/items/{id}/result")
+    path.includes("/work/{id}") || path.endsWith("/items/{id}/result") || path.endsWith("/items/{id}/research")
       ? "ItemId"
       : path.includes("/runs/{id}")
         ? "RunId"

@@ -6,7 +6,7 @@ owner: core
 imports: []
 machines: [ship_stage]
 tables:
-  owns: [item_links, items_projection, edge_counter_projection, stage_outputs]
+  owns: [item_links, items_projection, edge_counter_projection, stage_outputs, research_directions]
 external:
   - name: "@temporalio/activity"
     verdict: direct
@@ -29,6 +29,8 @@ external:
 entries:
   - ./activities
   - ./workflows
+api:
+  dispatches: [pipeline.directionReceived.v1]
 activities:
   imports: [contracts, platform-db]
   implements:
@@ -76,6 +78,7 @@ workflow:
     signals:
       - pipeline.approvalResolved.v1
       - pipeline.checkInDue.v1
+      - pipeline.directionReceived.v1
       - pipeline.humanStepClosed.v1
       - pipeline.humanStepRequested.v1
       - pipeline.intakeReceived.v1
@@ -165,6 +168,7 @@ workflow:
 - **A stage passes only on its assessment.** A stage whose tasks and ship operation succeeded is assessed by `pipeline.assessStage.v1`; pending evidence is asked for again, a finding is routed, and the delivery is recorded with the evidence of the last pass.
 - **A setup step is owed by the task, not its run.** It is asked for until a human ended the step or the desk refused it, also for a run that replaces a revoked one, and no result counts before.
 - **A wait that is over stays over.** A late request for a step already closed or withdrawn for that assignment starts none.
+- Research waits for a direction signal and checks the stored choice. A decline ends the item. Delivery requires the chosen brief and a verified report from the same route.
 - **Refused at the start:** a plan with gates, outputs or checkpoints that this workflow does not carry or record, a stage that would be repeated after its own failure, and a person's setup step in a stage that has a time limit or whose failure leads to another stage.
 
 ## State

@@ -64,6 +64,7 @@ import type { BoundIntakeSignal } from "../generated/types/pipeline/BoundIntakeS
 import type { CheckInAdviceAcceptedSignal } from "../generated/types/pipeline/CheckInAdviceAcceptedSignal.ts";
 import type { CheckInAnsweredSignal } from "../generated/types/pipeline/CheckInAnsweredSignal.ts";
 import type { CheckInTurnClosedSignal } from "../generated/types/pipeline/CheckInTurnClosedSignal.ts";
+import type { DirectionReceived } from "../generated/types/pipeline/DirectionReceived.ts";
 import type { LinkedOutcomeSignal } from "../generated/types/pipeline/LinkedOutcomeSignal.ts";
 import type { MigrationRequiredSignal } from "../generated/types/pipeline/MigrationRequiredSignal.ts";
 import type { OperationDecision } from "../generated/types/pipeline/OperationDecision.ts";
@@ -590,6 +591,7 @@ export const signalNames = [
   "pipeline.checkInAnswered.v1",
   "pipeline.checkInDue.v1",
   "pipeline.checkInTurnClosed.v1",
+  "pipeline.directionReceived.v1",
   "pipeline.humanStepClosed.v1",
   "pipeline.humanStepRequested.v1",
   "pipeline.intakeReceived.v1",
@@ -636,6 +638,7 @@ export interface AllSignals {
   readonly "pipeline.checkInAnswered.v1": CheckInAnsweredSignal;
   readonly "pipeline.checkInDue.v1": CheckInOccurrence;
   readonly "pipeline.checkInTurnClosed.v1": CheckInTurnClosedSignal;
+  readonly "pipeline.directionReceived.v1": DirectionReceived;
   readonly "pipeline.humanStepClosed.v1": HumanStepClosedSignal;
   readonly "pipeline.humanStepRequested.v1": HumanStepRequestedSignal;
   readonly "pipeline.intakeReceived.v1": BoundIntakeSignal;
@@ -697,6 +700,10 @@ export const signals = {
   "pipeline.checkInTurnClosed.v1": { kind: "signal", name: "pipeline.checkInTurnClosed.v1" } as SignalDefinition<
     "pipeline.checkInTurnClosed.v1",
     CheckInTurnClosedSignal
+  >,
+  "pipeline.directionReceived.v1": { kind: "signal", name: "pipeline.directionReceived.v1" } as SignalDefinition<
+    "pipeline.directionReceived.v1",
+    DirectionReceived
   >,
   "pipeline.humanStepClosed.v1": { kind: "signal", name: "pipeline.humanStepClosed.v1" } as SignalDefinition<
     "pipeline.humanStepClosed.v1",

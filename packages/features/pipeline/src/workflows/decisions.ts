@@ -39,13 +39,34 @@ import type { Approval, MigrationTarget, ShipPhase, StagePlan, TaskPlan, WorkIte
 /** Why this workflow cannot carry the item to its end, or null. Checked first, so no run is spent on it. */
 export function planProblem(def: ValidWorkType, plans: Readonly<Record<string, StagePlan>>): string | null {
   const { stages, requiredOutputs, humanCheckpoints, completionPredicates } = def.definition;
-  // This workflow does not record a stage's outputs or a checkpoint, so completion could never be proved.
-  if (requiredOutputs.length + humanCheckpoints.length + completionPredicates.length > 0) {
+  const research = def.definition.typeId === "research";
+  if (research) {
+    if (
+      def.definition.permittedEffectClasses.length ||
+      stages.length !== 2 ||
+      !["brief", "investigate"].every((id) => stages.some(({ stageId }) => stageId === id)) ||
+      requiredOutputs.length !== 2 ||
+      !requiredOutputs.some((o) => o.stageId === "brief" && o.outputId === "brief") ||
+      !requiredOutputs.some((o) => o.stageId === "investigate" && o.outputId === "report") ||
+      humanCheckpoints.length !== 1 ||
+      humanCheckpoints[0]?.stageId !== "brief" ||
+      humanCheckpoints[0].checkpointId !== "direction"
+    )
+      return "unsupported research requirements";
+  } else if (requiredOutputs.length + humanCheckpoints.length + completionPredicates.length > 0) {
     return "the work type requires outputs or checkpoints, which this workflow does not record";
   }
   for (const { stageId } of stages) {
     const plan = Object.hasOwn(plans, stageId) ? plans[stageId] : undefined;
     if (plan === undefined) return `stage ${stageId} has no plan`;
+    if (
+      research &&
+      (plan.gates.length ||
+        plan.tasks.length !== 1 ||
+        plan.tasks[0]?.roleMode !== "code" ||
+        plan.tasks[0].provider !== "claude")
+    )
+      return "research requires a single read-only code researcher";
     const unsupported = plan.gates.filter((gate) => gate !== "ship_gate");
     if (unsupported.length > 0)
       return `stage ${stageId} needs gates this workflow does not carry: ${unsupported.join(", ")}`;

@@ -56,23 +56,7 @@ const withReview = checked(
 const loaded = (name: string) =>
   aRelease().manifest.components.find((c) => c.kind === "work_type_pack" && c.family === name)?.digest ?? assert.fail();
 const researcher = checked(parse(read("packs/pack-core/roles/researcher.yaml")), validateRoleDefinition);
-const research = checked(
-  {
-    ...ticket,
-    definition: {
-      ...ticket.definition,
-      typeId: "research",
-      initialStage: "brief",
-      stages: [{ stageId: "brief" }],
-      permittedEffectClasses: [],
-      edges: [
-        { edgeId: "done", from: "brief", onOutcome: "passed", to: { variant: "terminate", outcomeId: "delivered" } },
-      ],
-    },
-    stageBindings: [{ ...ticket.stageBindings[0], stageId: "brief", primaryRole: "researcher", skills: [] }],
-  },
-  validateWorkTypePackEntry,
-);
+const research = checked(parse(read("packs/pack-ticket/work-types/research.yaml")), validateWorkTypePackEntry);
 const packs = {
   common,
   roles: [lead, validator, researcher],

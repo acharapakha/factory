@@ -2,7 +2,7 @@ import { validateId, validateItemId } from "@acharapakha/factory-contracts";
 import type { ProjectContext } from "../bindings.ts";
 import { StorageRefusal } from "../errors.ts";
 import { read as approval } from "../statements/approvals.ts";
-import { lastReview, researchBrief, summary } from "../statements/assemblies.ts";
+import { direction, lastReview, researchResult, summary } from "../statements/assemblies.ts";
 import { agentSeconds, waitingForSlot } from "../statements/capacity.ts";
 import { head } from "../statements/core.ts";
 import { bodiesOfItems, read as effect } from "../statements/effects.ts";
@@ -15,7 +15,7 @@ import * as ship from "../statements/ship.ts";
 import type { Tx } from "../transaction.ts";
 import { page, repository } from "./activity.ts";
 import { intakeOf, ticketsAtWork } from "./intakes.ts";
-import { workOf, worksOf } from "./items.ts";
+import { chosenBrief, workOf, worksOf } from "./items.ts";
 import { invalid } from "./refusal.ts";
 import { latest, type Source, snapshotId } from "./settings.ts";
 
@@ -63,7 +63,9 @@ export function reads(tx: Tx, projectId: string) {
       if (!validateItemId(itemId)) invalid("Invalid ID");
       return (await tx.query(summary, itemId, known(headRevision)))[0] ?? null;
     },
-    researchBrief: async (itemId: string) => (await tx.query(researchBrief, known(itemId)))[0] ?? null,
+    researchBrief: async (itemId: string) => (await tx.query(researchResult, known(itemId), null))[0] ?? null,
+    direction: async (itemId: string) => (await tx.query(direction, known(itemId)))[0] ?? null,
+    chosenBrief: (itemId: string) => chosenBrief(tx, known(itemId)),
     /** The last review of the item's finished change, if one has started. */
     review: async (itemId: string) => (await tx.query(lastReview, known(itemId)))[0] ?? null,
     approval: async (approvalId: string) => (await tx.query(approval, approvalId))[0] ?? null,

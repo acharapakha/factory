@@ -31,6 +31,7 @@ enum:
   - GetInboxEntry
   - GetLeaseQueuePosition
   - GetProjectCapabilities
+  - GetResearchResult
   - GetResult
   - GetSettingsChallenge
   - GetSpend
@@ -59,6 +60,7 @@ enum:
   - StopWork
   - SubmitApprovalDecision
   - SubmitAttachInstruction
+  - SubmitDirection
   - SubmitIntake
   - SubmitSteer
   - UpdateProjectSettings

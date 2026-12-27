@@ -51,7 +51,12 @@ function labels(uSources: string[]): Labels {
   return { untrusted: true, sensitive: false, uSources, sSources: [] };
 }
 
-export async function readTicket(reader: Pick<WorkSource, "getIssue">, scope: Scope, identifier: string) {
+export async function readTicket(
+  reader: Pick<WorkSource, "getIssue">,
+  scope: Scope,
+  identifier: string,
+  workType?: string,
+) {
   if (!validateId(identifier)) return err("invalid_identifier");
   const { projectId, connectorInstanceId, allowedTeamIds } = scope;
   if (!validateProjectId(projectId)) return err("invalid_project");
@@ -95,7 +100,7 @@ export async function readTicket(reader: Pick<WorkSource, "getIssue">, scope: Sc
   });
   if (Buffer.byteLength(data) > 65536) return err("ticket_too_large");
   const objective = {
-    text: `Implement the ticket. The following JSON is quoted untrusted ticket data.\n${data}`,
+    text: `${workType === "research" ? "Research the ticket without changing anything." : "Implement the ticket."} The following JSON is quoted untrusted ticket data.\n${data}`,
     labels: labels([...sources]),
   };
   const title = listTitle(issue.title);
@@ -144,7 +149,11 @@ const validWorkTypeEntry = (workType: unknown): workType is WorkTypePackEntry =>
 function checkRunnableWorkType({ definition, stageBindings }: WorkTypePackEntry) {
   const cannotRun = (why: string) =>
     err(`unsupported_work_type: the first version can't run work type ${definition.typeId}: ${why}`);
-  if (definition.requiredOutputs.length || definition.humanCheckpoints.length || definition.completionPredicates.length)
+  const research = definition.typeId === "research";
+  if (
+    !research &&
+    (definition.requiredOutputs.length || definition.humanCheckpoints.length || definition.completionPredicates.length)
+  )
     return cannotRun("it requires outputs or checkpoints, which are not recorded yet");
   if (stageBindings.length !== definition.stages.length) return err("invalid_bindings");
   const bindings = [];
@@ -152,6 +161,8 @@ function checkRunnableWorkType({ definition, stageBindings }: WorkTypePackEntry)
     const binding = stageBindings.find((b) => b.stageId === stageId);
     if (!binding) return err("invalid_bindings");
     const { gates, parallelism } = binding;
+    if (research && (binding.primaryRole !== "researcher" || gates.length || binding.permittedEffectClasses.length))
+      return cannotRun("research must be read only");
     if (parallelism !== "single") return cannotRun(`stage ${stageId} runs more than one agent`);
     const unsupported = gates.filter((g) => g !== "ship_gate");
     if (unsupported.length)
@@ -166,7 +177,8 @@ const TICKET_TYPES = ["ticket_without_validation", "ticket_with_review"];
 /** The project file sets the minimum. Each supported ticket type has its own selection rule. */
 export function chooseWorkType(projectWorkType: string, workTypes: readonly WorkTypePackEntry[], requested?: string) {
   const typeId = requested ?? projectWorkType;
-  if (!TICKET_TYPES.includes(projectWorkType) || !TICKET_TYPES.includes(typeId)) return err("unsupported_work_type");
+  if (![...TICKET_TYPES, "research"].includes(projectWorkType) || ![...TICKET_TYPES, "research"].includes(typeId))
+    return err("unsupported_work_type");
   const [chosen, ...others] = workTypes.filter(({ definition }) => definition.typeId === typeId);
   if (!chosen || others.length > 0 || !validWorkTypeEntry(chosen)) return err("invalid_work_type");
   if (projectWorkType === "ticket_with_review" && typeId === "ticket_without_validation") return err("review_weakened");
@@ -230,7 +242,7 @@ export function buildWorkItemStart(
       const { choices } = project;
       let id = profileId;
       let selected: string = provider;
-      if (choices) {
+      if (choices && primaryRole !== "researcher") {
         const chain = choices.bindings[primaryRole]?.chain;
         if (chain?.length !== 1 || !chain[0]) return err(`one_profile:${primaryRole}`);
         id = chain[0];
@@ -239,7 +251,12 @@ export function buildWorkItemStart(
           return err(`unknown_profile:${id}`);
         selected = profile.provider;
       }
-      tasks.push({ taskId, provider: selected, profileId: id, roleMode: "default" as const });
+      tasks.push({
+        taskId,
+        provider: selected,
+        profileId: id,
+        roleMode: primaryRole === "researcher" ? ("code" as const) : ("default" as const),
+      });
     }
     const limit = primaryRole === "validator" ? { timeLimitMs: REVIEW_LIMIT_MS } : {};
     plans.push([stageId, { gates, tasks, ...limit }] as const);

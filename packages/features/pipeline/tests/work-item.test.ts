@@ -28,6 +28,7 @@ import {
   PROJECT,
   RELEASED,
   resolved,
+  shippedType,
   stage,
   task,
 } from "./harness.ts";
@@ -56,6 +57,56 @@ describe("WorkItemWorkflow", () => {
     lab = await Lab.open();
   });
   after(() => lab.env.teardown());
+
+  // The direction can arrive before the first assessment returns. A continuation must carry the committed brief.
+  test("research waits for the owner's direction, continues and delivers without shipping", async () => {
+    const { entry } = shippedType("research");
+    const plan = (id: string) => stage({ ...task(id), provider: "claude", roleMode: "code" });
+    let chosen = false;
+    await lab.item(
+      {
+        workDefinition: entry.definition,
+        stagePlans: { brief: plan("one"), investigate: plan("two") },
+        historySoftLimit: 1,
+      },
+      {
+        "pipeline.assessStage.v1": async ({ requestId, ...scope }) => {
+          if (!chosen) return { variant: "pending", evidenceRef: "brief" };
+          const brief = scope.stageId === "brief";
+          return {
+            variant: "passed",
+            evidence: {
+              ...scope,
+              assessmentRef: requestId,
+              outputs: [{ outputId: brief ? "brief" : "report", outputRef: requestId }],
+              checkpoints: brief ? [{ checkpointId: "direction", evidenceRef: "decision" }] : [],
+            },
+          };
+        },
+      },
+      async (item) => {
+        await item.until("direction", (s) => s.awaitedEvidence === "brief");
+        await item.sleep("3 hours");
+        assert.equal(item.inputs("pipeline.assessStage.v1").length, 1);
+        const visit = records(item).at(-1)?.enteredStage;
+        assert.ok(visit);
+        chosen = true;
+        await item.signal("pipeline.directionReceived.v1", {
+          projectId: PROJECT,
+          itemId: item.itemId,
+          traversalId: visit.traversalId,
+        });
+        const result = await item.result();
+        assert.equal(result.item.tag, "closed");
+        assert.equal(result.continuedRuns, 1);
+        assert.deepEqual(
+          records(item).flatMap((r) => r.stageEvidence?.outputs.map((o) => o.outputId) ?? []),
+          ["brief", "report"],
+        );
+        assert.equal(item.inputs("gate.planShip.v1").length, 0);
+      },
+    );
+  });
 
   describe("intake", () => {
     // Why: a held record must not start work, and its next signal must be able to admit it.

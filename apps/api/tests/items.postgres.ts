@@ -90,7 +90,7 @@ async function setup(t: TestContext, { defaultWorkType = "ticket_without_validat
     }};
     const server = await startHttp({ host: "127.0.0.1", port: 0, clientAuth: clientAuth(PROJECT), checks }, [
       ...intakeBindings({
-        db, servingBuild: "test",
+        db, servingBuild: "test", researchAvailable: true,
         // Simulate removing this setup before EX-10 returns to the preview binding.
         source: async () => source.asked.has("EX-10") ? undefined : source,
       }),
@@ -639,9 +639,27 @@ const briefOf = (projectId: string, summary = "A question") => ({
   body: { summary, questions: ["Which source?"], directions: ["Trace calls", "Read logs"] },
 });
 
+const reportOf = (projectId: string) => ({
+  ...briefOf(projectId),
+  kind: "report",
+  runId: "run-report",
+  traversalId: "traversal-report",
+  body: {
+    findings: "Two readers",
+    references: [{ path: "notes", line: 1 }],
+    unverified: "Order",
+    recommendations: "Measure",
+    followUps: "Time both",
+  },
+});
+
 const withheld = ["protected-command", "token-owner", "new pattern", "pause"];
 function resultsOf(projectId: string) {
-  const results: Record<string, string> = { original: canonicalJson(briefOf(projectId)) };
+  const report = reportOf(projectId);
+  const results: Record<string, string> = {
+    [digest(report)]: canonicalJson(report),
+    original: canonicalJson(briefOf(projectId)),
+  };
   for (const summary of withheld) {
     const brief = briefOf(projectId, summary);
     results[digest(brief)] = canonicalJson(brief);
@@ -1481,4 +1499,102 @@ test("release activation cannot overtake a start that checked its release", asyn
   } finally {
     await operator.end();
   }
+});
+
+// Why: starting research under a reviewed project must never spend a writer run.
+test("research starts two read-only stages with a research objective", async (t) => {
+  const { start, context, asOwner, projectId } = await setup(t, { defaultWorkType: "ticket_with_review", scan: true });
+  const first = await start("read", "EX-1", "owner", "research");
+  const itemId = first.resultingRef?.id;
+  assert.ok(itemId, JSON.stringify(first.decline));
+  assert.match((await readItemIntake(context, itemId))?.ticket.objective.text ?? "", /^Research the ticket/);
+  const [dispatched] = await asOwner(
+    "select preconditions->'start'->'stagePlans' as plans from public.outbox where project_id=$1 and target_ref=$2",
+    [projectId, itemId],
+  );
+  assert.deepEqual(Object.keys(dispatched?.plans ?? {}).sort(), ["brief", "investigate"]);
+  const plans = JSON.stringify(dispatched?.plans);
+  assert.equal(plans.match(/"roleMode":"code"/g)?.length, 2);
+  assert.equal(plans.match(/"provider":"claude"/g)?.length, 2);
+});
+
+// Why: only a verified owner may answer the exact brief and a lost response must survive a change of stage.
+test("research direction is bound once and the report replaces the brief", async (t) => {
+  const { owner, member, unverified, ...project } = await setup(t, { scan: true });
+  const { projectId, asOwner } = project;
+  const { itemId } = await startRun(project, "brief");
+  async function complete(stageId: string, result: ReturnType<typeof briefOf> | ReturnType<typeof reportOf>) {
+    const { runId, traversalId } = result;
+    await asOwner("update public.items_projection set work_type='research',route=$2 where project_id=$1", [
+      projectId,
+      JSON.stringify([{ stageId, traversalId }]),
+    ]);
+    await asOwner(
+      "update public.turns set reserved=false,checkpoint_id=$3,command_digest=$4,checkpoint=$5 where project_id=$1 and run_id=$2",
+      [
+        projectId,
+        runId,
+        stageId,
+        Buffer.alloc(32),
+        JSON.stringify({
+          resultDigest: digest(result),
+          disposition: { labels: { ...clean, untrusted: true, uSources: [runId] } },
+        }),
+      ],
+    );
+    await asOwner(`update public.run_fences set run_state='{"tag":"completed"}' where project_id=$1 and run_id=$2`, [
+      projectId,
+      runId,
+    ]);
+  }
+  await complete("brief", briefOf(projectId));
+  const { result } = await owner.getResearchResult(itemId);
+  assert.ok(result.variant === "brief" && result.expectedRevision);
+  const { expectedRevision } = result;
+  const command = (commandId: string) => {
+    assert.ok(validateCommandId(commandId));
+    return {
+      commandId,
+      schemaId: "urn:factory:work:SubmitDirection:1" as const,
+      expectedRevision,
+      payload: { traversalId: result.brief.traversalId, resultDigest: result.resultDigest, choice: "2" as const },
+    };
+  };
+  const submit = command("choose");
+  for (const client of [member, unverified])
+    await assert.rejects(client.submitDirection(itemId, submit), problem("access_denied"));
+  assert.equal(
+    (await owner.submitDirection(itemId, { ...command("old"), expectedRevision: "0" })).decline?.code,
+    "stale_revision",
+  );
+  assert.equal(
+    (
+      await owner.submitDirection(itemId, {
+        ...command("wrong"),
+        payload: { ...submit.payload, resultDigest: digest("other") },
+      })
+    ).decline?.code,
+    "stale_revision",
+  );
+  assert.equal(
+    (await owner.submitDirection(itemId, { ...command("outside"), payload: { ...submit.payload, choice: "3" } }))
+      .decline?.code,
+    "invalid_request",
+  );
+  const applied = await owner.submitDirection(itemId, submit);
+  assert.equal(applied.disposition, "applied");
+  assert.equal((await owner.submitDirection(itemId, command("again"))).decline?.code, "stale_revision");
+  await startRun(project, "report", { item: "brief" });
+  await complete("investigate", reportOf(projectId));
+  assert.deepEqual(await owner.submitDirection(itemId, submit), applied);
+  const report = (await owner.getResearchResult(itemId)).result;
+  assert.ok(report.variant === "report");
+  assert.deepEqual(report.report, reportOf(projectId));
+  assert.deepEqual(
+    await asOwner(
+      "select payload from public.outbox where project_id=$1 and contract='urn:factory:pipeline:DirectionReceived:1'",
+      [projectId],
+    ),
+    [{ payload: { projectId, itemId, traversalId: submit.payload.traversalId } }],
+  );
 });
