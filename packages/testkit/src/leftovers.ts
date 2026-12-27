@@ -5,26 +5,33 @@ import { subscribe } from "node:diagnostics_channel";
 /**
  * Outlives the test process and reads "+ <pid>" and "- <pid>" from it. Its input closes when that process is gone, even
  * after SIGKILL. What is left then stops in order, with its process group if it leads one. A process ID counts only with
- * its start time, because the system uses IDs again. The launcher gives its programs 20 seconds, so this waits for 30.
+ * its start time, because the system uses IDs again. A real launcher stops its programs one after another, which can take
+ * minutes, and only it knows them. So SIGKILL comes late.
  */
 const GUARD = `
 trap '' TERM INT HUP
 left=' '
 while read -r what pid; do
   case $what in
-    +) left="$left$pid "; eval "since_$pid=\\$(ps -o lstart= -p $pid)" ;;
+    +)
+      since=$(ps -o lstart= -p "$pid")
+      # Without its start time a living program couldn't be stopped later, and the tests have to know.
+      [ -n "$since" ] || ! kill -s 0 "$pid" || exit 1
+      left="$left$pid "
+      eval "since_$pid=\\$since"
+      ;;
     -) case $left in *" $pid "*) left="\${left%% $pid *} \${left#* $pid }" ;; esac ;;
   esac
 done
 targets=''
+same() { eval "since=\\$since_$1"; [ -n "$since" ] && [ "$(ps -o lstart= -p "$1")" = "$since" ]; }
 for pid in $left; do
-  eval "since=\\$since_$pid"
-  [ -n "$since" ] && [ "$(ps -o lstart= -p "$pid")" = "$since" ] || continue
+  same "$pid" || continue
   [ "$(ps -o pgid= -p "$pid" | tr -d ' ')" = "$pid" ] && pid="-$pid"
   kill -s TERM -- "$pid" && targets="$targets $pid"
 done
 turn=0
-while [ "$turn" -lt 60 ]; do
+while [ "$turn" -lt 480 ]; do
   alive=''
   for target in $targets; do kill -s 0 -- "$target" && alive="$alive $target"; done
   targets=$alive
@@ -32,7 +39,11 @@ while [ "$turn" -lt 60 ]; do
   sleep 0.5
   turn=$((turn + 1))
 done
-for target in $targets; do kill -s KILL -- "$target"; done
+for target in $targets; do
+  case $target in -*) ;; *) same "$target" || continue ;; esac
+  # One signal to a group can miss a program that is just being started.
+  for try in 1 2 3 4 5; do kill -s KILL -- "$target" || break; sleep 0.05; done
+done
 `;
 
 let guard: ChildProcess | undefined;
