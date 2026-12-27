@@ -252,6 +252,19 @@
               }
             }
           },
+          "403": {
+            "description": "quarantined",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
           "404": {
             "description": "access_denied",
             "content": {
@@ -316,6 +329,19 @@
                 }
               }
             }
+          },
+          "504": {
+            "description": "scan_timeout",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
           }
         },
         "x-factory-actors": ["owner", "bound_source_connector"],
@@ -332,6 +358,8 @@
           "POLICY_STORE_UNAVAILABLE",
           "project_required",
           "unroutable",
+          "quarantined",
+          "scan_timeout",
           "login_unavailable"
         ],
         "requestBody": {
@@ -542,6 +570,19 @@
                 }
               }
             }
+          },
+          "504": {
+            "description": "scan_timeout",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
           }
         },
         "x-factory-actors": ["owner"],
@@ -556,6 +597,7 @@
           "IDEMPOTENCY_CONFLICT",
           "POLICY_STORE_UNAVAILABLE",
           "quarantined",
+          "scan_timeout",
           "login_unavailable"
         ],
         "x-factory-result": { "$ref": "#/components/schemas/Admission_v1" },
@@ -1368,6 +1410,19 @@
                 }
               }
             }
+          },
+          "504": {
+            "description": "scan_timeout",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
           }
         },
         "x-factory-actors": ["owner"],
@@ -1383,6 +1438,7 @@
           "stale_revision",
           "POLICY_STORE_UNAVAILABLE",
           "quarantined",
+          "scan_timeout",
           "login_unavailable"
         ],
         "requestBody": {
@@ -3052,6 +3108,19 @@
               }
             }
           },
+          "403": {
+            "description": "quarantined",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
           "404": {
             "description": "access_denied",
             "content": {
@@ -3116,6 +3185,19 @@
                 }
               }
             }
+          },
+          "504": {
+            "description": "scan_timeout",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
           }
         },
         "x-factory-actors": ["owner", "delegated_controller"],
@@ -3134,6 +3216,8 @@
           "attempt_superseded",
           "MIGRATION_REQUIRED",
           "runtime_revoked",
+          "quarantined",
+          "scan_timeout",
           "login_unavailable"
         ],
         "requestBody": {
@@ -3326,6 +3410,19 @@
               }
             }
           },
+          "403": {
+            "description": "quarantined",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
           "404": {
             "description": "access_denied",
             "content": {
@@ -3390,6 +3487,19 @@
                 }
               }
             }
+          },
+          "504": {
+            "description": "scan_timeout",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
           }
         },
         "x-factory-actors": ["owner", "delegated_controller"],
@@ -3408,6 +3518,8 @@
           "attempt_superseded",
           "MIGRATION_REQUIRED",
           "runtime_revoked",
+          "quarantined",
+          "scan_timeout",
           "login_unavailable"
         ],
         "requestBody": {
@@ -3459,6 +3571,19 @@
               }
             }
           },
+          "403": {
+            "description": "quarantined",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
           "404": {
             "description": "access_denied",
             "content": {
@@ -3523,6 +3648,19 @@
                 }
               }
             }
+          },
+          "504": {
+            "description": "scan_timeout",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
           }
         },
         "x-factory-actors": ["owner", "delegated_controller"],
@@ -3541,6 +3679,8 @@
           "attempt_superseded",
           "MIGRATION_REQUIRED",
           "runtime_revoked",
+          "quarantined",
+          "scan_timeout",
           "login_unavailable"
         ],
         "requestBody": {
@@ -3596,6 +3736,19 @@
               }
             }
           },
+          "403": {
+            "description": "quarantined",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
           "404": {
             "description": "access_denied",
             "content": {
@@ -3660,6 +3813,19 @@
                 }
               }
             }
+          },
+          "504": {
+            "description": "scan_timeout",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
           }
         },
         "x-factory-actors": ["owner", "delegated_controller"],
@@ -3678,6 +3844,8 @@
           "attempt_superseded",
           "MIGRATION_REQUIRED",
           "runtime_revoked",
+          "quarantined",
+          "scan_timeout",
           "login_unavailable"
         ],
         "requestBody": {
@@ -3980,6 +4148,19 @@
               }
             }
           },
+          "403": {
+            "description": "quarantined",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
           "404": {
             "description": "access_denied",
             "content": {
@@ -4044,6 +4225,19 @@
                 }
               }
             }
+          },
+          "504": {
+            "description": "scan_timeout",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
           }
         },
         "x-factory-actors": ["eligible_approver"],
@@ -4059,6 +4253,8 @@
           "project_required",
           "IDEMPOTENCY_CONFLICT",
           "stale_revision",
+          "quarantined",
+          "scan_timeout",
           "login_unavailable"
         ],
         "requestBody": {
@@ -4445,6 +4641,19 @@
               }
             }
           },
+          "403": {
+            "description": "quarantined",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
           "404": {
             "description": "access_denied",
             "content": {
@@ -4509,6 +4718,19 @@
                 }
               }
             }
+          },
+          "504": {
+            "description": "scan_timeout",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
           }
         },
         "x-factory-actors": ["eligible_approver"],
@@ -4524,6 +4746,8 @@
           "stale_revision",
           "POLICY_STORE_UNAVAILABLE",
           "project_required",
+          "quarantined",
+          "scan_timeout",
           "login_unavailable"
         ],
         "requestBody": {
@@ -4578,6 +4802,19 @@
               }
             }
           },
+          "403": {
+            "description": "quarantined",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
           "404": {
             "description": "access_denied",
             "content": {
@@ -4642,6 +4879,19 @@
                 }
               }
             }
+          },
+          "504": {
+            "description": "scan_timeout",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
           }
         },
         "x-factory-actors": ["eligible_approver"],
@@ -4657,6 +4907,8 @@
           "project_required",
           "IDEMPOTENCY_CONFLICT",
           "stale_revision",
+          "quarantined",
+          "scan_timeout",
           "login_unavailable"
         ],
         "requestBody": {
@@ -4821,6 +5073,19 @@
               }
             }
           },
+          "403": {
+            "description": "quarantined",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
           "404": {
             "description": "access_denied",
             "content": {
@@ -4885,6 +5150,19 @@
                 }
               }
             }
+          },
+          "504": {
+            "description": "scan_timeout",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
           }
         },
         "x-factory-actors": ["owner"],
@@ -4900,6 +5178,8 @@
           "project_required",
           "IDEMPOTENCY_CONFLICT",
           "stale_revision",
+          "quarantined",
+          "scan_timeout",
           "login_unavailable"
         ],
         "requestBody": {
@@ -5393,6 +5673,19 @@
                 }
               }
             }
+          },
+          "504": {
+            "description": "scan_timeout",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
           }
         },
         "x-factory-actors": ["assigned_human"],
@@ -5409,6 +5702,7 @@
           "POLICY_STORE_UNAVAILABLE",
           "project_required",
           "quarantined",
+          "scan_timeout",
           "login_unavailable"
         ],
         "requestBody": {
@@ -7012,6 +7306,19 @@
               }
             }
           },
+          "403": {
+            "description": "quarantined",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
           "404": {
             "description": "access_denied",
             "content": {
@@ -7063,6 +7370,19 @@
                 }
               }
             }
+          },
+          "504": {
+            "description": "scan_timeout",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
           }
         },
         "x-factory-actors": ["human_owner"],
@@ -7077,6 +7397,8 @@
           "POLICY_STORE_UNAVAILABLE",
           "IDEMPOTENCY_CONFLICT",
           "stale_revision",
+          "quarantined",
+          "scan_timeout",
           "login_unavailable"
         ],
         "x-factory-lifecycle": "draft",
@@ -7086,6 +7408,157 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/CommandOfProjectLifecycleCommand_v1",
+                "required": ["expectedRevision"]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/projects/{projectId}/changes": {
+      "post": {
+        "operationId": "ChangeProject",
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "schema": { "$ref": "#/components/schemas/ProjectId_v1" }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Accepted",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CommandReceipt_v1" } } }
+          },
+          "400": {
+            "description": "invalid_request, unsupported_version",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "quarantined",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "access_denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "IDEMPOTENCY_CONFLICT, stale_revision",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "client_too_old",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "POLICY_STORE_UNAVAILABLE, login_unavailable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "scan_timeout",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-factory-actors": ["human_owner"],
+        "x-factory-scope": "project",
+        "x-factory-idempotency": "C",
+        "x-factory-problems": [
+          "unauthenticated",
+          "invalid_request",
+          "access_denied",
+          "unsupported_version",
+          "client_too_old",
+          "POLICY_STORE_UNAVAILABLE",
+          "IDEMPOTENCY_CONFLICT",
+          "stale_revision",
+          "quarantined",
+          "scan_timeout",
+          "login_unavailable"
+        ],
+        "x-factory-lifecycle": "draft",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CommandOfChangeProjectCommand_v1",
                 "required": ["expectedRevision"]
               }
             }
@@ -8468,7 +8941,8 @@
               "unsupported_version",
               "invalid_request",
               "access_denied",
-              "rate_limited"
+              "rate_limited",
+              "scan_timeout"
             ]
           },
           "retryable": { "type": "boolean" },
@@ -10841,6 +11315,26 @@
           }
         }
       },
+      "ChangeProjectCommand_v1": {
+        "title": "ChangeProjectCommand",
+        "$comment": "lifecycle: draft.",
+        "description": "Ask for other settings of a project at the revision in the command envelope. Name at least one. What is not named stays. Network hosts and passthrough can't be changed here. An accepted receipt says only that the factory has the request. What came of it is in the list of project requests, where requestId is this command's ID.",
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "linearTeams": {
+            "description": "All Linear teams of the project from now on.",
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 20,
+            "uniqueItems": true,
+            "items": { "$ref": "#/components/schemas/ProjectTeamName_v1" }
+          },
+          "model": { "$ref": "#/components/schemas/Id_v1" },
+          "effort": { "$ref": "#/components/schemas/Id_v1" },
+          "workType": { "$ref": "#/components/schemas/Id_v1" }
+        }
+      },
       "NonProjectOperationId_v1": {
         "title": "NonProjectOperationId",
         "description": "A non-project HTTP operation ID. The known set follows the published catalogue and can grow.",
@@ -10971,6 +11465,7 @@
           "AnswerAsk",
           "AskDesk",
           "CancelWork",
+          "ChangeProject",
           "CloseAttach",
           "ComposeConfiguration",
           "ControlEnrollment",
@@ -11037,6 +11532,14 @@
           "VerifySettingsChallenge",
           "WithdrawApproval"
         ]
+      },
+      "ProjectTeamName_v1": {
+        "title": "ProjectTeamName",
+        "description": "A Linear team name or search key without surrounding whitespace, control characters or line breaks.",
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 100,
+        "pattern": "^[^\\s\\p{Cc}\\p{Cs}](?:[^\\p{Cc}\\p{Cs}\\p{Zl}\\p{Zp}]{0,98}[^\\s\\p{Cc}\\p{Cs}])?$"
       },
       "HookSpec_v1": {
         "title": "HookSpec",
@@ -15989,6 +16492,23 @@
           "expectedRevision": { "$ref": "#/components/schemas/Id_v1" },
           "supersedesCommandId": { "$ref": "#/components/schemas/CommandId_v1" },
           "payload": { "$ref": "#/components/schemas/ProjectLifecycleCommand_v1" }
+        }
+      },
+      "CommandOfChangeProjectCommand_v1": {
+        "title": "CommandOfChangeProjectCommand",
+        "description": "A project command: one logical intent, identified by commandId within the caller's principal scope. A template: an operation instantiates it as x-factory-generic { of: Command, arg: <payload schema> }. The caller never supplies an actor, project, generation, label or approval; those come from the authenticated context. supersedesCommandId names an earlier accepted command this one corrects, never itself (rule command-supersedes-other).",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["commandId", "schemaId", "payload"],
+        "properties": {
+          "commandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "schemaId": {
+            "description": "The schema the client encoded the payload in; recorded on the receipt as originalSchemaId.",
+            "const": "urn:factory:projects:ChangeProjectCommand:1"
+          },
+          "expectedRevision": { "$ref": "#/components/schemas/Id_v1" },
+          "supersedesCommandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "payload": { "$ref": "#/components/schemas/ChangeProjectCommand_v1" }
         }
       },
       "CommandOfEnrollmentPrepare_v1": {

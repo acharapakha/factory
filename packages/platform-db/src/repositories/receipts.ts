@@ -111,6 +111,14 @@ export async function disposeCommand(
   return repository(ctx).run((tx) => disposeWithin(tx, ctx, request, act));
 }
 
+/**
+ * Accepts a command once `keep` has stored its request elsewhere. The command's ID is taken first, and if `keep` fails,
+ * no receipt remains. `keep` gets no transaction.
+ */
+export function acceptCommandAfter(ctx: ProjectContext, request: CommandRequest, keep: () => Promise<void>) {
+  return disposeCommand(ctx, request, async () => void (await keep()));
+}
+
 /** `disposeCommand` as a part of a transaction that already runs. */
 export async function disposeWithin(
   tx: Tx,

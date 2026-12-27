@@ -64,6 +64,8 @@ export type Outcome =
       readonly requestId: string;
       readonly message: string;
       readonly project?: object;
+      /** A change of a project. The revision it was asked against is gone soon, so it can't be asked for again. */
+      readonly change?: boolean;
     }
   | {
       readonly status: "unknown";
@@ -78,7 +80,7 @@ export interface Verb {
   readonly summary: string;
   /** Argument syntax for a command that does not take the usual options. */
   readonly usage?: string;
-  readonly options?: Readonly<Record<string, { readonly type: "string" | "boolean" }>>;
+  readonly options?: Readonly<Record<string, { readonly type: "string" | "boolean"; readonly multiple?: boolean }>>;
   run(call: {
     readonly args: readonly string[];
     readonly options: Readonly<Record<string, unknown>>;
@@ -302,13 +304,19 @@ export function createRegistry(): { add(verb: Verb): void; run(argv: readonly st
             break;
           }
           case "project_request": {
-            const { state, requestId, project } = outcome;
-            const message = `${outcome.message} To ask again, repeat the same call with this request ID. Without it, that would be a second request.`;
+            const { state, requestId, project, change } = outcome;
+            const list = commandLine(undefined, "project", "list");
+            const again = change
+              ? `See with "${list}" what comes of it before you ask again.`
+              : "To ask again, repeat the same call with this request ID. Without it, that would be a second request.";
+            const message = `${outcome.message} ${again}`;
             writeLine(
               io.out,
               json
                 ? JSON.stringify({ status: state, requestId, message, project })
-                : `${message} Request ID: ${requestId} (--request-id). See all with "${commandLine(undefined, "project", "list")}".`,
+                : change
+                  ? message
+                  : `${message} Request ID: ${requestId} (--request-id). See all with "${list}".`,
             );
             break;
           }

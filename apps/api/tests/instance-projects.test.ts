@@ -16,7 +16,8 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
-import type { InstanceProjects } from "@acharapakha/factory-contracts";
+import type { CommandId, InstanceProjects } from "@acharapakha/factory-contracts";
+import { digest as digestOf } from "@acharapakha/factory-contracts/digest";
 import { ApiError, createClient } from "@acharapakha/factory-contracts/sdk";
 import { endsWithTest } from "@acharapakha/factory-testkit/leftovers";
 import { PROGRAM_LIMIT_MS } from "./fixtures/programs.ts";
@@ -146,7 +147,7 @@ async function setup(t: TestContext, extra: NodeJS.ProcessEnv = {}) {
   const [line]: unknown[] = await Promise.race([once(launcher.stdout, "data"), ended]);
   const baseUrl = String(line).trim();
   assert.match(baseUrl, /^http:/, "the service did not start");
-  const as = (who: string) => createClient({ baseUrl, token: `token-${who}`, projectId: first });
+  const as = (who: string, projectId = first) => createClient({ baseUrl, token: `token-${who}`, projectId });
   const files = () => readdirSync(folder).filter((name) => name.endsWith(".request.json"));
   return {
     folder,
@@ -398,6 +399,49 @@ test("a refusal names the project in the way only to a login that can open it", 
   }
 });
 
+// Why: clients pass over what they don't know, so nothing would stop a private field on its way to them.
+test("a launcher's record with a field, a step or a reason of its own is not shown", async (t) => {
+  const { ask, as, progress } = await setup(t);
+  await ask("chat");
+  const shown = async (state: object) => {
+    progress("docs", { projectId: second, ...state });
+    const list = await as("owner").listInstanceProjects();
+    assert.ok(!JSON.stringify(list).includes("private"));
+    return row(list, "docs")[0];
+  };
+  const refused = (problem: object) => shown({ state: "refused", problem: { step: "checking", ...problem } });
+  const match = { key: "DOC", name: "Docs" };
+  const matches = [match, { ...match, key: "DOC2" }];
+  assert.deepEqual((await shown({ state: "checking", found }))?.found, found);
+  assert.deepEqual((await refused({ code: "team_ambiguous", matches }))?.problem?.matches, matches);
+  const noted = { note: "private" };
+  for (const state of [
+    { state: "checking", found: { ...found, ...noted } },
+    { state: "checking", found: { ...found, team: { ...match, ...noted } } },
+  ])
+    assert.equal((await shown(state))?.found, undefined);
+  for (const problem of [
+    { code: "team_ambiguous", matches: matches.map((each) => ({ ...each, ...noted })) },
+    { code: "team_not_found", ...noted },
+    { code: "private" },
+    { code: "setup_failed", step: "private" },
+  ])
+    assert.equal((await refused(problem))?.state, "checking");
+
+  // Each reason and each step that the contract names is still passed on.
+  const contract = new URL("../../../packages/contracts/documents/openapi.instance.v1.json", import.meta.url);
+  const { ProjectRequestProblemCode_v1: codes, InstanceProjects_v1: list } = JSON.parse(readFileSync(contract, "utf8"))
+    .components.schemas;
+  const { step: steps } = list.properties.projects.items.properties.problem.properties;
+  for (const code of codes["x-extensible-enum"]) {
+    if (code === "database_unavailable") continue;
+    const more = code === "team_ambiguous" ? { matches } : code === "name_in_use" ? { subject: "docs" } : {};
+    assert.equal((await refused({ code, ...more }))?.problem?.code, code);
+  }
+  for (const step of steps["x-extensible-enum"])
+    assert.equal((await refused({ code: "setup_failed", step }))?.problem?.step, step);
+});
+
 // Why: clients refuse a whole list for one bad row, so one odd file would hide every project.
 test("the list stays readable when files and launcher disagree", async (t) => {
   const { ask, as, publish, progress, folder } = await setup(t);
@@ -444,4 +488,128 @@ test("a refusal gives its reason, and a file that can't be read gives nothing aw
   assert.ok(file);
   chmodSync(join(folder, file), 0o644);
   assert.deepEqual(row(await as("chat").listInstanceProjects(), "docs"), []);
+});
+
+/** A change as the API keeps it. Only a database can take one in over HTTP, so that is proved with PostgreSQL. */
+function changes(folder: string) {
+  let number = 0;
+  return (state?: object, { by = "holder", project = second } = {}) => {
+    const requestId = randomUUID();
+    const identity = { instanceId: "instance-1", principalScopeId: by, requestId };
+    const path = join(folder, digestOf(identity).slice(7));
+    const asked = new Date(Date.parse(since) + number++).toISOString();
+    const request = { ...identity, name: "docs", change: { projectId: project, effort: "low" }, since: asked };
+    writeFileSync(`${path}.request.json`, JSON.stringify(request), { mode: 0o600 });
+    if (state) {
+      const text = JSON.stringify({ projectId: project, since, draftDigest: digest, ...state });
+      writeFileSync(`${path}.state.json`, text, { mode: 0o600 });
+    }
+    return { requestId, done: () => rmSync(`${path}.request.json`) };
+  };
+}
+
+// Why: the receipt says only that the change was taken in, so the list is the one place that tells how it ended.
+test("the list follows a change, also while its setup closes the project", async (t) => {
+  const { as, ask, progress, publish, folder } = await setup(t, { VISIBLE: first });
+  const change = changes(folder);
+  await ask("chat");
+  progress("docs", { projectId: second, state: "ready", found });
+  publish({ open: true }, { served: [first, second], ready: [first] });
+  const listed = async (who = "owner") => row(await as(who).listInstanceProjects(), "docs");
+  const base = { name: "docs", projectId: second };
+  assert.deepEqual(await listed(), []);
+  for (const [state, shown] of [
+    [undefined, { state: "checking" }],
+    [{ state: "setting_up" }, { state: "setting_up", since }],
+    // Why it goes back is told once it is over.
+    [
+      { state: "setting_up", restoring: true, problem: { step: "repository_copy", code: "setup_failed" } },
+      { state: "setting_up", since },
+    ],
+    [{ state: "starting" }, { state: "starting", since }],
+  ] as const) {
+    const { requestId, done } = change(state);
+    assert.deepEqual(await listed(), [{ ...base, requestId, changeOf: second, ...shown }]);
+    assert.deepEqual(await listed("chat"), []);
+    done();
+  }
+});
+
+// Why: one row that breaks the contract hides every project. And what the owner does isn't the chat's own request.
+test("a chat doesn't take the owner's change of the project it added for its own addition", async (t) => {
+  const { as, ask, progress, publish, folder } = await setup(t);
+  const { requestId } = await ask("chat");
+  const taken = { step: "checking", code: "name_in_use", subject: "docs" };
+  progress("docs", { projectId: second, state: "down", problem: taken });
+  publish({ open: true }, { served: [first, second], ready: [first] });
+  const listed = async () => row(await as("chat").listInstanceProjects(), "docs");
+  assert.deepEqual((await listed())[0]?.problem, taken);
+  const { done } = changes(folder)({ state: "setting_up" });
+  assert.deepEqual(await listed(), [{ name: "docs", projectId: second, changeOf: second, state: "setting_up" }]);
+  done();
+  assert.equal((await listed())[0]?.requestId, requestId);
+});
+
+test("a finished change leaves its ID on the project, and a refused one is a row of its own", async (t) => {
+  const { as, publish, folder } = await setup(t);
+  const change = changes(folder);
+  publish({ open: true }, { served: [first, second] });
+  const listed = async (who = "owner") => row(await as(who).listInstanceProjects(), "docs");
+  change({ state: "ready" });
+  const { requestId } = change({ state: "ready" });
+  const problem = { step: "checking", code: "ticket_open", ticket: "DOC-12" };
+  const refused = change({ state: "refused", problem });
+  assert.deepEqual(await listed(), [
+    { name: "docs", projectId: second, requestId, state: "ready", since },
+    { name: "docs", requestId: refused.requestId, changeOf: second, state: "refused", since, problem },
+  ]);
+  publish({ open: true }, { served: [first, second], ready: [first] });
+  assert.equal((await listed())[0]?.state, "down");
+  // A chat asks for no change. It sees the project and nothing of what the owner asked for.
+  assert.deepEqual(await listed("chat"), [{ name: "docs", projectId: second, state: "down" }]);
+});
+
+// Why: a refusal that differs would tell a chat which projects exist.
+test("a chat that asks for a change learns nothing about the project it names", async (t) => {
+  const { as, publish, files } = await setup(t, { VISIBLE: first });
+  publish({ open: true }, { served: [first, second] });
+  const refusal = async (projectId: string) => {
+    const command = {
+      commandId: randomUUID() as string as CommandId,
+      schemaId: "urn:factory:projects:ChangeProjectCommand:1",
+      expectedRevision: "1",
+      payload: { effort: "low" },
+    } as const;
+    const error: unknown = await as("chat", projectId)
+      .changeProject(command)
+      .catch((reason) => reason);
+    assert.ok(error instanceof ApiError);
+    return {
+      ...error.problem,
+      traceId: undefined,
+      instance: undefined,
+      requestId: undefined,
+      correlationId: undefined,
+    };
+  };
+  const open = await refusal(first);
+  assert.equal(open.code, "access_denied");
+  // One that this chat can't open, and one that doesn't exist.
+  assert.deepEqual(await refusal(second), open);
+  assert.deepEqual(await refusal(randomUUID()), open);
+  assert.deepEqual(files(), []);
+});
+
+// Why: a ticket's key tells what somebody works on. Whoever lost the project must not learn it from an old request.
+test("a login that can't open the project learns no ticket", async (t) => {
+  const { as, folder } = await setup(t, { VISIBLE: first });
+  const change = changes(folder);
+  const problem = { step: "checking", code: "ticket_open", ticket: "DOC-12" };
+  const { requestId } = change({ state: "refused", problem });
+  change({ state: "refused", problem }, { by: "somebody" });
+  const refused = { name: "docs", requestId, state: "refused", since } as const;
+  assert.deepEqual(row(await as("owner").listInstanceProjects(), "docs"), [
+    // The project's ID is the one that this login sent itself.
+    { ...refused, changeOf: second, problem: { step: "checking", code: "ticket_open" } },
+  ]);
 });

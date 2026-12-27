@@ -40,6 +40,7 @@ properties:
         invalid_request,
         access_denied,
         rate_limited,
+        scan_timeout,
       ]
     x-factory-open: true
   retryable: { type: boolean }

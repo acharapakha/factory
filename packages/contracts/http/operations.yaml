@@ -52,6 +52,8 @@ operations:
         POLICY_STORE_UNAVAILABLE,
         project_required,
         unroutable,
+        quarantined,
+        scan_timeout,
       ]
     status: 202
     inputSchemaId: urn:factory:intake:SubmitIntake:1
@@ -84,6 +86,7 @@ operations:
         IDEMPOTENCY_CONFLICT,
         POLICY_STORE_UNAVAILABLE,
         quarantined,
+        scan_timeout,
       ]
     status: 202
     inputSchemaId: urn:factory:intake:DrainAdmission:1
@@ -187,6 +190,7 @@ operations:
         stale_revision,
         POLICY_STORE_UNAVAILABLE,
         quarantined,
+        scan_timeout,
       ]
     status: 202
     inputSchemaId: urn:factory:work:SubmitDirection:1
@@ -467,6 +471,8 @@ operations:
         attempt_superseded,
         MIGRATION_REQUIRED,
         runtime_revoked,
+        quarantined,
+        scan_timeout,
       ]
     status: 202
     requiresRevision: true
@@ -519,6 +525,8 @@ operations:
         attempt_superseded,
         MIGRATION_REQUIRED,
         runtime_revoked,
+        quarantined,
+        scan_timeout,
       ]
     status: 202
     inputSchemaId: urn:factory:work:StopWork:1
@@ -544,6 +552,8 @@ operations:
         attempt_superseded,
         MIGRATION_REQUIRED,
         runtime_revoked,
+        quarantined,
+        scan_timeout,
       ]
     status: 202
     requiresRevision: true
@@ -570,6 +580,8 @@ operations:
         attempt_superseded,
         MIGRATION_REQUIRED,
         runtime_revoked,
+        quarantined,
+        scan_timeout,
       ]
     status: 202
     requiresRevision: true
@@ -711,6 +723,8 @@ operations:
         project_required,
         IDEMPOTENCY_CONFLICT,
         stale_revision,
+        quarantined,
+        scan_timeout,
       ]
     status: 202
     inputSchemaId: urn:factory:human-desk:IssueApprovalChallenge:1
@@ -790,6 +804,8 @@ operations:
         stale_revision,
         POLICY_STORE_UNAVAILABLE,
         project_required,
+        quarantined,
+        scan_timeout,
       ]
     status: 202
     stepUp: optional
@@ -813,6 +829,8 @@ operations:
         project_required,
         IDEMPOTENCY_CONFLICT,
         stale_revision,
+        quarantined,
+        scan_timeout,
       ]
     status: 202
     inputSchemaId: urn:factory:human-desk:WithdrawApproval:1
@@ -854,6 +872,8 @@ operations:
         project_required,
         IDEMPOTENCY_CONFLICT,
         stale_revision,
+        quarantined,
+        scan_timeout,
       ]
     status: 202
     inputSchemaId: urn:factory:human-desk:SendBackApproval:1
@@ -937,6 +957,7 @@ operations:
         POLICY_STORE_UNAVAILABLE,
         project_required,
         quarantined,
+        scan_timeout,
       ]
     status: 202
     requiresRevision: true
@@ -1266,10 +1287,37 @@ operations:
         POLICY_STORE_UNAVAILABLE,
         IDEMPOTENCY_CONFLICT,
         stale_revision,
+        quarantined,
+        scan_timeout,
       ]
     status: 202
     requiresRevision: true
     inputSchemaId: urn:factory:projects:ProjectLifecycleCommand:1
+    outputSchemaId: urn:factory:commands:CommandReceipt:1
+
+  - operationId: ChangeProject
+    draft: true
+    method: POST
+    path: /v1/projects/{projectId}/changes
+    actors: [human_owner]
+    scope: project
+    idempotency: C
+    problems:
+      [
+        unauthenticated,
+        invalid_request,
+        access_denied,
+        unsupported_version,
+        client_too_old,
+        POLICY_STORE_UNAVAILABLE,
+        IDEMPOTENCY_CONFLICT,
+        stale_revision,
+        quarantined,
+        scan_timeout,
+      ]
+    status: 202
+    requiresRevision: true
+    inputSchemaId: urn:factory:projects:ChangeProjectCommand:1
     outputSchemaId: urn:factory:commands:CommandReceipt:1
 
   - operationId: PrepareEnrollment
@@ -1537,7 +1585,6 @@ operations:
     outputSchemaId: urn:factory:commands:MachineCommandReceipt:1
 
   - operationId: RequestProject
-    draft: true
     plainJson: true
     method: POST
     path: /v1/instance/project-requests
@@ -1554,13 +1601,13 @@ operations:
         POLICY_STORE_UNAVAILABLE,
         IDEMPOTENCY_CONFLICT,
         quarantined,
+        scan_timeout,
       ]
     status: 202
     inputSchemaId: urn:factory:projects:RequestProjectInput:1
     outputSchemaId: urn:factory:projects:RequestProjectResult:1
 
   - operationId: ListInstanceProjects
-    draft: true
     method: GET
     path: /v1/instance/projects
     actors: [human_owner, chat]

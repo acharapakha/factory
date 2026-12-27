@@ -234,6 +234,7 @@ export type { SuccessorRequestedSignal } from "./types/pipeline/SuccessorRequest
 export type { TransitionRecordReceipt } from "./types/pipeline/TransitionRecordReceipt.ts";
 export type { TransitionRecordRequest } from "./types/pipeline/TransitionRecordRequest.ts";
 export type { Capabilities } from "./types/projects/Capabilities.ts";
+export type { ChangeProjectCommand } from "./types/projects/ChangeProjectCommand.ts";
 export type { CreateProjectRequest } from "./types/projects/CreateProjectRequest.ts";
 export type { InstanceProjectState } from "./types/projects/InstanceProjectState.ts";
 export type { InstanceProjects } from "./types/projects/InstanceProjects.ts";
@@ -811,6 +812,7 @@ export {
 } from "./validators/pipeline.js";
 export {
   validateCapabilities,
+  validateChangeProjectCommand,
   validateCreateProjectRequest,
   validateInstanceProjectState,
   validateInstanceProjects,

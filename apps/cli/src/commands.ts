@@ -5,10 +5,10 @@ import { join, resolve } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import { operations } from "@acharapakha/factory-contracts/operations";
 import { ApiError, type CallOptions, createClient } from "@acharapakha/factory-contracts/sdk";
-import { commandLine } from "@acharapakha/factory-contracts/words";
+import { commandLine, projectClosed } from "@acharapakha/factory-contracts/words";
 import type { Outcome, Verb } from "./index.ts";
 import { InputCancelled, NoTerminal } from "./input-errors.ts";
-import { CLOSED, shownProject } from "./project-text.ts";
+import { shownProject } from "./project-text.ts";
 import {
   digest,
   ID,
@@ -25,6 +25,7 @@ export type Client = ReturnType<typeof createClient>;
 export type InstanceProjects = Awaited<ReturnType<Client["listInstanceProjects"]>>;
 type RequestProjectInput = Parameters<Client["requestProject"]>[0];
 type ProjectRequest = Omit<RequestProjectInput, "requestId"> & { readonly requestId?: string | undefined };
+type ProjectChange = Parameters<Client["changeProject"]>[0]["payload"];
 type Receipt = Awaited<ReturnType<Client["getCommand"]>>;
 type Versions = Awaited<ReturnType<Client["getVersions"]>>;
 type Json = string | number | boolean | null | readonly Json[] | { readonly [key: string]: Json };
@@ -256,30 +257,104 @@ export function createCommands(
     }
   }
 
+  /** Looks for a while what comes of a request. The factory has it already, so a look that fails changes nothing. */
+  async function follow(client: Client, requestId: string, first: InstanceProjects["projects"][number]) {
+    let row = first;
+    let rows: InstanceProjects["projects"] = [];
+    const end = Date.now() + projectMs;
+    const left = () => (signal?.aborted ? 0 : end - Date.now());
+    const over = () => ["ready", "down", "refused"].includes(row.state);
+    async function look() {
+      const timeoutMs = Math.min(requestMs, left());
+      if (timeoutMs <= 0) return;
+      const list = await client.listInstanceProjects({ timeoutMs }).catch(() => undefined);
+      rows = list?.projects ?? rows;
+      row = rows.find((each) => each.requestId === requestId) ?? row;
+    }
+    // The answer to a repeated request can be final, but only the list says why.
+    if (over()) await look();
+    while (!over() && left() > 0) {
+      await pause(Math.min(1_000, left()), undefined, { signal }).catch(() => {});
+      await look();
+    }
+    const project = shownProject(row, rows);
+    const { state, problem } = row;
+    // A project that is ready has no problem that this version knows. Whatever a newer one means, it isn't success.
+    const stopped = state === "refused" || state === "down" || (over() && problem !== undefined);
+    return { state, project, stopped: stopped && { code: problem?.code ?? `project_${state}`, sentence: project.now } };
+  }
+
+  /** The project that the owner named, with its revision. A login that may not see it gets no other answer. */
+  async function ownProject(name: string, selected: string | undefined) {
+    const { client } = await context();
+    const { operations } = await instance(client);
+    if (!operations.includes("ListInstanceProjects")) throw new Refusal("operation_unavailable");
+    const { projects, closedBecause } = await client().listInstanceProjects(request);
+    const matches = projects.filter((row) => row.revision && (row.name === name || row.projectId === name));
+    const [row] = matches;
+    const { projectId, revision } = row ?? {};
+    if (matches.length !== 1 || !row || !projectId || !revision || (selected && projectId !== selected))
+      throw new Refusal("access_denied");
+    const closed = closedBecause && {
+      status: "refused" as const,
+      code: "projects_closed",
+      sentence: projectClosed(closedBecause),
+    };
+    return { client: client(), project: projectId, name: row.name, revision, closed };
+  }
+
   return {
+    /** Asks for other settings, and looks for a while what comes of it. Its receipt says only that it was taken in. */
+    async changeProject(name: string, selected: string | undefined, payload: ProjectChange): Promise<Outcome> {
+      try {
+        const { client, project, revision, closed, ...named } = await ownProject(name, selected);
+        if (closed) return closed;
+        const requestId = randomUUID();
+        const result = await this.submit({
+          project,
+          commandId: requestId,
+          operation: "ChangeProject",
+          takenIn: true,
+          input: { expectedRevision: revision, payload: { ...payload } },
+          send: (api, commandId, input, call) =>
+            api.changeProject({ ...input, commandId, schemaId: "urn:factory:projects:ChangeProjectCommand:1" }, call),
+        });
+        const answer = { status: "project_request", requestId, change: true } as const;
+        if (result.status === "unknown")
+          return { ...answer, state: "unknown", message: "It is not known whether the factory has the change." };
+        if (result.status !== "pending") return result;
+        const {
+          state,
+          stopped,
+          project: row,
+        } = await follow(client, requestId, {
+          ...named,
+          changeOf: project,
+          state: "checking",
+        });
+        if (stopped) return { status: "refused", ...stopped };
+        if (state !== "ready")
+          return { ...answer, state: "pending", project: row, message: `The factory has the change. ${row.now}` };
+        const own =
+          payload.model || payload.effort
+            ? ` If another project has the same profile name, this one has a profile of its own in its file now: p-${project.slice(0, 8)}.`
+            : "";
+        const text = `${row.name}: The new settings count from the next ticket.${own}`;
+        return { status: "ok", data: { project: row, settled: true }, text };
+      } catch (error) {
+        return knownFailure(error) ?? unreachable(error) ?? { status: "refused", code: "request_failed" };
+      }
+    },
     async controlProject(action: "stop" | "start", name: string, selected: string | undefined): Promise<Outcome> {
       try {
-        const { client } = await context();
-        const { operations } = await instance(client);
-        if (!operations.includes("ListInstanceProjects")) throw new Refusal("operation_unavailable");
-        const list = await client().listInstanceProjects(request);
-        const matches = list.projects.filter((row) => row.revision && (row.name === name || row.projectId === name));
-        const [project] = matches;
-        if (
-          matches.length !== 1 ||
-          !project?.projectId ||
-          !project.revision ||
-          (selected && project.projectId !== selected)
-        )
-          throw new Refusal("access_denied");
-        if (list.closedBecause)
-          return { status: "refused", code: "projects_closed", sentence: CLOSED[list.closedBecause] };
+        const { project, revision, closed } = await ownProject(name, selected);
+        if (closed) return closed;
         const variant = action === "stop" ? ("suspend" as const) : ("resume" as const);
         const result = await this.submit({
-          project: project.projectId,
+          project,
           commandId: randomUUID(),
           operation: "ControlProjectLifecycle",
-          input: { expectedRevision: project.revision, payload: { variant } },
+          input: { expectedRevision: revision, payload: { variant } },
           send: (api, commandId, input, call) =>
             api.controlProjectLifecycle(
               {
@@ -321,7 +396,7 @@ export function createCommands(
           const rows = projects.map((row) => shownProject(row, projects, closedBecause));
           const text = rows.map(({ projectId = "-", name, now }) => `${projectId}  ${JSON.stringify(name)}  ${now}`);
           if (!rows.length) text.push("This login opens no project.");
-          if (closedBecause) text.push(CLOSED[closedBecause]);
+          if (closedBecause) text.push(projectClosed(closedBecause));
           return { status: "ok", data: { projects: rows, acceptsProjects, closedBecause }, text: text.join("\n") };
         }
         const projects = await Promise.all(
@@ -356,7 +431,8 @@ export function createCommands(
         // A request that the factory already has is answered even while it takes no new ones, or can't list any.
         if (!earlier) {
           const { closedBecause } = await client.listInstanceProjects(request);
-          if (closedBecause) return { status: "refused", code: "projects_closed", sentence: CLOSED[closedBecause] };
+          if (closedBecause)
+            return { status: "refused", code: "projects_closed", sentence: projectClosed(closedBecause) };
         }
         checked = true;
         const submission = makeClient(undefined, async () => {
@@ -370,32 +446,10 @@ export function createCommands(
           return send();
         });
 
-        // From here on the factory has the request. A look that fails changes nothing about it.
-        let row: InstanceProjects["projects"][number] = { name, state, ...input };
-        let rows: InstanceProjects["projects"] = [];
-        const end = Date.now() + projectMs;
-        const left = () => (signal?.aborted ? 0 : end - Date.now());
-        const over = () => ["ready", "down", "refused"].includes(row.state);
-        async function look() {
-          const timeoutMs = Math.min(requestMs, left());
-          if (timeoutMs <= 0) return;
-          const list = await client.listInstanceProjects({ timeoutMs }).catch(() => undefined);
-          rows = list?.projects ?? rows;
-          row = rows.find((each) => each.requestId === requestId) ?? row;
-        }
-        // The answer to a repeated request can be final, but only the list says why.
-        if (over()) await look();
-        while (!over() && left() > 0) {
-          await pause(Math.min(1_000, left()), undefined, { signal }).catch(() => {});
-          await look();
-        }
-        const project = shownProject(row, rows);
+        const { state: last, stopped, project } = await follow(client, requestId, { name, state, ...input });
+        if (stopped) return { status: "refused", ...stopped };
         const { now } = project;
-        if (row.state === "refused")
-          return { status: "refused", code: row.problem?.code ?? "project_refused", sentence: now };
-        if (row.state === "down")
-          return { status: "refused", code: row.problem?.code ?? "project_down", sentence: now };
-        if (row.state !== "ready")
+        if (last !== "ready")
           return {
             status: "project_request",
             state: "pending",
@@ -403,7 +457,7 @@ export function createCommands(
             project,
             message: `The factory has the request. ${now}`,
           };
-        return { status: "ok", data: { project, settled: true }, text: `${row.name}: ${now}` };
+        return { status: "ok", data: { project, settled: true }, text: `${project.name}: ${now}` };
       } catch (error) {
         // The client checks the form of a request before it sends it.
         if (checked && !sent && error instanceof TypeError)
@@ -459,6 +513,8 @@ export function createCommands(
       readonly commandId: string;
       readonly project: string | undefined;
       readonly operation: string;
+      /** Its receipt never says more than that it was taken in, so there is nothing to wait for. */
+      readonly takenIn?: true;
       /** Include the route target, preconditions and payload. The credential binding is separate. */
       readonly input: Input;
       send(client: Client, id: Receipt["commandId"], input: Input, call: CallOptions): Promise<Receipt>;
@@ -495,7 +551,9 @@ export function createCommands(
         try {
           // A repeat invocation explicitly retries this same ID and input. The server owns deduplication.
           const receipt = await command.send(submission, commandId as Receipt["commandId"], input, request);
-          return await resolveReceipt(client, receipt, intent, wait);
+          return command.takenIn
+            ? receiptOutcome(receipt, intent)
+            : await resolveReceipt(client, receipt, intent, wait);
         } catch (error) {
           const failure = knownFailure(error, commandId);
           if (failure) return failure;
