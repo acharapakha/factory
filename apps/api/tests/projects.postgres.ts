@@ -461,7 +461,7 @@ test("runner answers follow publication and still require the gateway grant", as
       return true;
     });
     const host = id => liveAnswers({ projectId: id, key: "k".repeat(43), url: server.url });
-    const ask = id => host(id).checked({ projectId: id, passed: [] });
+    const ask = id => host(id).checked({ projectId: id, runnerStart: 1, sequence: 1, passed: [] });
     try {
       await assert.rejects(ask(projectId));
       publish([projectId]);
@@ -486,7 +486,7 @@ test("runner answers follow publication and still require the gateway grant", as
       const refused = await fetch(server.url + "/host/v1/projects/" + unknown + "/checked", {
         method: "POST",
         headers: { authorization: "Bearer " + "k".repeat(43) },
-        body: JSON.stringify({ projectId: unknown, passed: [] }),
+        body: JSON.stringify({ projectId: unknown, runnerStart: 1, sequence: 1, passed: [] }),
       });
       assert.equal(refused.status, 409);
       assert.deepEqual(await refused.json(), { code: "scope_mismatch" });
@@ -1343,6 +1343,7 @@ for (const [writer, reviewer, type] of [
       import { itemSource } from "./tests/fixtures/items-service.ts";
       const { projectId, caller, checks, explicit, writer, reviewer } = JSON.parse(process.argv[1]);
       const { reader } = await itemSource(projectId);
+      let now = 0;
       const readiness = projectReadiness(process.env);
       const items = await openItems(process.env, ({ connectorInstanceId, allowedTeamIds: [teamId] }) => ({
         async getIssue(ref) {
@@ -1350,31 +1351,46 @@ for (const [writer, reviewer, type] of [
           const { state, authorship } = value;
           return { ok: true, value: { ...value, teamId, state: { ...state, teamId }, authorship: { ...authorship, connectorInstanceId } } };
         }
-      }), { approvalCode: true }, readiness);
+      }), { approvalCode: true }, readiness, () => now);
       const server = await startRunnerAnswers(process.env, readiness, items.checked);
       const live = liveAnswers({ projectId, key: "k".repeat(43), url: server.url });
       const [, submit] = items.bindings.find(([name]) => name === "SubmitIntake");
       const start = (commandId, workType = "ticket_with_review") => submit(caller, { commandId, schemaId: "urn:factory:intake:SubmitIntake:1",
         payload: { ticketRef: "EX-6", workType } }, { projectId });
       try {
+        const report = (runnerStart, sequence, passed) => live.checked({ projectId, runnerStart, sequence, passed });
+        const first = writer === "chain" ? "main" : writer;
+        // Only the fallback writer passed its check.
+        const all = checks.filter(([id]) => writer !== "chain" || id !== "main").map(([, check]) => check);
+        const blocked = async (commandId, profile) =>
+          assert.equal((await start(commandId)).decline?.recovery.recoveryRef, "profile_not_checked:" + profile);
+        await blocked("before", first);
         if (explicit) {
           // Research has no binding of its own. It waits for the check of the project's profile.
-          assert.equal((await start("research", "research")).decline.recovery.recoveryRef, "profile_not_checked:main");
-          assert.equal((await start("before")).decline.recovery.recoveryRef, "profile_not_checked:" + (writer === "chain" ? "main" : writer));
-          const others = checks.filter(([id]) => id !== reviewer).map(([, check]) => check);
-          await live.checked({ projectId, passed: others });
-          assert.equal((await start("partial")).decline.recovery.recoveryRef, "profile_not_checked:" + reviewer);
+          assert.equal((await start("research", "research")).decline?.recovery.recoveryRef, "profile_not_checked:main");
+          await report(1, 1, checks.filter(([id]) => id !== reviewer).map(([, check]) => check));
+          await blocked("partial", reviewer);
           if (writer === "chain") {
             // Both roles have a checked profile, but both would use Claude.
-            await live.checked({ projectId, passed: checks.filter(([id]) => id !== "second").map(([, check]) => check) });
-            assert.equal((await start("same")).decline?.recovery.recoveryRef, "profile_not_checked:second");
+            await report(1, 2, checks.filter(([id]) => id !== "second").map(([, check]) => check));
+            await blocked("same", "second");
           }
-          // Only the fallback writer passed its check.
-          const ready = checks.filter(([id]) => writer !== "chain" || id !== "main");
-          await live.checked({ projectId, passed: ready.map(([, check]) => check) });
+        }
+        await report(1, 4, []);
+        await report(1, 3, all);
+        await blocked("withdrawn", first);
+        await report(2, 1, []);
+        await report(1, 5, all);
+        await blocked("restarted", first);
+        await report(2, 2, all);
+        if (!explicit) {
+          now = 150_000;
+          await report(2, 2, all);
+          await blocked("expired", first);
+          await report(2, 3, all);
         }
         assert.equal((await start("ready")).disposition, "applied");
-        await live.checked({ projectId, passed: [] });
+        await report(2, 4, []);
         assert.equal((await start("repeat")).resultingRef.kind, "running_item");
       } finally {
         await server.close();
