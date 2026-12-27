@@ -25,6 +25,8 @@ function forMonth(report: Report, month: string) {
       return [{ connectorId, sourceObjectId, ticketIdentifier, total, starts: startsInMonth(starts) }];
     }),
     unlinked: startsInMonth(report.unlinked),
+    // Counts all months: the report doesn't say in which month the entries left out fall.
+    ...(report.omitted && { omitted: report.omitted }),
   };
 }
 

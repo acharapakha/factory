@@ -5,7 +5,7 @@ const percent = new Intl.NumberFormat("en-US", { style: "percent", maximumSignif
 
 const prices = (date: string) => `Estimates in USD at Claude list prices on ${date} (subscription equivalent).`;
 const tokens = (count: string) => `${BigInt(count).toLocaleString("en-US")} ${count === "1" ? "token" : "tokens"}`;
-const countOf = (count: number, name: string) => `${count} ${name}${count === 1 ? "" : "s"}`;
+const countOf = (count: number, name: string, many = `${name}s`) => `${count} ${count === 1 ? name : many}`;
 
 /** The upper bound covers only the reports that could be priced. */
 function subtotal(value: Report["total"]): string {
@@ -39,13 +39,20 @@ function startLines(label: string, start: Start | MonthlyReport["unlinked"][numb
   const { limit, state, crossed } = start;
   if (!limit) return [`${line}. Limit unavailable.`];
   const name = limit.hard ? "hard limit" : "soft limit";
-  const amount = limit.unit === "USD" ? `$${limit.amount}` : tokens(limit.amount);
+  // A newer factory can name a unit that this program doesn't know.
+  const amount =
+    limit.unit === "USD"
+      ? `$${limit.amount}`
+      : limit.unit === "tokens"
+        ? tokens(limit.amount)
+        : `${limit.amount} ${limit.unit}`;
   const lines = [`${line}, ${name} ${amount}`];
   const warnings = [];
   if (state === "reached") warnings.push("hard limit reached");
   if (crossed.length)
     warnings.push(`thresholds reached at ${crossed.map((fraction) => percent.format(fraction)).join(", ")}`);
   if (state === "unknown") warnings.push("usage against the limit is unknown");
+  else if (!["below", "warning", "reached"].includes(state)) warnings.push(`the factory reports "${state}"`);
   if (warnings.length) lines.push(`  Warning: ${warnings.join(", ")}.`);
   return lines;
 }
@@ -81,5 +88,9 @@ export function spendText(report: Report | MonthlyReport): string {
     for (const start of ticket.starts) lines.push(...startLines(`  Start ${start.tryNumber} (${start.itemId})`, start));
   }
   for (const start of report.unlinked) lines.push(...startLines(`Unlinked ${start.itemId}`, start));
+  if (report.omitted)
+    lines.push(
+      `${countOf(report.omitted, "older entry", "older entries")} not listed. The project totals include them.`,
+    );
   return lines.join("\n");
 }

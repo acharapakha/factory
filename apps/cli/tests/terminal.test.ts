@@ -1032,6 +1032,18 @@ test("spend distinguishes pending, missing, undated and unpriced usage from zero
   assert.doesNotMatch(status, /Whole ticket|\$/);
 });
 
+// A newer factory can answer with a currency or a state that this program has never heard of.
+test("spend shows an unknown unit and state plainly and says how many entries are left out", async (t) => {
+  const future = { ...first, limit: { unit: "EUR", amount: "1.50", hard: true }, state: "near_limit", crossed: [] };
+  const report = { ...costs, omitted: 3, tickets: [{ ...ticket, starts: [future, restart] }] };
+  const { run } = await setup(t, "closed", report);
+  const { stdout } = await run("spend");
+  assert.match(stdout, /item-old.*hard limit 1\.50 EUR/);
+  assert.match(stdout, /Warning.*"near_limit"/);
+  assert.match(stdout, /3 older entries not listed/);
+  assert.match((await run("spend", "--month", "2026-02")).stdout, /3 older entries not listed/);
+});
+
 test("an older factory explains the missing report and a refusal leaves status readable", async (t) => {
   const { run } = await setup(t, "closed");
   const refused = await run("spend");
