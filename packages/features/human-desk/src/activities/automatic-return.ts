@@ -1,8 +1,10 @@
 import {
   type AssignmentId,
+  type AutomaticReturn,
   type AutomaticReturnRequest,
   type Digest,
   type Provenance,
+  validateAutomaticReturn,
   validateAutomaticReturnRequest,
 } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
@@ -42,16 +44,20 @@ type Verify = (
   read: Reads,
   body: unknown,
   request: AutomaticReturnRequest,
-) => Promise<{
-  repo: { owner: string; name: string };
-  branch: string;
-  baseBranch: string;
-  baseRevision: string;
-  headRevision: string;
-  prNumber: number;
-  representationDigest: Digest;
-  publicVisibility?: true;
-} | null>;
+) => Promise<
+  | {
+      repo: { owner: string; name: string };
+      branch: string;
+      baseBranch: string;
+      baseRevision: string;
+      headRevision: string;
+      prNumber: number;
+      representationDigest: Digest;
+      publicVisibility?: boolean;
+    }
+  | "ci_joined_head_unsupported"
+  | null
+>;
 
 function identity(ctx: ProjectContext, request: AutomaticReturnRequest) {
   if (!validateAutomaticReturnRequest(request) || request.projectId !== ctx.projectId)
@@ -70,8 +76,8 @@ function answer(ref: string, result: unknown) {
   if (typeof result === "number" && Number.isSafeInteger(result) && result > 0)
     return { variant: "returned", ref, number: result } as const;
   if (result === "exhausted") return { variant: "exhausted" } as const;
-  if (result === "ci_evidence_changed" || result === "ci_wait_exhausted")
-    return { variant: "ineligible", reason: result } as const;
+  const refusal = { variant: "ineligible", reason: result };
+  if (validateAutomaticReturn(refusal)) return refusal;
   throw new Error("Invalid stored automatic return");
 }
 
@@ -80,6 +86,17 @@ export async function readAutomaticReturn(ctx: ProjectContext, request: Automati
   const { ref, activity } = identity(ctx, request);
   const result = await readApprovalResult(ctx, activity);
   return result === undefined ? null : answer(ref, result);
+}
+
+/** A late delivery with a usable log must not reverse a refusal that the workflow already received. */
+export async function declineAutomaticReturn(
+  ctx: ProjectContext,
+  request: AutomaticReturnRequest,
+  reason: Extract<AutomaticReturn, { variant: "ineligible" }>["reason"],
+) {
+  const { ref, activity } = identity(ctx, request);
+  const result = await recordApproval(ctx, activity, approvalPolicy, async () => ({ result: reason }));
+  return answer(ref, result);
 }
 
 // Keep only execution identifiers. The extract belongs in the artifact store alone.
@@ -121,6 +138,7 @@ export async function recordAutomaticReturn(
       )
         return null;
       const proof = await verify(read, body, activity.input);
+      if (proof === "ci_joined_head_unsupported") return proof;
       if (!proof || (!labels.sensitive && proof.publicVisibility !== true)) return null;
       const {
         repo: { owner, name },

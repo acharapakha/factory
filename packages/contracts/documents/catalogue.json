@@ -2507,7 +2507,7 @@
       "family": "ship",
       "name": "AutomaticReturn",
       "major": 1,
-      "digest": "sha256:36c5690bb2a4f7845d7b544bec35c0d5c1ecbd109d3e3bf06fbb82bffe4ea03c"
+      "digest": "sha256:939ba8a05e300571f3aa653cd3e8e8945a18e3138ef83e370c53acf0ef16cd05"
     },
     "urn:factory:ship:AutomaticReturnRequest:1": {
       "family": "ship",
@@ -3310,7 +3310,7 @@
       "inputDigest": "sha256:0949e8e0b0c7d92e90122c059fd17b12df2f345df0ad094a55e9dfa12d0e6b34",
       "output": ["urn:factory:ship:AutomaticReturn:1"],
       "outputDigests": {
-        "urn:factory:ship:AutomaticReturn:1": "sha256:36c5690bb2a4f7845d7b544bec35c0d5c1ecbd109d3e3bf06fbb82bffe4ea03c"
+        "urn:factory:ship:AutomaticReturn:1": "sha256:939ba8a05e300571f3aa653cd3e8e8945a18e3138ef83e370c53acf0ef16cd05"
       },
       "identity": "requestIdentity",
       "authority": "workflowControl",

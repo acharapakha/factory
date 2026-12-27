@@ -301,7 +301,10 @@ function bind(ctx: ProjectContext, policy: Policy, client?: C.ClientPrincipal) {
         recordId: string,
         limit: number,
         finding: { digest: C.Digest; size: number; provenance: C.Provenance },
-        verify: (read: Reads, body: unknown) => Promise<Record<string, JsonValue> | null>,
+        verify: (
+          read: Reads,
+          body: unknown,
+        ) => Promise<Record<string, JsonValue> | "ci_joined_head_unsupported" | null>,
       ) {
         const { itemId, approvalId, operationId, stageId, traversalId } = request;
         const changed = { result: "ci_evidence_changed" };
@@ -336,6 +339,7 @@ function bind(ctx: ProjectContext, policy: Policy, client?: C.ClientPrincipal) {
         )
           return changed;
         const proof = await verify(read, effect.body);
+        if (proof === "ci_joined_head_unsupported") return { result: proof };
         if (!proof) return changed;
         const number = (await read.returns(itemId)).length + 1;
         if (number > limit) return { result: "exhausted" };

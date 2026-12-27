@@ -8,16 +8,75 @@ import {
   verifyApprovalScopeDigest,
   verifyStepScopeDigest,
 } from "@acharapakha/factory-contracts/digest";
-import { clashReason, lastJoin, type ShipSnapshot, takenBack } from "../src/activities/index.ts";
+import {
+  type CiReturns,
+  clashReason,
+  lastJoin,
+  type ShipSnapshot,
+  shipActivities,
+  takenBack,
+} from "../src/activities/index.ts";
 import { base, completed, fixture, head, merged, Store, stage } from "./fixture.ts";
 
-// Why: the gate cannot promise a return before it can verify a denied merge and store the finding.
-test("the registered CI return answers unsupported for a complete request", async () => {
+test("without an evidence binding the gate cannot return a failed change", async () => {
   const returnCi = new Store().run["gate.returnCi.v1"];
   const request = { ...stage, approvalId: "approval", operationId: "operation", dispatchAttemptId: "attempt" };
   assert.deepEqual(await returnCi(request), { variant: "ineligible", reason: "ci_evidence_unsupported" });
   const accepted = { ...request, acceptedRevisionRef: "merged" };
   await assert.rejects(returnCi(accepted), { code: "invalid_request" });
+});
+
+test("the gate explains a failed suite with no jobs before fetching evidence", async () => {
+  for (const conclusion of ["startup_failure", "timed_out", "cancelled"] as const) {
+    const answer = await diagnose(async () => ({
+      checks: { headSha: head, overall: "failed", entries: [], failedSuites: [{ id: 1, conclusion }] },
+      readLog: async () => assert.fail(),
+      record: async () => assert.fail(),
+    }));
+    assert.deepEqual(answer, { variant: "ineligible", reason: `ci_${conclusion}` });
+  }
+});
+
+function diagnose(prepare: CiReturns["prepare"]) {
+  const request = { ...stage, approvalId: "approval", operationId: "operation", dispatchAttemptId: "attempt" };
+  const gate = shipActivities(
+    new Store(),
+    { liveFacts: async () => assert.fail() },
+    {
+      prior: async () => null,
+      prepare,
+      decline: async (_, reason) => ({ variant: "ineligible", reason }),
+    },
+  );
+  return gate["gate.returnCi.v1"](request);
+}
+
+test("a passing base must belong to the exact job and execution being recorded", async () => {
+  const failed = { appId: 1, workflowId: 2, runId: 3, attempt: 1, jobId: 4, checkRunId: 5, suiteId: 6 };
+  const passed = { ...failed, runId: 7, jobId: 8, checkRunId: 9, suiteId: 10 };
+  const job = { ...failed, name: "test (api)", conclusion: "failure" } as const;
+  const entry = { ...job, kind: "check_run", status: "completed" } as const;
+  const previous = { ...passed, name: job.name, conclusion: "success" };
+  for (const [observation, reason] of [
+    [{ ...previous, name: "test (web)" }, "ci_base_unknown"],
+    [{ ...previous, jobId: 11 }, "ci_evidence_changed"],
+  ] as const) {
+    const answer = await diagnose(async () => ({
+      checks: { headSha: head, overall: "failed", entries: [entry] },
+      readLog: async () => ({
+        kind: "available",
+        failed,
+        passed,
+        stepNumber: 1,
+        extract: "private",
+        head: [job],
+        base: [observation],
+        labels: { untrusted: true, sensitive: true, uSources: ["log"], sSources: ["log"] },
+      }),
+      record: async () => assert.fail(),
+    }));
+    assert.deepEqual(answer, { variant: "ineligible", reason });
+  }
 });
 
 // Why: replay must not publish twice and rework must not inherit an old approval.

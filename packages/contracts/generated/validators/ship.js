@@ -43,7 +43,23 @@ const schema31 = {
       required: ["variant", "reason"],
       properties: {
         variant: { const: "ineligible" },
-        reason: { type: "string", enum: ["ci_evidence_changed", "ci_wait_exhausted", "ci_evidence_unsupported"] },
+        reason: {
+          type: "string",
+          enum: [
+            "ci_evidence_changed",
+            "ci_wait_exhausted",
+            "ci_evidence_unsupported",
+            "ci_joined_head_unsupported",
+            "ci_startup_failure",
+            "ci_cancelled",
+            "ci_timed_out",
+            "ci_base_failed",
+            "ci_base_unknown",
+            "ci_no_failed_step",
+            "ci_log_withheld",
+            "ci_log_unavailable",
+          ],
+        },
       },
     },
   ],
@@ -409,7 +425,20 @@ function validate20(
               errors++;
             }
             if (
-              !(data5 === "ci_evidence_changed" || data5 === "ci_wait_exhausted" || data5 === "ci_evidence_unsupported")
+              !(
+                data5 === "ci_evidence_changed" ||
+                data5 === "ci_wait_exhausted" ||
+                data5 === "ci_evidence_unsupported" ||
+                data5 === "ci_joined_head_unsupported" ||
+                data5 === "ci_startup_failure" ||
+                data5 === "ci_cancelled" ||
+                data5 === "ci_timed_out" ||
+                data5 === "ci_base_failed" ||
+                data5 === "ci_base_unknown" ||
+                data5 === "ci_no_failed_step" ||
+                data5 === "ci_log_withheld" ||
+                data5 === "ci_log_unavailable"
+              )
             ) {
               const err20 = {
                 instancePath: instancePath + "/reason",

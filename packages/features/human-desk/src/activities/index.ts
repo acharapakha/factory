@@ -6,6 +6,7 @@ export {
 } from "./approval.ts";
 export {
   type AutomaticFinding,
+  declineAutomaticReturn,
   readAutomaticReturn,
   recordAutomaticReturn,
 } from "./automatic-return.ts";

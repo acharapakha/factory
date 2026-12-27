@@ -3,6 +3,7 @@ import { isGitObjectId, NON_FAST_FORWARD, publishedTexts } from "@acharapakha/fa
 import {
   ActivityContractError,
   type ActorRef,
+  type AssignmentId,
   type ChangeSummary,
   type ProjectId,
   type RoleDefinition,
@@ -61,6 +62,11 @@ const branchOf = (itemId: string) => `factory/${itemId}`;
 const record = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null;
 
 interface ForRuns {
+  /** The writer whose sealed change was pushed on this pass, before a possible join. */
+  writer(
+    scope: { itemId: string; traversalId: string },
+    read: Reads,
+  ): Promise<{ assignmentId: AssignmentId; headRevision: string; baseRevision: string } | null>;
   /** The change that the assignment finished in an earlier pass. Undefined on its first pass. */
   earlier(
     scope: { readonly itemId: string; readonly assignmentId: string; readonly traversalId: string },
@@ -260,6 +266,12 @@ export function shipping({
   });
 
   return {
+    async writer({ itemId, traversalId }, read) {
+      const change = await finishedChange(itemId, traversalId, read);
+      if (!change) return null;
+      const { assignmentId, headRevision, baseRevision } = change;
+      return { assignmentId, headRevision, baseRevision };
+    },
     async earlier({ itemId, assignmentId, traversalId }, read) {
       const item = await read.item(itemId);
       const stage = item?.route.find((step) => step.traversalId === traversalId);

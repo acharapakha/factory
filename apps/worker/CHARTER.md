@@ -64,6 +64,7 @@ Owns the process of the control worker: its settings, its connections, and the b
 - `src/bindings/service.ts` puts everything together. `serve(config, report, outside)` takes another code host for a test on this machine.
 - `src/bindings/activities.ts` lists the control activities, and every activity the workflows call on this queue. **While a called activity has no entry, the worker refuses to start** and names it, because its caller would wait for ever. `tests/activities.test.ts` compares the list with the features' charters. Human steps and migrations are answered with a final refusal.
 - `src/bindings/check-log.ts` binds the scanner to GitHub on github.com. Each read needs the private addresses for all providers in the release. A failed scan or unreadable file withholds the extract. A finding is always untrusted and is sensitive unless both the broker and the fresh read prove the repository public.
+- `src/bindings/ci-return.ts` matches the denied merge to the completed writer before reading the log and again under lock. Only the scanned extract goes in the project file store. The desk registers it with its labels when the return commits.
 - `src/bindings/shipping.ts` tells the ship gate and the broker about a change. All of it comes from storage, and from the mirror that the runner sealed.
 - `src/bindings/relay.ts` delivers what the other programs stored. Nobody listens for wakes: every reader asks again after a while.
 - `src/bindings/workflows.ts` lists the feature workflows and is the entry of the one workflow bundle.

@@ -43,6 +43,7 @@ import type { loadPacks } from "@acharapakha/factory-platform/packs";
 import { type ProjectContext, readTogether } from "@acharapakha/factory-platform-db";
 import type { ArtifactStore } from "@acharapakha/factory-ports/artifact-store";
 import type { CheckLogHost } from "./check-log.ts";
+import { ciReturns } from "./ci-return.ts";
 import { type ShippingOptions, shipping, writesIn } from "./shipping.ts";
 
 type Handlers = { readonly [N in ActivityName]?: ActivityHandler<N> };
@@ -184,7 +185,13 @@ export function controlActivities(options: ControlOptions): readonly Implemented
       servingBuild: build,
       clock,
     }),
-    ...listed(shipActivities(shipStore(context, { ...resolver, shipment: readShipment }), host)),
+    ...listed(
+      shipActivities(
+        shipStore(context, { ...resolver, shipment: readShipment }),
+        host,
+        ciReturns(options, resolver.writer),
+      ),
+    ),
     ...listed(
       brokerActivities({
         store: brokerStore(brokerContext, resolver),

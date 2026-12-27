@@ -2,10 +2,11 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { before, type TestContext, test } from "node:test";
+import { fsArtifactStore } from "@acharapakha/factory-connectors/artifacts-fs";
 import {
   type ActorRef,
   type ClientPrincipal,
@@ -21,7 +22,7 @@ import {
   validateProjectId,
   validateStageRequest,
 } from "@acharapakha/factory-contracts";
-import { digest } from "@acharapakha/factory-contracts/digest";
+import { digest, digestBytes } from "@acharapakha/factory-contracts/digest";
 import type { Instant } from "@acharapakha/factory-contracts/kernel";
 import {
   type BrokerDependencies,
@@ -168,6 +169,7 @@ function fakeHost(branch: string, tip: Tip, lateMerge?: string, pushed?: string)
                     name: "test",
                     kind: "check_run",
                     status: "completed",
+                    ...(checks.failed && { appId: 1, checkRunId: 5, suiteId: 6 }),
                     conclusion: checks.failed ? "failure" : "success",
                   },
                 ]
@@ -337,6 +339,12 @@ before(async () => {
       "crossed",
       "sent-back",
       "rejected",
+      "ci-duplicate",
+      "ci-wrong",
+      "ci-joined",
+      "ci-other-head",
+      "ci-changed",
+      "ci-withheld",
       "ci-replay",
       "ci-full",
       "ci-finding",
@@ -1613,6 +1621,207 @@ async function failedMerge(t: TestContext, itemId: string) {
   const history = () => readTogether(service, (read) => read.returns(itemId));
   const approval = () => readApproval(service, approvalId);
   return { f, request, finding, proof, mergeUse, write, history, approval };
+}
+
+/** Invoke the registered worker in its own process. A second delivery can finish during the first log read. */
+const RETURN_CI = `
+  import assert from "node:assert/strict";
+  import { fsArtifactStore } from "@acharapakha/factory-connectors/artifacts-fs";
+  import { openRepositories, keepShipRecord } from "@acharapakha/factory-platform-db";
+  import { controlActivities } from "./src/bindings/activities.ts";
+  const { port, request, service, root, failed, passed, extract, mode, head, base } = JSON.parse(process.env.GIVEN);
+  const { projectId, itemId } = request;
+  const db = openRepositories({
+    host: "127.0.0.1", port, database: "factory", max: 1, ready: { open: true },
+    password: { revealText: () => process.env.FACTORY_APP_PASSWORD },
+  });
+  const scope = await db.resolveScope(service, projectId);
+  assert.ok(scope.ok);
+  const context = scope.value;
+  const join = () => keepShipRecord(context, "joined", itemId, async () => ({
+    subjectId: itemId,
+    body: {
+      request: { traversalId: request.traversalId, number: 1 }, result: { variant: "joined" },
+      joined: { from: "before", previousBase: "previous", baseRevision: base, headRevision: head, mirror: "joined" },
+    },
+  }));
+  let reads = 0;
+  let second;
+  const host = {
+    async readCheckEvidence({ repo, headSha, baseSha, checks }, observe) {
+      reads++;
+      assert.deepEqual([repo.owner, repo.name, headSha, baseSha], ["org", "repo", head, base]);
+      assert.equal(checks.entries[0].checkRunId, failed.checkRunId);
+      if (mode === "changed") await join();
+      if (reads === 1 && (mode === "duplicate" || mode === "withheld")) second = await run(request);
+      if (mode === "withheld" && !second) return { kind: "unavailable", reason: "log_withheld" };
+      const job = { ...failed, name: "test", conclusion: "failure" };
+      observe([job, { ...job, attempt: 1, jobId: 11, checkRunId: 12 }], [{ ...passed, name: "test", conclusion: "success" }]);
+      return { kind: "available", publicVisibility: true, failed, passed, extract, stepNumber: 2 };
+    },
+  };
+  const activities = controlActivities({
+    context, brokerContext: context, projectId, service, files: fsArtifactStore({ root }), host, dataRoot: root,
+    packs: { workTypes: [], roles: [], shippedPacks: [] },
+    repository: { repoId: "repo", baseRef: "main", connectorInstanceId: "host", place: { repo: { owner: "org", name: "repo" } } },
+  });
+  const { run } = activities.find(({ name }) => name === "gate.returnCi.v1");
+  if (mode === "joined") await join();
+  const answer = await run(request);
+  if (second) assert.deepEqual(answer, second);
+  assert.deepEqual(await run(request), answer);
+  console.log(JSON.stringify({ answer, reads }));
+  await db.close();
+`;
+
+async function returnCheck(t: TestContext, mode: string) {
+  const itemId = `ci-${mode}`;
+  const { f, request, finding, history, approval } = await failedMerge(t, itemId);
+  const { assignmentId, passed } = finding;
+  const failed = { ...finding.failed, attempt: 2 };
+  const route = [
+    { stageId: "build", traversalId: "work" },
+    { stageId: "ship", traversalId: "pass" },
+  ];
+  await asOperator("update public.items_projection set route=$2 where item_id=$1", [itemId, JSON.stringify(route)]);
+  const record = {
+    intakeId: itemId,
+    bindingRef: "binding",
+    disposition: "admitted",
+    admittedItemId: itemId,
+    sourceObject: { projectId, connectorInstanceId: "source", sourceObjectId: itemId },
+    sourceEvent: {
+      connectorInstanceId: "source",
+      sourceEventId: itemId,
+      sourceRevision: "one",
+      observedAt: checkedAt,
+      provenanceRef: "text",
+    },
+    contentRef: {
+      projectId,
+      kind: "source_content",
+      id: itemId,
+      schemaId: "urn:factory:common:Text:1",
+      labels,
+      provenanceRef: "text",
+    },
+  };
+  await asOperator("insert into public.intakes values ($1,$2,'source',$2,1,$2,'task',$3,$4,'repo',$5,now())", [
+    projectId,
+    itemId,
+    record,
+    { identifier: itemId, objective: { text: "work", labels } },
+    base,
+  ]);
+  await asOperator("insert into public.attempts values ($1,$2,1,$2)", [projectId, itemId]);
+  await asOperator(`insert into public.run_fences values ($1,$2,1,$2,$2,'finished',true,'{"tag":"completed"}',1)`, [
+    projectId,
+    itemId,
+  ]);
+  const written = mode === "other-head" ? "f".repeat(40) : head;
+  if (written !== head) await summaryOn(itemId, { head: written, base });
+  await asOperator("insert into public.runs values ($1,$2,$2,'work',$3,'agent',$4)", [
+    projectId,
+    itemId,
+    assignmentId,
+    written,
+  ]);
+  await asOperator("insert into public.turns values ($1,$2,1,$3,1,$3,'{}',false,null,$3,null,$4,null)", [
+    projectId,
+    assignmentId,
+    itemId,
+    { outcome: { turnOutcome: "result", resultRef: "journal" } },
+  ]);
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "check-log-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const extract = JSON.stringify({ job: "test", log: "private step output" });
+  if (mode === "wrong") request.dispatchAttemptId = `try-${itemId}-3`;
+  const output = execFileSync(process.execPath, ["--input-type=module", "--eval", RETURN_CI], {
+    cwd: new URL("../../", import.meta.url),
+    env: {
+      PATH: process.env.PATH,
+      FACTORY_APP_PASSWORD: process.env.FACTORY_APP_PASSWORD,
+      GIVEN: JSON.stringify({
+        port: Number(process.env.POSTGRES_PORT),
+        request,
+        service: control,
+        root,
+        failed,
+        passed,
+        extract,
+        mode,
+        head,
+        base,
+      }),
+    },
+    encoding: "utf8",
+  });
+  const result: { answer: unknown; reads: number } = JSON.parse(output);
+  return { f, request, failed, passed, history, approval, root, extract, ...result };
+}
+
+test("duplicate CI deliveries return one labelled finding to the completed writer", async (t) => {
+  const { f, request, failed, passed, history, approval, root, extract, answer, reads } = await returnCheck(
+    t,
+    "duplicate",
+  );
+  const ref = digest(["automatic_return", request.itemId, request.traversalId]);
+  assert.deepEqual(answer, { variant: "returned", ref, number: 1 });
+  assert.equal(reads, 2);
+  assert.equal((await history()).length, 1);
+  assert.partialDeepStrictEqual((await approval())?.state, { tag: "voided", cause: "digest_changed" });
+  const hash = digestBytes(Buffer.from(extract));
+  const stored = await readTogether(f.service, (read) => read.shipRecord("automatic_return", ref));
+  assert.deepEqual(stored?.body, {
+    ...request,
+    assignmentId: "writer-ci-duplicate",
+    number: 1,
+    artifactId: ref,
+    digest: hash,
+    classification: "repeated_failure",
+    failed,
+    passed,
+    stepNumber: 2,
+    branch: "factory/ci-duplicate",
+    repo: { owner: "org", name: "repo" },
+    baseBranch: "main",
+    headRevision: head,
+    baseRevision: base,
+    prNumber: 7,
+    representationDigest: digest({
+      kind: "pr",
+      head: "factory/ci-duplicate",
+      base: "main",
+      title: "Title",
+      body: "Body",
+    }),
+  });
+  const file = await fsArtifactStore({ root }).get(projectId, hash);
+  assert.ok(file.ok);
+  assert.equal(Buffer.from(file.value).toString(), extract);
+  const [node] = await asOperator("select labels,provenance_id from public.content_nodes where id=$1", [ref]);
+  assert.deepEqual(node?.labels, {
+    untrusted: true,
+    sensitive: true,
+    uSources: [node?.provenance_id],
+    sSources: [node?.provenance_id],
+  });
+});
+
+for (const [mode, reason, calls] of [
+  ["wrong", "ci_evidence_changed", 0],
+  ["joined", "ci_joined_head_unsupported", 0],
+  ["other-head", "ci_joined_head_unsupported", 0],
+  ["changed", "ci_joined_head_unsupported", 1],
+  ["withheld", "ci_log_withheld", 2],
+] as const) {
+  test(`CI return stays refused on replay for ${mode} evidence`, async (t) => {
+    const { answer, reads, history, approval } = await returnCheck(t, mode);
+    assert.deepEqual(answer, { variant: "ineligible", reason });
+    assert.equal(reads, calls);
+    assert.deepEqual(await history(), []);
+    assert.equal((await approval())?.state.tag, "approved");
+  });
 }
 
 test("an invalid proof still rules out a return when the allowance is spent", async (t) => {
