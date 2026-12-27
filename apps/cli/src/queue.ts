@@ -1,7 +1,7 @@
 import type { CallOptions } from "@acharapakha/factory-contracts/sdk";
+import { commandLine, PROGRAM } from "@acharapakha/factory-contracts/words";
 import type { Client, createCommands } from "./commands.ts";
 import type { Verb } from "./index.ts";
-import { commandLine, PROGRAM } from "./program.ts";
 import { age } from "./status-text.ts";
 
 type Queue = Awaited<ReturnType<Client["getTicketQueue"]>>;

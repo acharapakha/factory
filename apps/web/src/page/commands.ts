@@ -1,6 +1,6 @@
 // The only place that makes a command to copy. Whatever is in one runs in the owner's terminal.
 
-import { acceptMissingReason } from "./reason-text.ts";
+import { commandLine, missingWorkflowCommand } from "@acharapakha/factory-contracts/words";
 
 /** The one shape of all IDs in the factory's contracts. No sign in it means anything to a shell. */
 const ID = /^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$/;
@@ -22,11 +22,11 @@ export function commandFor(
     | ["status" | "approve" | "reject" | "diff" | "resume" | "start", id: string]
 ): string | undefined {
   if (!isId(projectId) || (id !== undefined && !isId(id))) return undefined;
-  const words = ["node apps/cli/src/main.ts --project", projectId, verb, ...(id === undefined ? [] : [id])];
   if (verb === "cancel") {
     if (revision === undefined || !isId(revision)) return undefined;
-    if (missing) words.push(`"${acceptMissingReason(id)}"`);
-    words.push("--revision", revision);
+    return missing
+      ? missingWorkflowCommand(projectId, id, revision)
+      : commandLine(projectId, verb, id, "--revision", revision);
   }
-  return words.join(" ");
+  return id === undefined ? commandLine(projectId, verb) : commandLine(projectId, verb, id);
 }
