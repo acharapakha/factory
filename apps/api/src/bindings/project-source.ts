@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { linearAgentCalls, linearAgentWorkSource } from "@acharapakha/factory-connectors/linear-agent";
+import { linearAgentCalls, linearAgentWorkSource, type StatusSync } from "@acharapakha/factory-connectors/linear-agent";
 import { loadPacks } from "@acharapakha/factory-platform/packs";
 import { type ProjectContext, readProjectSetup } from "@acharapakha/factory-platform-db";
 import type { WorkSource } from "@acharapakha/factory-ports/work-source";
@@ -18,7 +18,9 @@ export interface Tracker {
 }
 /** Reads a project's tickets and says whether its login can. */
 export type TicketReader = IntakeSource["reader"] &
+  Partial<StatusSync & Pick<WorkSource, "listWorkflowStates">> &
   Pick<WorkSource, "health" | "listQueue"> & {
+    stopReads?(): void;
     dispose?(): Promise<void>;
   };
 /** The reader of a project's tickets, or undefined when nothing on this machine can read them. */
@@ -71,8 +73,10 @@ export async function projectSource(tracker: OpenTracker, db: Repositories, env:
     string,
     { calls: ReturnType<typeof linearAgentCalls>; current?: { digest: string; reader: TicketReader } }
   >();
-  return async (context: ProjectContext): Promise<(IntakeSource & { reader: TicketReader }) | undefined> => {
+  let stopping = false;
+  const source = async (context: ProjectContext): Promise<(IntakeSource & { reader: TicketReader }) | undefined> => {
     const stored = await readProjectSetup(context);
+    if (stopping) return;
     const { projectId } = context;
     const known = readers.get(projectId);
     // A changed file may remove the tracker or allow other teams. Keep the queue across replacements.
@@ -130,4 +134,13 @@ export async function projectSource(tracker: OpenTracker, db: Repositories, env:
       },
     };
   };
+  return Object.assign(source, {
+    stopReads() {
+      stopping = true;
+      for (const { current } of readers.values()) current?.reader.stopReads?.();
+    },
+    async dispose() {
+      await Promise.allSettled(Array.from(readers.values(), ({ current }) => current?.reader.dispose?.()));
+    },
+  });
 }

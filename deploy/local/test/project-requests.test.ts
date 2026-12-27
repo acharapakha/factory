@@ -4,8 +4,10 @@ import fs, {
   chmodSync,
   linkSync,
   mkdtempSync,
+  openSync,
   readdirSync,
   realpathSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -103,6 +105,33 @@ test("the launcher can read a published request before the writer cleans up", as
   });
   assert.deepEqual(await store(folder, request), { status: "stored", request });
   assert.deepEqual(observed, request);
+});
+
+// Why: the launcher replaces a state whenever a project gets further, and the API reads it all the time.
+test("a state that is replaced while it is read counts as it was a moment ago", (t) => {
+  const file = requestPaths(directory(t), requestKey(request)).state;
+  const before = { projectId, state: "checking", since: request.since };
+  const after = {
+    projectId,
+    state: "refused",
+    since: request.since,
+    problem: { step: "checking", code: "check_failed" },
+  };
+  record(file, before);
+  record(`${file}.new`, after);
+  const open = openSync;
+  t.mock.method(fs, "openSync", (path: string, flags: number) => {
+    const fd = open(path, flags);
+    if (path === file && fs.existsSync(`${file}.new`)) renameSync(`${file}.new`, file);
+    return fd;
+  });
+  syncBuiltinESMExports();
+  t.after(() => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  });
+  assert.deepEqual(readState(file), before);
+  assert.deepEqual(readState(file), after);
 });
 
 test("a reader or retry finishes an interrupted publication and leaves competing writers alone", async (t) => {

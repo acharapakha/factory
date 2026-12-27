@@ -18,12 +18,14 @@ import {
   decodeFacts,
   decodeIssuePage,
   decodeIssues,
+  decodeStatus,
   FACT_FIELDS,
   ID,
   ISSUE_FIELDS,
   priorityNumber,
   type RawComments,
   type RawIssue,
+  STATUS_FIELDS,
 } from "./answers.ts";
 import { Fault, invalid, malformed, notFound } from "./fault.ts";
 import { hasMarker } from "./markdown.ts";
@@ -157,9 +159,37 @@ export function ticketReader(agent: LinearAgent, { instanceId, organization, all
     };
   }
 
-  async function toIssue(raw: RawIssue): Promise<WorkSourceIssue> {
+  function currentState(raw: Pick<RawIssue, "stateHistory">) {
     const current = raw.stateHistory.at(-1);
     if (current === undefined || typeof current.endedAt === "number") throw malformed("no current state");
+    return current.state;
+  }
+
+  /** One read even for tickets with many pages of comments. */
+  async function readStatus(issueId: string, mode: "status" | "claimed" = "status") {
+    const [item, ...rest] = decodeStatus(
+      await agent.read(
+        "RetrieveEntities",
+        {
+          entities: [{ type: "Issue", id: id(issueId, "issueId") }],
+          selectByType: { Issue: STATUS_FIELDS },
+        },
+        mode,
+      ),
+    );
+    if (!item) throw notFound("issue", issueId);
+    if (rest.length || item.id !== issueId) throw malformed("the answer is for another ticket");
+    if (!inScope(item)) throw notFound("issue", issueId);
+    return {
+      issueId,
+      teamId: item.team.id,
+      stateId: id(currentState(item).id, "stateId"),
+      archived: item.archivedAt !== null,
+    };
+  }
+
+  async function toIssue(raw: RawIssue): Promise<WorkSourceIssue> {
+    const state = currentState(raw);
     const sourceRevision = new Date(raw.updatedAt).toISOString();
     let reason: UnattributedAuthorshipReason = "edited_unverified";
     if (raw.creator === null) reason = "missing_actor";
@@ -173,10 +203,10 @@ export function ticketReader(agent: LinearAgent, { instanceId, organization, all
       title: raw.title,
       description: raw.description ?? "",
       state: {
-        id: current.state.id,
+        id: state.id,
         teamId: raw.team.id,
-        name: current.state.name,
-        category: category(current.state.stateType),
+        name: state.name,
+        category: category(state.stateType),
       },
       labelIds: raw.labels.map((label) => label.id),
       priority: priorityNumber(raw.priority),
@@ -292,6 +322,7 @@ export function ticketReader(agent: LinearAgent, { instanceId, organization, all
     requireTeam,
     inScope,
     readIssue,
+    readStatus,
     readFacts,
     listArguments,
     nextSkip,

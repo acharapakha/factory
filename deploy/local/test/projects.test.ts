@@ -17,6 +17,7 @@ import { type TestContext, test } from "node:test";
 import { readState, requestKey, requestPaths, store } from "../../../apps/api/src/bindings/project-requests.ts";
 import { machineDefaults } from "../../../packages/features/projects/src/api/index.ts";
 import { loadPacks } from "../../../packages/platform/packs/src/index.ts";
+import { places, plan } from "../factory.ts";
 import { ProjectConflict, projectFileProblem, readProjects } from "../projects.ts";
 
 const { common, presets } = await loadPacks();
@@ -81,6 +82,52 @@ test("only the legacy file with an absent list inherits hosts", (t) => {
     ],
   );
   assert.deepEqual(result.notices, []);
+});
+
+test("status permission names one project's tracker and only teams the project can read", (t) => {
+  const { home, folder, write } = installation(t);
+  mkdirSync(folder, { mode: 0o700 });
+  write("project.yaml", file(1));
+  const second = (teams: string) => write("projects/second.yaml", `${file(2)}\ntrackerStatusTeamIds: ${teams}\n`);
+  second("[team2]");
+  const permissions = readProjects(home, defaults).projects.flatMap(({ project, ...launch }) => {
+    const { projectId, profileId, model } = project;
+    const programs = plan(
+      places(home),
+      { database: "db", postgresPort: 1, temporalPort: 2, passwords: {} },
+      {
+        project: { ...launch, projectId, profileId, ...model, extraProfiles: {} },
+        build: "build",
+        linearPlugin: "/plugin",
+        dockerSocket: "/socket",
+        image: "image",
+        scanner: "/scanner",
+        claudeProgram: "/program",
+      },
+      { FACTORY_TRACKER_STATUS: "must not inherit" },
+      { stackRuns: true, token: "owner", boardToken: "board" },
+    );
+    return programs.flatMap(({ name, env, stopWithinMs }) => {
+      if (!env.FACTORY_TRACKER_STATUS) return [];
+      assert.equal(name, "API");
+      assert.ok(stopWithinMs && stopWithinMs > 120_000);
+      const entries: unknown = JSON.parse(env.FACTORY_TRACKER_STATUS);
+      return [entries];
+    });
+  });
+  assert.deepEqual(permissions, [
+    [
+      {
+        projectId: "11111111-aaaa-4111-8111-111111111112",
+        connectorInstanceId: "linear:agent:org:address",
+        teamIds: ["team2"],
+      },
+    ],
+  ]);
+  for (const teams of ["team2", "[team1]", "[team2, team2]", "[true]"]) {
+    second(teams);
+    assert.throws(() => readProjects(home, defaults), /invalid_tracker_status_teams/);
+  }
 });
 
 test("named files alone can share a profile and use the same team ID in different organizations", (t) => {
