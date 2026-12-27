@@ -96,6 +96,12 @@ test("after a refusal about one ticket the next one starts from the same read of
   assert.deepEqual(lines, [refused(first, "earlier_try"), started("EX-2")]);
 });
 
+test("a ticket that cannot be read is named as a reason and leaves the next one its turn", async (t) => {
+  const { events, lines } = await run(t, "unreadable");
+  assert.deepEqual(events, ["minute", "queue", "submit EX-2", ...end]);
+  assert.deepEqual(lines, [refused(first, "malformed_payload"), started("EX-2")]);
+});
+
 test("a ticket with an open dependency is not started", async (t) => {
   const { events, lines } = await run(t, "blocked");
   assert.deepEqual(events, ["minute", "queue", "submit EX-2", ...end]);

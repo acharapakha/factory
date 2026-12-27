@@ -6,7 +6,7 @@ import { type Binding, OperationProblem } from "./http.ts";
 export function admissionBindings(db: Repositories, servingBuild: string): readonly Binding[] {
   const change = (operation: string, valid: (payload: unknown) => payload is object): Binding => [
     operation,
-    async (caller, input, { projectId }, _stepUp, check) => {
+    async (caller, input, { projectId }, _stepUp, check, _cleanResult, checkLogin) => {
       const context = await openForOwner(db, caller, projectId);
       if (!context) return undefined;
       const command = readCommand(input);
@@ -15,6 +15,8 @@ export function admissionBindings(db: Repositories, servingBuild: string): reado
       await check?.();
       const { payload } = command;
       if (!valid(payload)) throw new Error("Invalid command");
+      // The scan takes a moment. A login that ended meanwhile changes nothing.
+      await checkLogin?.();
       const request = commandRequest(operation, context.projectId, command, { ...payload }, servingBuild);
       return storeCommand(
         changeAdmission(context, request, {

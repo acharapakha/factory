@@ -11,7 +11,15 @@ const LOOK_MS = 60_000;
 /** A read of the queue costs the owner a part of their plan. */
 const QUEUE_GAP_MS = 300_000;
 /** These refusals are about one ticket, so the next one may still start. */
-const ONE_TICKET = new Set(["earlier_try", "blocker_open", "blocker_unknown", "ticket_changed", "ticket_too_large"]);
+const ONE_TICKET = new Set([
+  "earlier_try",
+  "blocker_open",
+  "blocker_unknown",
+  "ticket_changed",
+  "ticket_too_large",
+  // The queue was read well, so this ticket's own answer is bad. One with too many comments ends here.
+  "malformed_payload",
+]);
 
 type Source = (context: ProjectContext) => Promise<(IntakeSource & { reader: TicketReader }) | undefined>;
 
@@ -81,7 +89,7 @@ export function autoStarts(env: NodeJS.ProcessEnv, db: Repositories, source: Sou
         break;
       }
       if (selected.value.variant !== "ready") {
-        if (selected.value.reason === "incomplete_queue") report(selected.value.reason);
+        if (selected.value.reason !== "no_eligible_candidate") report(selected.value.reason);
         break;
       }
       const { key, ticket } = selected.value;

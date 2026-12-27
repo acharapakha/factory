@@ -172,6 +172,7 @@ mock.module("@acharapakha/factory-connectors/linear-agent", {
         async getIssue(ref: Parameters<WorkSource["getIssue"]>[0]) {
           const facts = issue(ref.kind === "identifier" ? ref.identifier : ref.id);
           const { id, sourceRevision } = facts;
+          if (mode === "unreadable" && id === "id-EX-1") return { ok: false, error: { kind: "malformed_payload" } };
           return {
             ok: true,
             value: {

@@ -272,6 +272,8 @@ test("only the owner switches automatic starts on, sets how many may be open and
   };
   for (const other of [member, unverified, client("chat")])
     await assert.rejects(set(other, "on", "auto", 3), problem("access_denied"));
+  // This login is withdrawn while its request is under way.
+  await assert.rejects(set(client("leaving"), "on", "auto", 3), problem("unauthenticated"));
   const policy = { projectId, draining: false, activeItemIds: [] };
   assert.deepEqual(await owner.getAdmission(), { ...policy, mode: "manual", maxOpen: 1, revision: 0 });
 
