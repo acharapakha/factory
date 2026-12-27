@@ -1212,8 +1212,9 @@ test("a run of the small ticket type is admitted, gets its profile and is assemb
   assert.doesNotMatch(updated, /The model/);
 });
 
-// A ticket's stored start must name both programs. No failed check can be covered by another profile's pass.
+// Each fixed profile needs its own pass. A chain can start with just the fallback checked.
 for (const [writer, reviewer, type] of [
+  ["chain", "main-review", "ticket_with_review"],
   ["main", "second", "ticket_with_review"],
   ["second", "main-review", "ticket_with_review"],
   ["second", "main", "ticket_without_validation"],
@@ -1223,12 +1224,14 @@ for (const [writer, reviewer, type] of [
     const { projectId, file, write, run, refused } = project("choice");
     const explicit = writer !== reviewer;
     const bindings = {
-      lead: { chain: [writer] },
-      ...(type === "ticket_with_review" && { validator: { chain: [reviewer] } }),
+      lead: { chain: writer === "chain" ? ["main", "second"] : [writer] },
+      ...(type === "ticket_with_review" && {
+        validator: { chain: [reviewer], ...(writer === "chain" && { distinct_provider_from: "lead" }) },
+      }),
     };
     write(explicit ? `"project.bindings.{role}": ${JSON.stringify(bindings)}` : undefined, type);
     withTracker(file, "linear:agent:0b1c:example");
-    const modelClass = writer === "second" ? "coding" : "review";
+    const modelClass = writer !== "main" ? "coding" : "review";
     appendFileSync(
       file,
       `profiles:
@@ -1244,6 +1247,9 @@ for (const [writer, reviewer, type] of [
     assert.ok(release);
     const setup = await readProjectSetup(scope.value);
     assert.equal(setup?.snapshot?.values["machine.providers.codex"].adapter, explicit ? "codex" : "disabled");
+    // The explanation needs the same machine defaults as the setup, also when only a fallback uses Codex.
+    const { contributors } = await setting(projectId, "explain", "machine.providers.codex");
+    assert.equal(contributors[0].value.adapter, explicit ? "codex" : "disabled");
     const checks = release.manifest.profiles.map(({ profileId, provider, adapter, cli }) => [
       profileId,
       digest([profileId, provider, adapter.version, adapter.digest, cli.version, cli.digest]),
@@ -1269,15 +1275,24 @@ for (const [writer, reviewer, type] of [
       const server = await startRunnerAnswers(process.env, items.checked);
       const live = liveAnswers({ projectId, key: "k".repeat(43), url: server.url });
       const [, submit] = items.bindings.find(([name]) => name === "SubmitIntake");
-      const start = (commandId) => submit(caller, { commandId, schemaId: "urn:factory:intake:SubmitIntake:1",
-        payload: { ticketRef: "EX-6", workType: "ticket_with_review" } }, { projectId });
+      const start = (commandId, workType = "ticket_with_review") => submit(caller, { commandId, schemaId: "urn:factory:intake:SubmitIntake:1",
+        payload: { ticketRef: "EX-6", workType } }, { projectId });
       try {
         if (explicit) {
-          assert.equal((await start("before")).decline.recovery.recoveryRef, "profile_not_checked:" + writer);
+          // Research has no binding of its own. It waits for the check of the project's profile.
+          assert.equal((await start("research", "research")).decline.recovery.recoveryRef, "profile_not_checked:main");
+          assert.equal((await start("before")).decline.recovery.recoveryRef, "profile_not_checked:" + (writer === "chain" ? "main" : writer));
           const others = checks.filter(([id]) => id !== reviewer).map(([, check]) => check);
           await live.checked({ projectId, passed: others });
           assert.equal((await start("partial")).decline.recovery.recoveryRef, "profile_not_checked:" + reviewer);
-          await live.checked({ projectId, passed: checks.map(([, check]) => check) });
+          if (writer === "chain") {
+            // Both roles have a checked profile, but both would use Claude.
+            await live.checked({ projectId, passed: checks.filter(([id]) => id !== "second").map(([, check]) => check) });
+            assert.equal((await start("same")).decline?.recovery.recoveryRef, "profile_not_checked:second");
+          }
+          // Only the fallback writer passed its check.
+          const ready = checks.filter(([id]) => writer !== "chain" || id !== "main");
+          await live.checked({ projectId, passed: ready.map(([, check]) => check) });
         }
         assert.equal((await start("ready")).disposition, "applied");
         await live.checked({ projectId, passed: [] });
@@ -1296,6 +1311,7 @@ for (const [writer, reviewer, type] of [
     await operator.query(`set local app.project_id='${projectId}'`);
     const starts = await operator.query(
       `select plan #> '{implement,tasks,0,profileId}' as writer, plan #> '{implement,tasks,0,provider}' as writing,
+              plan #> '{implement,tasks,0,role}' as role,
               plan #> '{review,tasks,0,profileId}' as reviewer, plan #> '{review,tasks,0,provider}' as reviewing,
               plan #> '{review,timeLimitMs}' as deadline, plan #> '{ship,tasks}' as shipping
        from (select preconditions->'start'->'stagePlans' as plan from public.outbox where project_id=$1) starts`,
@@ -1304,9 +1320,10 @@ for (const [writer, reviewer, type] of [
     await operator.query("rollback");
     assert.deepEqual(starts.rows, [
       {
-        writer,
+        writer: writer === "chain" ? null : writer,
+        role: writer === "chain" ? "lead" : null,
         reviewer,
-        writing: writer === "second" ? "codex" : "claude",
+        writing: writer === "chain" ? null : writer === "second" ? "codex" : "claude",
         reviewing: reviewer === "second" ? "codex" : "claude",
         deadline: 30 * 60_000,
         shipping: [],

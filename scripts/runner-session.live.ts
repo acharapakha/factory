@@ -62,6 +62,9 @@ async function run(
     programVersion?: string;
   } = {},
 ) {
+  // Hooks run in the order they are added. The teardown writes to the folder that machine() removes, so it goes first.
+  let teardown = async () => {};
+  t.after(() => teardown());
   const { env, data, home } = machine(t, { says, research, ...(programVersion && { version: programVersion }) });
   writeFileSync(join(home, "account"), `claude: ${ACCOUNT}\ncodex: ${secondAccount}\n`);
   const program = env.FACTORY_CLAUDE_PROGRAM ?? "";
@@ -214,7 +217,7 @@ async function run(
   const launches = () => (existsSync(join(home, "launches")) ? readFileSync(join(home, "launches"), "utf8") : "");
   const ready = await calls["session.provision.v1"](receipt);
   if (!release && version === undefined) assert.equal(ready.variant, "ready", JSON.stringify(ready));
-  t.after(async () => {
+  teardown = async () => {
     const { runId } = fence;
     // The one that "crashed" lives on in this process. It only has to close its server.
     if (newest !== calls)
@@ -223,7 +226,7 @@ async function run(
       );
     await newest["session.teardown.v1"]({ projectId, assignmentId, runId, sessionId: "session", fence });
     assert.equal(docker("ps", "-aq", "--filter", `label=factory.instance=factory-${hostId}`), "");
-  });
+  };
   const host = join(data, projectId, "host");
   const list = (folder: string) => (existsSync(join(host, folder)) ? readdirSync(join(host, folder)) : []);
   /** Another start of the runner on the same machine. */

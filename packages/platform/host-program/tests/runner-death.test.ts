@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import { launch } from "@acharapakha/factory-platform/host-program";
+import { launch, openTurn } from "@acharapakha/factory-platform/host-program";
 
 function alive(id: number) {
   try {
@@ -149,4 +149,79 @@ test("a silent watcher times out without letting the program start", { timeout: 
   assert.equal(children.length, 2);
   await until(() => children.every((child) => child.signalCode || child.exitCode !== null), "process stayed at gate");
   assert.ok(!existsSync(join(cwd, "started")));
+});
+
+// Reach both deadlines before Node can deliver the real child's exit.
+test("a stop that timed out can confirm the program's later exit", async (t) => {
+  const running = await launch({ path: "/bin/cat", args: [], env: {}, cwd: "/", input: null });
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    const stopped = assert.rejects(running.stop(), { reason: "process_left_behind" });
+    t.mock.timers.tick(1000);
+    await new Promise<void>((resolve) => process.nextTick(resolve));
+    t.mock.timers.tick(10_000);
+    await stopped;
+  } finally {
+    t.mock.timers.reset();
+  }
+  await running.ended;
+  await running.stop();
+});
+
+// When the leader exits first, the watcher may finish clearing its group after the runner's deadline.
+test("a later stop can confirm the group disappeared after the leader exited", async (t) => {
+  const running = await launch({
+    path: "/bin/sh",
+    args: ["-c", "read go; /bin/sleep 2 &"],
+    env: {},
+    cwd: "/",
+    input: null,
+  });
+  let now = Date.now();
+  const clock = t.mock.method(Date, "now", () => (now += 6000));
+  running.send("go\n");
+  running.send(null);
+  try {
+    await assert.rejects(running.ended, { reason: "process_left_behind" });
+  } finally {
+    clock.mock.restore();
+  }
+  await delay(100);
+  await running.stop();
+});
+
+// Let both the group deadline and the output deadline pass before Node sees the pipe close.
+test("a slow group holding output can still be closed after the watcher takes over", async (t) => {
+  const command = { path: "/bin/sh", args: ["-c", "/bin/sleep 2 &"], env: {}, cwd: "/" };
+  // Deliver real signals, but keep reporting the group present through the first close.
+  const { kill } = process;
+  const group = t.mock.method(
+    process,
+    "kill",
+    (id: number, signal?: NodeJS.Signals | number) => signal === 0 || kill(id, signal),
+  );
+  let now = Date.now();
+  const clock = t.mock.method(Date, "now", () => (now += 6000));
+  const handle = openTurn({
+    prepare: async () => ({ command, program: null }),
+    format: () => "",
+    async *read({ running }) {
+      t.mock.timers.enable({ apis: ["setTimeout"] });
+      await assert.rejects(running.ended, { reason: "process_left_behind" });
+      clock.mock.restore();
+      for (let i = 0; i < 100; i++) {
+        t.mock.timers.tick(100);
+        await Promise.resolve();
+      }
+      t.mock.timers.reset();
+      yield* running.output;
+      return { type: "turn.completed", stopReason: "end" } as const;
+    },
+  });
+  const events = handle.turn({ sequence: 1, batch: "", objective: { text: "go" }, messages: [], possiblySeen: false });
+  assert.deepEqual((await events.next()).value, { type: "error", errorClass: "fatal", detail: "process_left_behind" });
+  await assert.rejects(handle.close(), { reason: "process_left_behind" });
+  group.mock.restore();
+  await delay(100);
+  await handle.close();
 });

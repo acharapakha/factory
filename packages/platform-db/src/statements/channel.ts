@@ -129,13 +129,28 @@ export const interrupted = declare<[string], { delivery: C.Delivery; logicalTurn
     return { delivery: delivery(r), logicalTurn };
   },
 );
-export const mail = declare<[string, number | null], { delivery: C.Delivery; message: C.Message }>(
+export const mail = declare<[string, number | null, string], { delivery: C.Delivery; message: C.Message }>(
   "callback",
-  `select d.delivery,m.body from public.deliveries d join public.visible_messages m using(project_id,message_id)
- where d.assignment_id=$1 and (d.logical_turn_seq=$2 or (d.logical_turn_seq is null and d.delivery->>'state'='pending'))
+  `select d.delivery,m.body,d.project_id,d.delivery_id,d.message_id,d.assignment_id from public.deliveries d join public.visible_messages m using(project_id,message_id)
+ where d.assignment_id=$1 and d.delivery->>'resolvedRunId'=$3
+ and (d.logical_turn_seq=$2 or (d.logical_turn_seq is null and d.delivery->>'state'='pending'))
  order by (m.body->>'sequence')::bigint,d.delivery_id`,
   (r) => {
-    if (!C.validateMessage(r.body)) throw new Error("Invalid message");
-    return { delivery: delivery(r), message: r.body };
+    const row = delivery(r);
+    const message = r.body;
+    if (
+      !C.validateMessage(message) ||
+      C.checkRules(message).length ||
+      C.checkRules(row).length ||
+      row.projectId !== r.project_id ||
+      message.projectId !== row.projectId ||
+      row.deliveryId !== r.delivery_id ||
+      row.messageId !== r.message_id ||
+      message.messageId !== row.messageId ||
+      row.recipientAssignmentId !== r.assignment_id ||
+      !message.resolvedAssignmentIds.includes(row.recipientAssignmentId)
+    )
+      throw new Error("Invalid message");
+    return { delivery: row, message };
   },
 );

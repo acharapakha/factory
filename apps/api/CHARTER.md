@@ -176,9 +176,9 @@ In the file, a GitHub repository has the `codeHostInstanceId` `github:gh:<hostna
 
 A `work-source` connector has the `connectorInstanceId` `linear:agent:<organization ID>:<organization name>`. Before a project opens, its login is asked for the organization and every team. An active project isn't asked again.
 
-`project check <file>` says whether the file is well formed and names a work type that can run. It needs no login, no database and no network. It checks the model and effort syntax of every profile with its connector. An optional `profiles` map adds named Claude or Codex profiles with `provider`, `model`, `effort` and `modelClass`. A choice in `settings` under `project.bindings.{role}` needs a one-profile `chain` for each active role.
+`project check <file>` says whether the file is well formed and names a work type that can run. It needs no login, no database and no network. It checks the model and effort syntax of every profile with its connector. An optional `profiles` map adds named Claude or Codex profiles with `provider`, `model`, `effort` and `modelClass`. A choice in `settings` under `project.bindings.{role}` needs a nonempty `chain` for each active role.
 
-Setup requires an account address for each provider. When no ticket is open, setup skips an unreadable profile only if no role uses it. The warning names the profile and how to check the program. Without choices, every stage with an agent uses the primary Claude profile. To choose separately for implementation and review, give each role one profile of the appropriate model class. For example, with `ticket_with_review`, primary profile `main` and an additional Codex profile `second` of class `review`:
+Setup requires an account address for each provider. When no ticket is open, setup skips an unreadable profile only if no role uses it. The warning names the profile and how to check the program. Without choices, every stage with an agent uses the primary Claude profile. To choose separately for implementation and review, list each role’s profiles in preference order, with the appropriate model class. For example, with `ticket_with_review`, primary profile `main` and an additional Codex profile `second` of class `review`:
 
 ```yaml
 settings:
@@ -187,7 +187,7 @@ settings:
     validator: { chain: [second] }
 ```
 
-A new ticket with choices requires the selected profiles in the active release and matching runner checks. A refusal names the profile in `profile_missing:<id>` or `profile_not_checked:<id>`. The runner checks again before launch. A review added at ticket start to a project without validation uses the primary Claude profile.
+A new ticket with choices requires a set of profiles that pass the runner checks, match the release pins and satisfy all required differences between the active roles at once. A single profile fixes the choice. With several, the run chooses again after a plan limit or a confirmed outage. A refusal names the profile in `profile_missing:<id>` or `profile_not_checked:<id>`. The runner checks again before launch. A review added at ticket start to a project without validation uses the primary Claude profile.
 
 While tickets are open, a project keeps the release they started with, also when a program, the image or the factory changed, or when a program cannot confirm its settings. The command then succeeds, writes nothing and says what is different, what still works and how to go back.
 
