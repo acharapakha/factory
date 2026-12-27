@@ -56,6 +56,8 @@ Keep `project.yaml` or put all the files in `~/.factory/projects/`. Give that fo
 
 Startup prints the names and UUIDs. Use `--project <UUID>` in the terminal. The board shows the first project set up successfully, starting with `project.yaml` and then taking files in filename order. A ticket can start only once its worker and runner are both ready. If all projects are archived, only the API starts.
 
+A project that is asked for through the API needs neither a file nor a restart. The running launcher finds the repository and the team, copies the rules and profiles of the first project that is served, and runs setup. Then it writes `~/.factory/projects/<name>.yaml`, without network hosts, and starts the worker and the runner. The other projects go on meanwhile. It never replaces a file, and serves at most three projects at once. The project counts as ready once the API has confirmed its runner's checks, within 30 seconds. If it doesn't fit the others any more by the time its setup is done, it stays out with the reason. A request never takes over a project that exists already. If any project has the repository or the team, even one that is archived or lost its file, the request is refused and names it. Only a project whose first setup failed doesn't count, so you can ask again. A project that was set up and then stayed out is yours to serve: the log names its draft in `~/.factory/project-requests`, kept for a week after a refusal. Move it to `~/.factory/projects/<name>.yaml` and start the factory again. If a start or a stop comes between, the next `pnpm factory:up` finishes the request. After `resume`, after 29 days without a new start, or if the checkout changed, start the factory again first. A file of your own still counts from the next start.
+
 ## 3. Start
 
 ```sh
@@ -204,7 +206,7 @@ If the check fails, keep the old build running. Even on success, check outstandi
 
 Keep the installed checkout as your working directory. Use the same environment as at startup and an owner login in `FACTORY_TOKEN`. The update commands cover the projects in `FACTORY_PROJECTS`, defaulting to the project files. If the running API serves fewer projects than have files, such as after archiving one, the command names the served ones and how to continue. A start ignores this variable: it serves the project files.
 
-The drain waits for project additions to finish and saves the project IDs in `project-requests/hold.json`. Both forms of `stopped` check that set. It has no expiry. Repeat the drain to replace it after a timeout or a change to the files. An abort, reopening admission after an update or a completed factory start clears it, unless another maintenance command runs at that moment. If an addition was interrupted, start the factory once so it can finish or refuse the request before updating, backing up or checking recovery.
+The drain waits for project additions to finish and saves the project IDs in `project-requests/hold.json`. Both forms of `stopped` check that set. It has no expiry. Repeat the drain to replace it after a timeout or a change to the files. Only opening admission again clears it: an `abort`, or a start with `--after-update` once every project that is not archived or suspended is ready, which runs the same command itself. Any other start leaves it, so no project is added in the middle of an update. The start then names the projects that are not ready, and the `abort` that ends the update with the others. Without a drain, a start with `--after-update` saves the set itself. It doesn't reopen admission while a project of the set has no project file. If an addition was interrupted, start the factory once so it can finish or refuse the request before updating, backing up or checking recovery.
 
 1. After checking the candidate, run `node "$candidate/deploy/local/update.ts" drain`. The owner must see every configured project. Each project's admission read must confirm that new starts are closed. Existing work can continue. If a project's revision changes during inspection, the command checks all work again. If admission is open, it stops. It waits up to an hour for project setup, open items, deliveries, approvals, effects, runs, turns, host cleanup and running workflows. A timeout leaves the old build running and starts closed.
 2. For the first update from a build with inventory but no admission commands, use `legacy` in place of `drain`. Start no tickets during this update. A build without inventory can't be checked this way: first update it to one that has the command and adds no migration steps. Never use this as a fallback for an unavailable admission read.
@@ -263,6 +265,21 @@ node apps/cli/src/main.ts --project <projectId> start <ticket>
 
 `status <item>` says what happens now and since when, then what comes next and whether somebody has to act. It also shows the agents' time and tokens. Input counts every call of a turn, so the same conversation counts again each time it is sent, mostly as cached input. What Claude uses to shorten a long conversation is missing. At the end it says whether the ticket was delivered, failed (and why) or cancelled. `diff <approval>` prints the exact change before anything is pushed. `approve <approval>` shows what would be done and asks for your yes, or for your code if you want one. Nothing is merged before that. A script answers with `approve <approval> --yes <digest>`: the digest stands in the last line of the card, and a code can't be given this way. For an agent that answers for you, add `--unless-critical`: see "Critical changes". After the approval the change is shipped: it is merged when the checks are green. If a check fails, the item waits up to 30 minutes for a new run of it: `status` names the check and says until when. Run it again at the code host, or `cancel <item>`. The whole wait ends after two hours. A merge that is already being sent then can still land up to two minutes later, and `status` says so. `stop <item>` ends what the agent does now, and the item then waits for you. `resume <item>` lets it go on: the agent starts its step again from the beginning, without the files and commits from before the stop. If it had finished the step, its result counts. Resume only while the runner runs, because a step that finds none fails after a minute. `reject <approval> "<reason>"` ends the work without a merge. For another attempt, change the ticket and start it again. Put `node apps/cli/src/main.ts --project <projectId>` before each of these.
 
+## Let an agent use the factory
+
+Make a separate chat login in the terminal that has your own `FACTORY_TOKEN`. Save it in a file that only you can read or write.
+
+```sh
+(
+  umask 077
+  FACTORY_LOGIN_ROOT="$HOME/.factory/logins" node apps/api/src/main.ts login create chats --chats > "$HOME/.factory/chat-login"
+)
+```
+
+In the chat's MCP configuration, run `apps/cli/src/mcp.ts` with Node 26 on its path. Set `FACTORY_API_URL` to the server address and `FACTORY_TOKEN_FILE` to the absolute path of the chat login file. The tool checks the login's capabilities before its first factory request outside discovery, and refuses a login that opens no project, so you set up the very first project yourself. The chat can read and start tickets, ask for another project and show what waits for you. You give approvals, send remarks, answer questions, do human steps, cancel work and change settings with your own login.
+
+Run `node apps/cli/src/main.ts guide` from the repository root for the workflow.
+
 ## Add a protected path
 
 Use the owner's terminal login with the database running and no open ticket in this project. Replace the UUID with the one from `project inventory`.
@@ -291,6 +308,20 @@ node deploy/local/factory.ts project idle
 Both commands name the kinds of work still open. These can be intakes, items, runs, deliveries, turns, approvals or effects. An effect can remain unsettled after its ticket ends. A plan with no pending step or invocation does not count.
 
 `idle` exits with 0 for idle, 2 for open work and 1 if it could not complete the check. **Neither command closes admission.** Close admission before checking for an update. A new ticket can otherwise start as soon as its project has been checked.
+
+An ended item with a retained stage turn still counts as work. If its workflow disappeared before recording the end, cancel the item first. The worker checks outstanding operations once a minute. If it reports that an operation needs the owner, check the change on the code host. To accept a matching result or abandon the remaining unsent steps after proof, use your owner login and the IDs from the recovery report.
+
+```sh
+node deploy/local/factory.ts project recheck PROJECT OPERATION
+```
+
+This checks GitHub again for uncertain writes and prior absences. Later edits to verified steps do not block settlement. It sends no writes to the code host. A missing reply or conflicting result leaves the turn held. Only a matching result or authoritative absence can settle an uncertain call. After `settled`, the worker checks workflow closure and host cleanup before releasing the turn.
+
+If Temporal history is missing, check the server and namespace and restore history if possible. If you accept that missing workflows could still run and publish, use the current item revision and the exact reason below. Replace both occurrences of ITEM. This also works after the item has ended. Known open workflows, a busy host and unsettled shipments still prevent release.
+
+```sh
+node apps/cli/src/main.ts --project PROJECT cancel ITEM "End ITEM even though its workflows may still run and publish" --revision REVISION
+```
 
 ## See the board
 
@@ -341,13 +372,7 @@ For a separate owner login, run `login create desk --channel macos` or `login cr
 
 ## A login for your chats
 
-With this login an agent in any chat can start a ticket, ask for another project and read what the command line reads. It can't approve, reject, send back, remark, answer, cancel, or change a setting. What it starts is recorded under the login's name. Make it once, in the terminal that has your own `FACTORY_TOKEN`:
-
-```sh
-FACTORY_LOGIN_ROOT="$HOME/.factory/logins" node apps/api/src/main.ts login create chats --chats
-```
-
-Give the printed credential to the chat's tools as their `FACTORY_TOKEN`, never yours, and set `FACTORY_STATE_DIR` there to a private folder of its own. It lasts 30 days, and the same command replaces it. To end it at once, run `login revoke chats` the same way. An agent that runs as your user can also read your files, so keep your own login where chats don't look.
+Create and configure the login as described in [Let an agent use the factory](#let-an-agent-use-the-factory). With it a chat can also ask for another project, by repository and Linear team. What a chat starts is recorded under its login's name. The login lasts 30 days, and the same command replaces it. To end it at once, run `login revoke chats` with the same login root and your own login. An agent that runs as your user can also read your files, so keep your own login where chats don't look.
 
 An earlier version of the factory can't read any login once this one exists, and revoking it isn't enough, because its entry stays in the file. To keep a way back, run `cp -p "$HOME/.factory/logins/logins" "$HOME/.factory/logins/.before-chats"` before you make it, and put that copy back over `logins` with the factory stopped before you start the earlier version: logins made or renewed since then are gone, and those revoked since then work again, so revoke them once more.
 
@@ -359,4 +384,4 @@ An earlier version of the factory can't read any login once this one exists, and
 - Each project runs with one repository, a worker and a runner. If either process fails, its partner stops. Other projects keep running.
 - Finished turns leave files in `~/.factory/data`. Only the Git copies of ended tickets are removed.
 
-`scripts/factory-up.live.ts` proves this page from an empty home, with stand-ins for Claude, GitHub and Linear.
+`scripts/factory-up.live.ts` proves this page from an empty home, and `scripts/factory-up-tickets.live.ts` with open tickets, with stand-ins for Claude, GitHub and Linear.

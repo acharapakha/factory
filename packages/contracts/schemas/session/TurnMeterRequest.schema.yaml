@@ -1,0 +1,13 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:session:TurnMeterRequest:1
+title: TurnMeterRequest
+$comment: "lifecycle: draft."
+description: Check the effective settings for one invocation of a reserved turn.
+type: object
+additionalProperties: false
+required: [projectId, logicalTurn, fence, snapshotRef]
+properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
+  logicalTurn: { $ref: "urn:factory:common:LogicalTurn:1" }
+  fence: { $ref: "urn:factory:common:Fence:1" }
+  snapshotRef: { $ref: "urn:factory:common:Ref:1" }

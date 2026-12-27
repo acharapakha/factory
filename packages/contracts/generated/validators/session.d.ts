@@ -1,4 +1,5 @@
 import type { ErrorObject } from "ajv";
+import type { ActivityRow } from "../types/session/ActivityRow.ts";
 import type { AssemblyReceipt } from "../types/session/AssemblyReceipt.ts";
 import type { AssemblyRefusal } from "../types/session/AssemblyRefusal.ts";
 import type { AssemblyRequest } from "../types/session/AssemblyRequest.ts";
@@ -19,6 +20,7 @@ import type { QuotaPollRequest } from "../types/session/QuotaPollRequest.ts";
 import type { ReadTurnRequest } from "../types/session/ReadTurnRequest.ts";
 import type { ReproductionRequest } from "../types/session/ReproductionRequest.ts";
 import type { ReviewAnswer } from "../types/session/ReviewAnswer.ts";
+import type { RunActivity } from "../types/session/RunActivity.ts";
 import type { RunCommandSignal } from "../types/session/RunCommandSignal.ts";
 import type { RunFence } from "../types/session/RunFence.ts";
 import type { RunOutcome } from "../types/session/RunOutcome.ts";
@@ -39,6 +41,8 @@ import type { TurnContent } from "../types/session/TurnContent.ts";
 import type { TurnExecution } from "../types/session/TurnExecution.ts";
 import type { TurnExecutionResult } from "../types/session/TurnExecutionResult.ts";
 import type { TurnLoss } from "../types/session/TurnLoss.ts";
+import type { TurnMeterRequest } from "../types/session/TurnMeterRequest.ts";
+import type { TurnMeterResult } from "../types/session/TurnMeterResult.ts";
 import type { TurnReservationRequest } from "../types/session/TurnReservationRequest.ts";
 import type { UntrustedReproduction } from "../types/session/UntrustedReproduction.ts";
 import type { WorkerStatus } from "../types/session/WorkerStatus.ts";
@@ -50,6 +54,7 @@ interface Validator<T> {
   errors?: ErrorObject[] | null;
 }
 
+export declare const validateActivityRow: Validator<ActivityRow>;
 export declare const validateAssemblyReceipt: Validator<AssemblyReceipt>;
 export declare const validateAssemblyRefusal: Validator<AssemblyRefusal>;
 export declare const validateAssemblyRequest: Validator<AssemblyRequest>;
@@ -70,6 +75,7 @@ export declare const validateQuotaPollRequest: Validator<QuotaPollRequest>;
 export declare const validateReadTurnRequest: Validator<ReadTurnRequest>;
 export declare const validateReproductionRequest: Validator<ReproductionRequest>;
 export declare const validateReviewAnswer: Validator<ReviewAnswer>;
+export declare const validateRunActivity: Validator<RunActivity>;
 export declare const validateRunCommandSignal: Validator<RunCommandSignal>;
 export declare const validateRunFence: Validator<RunFence>;
 export declare const validateRunOutcome: Validator<RunOutcome>;
@@ -90,6 +96,8 @@ export declare const validateTurnContent: Validator<TurnContent>;
 export declare const validateTurnExecution: Validator<TurnExecution>;
 export declare const validateTurnExecutionResult: Validator<TurnExecutionResult>;
 export declare const validateTurnLoss: Validator<TurnLoss>;
+export declare const validateTurnMeterRequest: Validator<TurnMeterRequest>;
+export declare const validateTurnMeterResult: Validator<TurnMeterResult>;
 export declare const validateTurnReservationRequest: Validator<TurnReservationRequest>;
 export declare const validateUntrustedReproduction: Validator<UntrustedReproduction>;
 export declare const validateWorkerStatus: Validator<WorkerStatus>;

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   assessLimit,
+  decideTurnSpend,
   findModelPrice,
   formatUsd,
   priceAttempt,
@@ -178,4 +179,19 @@ test("a limit that the known part reaches is reached although a report is missin
   const state = (cap: ReturnType<typeof usd>) => assessLimit(usage, { cap, warnThresholds: [] }).state;
   assert.equal(state(usd("2")), "reached");
   assert.equal(state(usd("2.01")), "unknown");
+});
+
+test("a missing cap leaves turn admission unknown", () => {
+  assert.equal(decideTurnSpend({ provider: "claude", model: opus, cap: null }, []), "spend_unknown");
+});
+
+test("a reached money cap stops an unlisted model even with a missing report", () => {
+  const prior = { provider: "claude", model: opus, counts };
+  const proposal = { provider: "claude", model: "unlisted", cap: usd("0.348") };
+  assert.equal(decideTurnSpend(proposal, [prior, { ...prior, counts: null }]), "spend_limit");
+});
+
+test("a disabled cap allows a turn despite a missing report", () => {
+  const model = { provider: "claude", model: opus };
+  assert.equal(decideTurnSpend({ ...model, cap: { variant: "off" } }, [{ ...model, counts: null }]), "allow");
 });

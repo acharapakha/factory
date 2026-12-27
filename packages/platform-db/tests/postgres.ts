@@ -22,6 +22,7 @@ import {
   type TransitionRecordRequest,
   validateItemId,
   validateProjectId,
+  validateRunId,
 } from "@acharapakha/factory-contracts";
 import { digest, digestBytes } from "@acharapakha/factory-contracts/digest";
 import {
@@ -385,6 +386,7 @@ async function inventoryProof(t: TestContext) {
   await owner.query(
     `insert into public.items_projection values
        ($1,'ticket','task','closed',0,'{}',null,'[]',8,'end'),
+       ($1,'turn','task','closed',0,'{}',null,'[]',8,'end'),
        ($1,'active','task','delivered',0,'{}',null,'[]',4,'merged')`,
     [b],
   );
@@ -470,15 +472,6 @@ async function inventoryProof(t: TestContext) {
     runs: [],
     deliveries: [
       { id: a, kind: "dispatch", state: "pending", target: "ticket", contract: start, code: null, outcome: null },
-      {
-        id: b,
-        kind: "dispatch",
-        state: "dead",
-        target: "lost",
-        contract: start,
-        code: null,
-        outcome: "retry_exhausted",
-      },
       { id: c, kind: "wake", state: "pending", target: null, contract: null, code: null, outcome: null },
     ],
     turns: [],
@@ -489,11 +482,14 @@ async function inventoryProof(t: TestContext) {
     projectId: b,
     lifecycle: "suspended",
     intakes: [],
-    endedItemIds: ["ticket"],
+    endedItemIds: ["ticket", "turn"],
     endedRunIds: ["over"],
     stepIds: ["open"],
     endedStepIds: ["ended"],
-    items: [{ itemId: "active", status: "delivered", revision: 4 }],
+    items: [
+      { itemId: "active", status: "delivered", revision: 4 },
+      { itemId: "ticket", status: "closed", revision: 8 },
+    ],
     runs: [
       { runId: "new", itemId: null, phase: "requested", revision: 0 },
       { runId: "run", itemId: "ticket", phase: "recovering", revision: 3 },
@@ -522,6 +518,19 @@ async function inventoryProof(t: TestContext) {
   const complete = inventory();
   assert.equal(complete.status, 0);
   assert.deepEqual(JSON.parse(complete.stdout), report);
+
+  // Even an ended item can retain a turn. Check the installed inventory used after the API stops.
+  await owner.query(
+    "insert into public.stage_turns values ($1,'turn','ship','delivery',1,false,true,now(),'claim',now(),null)",
+    [b],
+  );
+  const retained = await installed.inventory(config);
+  assert.ok(typeof retained === "object" && retained.state === "complete");
+  assert.deepEqual(retained.projects[1]?.items, [
+    ...suspended.items,
+    { itemId: "turn", status: "closed", revision: 8 },
+  ]);
+  await owner.query("update public.stage_turns set active=false,released_at=now()");
 
   // The owner's summary must also name work found only in the evaluation project.
   const client = proofChannels("inventory");
@@ -572,7 +581,7 @@ async function inventoryProof(t: TestContext) {
   assert.deepEqual(await inspect(), report);
   assert.match(wire.sent, /begin isolation level repeatable read read only/);
   const setup = { ...pending, projectId: c, lifecycle: "provisioning", intakes: [], deliveries: [] };
-  suspended.items.push({ itemId: "later", status: "delivered", revision: 1 });
+  suspended.items.splice(1, 0, { itemId: "later", status: "delivered", revision: 1 });
   assert.deepEqual(await installed.inventory(config), { state: "complete", projects: [pending, suspended, setup] });
 
   const partial = {
@@ -1821,6 +1830,9 @@ test("a ticket has one item at work, and a new try after its end", async (t) => 
   };
   assert.equal((await relayOnce(control, target))?.state, "dead");
   assert.equal((await readWork(control, "item-ticket-2-1"))?.intake?.undelivered, true);
+  // Earlier starts are still pending in this fixture. Only the dead first send is accounted for.
+  assert.equal(await session.hasOpenItems(control), true);
+  await owner.query("update public.outbox set state=2 where kind=1 and state=1");
   assert.equal(await session.hasOpenItems(control), false);
   assert.deepEqual((await session.readAdmission(control)).activeItemIds, []);
   assert.deepEqual(item(await start("Eight", "ticket-2")), ["applied", "item", "item-ticket-2-2"]);
@@ -5158,6 +5170,194 @@ function completion(c: TurnCommit) {
   } satisfies Parameters<typeof session.commitTurn>[2];
 }
 
+test("turn timing uses the full stored lineage and keeps conflicts incomplete", async (t) => {
+  const { ctx, owner, base, reserve, bump } = await setupRun(t, "timed-turn");
+  const committed = await reserve("committed");
+  const { batch, command } = turnInput(committed, base.fence);
+  await session.bindBatch(ctx, commandForBatch(command), batch, channelRules, digest("objective"));
+  await session.commitTurn(ctx, command, completion(command), channelRules);
+  const abandoned = await reserve("abandoned");
+  await session.abandonTurn(ctx, { logicalTurn: abandoned, fence: base.fence, event: "stop_or_cancel" }, runRules);
+  const logicalTurn = await reserve("open");
+  const sample = {
+    logicalTurn,
+    fence: base.fence,
+    startMs: 100,
+    endMs: 125,
+    toolMs: 10,
+    callCount: 2,
+    incomplete: false,
+    privateText: "A private turn canary",
+  };
+  const record = (input = sample) => session.recordTurnTiming(ctx, input);
+  const stored = async () =>
+    (await owner.query("select * from public.turn_timing where run_id=$1", [base.fence.runId])).rows;
+  const next = await bump("next");
+  await assert.rejects(record({ ...sample, fence: next }), /attempt_superseded/);
+  await assert.rejects(
+    record({ ...sample, fence: { ...base.fence, attemptId: next.attemptId } }),
+    /attempt_superseded/,
+  );
+  await assert.rejects(
+    record({ ...sample, logicalTurn: aLogicalTurn({ ...logicalTurn, assignmentId: "other" }) }),
+    /attempt_superseded/,
+  );
+  await assert.rejects(record({ ...sample, logicalTurn: { ...logicalTurn, projectId: p2 } }), /invalid_request/);
+  assert.deepEqual(await stored(), []);
+  await Promise.all([record(), record()]);
+  const [first, ...duplicates] = await stored();
+  assert.ok(first);
+  assert.deepEqual(duplicates, []);
+  assert.deepEqual(
+    [first.start_ms, first.end_ms, first.tool_ms, first.call_count, first.incomplete],
+    ["100", "125", "10", "2", false],
+  );
+  assert.ok(!JSON.stringify(first).includes(sample.privateText));
+  await record({ ...sample, toolMs: 11 });
+  await record();
+  assert.deepEqual(await stored(), [{ ...first, incomplete: true }]);
+
+  await record({ ...sample, logicalTurn: committed, endMs: 99, toolMs: 0 });
+  await record({ ...sample, logicalTurn: abandoned, toolMs: 26 });
+  const app = await login("factory_app");
+  t.after(() => app.end());
+  const read = "select end_ms,tool_ms,incomplete from public.turn_timing where run_id=$1 order by logical_turn_seq";
+  await app.query(`set app.project_id='${p1}'`);
+  assert.deepEqual((await app.query(read, [base.fence.runId])).rows, [
+    { end_ms: "99", tool_ms: "0", incomplete: true },
+    { end_ms: "125", tool_ms: "26", incomplete: true },
+    { end_ms: "125", tool_ms: "10", incomplete: true },
+  ]);
+  await app.query(`set app.project_id='${p2}'`);
+  assert.equal((await app.query(read, [base.fence.runId])).rowCount, 0);
+});
+
+test("work intervals are project scoped and key ship polls without their outcome", async (t) => {
+  const { ctx, owner, request, reserve, bump } = await setupRun(t, "timed-work");
+  const { projectId, itemId, traversalId } = request;
+  const sample = {
+    projectId,
+    itemId,
+    traversalId,
+    startMs: 100,
+    endMs: 120,
+    operationKey: "operation",
+    approvalId: "approval",
+    stepId: "merge",
+    poll: 0,
+    kind: "ci_pending",
+    privateText: "A private workflow canary",
+  } as const;
+  await assert.rejects(session.recordWorkInterval(ctx, { ...sample, projectId: p2 }), /invalid_request/);
+  await session.recordWorkInterval(ctx, sample);
+  await session.recordWorkInterval(ctx, sample);
+  const read = "select * from public.work_intervals where item_id=$1 order by traversal_id,poll";
+  const stored = async () => (await owner.query(read, [itemId])).rows;
+  assert.deepEqual(
+    (await stored()).map(({ incomplete }) => incomplete),
+    [false],
+  );
+  await session.recordWorkInterval(ctx, { ...sample, kind: "host_unavailable" });
+  await session.recordWorkInterval(ctx, sample);
+  await session.recordWorkInterval(ctx, { ...sample, poll: 1 });
+  await session.recordWorkInterval(ctx, { ...sample, traversalId: "new-pass", endMs: 99 });
+  const rows = await stored();
+  assert.deepEqual(
+    rows.map(({ traversal_id, poll, kind, start_ms, end_ms, incomplete }) => [
+      traversal_id,
+      poll,
+      kind,
+      start_ms,
+      end_ms,
+      incomplete,
+    ]),
+    [
+      ["new-pass", "0", "ci_pending", "100", "99", true],
+      [traversalId, "0", "ci_pending", "100", "120", true],
+      [traversalId, "1", "ci_pending", "100", "120", false],
+    ],
+  );
+  assert.ok(!JSON.stringify(rows).includes(sample.privateText));
+  const app = await login("factory_app");
+  t.after(() => app.end());
+  for (const [scope, count] of [
+    [p1, 3],
+    [p2, 0],
+  ] as const) {
+    await app.query(`set app.project_id='${scope}'`);
+    assert.equal((await app.query(read, [itemId])).rowCount, count);
+  }
+
+  const { runId, attemptId } = aFence({ runId: "before-timed-assembly", attemptId: "before-timed-assembly" });
+  const fence = await session.fenceAttempt(
+    ctx,
+    { projectId, runId, attemptId, variant: "new_attempt", requestId: "time-before-assembly" },
+    runRules,
+  );
+  const slot = {
+    projectId,
+    itemId,
+    traversalId,
+    kind: "slot",
+    fence,
+    requestId: "slot-request",
+    startMs: 200,
+    endMs: 221,
+  } as const;
+  assert.equal(await session.readRunItem(ctx, runId), undefined);
+  await session.recordWorkInterval(ctx, slot);
+  await session.recordWorkInterval(ctx, { ...slot, requestId: "another-slot-request" });
+  assert.equal(
+    (await owner.query("select from public.work_intervals where run_id=$1 and kind='slot'", [runId])).rowCount,
+    2,
+  );
+
+  const missing = "missing-timed-item";
+  assert.ok(validateItemId(missing));
+  await assert.rejects(
+    session.recordWorkInterval(ctx, { ...sample, itemId: missing }),
+    (error) => error instanceof StorageRefusal && error.code === "invalid_request",
+  );
+  const superseded = (error: unknown) => error instanceof StorageRefusal && error.code === "attempt_superseded";
+  await assert.rejects(session.recordWorkInterval(ctx, { ...slot, fence: aFence({ runId: "unknown" }) }), superseded);
+  const preparation = { ...slot, kind: "preparation", fence: request.fence } as const;
+  const { logicalTurnSeq } = await reserve("executed");
+  const turn = { ...preparation, kind: "run_turn", logicalTurnSeq } as const;
+  const other = await setupRun(t, "other-work");
+  await assert.rejects(
+    session.recordWorkInterval(ctx, { ...slot, fence: request.fence, traversalId: "other" }),
+    superseded,
+  );
+  await assert.rejects(session.recordWorkInterval(ctx, { ...preparation, itemId: other.request.itemId }), superseded);
+  await assert.rejects(session.recordWorkInterval(ctx, { ...preparation, fence }), superseded);
+  await assert.rejects(session.recordWorkInterval(ctx, { ...turn, fence }), superseded);
+  await assert.rejects(session.recordWorkInterval(ctx, { ...turn, logicalTurnSeq: logicalTurnSeq + 1 }), superseded);
+  await assert.rejects(session.recordWorkInterval(ctx, { ...turn, fence: await bump("later") }), superseded);
+  await session.recordWorkInterval(ctx, preparation);
+  await session.recordWorkInterval(ctx, turn);
+  await session.recordWorkInterval(ctx, { ...sample, kind: "approval" });
+  assert.deepEqual(
+    (await stored())
+      .filter((row) => row.poll === null && row.kind !== "slot")
+      .map((row) => row.kind)
+      .sort(),
+    ["approval", "preparation", "run_turn"],
+  );
+
+  for (const [kind, change] of [
+    ["slot", "generation=null"],
+    ["preparation", "request_id='extra'"],
+    ["run_turn", "logical_turn_seq=-1"],
+    ["approval", "operation_key=null"],
+    ["ci_pending", "poll=-1"],
+  ]) {
+    await assert.rejects(
+      owner.query(`update public.work_intervals set ${change} where item_id=$1 and kind=$2`, [itemId, kind]),
+      { code: "23514" },
+    );
+  }
+});
+
 // The first fence grants no launch authority. Every immutable selector and the active traversal must agree.
 test("assemblies pin run identity, launch content and per-head change summaries", async (t) => {
   const { ctx, owner, request, data, receipt, bump, base, reserve } = await setupRun(t, "assembly");
@@ -5352,6 +5552,15 @@ test("both token callers lose the binding on a fence bump or expiry", async (t) 
     "unbound",
     "another project's hash",
   );
+  // A sandbox start that was held up asks with a token nobody bound. After the run's end it must not go on.
+  const [stored] = (await owner.query("select run_state from public.run_fences where run_id=$1", [base.fence.runId]))
+    .rows;
+  const become = (state: unknown) =>
+    owner.query("update public.run_fences set run_state=$2 where run_id=$1", [base.fence.runId, JSON.stringify(state)]);
+  await become({ tag: "completed", runId: base.fence.runId });
+  assert.equal(await session.checkRunTokenBinding(ctx, { ...token, tokenHash: digest("other") }), "attempt_superseded");
+  assert.equal(await session.checkRunTokenBinding(ctx, token), "bound");
+  await become(stored?.run_state);
   const fence = await bump("again");
   assert.equal(await db.lookupRunToken(tokenHash), undefined);
   assert.equal(await session.checkRunTokenBinding(ctx, token), "attempt_superseded");
@@ -5589,6 +5798,31 @@ test("a sealed checkpoint survives attempt replacement without a second launch",
     /invalid_request: completion journal/,
   );
   assert.deepEqual(await session.reserveTurn(ctx, take, runRules, journal), turn);
+  await assert.rejects(
+    session.recordWorkInterval(ctx, {
+      projectId: p1,
+      itemId: request.itemId,
+      traversalId: request.traversalId,
+      kind: "run_turn",
+      fence: second,
+      logicalTurnSeq: turn.logicalTurnSeq,
+      startMs: 100,
+      endMs: 120,
+    }),
+    /attempt_superseded/,
+  );
+  await assert.rejects(
+    session.recordTurnTiming(ctx, {
+      logicalTurn: turn,
+      fence: second,
+      startMs: 100,
+      endMs: 120,
+      toolMs: 0,
+      callCount: 0,
+      incomplete: false,
+    }),
+    /attempt_superseded/,
+  );
   assert.equal((await session.readBinding(ctx, { logicalTurn: turn, fence: second }))?.batch.variant, "objective_only");
   await assert.rejects(
     session.stageMessage(ctx, { logicalTurn: turn, fence: second }, proposedMessage("late"), channelRules),
@@ -6539,7 +6773,8 @@ test("stage turns grant one claimant per traversal, including across retries and
   const { ctx, other, owner } = project;
   const a = stageItem(project, "a");
   const b = stageItem(project, "b");
-  await Promise.all([a.enter(1, "first", "agent"), b.enter(1, "first", "agent")]);
+  await a.enter(1, "first", "agent");
+  await b.enter(1, "first", "agent");
   assert.deepEqual(
     await raceWrites(
       owner,
@@ -6576,13 +6811,15 @@ test("stage turns hand off atomically and queue returns before new work in arriv
   await assert.rejects(a.take("first", "one"), /stale_revision/);
   assert.deepEqual(await listStageTurns(ctx, "agent"), []);
   await b.enter(1, "other", "delivery");
-  assert.deepEqual(await Promise.all([a.take("second", "one"), b.take("other", "two")]), ["granted", "granted"]);
+  assert.equal(await a.take("second", "one"), "granted");
+  assert.equal(await b.take("other", "two"), "waiting");
   assert.equal(await b.take("other", "one"), "waiting");
   await fresh.enter(1, "new", "agent");
   // The edge is checked after the handoff. Its refusal must roll both writes back.
   await assert.rejects(a.enter(3, "again", "agent", 0), /Invalid edge/);
   assert.equal(await a.take("second", "one"), "granted");
   await a.enter(3, "again", "agent", 1);
+  assert.equal(await b.take("other", "two"), "granted");
   await b.enter(2, "retry", "agent");
   assert.deepEqual(await listStageTurns(ctx, "delivery"), []);
   assert.deepEqual(await listStageTurns(ctx, "agent"), [
@@ -6595,6 +6832,23 @@ test("stage turns hand off atomically and queue returns before new work in arriv
   await a.enter(3, "again", "agent", 1);
   assert.equal(await a.take("again", "one"), "waiting");
   assert.equal(await a.take("again", "two"), "granted");
+  assert.equal(await fresh.take("new", "three"), "waiting");
+  assert.equal(await b.take("retry", "two"), "granted");
+  assert.equal(await fresh.take("new", "three"), "granted");
+});
+
+// A waiter cannot jump a return by polling first. A paused return must not stall the queue.
+test("stage turns grant the oldest runnable return before fresh work", async (t) => {
+  const project = await freshProjects(t, "priority");
+  const fresh = stageItem(project, "fresh");
+  const back = stageItem(project, "back");
+  await fresh.enter(1, "new", "agent");
+  await back.enter(1, "ship", "delivery");
+  await back.take("ship", "one");
+  await back.enter(2, "fix", "agent");
+  assert.equal(await fresh.take("new", "two"), "waiting");
+  await back.move(3, "running", "paused");
+  assert.equal(await fresh.take("new", "two"), "granted");
 });
 
 // A stage without a turn ends the previous claim. Closing a delivery must preserve its release time.
@@ -6654,6 +6908,144 @@ test("stage turns stay held through stopping and release once on cancellation", 
   assert.deepEqual(await cancel(), await cancel());
   assert.deepEqual(await listStageTurns(project.ctx, "delivery"), []);
   await assert.rejects(a.take("last", "one"), /stale_revision/);
+});
+
+// Failure and cancellation can both precede cleanup on the host.
+for (const outcome of ["failed", "cancelled"] as const)
+  test(`a terminal claim waits for the host after the item is ${outcome}`, async (t) => {
+    const project = await freshProjects(t, outcome);
+    const item = stageItem(project, "ticket");
+    await item.enter(1, "work", "agent");
+    await item.take("work", "one");
+    if (outcome === "cancelled") {
+      await item.move(2, "running", "stopping");
+      await item.move(3, "stopping", outcome);
+    } else await item.move(2, "running", outcome);
+    assert.equal((await listStageTurns(project.ctx, "agent")).length, 1);
+    assert.equal(await session.hasOpenItems(project.ctx), true);
+    const next = stageItem(project, "next");
+    await next.enter(1, "work", "agent");
+    assert.equal(await next.take("work", "two"), "waiting");
+  });
+
+// A route change cannot leave a live approval behind. Voiding it after failure must free the claim.
+test("delivery waits for approval closure on a return and after an outcome", async (t) => {
+  const project = await freshProjects(t, "approval-turn");
+  const { ctx } = project;
+  const item = stageItem(project, "ticket");
+  await item.enter(1, "publish", "delivery");
+  await item.take("publish", "one");
+  const write = (name: string, work: Write) =>
+    recordApproval(ctx, { ...identity(name), operation: "approval", input: 1 }, approvalPolicy, work);
+  await write("gate", async ({ area }) => {
+    await area.open({ scope: gateScope("gate"), waiter: itemWait, bindingDigest });
+    return { result: true };
+  });
+  await assert.rejects(item.enter(2, "fix", "agent"), /stale_revision/);
+  await item.move(2, "running", "failed");
+  assert.equal((await listStageTurns(ctx, "delivery")).length, 1);
+  await write("void", async ({ area }) => ({ result: await area.close("gate", "digest_changed") }));
+  assert.deepEqual(await listStageTurns(ctx, "delivery"), []);
+});
+
+// An operation can outlast the stage that sent it.
+test("a pending shipment without a delivery turn still holds the build and the next delivery", async (t) => {
+  const project = await freshProjects(t, "shipment");
+  const { ctx, owner } = project;
+  const old = stageItem(project, "old");
+  await old.enter(1, "publish", "delivery");
+  await old.take("publish", "one");
+  await owner.query(`set app.project_id='${ctx.projectId}'`);
+  await owner.query(
+    `insert into public.operations values
+    ($1,'ship','ship','digest','{"scope":{"itemId":"old"}}','needs_owner','digest','{}')`,
+    [ctx.projectId],
+  );
+  await assert.rejects(old.enter(2, "fix", "agent"), /stale_revision/);
+  await old.move(2, "running", "failed");
+  assert.equal((await listStageTurns(ctx, "delivery")).length, 1);
+  // Even if the queue entry is lost, the operation alone is enough.
+  await owner.query("update public.stage_turns set active=false,released_at=now()");
+  assert.equal(await session.hasOpenItems(ctx), true);
+  const next = stageItem(project, "next");
+  await next.enter(1, "send", "delivery");
+  assert.equal(await next.take("send", "one"), "waiting");
+});
+
+async function pinRun(owner: Client, id: string, item: string, run: string) {
+  await owner.query(`set app.project_id='${id}';
+    insert into public.runtime_releases values ('${id}','r','m','{}','proof',now());
+    insert into public.item_manifests values ('${id}','${item}','m','a',sha256('a'),'r','{}');
+    insert into public.stage_runtime_pins values ('${id}','${item}','first','pin','{}',now());
+    insert into public.activity_results values ('${id}','run/${run}',1,'releases.resolveRuntime.v1',
+      sha256('a'),'{"stageRuntimeRef":"pin"}',null)`);
+}
+
+// A closed parent is insufficient. Neither an unrelated fence nor an owner decision can stand in for its children.
+test("an abandoned stage turn needs a recorded end, closed children and a clean host", async (t) => {
+  const project = await freshProjects(t, "sweep");
+  const { ctx, owner } = project;
+  await owner.query(`set app.project_id='${ctx.projectId}'`);
+  const item = stageItem(project, "ticket");
+  await item.enter(1, "last", "agent");
+  await item.take("last", "holder");
+  await item.move(2, "running", "paused");
+  const reports: string[] = [];
+  const closed = { state: "closed", runs: [] } as const;
+  const sweep = async (inspect: Parameters<typeof session.recoverStageTurns>[1]["inspect"], clean = true) => {
+    await session.recoverStageTurns(ctx, {
+      inspect,
+      signal: new AbortController().signal,
+      clean: async () => clean,
+      probe: async () => assert.fail("no shipment"),
+      report: (line) => reports.push(line),
+    });
+    return (await listStageTurns(ctx, "agent")).length;
+  };
+  assert.equal(await sweep(async () => closed), 1);
+  assert.match(reports.pop() ?? "", /owner.*cancel/);
+  assert.equal(await item.take("last", "holder"), "granted");
+  await item.move(3, "paused", "running");
+  await recordApproval(ctx, { ...identity("sweep"), operation: "approval", input: 1 }, approvalPolicy, async (ops) => {
+    await ops.area.open({ scope: gateScope("sweep"), waiter: itemWait, bindingDigest });
+    return { result: true };
+  });
+  await item.move(4, "running", "stopping");
+  await item.move(5, "stopping", "cancelled");
+  assert.equal(await sweep(async () => ({ state: "open" })), 1);
+  assert.deepEqual(await session.listOpenApprovals(ctx, "ticket"), ["sweep"]);
+  for (const state of ["open", "missing", "incomplete"] as const)
+    assert.equal(await sweep(async () => ({ state, runs: [] })), 1);
+  const runId = "child";
+  assert.ok(validateRunId(runId));
+  const child = { state: "closed", runs: [runId, runId] } as const;
+  assert.equal(await sweep(async (w) => (w.kind === "run" ? { state: "open" } : child)), 1);
+  assert.equal(await sweep(async (w) => (w.kind === "run" ? { state: "missing" } : child)), 1);
+  await owner.query(
+    `insert into public.run_fences values
+    ($1,'child',0,null,'none','new_attempt',false,'{"tag":"requested","runId":"child"}',0)`,
+    [ctx.projectId],
+  );
+  // Another item's pre-assembly child is still running. Its runtime selection proves whose it is.
+  await pinRun(owner, ctx.projectId, "other", "other");
+  await owner.query("insert into public.run_fences values ($1,'other',0,null,'none','new_attempt',false,'{}',0)", [
+    ctx.projectId,
+  ]);
+  assert.equal(
+    await sweep(async (w) => (w.kind === "run" && w.runId === "other" ? { state: "open" } : closed), false),
+    1,
+  );
+  assert.equal((await session.readRunState(ctx, runId))?.state.tag, "cancelled");
+  assert.deepEqual(await session.listOpenApprovals(ctx, "ticket"), []);
+  const inspected: string[] = [];
+  assert.equal(
+    await sweep(async (w) => {
+      if (w.kind === "run") inspected.push(w.runId);
+      return { state: "closed", runs: ["unstored", "unstored"] };
+    }),
+    0,
+  );
+  assert.deepEqual(inspected, ["unstored"]);
 });
 
 const subscription = { provider: "provider", providerAccountRef: "shared" };
@@ -7085,6 +7477,14 @@ test("capacity slots serialize polls and withdrawals, preserve host affinity and
   assert.deepEqual(waiting, { ...noSlot, heldBy: ["a"] });
   for (const req of [a, b]) await assert.rejects(poll({ ...req, profileId: "changed" }), conflict);
   assert.deepEqual(await poll(a, "east", later), grant);
+
+  // The runtime pin identifies a run before assembly. Its final state can precede teardown.
+  await pinRun(owner, projectId, "item", "a");
+  await owner.query(`insert into public.items_projection values ('${projectId}','item','task','stopping',0,'{}',null,'[{"traversalId":"first"}]',1,'end');
+    insert into public.stage_turns values ('${projectId}','item','first','agent',1,false,true,now(),'claim',now(),null);
+    update public.run_fences set run_state='{"tag":"completed","runId":"a"}' where run_id='a'`);
+  assert.deepEqual(await poll(b), waiting);
+  await owner.query(`update public.run_fences set run_state='{"tag":"requested","runId":"a"}' where run_id='a'`);
 
   // A withdrawal has no grant fields, but it still has to match every part of the fence.
   const withdraw = withdrawal(a);

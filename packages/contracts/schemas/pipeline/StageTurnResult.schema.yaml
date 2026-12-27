@@ -1,0 +1,7 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:pipeline:StageTurnResult:1
+title: StageTurnResult
+$comment: "lifecycle: draft."
+description: Only a granted claimant may start work. A waiting claimant can ask again.
+type: string
+enum: [granted, waiting]

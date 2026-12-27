@@ -31,6 +31,8 @@ export class Turn {
   batchId?: string;
   objectiveRef?: string;
   adopted = false;
+  // A fresh reservation has no host invocation until handoff.
+  notLaunched = true;
   constructor(turn: LogicalTurn, fence: Fence) {
     this.state = { tag: "binding_batch", turn, fence };
   }
@@ -46,6 +48,7 @@ export class Turn {
     const report = cause instanceof TimeoutFailure ? ({ kind: "timeout" } as const) : detail;
     if (!validateTurnLoss(report) && !(cause instanceof TimeoutFailure)) throw error;
     const loss = classifyRuntimeError(validateTurnLoss(report) ? report : { kind: "timeout" });
+    this.notLaunched = !loss.inputPossiblySent;
     for (const type of loss.turnEvents) this.step({ type });
     return { ...loss, reason: validateTurnLoss(report) ? report.reason : undefined };
   }

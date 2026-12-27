@@ -57,6 +57,13 @@ configuration:
 
 settings:
   project.parallelism.max_sessions: 1
+  # Optional. A limit covers one start, including reviews, returns and resumes. A new start gets a fresh limit.
+  # Each turn may finish. Reaching the limit or missing a usage report stops the next turn.
+  # Only listed Claude models have USD prices. For other models or providers use a token limit.
+  # Choose one positive limit. Without one, warnings alone never stop work.
+  # spend.hard_cap: { variant: tokens, limit: <positive integer> }
+  # spend.hard_cap: { variant: money, limit: { amount: "<positive decimal>", currency: USD } }
+  # spend.warn_thresholds: [0.5, 1, 2]
 
 # For starts that read a set of project files, list sandbox network destinations as plain lowercase hostnames.
 # An empty list allows no network. If the list is absent, only the legacy project.yaml can inherit FACTORY_ALLOWED_HOSTS.

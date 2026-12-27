@@ -6,6 +6,7 @@ import {
   type ClientPrincipal,
   HTTP_STATUS,
   problemType,
+  type TicketText,
   type VersionsResponse,
   validateClientPrincipal,
   validateId,
@@ -14,7 +15,7 @@ import { type HttpOperation, operations } from "@acharapakha/factory-contracts/o
 import { type GatewayOptions, scanJson } from "@acharapakha/factory-features/gateway/api";
 import type { ClientAuth } from "@acharapakha/factory-ports/client-auth";
 import { capabilityBindings, type VisibleProjects } from "./capabilities.ts";
-import { mayCall } from "./chat-login.ts";
+import { isChat, mayCall } from "./chat-login.ts";
 import { readInput, readStepUp, type StepUp } from "./http-input.ts";
 import { isLocalCall } from "./local-call.ts";
 
@@ -78,6 +79,7 @@ function problemBody(reason: ProblemCode): BootstrapProblem {
 
 function problem(request: IncomingMessage, response: ServerResponse, code: ProblemCode) {
   const body = problemBody(code);
+  response.setHeader("Cache-Control", "no-store");
   response
     .writeHead(body.status, { "content-type": "application/problem+json", connection: "close" })
     .end(JSON.stringify(body), () => request.destroy());
@@ -282,6 +284,7 @@ export async function startHttp(
     if (!segments) return problem(request, response, "invalid_request");
     const route = match(request.method ?? "", segments);
     if (!route || !mayCall(principal, route.operationId)) return problem(request, response, "access_denied");
+    if ("noStore" in route && route.noStore) response.setHeader("Cache-Control", "no-store");
     const params = Object.fromEntries(route.parameters.map(({ name, index }) => [name, segments[index] ?? ""]));
     if (!Object.values(params).every(validateId)) return problem(request, response, "invalid_request");
 
@@ -328,9 +331,17 @@ export async function startHttp(
     if (result === undefined) return problem(request, response, "access_denied");
     const talk = route.operationId === "GetWriterTalk" || route.operationId === "GetWriterConversation";
     if (talk && !(await cleanResult(result))) return problem(request, response, "POLICY_STORE_UNAVAILABLE");
+    // Tracker text can hold a pasted credential. The owner can read it there, but a chat passes on what it reads.
+    let answer = result;
+    if (route.operationId === "GetTicket" && isChat(principal)) {
+      const scanned = await scan(result);
+      if (scanned === "quarantined")
+        answer = { ...(result as TicketText), answer: { variant: "refusal", reason: scanned } } satisfies TicketText;
+      else if (scanned !== "clean") throw new OperationProblem("POLICY_STORE_UNAVAILABLE");
+    }
     if (talk || researchRead || route.operationId === "GetTicket") response.setHeader("cache-control", "no-store");
     // The contract asks for this header, so that no browser shows evidence as a page.
-    sendJson(response, route.status, result, route.operationId === "GetEntryEvidence");
+    sendJson(response, route.status, answer, route.operationId === "GetEntryEvidence");
   }
 
   function handle(request: IncomingMessage, response: ServerResponse) {

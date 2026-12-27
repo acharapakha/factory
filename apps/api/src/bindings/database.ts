@@ -52,6 +52,7 @@ export async function openDatabase(login: Awaited<ReturnType<typeof databaseLogi
   });
   return {
     db,
+    ready,
     async close() {
       stop();
       await Promise.all([ready.close(), db.close()]);

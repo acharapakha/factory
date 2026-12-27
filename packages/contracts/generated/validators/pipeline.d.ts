@@ -17,6 +17,8 @@ import type { SpawnRequestedSignal } from "../types/pipeline/SpawnRequestedSigna
 import type { StageAssessment } from "../types/pipeline/StageAssessment.ts";
 import type { StageEvidence } from "../types/pipeline/StageEvidence.ts";
 import type { StageRequest } from "../types/pipeline/StageRequest.ts";
+import type { StageTurnRequest } from "../types/pipeline/StageTurnRequest.ts";
+import type { StageTurnResult } from "../types/pipeline/StageTurnResult.ts";
 import type { SuccessorRequestedSignal } from "../types/pipeline/SuccessorRequestedSignal.ts";
 import type { TransitionRecordReceipt } from "../types/pipeline/TransitionRecordReceipt.ts";
 import type { TransitionRecordRequest } from "../types/pipeline/TransitionRecordRequest.ts";
@@ -45,6 +47,8 @@ export declare const validateSpawnRequestedSignal: Validator<SpawnRequestedSigna
 export declare const validateStageAssessment: Validator<StageAssessment>;
 export declare const validateStageEvidence: Validator<StageEvidence>;
 export declare const validateStageRequest: Validator<StageRequest>;
+export declare const validateStageTurnRequest: Validator<StageTurnRequest>;
+export declare const validateStageTurnResult: Validator<StageTurnResult>;
 export declare const validateSuccessorRequestedSignal: Validator<SuccessorRequestedSignal>;
 export declare const validateTransitionRecordReceipt: Validator<TransitionRecordReceipt>;
 export declare const validateTransitionRecordRequest: Validator<TransitionRecordRequest>;

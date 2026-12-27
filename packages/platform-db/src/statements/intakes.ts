@@ -15,6 +15,7 @@ import {
 import { counter } from "./core.ts";
 import { declare } from "./declare.ts";
 import { MAY_HAVE_APPLIED } from "./effects.ts";
+import { retained, unsent } from "./work.ts";
 
 /** The ticket as it was read at the start. Its text is untrusted, and its labels must go wherever the text goes. */
 export interface IntakeTicket {
@@ -131,12 +132,10 @@ interface LatestTry extends Intake {
   /** The relay knows the start never arrived. */
   readonly undelivered: boolean;
 }
-// A dead first claim was refused or expired before sending. Later claims need proof
-// that no earlier send could have lost its reply.
 const undelivered = (alias: "i" | "newer") => `exists(select from public.outbox o
   where o.project_id=${alias}.project_id and o.kind=1
   and o.target_ref=${alias}.item_id and o.dedupe_key=${alias}.intake_id and o.state=3
-  and (o.attempt_count=1 or o.delivery_outcome='never_sent'))`;
+  and ${unsent})`;
 export const UNDELIVERED = undelivered("i");
 const latest = `select i.${columns.replaceAll(",", ",i.")},p.status,${UNDELIVERED} as undelivered
  from public.intakes i left join public.items_projection p on (p.project_id,p.item_id)=(i.project_id,i.item_id)
@@ -155,7 +154,8 @@ export const latestTry = declare<[string, string], LatestTry>(
 /** Every try of the project that may still be at work. */
 export const openTries = declare<[], LatestTry>(
   "callback",
-  `${latest} coalesce(p.status,'received') not in ('closed','failed','cancelled')
+  `${latest} (coalesce(p.status,'received') not in ('closed','failed','cancelled')
+     or p.item_id in (${retained()}))
    and not (p.status is null and i.record->>'disposition'='dismissed') order by i.received_at,i.intake_id`,
   decodeTry,
 );

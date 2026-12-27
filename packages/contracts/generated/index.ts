@@ -226,6 +226,8 @@ export type { SpawnRequestedSignal } from "./types/pipeline/SpawnRequestedSignal
 export type { StageAssessment } from "./types/pipeline/StageAssessment.ts";
 export type { StageEvidence } from "./types/pipeline/StageEvidence.ts";
 export type { StageRequest } from "./types/pipeline/StageRequest.ts";
+export type { StageTurnRequest } from "./types/pipeline/StageTurnRequest.ts";
+export type { StageTurnResult } from "./types/pipeline/StageTurnResult.ts";
 export type { SuccessorRequestedSignal } from "./types/pipeline/SuccessorRequestedSignal.ts";
 export type { TransitionRecordReceipt } from "./types/pipeline/TransitionRecordReceipt.ts";
 export type { TransitionRecordRequest } from "./types/pipeline/TransitionRecordRequest.ts";
@@ -357,6 +359,7 @@ export type { FinalCheck } from "./types/security/FinalCheck.ts";
 export type { ReleaseReceipt } from "./types/security/ReleaseReceipt.ts";
 export type { StepTarget } from "./types/security/StepTarget.ts";
 export type { SubmitApprovalDecision } from "./types/security/SubmitApprovalDecision.ts";
+export type { ActivityRow } from "./types/session/ActivityRow.ts";
 export type { AssemblyReceipt } from "./types/session/AssemblyReceipt.ts";
 export type { AssemblyRefusal } from "./types/session/AssemblyRefusal.ts";
 export type { AssemblyRequest } from "./types/session/AssemblyRequest.ts";
@@ -377,6 +380,7 @@ export type { QuotaPollRequest } from "./types/session/QuotaPollRequest.ts";
 export type { ReadTurnRequest } from "./types/session/ReadTurnRequest.ts";
 export type { ReproductionRequest } from "./types/session/ReproductionRequest.ts";
 export type { ReviewAnswer } from "./types/session/ReviewAnswer.ts";
+export type { RunActivity } from "./types/session/RunActivity.ts";
 export type { RunCommandSignal } from "./types/session/RunCommandSignal.ts";
 export type { RunFence } from "./types/session/RunFence.ts";
 export type { RunOutcome } from "./types/session/RunOutcome.ts";
@@ -397,6 +401,8 @@ export type { TurnContent } from "./types/session/TurnContent.ts";
 export type { TurnExecution } from "./types/session/TurnExecution.ts";
 export type { TurnExecutionResult } from "./types/session/TurnExecutionResult.ts";
 export type { TurnLoss } from "./types/session/TurnLoss.ts";
+export type { TurnMeterRequest } from "./types/session/TurnMeterRequest.ts";
+export type { TurnMeterResult } from "./types/session/TurnMeterResult.ts";
 export type { TurnReservationRequest } from "./types/session/TurnReservationRequest.ts";
 export type { UntrustedReproduction } from "./types/session/UntrustedReproduction.ts";
 export type { WorkerStatus } from "./types/session/WorkerStatus.ts";
@@ -536,6 +542,7 @@ export type { WorkReason } from "./types/work/WorkReason.ts";
 export type { WorkResult } from "./types/work/WorkResult.ts";
 export type { WorkReview } from "./types/work/WorkReview.ts";
 export type { WorkStatus } from "./types/work/WorkStatus.ts";
+export type { WorkTiming } from "./types/work/WorkTiming.ts";
 export {
   validateAttachChangedEvent,
   validateAttachClosePayload,
@@ -789,6 +796,8 @@ export {
   validateStageAssessment,
   validateStageEvidence,
   validateStageRequest,
+  validateStageTurnRequest,
+  validateStageTurnResult,
   validateSuccessorRequestedSignal,
   validateTransitionRecordReceipt,
   validateTransitionRecordRequest,
@@ -938,6 +947,7 @@ export {
   validateSubmitApprovalDecision,
 } from "./validators/security.js";
 export {
+  validateActivityRow,
   validateAssemblyReceipt,
   validateAssemblyRefusal,
   validateAssemblyRequest,
@@ -958,6 +968,7 @@ export {
   validateReadTurnRequest,
   validateReproductionRequest,
   validateReviewAnswer,
+  validateRunActivity,
   validateRunCommandSignal,
   validateRunFence,
   validateRunOutcome,
@@ -978,6 +989,8 @@ export {
   validateTurnExecution,
   validateTurnExecutionResult,
   validateTurnLoss,
+  validateTurnMeterRequest,
+  validateTurnMeterResult,
   validateTurnReservationRequest,
   validateUntrustedReproduction,
   validateWorkerStatus,
@@ -1133,4 +1146,5 @@ export {
   validateWorkResult,
   validateWorkReview,
   validateWorkStatus,
+  validateWorkTiming,
 } from "./validators/work.js";

@@ -6,7 +6,7 @@ import { InputCancelled, NoTerminal } from "./input-errors.ts";
 import { ticketPreviewRefusal } from "./preview-refusal.ts";
 import { refusalMessage } from "./refusal-message.ts";
 
-export { commandVerb, createCommands, environmentBinding } from "./commands.ts";
+export { agentBinding, commandVerb, createCommands, environmentBinding } from "./commands.ts";
 
 export interface Io {
   readonly input: Readable & {
@@ -46,6 +46,8 @@ export type Outcome =
   | {
       readonly status: "refused";
       readonly code: string;
+      /** This program's own words instead of those for the code, when they name what was refused. Never the server's. */
+      readonly sentence?: string;
       readonly ticketPreview?: true;
       readonly refreshStep?: string;
       readonly commandId?: string;
@@ -55,6 +57,14 @@ export type Outcome =
     }
   | { readonly status: "usage"; readonly message: string }
   | { readonly status: "pending"; readonly commandId: string }
+  /** A request for a project. It is no command, so only its own ID finds it again. */
+  | {
+      readonly status: "project_request";
+      readonly state: "pending" | "unknown";
+      readonly requestId: string;
+      readonly message: string;
+      readonly project?: object;
+    }
   | {
       readonly status: "unknown";
       readonly commandId: string;
@@ -84,7 +94,16 @@ export interface Verb {
   }): Promise<Outcome>;
 }
 
-const EXIT = { ok: 0, applied: 0, refused: 1, declined: 1, usage: 2, pending: 3, unknown: 3 } as const;
+const EXIT = {
+  ok: 0,
+  applied: 0,
+  refused: 1,
+  declined: 1,
+  usage: 2,
+  pending: 3,
+  unknown: 3,
+  project_request: 3,
+} as const;
 
 /** Options every command takes, before the verb or after it. */
 const GLOBALS = {
@@ -279,6 +298,17 @@ export function createRegistry(): { add(verb: Verb): void; run(argv: readonly st
             );
             break;
           }
+          case "project_request": {
+            const { state, requestId, project } = outcome;
+            const message = `${outcome.message} To ask again, repeat the same call with this request ID. Without it, that would be a second request.`;
+            writeLine(
+              io.out,
+              json
+                ? JSON.stringify({ status: state, requestId, message, project })
+                : `${message} Request ID: ${requestId} (--request-id). See all with "${commandLine(undefined, "project", "list")}".`,
+            );
+            break;
+          }
           case "unknown": {
             const { status, commandId, unsent, retry } = outcome;
             writeLine(
@@ -301,14 +331,16 @@ export function createRegistry(): { add(verb: Verb): void; run(argv: readonly st
             const recoveryCommand = status === "declined" ? outcome.recoveryCommand : undefined;
             const origin = status === "refused" ? outcome.origin : undefined;
             const refusal = origin === undefined ? refusalMessage(code) : unreachableMessage(origin);
+            const own = status === "refused" ? outcome.sentence : undefined;
             const message =
-              status === "refused" && outcome.ticketPreview
+              own ??
+              (status === "refused" && outcome.ticketPreview
                 ? ticketPreviewRefusal(code)
                 : status === "refused" && outcome.refreshStep
                   ? `${refusal} Read the step again with ${outcome.refreshStep}`
                   : reason === undefined
                     ? refusal
-                    : reasonText(reason);
+                    : reasonText(reason));
             const details = [commandId && `Command ${commandId}.`, projects && `Projects: ${projects.join(", ")}.`];
             const summary = [`factory: ${status}: ${code}. ${message}`, ...details].filter(Boolean).join(" ");
             if (json)

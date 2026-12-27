@@ -1,4 +1,4 @@
-import { rm } from "node:fs/promises";
+import { readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { type AssemblyReceipt, type Fence, validateAssemblyReceipt } from "@acharapakha/factory-contracts";
 import {
@@ -6,7 +6,6 @@ import {
   type SessionPreparationTag,
   sessionPreparationStep,
 } from "@acharapakha/factory-domain/runs";
-import type { ViewHandle } from "@acharapakha/factory-ports/attach-view";
 import type { NetworkHandle, SandboxCreateSpec } from "@acharapakha/factory-ports/container-runtime";
 import { RuntimeFault } from "@acharapakha/factory-ports/worker-runtime";
 import type { SessionHostOptions } from "./bindings.ts";
@@ -14,6 +13,23 @@ import { hash, read, replace, requireHost, take } from "./private.ts";
 import { publish } from "./proxy.ts";
 import { EMPTY_FOLDERS } from "./workspace-tools/empty.ts";
 import { emptyRunFolders, type WorkspaceToolsServer } from "./workspace-tools/index.ts";
+
+/** A reproduction has no session. The runner keeps a file for each in a folder with this name and the host's ID. */
+export const REPRODUCTIONS = "reproductions-";
+
+/** Whether no session or reproduction in this folder still awaits its cleanup. */
+export async function hostClean(root: string) {
+  const list = (folder: string) =>
+    readdir(folder).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return [];
+      throw error;
+    });
+  for (const name of await list(root)) {
+    if (name === "active.json") return false;
+    if (name.startsWith(REPRODUCTIONS) && (await list(join(root, name))).length) return false;
+  }
+  return true;
+}
 
 export function leftBehind(reason: unknown) {
   return reason === "process_left_behind" || reason === "run_folder_left_behind" || reason === "run_left_behind";
@@ -40,8 +56,8 @@ export class Resources {
   network?: NetworkHandle;
   containerId?: string;
   tools?: WorkspaceToolsServer;
-  /** A disk inventory cannot tell whether these handles are still open in this worker. */
-  local: { view?: ViewHandle; closeProgram?: () => Promise<void>; unsaved?: string } = {};
+  /** A disk inventory cannot tell whether the program is still open in this worker. */
+  local: { closeProgram?: () => Promise<void>; unsaved?: string } = {};
   state: SessionPreparationTag = "preparing";
   readonly errors: string[] = [];
   constructor(host: SessionHostOptions, plan: Plan) {
@@ -139,14 +155,6 @@ export class Resources {
       this.#report(reason, "Check the host before clearing its cleanup marker.");
     }
   }
-  async closeView() {
-    const { view } = this.local;
-    if (view)
-      await this.step("view_stop_failed", async () => {
-        await this.host.view.stop(view);
-        delete this.local.view;
-      });
-  }
   async closeTools() {
     const tools = this.tools;
     if (tools) {
@@ -160,7 +168,7 @@ export class Resources {
     const { host, scope, plan } = this;
     const { containers, root } = host;
     this.move("cleanup");
-    if (recovery === "memory" && (this.local.closeProgram || this.local.view))
+    if (recovery === "memory" && this.local.closeProgram)
       this.#report("cleanup_marker_missing", "The cleanup marker is gone. Retrying cleanup on this worker.");
     await this.closeProgram();
     await this.closeTools();
@@ -234,7 +242,6 @@ export class Resources {
         delete plan.folders;
         await this.save();
       });
-    await this.closeView();
     await this.step("run_folder_failed", () => rm(join(root, "turns"), { force: true, recursive: true }));
     if (!this.errors.length)
       await this.step("cleanup_marker_failed", () => rm(join(root, "active.json"), { force: true }));

@@ -52,6 +52,7 @@ const SDK_SAFE: ReadonlySet<string> = new Set([
   "isCancellation",
   "log",
   "patched",
+  "proxySinks",
   "rootCause",
   "setHandler",
   "sleep",

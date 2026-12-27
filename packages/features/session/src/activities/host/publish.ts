@@ -1,0 +1,66 @@
+import { isDeepStrictEqual } from "node:util";
+import { type ActivityBatch, BATCH_SIZE, type TimingSample, WINDOW_SIZE } from "../../samples.ts";
+import { liveAnswers } from "./live.ts";
+import type { TurnObservation } from "./observer.ts";
+
+/** One host slot executes one turn at a time. Never wait for the network to acknowledge a worker message. */
+export function publishTurns(options: { url: string; key: string; projectId: string }) {
+  const post = liveAnswers({ ...options, timeoutMs: 1_000 });
+  let turn: ActivityBatch | undefined;
+  let timing: TimingSample | undefined;
+  let finished = false;
+  let busy = false;
+  let timer: NodeJS.Timeout | undefined;
+  let next = 0;
+  let heartbeat = 0;
+
+  function send() {
+    if (busy) return;
+    clearTimeout(timer);
+    let request: Promise<true>;
+    if (timing) {
+      request = post.timing(timing);
+      timing = undefined;
+    } else if (turn) {
+      const now = performance.now();
+      const due = turn.rows.length || !turn.batch ? next : heartbeat;
+      if (now < due) {
+        timer = setTimeout(send, Math.ceil(due - now));
+        return;
+      }
+      next = now + 250;
+      heartbeat = now + 2_000;
+      turn.batch++;
+      request = post.activity({ ...turn, rows: turn.rows.splice(0, BATCH_SIZE) });
+      if (finished) turn = undefined;
+    } else return;
+    busy = true;
+    // Lose the sent batch on failure. A later heartbeat has its own number.
+    function settled() {
+      busy = false;
+      send();
+    }
+    void request.then(settled, settled);
+  }
+
+  return ({ logicalTurn, fence, startedAtMs, role, rows, timing: final }: TurnObservation) => {
+    if (
+      !turn ||
+      finished ||
+      turn.startedAtMs !== startedAtMs ||
+      !isDeepStrictEqual(turn.logicalTurn, logicalTurn) ||
+      !isDeepStrictEqual(turn.fence, fence)
+    ) {
+      turn = { logicalTurn, fence, startedAtMs, role, rows: [], batch: 0 };
+      finished = false;
+    }
+    if (final) {
+      timing = { logicalTurn, fence, ...final };
+      finished = true;
+    }
+    // A terminal update can close many interrupted calls. Keep the end in the last post.
+    const limit = finished ? BATCH_SIZE : WINDOW_SIZE;
+    turn.rows = turn.rows.concat(rows.slice(-limit)).slice(-limit);
+    send();
+  };
+}

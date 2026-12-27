@@ -30,6 +30,7 @@ import {
   fenceAttempt,
   hasOpenItems,
   type RelayTargets,
+  readAdmission,
   readItemIntake,
   readRunState,
   readTogether,
@@ -41,6 +42,7 @@ import {
   recordRuntimeRelease,
   recordStageRuntime,
   recordTurnUsage,
+  recoverStageTurns,
   relayOnce,
   reserveTurn,
   revokeRuntimeRelease,
@@ -553,7 +555,7 @@ test("a start records the verified channel with the original actor", async (t) =
 
 // Why: the owner's grant is the authority, and the record must still say that a chat acted, on no verified channel.
 test("a chat of the owner starts a ticket in its own name and reads what the owner reads", async (t) => {
-  const { client, start, owner, asOwner, projectId } = await setup(t);
+  const { client, start, owner, asOwner, projectId } = await setup(t, { scan: true });
   const chat = client("chat");
   const receipt = await start("by-chat", "EX-1", "chat");
   assert.equal(receipt.disposition, "applied");
@@ -1023,8 +1025,58 @@ for (const over of ["ends", "goes on to another stage"] as const)
       assert.deepEqual(await next(), { variant: "unavailable", reason: "no_slot", heldBy: ["run-one"] });
     }
     await (over === "ends" ? one.become("failed") : at("next-stage"));
+    if (over === "ends") {
+      await asOwner(
+        "insert into public.stage_turns values ($1,$2,'stage','agent',1,false,true,now(),'claim',now(),null)",
+        [projectId, one.itemId],
+      );
+      assert.deepEqual(await next(), { variant: "unavailable", reason: "no_slot", heldBy: ["run-one"] });
+      await asOwner("update public.stage_turns set active=false,released_at=now() where item_id=$1", [one.itemId]);
+    }
     assert.equal((await next()).variant, "granted");
   });
+
+// Why: a run stores its end before its host is clean. A parallel task of the item must not start beside what it left.
+test("a run that ended without giving its slot back keeps it also from the next run of its item", async (t) => {
+  const { open, slotOf, context, projectId, asOwner } = await slotProject(t);
+  const one = await open("one", "EX-1");
+  const admit = await one.ask(1);
+  const pool = { poolId: "pool", hostId: "host", profileId: "profile", provider: "local" };
+  await recordCapacityPool(context, { ...pool, providerAccountRef: "account", totalSlots: 1, updatedAt: now });
+  await one.become("running");
+  await asOwner("update public.items_projection set route=$3 where project_id=$1 and item_id=$2", [
+    projectId,
+    one.itemId,
+    JSON.stringify([{ stageId: "build", traversalId: "stage" }]),
+  ]);
+  await asOwner("insert into public.stage_turns values ($1,$2,'stage','agent',1,false,true,now(),'claim',now(),null)", [
+    projectId,
+    one.itemId,
+  ]);
+  assert.equal((await admit()).variant, "granted");
+  const again = await slotOf("again", 1);
+  const stageRuntimeRef = "stage-one";
+  await recordStageRuntime(
+    context,
+    {
+      projectId,
+      itemId: one.itemId,
+      traversalId: "stage",
+      itemManifestRef: "manifest-one",
+      workflowId: `run/${again.runId}`,
+      effectSeq: 1,
+      trigger: { variant: "provision_session", assignmentId: again.assignmentId, sessionId: again.attemptId },
+    },
+    { stageRuntimeRef, settingsSnapshotRef: "settings", pinnedAt: now },
+  );
+  const taken = { variant: "unavailable", reason: "no_slot", heldBy: ["run-one"] };
+  assert.deepEqual(await again.admit(), taken);
+  await asOwner(
+    `update public.run_fences set run_state='{"tag":"completed","runId":"run-one"}' where project_id=$1 and run_id='run-one'`,
+    [projectId],
+  );
+  assert.deepEqual(await again.admit(), taken);
+});
 
 const briefOf = (projectId: string, summary = "A question") => ({
   kind: "brief",
@@ -1652,8 +1704,8 @@ test("an unacknowledged start keeps the ticket until the owner can settle it", a
   assert.equal((await start("next", "EX-2")).resultingRef?.kind, "item");
 });
 
-// Why: one open item keeps every other out. The end must come with proof, and only then may the next one start.
-test("a cancel of an item whose workflow is gone frees the project once its run is gone, too", async (t) => {
+// A closed workflow and stopped run cannot prove whether the merge landed.
+test("a lost item waits for its runs to close and keeps the ticket until shipment settles", async (t) => {
   const project = await lostItem(t);
   const { id, relay, cancel, start, owner, context, projectId, asOwner } = project;
   const { fence } = await startRun(project, "lost", { item: id.slice("item-".length) });
@@ -1689,10 +1741,52 @@ test("a cancel of an item whose workflow is gone frees the project once its run 
   const run = await readRunState(context, fence.runId);
   // A late turn of the attempt finds the run stopped.
   assert.deepEqual([run?.state.tag, run?.reason, run?.active], ["cancelled", "stop", false]);
+  assert.equal(run?.turn, null);
   const tokens = await asOwner("select from public.run_tokens where run_id=$1 and revoked_at is null", [fence.runId]);
   assert.equal(tokens.length, 0);
-  assert.equal((await start("four", "EX-5")).resultingRef?.kind, "item");
+  assert.deepEqual((await readAdmission(context)).activeItemIds, [id]);
+  assert.equal((await start("four", "EX-5")).disposition, "declined");
+  assert.equal((await start("again")).resultingRef?.id, id);
 });
+
+// History can expire before cancellation or between the recorded end and cleanup.
+for (const expired of ["before", "after"] as const)
+  test(`history missing ${expired} cancellation needs one owner acceptance and a clean host`, async (t) => {
+    const project = await lostItem(t);
+    const { id, relay, cancel, context, projectId, asOwner, start } = project;
+    const { fence } = await startRun(project, "lost", { item: id.slice("item-".length) });
+    await asOwner(
+      "insert into public.stage_turns values ($1,$2,'traversal-lost','agent',1,false,true,now(),'claim',now(),null)",
+      [projectId, id],
+    );
+    const missing = async () => ({ state: "missing" }) as const;
+    const closed = async () => ({ state: "closed", runs: [fence.runId] }) as const;
+    await cancel("end", expired === "before" ? acceptMissing(id) : undefined);
+    assert.equal((await relay(expired === "before" ? missing : closed))?.state, "delivered");
+    const sweep = async (clean: boolean) => {
+      await recoverStageTurns(context, {
+        signal: new AbortController().signal,
+        inspect: missing,
+        clean: async () => clean,
+        probe: async () => assert.fail(),
+        report: () => {},
+      });
+      return hasOpenItems(context);
+    };
+    if (expired === "after") {
+      assert.equal(await sweep(true), true);
+      await cancel("ordinary");
+      assert.equal((await relay(missing))?.outcome, "workflow_missing");
+      assert.equal((await project.owner.getWorkProgress(id)).waitsFor?.kind, "workflow_missing");
+      await cancel("accept", acceptMissing(id));
+      assert.equal((await relay(missing))?.state, "delivered");
+      assert.equal((await project.owner.getWorkProgress(id)).waitsFor, undefined);
+    }
+    assert.equal(await sweep(false), true);
+    assert.deepEqual((await readAdmission(context)).activeItemIds, [id]);
+    assert.equal((await start("again")).resultingRef?.id, id);
+    assert.equal(await sweep(true), false);
+  });
 
 // The same missing answer follows a change of server, a wipe and normal expiry on the original server.
 test("a missing item stays open even when the last confirmed delivery predates retention", async (t) => {
@@ -1736,14 +1830,22 @@ test("a missing run needs its own proof even when the item workflow closed", asy
   await asOwner("update public.outbox set delivered_at=delivered_at-interval '8 days' where project_id=$1", [
     projectId,
   ]);
+  await asOwner("update public.run_fences set run_state='{}' where run_id=$1", [runId]);
   const missingRun: RelayTargets["inspect"] = async ({ kind }) =>
-    kind === "work_item" ? { state: "closed", runs: [] } : { state: "missing" };
+    kind === "work_item" ? { state: "closed", runs: [runId] } : { state: "missing" };
   await cancel("ordinary", acceptMissing("another-item"));
   assert.equal((await relay(missingRun))?.outcome, "workflow_missing");
   assert.equal((await owner.getWorkStatus(id)).status, "received");
-  assert.equal((await readRunState(context, runId))?.active, true);
   await cancel("accept", acceptMissing(id));
-  assert.equal((await relay(missingRun))?.state, "delivered");
+  // An open child still blocks recovery when the parent history is gone.
+  assert.equal((await relay(async ({ kind }) => ({ state: kind === "run" ? "open" : "missing" })))?.state, "pending");
+  await asOwner(`insert into public.items_projection values ($1,'other','task','running',0,'{}',null,'[]',1,'start')`, [
+    projectId,
+  ]);
+  const missing = async () => ({ state: "missing" }) as const;
+  assert.equal((await relay(missing))?.state, "pending");
+  await asOwner("update public.items_projection set status='closed' where item_id='other'");
+  assert.equal((await relay(missing))?.state, "delivered");
   assert.equal((await owner.getWorkReason(id)).endReason, "workflow_end_unproven");
   assert.equal((await readRunState(context, runId))?.state.tag, "cancelled");
 });
