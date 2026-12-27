@@ -874,12 +874,15 @@ test("an unknown journal error can recover on the fifth attempt", async () => {
 // Why: an inaccessible journal cannot authorize native resume, fresh execution or a successor.
 test("exhausts recovery after five minutes when the journal host disappears", async () => {
   const f = fixture("unreachable");
-  loseTurn(f);
+  f.snapshot.values["spend.hard_cap"] = { variant: "tokens", limit: 1 };
+  loseTurn(f, undefined, { beforeInput: true });
   const fences = fencesOf(f);
   f.hooks.transition = async (i) => {
     if (i.toState === "recovering") lab.stopHost();
   };
   await assert.rejects(lab.run(f), endedWith("journal_unread", /last turn/, true));
+  assert.equal(f.abandonments[0]?.event, "failover_fresh_session");
+  assert.equal(f.abandonments[0]?.notLaunched, undefined);
   assert.equal(states(f).at(-1), "failed");
   assert.ok(!f.releases.some((r) => r.reason === "ended"));
   const { startTime, closeTime } = await lab.handle(f).describe();

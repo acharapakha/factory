@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { after, before, test } from "node:test";
 import type { ProfileChoiceRequest, RunOutcome } from "@acharapakha/factory-contracts";
+import { validateSettingsSnapshotResult } from "@acharapakha/factory-contracts";
 import { Context } from "@temporalio/activity";
 import { Worker } from "@temporalio/worker";
 import { ApplicationFailure } from "@temporalio/workflow";
@@ -120,7 +121,7 @@ for (const action of ["offer", "advice"] as const)
 // Why: acceptance promises delivery through fresh recovery, exactly once.
 test("retains accepted advice until its turn commits", async () => {
   const f = fixture();
-  loseTurn(f, undefined, 3);
+  loseTurn(f, undefined, { finishAt: 3 });
   nonNative(f);
   f.fakes["session.readTurn.v1"] = async (i) => ({
     ...i,
@@ -890,6 +891,26 @@ function recording(name: string) {
     .split("\n")
     .map((line): Record<string, unknown> => JSON.parse(line));
 }
+
+// The old worker went straight from presentation to execution even with a cap in both snapshots.
+test("replays a capped run recorded before turn metering", async () => {
+  const events = recording("run-before-isolated-summary");
+  let capped = 0;
+  for (const event of events) {
+    const completed = event.activityTaskCompletedEventAttributes as
+      | { result?: { payloads: { data: string }[] } }
+      | undefined;
+    const payload = completed?.result?.payloads[0];
+    if (!payload?.data) continue;
+    const snapshot: unknown = JSON.parse(Buffer.from(payload.data, "base64").toString());
+    if (!validateSettingsSnapshotResult(snapshot)) continue;
+    snapshot.values["spend.hard_cap"] = { variant: "tokens", limit: 1 };
+    payload.data = Buffer.from(JSON.stringify(snapshot)).toString("base64");
+    capped++;
+  }
+  assert.equal(capped, 2);
+  await Worker.runReplayHistory({ workflowBundle: lab.bundle }, { events }, "run/recorded");
+});
 
 // Why: before the bounded wait, a timeout went straight to failover. That decision must still replay.
 test("replays a journal timeout recorded before bounded recovery", async () => {

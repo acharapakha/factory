@@ -78,6 +78,7 @@ export function fixture(runId: string = crypto.randomUUID(), project: string = p
   const intervals: RunInterval[] = [];
   const transitions: wire.RunTransitionRequest[] = [];
   const releases: wire.SlotRelease[] = [];
+  const admissions: wire.TurnMeterRequest[] = [];
   const executions: wire.TurnExecution[] = [];
   const abandonments: wire.TurnAbandonRequest[] = [];
   const commits: wire.TurnCommit[] = [];
@@ -212,6 +213,10 @@ export function fixture(runId: string = crypto.randomUUID(), project: string = p
       stripped: false,
       refused: [],
     }),
+    "session.meterTurn.v1": async (request) => {
+      admissions.push(request);
+      return { logicalTurn: request.logicalTurn, fence: request.fence, decision: "allow" };
+    },
     "session.runTurn.v1": async (i) => {
       executions.push(i);
       return completion(i);
@@ -282,6 +287,7 @@ export function fixture(runId: string = crypto.randomUUID(), project: string = p
     hooks,
     intervals,
     transitions,
+    admissions,
     executions,
     commits,
     abandonments,
@@ -494,7 +500,11 @@ export function askFirst(f: Fixture) {
   });
 }
 
-export function loseTurn(f: Fixture, sealed?: boolean, finishAt = 1) {
+export function loseTurn(
+  f: Fixture,
+  sealed?: boolean,
+  { beforeInput, finishAt = 1 }: { beforeInput?: boolean; finishAt?: number } = {},
+) {
   let lost: TurnExecution | undefined;
   f.fakes["session.runTurn.v1"] = async (i) => {
     f.executions.push(i);
@@ -503,7 +513,7 @@ export function loseTurn(f: Fixture, sealed?: boolean, finishAt = 1) {
     throw ApplicationFailure.nonRetryable("lost", "turn_lost", {
       kind: "process_killed",
       errorClass: "transient",
-      submissionPhase: "submitted",
+      submissionPhase: beforeInput ? "before_input" : "submitted",
       reason: "lost",
     });
   };

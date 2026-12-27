@@ -300,6 +300,10 @@ export const ACTIVITY_VALIDATORS: Readonly<Record<ActivityName, ActivityValidato
     validateInput: (v) => contractErrors(["urn:factory:session:AttemptRequest:1"], v),
     validateOutput: (v) => contractResultErrors(["urn:factory:common:Fence:1"], v),
   },
+  "session.meterTurn.v1": {
+    validateInput: (v) => contractErrors(["urn:factory:session:TurnMeterRequest:1"], v),
+    validateOutput: (v) => contractResultErrors(["urn:factory:session:TurnMeterResult:1"], v),
+  },
   "session.pollQuota.v1": {
     validateInput: (v) => contractErrors(["urn:factory:session:QuotaPollRequest:1"], v),
     validateOutput: (v) => contractResultErrors(["urn:factory:usage:QuotaObservation:1"], v),

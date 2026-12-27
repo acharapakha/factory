@@ -131,3 +131,17 @@ export function assessLimit(
   if (usage.missingCounts > 0 || (money && usage.unpricedAttempts > 0)) return { state: "unknown", crossed };
   return { state: crossed.length > 0 ? "warning" : "below", crossed };
 }
+
+export function decideTurnSpend(
+  proposal: Pick<AttemptUsage, "provider" | "model"> & { cap: LimitSettings["cap"] | null },
+  earlier: readonly AttemptUsage[],
+): "allow" | "spend_limit" | "spend_unknown" {
+  const { cap } = proposal;
+  if (!cap) return "spend_unknown";
+  if (cap.variant === "off") return "allow";
+  const usage = sumUsage(earlier.map((attempt) => priceAttempt(attempt)));
+  const { state } = assessLimit(usage, { cap, warnThresholds: [] });
+  if (state === "reached") return "spend_limit";
+  if (state === "unknown" || (cap.variant === "money" && !findModelPrice(proposal))) return "spend_unknown";
+  return "allow";
+}
