@@ -1,0 +1,10 @@
+{
+  "value": {
+    "itemId": "item-1",
+    "projectId": "proj-1",
+    "result": {
+      "variant": "brief"
+    }
+  },
+  "rejectedBy": "schema"
+}

@@ -8,9 +8,9 @@ import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, test } from "node:test";
-import { setTimeout as delay } from "node:timers/promises";
+import { setTimeout as delay, setImmediate as nextTurn } from "node:timers/promises";
 import type { WorkSourceRenderPayload, WorkSourceResult } from "@acharapakha/factory-ports/work-source";
-import { linearAgentWorkSource } from "../src/index.ts";
+import { linearAgentCalls, linearAgentWorkSource } from "../src/index.ts";
 import {
   agentOptions,
   type Exchange,
@@ -607,5 +607,186 @@ describe("the real process", () => {
       await gone(dir);
       assert.equal(errorKind(await source.getIssue({ kind: "identifier", identifier: "TST-1" })), "unavailable");
     });
+  });
+});
+
+// Why: the count, the first page and a preview can all be waiting when the program reports a limit.
+test("a refusal stops the other queue calls and the preview until the reported reset", async () => {
+  const { fake, source, issue } = open();
+  fake.fault = "rate_limited";
+  const preview = () => source.getIssue({ kind: "id", id: issue.id });
+  const limited = (retryAfterMs: number) => ({ ok: false, error: { kind: "rate_limited", retryAfterMs } });
+  assert.deepEqual(await Promise.all([source.listQueue(), preview()]), [limited(60_000), limited(60_000)]);
+  fake.fault = null;
+  fake.clock += 59_999;
+  assert.deepEqual(await preview(), limited(1));
+  assert.equal(fake.commands.length, 1);
+  fake.clock++;
+  assert.equal(value(await preview()).id, issue.id);
+});
+
+// Why: a missing, stale or implausible reset must neither allow an immediate retry nor stop the tracker forever.
+test("a rejection without a usable reset or a bare 429 pauses calls briefly", async () => {
+  const rejected = (resetsAt?: number) => ({
+    type: "rate_limit_event",
+    rate_limit_info: { status: "rejected", resetsAt },
+  });
+  for (const event of [rejected(), rejected(1), rejected(1e20), { type: "result", api_error_status: 429 }]) {
+    const { fake, source } = open();
+    fake.tamper = () => ({ reply: { code: 1, stdout: JSON.stringify(event) } });
+    const read = () => source.listWorkflowStates(TEAM);
+    assert.deepEqual(await read(), { ok: false, error: { kind: "rate_limited", retryAfterMs: 30_000 } });
+    fake.tamper = () => ({});
+    fake.clock += 29_999;
+    assert.equal(errorKind(await read()), "rate_limited");
+    assert.equal(fake.commands.length, 1);
+    fake.clock++;
+    value(await read());
+  }
+});
+
+// Why: disposing a reader must not let a waiting call start a new program as the running one ends.
+test("dispose waits for the active program and closes the queue", async () => {
+  const fake = new FakeLinear();
+  const started = Promise.withResolvers<void>();
+  let calls = 0;
+  const source = linearAgentWorkSource(
+    agentOptions(fake, {
+      async run({ signal }) {
+        calls++;
+        started.resolve();
+        if (!signal.aborted) await once(signal, "abort");
+        return { code: null, stdout: "", stopped: "aborted" };
+      },
+    }),
+  );
+  const pending = source.listQueue();
+  await started.promise;
+  await source.dispose();
+  assert.equal(errorKind(await pending), "unavailable");
+  assert.equal(calls, 1);
+});
+
+// Once the reader closes or its deadline expires, no other I/O should be needed.
+function promptly<T>(result: Promise<T>) {
+  return Promise.race([result, nextTurn().then(() => assert.fail("the call is still waiting"))]);
+}
+
+// A reader can be replaced while another reader still owns the queue.
+test("closing a waiting reader releases its callers without letting the next reader jump ahead", async () => {
+  const calls = linearAgentCalls();
+  const fake = new FakeLinear();
+  const reader = () => linearAgentWorkSource(agentOptions(fake, { calls }));
+  const held = Promise.withResolvers<void>();
+  const first = calls.schedule(Date.now, new AbortController().signal, () => held.promise);
+  const old = reader();
+  const waiting = old.listWorkflowStates(TEAM);
+  let ran = false;
+  const next = calls.schedule(Date.now, new AbortController().signal, async () => {
+    ran = true;
+  });
+  try {
+    await promptly(old.dispose());
+    assert.equal(errorKind(await promptly(waiting)), "unavailable");
+    assert.equal(errorKind(await promptly(old.listWorkflowStates(TEAM))), "unavailable");
+    assert.equal(ran, false);
+  } finally {
+    held.resolve();
+    await first;
+  }
+  await next;
+  assert.ok(ran);
+});
+
+// A half-open database connection must not keep a project from trying again.
+for (const operation of ["read", "save"] as const) {
+  test(`a stalled quota ${operation} releases the queue safely`, { timeout: 5000 }, async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const fake = new FakeLinear();
+    const started = Promise.withResolvers<void>();
+    const stall = async (): Promise<never> => {
+      started.resolve();
+      return new Promise(() => {});
+    };
+    let first = true;
+    const calls = linearAgentCalls({
+      async read() {
+        if (first && operation === "read") return stall();
+        return { limit: 0, outage: 0 };
+      },
+      reject: stall,
+    });
+    const source = linearAgentWorkSource(agentOptions(fake, { calls }));
+    if (operation === "save") fake.fault = "rate_limited";
+    const pending = source.listWorkflowStates(TEAM);
+    await started.promise;
+    t.mock.timers.tick(10_000);
+    assert.equal(errorKind(await pending), operation === "read" ? "unavailable" : "rate_limited");
+    first = false;
+    fake.fault = null;
+    assert.equal(errorKind(await source.listWorkflowStates(TEAM)), operation === "read" ? "success" : "rate_limited");
+    assert.equal(fake.commands.length, 1);
+  });
+}
+
+// Disposing during a read should not wait for the storage deadline.
+test("a reader can close while checking quota", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const started = Promise.withResolvers<void>();
+  const calls = linearAgentCalls({
+    async read() {
+      started.resolve();
+      return new Promise<never>(() => {});
+    },
+    async reject() {},
+  });
+  const source = linearAgentWorkSource(agentOptions(new FakeLinear(), { calls }));
+  const pending = source.listWorkflowStates(TEAM);
+  await started.promise;
+  await promptly(source.dispose());
+  assert.equal(errorKind(await promptly(pending)), "unavailable");
+});
+
+// NaN in either deadline can silently allow a launch.
+test("an unreadable quota deadline stops the program", async () => {
+  const fake = new FakeLinear();
+  for (const deadlines of [
+    { limit: NaN, outage: 0 },
+    { limit: 0, outage: NaN },
+  ]) {
+    const calls = linearAgentCalls({ read: async () => deadlines, async reject() {} });
+    const source = linearAgentWorkSource(agentOptions(fake, { calls }));
+    assert.equal(errorKind(await source.listWorkflowStates(TEAM)), "unavailable");
+  }
+  assert.equal(fake.commands.length, 0);
+});
+
+// A refusal in a session with extra hooks must not stop other readers of the account.
+test("a scope failure takes precedence over a refusal and leaves no pause", async () => {
+  const { fake, source } = open();
+  fake.tamper = () => ({
+    events: () => [
+      { type: "system", subtype: "hook_started", hook_event: "SessionStart" },
+      { type: "result", api_error_status: 429 },
+    ],
+  });
+  assert.equal(errorKind(await source.listWorkflowStates(TEAM)), "scope_violation");
+  fake.tamper = () => ({});
+  value(await source.listWorkflowStates(TEAM));
+});
+
+// A shorter refusal or a clock adjustment cannot release a longer local pause.
+test("local refusals keep the latest reset and report no negative delay", async () => {
+  const fake = new FakeLinear();
+  const calls = linearAgentCalls();
+  const source = linearAgentWorkSource(agentOptions(fake, { calls }));
+  await assert.rejects(calls.reject(fake.clock, fake.clock + 60_000));
+  await assert.rejects(calls.reject(fake.clock, fake.clock + 10_000));
+  assert.deepEqual(await source.listWorkflowStates(TEAM), {
+    ok: false,
+    error: { kind: "rate_limited", retryAfterMs: 60_000 },
+  });
+  await assert.rejects(calls.reject(fake.clock + 70_000, fake.clock), {
+    error: { kind: "rate_limited", retryAfterMs: 0 },
   });
 });

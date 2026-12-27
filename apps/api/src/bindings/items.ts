@@ -10,6 +10,7 @@ import { intakeBindings } from "./intake.ts";
 import { logins } from "./logins.ts";
 import { programReach } from "./program-reach.ts";
 import { type OpenTracker, projectSource } from "./project-source.ts";
+import { resultBindings } from "./result.ts";
 import { openChecks } from "./scan.ts";
 import { spendBindings } from "./spend.ts";
 import { readApprovalCode } from "./step-up.ts";
@@ -40,11 +41,16 @@ export async function openItems(
     passed.set(projectId, new Set(pins));
     return true;
   };
-  const source = await projectSource(tracker);
   const { db, close } = await openDatabase(login, 8);
+  const source = await projectSource(tracker, db, env).catch(async (error: unknown) => {
+    await close();
+    throw error;
+  });
   // Only approvals and a program's own receipts go through this.
   const approving = programReach(db, owner, passthrough);
+  const files = data === undefined ? undefined : fsArtifactStore({ root: join(data, "artifacts") });
   const bindings = [
+    ...resultBindings(db, files),
     ...intakeBindings({ db, servingBuild, source, passed }),
     ...workBindings(db, servingBuild),
     ...spendBindings(db),
@@ -58,7 +64,7 @@ export async function openItems(
           approvalCode,
           passthrough: passthrough !== undefined,
           credentials: () => readApprovalCode(env),
-          files: data === undefined ? undefined : fsArtifactStore({ root: join(data, "artifacts") }),
+          files,
           servingBuild,
         })
       : []),

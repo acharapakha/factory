@@ -1379,7 +1379,7 @@
       "family": "projects",
       "name": "ProjectOperationId",
       "major": 1,
-      "digest": "sha256:496d67894c45721f3752b03f0871ffbef7b0c80b71c26b70a28223eac6a0282a"
+      "digest": "sha256:3c2edf49262d39bbe45141ada6f97aa831c5cd485d7c9bb11a9cb6ee1c9f4b41"
     },
     "urn:factory:publication:Publication:1": {
       "family": "publication",
@@ -2129,7 +2129,7 @@
       "family": "session",
       "name": "LaunchContent",
       "major": 1,
-      "digest": "sha256:12d143e4d1fad1b6cede4da1b1f37f7180dca854a205183101421668e6391e75"
+      "digest": "sha256:9c56c7f7629f066817b461c6c2c5509d9e20f9c2583682e1a9dd006360085585"
     },
     "urn:factory:session:MailboxWakeup:1": {
       "family": "session",
@@ -2947,6 +2947,12 @@
       "major": 1,
       "digest": "sha256:254f7fcb8219209743f8e5b88a0aaf207b82739432614f8bbdfc6d494da02a2a"
     },
+    "urn:factory:work:ResearchBrief:1": {
+      "family": "work",
+      "name": "ResearchBrief",
+      "major": 1,
+      "digest": "sha256:d8c3abc5ece8f5708e4d0540138c1467cbefc209b93a572a2cb58a329a4cf0db"
+    },
     "urn:factory:work:ResumeWork:1": {
       "family": "work",
       "name": "ResumeWork",
@@ -3012,6 +3018,12 @@
       "name": "WorkReason",
       "major": 1,
       "digest": "sha256:aadfe954dcfef60f8600623a58649d4ffe9953719f111dabb2d9a66ea18c3909"
+    },
+    "urn:factory:work:WorkResult:1": {
+      "family": "work",
+      "name": "WorkResult",
+      "major": 1,
+      "digest": "sha256:b199193f9ec498ad3ba48a6c57967c7da124dd418e14ffa65862625be0cf790e"
     },
     "urn:factory:work:WorkReview:1": {
       "family": "work",
@@ -6509,6 +6521,26 @@
       "outputDigest": "sha256:a573f257b77f369ed674fe4b2ec444d1af0442ee7d5837dc6eb5d06606850b94"
     },
     {
+      "operationId": "GetResult",
+      "method": "GET",
+      "path": "/v1/projects/{projectId}/items/{id}/result",
+      "actors": ["owner"],
+      "scope": "project",
+      "idempotency": "R",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "POLICY_STORE_UNAVAILABLE",
+        "login_unavailable"
+      ],
+      "status": 200,
+      "outputSchemaId": "urn:factory:work:WorkResult:1",
+      "outputDigest": "sha256:b199193f9ec498ad3ba48a6c57967c7da124dd418e14ffa65862625be0cf790e"
+    },
+    {
       "operationId": "GetSettingsChallenge",
       "draft": true,
       "method": "GET",
@@ -7548,6 +7580,7 @@
     "release-receipt-bound",
     "release-workflow-bound",
     "remediation-disposition",
+    "research-workspace",
     "reserved-trigger",
     "resource-status-state",
     "retirement-consumers-bound",
@@ -7595,6 +7628,7 @@
     "work-path-guarded",
     "work-predicates-cover",
     "work-refs-resolve",
+    "work-result-bound",
     "work-status"
   ]
 }

@@ -1226,15 +1226,20 @@ test("ignores an early successor before provider failover", async () => {
   assert.deepEqual(await unproven(f), { variant: "superseded", cause: "failover_decided", runId: f.start.runId });
 });
 
-// Why: the agent has the value, so trying again would show it again. The owner has to learn that this was the reason.
-for (const told of ["by the turn", "by its journal only"])
-  test(`a protected value in an output ends the run at once, told ${told}`, async () => {
+// Why: retrying withheld output would repeat the risk and hide the reason from the owner.
+for (const [reason, message, told] of [
+  ["protected_value_shown", /protected value/, "by the turn"],
+  ["protected_value_shown", /protected value/, "by its journal only"],
+  ["brief_withheld", /research brief/, "by the turn"],
+  ["brief_withheld", /research brief/, "by its journal only"],
+] as const)
+  test(`${reason} ends the run at once, told ${told}`, async () => {
     const f = fixture();
     const loss = {
       kind: "runtime_error",
       errorClass: "fatal",
       submissionPhase: "unknown",
-      reason: "protected_value_shown",
+      reason,
     } as const;
     f.fakes["session.runTurn.v1"] = async (i) => {
       f.executions.push(i);
@@ -1251,7 +1256,7 @@ for (const told of ["by the turn", "by its journal only"])
         ...{ phase: "lost", loss },
       } as const;
     };
-    await assert.rejects(lab.run(f), endedWith("protected_value_shown", /protected value/));
+    await assert.rejects(lab.run(f), endedWith(reason, message));
     await assertNoSummary(f);
     assert.equal(f.executions.length, 1);
     assert.equal(states(f).at(-1), "failed");

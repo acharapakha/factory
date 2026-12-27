@@ -1,6 +1,11 @@
 import { rename } from "node:fs/promises";
 import { join } from "node:path";
-import type { Digest, TurnExecution, TurnExecutionResult } from "@acharapakha/factory-contracts";
+import {
+  type Digest,
+  type TurnExecution,
+  type TurnExecutionResult,
+  validateResearchBrief,
+} from "@acharapakha/factory-contracts";
 import { canonicalJson, verifyReviewAnswer } from "@acharapakha/factory-contracts/digest";
 import type { SessionHostOptions } from "./bindings.ts";
 import type { execute } from "./execute.ts";
@@ -22,9 +27,18 @@ function texts(value: unknown): string[] {
 }
 
 /** Refuses what holds a protected value, also when JSON writes that value differently. */
-async function scanned(output: Prepared["output"], value: object, refusal: string) {
+async function scanned(output: Prepared["output"], value: object, refusal: string, patterns = false) {
   const bytes = Buffer.from([JSON.stringify(value), ...texts(value)].join("\n"));
-  const reason = await scan(output, bytes);
+  let reason: Awaited<ReturnType<typeof scan>> | "secret_detected" = await scan(output, bytes);
+  if (!reason && patterns) {
+    try {
+      const result = await output.scanner.scan(bytes);
+      if (!result.ok || !Array.isArray(result.value)) reason = "scan_failed";
+      else if (result.value.length) reason = "secret_detected";
+    } catch {
+      reason = "scan_failed";
+    }
+  }
   if (!reason) return;
   await withhold(output, bytes, reason);
   throw new Refusal(refusal);
@@ -47,14 +61,37 @@ function parseOnce(text: string): unknown {
 }
 
 const MAX_ANSWER_BYTES = 65_536;
-/** Keeps the reviewer's last message if it is a valid answer. Anything else is no answer, and nobody guesses at it. */
-async function keepAnswer(host: SessionHostOptions, { content, output }: Prepared, lastMessage: string) {
-  let value: unknown;
+function lastObject(lastMessage: string): unknown {
   try {
-    if (Buffer.byteLength(lastMessage) <= MAX_ANSWER_BYTES) value = parseOnce(lastMessage);
+    if (Buffer.byteLength(lastMessage) <= MAX_ANSWER_BYTES) return parseOnce(lastMessage);
   } catch {
     // The parser's message quotes the text.
   }
+  return undefined;
+}
+
+async function keepBrief(host: SessionHostOptions, { content, receipt, output }: Prepared, last: string) {
+  const { projectId, runId } = receipt;
+  const brief = {
+    ...content.research,
+    projectId,
+    runId,
+    sourceRevision: content.workspace?.baseRevision,
+    body: lastObject(last),
+  };
+  requireHost(
+    validateResearchBrief(brief) && texts(brief).every((s) => s.isWellFormed() && !s.includes("\0")),
+    "invalid_brief",
+  );
+  const text = canonicalJson(JSON.parse(JSON.stringify(brief)));
+  requireHost(Buffer.byteLength(text) <= MAX_ANSWER_BYTES, "invalid_brief");
+  await scanned(output, brief, "brief_withheld", true);
+  await host.keepArtifact(Buffer.from(text));
+  return hash(text);
+}
+
+async function keepAnswer(host: SessionHostOptions, { content, output }: Prepared, lastMessage: string) {
+  const value = lastObject(lastMessage);
   const answer = verifyReviewAnswer(content, value);
   if (!answer) {
     host.report("review_unanswered");
@@ -62,7 +99,7 @@ async function keepAnswer(host: SessionHostOptions, { content, output }: Prepare
   }
   await scanned(output, answer, "answer_withheld");
   const text = canonicalJson(JSON.parse(JSON.stringify(answer)));
-  await host.keepAnswer(Buffer.from(text));
+  await host.keepArtifact(Buffer.from(text));
   return hash(text);
 }
 
@@ -122,6 +159,7 @@ export async function finish(
   let wipCommit: string | undefined;
   let summaryDigest: Digest | undefined;
   let answerDigest: Digest | undefined;
+  let resultDigest: Digest | undefined;
   if (content.workspace) {
     const { baseRevision: base, start } = content.workspace;
     const revision = await head(box, base);
@@ -135,6 +173,7 @@ export async function finish(
     const stopped = take(await host.containers.stop(box.containerId, box.scope, { timeoutMs: 0 }), "stop_failed");
     requireHost(stopped.exitCode !== null, "stop_unconfirmed");
     if (wipCommit) summaryDigest = await freeze(host, p, request, journalId, wipCommit);
+    if (content.research) resultDigest = await keepBrief(host, p, lastMessage);
     if (content.review) answerDigest = await keepAnswer(host, p, lastMessage);
   }
   const common = { logicalTurn, fence, ...(wipCommit && { wipCommit }), ...(quota && { quotaObservation: quota }) };
@@ -162,5 +201,5 @@ export async function finish(
     };
   }
   await scanned(output, result, "result_withheld");
-  return { result, sealed: { summaryDigest, answerDigest }, final };
+  return { result, sealed: { summaryDigest, answerDigest, resultDigest }, final };
 }

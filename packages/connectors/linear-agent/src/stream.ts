@@ -2,6 +2,7 @@
 // never used, and a stream with anything unexpected in it gives no answer at all.
 
 import { isDeepStrictEqual } from "node:util";
+import { MAX_REPORTED_QUOTA_WAIT_MS } from "@acharapakha/factory-contracts/temporal";
 import { Fault, malformed } from "./fault.ts";
 import { LOADER } from "./gate.ts";
 
@@ -36,15 +37,39 @@ export function parseEvents(stdout: string): readonly Fields[] {
   });
 }
 
-/** Names what the agent's surroundings lack or have too much of, also when the agent did not finish. */
-export function checkSurroundings(events: readonly Fields[], { prefix, serverName }: Expected, nowMs: number) {
+/** Only the program's own events can report a refusal. A warning or words in a tool result cannot. */
+export function rejectedUntil(events: readonly Fields[], now: number): number | undefined {
+  let rejected = false;
+  let latest = 0;
   for (const event of events) {
-    if (event.type === "rate_limit_event" && isRecord(event.rate_limit_info)) {
-      const { status, resetsAt } = event.rate_limit_info;
-      if (status === "rejected" && typeof resetsAt === "number") {
-        throw new Fault({ kind: "rate_limited", retryAfterMs: Math.max(0, resetsAt * 1000 - nowMs) });
-      }
+    if (
+      event.type === "result" &&
+      (event.api_error_status === 429 ||
+        (event.is_error === true &&
+          event.api_error_status === undefined &&
+          event.api_error_type === "rate_limit_error"))
+    ) {
+      rejected = true;
     }
+    if (event.type !== "rate_limit_event" || !isRecord(event.rate_limit_info)) continue;
+    const info = event.rate_limit_info;
+    if (info.status !== "rejected") continue;
+    rejected = true;
+    const reset = info.resetsAt ?? info.resets_at;
+    const at =
+      typeof reset === "number"
+        ? Math.round(reset >= 1e12 ? reset : reset * 1000)
+        : typeof reset === "string" && /(Z|[+-]\d\d:\d\d)$/.test(reset)
+          ? Date.parse(reset)
+          : NaN;
+    if (at > now && at - now <= MAX_REPORTED_QUOTA_WAIT_MS) latest = Math.max(latest, at);
+  }
+  if (rejected) return latest || now + 30_000;
+}
+
+/** Names what the agent's surroundings lack or have too much of, also when the agent did not finish. */
+export function checkSurroundings(events: readonly Fields[], { prefix, serverName }: Expected) {
+  for (const event of events) {
     if (event.type !== "system") continue;
     if (event.subtype === "hook_started" && event.hook_event !== "PreToolUse")
       throw outside("the agent has other hooks");
