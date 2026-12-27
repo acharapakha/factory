@@ -1334,7 +1334,14 @@ test("a joined change is stored once with its summary, needs a new approval and 
   const twice = { ...request, requestId: "join-twice", number: 2 };
   const heads = ["8".repeat(40), "9".repeat(40)];
   const waiting = heads.map((each) => joined(each));
-  f.joins.outcome = () => waiting.shift() ?? assert.fail("a third join");
+  // Neither join ends before both have begun. A later one would find the first one stored and make none.
+  const bothBegan = Promise.withResolvers<void>();
+  f.joins.outcome = async () => {
+    const made = waiting.shift() ?? assert.fail("a third join");
+    if (!waiting.length) bothBegan.resolve();
+    await bothBegan.promise;
+    return made;
+  };
   const [one, other] = await Promise.all([twice, twice].map((each) => f.gate["gate.joinBase.v1"](each)));
   assert.deepEqual(one, other);
   assert.ok(one?.variant === "joined");
@@ -2200,7 +2207,7 @@ for (const automaticFirst of [true, false]) {
       resolve: async () => ({ ok: true, value: f.desk }),
       owner: owner.actor,
       passthrough: false,
-      approvalCode: false,
+      approvalCode: () => false,
       stepUp: async () => null,
       servingBuild: "test",
     });

@@ -989,7 +989,11 @@ function releaseWorkflowBound(node: Node, path: string): Violation[] {
 }
 
 function workResult({ itemId, result }: Node, path: string): Violation[] {
-  if (!isRecord(result) || result.variant !== "brief") return [];
+  if (!isRecord(result) || (result.variant !== "brief" && result.variant !== "report")) return [];
+  if (isRecord(result.report) && result.report.itemId !== itemId)
+    return [
+      { rule: "work-result-bound", path: `${path}/result/report/itemId`, what: "report belongs to another item" },
+    ];
   if (isRecord(result.brief) && result.brief.itemId !== itemId)
     return [{ rule: "work-result-bound", path: `${path}/result/brief/itemId`, what: "brief belongs to another item" }];
   if (isRecord(result.labels) && result.labels.untrusted !== true)
@@ -1082,7 +1086,9 @@ export function workRules(
     ...shipAcceptance(node, path),
     ...intakeSourceBound(node, path),
     ...intakeDisposition(node, path),
-    ...(schemaId === "urn:factory:work:WorkResult:1" ? workResult(node, path) : []),
+    ...(schemaId === "urn:factory:work:WorkResult:1" || schemaId === "urn:factory:work:ResearchResult:1"
+      ? workResult(node, path)
+      : []),
     ...(schemaId === "urn:factory:work:WorkStatus:1" ? workStatus(node, path) : []),
     ...(schemaId === "urn:factory:work:WorkList:1" ? workList(node, path) : []),
     ...workDefinition(node, path, meter),

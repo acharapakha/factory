@@ -328,7 +328,7 @@ export async function offline(home: Places, input: NodeJS.ProcessEnv, command: s
   if (!pair || !config || !volume) throw new Refused("No managed installation.");
   if (backup && present(pending(at))) throw new Refused("Resume the previous maintenance stop first.");
   const { blockers, servedProjects, waitForUpdate } = await import("./update.ts");
-  const projects = servedProjects(at, env);
+  const projects = await servedProjects(at, env);
   const stack = readStack(config);
   const idle = async () => {
     const found = await blockers(at, stack, projects);

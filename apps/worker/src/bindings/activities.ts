@@ -189,10 +189,12 @@ export function controlActivities(options: ControlOptions): readonly Implemented
     ...listed(
       pipelineActivities({
         context,
+        hostId: machineId,
         producer: service,
         servingBuild: build,
         closeApprovals: (itemId) => closeItemApprovals(context, itemId),
         isAccepted: acceptedLookup(context),
+        readResult: journalFiles(options).readResult,
         writes,
       }),
     ),

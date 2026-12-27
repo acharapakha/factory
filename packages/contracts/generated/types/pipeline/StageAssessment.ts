@@ -1,5 +1,6 @@
 import type { Id } from "../common/Id.ts";
 import type { StageEvidence } from "../pipeline/StageEvidence.ts";
+import type { ReproductionRequest } from "../session/ReproductionRequest.ts";
 
 /**
  * Assess the declared stage gates and checkpoints from stored facts. Only a pass supplies evidence for the transition. A pending check waits for fresh evidence. Missing or conflicting findings escalate. A finding's reasonRef says what was found, as a code for the owner. This assessment cannot authorize shipping or replace a stored acceptance.
@@ -11,6 +12,7 @@ export type StageAssessment =
     }
   | {
       variant: "pending";
+      reproduction?: ReproductionRequest;
       evidenceRef: Id;
     }
   | {

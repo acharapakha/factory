@@ -3,6 +3,9 @@ import type { Expansion, Table } from "./schema.ts";
 /** The reserved project that holds content no ordinary project owns. */
 export const instanceProject = "00000000-0000-4000-8000-000000000000";
 
+// Setup holds this lock across steps. A single operator change holds it for its transaction.
+export const setupLock = 761478834;
+
 // Global tables hold no text, so every enum is stored as its number.
 export const projectKind = { standard: 1, evaluation: 2, instance: 3 } as const;
 export const lifecycle = { provisioning: 1, active: 2, suspended: 3, archived: 4, provisioning_failed: 5 } as const;

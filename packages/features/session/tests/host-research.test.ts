@@ -59,3 +59,43 @@ for (const [reason, last] of [
     assert.equal(found.loss?.reason, reason);
     assert.deepEqual([...f.kept, ...f.released], []);
   });
+
+// Even a correctly sealed test from another traversal must never reach the runner.
+test("only the current sealed source reaches the reproduction runner", async (t) => {
+  const test = { path: "tests/sum.test.mjs", source: "sample test source\n" };
+  const f = researcher(t, JSON.stringify(test));
+  const itemId = "item";
+  assert.ok(validateItemId(itemId));
+  f.launch.research = { kind: "test", itemId, traversalId: "visit" };
+  const seen: unknown[] = [];
+  f.options.reproduction = {
+    read: async () => Buffer.from(f.kept[0] ?? ""),
+    open: async () => ({
+      async red(base, file) {
+        seen.push([base, file.path, file.digest, Buffer.from(file.bytes).toString()]);
+        return { kind: "refused", reason: "already_passes" };
+      },
+      green: async () => assert.fail(),
+    }),
+  };
+  const host = await f.open();
+  await host.ready();
+  await host.run(execution);
+  await host.end();
+  const resultDigest = hash(f.kept[0] ?? assert.fail());
+  const request = {
+    hostId: f.options.hostId,
+    projectId: f.receipt.projectId,
+    itemId,
+    traversalId: "visit",
+    resultDigest,
+    repository: "repo",
+  };
+  const reproduce = host.calls["session.reproduce.v1"];
+  assert.equal((await reproduce({ ...request, traversalId: "old" })).outcome.variant, "refused");
+  assert.deepEqual(await reproduce(request), {
+    resultDigest,
+    outcome: { variant: "refused", reason: "already_passes" },
+  });
+  assert.deepEqual(seen, [[f.state.head, test.path, hash(test.source), test.source]]);
+});

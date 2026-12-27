@@ -354,10 +354,11 @@ test("refuse a project type outside the supported list, even with a supported se
     ...entry,
     definition: { ...entry.definition, typeId: "ticket_without_validation" },
   };
-  assert.deepEqual(chooseWorkType(entry.definition.typeId, [entry, ticket], ticket.definition.typeId), {
-    ok: false,
-    error: "unsupported_work_type",
-  });
+  for (const projectType of [entry.definition.typeId, "research"])
+    assert.deepEqual(chooseWorkType(projectType, [entry, ticket], ticket.definition.typeId), {
+      ok: false,
+      error: "unsupported_work_type",
+    });
 });
 
 test("owner ticket reads accept startable states without checking blockers", async () => {

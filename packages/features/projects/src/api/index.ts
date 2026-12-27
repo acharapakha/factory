@@ -17,8 +17,9 @@ import { isMap, isNode, isScalar } from "yaml";
 import { profilesKey, readProfiles } from "../profiles.ts";
 import { mapping, readProjectYaml } from "../project-yaml.ts";
 import { gatedChanges } from "../store.ts";
-import { criticalPathsOf, passthroughOf } from "../switches.ts";
+import { criticalPathsOf, isAllowedHost, passthroughOf } from "../switches.ts";
 
+export type { ProjectChange } from "@acharapakha/factory-domain/policy";
 export {
   githubRepository,
   machineDefaults,
@@ -39,6 +40,9 @@ export {
   setUpProject,
 } from "../store.ts";
 
+export { checkedProjectChange, confirmProjectChange } from "./proof.ts";
+export { addProtectedPath, readProjectSetting } from "./settings.ts";
+
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const fields = [
   "projectId",
@@ -53,6 +57,7 @@ const fields = [
   "settings",
   "approvalCode",
   "criticalPaths",
+  "allowedHosts",
   "passthrough",
 ];
 const bindingsKey = "project.bindings.{role}";
@@ -83,6 +88,11 @@ export function checkActiveBindings(
 }
 
 export function parseProjectFile(text: string, defaults: ResolutionInputs) {
+  const parsed = parseProjectFileWithLaunch(text, defaults);
+  return parsed.ok ? ok(parsed.value.project) : parsed;
+}
+
+export function parseProjectFileWithLaunch(text: string, defaults: ResolutionInputs) {
   const read = readProjectYaml(text);
   if (!read.ok) return read;
   const { doc, lines } = read.value;
@@ -107,17 +117,22 @@ export function parseProjectFile(text: string, defaults: ResolutionInputs) {
   const input: unknown = doc.toJS();
   if (!mapping(input)) return fail("expected_project");
   const { projectId, provider, workType, allowedTeamIds, configuration } = input;
-  // The start of the factory reads these three lines each time. The project stores nothing of them, so they can change.
-  const { settings = {}, approvalCode = true } = input;
+  // The start of the factory reads its switches each time. Setup stores none of them, so they can change.
+  const { settings = {}, approvalCode = true, allowedHosts } = input;
   for (const key of Object.keys(input)) if (!fields.includes(key)) return fail("unknown_key", key);
   // The contract allows any text without spaces. The database knows a project by this exact form only.
   if (!validateProjectId(projectId) || !UUID.test(projectId)) return fail("invalid_project", "projectId");
   if (provider !== "claude") return fail("unsupported_provider", "provider");
   if (!validateId(workType)) return fail("invalid_work_type", "workType");
+  // Refuse the default before looking for bindings for a role chosen only at ticket start.
+  if (workType === "research") return err({ code: "ticket_only", line: line("workType"), workType });
   if (typeof approvalCode !== "boolean") return fail("invalid_approval_code", "approvalCode");
   const passthrough = passthroughOf(input);
   if (passthrough === undefined || (passthrough && approvalCode)) return fail("invalid_passthrough", "passthrough");
-  if (!criticalPathsOf(input)) return fail("invalid_critical_paths", "criticalPaths");
+  const criticalPaths = criticalPathsOf(input);
+  if (!criticalPaths) return fail("invalid_critical_paths", "criticalPaths");
+  if (allowedHosts !== undefined && (!Array.isArray(allowedHosts) || !allowedHosts.every(isAllowedHost)))
+    return fail("invalid_allowed_hosts", "allowedHosts");
   if (!Array.isArray(allowedTeamIds) || !allowedTeamIds.length || !allowedTeamIds.every(validateId))
     return fail("invalid_teams", "allowedTeamIds");
   if (!validateProjectConfiguration(configuration))
@@ -202,23 +217,26 @@ export function parseProjectFile(text: string, defaults: ResolutionInputs) {
     return { ...path, gate, line: line(...source) };
   });
   return ok({
-    projectId,
-    provider: "claude" as const,
-    profileId,
-    /** What the profile runs. It belongs to the owner's settings, so it is not part of the project's own. */
-    model: { model: primary.model, effort: primary.effort },
-    profiles,
-    profileLines,
-    legacy,
-    explicit,
-    storedProfiles: legacy ? { [profileId]: primary } : profiles,
-    profileRevision: after.value.provenance[profilesKey][profileId]?.revision,
-    bindings,
-    workType,
-    allowedTeamIds,
-    configuration,
-    settings: patch,
-    values: after.value.values,
-    ownerProof,
+    project: {
+      projectId,
+      provider: "claude" as const,
+      profileId,
+      /** What the profile runs. It belongs to the owner's settings, so it is not part of the project's own. */
+      model: { model: primary.model, effort: primary.effort },
+      profiles,
+      profileLines,
+      legacy,
+      explicit,
+      storedProfiles: legacy ? { [profileId]: primary } : profiles,
+      profileRevision: after.value.provenance[profilesKey][profileId]?.revision,
+      bindings,
+      workType,
+      allowedTeamIds,
+      configuration,
+      settings: patch,
+      values: after.value.values,
+      ownerProof,
+    },
+    launch: { approvalCode, passthrough, criticalPaths, allowedHosts },
   });
 }

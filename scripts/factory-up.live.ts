@@ -97,7 +97,9 @@ test("an empty home is told everything it lacks, and once it has it the factory 
 
   steps.account();
   chmodSync(join(at.runner, "account"), 0o644);
-  writeFileSync(join(at.home, "project.yaml"), readFileSync(inRepository("deploy/local/project.example.yaml")));
+  writeFileSync(join(at.home, "project.yaml"), readFileSync(inRepository("deploy/local/project.example.yaml")), {
+    mode: 0o600,
+  });
   says(await refused(), /chmod 600/, /angle brackets/);
 
   chmodSync(join(at.runner, "account"), 0o600);

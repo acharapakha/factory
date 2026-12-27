@@ -15,17 +15,20 @@ import { checkActiveBindings } from "@acharapakha/factory-features/projects/api"
 import { profileCheck } from "@acharapakha/factory-features/session/api";
 import {
   declineCommand,
+  isProjectActive,
   type ProjectContext,
   readOpenIntake,
   readRuntimeRelease,
   readTrackerVersion,
   replayCommand,
   submitIntake,
+  TransactionError,
   WORK_TYPE_MISMATCH,
   WORK_TYPE_RELEASE_MISMATCH,
 } from "@acharapakha/factory-platform-db";
 import { commandRequest, openForOwner, type Repositories, readCommand, storeCommand } from "./commands.ts";
 import { type Binding, OperationProblem } from "./http.ts";
+import type { ProjectReady } from "./readiness.ts";
 
 export interface IntakeSource {
   /** Reads this project's tracker, and no other. */
@@ -39,6 +42,8 @@ export interface IntakeSource {
   readonly setupDigest?: string;
 }
 interface Options {
+  readonly ready: ProjectReady;
+  readonly researchAvailable?: boolean;
   readonly db: Repositories;
   readonly passed?: ReadonlyMap<ProjectId, ReadonlySet<Digest>>;
   readonly servingBuild: string;
@@ -78,15 +83,32 @@ function checkStart(
     });
     if (!passed?.has(check)) return `profile_not_checked:${profileId}`;
   }
-  const roles = workType.stageBindings.flatMap(({ stageId, primaryRole }) =>
-    start.value.stagePlans[stageId]?.tasks.length ? [primaryRole] : [],
-  );
+  const roles = [];
+  for (const { stageId, primaryRole } of workType.stageBindings) {
+    const tasks = start.value.stagePlans[stageId]?.tasks ?? [];
+    if (primaryRole !== "researcher") {
+      if (tasks.length) roles.push(primaryRole);
+      continue;
+    }
+    // Research has no binding. Its tasks name the project's own profile.
+    for (const task of tasks) {
+      const error = "profileId" in task && refusalFor(task.profileId, task.provider);
+      if (error) return { ok: false, error };
+    }
+  }
   const error = checkActiveBindings(choices, roles, refusalFor);
   return error ? { ok: false, error } : start;
 }
 
 /** Starts a ticket. The receipt is stored with the start, and the relay hands the start to the workflow. */
-export function intakeBindings({ db, servingBuild, source, passed }: Options): readonly Binding[] {
+export function intakeBindings({
+  db,
+  servingBuild,
+  source,
+  ready,
+  passed,
+  researchAvailable,
+}: Options): readonly Binding[] {
   return [
     [
       "GetTicket",
@@ -95,6 +117,7 @@ export function intakeBindings({ db, servingBuild, source, passed }: Options): r
         if (!context) return undefined;
         const target = { projectId: context.projectId, key };
         const refuse = (reason: string): TicketText => ({ ...target, answer: { variant: "refusal", reason } });
+        if (!(await isProjectActive(context)) || !ready(context.projectId)) return refuse("project_not_ready");
         const setup = await source(context);
         if (!setup) return refuse("project_not_set_up");
         const ticket = await readTicket(setup.reader, setup.project, key);
@@ -118,12 +141,22 @@ export function intakeBindings({ db, servingBuild, source, passed }: Options): r
         if (!validateSubmitIntake(payload)) throw new Error("Invalid command");
         const { ticketRef, workType } = payload;
         const request = commandRequest("SubmitIntake", ticketRef, command, { ...payload }, servingBuild);
+        // The project can become read-only while the tracker is answering.
+        const store = (work: Promise<CommandReceipt>) =>
+          storeCommand(work).catch(async (error: unknown) => {
+            if (error instanceof TransactionError && error.code === "rejected" && !(await isProjectActive(context)))
+              throw new OperationProblem("unroutable");
+            throw error;
+          });
         const decline = (reason: string, code?: ProblemCode) =>
-          storeCommand(declineCommand(context, request, refusal(reason, code)));
+          store(declineCommand(context, request, refusal(reason, code)));
 
         // A repeat must not depend on the tracker, or on what the ticket says by now.
         const earlier = await storeCommand(replayCommand(context, request).then((receipt) => receipt ?? null));
         if (earlier) return earlier;
+        // An archived project is read-only, even for a refusal.
+        if (!(await isProjectActive(context))) throw new OperationProblem("unroutable");
+        if (!ready(context.projectId)) return decline("project_not_ready", "unroutable");
         const setup = await source(context);
         if (!setup) return decline("project_not_set_up", "unroutable");
         const { reader, project, setupDigest, shippedPacks } = setup;
@@ -146,6 +179,7 @@ export function intakeBindings({ db, servingBuild, source, passed }: Options): r
           }
           return decline(chosen.error);
         }
+        if (chosen.value.definition.typeId === "research" && !researchAvailable) return decline("result_unavailable");
         const release = await readRuntimeRelease(context);
         if (
           !release ||
@@ -159,7 +193,7 @@ export function intakeBindings({ db, servingBuild, source, passed }: Options): r
         )
           return decline(WORK_TYPE_RELEASE_MISMATCH);
         const trackerVersion = await readTrackerVersion(context);
-        const ticket = await readTicket(reader, project, ticketRef);
+        const ticket = await readTicket(reader, project, ticketRef, chosen.value.definition.typeId);
         if (!ticket.ok) {
           if (NO_ANSWER.includes(ticket.error)) throw new OperationProblem("POLICY_STORE_UNAVAILABLE");
           return decline(ticket.error);
@@ -168,7 +202,7 @@ export function intakeBindings({ db, servingBuild, source, passed }: Options): r
           return decline("ticket_changed", "stale_revision");
         const { connectorInstanceId, id, identifier, objective, title, teamId, stateId } = ticket.value;
         const selectedType = chosen.value.definition.typeId;
-        return storeCommand(
+        return store(
           submitIntake(
             context,
             request,
@@ -193,6 +227,7 @@ export function intakeBindings({ db, servingBuild, source, passed }: Options): r
                 : start;
             },
             (reason) => refusal(reason, reason === "ticket_changed" ? "stale_revision" : "invalid_request"),
+            () => ready(context.projectId),
           ),
         );
       },

@@ -36,6 +36,7 @@ import type {
   StepReportPageInput,
   StopWork,
   SubmitApprovalDecision,
+  SubmitDirection,
   SubmitIntake,
   SubmitSteer,
   TicketQueueInput,
@@ -134,8 +135,10 @@ import { validateProjectSpend, validateSpendRollup } from "../generated/validato
 import {
   validateCancelWork,
   validatePauseWork,
+  validateResearchResult,
   validateResumeWork,
   validateStopWork,
+  validateSubmitDirection,
   validateSubmitSteer,
   validateWorkList,
   validateWorkListInput,
@@ -346,6 +349,51 @@ export function createClient(options: ClientOptions) {
         (result) => result.itemId === id,
         undefined,
         { schemaId: "urn:factory:work:WorkReview:1" },
+      );
+    },
+    async submitDirection(
+      id: string,
+      body: Command<SubmitDirection, "urn:factory:work:SubmitDirection:1">,
+      call?: CallOptions,
+    ) {
+      if (
+        !body ||
+        Object.keys(body).some(
+          (key) => !["commandId", "schemaId", "expectedRevision", "supersedesCommandId", "payload"].includes(key),
+        ) ||
+        body.schemaId !== "urn:factory:work:SubmitDirection:1" ||
+        !validateSubmitDirection(body.payload) ||
+        !validateCommandId(body.commandId) ||
+        (body.expectedRevision !== undefined && !validateId(body.expectedRevision)) ||
+        (body.supersedesCommandId !== undefined && !validateCommandId(body.supersedesCommandId)) ||
+        checkRules(body).length
+      )
+        throw new TypeError("Invalid request");
+
+      return request(
+        `/v1/projects/${segment(projectId)}/items/${segment(id)}/direction`,
+        "POST",
+        202,
+        validateCommandReceipt,
+        call,
+        (result) =>
+          result.commandId === body.commandId &&
+          result.originalSchemaId === body.schemaId &&
+          result.operationName === "SubmitDirection",
+        body,
+        { schemaId: "urn:factory:commands:CommandReceipt:1" },
+      );
+    },
+    async getResearchResult(id: string, call?: CallOptions) {
+      return request(
+        `/v1/projects/${segment(projectId)}/items/${segment(id)}/research`,
+        "GET",
+        200,
+        validateResearchResult,
+        call,
+        (result) => result.itemId === id,
+        undefined,
+        { schemaId: "urn:factory:work:ResearchResult:1" },
       );
     },
     async getResult(id: string, call?: CallOptions) {

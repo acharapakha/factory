@@ -1,4 +1,4 @@
-import { type SettingsSnapshot, validateSettingsSnapshot } from "@acharapakha/factory-contracts";
+import { type SettingsSnapshot, validateActorRef, validateSettingsSnapshot } from "@acharapakha/factory-contracts";
 import { lookupToken, type RunToken } from "./assemblies.ts";
 import { counter } from "./core.ts";
 import { declare } from "./declare.ts";
@@ -33,6 +33,45 @@ export const latestMachine = declare<[string], StoredLayer>(
   "select revision,layer_values,encode(layer_hash,'hex') as hash from public.machine_layers where machine_id=$1 order by revision desc limit 1",
   layer,
 );
+export const projectRevision = declare<[string, number], StoredLayer>(
+  "callback",
+  `select revision,layer_values,encode(layer_hash,'hex') as hash from public.settings_layers
+   where layer='project' and subject_id=$1 and revision=$2`,
+  layer,
+);
+export const machineRevision = declare<[string, number], StoredLayer>(
+  "callback",
+  `select revision,layer_values,encode(layer_hash,'hex') as hash from public.machine_layers
+   where machine_id=$1 and revision=$2`,
+  layer,
+);
+
+interface HistoryRow {
+  revision: number;
+  writer: string;
+  time: string;
+  value: unknown;
+  snapshots?: { before: string; after: string };
+}
+export const projectHistory = declare<[string, string], HistoryRow>(
+  "callback",
+  `select l.revision,l.writer,l.effective_from,l.layer_values -> $2::text as value,
+          c.old_snapshot_id,c.new_snapshot_id
+   from public.settings_layers l left join public.project_changes c
+     on c.project_id=l.project_id and c.operation='add_protected_path' and c.new_revision=l.revision
+   where l.layer='project' and l.subject_id=$1 order by l.revision desc`,
+  ({ revision, writer, effective_from: time, value, old_snapshot_id: before, new_snapshot_id: after }) => {
+    if (!validateActorRef(writer) || !(time instanceof Date)) throw new Error("Invalid settings history");
+    return {
+      revision: counter(revision),
+      writer: writer.actorId,
+      time: time.toISOString(),
+      value,
+      ...(typeof before === "string" && typeof after === "string" && { snapshots: { before, after } }),
+    };
+  },
+);
+
 export const insertLayer = declare<[string, string, string, number, Buffer, string, string, string], void>(
   "callback",
   "insert into public.settings_layers values ($1,$2,$3,$4,$5,$6,$7,$8)",

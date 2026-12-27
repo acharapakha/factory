@@ -1,4 +1,5 @@
 // Run with node --test scripts/runner-session.live.ts after building sandbox-base:local. It needs Docker.
+import "./runner-reproduction.live.ts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -13,7 +14,7 @@ import {
 } from "../apps/runner/src/bindings/runner.ts";
 import { openSessionHost } from "../apps/runner/src/bindings/session.ts";
 import { ACCOUNT, KEY, machine, PROJECT, runnerAnswers } from "../apps/runner/tests/machine.ts";
-import { fsArtifactStore } from "../packages/connectors/artifacts-fs/src/index.ts";
+import { fsArtifactStore, nodeArtifactFileSystem } from "../packages/connectors/artifacts-fs/src/index.ts";
 import { claudeRuntime } from "../packages/connectors/runtime-claude/src/index.ts";
 import { canonicalJson, digestBytes, type JsonValue } from "../packages/contracts/src/digest.ts";
 import {
@@ -47,16 +48,23 @@ async function run(
   {
     release,
     research = false,
+    report = false,
+    reproduce = false,
     version,
     programVersion,
     ...change
   }: Partial<HostQuestions> & {
     release?: string;
     research?: boolean;
+    report?: boolean;
+    reproduce?: boolean;
     version?: string;
     programVersion?: string;
   } = {},
 ) {
+  // Hooks run in the order they are added. The teardown writes to the folder that machine() removes, so it goes first.
+  let teardown = async () => {};
+  t.after(() => teardown());
   const { env, data, home } = machine(t, { says, research, ...(programVersion && { version: programVersion }) });
   writeFileSync(join(home, "account"), `claude: ${ACCOUNT}\ncodex: ${secondAccount}\n`);
   const program = env.FACTORY_CLAUDE_PROGRAM ?? "";
@@ -75,6 +83,11 @@ async function run(
   if (research) {
     writeFileSync(join(source, "notes"), "sample");
     git("add", "notes");
+    if (reproduce) {
+      mkdirSync(join(source, "tests"));
+      writeFileSync(join(source, "tests", "sum.mjs"), "export const total = a => a[0];");
+      git("add", "tests");
+    }
   }
   git("commit", "--quiet", "--allow-empty", "--message=initial");
 
@@ -93,7 +106,13 @@ async function run(
     sandboxImageDigest: image,
     skills: [],
     rules: "Use the tools.",
-    ...(research && { research: { kind: "brief" as const, itemId, traversalId: "traversal" } }),
+    ...(research && {
+      research: {
+        kind: reproduce ? ("test" as const) : report ? ("report" as const) : ("brief" as const),
+        itemId,
+        traversalId: "traversal",
+      },
+    }),
     workspace: { repository: "sample", baseRevision: git("rev-parse", "HEAD") },
   };
   const { adapterVersion, configDigest, cliVersion, cliDigest } = await claudeRuntime({
@@ -198,7 +217,7 @@ async function run(
   const launches = () => (existsSync(join(home, "launches")) ? readFileSync(join(home, "launches"), "utf8") : "");
   const ready = await calls["session.provision.v1"](receipt);
   if (!release && version === undefined) assert.equal(ready.variant, "ready", JSON.stringify(ready));
-  t.after(async () => {
+  teardown = async () => {
     const { runId } = fence;
     // The one that "crashed" lives on in this process. It only has to close its server.
     if (newest !== calls)
@@ -207,7 +226,7 @@ async function run(
       );
     await newest["session.teardown.v1"]({ projectId, assignmentId, runId, sessionId: "session", fence });
     assert.equal(docker("ps", "-aq", "--filter", `label=factory.instance=factory-${hostId}`), "");
-  });
+  };
   const host = join(data, projectId, "host");
   const list = (folder: string) => (existsSync(join(host, folder)) ? readdirSync(join(host, folder)) : []);
   /** Another start of the runner on the same machine. */
@@ -238,6 +257,82 @@ test("a research sandbox reads the pinned source on an internal network and seal
   assert.ok(kept.ok);
   assert.deepEqual(JSON.parse(Buffer.from(kept.value).toString()).body, body);
 });
+
+// The host must run the sealed bytes on the original commit after releasing the read-only agent.
+test("a sealed test yields an untrusted failure report only for its own traversal", async (t) => {
+  const path = "tests/sum.test.mjs";
+  const source =
+    'import { test } from "node:test"; import { total } from "./sum.mjs";\ntest("sum", t => t.assert.strictEqual(total([1, 2]), 3));';
+  const { calls, execution, host, hostId, projectId } = await run(t, JSON.stringify(JSON.stringify({ path, source })), {
+    research: true,
+    reproduce: true,
+  });
+  const result = await calls["session.runTurn.v1"](execution);
+  assert.equal(result.variant, "completed");
+  const { resultDigest } = JSON.parse(readFileSync(join(host, `${result.journalRef}.json`), "utf8"));
+  const {
+    fence,
+    logicalTurn: { assignmentId },
+  } = execution;
+  await calls["session.teardown.v1"]({ projectId, assignmentId, runId: fence.runId, sessionId: "session", fence });
+  const itemId = "item";
+  assert.ok(validateItemId(itemId) && validateDigest(resultDigest));
+  const request = { projectId, itemId, hostId, repository: "sample", traversalId: "traversal", resultDigest };
+  const reproduce = calls["session.reproduce.v1"];
+  assert.deepEqual((await reproduce({ ...request, traversalId: "old" })).outcome, {
+    variant: "refused",
+    reason: "invalid_test",
+  });
+  // An outage says nothing about the test. Retry the read before running untrusted code.
+  const failRead = async () => {
+    throw new Error("temporary");
+  };
+  const outage = t.mock.method(nodeArtifactFileSystem, "open", failRead);
+  assert.deepEqual((await reproduce(request)).outcome, { variant: "refused", reason: "unavailable" });
+  outage.mock.restore();
+  t.mock.method(nodeArtifactFileSystem, "open", failRead, { times: 1 });
+  const { outcome } = await reproduce(request);
+  assert.equal(outcome.variant, "red");
+  assert.deepEqual(
+    [outcome.path, outcome.name, outcome.line, outcome.testDigest],
+    [path, "sum", 2, digestBytes(Buffer.from(source))],
+  );
+});
+
+// The line must exist in the pinned file. A final newline does not add another line.
+for (const line of [1, 2])
+  test(`research report citing notes line ${line}`, async (t) => {
+    const body = {
+      findings: "Sample",
+      references: [{ path: "notes", line }],
+      unverified: "None",
+      recommendations: "Read notes",
+      followUps: "None",
+    };
+    const { calls, execution, files, host, projectId } = await run(t, JSON.stringify(JSON.stringify(body)), {
+      research: true,
+      report: true,
+    });
+    const turn = calls["session.runTurn.v1"](execution);
+    if (line === 2) {
+      await assert.rejects(turn, { type: "turn_lost" });
+      assert.match(
+        JSON.stringify(
+          readdirSync(host)
+            .filter((n) => n.endsWith(".json"))
+            .map((n) => readFileSync(join(host, n), "utf8")),
+        ),
+        /invalid_report/,
+      );
+      return;
+    }
+    const done = await turn;
+    assert.equal(done.variant, "completed");
+    const journal = JSON.parse(readFileSync(join(host, `${done.journalRef}.json`), "utf8"));
+    const file = await files.get(projectId, journal.resultDigest);
+    assert.ok(file.ok);
+    assert.deepEqual(JSON.parse(Buffer.from(file.value).toString()).body, body);
+  });
 
 // Why: the worker reads the change from the file store and the commit from the mirror, and nothing else tells it.
 test("a finished turn leaves its commit, its summary and its diff where the worker reads them", async (t) => {

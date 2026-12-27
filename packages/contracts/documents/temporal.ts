@@ -66,6 +66,7 @@ import type { BoundIntakeSignal } from "../generated/types/pipeline/BoundIntakeS
 import type { CheckInAdviceAcceptedSignal } from "../generated/types/pipeline/CheckInAdviceAcceptedSignal.ts";
 import type { CheckInAnsweredSignal } from "../generated/types/pipeline/CheckInAnsweredSignal.ts";
 import type { CheckInTurnClosedSignal } from "../generated/types/pipeline/CheckInTurnClosedSignal.ts";
+import type { DirectionReceived } from "../generated/types/pipeline/DirectionReceived.ts";
 import type { LinkedOutcomeSignal } from "../generated/types/pipeline/LinkedOutcomeSignal.ts";
 import type { MigrationRequiredSignal } from "../generated/types/pipeline/MigrationRequiredSignal.ts";
 import type { OperationDecision } from "../generated/types/pipeline/OperationDecision.ts";
@@ -164,6 +165,7 @@ import type { PrepareCommitRequest } from "../generated/types/session/PrepareCom
 import type { ProvisionDisposition } from "../generated/types/session/ProvisionDisposition.ts";
 import type { QuotaPollRequest } from "../generated/types/session/QuotaPollRequest.ts";
 import type { ReadTurnRequest } from "../generated/types/session/ReadTurnRequest.ts";
+import type { ReproductionRequest } from "../generated/types/session/ReproductionRequest.ts";
 import type { RunCommandSignal } from "../generated/types/session/RunCommandSignal.ts";
 import type { RunFence } from "../generated/types/session/RunFence.ts";
 import type { RunOutcome } from "../generated/types/session/RunOutcome.ts";
@@ -182,6 +184,7 @@ import type { TurnAbandonRequest } from "../generated/types/session/TurnAbandonR
 import type { TurnExecution } from "../generated/types/session/TurnExecution.ts";
 import type { TurnExecutionResult } from "../generated/types/session/TurnExecutionResult.ts";
 import type { TurnReservationRequest } from "../generated/types/session/TurnReservationRequest.ts";
+import type { UntrustedReproduction } from "../generated/types/session/UntrustedReproduction.ts";
 import type { WorkerStatus } from "../generated/types/session/WorkerStatus.ts";
 import type { WorkerStatusRequest } from "../generated/types/session/WorkerStatusRequest.ts";
 import type { ItemExtensionReceipt } from "../generated/types/settings/ItemExtensionReceipt.ts";
@@ -292,6 +295,7 @@ export const activityNames = [
   "session.readTurn.v1",
   "session.recordAssembly.v1",
   "session.recordTransition.v1",
+  "session.reproduce.v1",
   "session.reserveTurn.v1",
   "session.runTurn.v1",
   "session.teardown.v1",
@@ -468,6 +472,7 @@ export const activities = {
     name: "session.recordTransition.v1",
     execution: "control",
   } as const,
+  "session.reproduce.v1": { kind: "activity", name: "session.reproduce.v1", execution: "host" } as const,
   "session.reserveTurn.v1": { kind: "activity", name: "session.reserveTurn.v1", execution: "control" } as const,
   "session.runTurn.v1": { kind: "activity", name: "session.runTurn.v1", execution: "host" } as const,
   "session.teardown.v1": { kind: "activity", name: "session.teardown.v1", execution: "host" } as const,
@@ -569,6 +574,7 @@ export interface AllActivities {
   readonly "session.readTurn.v1": (input: ReadTurnRequest) => Promise<CommittedTurn>;
   readonly "session.recordAssembly.v1": (input: AssemblyRequest) => Promise<AssemblyReceipt | AssemblyRefusal>;
   readonly "session.recordTransition.v1": (input: RunTransitionRequest) => Promise<RunTransitionReceipt>;
+  readonly "session.reproduce.v1": (input: ReproductionRequest) => Promise<UntrustedReproduction>;
   readonly "session.reserveTurn.v1": (input: TurnReservationRequest) => Promise<LogicalTurn>;
   readonly "session.runTurn.v1": (input: TurnExecution) => Promise<TurnExecutionResult>;
   readonly "session.teardown.v1": (input: TeardownRequest) => Promise<TeardownResult>;
@@ -617,6 +623,7 @@ export const signalNames = [
   "pipeline.checkInAnswered.v1",
   "pipeline.checkInDue.v1",
   "pipeline.checkInTurnClosed.v1",
+  "pipeline.directionReceived.v1",
   "pipeline.humanStepClosed.v1",
   "pipeline.humanStepRequested.v1",
   "pipeline.intakeReceived.v1",
@@ -663,6 +670,7 @@ export interface AllSignals {
   readonly "pipeline.checkInAnswered.v1": CheckInAnsweredSignal;
   readonly "pipeline.checkInDue.v1": CheckInOccurrence;
   readonly "pipeline.checkInTurnClosed.v1": CheckInTurnClosedSignal;
+  readonly "pipeline.directionReceived.v1": DirectionReceived;
   readonly "pipeline.humanStepClosed.v1": HumanStepClosedSignal;
   readonly "pipeline.humanStepRequested.v1": HumanStepRequestedSignal;
   readonly "pipeline.intakeReceived.v1": BoundIntakeSignal;
@@ -724,6 +732,10 @@ export const signals = {
   "pipeline.checkInTurnClosed.v1": { kind: "signal", name: "pipeline.checkInTurnClosed.v1" } as SignalDefinition<
     "pipeline.checkInTurnClosed.v1",
     CheckInTurnClosedSignal
+  >,
+  "pipeline.directionReceived.v1": { kind: "signal", name: "pipeline.directionReceived.v1" } as SignalDefinition<
+    "pipeline.directionReceived.v1",
+    DirectionReceived
   >,
   "pipeline.humanStepClosed.v1": { kind: "signal", name: "pipeline.humanStepClosed.v1" } as SignalDefinition<
     "pipeline.humanStepClosed.v1",

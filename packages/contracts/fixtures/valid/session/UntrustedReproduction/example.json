@@ -1,0 +1,9 @@
+{
+  "value": {
+    "resultDigest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "outcome": {
+      "variant": "refused",
+      "reason": "already_passes"
+    }
+  }
+}

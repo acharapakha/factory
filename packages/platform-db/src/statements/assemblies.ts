@@ -65,8 +65,8 @@ export const launchOf = declare<Execution, C.LaunchContent>(
   },
 );
 /** Choose the newest run before checking its state or turns. A replacement must hide its predecessor immediately. */
-export const researchBrief = declare<
-  [string],
+export const researchResult = declare<
+  [string, string | null],
   {
     artifactId: string;
     runId: C.RunId;
@@ -81,7 +81,7 @@ export const researchBrief = declare<
    from (
      select r.project_id, r.run_id, r.traversal_id
      from public.items_projection i join public.runs r using(project_id,item_id)
-     where i.item_id=$1 and r.traversal_id=i.route->-1->>'traversalId'
+     where i.item_id=$1 and r.traversal_id=coalesce($2,i.route->-1->>'traversalId')
      order by public.run_began_at(r.run_id) desc, r.run_id desc limit 1
    ) r join public.run_fences f using(project_id,run_id)
    join public.turns t using(project_id,run_id)
@@ -222,4 +222,19 @@ export const summary = declare<[string, string], C.ChangeSummary>(
     if (!C.validateChangeSummary(r.body)) throw new Error("Invalid saved summary");
     return r.body;
   },
+);
+
+export const direction = declare<[string], C.SubmitDirection & { commandKey: string }>(
+  "callback",
+  "select traversal_id,result_digest,choice,command_key from public.research_directions where item_id=$1",
+  ({ traversal_id: traversalId, result_digest: resultDigest, choice, command_key: commandKey }) => {
+    const saved = { traversalId, resultDigest, choice };
+    if (!C.validateSubmitDirection(saved) || !C.validateId(commandKey)) throw new Error("Invalid direction");
+    return { ...saved, commandKey };
+  },
+);
+export const saveDirection = declare<[string, string, string, string, string, string], void>(
+  "callback",
+  "insert into public.research_directions values ($1,$2,$3,$4,$5,$6)",
+  () => {},
 );

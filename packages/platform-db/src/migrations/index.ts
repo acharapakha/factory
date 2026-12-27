@@ -13,11 +13,14 @@ import { intakes } from "./intakes.ts";
 import { items } from "./items.ts";
 import { lastRecorded } from "./last-recorded.ts";
 import { platform } from "./platform.ts";
+import { projectChanges } from "./project-changes.ts";
 import { projects } from "./projects.ts";
 import { quota } from "./quota.ts";
 import { relay } from "./relay.ts";
 import { releases } from "./releases.ts";
 import { remarks } from "./remarks.ts";
+import { reproductions } from "./reproductions.ts";
+import { research } from "./research.ts";
 import { runEnd } from "./run-end.ts";
 import { evidenceInputs, runEvidence } from "./run-evidence.ts";
 import { runOrder } from "./run-order.ts";
@@ -65,5 +68,8 @@ export const migrations: readonly Expansion[] = [
   humanSteps,
   stepReports,
   turnMeter,
+  research,
+  reproductions,
+  projectChanges,
   evidenceInputs,
 ];

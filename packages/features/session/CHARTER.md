@@ -109,6 +109,7 @@ host_activities:
     - session.probe.v1
     - session.provision.v1
     - session.readJournal.v1
+    - session.reproduce.v1
     - session.runTurn.v1
     - session.teardown.v1
     - session.workerStatus.v1
@@ -123,6 +124,7 @@ host_activities:
       ports/code-host,
       ports/container-runtime,
       ports/secret-store,
+      ports/test-runner,
       ports/worker-runtime,
       ports/workspace,
     ]
@@ -202,7 +204,7 @@ Known limits:
 
 The session host can check both without a token. A tool outside `servedTools`, a skill the release lacks, a revoked release and an unknown model profile give a stored refusal. A stage of the validator reviews the finished change that `reviewed(itemId, traversalId)` names, and fails when there is none. Its launch content has `review`, its workspace is the commit under review, its rules ask for one JSON object as the last message, and it gets no tool of the factory. Through one it could read what the writer said about its own work. A later attempt that resumes the session gets the first assembly. `packs.digests` holds the archive digest of every loaded pack. Another digest than the pinned release has fails and names both.
 
-A researcher in the brief stage runs in code mode on the original revision. The host gives it a read-only clone, `read_file` and `search`, with no proxy or factory tools. It discards the raw transcript and accepts only a valid brief after the last tool call. Both the message and the bound artifact must fit in 64 KiB. A withheld brief ends the run immediately with `brief_withheld`. After clean exact and pattern scans the host calls `keepArtifact` and seals `resultDigest` separately from a review. Control checks the bytes from `files.readResult(digest)` before commit. A missing file follows the same retry limit as a review and ends with `result_not_found`.
+A researcher in either research stage runs in code mode on the original revision. The host gives it a read-only clone, `read_file` and `search`, with no proxy or factory tools. It discards the raw transcript and accepts only a valid brief or report after the last tool call. Both the message and the bound artifact must fit in 64 KiB. The host checks cited lines in regular files at the pinned revision. Withholding ends the run immediately with `brief_withheld` or `report_withheld`. After clean exact and pattern scans the host calls `keepArtifact` and seals `resultDigest` separately from a review. Control checks the bytes from `files.readResult(digest)` before commit. A missing file follows the same retry limit as a review and ends with `result_not_found`.
 
 ### Project spend
 
@@ -220,6 +222,8 @@ A session host has no database. `./api` exports `hostStore({ db, principal, proj
 - A turn with bound messages gives `invalid_request` for `original`, because messages can't be delivered yet.
 
 ### Host activities
+
+The read-only researcher can also return a triage finding or a single test for the unreleased bug route. `session.reproduce.v1` runs the sealed test on the original revision. The result is a report from untrusted code and cannot authorize shipping.
 
 `await createSessionHost(options)` opens one worker slot shared by all profiles of a project. A second run cannot take that slot until the first session ends. Pass its `activities` to `registerActivities`. Use a dedicated private root on persistent local storage, outside every container mount. One host owns each root. Hosts in one runner can share a proxy settings file. Only that process may write it. Each successful update also removes credentials whose revocation failed. After ten seconds without a result the runner reports `proxy_writer_stopped` and refuses all further updates to that file. Each refused update repeats the advice. Check the disk, then stop the factory and start it again with the same projects so the runner can recover their cleanup plans. Supply the same data root to the workspace and container connectors.
 

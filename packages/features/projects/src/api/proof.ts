@@ -1,0 +1,88 @@
+import type { ClientPrincipal } from "@acharapakha/factory-contracts";
+import { digest, type JsonValue } from "@acharapakha/factory-contracts/digest";
+import { err, type Instant, ok, type Result } from "@acharapakha/factory-contracts/kernel";
+import {
+  issueChallenge,
+  type ProjectChange,
+  projectChangeId,
+  projectChangeSubject,
+  type StepUpState,
+  stepUpTransition,
+  verifiedProjectChange,
+} from "@acharapakha/factory-domain/policy";
+import type { ProjectContext } from "@acharapakha/factory-platform-db";
+import type { StepUp, StepUpError } from "@acharapakha/factory-ports/step-up";
+
+type Verified = Extract<StepUpState, { tag: "verified" }>;
+type Subject = NonNullable<ReturnType<typeof projectChangeSubject>>;
+
+interface ProofHost {
+  ownerScope(principal: ClientPrincipal, ref: string): Promise<ProjectContext | undefined>;
+  stepUp(owner: ProjectContext): Promise<
+    Pick<StepUp, "challenge" | "verify"> & {
+      /** Database time sampled by the connector in its last transaction. */
+      sampledAt(): number;
+    }
+  >;
+  readCode(preview: string): Promise<string>;
+}
+
+function subjectDigest(subject: Subject) {
+  const plain: JsonValue = JSON.parse(JSON.stringify(subject));
+  return digest(plain);
+}
+
+/** Rebuild the subject from the locked rows, the current login and the original request. */
+export function checkedProjectChange(change: ProjectChange, proof: StepUpState, now: Instant) {
+  const subject = projectChangeSubject(change);
+  if (!subject) return undefined;
+  const hash = subjectDigest(subject);
+  if (!verifiedProjectChange(subject.projectId, hash, proof, now)) return undefined;
+  return { subject, subjectDigest: hash };
+}
+
+function preview(subject: Subject) {
+  const { projectId, projectVersion, expectedRevision, commandId } = subject;
+  const action =
+    subject.operation === "archive"
+      ? `Archive ${projectId} permanently. Earlier tickets and changes stay readable.\nProject version ${projectVersion} → ${projectVersion + 1}`
+      : `Add ${JSON.stringify(subject.path)} to policy.protected_paths for ${projectId}. Existing protections stay. This cannot be undone.\nProject revision ${expectedRevision} → ${expectedRevision + 1}`;
+  return `${action}\nCommand ${commandId}\n`;
+}
+
+function instant(value: number): value is Instant {
+  return Number.isSafeInteger(value) && value >= 0;
+}
+
+/** One prompt, one challenge. The connector spends the code even if the later write rolls back. */
+export async function confirmProjectChange(
+  change: ProjectChange,
+  host: ProofHost,
+): Promise<Result<Verified, StepUpError["kind"] | "not_owner" | "invalid_change">> {
+  const subject = projectChangeSubject(change);
+  if (!subject) return err("invalid_change");
+  const { principal, projectId } = subject;
+  const aggregateDigest = subjectDigest(subject);
+  const owner = await host.ownerScope(principal, "_instance");
+  if (!owner || projectId === owner.projectId || !(await host.ownerScope(principal, projectId)))
+    return err("not_owner");
+
+  const connector = await host.stepUp(owner);
+  const approvalId = projectChangeId(projectId);
+  const challenge = await connector.challenge(approvalId, aggregateDigest, principal.sessionId);
+  if (!challenge.ok) return err(challenge.error.kind);
+  const issuedAt = connector.sampledAt();
+  if (!instant(issuedAt)) return err("unavailable");
+  const issued = issueChallenge({ challengeId: challenge.value, approvalId, aggregateDigest, issuedAt });
+  const code = await host.readCode(preview(subject));
+  if (!/^[0-9]{6}$/.test(code)) return err("invalid_input");
+  const answer = await connector.verify(challenge.value, code, aggregateDigest);
+  if (!answer.ok) return err(answer.error.kind);
+  const at = connector.sampledAt();
+  if (!instant(at)) return err("unavailable");
+  const result = stepUpTransition(issued, { type: "proof_received", proof: answer.value, at });
+  if (!result.ok) return err(result.error.rejected === "challenge_expired" ? "challenge_expired" : "invalid_input");
+  const { state } = result.value;
+  if (state.tag !== "verified" || !checkedProjectChange(change, state, at)) return err("invalid_change");
+  return ok(state);
+}

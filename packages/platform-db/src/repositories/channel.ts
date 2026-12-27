@@ -282,7 +282,7 @@ interface Checkpoint {
   summary?: C.ChangeSummary;
   /** What a review answered. It has to be about the change that its run was started for. */
   review?: C.ReviewAnswer;
-  research?: { brief: C.ResearchBrief; resultDigest: C.Digest };
+  research?: { result: C.ResearchBrief | C.ResearchReport | C.BugTriage | C.BugTest; resultDigest: C.Digest };
   labels: C.Labels;
   publication?: {
     pipelineId: string;
@@ -334,12 +334,15 @@ function validate(command: C.TurnCommit, data: Checkpoint) {
     invalid("A change summary belongs to every result with a commit, and to nothing else");
   if (data.review && (summary || c.turnOutcome !== "result")) invalid("Only a result without a commit can be a review");
   if (data.research) {
-    const { brief, resultDigest } = data.research;
+    const { result: brief, resultDigest } = data.research;
     if (
       data.review ||
       summary ||
       c.turnOutcome !== "result" ||
-      !C.validateResearchBrief(brief) ||
+      (!C.validateResearchBrief(brief) &&
+        !C.validateResearchReport(brief) &&
+        !C.validateBugTriage(brief) &&
+        !C.validateBugTest(brief)) ||
       brief.projectId !== c.logicalTurn.projectId ||
       brief.runId !== command.fence.runId ||
       digest(json(brief)) !== resultDigest
@@ -476,7 +479,7 @@ async function checkpoint(
     if (data.review && (!launch || !verifyReviewAnswer(launch, data.review)))
       invalid("The answer is not about the reviewed change");
     if (launch?.research || data.research) {
-      const brief = data.research?.brief;
+      const brief = data.research?.result;
       if (
         !brief ||
         !launch?.research ||
@@ -485,7 +488,7 @@ async function checkpoint(
         launch.research.traversalId !== brief.traversalId ||
         launch.workspace?.baseRevision !== brief.sourceRevision
       )
-        invalid("The brief does not match the research launch");
+        invalid("The result does not match the research launch");
       if (!(await tx.query(activeItem, brief.itemId, brief.traversalId)).length) superseded("STALE_TRAVERSAL");
     }
   }
@@ -603,14 +606,14 @@ export async function commitTurn(
     const cursor = await labelCursor();
     const artifacts: Artifact[] = [];
     if (data.research && !replay) {
-      const { brief, resultDigest } = data.research;
+      const { result: brief, resultDigest } = data.research;
       const { checkpointId, labels, committedAt } = disposition;
       const aggregate = { kind: "item", id: brief.itemId };
       artifacts.push({
         artifactId: checkpointId,
         digest: resultDigest,
         storageRef: resultDigest,
-        mediaKind: "research_brief",
+        mediaKind: `research_${brief.kind}`,
         size: Buffer.byteLength(canonicalJson(json(brief))),
         contexts: [
           { kind: "run", id: brief.runId },
@@ -623,7 +626,7 @@ export async function commitTurn(
         labelCursor: cursor,
         provenance: {
           provenanceId: checkpointId,
-          sourceKind: "research_brief",
+          sourceKind: `research_${brief.kind}`,
           sourceObjectId: brief.traversalId,
           sourceRevision: brief.sourceRevision,
           producer: { instanceId: repository(ctx).actor.instanceId, kind: "run", actorId: brief.runId },

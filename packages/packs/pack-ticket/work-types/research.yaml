@@ -1,0 +1,62 @@
+schemaVersion: 1
+description: Investigate a ticket on a read-only clone in the direction the owner chose.
+definition:
+  schemaVersion: 1
+  typeId: research
+  version: 0.1.0
+  initialStage: brief
+  stages:
+    - stageId: brief
+    - stageId: investigate
+  edges:
+    - edgeId: chosen
+      from: brief
+      onOutcome: passed
+      to: { variant: stage, stageId: investigate }
+    - edgeId: reported
+      from: investigate
+      onOutcome: passed
+      to: { variant: terminate, outcomeId: delivered }
+  requiredOutputs:
+    - { outputId: brief, stageId: brief }
+    - { outputId: report, stageId: investigate }
+  humanCheckpoints:
+    - { checkpointId: direction, stageId: brief }
+  permittedEffectClasses: []
+  completionPredicates:
+    - { variant: output_committed, outputId: brief }
+    - { variant: checkpoint_passed, checkpointId: direction }
+    - { variant: output_committed, outputId: report }
+  terminationOutcomes:
+    - { outcomeId: delivered, successful: true }
+  linkedAdmissionRules: []
+  lineageRules: { maximumDepth: 0 }
+  limits: { maxTransitions: 1 }
+verificationLevel: minimal
+humanInteraction: gated
+mergePolicy: forbidden
+defaultBudget:
+  softTokenBudget: 500000
+  warnPercent: [50, 100, 200]
+  maxDurationMs: 604800000
+workTypeSkills: []
+workTypeTools: []
+stageBindings:
+  - stageId: brief
+    primaryRole: researcher
+    allowedDetourRoles: []
+    parallelism: single
+    gates: []
+    hostedCiPolicy: none
+    skills: []
+    tools: []
+    permittedEffectClasses: []
+  - stageId: investigate
+    primaryRole: researcher
+    allowedDetourRoles: []
+    parallelism: single
+    gates: []
+    hostedCiPolicy: none
+    skills: []
+    tools: []
+    permittedEffectClasses: []

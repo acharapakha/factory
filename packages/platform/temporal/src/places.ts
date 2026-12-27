@@ -145,6 +145,7 @@ const ACTIVITIES: Readonly<Record<ActivityName, ContractPlaces>> = {
   "session.readTurn.v1": { ...runOnly, project: TURN },
   "session.recordAssembly.v1": { ...runOnly, project: PROJECT, run: FENCE },
   "session.recordTransition.v1": { ...runOnly, project: PROJECT, run: RUN, workflowId: "workflowId" },
+  "session.reproduce.v1": { ...itemOnly, project: PROJECT, item: ITEM },
   "session.reserveTurn.v1": {
     ...runOnly,
     project: ["projectId", "adoption.turn.projectId?"],
@@ -176,6 +177,7 @@ const SIGNALS: Readonly<Record<SignalName, ContractPlaces>> = {
   "pipeline.approvalResolved.v1": { ...itemOnly, project: PROJECT },
   "pipeline.checkInAdviceAccepted.v1": { ...itemOnly, project: PROJECT },
   "pipeline.checkInAnswered.v1": { ...itemOnly, project: PROJECT, item: ITEM },
+  "pipeline.directionReceived.v1": { ...itemOnly, project: PROJECT, item: ITEM },
   "pipeline.checkInDue.v1": { ...itemOnly, project: PROJECT, item: ITEM },
   "pipeline.checkInTurnClosed.v1": { ...itemOnly, project: TURN },
   "pipeline.humanStepClosed.v1": { ...itemOnly, project: PROJECT },

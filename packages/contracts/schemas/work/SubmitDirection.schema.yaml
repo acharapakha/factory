@@ -1,0 +1,11 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:work:SubmitDirection:1
+title: SubmitDirection
+description: Choose a numbered direction from the sealed brief at the expected item revision, or decline.
+type: object
+additionalProperties: false
+required: [traversalId, resultDigest, choice]
+properties:
+  traversalId: { $ref: "urn:factory:common:Id:1" }
+  resultDigest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: canonical }
+  choice: { type: string, enum: ["1", "2", "3", "4", "5", "6", decline] }
