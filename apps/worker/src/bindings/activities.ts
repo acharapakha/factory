@@ -164,12 +164,20 @@ export function controlActivities(options: ControlOptions): readonly Implemented
       packs: loaded,
       catalogue,
       servedTools: SERVED_TOOLS,
+      delegationRole: async (request) =>
+        request.delegation?.variant === "helper"
+          ? "helper"
+          : request.delegation?.variant === "alone"
+            ? "alone"
+            : "writer",
       snapshot,
       workspace: (scope) =>
         readTogether(context, async (read) => {
           const { repository, baseRevision } = (await read.intake(scope.itemId)) ?? {};
           if (!repository || !baseRevision) return undefined;
-          const start = await resolver.earlier(scope, read);
+          const start = scope.delegation
+            ? await read.runStart(scope.delegation.parentRunId)
+            : await resolver.earlier(scope, read);
           const continueFrom = await read.continuation(scope.runId);
           return { repository, baseRevision, ...(start && { start }), ...(continueFrom && { continueFrom }) };
         }),

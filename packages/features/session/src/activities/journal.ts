@@ -15,7 +15,7 @@ import {
   validateReviewAnswer,
   validateTurnExecution,
 } from "@acharapakha/factory-contracts";
-import { digest, type JsonValue, readStageResult } from "@acharapakha/factory-contracts/digest";
+import { digest, digestBytes, type JsonValue, readStageResult } from "@acharapakha/factory-contracts/digest";
 import { Context } from "@temporalio/activity";
 import { refuse } from "./failures.ts";
 
@@ -35,6 +35,7 @@ export interface Sealed {
   summaryDigest?: Digest;
   answerDigest?: Digest;
   resultDigest?: Digest;
+  reportDigest?: Digest;
 }
 
 /** The JSON form, without absent fields, as the host hashed it. */
@@ -89,6 +90,7 @@ export async function readSealed(files: JournalFiles, logicalTurn: LogicalTurn, 
   const summaryDigest = "summaryDigest" in file ? file.summaryDigest : undefined;
   const resultDigest = "resultDigest" in file ? file.resultDigest : undefined;
   const answerDigest = "answerDigest" in file ? file.answerDigest : undefined;
+  const reportDigest = "reportDigest" in file ? file.reportDigest : undefined;
   if (
     !validateJournalRef(record) ||
     !validateContract("urn:factory:session:JournalRef:1", record).ok ||
@@ -96,6 +98,7 @@ export async function readSealed(files: JournalFiles, logicalTurn: LogicalTurn, 
     (summaryDigest !== undefined && !validateDigest(summaryDigest)) ||
     (resultDigest !== undefined && !validateDigest(resultDigest)) ||
     (answerDigest !== undefined && !validateDigest(answerDigest)) ||
+    (reportDigest !== undefined && !validateDigest(reportDigest)) ||
     record.variant !== "found" ||
     record.phase !== "completed" ||
     record.result?.variant !== "completed"
@@ -115,7 +118,7 @@ export async function readSealed(files: JournalFiles, logicalTurn: LogicalTurn, 
     refuse("invalid_request", "The journal belongs to another turn");
   // Both digest fields name the seal itself, so the host hashes the record with both blank.
   const open = { ...record, digest: blank, result: { ...result, journalDigest: blank } };
-  const seal = digest(json({ execution, record: open, summaryDigest, answerDigest, resultDigest }));
+  const seal = digest(json({ execution, record: open, summaryDigest, answerDigest, resultDigest, reportDigest }));
   if (record.digest !== seal || result.journalDigest !== seal)
     refuse("IDEMPOTENCY_CONFLICT", "The journal differs from its seal");
   const shipped = result.turnOutcome === "result" && result.wipCommit !== undefined;
@@ -123,15 +126,32 @@ export async function readSealed(files: JournalFiles, logicalTurn: LogicalTurn, 
     refuse("invalid_request", "A change summary belongs to every result with a commit, and to nothing else");
   if (answerDigest && (summaryDigest || result.turnOutcome !== "result"))
     refuse("invalid_request", "Only the result of a run that changed nothing can be a review");
-  if (resultDigest && (summaryDigest || answerDigest || result.turnOutcome !== "result"))
+  if (resultDigest && (summaryDigest || answerDigest || reportDigest || result.turnOutcome !== "result"))
     refuse("invalid_request", "A brief requires a result without a change or review");
+  if (reportDigest && (answerDigest || resultDigest || result.turnOutcome !== "result"))
+    refuse("invalid_request", "A helper report requires a result without a review or research");
   return {
     record,
     completion: result,
     ...(resultDigest && { resultDigest }),
     ...(summaryDigest && { summaryDigest }),
     ...(answerDigest && { answerDigest }),
+    ...(reportDigest && { reportDigest }),
   };
+}
+
+export async function readReport(files: JournalFiles, { reportDigest }: Sealed) {
+  if (!reportDigest) return undefined;
+  const bytes = await awaited("result_not_found", () => files.readResult(reportDigest));
+  if (digestBytes(bytes) !== reportDigest) refuse("IDEMPOTENCY_CONFLICT", "The report differs from the sealed one");
+  let decoded: string;
+  try {
+    decoded = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    refuse("IDEMPOTENCY_CONFLICT", "The report is not valid UTF-8");
+  }
+  if (!decoded.isWellFormed() || decoded.includes("\0")) refuse("IDEMPOTENCY_CONFLICT", "The report is invalid");
+  return { digest: reportDigest, size: bytes.byteLength };
 }
 
 export async function readResearch(files: JournalFiles, { resultDigest }: Sealed) {

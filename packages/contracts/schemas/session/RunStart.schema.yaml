@@ -30,3 +30,29 @@ properties:
     properties:
       runId: { $ref: "urn:factory:common:RunId:1" }
       reason: { type: string, enum: [redirect, failover, revoke, resume] }
+  delegation:
+    description: >-
+      Identifies a run started for a published delegation in this traversal: a helper for one part,
+      a closing run after all parts ended, or a writer continuing alone after a refusal.
+    type: object
+    discriminator: { propertyName: variant }
+    oneOf:
+      - type: object
+        additionalProperties: false
+        required: [variant, parentRunId, partIndex]
+        properties:
+          variant: { const: helper }
+          parentRunId: { $ref: "urn:factory:common:RunId:1" }
+          partIndex: { type: integer, minimum: 0, maximum: 63 }
+      - type: object
+        additionalProperties: false
+        required: [variant, parentRunId]
+        properties:
+          variant: { const: closing }
+          parentRunId: { $ref: "urn:factory:common:RunId:1" }
+      - type: object
+        additionalProperties: false
+        required: [variant, parentRunId]
+        properties:
+          variant: { const: alone }
+          parentRunId: { $ref: "urn:factory:common:RunId:1" }

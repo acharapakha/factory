@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import fs from "node:fs/promises";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
-import type { ChangeSummary } from "@acharapakha/factory-contracts";
+import { type ChangeSummary, validateRunId } from "@acharapakha/factory-contracts";
 import { removeEndedMirrors } from "../src/activities/host/index.ts";
 import { execution, fixtureHost, hash, secondEmail } from "./host-fixture.ts";
 
@@ -285,4 +285,272 @@ test("a failed seal takes the mirror with it", async (t) => {
     readdirSync(f.root).filter((name) => name.endsWith(".git")),
     [],
   );
+});
+
+const parentRunId = "writer-run";
+assert.ok(validateRunId(parentRunId));
+
+/** Prepares a sealed commit P on top of base B so delegated runs can start from P. */
+async function prepareParentHead(t: TestContext) {
+  const f = fixtureHost(t);
+  mkdirSync(f.workspace);
+  git(f.workspace, "init", "--template=", "--initial-branch=work");
+  mkdirSync(join(f.workspace, "inside"), { recursive: true });
+  mkdirSync(join(f.workspace, "outside"), { recursive: true });
+  writeFileSync(join(f.workspace, "inside", "a.txt"), "base-in");
+  writeFileSync(join(f.workspace, "outside", "writer.txt"), "base-out");
+  git(f.workspace, "add", ".");
+  git(f.workspace, "commit", "-qm", "base");
+  const baseRevision = git(f.workspace, "rev-parse", "HEAD");
+  writeFileSync(join(f.workspace, "outside", "writer.txt"), "writer-change");
+  git(f.workspace, "add", ".");
+  git(f.workspace, "commit", "-qm", "writer part");
+  const parentHead = git(f.workspace, "rev-parse", "HEAD");
+  f.launch.writer = true;
+  f.launch.workspace = { repository: "repo", baseRevision };
+  f.state.head = parentHead;
+  let mirror = "";
+  f.options.stage = async (_id, _summary, _diff, path) => {
+    mirror = path;
+  };
+  const a = await f.open();
+  await a.ready();
+  await a.run(execution);
+  await a.end();
+  return { baseRevision, parentHead, mirror };
+}
+
+function delegatedHost(
+  t: TestContext,
+  { baseRevision, parentHead, mirror }: Awaited<ReturnType<typeof prepareParentHead>>,
+  delegation: NonNullable<ReturnType<typeof fixtureHost>["launch"]["delegation"]>,
+  mutate: (workspace: string) => void,
+) {
+  const f = fixtureHost(t);
+  const journalId = `journal-${"0".repeat(64)}`;
+  cpSync(mirror, join(f.root, `${journalId}.git`), { recursive: true });
+  f.launch.writer = true;
+  f.launch.delegation = delegation;
+  f.launch.workspace = {
+    repository: "repo",
+    baseRevision,
+    continueFrom: { headRevision: parentHead, journalId },
+  };
+  const { prepare } = f.options.workspace;
+  f.options.workspace.prepare = async (request) => {
+    assert.ok(request.repository);
+    mkdirSync(f.workspace);
+    git(f.workspace, "init", "--quiet", "--template=", "--initial-branch=work");
+    git(f.workspace, "fetch", "--quiet", "--", request.repository.path, request.repository.baseRevision);
+    git(f.workspace, "reset", "--quiet", "--hard", request.repository.baseRevision);
+    mutate(f.workspace);
+    f.state.head = git(f.workspace, "rev-parse", "HEAD");
+    return prepare(request);
+  };
+  return f;
+}
+
+// Why: a writer that splits work into parts may not have made a commit yet before handing off to helpers.
+test("a writer may end with a staged delegation request and no commit", async (t) => {
+  const f = fixtureHost(t);
+  mkdirSync(f.workspace);
+  git(f.workspace, "init", "--template=", "--initial-branch=work");
+  writeFileSync(join(f.workspace, "file"), "base");
+  git(f.workspace, "add", "file");
+  git(f.workspace, "commit", "-qm", "base");
+  const baseRevision = git(f.workspace, "rev-parse", "HEAD");
+  f.launch.writer = true;
+  f.launch.workspace = { repository: "repo", baseRevision };
+  f.state.head = baseRevision;
+  const staged = [{ logicalTurn: execution.logicalTurn, publicationSlot: 1 }];
+  f.options.facts = async () => ({ stagedRequests: staged, failureObservations: [] });
+  const a = await f.open();
+  await a.ready();
+  const result = await a.run(execution);
+  await a.end();
+  assert.equal(result.variant, "completed");
+  assert.equal(result.wipCommit, undefined);
+  assert.deepEqual(result.stagedRequests, staged);
+  assert.deepEqual(f.errors, []);
+  assert.deepEqual(
+    readdirSync(f.root).filter((name) => name.endsWith(".git")),
+    [],
+  );
+});
+
+// Why: a helper starts from the last accepted head with base B, checks only its own commits against its paths,
+// keeps a scanned report, and may finish report-only with no commit.
+test("a helper commits inside its paths with a report, or finishes report-only without a commit", async (t) => {
+  const parent = await prepareParentHead(t);
+  const delegation = {
+    variant: "helper" as const,
+    parentRunId,
+    partIndex: 0,
+    allowedPaths: ["inside/**"],
+  };
+
+  const committed = delegatedHost(t, parent, delegation, (ws) => {
+    writeFileSync(join(ws, "inside", "part.txt"), "helper-work");
+    git(ws, "add", ".");
+    git(ws, "commit", "-qm", "helper part");
+  });
+  committed.state.reply = "Implemented inside/part.txt";
+  let summary: ChangeSummary | undefined;
+  committed.options.stage = async (_id, s) => {
+    summary = s;
+  };
+  const h1 = await committed.open();
+  await h1.ready();
+  const r1 = await h1.run(execution);
+  await h1.end();
+  assert.equal(r1.variant, "completed");
+  assert.equal(r1.wipCommit, committed.state.head);
+  assert.equal(summary?.baseRevision, parent.baseRevision);
+  assert.deepEqual(summary?.files.map(({ path }) => path).sort(), ["inside/part.txt", "outside/writer.txt"]);
+  assert.deepEqual(committed.kept, ["Implemented inside/part.txt"]);
+  const journal1 = JSON.parse(readFileSync(join(committed.root, `${r1.journalRef}.json`), "utf8")) as {
+    reportDigest?: string;
+    summaryDigest?: string;
+  };
+  assert.equal(journal1.reportDigest, hash("Implemented inside/part.txt"));
+  assert.ok(journal1.summaryDigest);
+
+  const reportOnly = delegatedHost(t, parent, delegation, () => {});
+  reportOnly.state.reply = "Checked files, no edits needed";
+  const h2 = await reportOnly.open();
+  await h2.ready();
+  const r2 = await h2.run(execution);
+  await h2.end();
+  assert.equal(r2.variant, "completed");
+  assert.equal(r2.wipCommit, undefined);
+  assert.deepEqual(reportOnly.errors, []);
+  assert.deepEqual(reportOnly.kept, ["Checked files, no edits needed"]);
+  const journal2 = JSON.parse(readFileSync(join(reportOnly.root, `${r2.journalRef}.json`), "utf8")) as {
+    reportDigest?: string;
+    summaryDigest?: string;
+  };
+  assert.equal(journal2.reportDigest, hash("Checked files, no edits needed"));
+  assert.equal(journal2.summaryDigest, undefined);
+});
+
+// Why: only commits since the helper's start head inside its declared paths may be kept; deletions, renames,
+// symlink targets, intermediate edits and rewritten history are all refused with out_of_scope.
+for (const [label, mutate] of [
+  [
+    "edit outside paths",
+    (ws: string) => {
+      writeFileSync(join(ws, "outside", "extra.txt"), "nope");
+      git(ws, "add", ".");
+      git(ws, "commit", "-qm", "out");
+    },
+  ],
+  [
+    "deletion outside paths",
+    (ws: string) => {
+      rmSync(join(ws, "outside", "writer.txt"));
+      git(ws, "add", "-A");
+      git(ws, "commit", "-qm", "delete out");
+    },
+  ],
+  [
+    "rename outside paths",
+    (ws: string) => {
+      git(ws, "mv", "inside/a.txt", "outside/moved.txt");
+      git(ws, "commit", "-qm", "rename out");
+    },
+  ],
+  [
+    "symlink target outside paths",
+    (ws: string) => {
+      symlinkSync("../outside/writer.txt", join(ws, "inside", "escape"));
+      git(ws, "add", ".");
+      git(ws, "commit", "-qm", "link out");
+    },
+  ],
+  [
+    "intermediate edit outside paths later reverted",
+    (ws: string) => {
+      writeFileSync(join(ws, "outside", "temp.txt"), "temp");
+      git(ws, "add", ".");
+      git(ws, "commit", "-qm", "temp out");
+      rmSync(join(ws, "outside", "temp.txt"));
+      writeFileSync(join(ws, "inside", "ok.txt"), "ok");
+      git(ws, "add", "-A");
+      git(ws, "commit", "-qm", "clean up");
+    },
+  ],
+  [
+    "rewritten start head",
+    (ws: string) => {
+      writeFileSync(join(ws, "inside", "ok.txt"), "ok");
+      git(ws, "add", ".");
+      git(ws, "commit", "--amend", "-qm", "rewritten");
+    },
+  ],
+  [
+    "reset to base revision",
+    (ws: string) => {
+      git(ws, "reset", "--hard", "HEAD~1");
+    },
+  ],
+] as const) {
+  test(`helper seal refuses ${label} with out_of_scope and keeps nothing`, async (t) => {
+    const parent = await prepareParentHead(t);
+    const f = delegatedHost(
+      t,
+      parent,
+      { variant: "helper", parentRunId, partIndex: 0, allowedPaths: ["inside/**"] },
+      mutate,
+    );
+    const a = await f.open();
+    await a.ready();
+    await assert.rejects(a.run(execution), (error: { details?: { reason?: string }[] }) => {
+      assert.equal(error.details?.[0]?.reason, "out_of_scope");
+      return true;
+    });
+    assert.ok(!f.steps.includes("stage"));
+    assert.deepEqual(f.kept, []);
+    await a.end();
+  });
+}
+
+// Why: an exposed protected value stops the whole ticket even when a helper also wrote out of scope.
+test("protected value scan runs before helper scope refusal", async (t) => {
+  const parent = await prepareParentHead(t);
+  const f = delegatedHost(
+    t,
+    parent,
+    { variant: "helper", parentRunId, partIndex: 0, allowedPaths: ["inside/**"] },
+    (ws) => {
+      writeFileSync(join(ws, "outside", "leak.txt"), secondEmail);
+      git(ws, "add", ".");
+      git(ws, "commit", "-qm", "leak");
+    },
+  );
+  const a = await f.open();
+  await a.ready();
+  await assert.rejects(a.run(execution), (error: { details?: { reason?: string }[] }) => {
+    assert.equal(error.details?.[0]?.reason, "protected_value_shown");
+    return true;
+  });
+  await a.end();
+});
+
+// Why: the closing writer may adopt the last accepted helper head unchanged as the stage's single final change.
+test("a closing run adopts an unchanged in-pass head with its own mirror and summary", async (t) => {
+  const parent = await prepareParentHead(t);
+  const f = delegatedHost(t, parent, { variant: "closing", parentRunId }, () => {});
+  let saved: { summary: ChangeSummary; mirror: string } | undefined;
+  f.options.stage = async (_id, summary, _diff, mirror) => {
+    saved = { summary, mirror };
+  };
+  const a = await f.open();
+  await a.ready();
+  const result = await a.run(execution);
+  await a.end();
+  assert.equal(result.variant, "completed");
+  assert.equal(result.wipCommit, parent.parentHead);
+  assert.equal(saved?.summary.baseRevision, parent.baseRevision);
+  assert.equal(saved?.summary.headRevision, parent.parentHead);
+  assert.ok(saved && existsSync(saved.mirror));
 });
