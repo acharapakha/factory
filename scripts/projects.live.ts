@@ -188,9 +188,18 @@ test(
     assert.equal(statSync(join(at.home, "projects/docs.yaml")).mode & 0o777, 0o600);
     const now = programs(home);
     for (const [name, pid] of before) assert.equal(now.get(name), pid, `${name} was started again`);
-    const again = await tool.call("project_add", { repository: "octo/docs", team: "Documents", name: "other" });
-    assert.equal(again.isError, true, JSON.stringify(again.json));
-    assert.match(again.json.message, /already belongs to the project docs\./);
+    // Whatever words name the repository and the team, a request never takes over a project that exists.
+    const served = readFileSync(join(at.home, "projects/docs.yaml"), "utf8");
+    for (const asked of [
+      { repository: "octo/docs", team: "Documents" },
+      { repository: "Octo/Docs", team: "doc" },
+    ]) {
+      const again = await tool.call("project_add", { ...asked, name: "other" });
+      assert.equal(again.isError, true, JSON.stringify(again.json));
+      assert.match(again.json.message, /already belongs to the project docs\./);
+    }
+    assert.deepEqual(readdirSync(join(at.home, "projects")), ["docs.yaml"]);
+    assert.equal(readFileSync(join(at.home, "projects/docs.yaml"), "utf8"), served);
 
     // A file of the owner counts from the next start. Until then the chat can't see that project, so it isn't named.
     const own = join(at.home, "projects/private-plans.yaml");

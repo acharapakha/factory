@@ -104,14 +104,15 @@ function joined(
   return [...served.map((id) => ({ id, entry: holders.get(id) })), ...others];
 }
 
-const problemOf = (
-  { matches, subject, ...problem }: ProjectRequestProblem,
-  named: (project: string) => boolean,
-): NonNullable<Row["problem"]> => ({
-  ...problem,
-  ...(subject !== undefined && named(subject) && { subject }),
-  ...(matches && { matches: [...matches] }),
-});
+/** A refusal names another project only to a login that can open it. The name asked for is the caller's own word. */
+function problemOf(
+  { matches, subject, subjectId, ...problem }: ProjectRequestProblem,
+  name: string,
+  visible: readonly ProjectId[],
+): NonNullable<Row["problem"]> {
+  const named = problem.code === "name_in_use" ? name : subjectId && visible.includes(subjectId) ? subject : undefined;
+  return { ...problem, ...(named !== undefined && { subject: named }), ...(matches && { matches: [...matches] }) };
+}
 
 export function instanceProjects({
   owner,
@@ -204,9 +205,6 @@ export function instanceProjects({
     const { request, state } = entry;
     const current = stateOf(entry, publication);
     const { found, problem } = state ?? {};
-    // A refusal names another project only to a login that can open it. The name asked for is the caller's own word.
-    const named = (project: string) =>
-      project === request.name || visible.some((id) => publication.names[id] === project);
     return {
       name: request.name,
       repository: request.repository,
@@ -216,8 +214,9 @@ export function instanceProjects({
       ...(state && current !== "refused" && { projectId: state.projectId }),
       state: current,
       ...(state?.state === current && { since: state.since }),
-      ...(found && { found: { ...found, allowedHosts: [], skippedPaths: [...found.skippedPaths] } }),
-      ...(problem && state?.state === current && { problem: problemOf(problem, named) }),
+      // It holds the first project's protections, profile and account. A chat needs none of that to go on.
+      ...(found && !isChat(caller) && { found: { ...found, allowedHosts: [], skippedPaths: [...found.skippedPaths] } }),
+      ...(problem && state?.state === current && { problem: problemOf(problem, request.name, visible) }),
     };
   }
 

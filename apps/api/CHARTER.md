@@ -116,7 +116,7 @@ If a command crashes, first confirm that no login command is running. Then remov
 
 ### Projects of the installation
 
-`RequestProject` asks for one more project and `ListInstanceProjects` shows the projects and the requests. Both take the owner in person or a chat of the owner, and in both cases the owner must own the installation (`_instance`). Everybody else gets `access_denied`. A refusal because of another project names it only to a login that can open that project. `src/bindings/instance-projects.ts` holds these rules.
+`RequestProject` asks for one more project and `ListInstanceProjects` shows the projects and the requests. Both take the owner in person or a chat of the owner, and in both cases the owner must own the installation (`_instance`). Everybody else gets `access_denied`. A refusal because of another project names it only to a login that can open that project. What the lookup found is shown to the owner, not to a chat: it includes the first project's profile and the protected paths that were left out. `src/bindings/instance-projects.ts` holds these rules.
 
 The API creates no project. It checks the request, scans it for secrets and stores it in the private folder `FACTORY_PROJECT_REQUESTS`, an absolute path. The launcher carries it out. The answer comes after the request is on disk.
 
