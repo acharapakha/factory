@@ -38,6 +38,13 @@ export function compatible(projects: readonly LocalProject[]) {
     throw new Error("Set passthrough: false in every project when starting several projects.");
 }
 
+/** What a line of the runner says about the program checks of a project. New tickets need confirmed ones. */
+export function checkReport(line: string, projectId: string): "confirmed" | "closed" | "waiting" | undefined {
+  if (line.startsWith(`API confirmed program checks for ${projectId}: `)) return "confirmed";
+  if (line.startsWith(`No program checks remain for ${projectId}.`)) return "closed";
+  if (line.startsWith(`Waiting for the API to confirm program checks for ${projectId}.`)) return "waiting";
+}
+
 /** Plan each stage from what actually started. The API can still answer the owner when no agent can work. */
 export function launch(
   home: string,
@@ -134,9 +141,10 @@ export function launch(
             name: name(role, p),
             ...(role === "runner" && {
               onLine(line: string) {
-                if (line.startsWith(`API confirmed program checks for ${p.projectId}: `)) confirmed.add(p.projectId);
-                else if (line.startsWith(`No program checks remain for ${p.projectId}.`)) confirmed.delete(p.projectId);
-                else if (!line.startsWith(`Waiting for the API to confirm program checks for ${p.projectId}.`)) return;
+                const said = checkReport(line, p.projectId);
+                if (!said) return;
+                if (said === "confirmed") confirmed.add(p.projectId);
+                else if (said === "closed") confirmed.delete(p.projectId);
                 reported.add(p.projectId);
                 reportsChanged?.();
               },
