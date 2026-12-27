@@ -4728,7 +4728,13 @@ function completion(c: TurnCommit) {
 
 test("turn timing uses the full stored lineage and keeps conflicts incomplete", async (t) => {
   const { ctx, owner, base, reserve, bump } = await setupRun(t, "timed-turn");
-  const logicalTurn = await reserve("first");
+  const committed = await reserve("committed");
+  const { batch, command } = turnInput(committed, base.fence);
+  await session.bindBatch(ctx, commandForBatch(command), batch, channelRules, digest("objective"));
+  await session.commitTurn(ctx, command, completion(command), channelRules);
+  const abandoned = await reserve("abandoned");
+  await session.abandonTurn(ctx, { logicalTurn: abandoned, fence: base.fence, event: "stop_or_cancel" }, runRules);
+  const logicalTurn = await reserve("open");
   const sample = {
     logicalTurn,
     fence: base.fence,
@@ -4766,10 +4772,24 @@ test("turn timing uses the full stored lineage and keeps conflicts incomplete", 
   await record({ ...sample, toolMs: 11 });
   await record();
   assert.deepEqual(await stored(), [{ ...first, incomplete: true }]);
+
+  await record({ ...sample, logicalTurn: committed, endMs: 99, toolMs: 0 });
+  await record({ ...sample, logicalTurn: abandoned, toolMs: 26 });
+  const app = await login("factory_app");
+  t.after(() => app.end());
+  const read = "select end_ms,tool_ms,incomplete from public.turn_timing where run_id=$1 order by logical_turn_seq";
+  await app.query(`set app.project_id='${p1}'`);
+  assert.deepEqual((await app.query(read, [base.fence.runId])).rows, [
+    { end_ms: "99", tool_ms: "0", incomplete: true },
+    { end_ms: "125", tool_ms: "26", incomplete: true },
+    { end_ms: "125", tool_ms: "10", incomplete: true },
+  ]);
+  await app.query(`set app.project_id='${p2}'`);
+  assert.equal((await app.query(read, [base.fence.runId])).rowCount, 0);
 });
 
 test("work intervals are project scoped and key ship polls without their outcome", async (t) => {
-  const { ctx, owner, request } = await setupRun(t, "timed-work");
+  const { ctx, owner, request, reserve, bump } = await setupRun(t, "timed-work");
   const { projectId, itemId, traversalId } = request;
   const sample = {
     projectId,
@@ -4847,6 +4867,50 @@ test("work intervals are project scoped and key ship polls without their outcome
     (await owner.query("select from public.work_intervals where run_id=$1 and kind='slot'", [runId])).rowCount,
     2,
   );
+
+  const missing = "missing-timed-item";
+  assert.ok(validateItemId(missing));
+  await assert.rejects(
+    session.recordWorkInterval(ctx, { ...sample, itemId: missing }),
+    (error) => error instanceof StorageRefusal && error.code === "invalid_request",
+  );
+  const superseded = (error: unknown) => error instanceof StorageRefusal && error.code === "attempt_superseded";
+  await assert.rejects(session.recordWorkInterval(ctx, { ...slot, fence: aFence({ runId: "unknown" }) }), superseded);
+  const preparation = { ...slot, kind: "preparation", fence: request.fence } as const;
+  const { logicalTurnSeq } = await reserve("executed");
+  const turn = { ...preparation, kind: "run_turn", logicalTurnSeq } as const;
+  const other = await setupRun(t, "other-work");
+  await assert.rejects(
+    session.recordWorkInterval(ctx, { ...slot, fence: request.fence, traversalId: "other" }),
+    superseded,
+  );
+  await assert.rejects(session.recordWorkInterval(ctx, { ...preparation, itemId: other.request.itemId }), superseded);
+  await assert.rejects(session.recordWorkInterval(ctx, { ...turn, fence }), superseded);
+  await assert.rejects(session.recordWorkInterval(ctx, { ...turn, logicalTurnSeq: logicalTurnSeq + 1 }), superseded);
+  await assert.rejects(session.recordWorkInterval(ctx, { ...turn, fence: await bump("later") }), superseded);
+  await session.recordWorkInterval(ctx, preparation);
+  await session.recordWorkInterval(ctx, turn);
+  await session.recordWorkInterval(ctx, { ...sample, kind: "approval" });
+  assert.deepEqual(
+    (await stored())
+      .filter((row) => row.poll === null && row.kind !== "slot")
+      .map((row) => row.kind)
+      .sort(),
+    ["approval", "preparation", "run_turn"],
+  );
+
+  for (const [kind, change] of [
+    ["slot", "generation=null"],
+    ["preparation", "request_id='extra'"],
+    ["run_turn", "logical_turn_seq=-1"],
+    ["approval", "operation_key=null"],
+    ["ci_pending", "poll=-1"],
+  ]) {
+    await assert.rejects(
+      owner.query(`update public.work_intervals set ${change} where item_id=$1 and kind=$2`, [itemId, kind]),
+      { code: "23514" },
+    );
+  }
 });
 
 // The first fence grants no launch authority. Every immutable selector and the active traversal must agree.
@@ -5274,6 +5338,19 @@ test("a sealed checkpoint survives attempt replacement without a second launch",
     /invalid_request: completion journal/,
   );
   assert.deepEqual(await session.reserveTurn(ctx, take, runRules, journal), turn);
+  await assert.rejects(
+    session.recordWorkInterval(ctx, {
+      projectId: p1,
+      itemId: request.itemId,
+      traversalId: request.traversalId,
+      kind: "run_turn",
+      fence: second,
+      logicalTurnSeq: turn.logicalTurnSeq,
+      startMs: 100,
+      endMs: 120,
+    }),
+    /attempt_superseded/,
+  );
   await assert.rejects(
     session.recordTurnTiming(ctx, {
       logicalTurn: turn,

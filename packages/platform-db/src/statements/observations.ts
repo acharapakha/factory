@@ -28,6 +28,24 @@ export const saveTurnTiming = declare<
   () => {},
 );
 
+export const intervalItem = declare<[string], boolean>(
+  "callback",
+  "select from public.items_projection where item_id=$1",
+  () => true,
+);
+
+/** Before assembly an attempt exists but has no assignment or item yet. */
+export const intervalAttempt = declare<[string, number, string, string, string], string | null>(
+  "callback",
+  `select r.assignment_id from public.attempts a left join public.runs r using(project_id,run_id)
+ where (a.run_id,a.generation,a.attempt_id)=($1,$2,$3)
+ and (r.run_id is null or (r.item_id,r.traversal_id)=($4,$5))`,
+  ({ assignment_id }) => {
+    if (assignment_id !== null && typeof assignment_id !== "string") throw new Error("Invalid stored assignment");
+    return assignment_id;
+  },
+);
+
 export type IntervalIdentity = [
   runId: string | null,
   generation: number | null,

@@ -123,10 +123,21 @@ export async function recordWorkInterval(ctx: ProjectContext, observation: WorkI
   )
     invalid("work interval");
   const identity = intervalIdentity(observation);
+  const attempt =
+    kind === "slot" || kind === "preparation" || kind === "run_turn" ? execution(observation.fence) : undefined;
+  const turn =
+    kind === "run_turn" ? ([observation.logicalTurnSeq, JSON.stringify(observation.fence)] as const) : undefined;
   // The outcome of a poll may conflict, but the poll's identity is the same.
   const observationKey = bytes(digest([itemId, traversalId, ...identity]));
-  await repository(ctx).run((tx) =>
-    tx.query(
+  await repository(ctx).run(async (tx) => {
+    if (!(await tx.query(sql.intervalItem, itemId))[0]) invalid("work interval");
+    if (attempt) {
+      const [assignment] = await tx.query(sql.intervalAttempt, ...attempt, itemId, traversalId);
+      if (assignment === undefined) superseded();
+      if (turn && (!assignment || !(await tx.query(sql.executedTurn, attempt[0], assignment, ...turn))[0]))
+        superseded();
+    }
+    await tx.query(
       sql.saveWorkInterval,
       projectId,
       observationKey,
@@ -137,6 +148,6 @@ export async function recordWorkInterval(ctx: ProjectContext, observation: WorkI
       endMs,
       endMs < startMs,
       ...identity,
-    ),
-  );
+    );
+  });
 }
