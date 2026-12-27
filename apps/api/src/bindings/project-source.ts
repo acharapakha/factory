@@ -54,15 +54,14 @@ export function linearTracker(env: NodeJS.ProcessEnv): OpenTracker {
 
 /** Finds what a start needs to know of its project in what the setup stored. */
 export async function projectSource(tracker: OpenTracker) {
-  const { workTypes } = await loadPacks();
+  const { workTypes, shippedPacks } = await loadPacks();
   const readers = new Map<string, { digest: string; reader: TicketReader }>();
   return async (context: ProjectContext): Promise<(IntakeSource & { reader: TicketReader }) | undefined> => {
     const stored = await readProjectSetup(context);
     if (!stored?.snapshot) return undefined;
     const { provider, profileId, workType: typeId, allowedTeamIds, configuration } = stored.setup;
-    const workType = workTypes.find(({ definition }) => definition.typeId === typeId);
     const connector = configuration.connectors.find(({ port }) => port === "work-source");
-    if (!workType || !connector) return undefined;
+    if (!connector) return undefined;
     const { connectorInstanceId } = connector;
     // One reader for each project, because it waits for its own processes. Another file can allow other teams.
     const { digest } = stored;
@@ -72,7 +71,8 @@ export async function projectSource(tracker: OpenTracker) {
     readers.set(context.projectId, { digest, reader });
     return {
       reader,
-      workType,
+      workTypes,
+      shippedPacks,
       setupDigest: digest,
       project: {
         projectId: context.projectId,
@@ -82,7 +82,7 @@ export async function projectSource(tracker: OpenTracker) {
         profileId,
         workType: typeId,
         values: { "item.history_soft_limit": stored.snapshot.values["item.history_soft_limit"] },
-        // The project has one work type and its owner starts each ticket, so there is nothing to guess or to wait for.
+        // The owner chooses the work type at the start, so there is nothing to guess or to wait for.
         riskRef: "not-assessed",
         observeWindowMs: 0,
         confidenceThreshold: 1,

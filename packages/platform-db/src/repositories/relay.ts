@@ -76,12 +76,16 @@ async function deliver(
   const update = contract === "urn:factory:pipeline:OwnerCommand:1";
   if (receiptKey !== null && receiptKey !== dedupeKey) return invalid;
   if (update && (!validateOwnerCommand(payload) || payload.commandKey !== dedupeKey)) return invalid;
-  // A process can die before recording even an uncertain answer.
-  const prior = attempt > 1 || row.ended ? await targets.check(structuredClone(intent), limit) : "absent";
+  // Check Temporal read-only even before the first send. A failed read leaves proof that nothing was sent.
+  if (row.neverSent && row.age >= maxAgeSeconds) return "retry_exhausted";
+  const prior =
+    row.neverSent || attempt > 1 || row.ended ? await targets.check(structuredClone(intent), limit) : "absent";
   if (limit.signal.aborted) return "uncertain";
   // A completed item can still have an open workflow settling its last handlers.
   if (row.ended) return prior === "duplicate" ? prior : "target_rejected";
   if (prior === "absent" && row.age >= maxAgeSeconds) return "retry_exhausted";
+  // The timeout can win while dispatch is still in flight. Drop the proof before calling it.
+  if (prior === "absent") row.neverSent = false;
   const result = prior === "absent" ? await targets.dispatch(intent, limit) : prior;
   if (typeof result === "object")
     return update &&
@@ -196,7 +200,7 @@ export async function relayOnce(
     tx.query(sql.claim, ctx.projectId, leaseMs, kind === "dispatch" ? 1 : kind === "wake" ? 2 : null),
   );
   if (!row) return null;
-  const { id, attempt, nonce, receiptKey, intent, age } = row;
+  const { id, attempt, nonce, receiptKey, intent, age, neverSent: noEarlierSend } = row;
   const controller = new AbortController();
   const duration = Math.ceil(leaseMs * 0.8);
   const limit = { signal: controller.signal, deadline: Date.now() + duration };
@@ -223,7 +227,12 @@ export async function relayOnce(
     const code = failure ?? (typeof result === "string" && (state === "dead" || state === "pending") ? result : null);
     const outcome =
       typeof result === "object" ? result.variant : state === "pending" || state === "published" ? null : result;
-    return { result, state, failure, code, outcome };
+    // A refusal rules out this send alone. A timeout or lost reply rules out nothing.
+    const refused = state === "dead" && result !== "retry_exhausted";
+    const undelivered = row.neverSent || (noEarlierSend && refused);
+    // A dead first claim already proves non-delivery. Keep its specific refusal.
+    const mark = undelivered && (state === "pending" || (state === "dead" && attempt > 1));
+    return { result, state, failure, code, outcome: mark ? "never_sent" : outcome };
   };
   const complete = (answer: Result | Lost) =>
     run(async (tx) => {

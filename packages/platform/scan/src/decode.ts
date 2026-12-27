@@ -19,7 +19,7 @@ export interface View {
   readonly depth: number;
   /** The encoding of the outermost layer: the one found in the input itself. */
   readonly layer: Layer;
-  /** How many segments are printable (90% printable ASCII): only these are decoded again. */
+  /** How many segments have at least 90% printable UTF-8 bytes: only these are decoded again. */
   readonly printableSegments: number;
   /** Whether `length` characters from `index` lie inside one segment (a match never spans two). */
   within(index: number, length: number): boolean;
@@ -291,11 +291,37 @@ function isUrlChar(code: number): boolean {
 }
 
 function isPrintable(text: string): boolean {
-  if (text.length === 0) return false;
-  let printable = 0;
-  for (let i = 0; i < text.length; i += 1) {
-    const code = text.charCodeAt(i);
-    if ((code >= 0x20 && code <= 0x7e) || code === 0x09 || code === 0x0a || code === 0x0d) printable += 1;
+  let unprintable = 0;
+  for (let i = 0; i < text.length; ) {
+    const width = printableUtf8Width(text, i);
+    if (width === 0) {
+      unprintable += 1;
+      if (unprintable * 10 > text.length) return false;
+    }
+    i += width || 1;
   }
-  return printable >= text.length * 0.9;
+  return text.length > 0;
+}
+
+// Count valid sequences in place. A stray byte must neither hide neighbouring text
+// nor count as a printable replacement character.
+function printableUtf8Width(text: string, at: number): number {
+  const first = text.charCodeAt(at);
+  if ((first >= 0x20 && first <= 0x7e) || first === 0x09 || first === 0x0a || first === 0x0d) return 1;
+  if (first < 0xc2 || first > 0xf4) return 0;
+  const second = text.charCodeAt(at + 1);
+  if (!isContinuation(second)) return 0;
+  if (first === 0xc2 && second < 0xa0) return 0; // C1 controls
+  if (first < 0xe0) return 2;
+  if (!isContinuation(text.charCodeAt(at + 2))) return 0;
+  if (first === 0xe0 && second < 0xa0) return 0; // overlong
+  if (first === 0xed && second >= 0xa0) return 0; // surrogate
+  if (first < 0xf0) return 3;
+  if (first === 0xf0 && second < 0x90) return 0; // overlong
+  if (first === 0xf4 && second >= 0x90) return 0; // above U+10FFFF
+  return isContinuation(text.charCodeAt(at + 3)) ? 4 : 0;
+}
+
+function isContinuation(code: number): boolean {
+  return code >= 0x80 && code <= 0xbf;
 }

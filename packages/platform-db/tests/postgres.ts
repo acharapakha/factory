@@ -1172,7 +1172,7 @@ test("a ticket has one item at work, and a new try after its end", async (t) => 
   await move(1, "received", "failed", winner);
   assert.deepEqual([await start("Left", "ticket-4"), await start("Right", "ticket-5")], pair);
 
-  // A start that the relay gave up never ran.
+  // A start refused on its first attempt never ran.
   await start("Seven", "ticket-2");
   await owner.query("update public.outbox set next_try=now()+interval '1 day' where target_ref<>'item-ticket-2-1'");
   const target = {
@@ -1183,6 +1183,7 @@ test("a ticket has one item at work, and a new try after its end", async (t) => 
   };
   assert.equal((await relayOnce(control, target))?.state, "dead");
   assert.equal((await readWork(control, "item-ticket-2-1"))?.intake?.undelivered, true);
+  assert.equal(await session.hasOpenItems(control), false);
   assert.deepEqual(item(await start("Eight", "ticket-2")), ["applied", "item", "item-ticket-2-2"]);
 
   await move(1, "received", "failed", "item-ticket-2-2");
