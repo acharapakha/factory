@@ -1,7 +1,7 @@
 import { validateId } from "@acharapakha/factory-contracts";
 import { declare } from "./declare.ts";
 
-export type ShipRecordKind = "plan" | "assessment" | "accepted" | "joined" | "sent_back";
+export type ShipRecordKind = "plan" | "assessment" | "accepted" | "joined" | "sent_back" | "automatic_return";
 
 export const save = declare<[string, ShipRecordKind, string, string | null, string], boolean>(
   "callback",
@@ -33,15 +33,41 @@ export interface SentBack {
   /** Which return of the ticket it was, from 1. A clock could run backwards. */
   readonly number: number;
 }
+
+function returnFields(body: unknown) {
+  if (typeof body !== "object" || body === null) throw new Error("Invalid stored return");
+  const { approvalId, number, citationRef }: Partial<Record<keyof SentBack, unknown>> = body;
+  if (!validateId(approvalId) || typeof number !== "number" || !Number.isSafeInteger(number) || number < 1)
+    throw new Error("Invalid stored return");
+  return { approvalId, number, citationRef };
+}
+
+/** Return history for an item, ordered by the shared ordinal. The full records are read by kind and ID. */
+export const returns = declare<
+  [string],
+  Pick<SentBack, "approvalId" | "number"> & {
+    readonly kind: "sent_back" | "automatic_return";
+    readonly recordId: string;
+  }
+>(
+  "callback",
+  `select kind, record_id, body from public.ship_records
+   where kind in ('sent_back','automatic_return') and subject_id=$1 order by (body->>'number')::int`,
+  ({ kind, record_id: recordId, body }) => {
+    if ((kind !== "sent_back" && kind !== "automatic_return") || !validateId(recordId))
+      throw new Error("Invalid stored return");
+    const { approvalId, number } = returnFields(body);
+    return { kind, recordId, approvalId, number };
+  },
+);
+
 /** The oldest first. */
 export const sentBack = declare<[string], SentBack>(
   "callback",
   `select body from public.ship_records where kind='sent_back' and subject_id=$1 order by (body->>'number')::int`,
   ({ body }) => {
-    if (typeof body !== "object" || body === null) throw new Error("Invalid stored return");
-    const { approvalId, citationRef, number }: Partial<Record<keyof SentBack, unknown>> = body;
-    if (!validateId(approvalId) || !validateId(citationRef) || typeof number !== "number")
-      throw new Error("Invalid stored return");
-    return { approvalId, citationRef, number };
+    const { approvalId, number, citationRef } = returnFields(body);
+    if (!validateId(citationRef)) throw new Error("Invalid stored return");
+    return { approvalId, number, citationRef };
   },
 );

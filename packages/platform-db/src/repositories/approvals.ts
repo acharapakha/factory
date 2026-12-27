@@ -272,7 +272,7 @@ function bind(ctx: ProjectContext, policy: Policy, client?: C.ClientPrincipal) {
         if (!(await mayReturn(read, now))) refuse("invalid_request", "this change can't go back");
         const result = policy.approval(state, { type: "deny" });
         if (!result.ok) refuse(result.error.rejected);
-        const number = (await read.sentBack(itemId)).length + 1;
+        const number = (await read.returns(itemId)).length + 1;
         const record: SentBack = { approvalId, citationRef, number };
         if (!(await tx.query(save, project, "sent_back", approvalId, itemId, JSON.stringify(record)))[0])
           refuse("approval_conflict", "already sent back");

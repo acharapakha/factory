@@ -36,7 +36,13 @@ import {
   voidApproval,
 } from "@acharapakha/factory-features/human-desk/activities";
 import { pipelineActivities } from "@acharapakha/factory-features/pipeline/activities";
-import { effectTransaction, keepShipRecord, openRepositories, readApproval } from "@acharapakha/factory-platform-db";
+import {
+  effectTransaction,
+  keepShipRecord,
+  openRepositories,
+  readApproval,
+  readTogether,
+} from "@acharapakha/factory-platform-db";
 import { openProject, startRun } from "@acharapakha/factory-platform-db/live-run";
 import { aProjectPair } from "@acharapakha/factory-testkit";
 import { Client } from "pg";
@@ -1768,6 +1774,55 @@ test("the owner sends a change back with their words, twice a ticket and never t
   ]);
   await assert.rejects(sendBack(ending), refused("stale_revision"));
   assert.equal(await state(ending), "pending");
+});
+
+test("an automatic return and an owner return use the same allowance and only the owner has a citation", async (t) => {
+  const { as, ask, challenge, ctx, decide, sendBack, state } = await open(t, { approvalCode: false });
+  const no = { hits: [{ rule: "taken_back", reason: "You said no.", subjects: [], subjectCount: 0 }] };
+  const attempt = (number: number, after?: string) =>
+    ask(
+      `mixed-return-${number}`,
+      false,
+      undefined,
+      undefined,
+      number === 3 ? { mark: no, covered: digest(no) } : undefined,
+      undefined,
+      {
+        mayReturn: true,
+        item: "mixed-return",
+        head: String(number + 3).repeat(40),
+        ...(after && { after }),
+      },
+    );
+  const first = await attempt(1);
+  await decide(first, { stepUp: { challengeId: await challenge(first), proof: "yes" } });
+  await voidApproval(ctx, first.approvalId, "digest_changed");
+  const recordId = `traversal-${first.id}`;
+  await keepShipRecord(ctx, "automatic_return", recordId, async () => ({
+    subjectId: first.itemId,
+    body: { approvalId: first.approvalId, number: 1, artifactRef: "failed-check-finding" },
+  }));
+  const returns = (approvalId: string) => as("owner").getApprovalReturns(approvalId);
+  assert.partialDeepStrictEqual(await returns(first.approvalId), { state: "sent_back", used: 1, limit: 2 });
+
+  const second = await attempt(2, first.approvalId);
+  assert.partialDeepStrictEqual(await returns(second.approvalId), { state: "possible", used: 1, limit: 2 });
+  await sendBack(second);
+  const history = await readTogether(ctx, async (read) => ({
+    all: await read.returns(first.itemId),
+    owner: await read.sentBack(first.itemId),
+  }));
+  assert.deepEqual(history.all, [
+    { kind: "automatic_return", recordId, approvalId: first.approvalId, number: 1 },
+    { kind: "sent_back", recordId: second.approvalId, approvalId: second.approvalId, number: 2 },
+  ]);
+  assert.equal(history.owner.length, 1);
+  assert.partialDeepStrictEqual(history.owner[0], { approvalId: second.approvalId, number: 2 });
+
+  const third = await attempt(3, second.approvalId);
+  assert.partialDeepStrictEqual(await returns(third.approvalId), { state: "used_up", used: 2, limit: 2 });
+  await assert.rejects(sendBack(third), refused("invalid_request"));
+  assert.equal(await state(third), "pending");
 });
 
 // Why: with two open requests the owner could answer the one that nobody waits for, and use up a return with it.

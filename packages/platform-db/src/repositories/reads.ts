@@ -91,7 +91,9 @@ export function reads(tx: Tx, projectId: string) {
     shipRecord: async (kind: ship.ShipRecordKind, id: string) => (await tx.query(ship.read, kind, id))[0] ?? null,
     /** The bodies stored for a subject: plans by operation key, assessments by approval ID, acceptances by revision. */
     shipRecords: (kind: ship.ShipRecordKind, subject: string) => tx.query(ship.bySubject, kind, subject),
-    /** Each time that the item's finished change went back to its agent, the oldest first. */
+    /** Owner and automatic returns of the item's change, the oldest first. */
+    returns: (itemId: string) => tx.query(ship.returns, known(itemId)),
+    /** Owner returns and the citations of their words, the oldest first. */
     sentBack: (itemId: string) => tx.query(ship.sentBack, known(itemId)),
     /** The keys of the tracker's tickets whose item can still do something. */
     ticketsAtWork: (connectorInstanceId: string) => ticketsAtWork(tx, known(connectorInstanceId)),
