@@ -1598,10 +1598,27 @@ for (const sealed of [true, false])
       .filter((a) => a.activityType?.name === "session.readJournal.v1");
     assert.equal(reads?.length, 3);
     for (const call of reads) {
-      assert.equal(call.retryPolicy?.maximumAttempts, 1);
+      assert.equal(call.retryPolicy?.maximumAttempts, 5);
       assert.ok(Number(call.scheduleToCloseTimeout?.seconds) > 0 && Number(call.scheduleToCloseTimeout?.seconds) <= 60);
     }
   });
+
+// Why: a transient error that the host didn't classify used to get five attempts.
+test("an unknown journal error can recover on the fifth attempt", async () => {
+  const f = fixture();
+  loseTurn(f, true);
+  const read = f.fakes["session.readJournal.v1"];
+  assert.ok(read);
+  let attempts = 0;
+  f.fakes["session.readJournal.v1"] = async (input) => {
+    if (++attempts < 5) throw new Error("socket hang up");
+    return read(input);
+  };
+  assert.equal((await lab.run(f)).result.variant, "completed");
+  assert.equal(attempts, 5);
+  assert.equal(f.executions.length, 1);
+  assert.equal(f.commits.length, 1);
+});
 
 // Why: an inaccessible journal cannot authorize native resume, fresh execution or a successor.
 test("exhausts recovery after five minutes when the journal host disappears", async () => {
@@ -1611,7 +1628,9 @@ test("exhausts recovery after five minutes when the journal host disappears", as
   f.hooks.transition = async (i) => {
     if (i.toState === "recovering") lab.stopHost();
   };
-  assert.deepEqual(await unproven(f), { variant: "failed", cause: "recovery_exhausted", runId: f.start.runId });
+  await assert.rejects(lab.run(f), endedWith("journal_unread", /last turn/, true));
+  assert.equal(states(f).at(-1), "failed");
+  assert.equal(f.releases.at(-1)?.reason, "ended");
   const { startTime, closeTime } = await lab.handle(f).describe();
   assert.ok(closeTime);
   const elapsed = closeTime.getTime() - startTime.getTime();
@@ -1643,6 +1662,64 @@ test("a stored result wins when the journal wait expires", async () => {
   assert.equal(f.executions.length, 1);
   assert.equal(f.commits.length, 0);
 });
+
+// Why: a stop can interrupt the read or its retry timer. A resume must never repeat work that was already sealed.
+for (const when of ["during a journal read", "between journal reads"])
+  test(`a stop ${when} keeps a sealed result on resume`, async () => {
+    const f = fixture();
+    loseTurn(f, true);
+    const read = f.fakes["session.readJournal.v1"];
+    assert.ok(read);
+    const retry = Promise.withResolvers<void>();
+    let reads = 0;
+    f.fakes["session.readJournal.v1"] = async (input) => {
+      if (++reads === 1) {
+        if (when === "during a journal read") {
+          await command(f, "stop");
+          await Promise.race([retry.promise, setTimeout(3000, undefined, { ref: false })]);
+        }
+        throw ApplicationFailure.nonRetryable("offline", "journal_unavailable");
+      }
+      retry.resolve();
+      return read(input);
+    };
+    f.hooks.transition = async (i) => {
+      if (i.toState === "stopped") await command(f, "resume");
+    };
+    const { result, histories } = await lab.run(f, async () => {
+      if (when !== "between journal reads") return;
+      // Time skipping is locked until this callback returns. Stop only once the retry timer is in history.
+      for (let i = 0; i < 200; i++) {
+        const { events } = await lab.handle(f).fetchHistory();
+        if (events?.some((e) => Number(e.timerStartedEventAttributes?.startToFireTimeout?.seconds) === 5))
+          return command(f, "stop");
+        await setTimeout(10);
+      }
+      assert.fail("No journal retry timer");
+    });
+    assert.equal(result.variant, "completed");
+    assert.ok(states(f).includes("stopped"));
+    const events = histories[0]?.events ?? [];
+    const finalRead = events.findLast(
+      (e) => e.activityTaskScheduledEventAttributes?.activityType?.name === "session.readJournal.v1",
+    );
+    const task = finalRead?.activityTaskScheduledEventAttributes?.workflowTaskCompletedEventId;
+    assert.ok(
+      task &&
+        events.some(
+          (e) =>
+            e.timerStartedEventAttributes?.workflowTaskCompletedEventId?.equals(task) &&
+            e.timerStartedEventAttributes.startToFireTimeout?.seconds?.equals(120),
+        ),
+    );
+    assert.equal(reads, 2);
+    assert.equal(f.executions.length, 1);
+    assert.equal(f.abandonments.length, 0);
+    assert.deepEqual(
+      f.commits.map((c) => c.logicalTurn.logicalTurnSeq),
+      [1],
+    );
+  });
 
 // Why: the stage deadline comes as a cancel. The run must leave the read and still check the turn before fencing it.
 test("a stage cancel interrupts a pending journal retry without claiming a safe end", async () => {
@@ -2427,12 +2504,22 @@ for (const kind of ["activity_failure", "end_overdue"] as const)
     assert.equal(summaries, 0);
   });
 
-// Why: runs already executing or closing when the worker updates have no summary-isolation patch marker and must replay.
-test("replays a recorded history from before summary isolation, both mid-run and during close", async () => {
-  const events = readFileSync(new URL("./recordings/run-before-isolated-summary.jsonl", import.meta.url), "utf8")
+function recording(name: string) {
+  return readFileSync(new URL(`./recordings/${name}.jsonl`, import.meta.url), "utf8")
     .trim()
     .split("\n")
     .map((line): Record<string, unknown> => JSON.parse(line));
+}
+
+// Why: before the bounded wait, a timeout went straight to failover. That decision must still replay.
+test("replays a journal timeout recorded before bounded recovery", async () => {
+  const events = recording("run-before-bounded-recovery");
+  await Worker.runReplayHistory({ workflowBundle: lab.bundle }, { events }, "run/unreachable");
+});
+
+// Why: runs already executing or closing when the worker updates have no summary-isolation patch marker and must replay.
+test("replays a recorded history from before summary isolation, both mid-run and during close", async () => {
+  const events = recording("run-before-isolated-summary");
   const openAt = (activityName: string) => {
     const scheduled = events.findLastIndex((e) =>
       JSON.stringify(e.activityTaskScheduledEventAttributes ?? null).includes(`"${activityName}"`),

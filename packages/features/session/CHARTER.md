@@ -168,6 +168,7 @@ A turn that nobody stopped can be lost with its host, for example when that cras
 - A repeated call gets its stored answer first, before any file or fact is looked up.
 - **A finished turn is committed once, or the run ends with a reason.** A new attempt commits a journal that the lost one sealed, under the same turn number, also after a second crash and at the recovery limit. A stop or fence that arrives before the commit comes after it. If storage is already fenced, the run ends with `attempt_superseded`.
 - A turn that was lost before it finished is given up with its stored reason. The next one has a new number and says that the agent may have seen the input. No turn continues in an old agent session, so a turn that hits a plan limit is given up too and starts again after the reset.
+- Recovery waits up to five minutes for the host to answer about a lost turn. If the host stays unreachable, a stored commit counts. Without one the run fails with `journal_unread` and never repeats the turn. A stop, cancel or fence interrupts the wait. The run checks the journal once more for up to two minutes and commits a sealed result before it handles the command.
 - A recovery waits at most five minutes for a journal that stays incomplete. Then the run ends with `recovery_exhausted`. A stop or cancel ends the wait at once and gives the turn up.
 - Every end of a run ends its tokens, also an end by an error.
 

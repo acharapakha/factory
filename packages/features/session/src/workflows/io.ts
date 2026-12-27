@@ -105,7 +105,6 @@ export function declaredCalls(count: () => void) {
       if (remainingMs !== undefined) {
         options.scheduleToCloseTimeout = Math.min(60_000, remainingMs);
         options.cancellationType = ActivityCancellationType.TRY_CANCEL;
-        options.retry = { maximumAttempts: 1 };
       }
       return activity("session.readJournal.v1", (i) => callActivity("session.readJournal.v1", options, i));
     },

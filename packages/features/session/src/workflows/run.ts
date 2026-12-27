@@ -667,6 +667,13 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     // A file that says only that the turn began was cut off before the host could write down what it saw.
     else if (journal?.variant !== "found" || journal.phase === "started") unread = [...unread, turn];
   }
+  async function lastJournal(hostId: string, request: wire.JournalRequest) {
+    let journal: wire.JournalRef | undefined;
+    await within(JOURNAL_READ_MS, async () => {
+      journal = await io.readJournal(hostId)(request);
+    });
+    return journal;
+  }
   /**
    * Finds out how the handed turn ended, before it or its fence is given up. After a stop or a cancel the host reports
    * only that, and its journal has the rest. It answers once the turn has ended there. `again`: the journals of earlier
@@ -679,11 +686,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     await Promise.all(
       asked.map(async (turn) => {
         const { logicalTurn, attemptId: originalAttemptId, hostId } = turn;
-        let journal: wire.JournalRef | undefined;
-        await within(JOURNAL_READ_MS, async () => {
-          journal = await io.readJournal(hostId)({ ...base, logicalTurn, originalAttemptId, fence });
-        });
-        judge(turn, journal);
+        judge(turn, await lastJournal(hostId, { ...base, logicalTurn, originalAttemptId, fence }));
       }),
     );
   }
@@ -711,7 +714,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       try {
         return await execution.run(() => io.readJournal(hostId, until - Date.now())(request));
       } catch (error) {
-        if (interrupted() && isCancellation(error)) return;
+        if (interrupted() && isCancellation(error)) break;
         const cause = failure(error);
         const unavailable =
           cause instanceof TimeoutFailure ||
@@ -726,9 +729,11 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
         execution = undefined;
       }
       const left = until - Date.now();
-      if (interrupted() || left <= 0 || (await condition(interrupted, Math.min(delay, left)))) return;
+      if (interrupted() || left <= 0 || (await condition(interrupted, Math.min(delay, left)))) break;
       delay = Math.min(30_000, delay * 2);
     }
+    // Make the interrupt's final check here, while a sealed turn can still be committed before the fence.
+    if (interrupted()) return lastJournal(hostId, request);
   }
 
   async function recover() {
@@ -747,14 +752,13 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       originalAttemptId: priorFence.attemptId,
       fence: current,
     });
-    // An interrupt still needs its own check before it gives up the fence.
-    if (!journal && interrupted()) return;
     handed = undefined;
     judge(
       { logicalTurn, attemptId: priorFence.attemptId, hostId, stopped: false },
       journal?.variant === "host_unreachable" ? undefined : journal,
     );
     if (!journal) {
+      if (interrupted()) return;
       log.warn("The turn journal could not be read before recovery expired", { runId, logicalTurn, hostId });
       // The usual cleanup comes after recording failure. Ask first here, because a stored commit wins.
       session.native = false;
@@ -764,7 +768,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
           throw error;
         },
       );
-      return committed ? settled(committed) : exhausted();
+      return committed ? settled(committed) : end("journal_unread", "The end of the last turn could not be read");
     }
     if (told && patched(PROTECTED_VALUE)) return exhausted();
     const finished = journal.variant === "found" && journal.phase === "completed";
