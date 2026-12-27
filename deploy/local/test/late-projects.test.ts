@@ -6,7 +6,7 @@ import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { type TestContext, test } from "node:test";
+import { suite, type TestContext, test } from "node:test";
 import { setTimeout as pause } from "node:timers/promises";
 import {
   type ProjectAdditions,
@@ -48,7 +48,9 @@ const api = `${helpers}
   if (command === "login") console.log(verb === "list" ? "[]" : "token");
   else if (verb === "inventory") {
     console.log(JSON.stringify({ projects: rows() }));
-    if (rows().length > 1 && once("crash-inventory")) kill();
+    const readiness = env.HOME + "/.factory/readiness.json";
+    const open = existsSync(readiness) && readFileSync(readiness, "utf8").includes('"open":true');
+    if (rows().length > 1 && open && once("crash-inventory")) kill();
   } else if (verb === "find") {
     const beside = (name, text) => writeFileSync(request.replace("request.json", name), text, { mode: 0o600 });
     const team = { key: "DOC", name: "Docs" };
@@ -100,7 +102,7 @@ const program = (role: "Worker" | "Runner") => `${helpers}
     }, 20);
   }
   if (!added && role === "worker") setInterval(() => { if (once("end-first")) process.exit(4); }, 20);
-  last("${role} ready for " + env.FACTORY_PROJECTS + " on host local-29570");`;
+  last("${role} ready for " + env.FACTORY_PROJECTS + " on host " + env.FACTORY_HOST_ID);`;
 
 async function until(done: () => boolean, what: () => string) {
   const end = Date.now() + 20_000;
@@ -110,7 +112,12 @@ async function until(done: () => boolean, what: () => string) {
   }
 }
 
+/** The tests run side by side. Each factory takes four ports, beside the ones of the recovery tests. */
+let port = 29570;
+
 async function factory(t: TestContext) {
+  const first = port;
+  port += 10;
   const launchers: ChildProcess[] = [];
   // Before the home, which removes its folder and with it the list of the running programs.
   t.after(async () => {
@@ -119,11 +126,10 @@ async function factory(t: TestContext) {
   });
   const home = recoveryHome(t);
   const { at, root, env, put, putJson, projectFile } = home;
-  // These tests run beside the ones of the recovery.
-  env.FACTORY_PORT = "29570";
+  env.FACTORY_PORT = String(first);
   const logins = deviceLogins(at.logins, fileSecretStore);
   const token = (await logins.create("test"))();
-  const client = createClient({ baseUrl: "http://127.0.0.1:29570", token, projectId: PROJECT });
+  const client = createClient({ baseUrl: `http://127.0.0.1:${first}`, token, projectId: PROJECT });
   const instanceId = (await logins.owner())?.instanceId;
   assert.ok(instanceId);
   put("bin/ps", '#!/bin/sh\nexec /bin/ps "$@"\n');
@@ -144,10 +150,14 @@ async function factory(t: TestContext) {
     ["git", "checkSet", "project-requests/*.draft.yaml"],
     ["docker", "place", "projects/*.yaml"],
   ]) {
-    const crash = `if test -f crash-${effect} && ls "$HOME"/.factory/${evidence} >/dev/null 2>&1; then
+    const crash = `if test -f crash-${effect} && grep -q '"open":true' "$HOME/.factory/readiness.json" 2>/dev/null && ls "$HOME"/.factory/${evidence} >/dev/null 2>&1; then
   rm crash-${effect}; kill -9 $PPID; exit 1
 fi`;
-    put(`bin/${name}`, readFileSync(join(root, `bin/${name}`), "utf8").replace("|| exit 1\n", `|| exit 1\n${crash}\n`));
+    const slow = `while test -f slow-record && ls "$HOME"/.factory/projects/*.yaml >/dev/null 2>&1; do
+  : > recording; sleep 0.05
+done`;
+    const more = name === "git" ? `${crash}\n${slow}` : crash;
+    put(`bin/${name}`, readFileSync(join(root, `bin/${name}`), "utf8").replace("|| exit 1\n", `|| exit 1\n${more}\n`));
   }
 
   const lines = (name: string) =>
@@ -164,6 +174,8 @@ fi`;
         } catch {
           // It is gone.
         }
+    // It says that the queue is open. The next start must not be taken for that.
+    rmSync(join(at.home, "readiness.json"), { force: true });
     await pause(100);
   }
 
@@ -238,205 +250,229 @@ const running = (started: readonly string[]) => {
   for (const line of started) process.kill(Number(line.split(" ")[2]), 0);
 };
 
-// Why: this is what the queue is for. The owner asks once, and nobody edits a file or starts anything again.
-test("a request becomes a served project while the open one goes on, and a resume accepts both", async (t) => {
-  const { at, put, putJson, snapshot, lines, readiness, launch, client, ask, leave, files, read } = await factory(t);
-  put("late-failure", "");
-  const up = await launch();
-  await until(() => readiness().additions.open, up.text);
-  assert.equal(read("api").FACTORY_PROJECT_REQUESTS, join(at.home, "project-requests"));
-  assert.deepEqual(readiness().names, { [PROJECT]: "factory" });
-  const before = lines("started");
-  const foreign = await leave({ instanceId: "local", name: "foreign" });
-  const { projectId, found } = await (await ask()).to("ready", up.text);
-  assert.equal(found?.repository, "octo/repo2");
-  assert.deepEqual(readiness().ready, [PROJECT, projectId]);
-  assert.deepEqual(readiness().names, { [PROJECT]: "factory", [projectId]: "docs" });
-  // Its runner asks the API before it is ready, so the API must serve the project by then.
-  const early: Readiness = read("runner-served");
-  assert.deepEqual([early.served, early.ready], [[PROJECT, projectId], [PROJECT]]);
-  const after = lines("started").map((line) => line.split(" ").slice(0, 2).join(" "));
-  assert.deepEqual(after.slice(2), [`worker ${projectId}`, `runner ${projectId}`]);
-  running(before);
-  assert.equal(foreign.read(), undefined, "a request of another installation was taken");
-  assert.deepEqual(files(), ["docs.yaml"]);
-  const { acceptsProjects, projects } = await client.listInstanceProjects();
-  assert.equal(acceptsProjects, true);
-  assert.deepEqual(
-    projects.map(({ name, projectId: each, state }) => [name, each, state]),
-    [
-      ["factory", PROJECT, "ready"],
-      ["docs", projectId, "ready"],
-    ],
-  );
-  await up.stop();
-  assert.deepEqual(readiness().ready, []);
-  assert.deepEqual(readiness().additions, { open: false, because: "maintenance" });
-
-  // The record names both projects now. A resume has no login for a setup, so it leaves a request alone.
-  put("mounted", "");
-  putJson("inventory", {
-    state: "complete",
-    projects: [PROJECT, projectId].flatMap((each) => snapshot({ projectId: each }).projects),
-  });
-  const resumed = await launch("resume");
-  assert.deepEqual(readiness().ready.toSorted(), [PROJECT, projectId].toSorted(), resumed.text());
-  assert.deepEqual(readiness().additions, { open: false, because: "restart_needed" });
-  await assert.rejects(ask("later"), (e) => e instanceof ApiError && e.problem.code === "POLICY_STORE_UNAVAILABLE");
-  assert.equal((await client.listInstanceProjects()).closedBecause, "restart_needed");
-  const waiting = await leave({ name: "later" });
-  await pause(700);
-  assert.equal(waiting.read(), undefined);
-  await resumed.stop();
-  assert.deepEqual(lines("setups"), [projectId]);
-});
-
-// Why: a crash can come between any two steps. The queue must finish what it began, under the ID it chose first.
-for (const effect of ["find", "checkSet", "setup", "inventory", "place", "worker", "runner"])
-  test(`a launcher killed at ${effect} leaves one project after the next start`, async (t) => {
-    const { put, lines, readiness, clean, launch, ask, files, stored, remove } = await factory(t);
+suite("projects that are asked for later", { concurrency: 4 }, () => {
+  // Why: this is what the queue is for. The owner asks once, and nobody edits a file or starts anything again.
+  test("a request becomes a served project while the open one goes on, and a resume accepts both", async (t) => {
+    const { at, put, putJson, snapshot, lines, readiness, launch, client, ask, leave, files, read } = await factory(t);
+    put("late-failure", "");
     const up = await launch();
-    put(`crash-${effect}`, "");
-    const request = await ask();
-    await until(up.ended, up.text);
-    const chosen = request.read()?.projectId;
-    assert.ok(chosen, up.text());
-    assert.throws(() => remove(`crash-${effect}`), up.text());
-    await clean();
-    put("started", "");
-    const next = await launch();
-    const { projectId } = await request.to("ready", next.text);
-    assert.equal(projectId, chosen);
-    assert.deepEqual(files(), ["docs.yaml"]);
-    assert.deepEqual(stored(), [PROJECT, projectId]);
-    assert.deepEqual(readiness().served, [PROJECT, projectId]);
+    await until(() => readiness().additions.open, up.text);
+    assert.equal(read("api").FACTORY_PROJECT_REQUESTS, join(at.home, "project-requests"));
+    assert.deepEqual(readiness().names, { [PROJECT]: "factory" });
+    const before = lines("started");
+    const foreign = await leave({ instanceId: "local", name: "foreign" });
+    const { projectId, found } = await (await ask()).to("ready", up.text);
+    assert.equal(found?.repository, "octo/repo2");
     assert.deepEqual(readiness().ready, [PROJECT, projectId]);
-    assert.equal(lines("started").filter((line) => line.startsWith(`worker ${projectId}`)).length, 1);
+    assert.deepEqual(readiness().names, { [PROJECT]: "factory", [projectId]: "docs" });
+    // Its runner asks the API before it is ready, so the API must serve the project by then.
+    const early: Readiness = read("runner-served");
+    assert.deepEqual([early.served, early.ready], [[PROJECT, projectId], [PROJECT]]);
+    const after = lines("started").map((line) => line.split(" ").slice(0, 2).join(" "));
+    assert.deepEqual(after.slice(2), [`worker ${projectId}`, `runner ${projectId}`]);
+    running(before);
+    assert.equal(foreign.read(), undefined, "a request of another installation was taken");
+    assert.deepEqual(files(), ["docs.yaml"]);
+    const { acceptsProjects, projects } = await client.listInstanceProjects();
+    assert.equal(acceptsProjects, true);
+    assert.deepEqual(
+      projects.map(({ name, projectId: each, state }) => [name, each, state]),
+      [
+        ["factory", PROJECT, "ready"],
+        ["docs", projectId, "ready"],
+      ],
+    );
+    await up.stop();
+    assert.deepEqual(readiness().ready, []);
+    assert.deepEqual(readiness().additions, { open: false, because: "maintenance" });
+
+    // The record names both projects now. A resume has no login for a setup, so it leaves a request alone.
+    put("mounted", "");
+    putJson("inventory", {
+      state: "complete",
+      projects: [PROJECT, projectId].flatMap((each) => snapshot({ projectId: each }).projects),
+    });
+    const resumed = await launch("resume");
+    assert.deepEqual(readiness().ready.toSorted(), [PROJECT, projectId].toSorted(), resumed.text());
+    assert.deepEqual(readiness().additions, { open: false, because: "restart_needed" });
+    await assert.rejects(ask("later"), (e) => e instanceof ApiError && e.problem.code === "POLICY_STORE_UNAVAILABLE");
+    assert.equal((await client.listInstanceProjects()).closedBecause, "restart_needed");
+    const waiting = await leave({ name: "later" });
+    await pause(700);
+    assert.equal(waiting.read(), undefined);
+    await resumed.stop();
+    assert.deepEqual(lines("setups"), [projectId]);
+  });
+
+  // Why: a crash can come between any two steps. The queue must finish what it began, under the ID it chose first.
+  for (const effects of [["find", "checkSet", "setup", "inventory", "place"], ["worker"], ["runner"]])
+    test(`one project is left after a launcher was killed at ${effects.join(", then ")}`, async (t) => {
+      const { put, lines, readiness, clean, launch, ask, files, stored, remove } = await factory(t);
+      // A program takes the launcher away only while the queue is open, so never during the start.
+      put(`crash-${effects[0]}`, "");
+      let up = await launch();
+      const request = await ask();
+      let chosen: string | undefined;
+      for (const [at, effect] of effects.entries()) {
+        await until(up.ended, up.text);
+        assert.throws(() => remove(`crash-${effect}`), up.text());
+        chosen ??= request.read()?.projectId;
+        assert.ok(chosen, up.text());
+        assert.equal(request.read()?.projectId, chosen);
+        await clean();
+        put("started", "");
+        if (effects[at + 1]) put(`crash-${effects[at + 1]}`, "");
+        up = await launch();
+      }
+      const { projectId } = await request.to("ready", up.text);
+      assert.equal(projectId, chosen);
+      assert.deepEqual(files(), ["docs.yaml"]);
+      assert.deepEqual(stored(), [PROJECT, projectId]);
+      assert.deepEqual(readiness().served, [PROJECT, projectId]);
+      assert.deepEqual(readiness().ready, [PROJECT, projectId]);
+      assert.equal(lines("started").filter((line) => line.startsWith(`worker ${projectId}`)).length, 1);
+      await up.stop();
+    });
+
+  // Why: a refusal is an answer, not a half-made project that the next start would trip over.
+  test("a refused request leaves no project, and the next one is taken", async (t) => {
+    const { at, put, draft, lines, readiness, launch, ask, files, stored, remove } = await factory(t);
+    const up = await launch();
+    const record = () => readFileSync(join(at.home, "installation.json"), "utf8");
+    const before = record();
+    const refused = async (code: string, more: object = {}, name?: string) => {
+      const { problem } = await (await ask(name)).to("refused", up.text);
+      assert.deepEqual(problem, { step: "checking", code, ...more });
+    };
+    put("not-found", "");
+    await refused("team_not_found", { matches: [{ key: "DOC", name: "Docs" }] });
+    remove("not-found");
+    await refused("name_in_use", { subject: "factory" }, "factory");
+    draft((text) => text.replace("team2", "team1"));
+    await refused("team_in_use", { subject: "factory" });
+    draft((text) => text.replace("passthrough: false", "passthrough: true"));
+    await refused("passthrough_on");
+    draft();
+    put("head", "b".repeat(40));
+    await refused("factory_outdated");
+    put("head", "a".repeat(40));
+    assert.deepEqual(lines("setups"), [], "a refused request reached setup");
+    assert.deepEqual(stored(), [PROJECT]);
+
+    put("fail-setup", "");
+    const failed = await (await ask()).to("refused", up.text);
+    assert.deepEqual(failed.problem, { step: "repository_copy", code: "setup_failed" });
+    assert.deepEqual(files(), []);
+    assert.equal(record(), before);
+    assert.deepEqual(readiness().served, [PROJECT]);
+    assert.equal(lines("started").length, 2);
+
+    remove("fail-setup");
+    const { projectId } = await (await ask()).to("ready", up.text);
+    assert.equal(projectId, failed.projectId, "the second try made a second project");
+    await up.stop();
+  });
+
+  // Why: an update or a backup looks at a set of projects and must not get another one meanwhile.
+  test("a held queue says so and takes nothing until the hold is gone", async (t) => {
+    const { at, readiness, launch, client, ask, leave } = await factory(t);
+    const up = await launch();
+    const since = new Date().toISOString();
+    const hold = join(at.home, "project-requests/hold.json");
+    writePrivate(hold, JSON.stringify({ kind: "update", since, projects: [PROJECT] }));
+    await assert.rejects(ask(), (e) => e instanceof ApiError && e.problem.code === "POLICY_STORE_UNAVAILABLE");
+    const request = await leave();
+    const held = JSON.stringify({ open: false, because: "maintenance", busy: false, holdSince: since });
+    await until(() => JSON.stringify(readiness().additions) === held, up.text);
+    await pause(700);
+    assert.equal(request.read(), undefined);
+    assert.equal((await client.listInstanceProjects()).closedBecause, "maintenance");
+    rmSync(hold);
+    await request.to("ready", up.text);
+    await up.stop();
+  });
+
+  // Why: setup can take a quarter of an hour. A stop may neither wait for it nor leave its program behind.
+  test("a stop ends a running setup and leaves its request to the next start", async (t) => {
+    const { put, lines, readiness, launch, ask, files, remove } = await factory(t);
+    put("slow-setup", "");
+    const up = await launch();
+    const request = await ask();
+    await until(() => lines("setups").length === 1, up.text);
+    assert.deepEqual(readiness().additions, { open: true });
+    await up.stop();
+    assert.match(up.text(), /\nThe factory is stopped\./);
+    assert.throws(() => process.kill(Number(lines("setup-pid")[0]), 0), { code: "ESRCH" });
+    assert.deepEqual([readiness().ready, files()], [[], []]);
+    assert.equal(request.read()?.state, "setting_up");
+    remove("slow-setup");
+    // The stopped setup had not claimed the project yet, so nothing of it is left to finish.
+    const next = await launch();
+    assert.equal((await request.to("refused", next.text)).problem?.code, "setup_failed");
+    await (await ask()).to("ready", next.text);
     await next.stop();
   });
 
-// Why: a refusal is an answer, not a half-made project that the next start would trip over.
-test("a refused request leaves no project, and the next one is taken", async (t) => {
-  const { at, put, draft, lines, readiness, launch, ask, files, stored, remove } = await factory(t);
-  const up = await launch();
-  const record = () => readFileSync(join(at.home, "installation.json"), "utf8");
-  const before = record();
-  const refused = async (code: string, more: object = {}, name?: string) => {
-    const { problem } = await (await ask(name)).to("refused", up.text);
-    assert.deepEqual(problem, { step: "checking", code, ...more });
-  };
-  put("not-found", "");
-  await refused("team_not_found", { matches: [{ key: "DOC", name: "Docs" }] });
-  remove("not-found");
-  await refused("name_in_use", { subject: "factory" }, "factory");
-  draft((text) => text.replace("team2", "team1"));
-  await refused("team_in_use", { subject: "factory" });
-  draft((text) => text.replace("passthrough: false", "passthrough: true"));
-  await refused("passthrough_on");
-  draft();
-  put("head", "b".repeat(40));
-  await refused("factory_outdated");
-  put("head", "a".repeat(40));
-  assert.deepEqual(lines("setups"), [], "a refused request reached setup");
-  assert.deepEqual(stored(), [PROJECT]);
+  // Why: the next start and a backup go ahead as soon as the lock is free. Nothing may still be written then.
+  test("a stop waits until the new project is recorded", async (t) => {
+    const { at, root, put, readiness, launch, ask, remove } = await factory(t);
+    put("slow-record", "");
+    const up = await launch();
+    await ask();
+    await until(() => existsSync(join(root, "recording")), up.text);
+    const stopped = up.stop();
+    await until(() => !readiness().ready.length, up.text);
+    await pause(500);
+    assert.doesNotMatch(up.text(), /Stopping|The factory is stopped/);
+    remove("slow-record");
+    await stopped;
+    assert.match(readFileSync(join(at.home, "installation.json"), "utf8"), /projects\/docs\.yaml/);
+  });
 
-  put("fail-setup", "");
-  const failed = await (await ask()).to("refused", up.text);
-  assert.deepEqual(failed.problem, { step: "repository_copy", code: "setup_failed" });
-  assert.deepEqual(files(), []);
-  assert.equal(record(), before);
-  assert.deepEqual(readiness().served, [PROJECT]);
-  assert.equal(lines("started").length, 2);
+  // Why: a new project is the least proven one. Its end may cost its own readiness and its grants, nothing else.
+  test("the end of a later runner withdraws its project and its grants, and the factory goes on", async (t) => {
+    const { put, lines, readiness, launch, ask, root } = await factory(t);
+    const up = await launch();
+    const { projectId } = await (await ask()).to("ready", up.text);
+    put("end-runner", "");
+    await until(() => !readiness().ready.includes(projectId), up.text);
+    assert.deepEqual([readiness().served, readiness().ready], [[PROJECT, projectId], [PROJECT]]);
+    const grants = readFileSync(join(root, "runner-proxy"), "utf8");
+    assert.ok(grants.endsWith(`/${projectId}.json`));
+    assert.deepEqual(JSON.parse(readFileSync(grants, "utf8")), { version: 1, runs: [] });
+    await pause(300);
+    assert.equal(up.ended(), false, up.text());
+    running(lines("started").slice(0, 2));
+    await up.stop();
+  });
 
-  remove("fail-setup");
-  const { projectId } = await (await ask()).to("ready", up.text);
-  assert.equal(projectId, failed.projectId, "the second try made a second project");
-  await up.stop();
-});
+  // Why: with one project at the start, its end used to be the end of the factory. Now another one can depend on it.
+  test("the end of the first project leaves a later one running", async (t) => {
+    const { put, readiness, launch, ask } = await factory(t);
+    const up = await launch();
+    const { projectId } = await (await ask()).to("ready", up.text);
+    put("end-first", "");
+    await until(() => !readiness().ready.includes(PROJECT), up.text);
+    await pause(300);
+    assert.equal(up.ended(), false, up.text());
+    assert.deepEqual(readiness().ready, [projectId]);
+    await up.stop();
+  });
 
-// Why: an update or a backup looks at a set of projects and must not get another one meanwhile.
-test("a held queue says so and takes nothing until the hold is gone", async (t) => {
-  const { at, readiness, launch, client, ask, leave } = await factory(t);
-  const up = await launch();
-  const since = new Date().toISOString();
-  const hold = join(at.home, "project-requests/hold.json");
-  writePrivate(hold, JSON.stringify({ kind: "update", since, projects: [PROJECT] }));
-  await assert.rejects(ask(), (e) => e instanceof ApiError && e.problem.code === "POLICY_STORE_UNAVAILABLE");
-  const request = await leave();
-  const held = JSON.stringify({ open: false, because: "maintenance", busy: false, holdSince: since });
-  await until(() => JSON.stringify(readiness().additions) === held, up.text);
-  await pause(700);
-  assert.equal(request.read(), undefined);
-  assert.equal((await client.listInstanceProjects()).closedBecause, "maintenance");
-  rmSync(hold);
-  await request.to("ready", up.text);
-  await up.stop();
-});
-
-// Why: setup can take a quarter of an hour. A stop may neither wait for it nor leave its program behind.
-test("a stop ends a running setup and leaves its request to the next start", async (t) => {
-  const { put, lines, readiness, launch, ask, files, remove } = await factory(t);
-  put("slow-setup", "");
-  const up = await launch();
-  const request = await ask();
-  await until(() => lines("setups").length === 1, up.text);
-  assert.deepEqual(readiness().additions, { open: true });
-  await up.stop();
-  assert.match(up.text(), /\nThe factory is stopped\./);
-  assert.throws(() => process.kill(Number(lines("setup-pid")[0]), 0), { code: "ESRCH" });
-  assert.deepEqual([readiness().ready, files()], [[], []]);
-  assert.equal(request.read()?.state, "setting_up");
-  remove("slow-setup");
-  // The stopped setup had not claimed the project yet, so nothing of it is left to finish.
-  const next = await launch();
-  assert.equal((await request.to("refused", next.text)).problem?.code, "setup_failed");
-  await (await ask()).to("ready", next.text);
-  await next.stop();
-});
-
-// Why: a new project is the least proven one. Its end may cost its own readiness and its grants, nothing else.
-test("the end of a later runner withdraws its project and its grants, and the factory goes on", async (t) => {
-  const { put, lines, readiness, launch, ask, root } = await factory(t);
-  const up = await launch();
-  const { projectId } = await (await ask()).to("ready", up.text);
-  put("end-runner", "");
-  await until(() => !readiness().ready.includes(projectId), up.text);
-  assert.deepEqual([readiness().served, readiness().ready], [[PROJECT, projectId], [PROJECT]]);
-  const grants = readFileSync(join(root, "runner-proxy"), "utf8");
-  assert.ok(grants.endsWith(`/${projectId}.json`));
-  assert.deepEqual(JSON.parse(readFileSync(grants, "utf8")), { version: 1, runs: [] });
-  await pause(300);
-  assert.equal(up.ended(), false, up.text());
-  running(lines("started").slice(0, 2));
-  await up.stop();
-});
-
-// Why: with one project at the start, its end used to be the end of the factory. Now another one can depend on it.
-test("the end of the first project leaves a later one running", async (t) => {
-  const { put, readiness, launch, ask } = await factory(t);
-  const up = await launch();
-  const { projectId } = await (await ask()).to("ready", up.text);
-  put("end-first", "");
-  await until(() => !readiness().ready.includes(PROJECT), up.text);
-  await pause(300);
-  assert.equal(up.ended(), false, up.text());
-  assert.deepEqual(readiness().ready, [projectId]);
-  await up.stop();
-});
-
-// Why: the owner's own files come first. An addition never replaces one, whenever it appeared.
-test("a file that appears during setup is kept, and the new project isn't served", async (t) => {
-  const { at, put, lines, readiness, launch, ask, remove } = await factory(t);
-  put("slow-setup", "");
-  const up = await launch();
-  const request = await ask();
-  await until(() => lines("setups").length === 1, up.text);
-  const own = join(at.home, "projects/docs.yaml");
-  mkdirSync(join(at.home, "projects"), { mode: 0o700 });
-  writeFileSync(own, "mine", { mode: 0o600 });
-  remove("slow-setup");
-  assert.equal((await request.to("down", up.text)).problem?.code, "name_in_use");
-  assert.equal(readFileSync(own, "utf8"), "mine");
-  assert.deepEqual(readiness().served, [PROJECT]);
-  await up.stop();
+  // Why: the owner's own files come first. An addition never replaces one, whenever it appeared.
+  test("a file that appears during setup is kept, and the new project isn't served", async (t) => {
+    const { at, put, lines, readiness, launch, ask, remove } = await factory(t);
+    put("slow-setup", "");
+    const up = await launch();
+    const request = await ask();
+    await until(() => lines("setups").length === 1, up.text);
+    const own = join(at.home, "projects/docs.yaml");
+    mkdirSync(join(at.home, "projects"), { mode: 0o700 });
+    writeFileSync(own, "mine", { mode: 0o600 });
+    remove("slow-setup");
+    assert.equal((await request.to("down", up.text)).problem?.code, "name_in_use");
+    assert.equal(readFileSync(own, "utf8"), "mine");
+    assert.deepEqual(readiness().served, [PROJECT]);
+    await up.stop();
+  });
 });
