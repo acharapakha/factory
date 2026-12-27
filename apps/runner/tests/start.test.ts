@@ -4,6 +4,7 @@ import { once } from "node:events";
 import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { type HostQuestions, serveHostQuestions } from "@acharapakha/factory-features/session/api";
 import { ACCOUNT, KEY, machine, PROJECT } from "./machine.ts";
 
@@ -27,6 +28,43 @@ test("the runner checks the program before it connects", (t) => {
   const { env } = machine(t);
   assert.match(start({ ...env, FACTORY_PROJECTS: `${PROJECT},${second}` }), /^Runner stopped: .*(connect|transport)/i);
 });
+
+// A failed check must leave the other program available. Reaching the closed Temporal port proves it did.
+for (const missing of ["claude", "codex"])
+  test(`the runner still connects when only ${missing} fails its check`, (t) => {
+    const { env, home } = machine(t, { loggedOut: missing === "claude" });
+    writeFileSync(join(home, "account"), `claude: ${ACCOUNT}\ncodex: worker@example.invalid\n`);
+    const program = join(home, "codex");
+    // The stand-in recognizes check turns by this folder name.
+    const checks = join(home, "checks");
+    mkdirSync(checks);
+    const model = "gpt-6-luna";
+    if (missing === "claude") {
+      const fake = fileURLToPath(
+        new URL("../../../packages/connectors/runtime-codex/tests/fake-codex.ts", import.meta.url),
+      );
+      const control = join(home, "models.json");
+      const entry = {
+        slug: model,
+        base_instructions: "Use the tools.",
+        supported_reasoning_levels: [{ effort: "low" }],
+        tool_mode: "code_mode_only",
+        apply_patch_tool_type: "freeform",
+        experimental_supported_tools: [],
+      };
+      writeFileSync(control, JSON.stringify({ version: "0.179.0", models: { models: [entry] }, leaks: [] }));
+      writeFileSync(program, `#!/bin/sh\nexec '${process.execPath}' '${fake}' '${control}' "$@"\n`, { mode: 0o700 });
+    }
+    const output = start({
+      ...env,
+      TMPDIR: checks,
+      FACTORY_CODEX_PROGRAM: program,
+      FACTORY_PROFILES: JSON.stringify({ second: { provider: "codex", model, effort: "low", modelClass: "review" } }),
+    });
+    assert.match(output, /Runner stopped: .*(connect|transport)/i);
+    assert.ok(output.includes(`(${missing}) did not pass`), output);
+    assert.ok(output.includes(missing === "claude" ? "Claude is not logged in" : "codex --version"), output);
+  });
 
 // Why: a session's own listener and a worker that can't stop outlive a failure. The start would wait for this program.
 test("a runner that failed ends, though something is still open", () => {

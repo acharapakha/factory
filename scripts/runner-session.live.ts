@@ -9,7 +9,8 @@ import { hostRegistrations, parseHostSettings, parseRunnerConfig } from "../apps
 import { openSessionHost } from "../apps/runner/src/bindings/session.ts";
 import { ACCOUNT, KEY, machine, PROJECT } from "../apps/runner/tests/machine.ts";
 import { fsArtifactStore } from "../packages/connectors/artifacts-fs/src/index.ts";
-import { canonicalJson, digest, digestBytes, type JsonValue } from "../packages/contracts/src/digest.ts";
+import { claudeRuntime } from "../packages/connectors/runtime-claude/src/index.ts";
+import { canonicalJson, digestBytes, type JsonValue } from "../packages/contracts/src/digest.ts";
 import {
   type LaunchContent,
   registerActivities,
@@ -21,6 +22,8 @@ import {
   validateItemId,
   validateLogicalTurn,
 } from "../packages/contracts/src/index.ts";
+import { SERVED_TOOLS } from "../packages/features/projects/src/api/index.ts";
+import { WORKSPACE_TOOL_NAMES } from "../packages/features/session/src/activities/host/index.ts";
 import { type HostQuestions, serveHostQuestions } from "../packages/features/session/src/api/index.ts";
 import { StorageRefusal } from "../packages/platform-db/src/index.ts";
 
@@ -76,11 +79,21 @@ async function run(
     rules: "Use the tools.",
     workspace: { repository: "sample", baseRevision: git("rev-parse", "HEAD") },
   };
-  const component = (kind: string) => ({
+  const { adapterVersion, configDigest } = await claudeRuntime({
+    program,
+    profile: launch,
+    tools: [
+      ...SERVED_TOOLS.map((name) => `mcp__factory__${name}`),
+      ...WORKSPACE_TOOL_NAMES.map((name) => `mcp__sandbox__${name}`),
+    ],
+    checkFolder: home,
+    runToken: async () => assert.fail("only reading the release"),
+  }).pins();
+  const component = (kind: string, version: string, digest: SessionAssembly["cliDigest"]) => ({
     kind,
     family: kind,
-    version: kind === "cli" ? version : "1",
-    digest: kind === "cli" ? cliDigest : digest([kind]),
+    version,
+    digest,
     sourceRevision: "source",
     provenanceRef: "provenance",
     contractRefs: [],
@@ -95,13 +108,17 @@ async function run(
     runtimeManifestRef: "runtime",
     machineId: "machine",
     itemManifestRef: "manifest",
-    resolvedComponents: ["sandbox_image", "cli", "adapter"].map(component),
+    resolvedComponents: [
+      component("sandbox_image", "1", image),
+      component("cli", version, cliDigest),
+      component("adapter", adapterVersion, configDigest),
+    ],
     toolSchemaRefs: [],
     toolDigests: [],
     skillDigests: [],
-    sandboxImageDigest: digest(["sandbox_image"]),
+    sandboxImageDigest: image,
     cliDigest,
-    adapterDigest: digest(["adapter"]),
+    adapterDigest: configDigest,
     contractVersions: {},
     policyRevision: "policy",
     authorityCeilingRef: "ceiling",
