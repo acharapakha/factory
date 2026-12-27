@@ -162,6 +162,7 @@ Each line under `The factory can't start yet:` is one thing to do. Then run `pnp
 | `Node … is too old`                                                                       | Use Node 26.                                                                         |
 | `Unset …`                                                                                 | Remove that variable from your shell. It is for tests.                               |
 | `An earlier start still runs …`                                                           | Run the `kill` command in the line.                                                  |
+| `The command of an earlier backup still runs …`                                           | Wait until it has ended, or run the `kill` command in the line. It may still write.  |
 | `The proxy's container of an earlier start is still there`                                | `docker rm -f factory-proxy`                                                         |
 | `… can't be used. Project file, line …`                                                   | Step 2. Correct that line.                                                           |
 | `The factory runs from its Git repository …`                                              | Clone the repository with Git. A download without `.git` doesn't work.               |

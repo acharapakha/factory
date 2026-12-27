@@ -3,6 +3,7 @@ import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { lstatSync, mkdirSync, readFileSync, renameSync, rmSync, unwatchFile, watchFile, writeFileSync } from "node:fs";
+import { Socket } from "node:net";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as pause } from "node:timers/promises";
@@ -23,6 +24,7 @@ import {
   readBuild,
   readStack,
   stackState,
+  startOf,
   writePrivate,
 } from "./factory.ts";
 import { directory as projectDirectory } from "./launch.ts";
@@ -34,7 +36,13 @@ const pending = (at: Places) => join(directory(at), "resume");
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
 const holdFile = (at: Places) => join(at.home, "project-requests", "hold.json");
 type Launcher = Parameters<typeof liveLauncher>[0] & { readonly maintenance?: string };
-const recordedLauncher = (at: Places) => (present(at.running) ? read<readonly Launcher[]>(at.running)[0] : undefined);
+/** The command of a killed backup or update is no launcher. The check of earlier programs names it. */
+function recordedLauncher(at: Places) {
+  const [first] = present(at.running) ? read<readonly Launcher[]>(at.running) : [];
+  return first?.group ? undefined : first;
+}
+/** Holds the command back until it is on record. If this process dies before that, the command never starts. */
+const HELD = 'read -r go <&3 && [ "$go" = go ] || exit 1\nexec 3<&-\nexec "$@"';
 
 // The command owns the lock until exit. Only a drained update leaves the queue closed between commands.
 export function onlyMaintenance(at: Places) {
@@ -386,6 +394,7 @@ async function runLocked(
   env: NodeJS.ProcessEnv,
   command: string[],
   volume: string,
+  kind: "backup" | "update",
   prepare: () => Promise<void>,
 ) {
   const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
@@ -409,18 +418,27 @@ async function runLocked(
   for (const signal of signals) process.on(signal, stop);
   try {
     await prepare();
-    const [file, ...args] = command;
-    if (interrupted || !file || !incidentClear(at)) throw new Refused("Maintenance interrupted.");
-    const child = spawn(file, args, {
+    if (interrupted || !command.length || !incidentClear(at)) throw new Refused("Maintenance interrupted.");
+    const child = spawn("/bin/sh", ["-c", HELD, "held", ...command], {
       env: { ...env, FACTORY_DATA_ROOT: at.data, FACTORY_POSTGRES_VOLUME: volume },
-      stdio: "inherit",
+      stdio: ["inherit", "inherit", "inherit", "pipe"],
       detached: true,
     });
     pid = child.pid;
-    const [code] = await once(child, "exit").catch(() => [null]);
+    const exit = once(child, "exit").catch(() => [null]);
+    const gate = child.stdio[3];
+    if (pid && gate instanceof Socket) {
+      // A stop can end it before it is let go.
+      gate.on("error", () => {});
+      const since = await startOf(pid);
+      if (since) writePrivate(at.running, JSON.stringify([{ name: kind, pid, since, group: true }]));
+      gate.end(since ? "go\n" : "");
+    }
+    const [code] = await exit;
     // The foreground command can exit while a helper is still writing.
     if (group(0)) stop();
     while (group(0)) await pause(50);
+    writePrivate(at.running, "[]");
     if (interrupted || code !== 0 || !incidentClear(at)) throw new Refused("Maintenance command failed.");
   } finally {
     unwatch();
@@ -465,7 +483,7 @@ export async function offline(home: Places, input: NodeJS.ProcessEnv, command: s
     requireClear(at);
   }
   using _lock = launcher ? await pauseRunning(at, pair, launcher.maintenance) : undefined;
-  await runLocked(at, env, command, volume, async () => {
+  await runLocked(at, env, command, volume, kind, async () => {
     await stopped(at, env);
     if (launcher && !isDeepStrictEqual(files.toSorted(), (await projectFiles(at, env)).toSorted()))
       throw new Refused("The project files changed during backup.");

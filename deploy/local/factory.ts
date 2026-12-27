@@ -858,9 +858,24 @@ const portFree = (port: number, host = LOOPBACK) =>
   });
 
 /** A process ID is used again after a while, so the start time belongs to it. */
-const startOf = (pid: number) => ask("ps", ["-o", "lstart=", "-p", String(pid)], pick(process.env, ["PATH"]));
+export const startOf = (pid: number) => ask("ps", ["-o", "lstart=", "-p", String(pid)], pick(process.env, ["PATH"]));
 
-type Started = { readonly name: string; readonly pid: number; readonly since?: string | undefined };
+type Started = {
+  readonly name: string;
+  readonly pid: number;
+  readonly since?: string | undefined;
+  /** The command of a backup or an update. Its whole process group has to end, not only the program that leads it. */
+  readonly group?: true;
+};
+/** Zero and a negative number would ask about other processes. */
+function exists(pid: number, group = false) {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return true;
+  try {
+    return process.kill(group ? -pid : pid, 0);
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== "ESRCH";
+  }
+}
 export async function liveLauncher({ name, pid, since }: Started) {
   return name === SELF && !!since && (await startOf(pid)) === since;
 }
@@ -869,16 +884,12 @@ async function leftOver({ running }: Places, problems?: string[]): Promise<Start
   if (!existsSync(running)) return [];
   const known: Started[] = JSON.parse(readFileSync(running, "utf8"));
   const now = await Promise.all(known.map(({ pid }) => startOf(pid)));
-  return known.filter(({ pid, since }, index) => {
+  return known.filter(({ pid, since, group }, index) => {
+    // The system gives a process ID to nobody else while a group still has it.
+    if (group && !now[index] && !exists(pid) && exists(pid, true)) return true;
     if (!problems || (now[index] && since)) return since !== undefined && now[index] === since;
     // A failed ps could also mean the process ended. Never suggest killing an unidentified process.
-    if (Number.isSafeInteger(pid) && pid > 0) {
-      try {
-        process.kill(pid, 0);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "ESRCH") return false;
-      }
-    }
+    if (!exists(pid)) return false;
     problems.push(`Cannot identify a process of the previous start (PID ${pid} in ${running}).`);
     return false;
   });
@@ -1136,7 +1147,13 @@ export async function previousStart(at: Places, env: NodeJS.ProcessEnv, mode: St
   if (mode === "update") return found;
   const strict = mode === "resume" || mode === "stopped";
   const old = await leftOver(at, strict ? found : undefined);
-  if (old.length > 0) {
+  const [command] = old.filter(({ group }) => group);
+  if (command)
+    found.push(
+      `The command of an earlier ${command.name} still runs (process ${command.pid}). ` +
+        `Wait until it has ended, or stop it with: kill -- -${command.pid}`,
+    );
+  else if (old.length > 0) {
     // The first of them stops the others in order, if it still runs.
     const first = old.filter(({ name }) => name === SELF);
     found.push(

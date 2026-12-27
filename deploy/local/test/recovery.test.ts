@@ -592,6 +592,62 @@ test("maintenance resumes the original pair once after a failed copy", async (t)
   assert.equal(run("resume", "--maintenance").stdout, "");
 });
 
+// Why: a copy that outlives its killed command still reads the database and the data. A start would write to both.
+for (const [program, action, kind] of [
+  ["maintenance", "backup", "backup"],
+  ["update", "stopped", "update"],
+] as const)
+  test(`a start waits for the command that a killed ${kind} left running`, async (t) => {
+    const { at, root, env, start, local, run, put } = await managedHome(t);
+    await start("up");
+    put("bin/ps", '#!/bin/sh\nexec /bin/ps "$@"\n');
+    const lasts = "setTimeout(() => {}, 60_000);";
+    put("helper", lasts);
+    put(
+      "copy",
+      `const { pid } = require("node:child_process").spawn(process.execPath, ["helper"], { stdio: "ignore" });
+      require("node:fs").writeFileSync("pids.next", JSON.stringify([process.pid, pid]));
+      require("node:fs").renameSync("pids.next", "pids"); ${lasts}`,
+    );
+    const child = spawn(process.execPath, [`deploy/local/${program}.ts`, action, process.execPath, "copy"], {
+      cwd: root,
+      env,
+      stdio: "ignore",
+    });
+    const ended = once(child, "exit");
+    const pids = join(root, "pids");
+    while (!existsSync(pids) && child.exitCode === null) await pause(25);
+    const [copy, helper]: number[] = JSON.parse(readFileSync(pids, "utf8"));
+    assert.ok(copy && helper);
+    t.after(() => {
+      for (const pid of [copy, helper])
+        try {
+          process.kill(pid, "SIGKILL");
+        } catch {}
+    });
+    child.kill("SIGKILL");
+    await ended;
+    const named = `The command of an earlier ${kind} still runs (process ${copy}). Wait until it has ended, or stop it with: kill -- -${copy}`;
+    const refused = () => {
+      const next = run("up");
+      assert.equal(next.status, 1);
+      assert.ok(next.stderr.includes(named), next.stderr);
+      const again = local(program, action, "true");
+      assert.ok(again.stderr.includes(named), again.stderr);
+    };
+    refused();
+    // The helper can still write after the program that leads the group has ended.
+    process.kill(copy, "SIGKILL");
+    await pause(100);
+    refused();
+    process.kill(helper, "SIGKILL");
+    await pause(100);
+    const again = local(program, action, "true");
+    assert.equal(again.status, 0, again.stderr);
+    assert.equal(readFileSync(at.running, "utf8"), "[]");
+    await start("up");
+  });
+
 // An unmanaged installation can still check for late work, but cannot take the database offline.
 test("stopped without init inspects work but refuses a command on the live stack", (t) => {
   const { local } = recoveryHome(t);
