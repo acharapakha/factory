@@ -328,11 +328,11 @@ export async function runRunner(
   try {
     const registrations = await hostRegistrations(config, settings, report, checks);
     const served = registrations.map(({ projectId }) => projectId);
+    // The SDK starts draining on the signal. Withdraw now, even while open work is finishing.
+    process.once("SIGINT", stop);
+    process.once("SIGTERM", stop);
     await runWorkers(config.temporalAddress, { namespaceMode: config.namespaceMode, registrations }, () => {
-      // The SDK starts draining on the signal. Withdraw now, even while open work is finishing.
       if (stopping) return;
-      process.once("SIGINT", stop);
-      process.once("SIGTERM", stop);
       ready(`Runner ready for ${served.join(", ")} on host ${config.hostId}`);
       for (const id of served) checks.get(id)?.connect();
     });

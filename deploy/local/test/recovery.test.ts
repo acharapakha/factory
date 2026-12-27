@@ -1470,11 +1470,18 @@ test("two named projects serve open work together and resume without inheriting 
   put(
     "apps/runner/src/main.ts",
     `
-    import { writeFileSync } from "node:fs";
+    import { readFileSync, writeFileSync } from "node:fs";
     const id = process.env.FACTORY_PROJECTS;
     writeFileSync("runner-" + id, JSON.stringify(process.env));
     console.log("Runner ready for " + id + " on host local-29560");
-    if (id === "${id(2)}") console.log("API confirmed program checks for " + id + ": 1 passed.");
+    if (id === "${id(2)}") {
+      const check = setInterval(() => {
+        const { ready } = JSON.parse(readFileSync(${JSON.stringify(join(at.home, "readiness.json"))}, "utf8"));
+        if (!ready.includes(id)) return;
+        clearInterval(check);
+        console.error("API confirmed program checks for " + id + ": 1 passed.");
+      }, 10);
+    }
     setInterval(() => {}, 1000);`,
   );
   for (const verb of ["up", "resume"]) {

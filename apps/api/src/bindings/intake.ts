@@ -44,7 +44,7 @@ interface Options {
   readonly ready: ProjectReady;
   readonly researchAvailable?: boolean;
   readonly db: Repositories;
-  readonly passed?: ReadonlyMap<ProjectId, ReadonlySet<Digest>>;
+  readonly passed?: (projectId: ProjectId) => ReadonlySet<Digest> | undefined;
   readonly servingBuild: string;
   /** What was set up for this project, or undefined while nothing is. */
   readonly source: (context: ProjectContext) => Promise<IntakeSource | undefined>;
@@ -206,7 +206,7 @@ export function intakeBindings({
                 tryNumber,
               );
               return project.choices || passed
-                ? checkStart(start, release.manifest, passed?.get(context.projectId))
+                ? checkStart(start, release.manifest, passed?.(context.projectId))
                 : start;
             },
             (reason) => refusal(reason, reason === "ticket_changed" ? "stale_revision" : "invalid_request"),

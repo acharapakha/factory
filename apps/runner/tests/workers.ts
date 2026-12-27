@@ -1,6 +1,8 @@
-// Stand in for Temporal only after the runner has opened the hosts and checked the programs.
+// Stand in for Temporal, and script API answers for the runner startup and shutdown cases.
 import assert from "node:assert/strict";
 import { once } from "node:events";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { mock } from "node:test";
 import { setImmediate as flush } from "node:timers/promises";
 import { type ActivityHandler, registerActivities } from "@acharapakha/factory-contracts";
@@ -9,10 +11,43 @@ import * as temporal from "@acharapakha/factory-platform/temporal";
 
 type CheckReport = Parameters<NonNullable<HostQuestions["checked"]>>[0];
 const read = (request: RequestInit): CheckReport => JSON.parse(String(request.body));
+const scenario = process.argv[2];
+const reports: number[] = [];
+if (scenario === "initial-withdrawal") {
+  mock.method(globalThis, "fetch", async (url: string, request: RequestInit) => {
+    if (!url.endsWith("/checked")) return Response.json({ answer: [] });
+    const { sequence, passed } = read(request);
+    reports.push(passed.length);
+    if (sequence === 1) {
+      assert.ok(request.signal);
+      const limit = new AbortController();
+      const timer = setTimeout(() => limit.abort(), 2_000);
+      try {
+        await once(AbortSignal.any([request.signal, limit.signal]), "abort");
+        if (!limit.signal.aborted) writeFileSync(join(process.env.HOME ?? "", "withdrawal-timed-out"), "");
+      } finally {
+        clearTimeout(timer);
+      }
+      throw new Error("no answer");
+    }
+    return Response.json({ answer: true });
+  });
+}
 const runWorkers: typeof temporal.runWorkers = async (_, { registrations }, connected) => {
   const [first, second] = registrations;
   assert.ok(first && connected);
-  const scenario = process.argv[2];
+  if (scenario === "initial-withdrawal") {
+    assert.equal(reports[0], 0);
+    assert.ok(reports.every((count) => count === 0));
+    void connected();
+    assert.equal(reports.at(-1), 1);
+    return;
+  }
+  if (scenario === "SIGINT" || scenario === "SIGTERM") {
+    process.emit(scenario, scenario);
+    await connected();
+    return;
+  }
   if (scenario === "retry") {
     assert.ok(second);
     mock.timers.enable({ apis: ["setTimeout"] });

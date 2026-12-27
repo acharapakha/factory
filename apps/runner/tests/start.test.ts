@@ -346,6 +346,36 @@ function connected(env: Record<string, string>, scenario: string) {
   );
 }
 
+test("the first withdrawal can time out before probing and workers still connect", async (t) => {
+  const { env, home } = machine(t);
+  const wrapper = join(home, "claude");
+  writeFileSync(
+    wrapper,
+    `#!/bin/sh
+test -f '${join(home, "withdrawal-timed-out")}' || exit 1
+exec '${env.FACTORY_CLAUDE_PROGRAM}' "$@"
+`,
+    { mode: 0o700 },
+  );
+  env.FACTORY_CLAUDE_PROGRAM = wrapper;
+  const { stdout } = await connected(env, "initial-withdrawal");
+  assert.equal(stdout, `Runner ready for ${PROJECT} on host mac-1\n`);
+});
+
+test("a signal during worker startup prevents readiness and pass reports", async (t) => {
+  const { env } = machine(t);
+  for (const signal of ["SIGINT", "SIGTERM"]) {
+    const reports: number[] = [];
+    env.FACTORY_RUNNER_URL = await runnerAnswers(t, [PROJECT], assert.fail, async ({ passed }) => {
+      reports.push(passed.length);
+      return true;
+    });
+    const { stdout } = await connected(env, signal);
+    assert.equal(stdout, "", signal);
+    assert.deepEqual(reports, [0, 0], signal);
+  }
+});
+
 test("workers serve before confirmation and each project keeps reporting independently", async (t) => {
   const { env } = machine(t);
   env.FACTORY_PROJECTS = `${PROJECT},${second}`;

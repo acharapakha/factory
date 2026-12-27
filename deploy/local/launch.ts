@@ -115,6 +115,8 @@ export function launch(
     selected.filter((p) => ready.some((r) => r.name === name("worker", p)));
   // For the startup message only. Intake checks the API's current passes on every new ticket.
   const confirmed = new Set<string>();
+  const reported = new Set<string>();
+  let reportsChanged: (() => void) | undefined;
   const runnerFirst = restored && !several;
   const start =
     (role: "worker" | "runner"): ProgramStage =>
@@ -129,7 +131,10 @@ export function launch(
             ...(role === "runner" && {
               onLine(line: string) {
                 if (line.startsWith(`API confirmed program checks for ${p.projectId}: `)) confirmed.add(p.projectId);
-                if (line.startsWith(`No program checks remain for ${p.projectId}.`)) confirmed.delete(p.projectId);
+                else if (line.startsWith(`No program checks remain for ${p.projectId}.`)) confirmed.delete(p.projectId);
+                else if (!line.startsWith(`Waiting for the API to confirm program checks for ${p.projectId}.`)) return;
+                reported.add(p.projectId);
+                reportsChanged?.();
               },
             }),
             ...(several && { project: p.projectId }),
@@ -140,6 +145,8 @@ export function launch(
   const workers = start("worker");
   const runner = start("runner");
   let ready: string[] = [];
+  // Start the deadline when readiness is published. Only the startup message waits for it.
+  let firstReports = Promise.resolve();
   const admit: ProgramStage = (progress) => {
     ready = withWorker(progress)
       .filter((p) =>
@@ -149,6 +156,20 @@ export function launch(
       )
       .map((p) => p.projectId);
     publish(ready);
+    const allReported = () => ready.every((id) => reported.has(id));
+    if (!allReported()) {
+      firstReports = new Promise<void>((resolve) => {
+        const finish = () => {
+          clearTimeout(limit);
+          reportsChanged = undefined;
+          resolve();
+        };
+        const limit = setTimeout(finish, 1_000);
+        reportsChanged = () => {
+          if (allReported()) finish();
+        };
+      });
+    }
     return [];
   };
   // One gate covers the installation. If a project cannot serve yet, the owner reopens admission after the repair.
@@ -166,6 +187,7 @@ export function launch(
     selected = selected.filter((p) => p.projectId !== id);
     ready = ready.filter((other) => other !== id);
     publish(ready);
+    reportsChanged?.();
     // Exit 75 leaves a project selected for recovery, even when it cannot admit new work.
     return selected.length > 0;
   };
@@ -192,6 +214,10 @@ export function launch(
     ...(runnerFirst ? [runner, workers] : [workers, runner]),
     admit,
     ...(afterUpdate ? [reopen] : []),
+    async () => {
+      await firstReports;
+      return [];
+    },
   ];
   return { programs, clear, onProjectFailure, status, apiOnly: () => !selected.length, reopened: () => reopened };
 }

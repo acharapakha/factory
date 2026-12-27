@@ -22,6 +22,8 @@ import { ticketBindings } from "./tickets.ts";
 import { workBindings } from "./work.ts";
 
 const servingBuild = "api";
+// Runners refresh every minute. Allow a missed refresh and time for a retry.
+const passLifetimeMs = 150_000;
 
 /**
  * The operations on items. Without `PGHOST` there are none. With it the database must work, and the installation must
@@ -31,6 +33,7 @@ export async function openItems(
   env: NodeJS.ProcessEnv,
   tracker: OpenTracker,
   { approvalCode, passthrough }: { readonly approvalCode: boolean; readonly passthrough: ProjectId | undefined },
+  now = () => performance.now(),
 ) {
   const ready = projectReadiness(env, passthrough);
   if (env.PGHOST === undefined) return undefined;
@@ -45,7 +48,11 @@ export async function openItems(
   const data = env.FACTORY_DATA_ROOT;
   if (data !== undefined && !isAbsolute(data)) throw new StartError("FACTORY_DATA_ROOT must be an absolute folder.");
   const checks = await openChecks(env, login.password);
-  const passed = new Map<ProjectId, ReadonlySet<Digest>>();
+  const passes = new Map<ProjectId, { pins: ReadonlySet<Digest>; expiresAt: number }>();
+  const passed = (projectId: ProjectId) => {
+    const report = passes.get(projectId);
+    return report && now() < report.expiresAt ? report.pins : undefined;
+  };
   // An aborted request can still reach us after a withdrawal or a runner restart.
   const latest = new Map<ProjectId, { runnerStart: number; sequence: number }>();
   const checked: NonNullable<HostQuestions["checked"]> = async ({ projectId, runnerStart, sequence, passed: pins }) => {
@@ -53,7 +60,8 @@ export async function openItems(
     if (last && (runnerStart < last.runnerStart || (runnerStart === last.runnerStart && sequence <= last.sequence)))
       return true;
     latest.set(projectId, { runnerStart, sequence });
-    passed.set(projectId, new Set(pins));
+    if (pins.length) passes.set(projectId, { pins: new Set(pins), expiresAt: now() + passLifetimeMs });
+    else passes.delete(projectId);
     return true;
   };
   const { db: database, close } = await openDatabase(login, 8);
