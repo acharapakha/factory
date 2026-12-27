@@ -19,6 +19,13 @@ test("every reason an item can end with has words for the owner", () => {
   );
 });
 
+// Why: the owner needs to know which part of the run the factory could not check.
+test("a journal outage explains the missing end of the last turn", () => {
+  const words = reasonText("journal_unread");
+  assert.match(words, /five minutes.*could not read.*last turn/i);
+  assert.equal(boardReasonText("journal_unread"), words);
+});
+
 // Why: these come from the relay when no workflow is left, so the list above does not hold them.
 test("the end of an item without a workflow has words, and names the operation that was sent", () => {
   assert.notEqual(reasonText(WORKFLOW_GONE), WORKFLOW_GONE);

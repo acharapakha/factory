@@ -1,5 +1,6 @@
 // What a card says. Pure, so that the words can be read and tested without a browser.
 import type { Board, OpenApproval } from "../reads.ts";
+import { commandFor } from "./commands.ts";
 import { reasonText } from "./reason-text.ts";
 
 type Row = Board["items"][number];
@@ -221,6 +222,7 @@ export interface ItemView {
   readonly card?: Card;
   /** Another one each time the item goes a step on. As absent as the card. */
   readonly step?: string;
+  readonly cancel?: string | undefined;
   readonly mergedAs?: string;
   readonly open: readonly OpenApproval[];
 }
@@ -233,6 +235,7 @@ export function itemOf(board: Board, itemId: string, now: number): ItemView {
   const { way, ...card } = cardOf(row, now, approvals !== null && allApprovals);
   const { pullRequest: pull } = row.progress;
   return {
+    cancel: way && !open.length ? commandFor(board.projectId, "cancel", itemId, row.status.revision) : undefined,
     step: `${row.status.revision} ${row.status.status}`,
     card: open.length > 0 ? { ...card, state: "needs_you", says: "" } : { ...card, ...(way && { way }) },
     ...(pull.variant === "known" && pull.mergeRevision !== undefined && { mergedAs: pull.mergeRevision }),

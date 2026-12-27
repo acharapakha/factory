@@ -15,7 +15,7 @@ import {
 import { canonicalJson } from "@acharapakha/factory-contracts/digest";
 import { isCurrent } from "@acharapakha/factory-domain/runs";
 import type { SessionHostOptions } from "./bindings.ts";
-import { hash, read, replace, requireHost } from "./private.ts";
+import { hash, Refusal, read, replace, requireHost } from "./private.ts";
 
 type Found = Extract<JournalRef, { variant: "found" }>;
 const blank: Digest = `sha256:${"0".repeat(64)}`;
@@ -57,7 +57,12 @@ function tells(record: unknown, execution: TurnExecution): record is Found {
 async function open(root: string, journalId: string) {
   const raw = await read(join(root, `${journalId}.json`));
   if (raw === undefined) return undefined;
-  const data: unknown = JSON.parse(raw);
+  let data: unknown;
+  try {
+    data = JSON.parse(raw);
+  } catch {
+    throw new Refusal("journal_invalid");
+  }
   requireHost(
     data &&
       typeof data === "object" &&

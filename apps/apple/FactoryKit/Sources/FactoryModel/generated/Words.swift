@@ -137,6 +137,7 @@ enum Words {
     "stage_assessment_escalated": "The result of a stage could not be confirmed. Check the repository.",
     "task_failed_after_retries": "The agent's run failed, or could not begin. Look at what the runner printed.",
     "protected_value_shown": "The agent met a value that must stay secret, such as a login or the address of your account. The output was withheld, and the work was stopped. Find out how the value got into the repository or the commands before you start the ticket again.",
+    "journal_unread": "After five minutes the factory still could not read how the agent's last turn ended. Check the runner and the agent's work before you start the ticket again.",
     "run_end_unproven": "An agent's run ended, but it could not be shown that nothing of it goes on and that the agent met no value that must stay secret. So the work was stopped, too. Check that the factory's runner works, and look for such a value in the repository before you start the ticket again.",
     "no_route": "The plan has no way on from this result.",
     "route_needs_a_choice": "The plan has several ways on from this result, and nothing could choose.",

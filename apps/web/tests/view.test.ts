@@ -17,6 +17,20 @@ test("a stalled start offers cancellation and explains the wait for a missing wo
   assert.match(card.says, /may have stopped trying.*workflow is missing.*seven days after the last start attempt/);
 });
 
+// Why: copying the command from an old row must not cancel work that has since resumed.
+test("the cancel command names the revision of the stopped run's item", () => {
+  const board = sampleBoard();
+  const [row] = board.items;
+  assert.ok(row);
+  const progress = { ...row.progress, waitsFor: { kind: "resume" as const } };
+  const cancel = (revision: string) => {
+    const status = { ...row.status, revision };
+    return itemOf({ ...board, items: [{ ...row, status, progress }] }, status.itemId, NOW).cancel;
+  };
+  assert.equal(cancel("7"), "node apps/cli/src/main.ts --project proj-1 cancel item-1 --revision 7");
+  assert.equal(cancel("7; exit"), undefined);
+});
+
 /** The card of a running item in its last stage, with only what the words of a wait are made of. */
 function card(kind: "checks" | "code_host", reason?: string, ciWaitUntil?: string) {
   const row = {
