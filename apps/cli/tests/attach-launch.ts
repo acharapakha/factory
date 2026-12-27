@@ -28,6 +28,6 @@ subscribe("tracing:child_process.spawn:start", (message) => {
   child.once("spawn", () => {
     const root = directories.mock.calls[0]?.result?.path;
     if (!root) throw new Error("missing viewer directory");
-    process.stdout.write(`Viewer pid ${child.pid} root ${root}\n`);
+    process.stdout.write(`Viewer pid ${child.pid} root ${root} cli ${process.pid}\n`);
   });
 });

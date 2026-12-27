@@ -12,13 +12,14 @@ const versions = { bootstrap: 1, families: [{ family: "public", majors: [1], cur
 const projectId = "proj-1";
 
 const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
-const viewer = /Viewer pid (\d+) root (\S+)/;
+const viewer = /Viewer pid (\d+) root (\S+) cli (\d+)/;
 type Scenario =
   | "detach"
   | "replace"
   | "revoke"
   | "unsupported"
   | "death"
+  | "stuck"
   | "lost"
   | "race"
   | "binding"
@@ -84,30 +85,45 @@ async function attach(t: TestContext, scenario: Scenario) {
   );
   let output = "";
   let errors = "";
+  let killed = 0;
   child.stderr.on("data", (chunk) => {
     errors += chunk;
   });
   child.stdout.on("data", (chunk) => {
     output += chunk;
     if (activity !== fixture.gap || !output.includes("read_file")) return;
-    if (scenario === "death") process.kill(Number(output.match(viewer)?.[1]), "SIGKILL");
-    if (scenario === "lost") {
-      const root = output.match(viewer)?.[2];
-      assert.ok(root);
+    const [, pid, root, cli] = output.match(viewer) ?? [];
+    const tmux = (...args: string[]) => {
       const [socket] = globSync(`${root}/view-*/tmux`);
       assert.ok(socket);
-      assert.equal(spawnSync("tmux", ["-N", "-S", socket, "kill-session", "-t", "view"]).status, 0);
+      const done = spawnSync("tmux", ["-N", "-S", socket, ...args], { encoding: "utf8" });
+      assert.equal(done.status, 0);
+      return done.stdout;
+    };
+    if (scenario === "stuck") {
+      const server = Number(tmux("display-message", "-p", "#{pid}"));
+      assert.ok(server > 1);
+      process.kill(server, "SIGSTOP");
+      t.after(() => process.kill(server, "SIGKILL"));
+      setTimeout(() => process.kill(Number(cli), "SIGINT"), 300);
     }
+    if (scenario === "death" || scenario === "stuck") {
+      killed = performance.now();
+      process.kill(Number(pid), "SIGKILL");
+    }
+    if (scenario === "lost") tmux("kill-session", "-t", "view");
     activity = scenario === "revoke" ? fixture.denial : scenario === "replace" ? fixture.replacement : fixture.overlap;
   });
   const [code] = await once(child, "close");
+  const waited = performance.now() - killed;
   assert.equal(errors, "");
-  assert.notEqual(code, 99, "the terminal was not released and restored");
+  // A stopped tmux can't give the terminal back.
+  if (scenario !== "stuck") assert.notEqual(code, 99, "the terminal was not released and restored");
   const root = output.match(viewer)?.[2];
   assert.ok(root, output);
   assert.equal(existsSync(root), false, root);
   assert.doesNotMatch(output, /synthetic-viewer|pipeline_ask|future_role/);
-  return { code, output, reads };
+  return { code, output, reads, waited };
 }
 
 test("attach keeps the discovery binding when the environment changes", async (t) => {
@@ -166,11 +182,19 @@ for (const [scenario, refusal] of [
   ["lost", "viewer_ended"],
 ] as const) {
   test(`attach releases the terminal on ${scenario}`, async (t) => {
-    const { code, output } = await attach(t, scenario);
+    const { code, output, waited } = await attach(t, scenario);
     assert.equal(code, 1, output);
     assert.match(output, /read_file/);
     assert.ok(output.includes(refusal), output);
-    if (scenario === "death") assert.match(output, /\[\?1049l[\s\S]*viewer_ended/);
+    if (scenario === "death") {
+      assert.match(output, /\[\?1049l[\s\S]*viewer_ended/);
+      assert.ok(waited < 2_000, `the full limit passed: ${waited} ms`);
+    }
     assert.doesNotMatch(output, /Unknown tool/);
   });
 }
+
+test("a signal ends the wait for a tmux that no longer answers", async (t) => {
+  const { waited } = await attach(t, "stuck");
+  assert.ok(waited < 2_000, `the full limit passed: ${waited} ms`);
+});

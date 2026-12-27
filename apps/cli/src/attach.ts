@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import fs from "node:fs";
+import net from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import type { createCommands } from "./commands.ts";
@@ -9,6 +10,18 @@ import { ID } from "./receipt-store.ts";
 
 const viewer = fileURLToPath(new URL("../../viewer/src/main.ts", import.meta.url));
 const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+
+/** tmux leaves its socket file behind, so only a refused connection shows that its server has ended. */
+const serves = (socket: string) =>
+  new Promise<boolean>((resolve) => {
+    const probe = net.createConnection(socket, () => {
+      probe.destroy();
+      resolve(true);
+    });
+    probe.once("error", (error: NodeJS.ErrnoException) =>
+      resolve(error.code !== "ECONNREFUSED" && error.code !== "ENOENT"),
+    );
+  });
 
 async function show(
   project: string,
@@ -25,7 +38,9 @@ async function show(
     env: { TERM: process.env.TERM },
     stdio: ["inherit", "ignore", "ignore", "ipc"],
   });
+  let cancelled = false;
   const cancel = () => {
+    cancelled = true;
     if (child.exitCode === null && child.signalCode === null) child.kill();
   };
   for (const signal of signals) process.on(signal, cancel);
@@ -48,7 +63,7 @@ async function show(
       // On a crash tmux still owns the terminal until its server shuts down.
       const [socket] = fs.globSync(`${root.path}/view-*/tmux`);
       const deadline = performance.now() + 2_000;
-      while (socket && fs.existsSync(socket) && performance.now() < deadline) await delay(10);
+      while (socket && !cancelled && performance.now() < deadline && (await serves(socket))) await delay(10);
     }
     return { status: "refused", code: "viewer_ended" };
   } catch {
