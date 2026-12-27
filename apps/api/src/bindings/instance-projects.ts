@@ -11,7 +11,7 @@ import {
   validateRequestProjectInput,
 } from "@acharapakha/factory-contracts";
 import { isChat } from "./chat-login.ts";
-import { type Binding, OperationProblem } from "./http.ts";
+import { type Binding, type CheckCommand, OperationProblem } from "./http.ts";
 import {
   nameOf,
   type ProjectRequest,
@@ -126,7 +126,13 @@ export function instanceProjects({
     return { requestId, name, state, since: entry.state?.since ?? since };
   }
 
-  async function keep(folder: string, caller: ClientPrincipal, input: RequestProjectInput, name: string) {
+  async function keep(
+    folder: string,
+    caller: ClientPrincipal,
+    input: RequestProjectInput,
+    name: string,
+    checkLogin: CheckCommand | undefined,
+  ) {
     const { requestId, repository, linearTeam } = input;
     const identity = { instanceId: caller.actor.instanceId, principalScopeId: caller.principalScopeId, requestId };
     const known = entryAt(folder, requestKey(identity));
@@ -136,6 +142,8 @@ export function instanceProjects({
         throw new OperationProblem("IDEMPOTENCY_CONFLICT");
       return answer(known);
     }
+    // The login may have ended while the request was checked or stood in line.
+    await checkLogin?.();
     if (closedBecause(readiness.publication())) throw unavailable();
     if (entriesIn(folder).filter(unfinished).length >= MAX_UNFINISHED) throw unavailable();
     const since = new Date().toISOString();
@@ -146,14 +154,14 @@ export function instanceProjects({
 
   /** One at a time, so that requests that come at once can't pass the limit together. */
   let last: Promise<unknown> = Promise.resolve();
-  const request: Binding[1] = async (caller, input, _params, _stepUp, check) => {
+  const request: Binding[1] = async (caller, input, _params, _stepUp, check, _cleanResult, checkLogin) => {
     if (!(await mayAsk(caller))) return undefined;
     await check?.();
     if (!validateRequestProjectInput(input)) throw new OperationProblem("invalid_request");
     const name = input.name ?? nameOf(input.repository);
     if (!name) throw new OperationProblem("invalid_request");
     if (!folder) throw unavailable();
-    const next = last.then(() => keep(folder, caller, input, name));
+    const next = last.then(() => keep(folder, caller, input, name, checkLogin));
     last = next.catch(() => {});
     return next.catch((error: unknown) => {
       // What the file system says can name a private path.

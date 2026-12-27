@@ -106,7 +106,7 @@ Use a case-sensitive device name of 1–40 ASCII letters, digits, dots, undersco
 
 For an owner login, `--channel` accepts `api` (the default), `web`, `macos` or `ios`. For a delegated client, use `login create bot --via bridge` with the intermediary's identifier in the same format as a device name. Use only one of these options. Renewal preserves the original channel or delegation.
 
-`login create chats --chats` makes the login for the chats of the owner. It needs the owner's own login in `FACTORY_TOKEN`. With another login in `FACTORY_TOKEN`, every command that creates or revokes a login or enrolls an authenticator is refused. This stops a program that uses its token by mistake. It is no barrier against one that can write the login folder itself.
+`login create chats --chats` makes the login for the chats of the owner. It needs the owner's own login in `FACTORY_TOKEN`. With anything else in `FACTORY_TOKEN`, also a login that has ended, every command that creates or revokes a login or enrolls an authenticator is refused. Without `FACTORY_TOKEN` the other commands work, so the owner whose own login has ended unsets it first. This stops a program that uses its token by mistake. It is no barrier against one that can write the login folder itself.
 
 `login list` returns JSON with device names, expiry in epoch milliseconds, revocation status and either the owner's `channel` or the intermediary's name in `via`. A login for chats also has `chats`.
 
@@ -134,7 +134,7 @@ A chat may start a ticket (`SubmitIntake`), ask for a project (`RequestProject`)
 
 The list is not the only lock. The chat opens the owner's projects as a member under its own name, so each handler and the storage that ask for the owner in person refuse it. `openForOwnerOrChat` marks the handlers that a chat may use as well. The approvals give it no role, so neither passthrough nor a plain yes lets it answer one.
 
-The receipt of a start names the login in `via`, its ID in `actorId` and the owner, whose grant it used, in `onBehalfOf`. It has no owner channel. A withdrawn login is refused with its next request. A start that was already accepted for checking can still finish.
+The receipt of a start names the login in `via`, its ID in `actorId` and the owner, whose grant it used, in `onBehalfOf`. It has no owner channel. A withdrawn login is refused with its next request. A start and a request for a project check their login once more right before they are stored.
 
 ### Approvals
 

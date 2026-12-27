@@ -78,7 +78,7 @@ You approve a merge with a plain yes. That is what the line `approvalCode: false
 With a 6-digit code from an authenticator app, on your phone or on this computer, such as Google Authenticator or Apple's Passwords, a stolen login alone can't merge anything. Write `approvalCode: true` into `~/.factory/project.yaml` and set the code up. **Run this yourself, in your own terminal.** Its output is secret: don't let an agent run it or read it.
 
 ```sh
-FACTORY_SECRETS_ROOT="$HOME/.factory/secrets" node apps/api/src/main.ts stepup enroll
+FACTORY_LOGIN_ROOT="$HOME/.factory/logins" FACTORY_SECRETS_ROOT="$HOME/.factory/secrets" node apps/api/src/main.ts stepup enroll
 ```
 
 The screen leads you through it:
@@ -253,11 +253,11 @@ After a crash of `pnpm factory:up` itself, the parts it started can live on. The
 
 ## Start a ticket
 
-In a second terminal, make a login for the command line once, then use it:
+In a second terminal, make a login for the command line once, then use it. The same command renews it after 30 days:
 
 ```sh
 export FACTORY_API_URL=http://127.0.0.1:8090
-export FACTORY_TOKEN="$(FACTORY_LOGIN_ROOT="$HOME/.factory/logins" node apps/api/src/main.ts login create terminal)"
+export FACTORY_TOKEN="$(FACTORY_TOKEN= FACTORY_LOGIN_ROOT="$HOME/.factory/logins" node apps/api/src/main.ts login create terminal)"
 node apps/cli/src/main.ts --project <projectId> start <ticket>
 ```
 
@@ -326,7 +326,7 @@ FACTORY_LOGIN_ROOT="$HOME/.factory/logins" node apps/api/src/main.ts login creat
 
 Give the printed credential to the chat's tools as their `FACTORY_TOKEN`, never yours, and set `FACTORY_STATE_DIR` there to a private folder of its own. It lasts 30 days, and the same command replaces it. To end it at once, run `login revoke chats` the same way. An agent that runs as your user can also read your files, so keep your own login where chats don't look.
 
-An earlier version of the factory can't read the logins once this one exists.
+An earlier version of the factory can't read any login once this one exists, and revoking it isn't enough, because its entry stays in the file. To keep a way back, run `cp -p "$HOME/.factory/logins/logins" "$HOME/.factory/logins/.before-chats"` before you make it, and put that copy back over `logins` with the factory stopped before you start the earlier version: logins made or renewed since then are gone, and those revoked since then work again, so revoke them once more.
 
 ## Good to know
 

@@ -155,7 +155,7 @@ const SERVICE = `
   process.once("message", async ({ address, password, people, owner, approvalCode, passthrough, scan, seed, recoveryHashes, projectId, fileRoot }) => {
     const repositories = chatReach(openRepositories({
       ...address, password: { revealText: () => password }, max: 8, ready: { open: true },
-    }), owner);
+    }), async () => owner);
     // As src/bindings/items.ts does it: only approvals and receipts open the project with the mode on for a program.
     const { served, ready } = projectReadiness(process.env, passthrough);
     const db = servedProjects(repositories, served);
@@ -1141,6 +1141,21 @@ test("a chat of the owner reads an approval and has no way to answer it", async 
   const receipts = "select 1 from public.command_receipts where receipt->'actor'->>'actorId'=$1";
   assert.notDeepEqual((await admin.query(receipts, [helper.actor.actorId])).rows, []);
   assert.deepEqual((await admin.query(receipts, [caller.actor.actorId])).rows, []);
+
+  // Once the owner has lost the installation, their chats read no more than they do.
+  const { instanceId, kind, actorId } = owner.actor;
+  const installation = (state: number) =>
+    admin.query(
+      "update public.project_grants set state=$1 where principal_id=decode($2,'hex') and target_project_id=$3",
+      [state, digest({ instanceId, kind, actorId }).slice(7), INSTANCE],
+    );
+  await installation(2);
+  try {
+    for (const client of [as("owner"), chat])
+      await assert.rejects(client.getApproval(asked.approvalId), refused("access_denied"));
+  } finally {
+    await installation(1);
+  }
 });
 
 // Why: a reviewer is an agent, too. Its yes must approve nothing, and without its yes the mode must work as it did.

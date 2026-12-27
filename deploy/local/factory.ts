@@ -504,9 +504,9 @@ const OWNER_STEPS: readonly { file(at: Places): string; how(at: Places): string 
 
 /** Asked for as long as the project file wants a code and there is none. */
 const approvalCodeFile = ({ secrets }: Places) => join(secrets, "stepup/owner");
-const enrolment = ({ secrets }: Places) =>
+const enrolment = ({ logins, secrets }: Places) =>
   "Set up your approval code. Run this in your own terminal, from the repository's folder. Its output is secret: " +
-  `don't let an agent run it or read it.\n     FACTORY_SECRETS_ROOT='${secrets}' node apps/api/src/main.ts stepup enroll`;
+  `don't let an agent run it or read it.\n     FACTORY_LOGIN_ROOT='${logins}' FACTORY_SECRETS_ROOT='${secrets}' node apps/api/src/main.ts stepup enroll`;
 
 /** Reads the lines of the project file that the other programs need. Setup is the one that checks the file. */
 export function readProject(at: Places): Project | string[] {

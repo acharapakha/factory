@@ -71,7 +71,7 @@ export async function openItems(
     return true;
   };
   const { db: opened, close } = await openDatabase(login, 8);
-  const database = chatReach(opened, owner);
+  const database = chatReach(opened, logins.owner);
   const db = servedProjects(database, served);
   const source = await projectSource(tracker, db, env).catch(async (error: unknown) => {
     await close();

@@ -52,14 +52,20 @@ const SERVICE = `
     "second-chat": { ...chat, principalScopeId: "second-chat" },
     stranger: principal("stranger"),
     "chat-of-stranger": chatOf(principal("stranger")),
+    leaving: person, "leaving-chat": chat,
     unverified: { ...person, origin: "connector", verifiedOwnerChannel: false, channel: undefined },
   };
   delete callers.unverified.channel;
   const readiness = projectReadiness(process.env);
+  // Such a login is withdrawn as soon as its first request has begun.
+  const known = (who) => {
+    const caller = callers[who];
+    if (who.startsWith("leaving")) delete callers[who];
+    return caller ? { ok: true, value: caller } : { ok: false, error: "unauthenticated" };
+  };
   const server = await startHttp({
     host: "127.0.0.1", port: 0,
-    clientAuth: (token) => ({ authenticate: async () => callers[token.slice(6)]
-      ? { ok: true, value: callers[token.slice(6)] } : { ok: false, error: "unauthenticated" } }),
+    clientAuth: (token) => ({ authenticate: async () => known(token.slice(6)) }),
     checks: { protectedValues: ["protected-value"], scanner: { scan: async (bytes) =>
       ({ ok: true, value: Buffer.from(bytes).includes("synthetic-secret") ? [{ kind: "rule" }] : [] }) } },
   }, instanceProjects({
@@ -191,6 +197,13 @@ test("the same request gives the same answer, also while the queue is closed, an
   await endLauncher();
   assert.deepEqual(await ask("chat", { requestId }), answer);
   assert.equal(files().length, 1);
+});
+
+// Why: a request can stand in line behind others. Whoever withdraws a login meanwhile must not find a project added.
+test("a login withdrawn after its request began asks for nothing", async (t) => {
+  const { ask, files } = await setup(t);
+  for (const who of ["leaving", "leaving-chat"]) await assert.rejects(ask(who), problem("unauthenticated"), who);
+  assert.deepEqual(files(), []);
 });
 
 test("a secret, an unusable name or an unknown field stores nothing", async (t) => {
