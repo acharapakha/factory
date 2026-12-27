@@ -122,28 +122,21 @@ private struct CheckmarkShape: Shape {
     }
 }
 
-/// Geometric "i" shape so `.info` is visually distinct from `.neutral`'s hollow ring.
+/// An "i" with a flag and a foot. Without them its dot and its stem look like a colon at the size of a chip.
 private struct InfoMarkShape: Shape {
     func path(in rect: CGRect) -> Path {
+        func part(_ x: CGFloat, _ y: CGFloat, _ width: CGFloat, _ height: CGFloat) -> CGRect {
+            CGRect(
+                x: rect.minX + rect.width * x, y: rect.minY + rect.height * y,
+                width: rect.width * width, height: rect.height * height
+            )
+        }
         var path = Path()
-        let dotDiameter = rect.width * 0.28
-        let dotRect = CGRect(
-            x: rect.midX - dotDiameter / 2,
-            y: rect.minY + rect.height * 0.08,
-            width: dotDiameter,
-            height: dotDiameter
-        )
-        path.addEllipse(in: dotRect)
-
-        let stemWidth = rect.width * 0.24
-        let stemTop = dotRect.maxY + rect.height * 0.14
-        let stemRect = CGRect(
-            x: rect.midX - stemWidth / 2,
-            y: stemTop,
-            width: stemWidth,
-            height: max(1, rect.maxY - stemTop - rect.height * 0.08)
-        )
-        path.addRoundedRect(in: stemRect, cornerSize: CGSize(width: stemWidth / 2, height: stemWidth / 2))
+        path.addEllipse(in: part(0.37, 0, 0.26, 0.26))
+        path.addRect(part(0.39, 0.38, 0.22, 0.62))
+        path.addRect(part(0.21, 0.38, 0.18, 0.17))
+        path.addRect(part(0.16, 0.83, 0.23, 0.17))
+        path.addRect(part(0.61, 0.83, 0.23, 0.17))
         return path
     }
 }

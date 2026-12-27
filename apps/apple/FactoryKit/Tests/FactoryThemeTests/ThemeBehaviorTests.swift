@@ -1,13 +1,25 @@
 import Foundation
 import SwiftUI
 import Testing
-import FactoryTheme
+@testable import FactoryTheme
 #if os(macOS)
 import AppKit
 #endif
 
 @Suite("Theme, typography, and part behavior")
 struct ThemeBehaviorTests {
+    @Test func aRewrappedWarningMustBeReadInOneLayout() {
+        var seen = FactorySeenParts()
+        let narrow = CGSize(width: 200, height: 40), wide = CGSize(width: 240, height: 40)
+        seen.show(0...20, of: narrow, type: .large)
+        seen.show(20...40, of: wide, type: .large)
+        #expect(seen.firstUnseen == 0)
+        seen.show(0...20, of: wide, type: .xLarge)
+        #expect(seen.firstUnseen == 20)
+        seen.show(20...40, of: wide, type: .xLarge)
+        #expect(seen.firstUnseen == nil)
+    }
+
     @Test("Default theme is solarized-dark and paper is light")
     @MainActor
     func defaultAndToggleTheme() {
@@ -146,6 +158,7 @@ struct ThemeBehaviorTests {
 
         let plainCard = FactoryCard { Text("Plain") }
         #expect(plainCard.resolvedToneAccessibilityLabel == nil)
+        #expect(FactoryCard(tone: .danger, toneLabel: "") { Text("Stuck") }.resolvedToneAccessibilityLabel == nil)
 
         let dangerCard = FactoryCard(tone: .danger) { Text("3 checks") }
         let successCard = FactoryCard(tone: .success) { Text("3 checks") }

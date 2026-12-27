@@ -17,6 +17,7 @@ import type { PrepareCommitRequest } from "../types/session/PrepareCommitRequest
 import type { ProvisionDisposition } from "../types/session/ProvisionDisposition.ts";
 import type { QuotaPollRequest } from "../types/session/QuotaPollRequest.ts";
 import type { ReadTurnRequest } from "../types/session/ReadTurnRequest.ts";
+import type { ReproductionRequest } from "../types/session/ReproductionRequest.ts";
 import type { ReviewAnswer } from "../types/session/ReviewAnswer.ts";
 import type { RunCommandSignal } from "../types/session/RunCommandSignal.ts";
 import type { RunFence } from "../types/session/RunFence.ts";
@@ -39,6 +40,7 @@ import type { TurnExecution } from "../types/session/TurnExecution.ts";
 import type { TurnExecutionResult } from "../types/session/TurnExecutionResult.ts";
 import type { TurnLoss } from "../types/session/TurnLoss.ts";
 import type { TurnReservationRequest } from "../types/session/TurnReservationRequest.ts";
+import type { UntrustedReproduction } from "../types/session/UntrustedReproduction.ts";
 import type { WorkerStatus } from "../types/session/WorkerStatus.ts";
 import type { WorkerStatusRequest } from "../types/session/WorkerStatusRequest.ts";
 
@@ -66,6 +68,7 @@ export declare const validatePrepareCommitRequest: Validator<PrepareCommitReques
 export declare const validateProvisionDisposition: Validator<ProvisionDisposition>;
 export declare const validateQuotaPollRequest: Validator<QuotaPollRequest>;
 export declare const validateReadTurnRequest: Validator<ReadTurnRequest>;
+export declare const validateReproductionRequest: Validator<ReproductionRequest>;
 export declare const validateReviewAnswer: Validator<ReviewAnswer>;
 export declare const validateRunCommandSignal: Validator<RunCommandSignal>;
 export declare const validateRunFence: Validator<RunFence>;
@@ -88,5 +91,6 @@ export declare const validateTurnExecution: Validator<TurnExecution>;
 export declare const validateTurnExecutionResult: Validator<TurnExecutionResult>;
 export declare const validateTurnLoss: Validator<TurnLoss>;
 export declare const validateTurnReservationRequest: Validator<TurnReservationRequest>;
+export declare const validateUntrustedReproduction: Validator<UntrustedReproduction>;
 export declare const validateWorkerStatus: Validator<WorkerStatus>;
 export declare const validateWorkerStatusRequest: Validator<WorkerStatusRequest>;

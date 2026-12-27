@@ -6,6 +6,7 @@ import type { ProjectContext } from "../bindings.ts";
 import { type RefusalCode, StorageRefusal, TransactionError } from "../errors.ts";
 import * as sql from "../statements/approvals.ts";
 import * as effects from "../statements/effects.ts";
+import { projectActive } from "../statements/project-active.ts";
 import { type AutomaticReturnRecord, type SentBack, save } from "../statements/ship.ts";
 import { clock } from "../statements/step-up.ts";
 import { principalKey, type Tx } from "../transaction.ts";
@@ -230,6 +231,7 @@ function bind(ctx: ProjectContext, policy: Policy, client?: C.ClientPrincipal) {
             : { type: "deny" },
         );
         if (!result.ok) refuse(result.error.rejected);
+        if (proof?.method === "yes" && !(await tx.query(projectActive))[0]) refuse("step_up_required");
         if (proof) await use({ variant: "approval", approvalId, expectedDigest }, state.scope.kind, commandId, proof);
         await saveApproval(tx, project, result.value.state, repo.actor, response);
         return result.value.state.tag;
@@ -260,7 +262,7 @@ function bind(ctx: ProjectContext, policy: Policy, client?: C.ClientPrincipal) {
         await lockLabels();
         if ((await tx.query(sql.itemEnded, now.waiter.itemId))[0])
           refuse("stale_revision", "the item is over or stopping");
-        const nothingCritical = await mayApprove(read, now);
+        const nothingCritical = (await tx.query(projectActive))[0] === true && (await mayApprove(read, now));
         const result = policy.approval(state, { type: "approve_without_owner", expectedDigest, nothingCritical });
         if (!result.ok) refuse(result.error.rejected);
         await saveApproval(tx, project, result.value.state, repo.actor, response);

@@ -61,3 +61,35 @@ export class TransactionError extends StorageError {
     this.final = code === "not_found" || code === "rejected";
   }
 }
+
+/**
+ * - `busy`: another setup is running.
+ * - `lock_lost`: the connection that kept other setups out is gone, so this one stops.
+ * - `not_owner`: the installation or the project belongs to another login.
+ * - `identity_closed`: access of the owner or a service was closed. Setup never opens it again.
+ * - `ticket_open`: the file changed while a ticket is at work. `subject` is the ticket, if it can be named.
+ * - `fixed_part`: tickets were started, and the file changed something that they rest on. `subject` is that part.
+ * - `loosened`: tickets were started, and the changed file loosens the setting `subject`, which needs the owner's proof.
+ * - `not_available`: a reserved, suspended or archived project, or one that was made another way.
+ * - `incomplete`: a stored result is missing, so the project can't become active.
+ */
+export class ProvisionError extends Error {
+  readonly code:
+    | "busy"
+    | "lock_lost"
+    | "invalid"
+    | "not_owner"
+    | "identity_closed"
+    | "ticket_open"
+    | "fixed_part"
+    | "loosened"
+    | "not_available"
+    | "incomplete";
+  readonly subject: string | undefined;
+  constructor(code: ProvisionError["code"], subject?: string) {
+    super(`Project setup ${code}`);
+    this.name = "ProvisionError";
+    this.code = code;
+    this.subject = subject;
+  }
+}

@@ -75,6 +75,17 @@ function foldPlain(raw: string): string | undefined {
   return folded;
 }
 
+/** An operator may add a literal path or a subtree. Check the spelling the matcher will see too. */
+export function newProtectedPath(path: string, effective: readonly string[]): boolean {
+  if (typeof path !== "string") return false;
+  const plain = path.endsWith("/**") ? path.slice(0, -3) : path;
+  const folded = foldPlain(plain);
+  const invalid = (s: string) => UNSUPPORTED.test(s) || /^[a-z]:|[*?\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/iu.test(s);
+  if (folded === undefined || invalid(plain) || invalid(folded)) return false;
+  const rule = fold(path);
+  return !effective.some((held) => fold(held) === rule);
+}
+
 type Token =
   | { readonly kind: "any_dirs" }
   | { readonly kind: "trailing_any" }

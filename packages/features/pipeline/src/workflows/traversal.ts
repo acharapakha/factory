@@ -1,13 +1,13 @@
 // One pass of the item through one stage: select the runtime, run the tasks, resolve the gates, route.
 
-import type { Id, ResolutionScope, Scope, StageRuntime } from "@acharapakha/factory-contracts";
+import type { Id, ResolutionScope, Scope, StageRuntime, UntrustedReproduction } from "@acharapakha/factory-contracts";
 import type { AssignmentId, RunId } from "@acharapakha/factory-contracts/kernel";
 import { reconcileBackoffMs } from "@acharapakha/factory-domain/effects";
 import type { StageState, ValidWorkType } from "@acharapakha/factory-domain/work";
 import { ApplicationFailure, CancellationScope, ParentClosePolicy, sleep, uuid4 } from "@temporalio/workflow";
 import { type GateExit, type NextStage, nextStage, ships, startable, taskMove } from "./decisions.ts";
 import { startChild } from "./generated/calls.ts";
-import { failureOf, RUNTIME_REVOKED } from "./io.ts";
+import { failureOf, orNull, RUNTIME_REVOKED } from "./io.ts";
 import { type ItemRun, newCommandId, RuntimeRevoked } from "./item-run.ts";
 import { reported } from "./reasons.ts";
 import { recordedNo, ship } from "./ship-stage.ts";
@@ -62,7 +62,13 @@ export async function traverse(run: ItemRun, def: ValidWorkType): Promise<NextSt
   });
   if (exited.tag !== "exited") throw ApplicationFailure.nonRetryable("the stage did not exit", "invalid_transition");
   state.closedTraversalId = scope.traversalId;
-  return nextStage(def, exited, exit, state.edgeCounters);
+  const next = nextStage(def, exited, exit, state.edgeCounters);
+  if (next.to === "stage" && "evidence" in exit && exit.evidence?.outputs.length) {
+    await run.running();
+    await run.recordOutputs(exit.evidence);
+    state.committedOutputs = exit.evidence.outputs.map((o) => o.outputId);
+  }
+  return next;
 }
 
 /** The stage from its runtime to its gates; a revocation throws `RuntimeRevoked` out of any wait in it. */
@@ -91,6 +97,7 @@ async function assess(
 ): Promise<GateExit> {
   const { state } = run;
   const shipped = exit.result === "shipped";
+  let untrustedReproduction: UntrustedReproduction | undefined;
   const accepted = shipped ? { acceptedRevisionRef: exit.revisionRef } : {};
   for (let misses = 0; ; misses += 1) {
     await (shipped ? run.runningAfterMerge() : run.running());
@@ -101,6 +108,7 @@ async function assess(
       stageId: state.nextStageId,
       requestId: uuid4(),
       ...accepted,
+      ...(untrustedReproduction && { untrustedReproduction }),
     });
     const assessment = await (shipped ? run.finish(call) : run.during(call));
     state.awaitedEvidence = assessment.variant === "pending" ? assessment.evidenceRef : null;
@@ -108,7 +116,20 @@ async function assess(
       case "passed":
         return { ...exit, evidence: assessment.evidence };
       case "pending":
-        await (shipped ? run.settle : run.waitUntil).call(run, () => false, reconcileBackoffMs(misses));
+        if (state.workDefinition.typeId === "bug") {
+          const { reproduction } = assessment;
+          if (!reproduction || untrustedReproduction || state.nextStageId !== "reproduce")
+            return { result: "escalated", findingId: assessment.evidenceRef, reason: "invalid_bug_result" };
+          await run.running();
+          untrustedReproduction = (await run.during(orNull(run.call.reproduce(reproduction)))) ?? {
+            resultDigest: reproduction.resultDigest,
+            outcome: { variant: "refused", reason: "unavailable" },
+          };
+        } else if (state.workDefinition.typeId === "research") {
+          // The relay can give up on the signal after the owner has already answered.
+          await run.waitUntil(() => run.directionVisit === traversalId, 10 * 60_000);
+          run.directionVisit = null;
+        } else await (shipped ? run.settle : run.waitUntil).call(run, () => false, reconcileBackoffMs(misses));
         break;
       case "finding":
         return {

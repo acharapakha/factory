@@ -112,7 +112,7 @@ test("the board renders and reacts to scripted events on ScenarioSource without 
 
   // Full board and queue render identically to LiveSource.
   await page.getByText("Critical change", { exact: true }).waitFor();
-  await page.getByText("An agent works on the change.").waitFor();
+  await page.getByText("An agent is working on the change.").waitFor();
   await page.getByRole("link", { name: "EX-3", exact: true }).waitFor();
   await page.getByText("Tickets to do in Linear").waitFor();
   await page.getByRole("heading", { name: "EX-31 Let a person leave a project" }).waitFor();

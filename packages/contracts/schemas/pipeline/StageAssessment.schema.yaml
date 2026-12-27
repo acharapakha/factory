@@ -20,6 +20,7 @@ oneOf:
     required: [variant, evidenceRef]
     properties:
       variant: { const: pending }
+      reproduction: { $ref: "urn:factory:session:ReproductionRequest:1" }
       evidenceRef: { $ref: "urn:factory:common:Id:1" }
   - type: object
     additionalProperties: false

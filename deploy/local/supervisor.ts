@@ -6,6 +6,10 @@ import { createInterface } from "node:readline";
 
 export interface Program {
   readonly name: string;
+  /** A worker and runner with the same project stop together if either fails. */
+  readonly project?: string;
+  /** Release what only this process was allowed to use, even on an unexpected exit. */
+  readonly onExit?: () => void;
   readonly command: readonly [file: string, ...args: string[]];
   readonly cwd: string;
   /** The whole environment. Nothing is inherited. */
@@ -20,6 +24,8 @@ export interface Program {
    * With "continue", go on to the next program. In both cases the programs already running stay up.
    */
   readonly maySitOut?: boolean | "continue";
+  /** A failed setup command uses exit 1. Its peers can still start. */
+  readonly sitOutCode?: 1;
   /**
    * For a lasting program that the others don't need: how to get it back. When it fails or ends, the others go on. It is
    * started again a few times, and then this is said.
@@ -54,6 +60,8 @@ export interface Supervision {
   readonly onReady?: (without: string | undefined, off: readonly string[]) => void;
   /** Called before tearing down the programs still running, even if startup failed. Teardown waits for its answer. */
   readonly onStopping?: () => void | Promise<void>;
+  /** Withdraw the project before stopping its partner. Return true while another project still needs the services. */
+  readonly onProjectFailure?: (id: string) => boolean;
   readonly stopWithinMs?: number;
   /** How long an undo command may take before it is killed. Default: 2 min. */
   readonly undoWithinMs?: number;
@@ -103,8 +111,8 @@ export async function supervise(options: Supervision): Promise<void> {
   const { stopWithinMs = 20_000, undoWithinMs = 120_000 } = options;
   const running: Running[] = [];
   const undo: Program[] = [];
-  /** Those that the others don't need. Each settles when everything stops, or when it isn't tried again. */
-  const asides: Promise<void>[] = [];
+  /** Independent programs and the partners of failed programs still stopping. */
+  const background: Promise<void>[] = [];
   const off = new Set<string>();
   const ready: StartupProgress["ready"][number][] = [];
   const satOut: string[] = [];
@@ -144,6 +152,11 @@ export async function supervise(options: Supervision): Promise<void> {
       async ([code, by]) => {
         // What it started may live on and hold its output open, which would hide that the program itself is gone.
         send(child, "SIGKILL");
+        try {
+          program.onExit?.();
+        } catch (error) {
+          finish(error instanceof Error ? error : new Error(String(error)));
+        }
         const limit = timer(DRAIN_MS);
         await Promise.race([drained, limit.done]);
         limit.clear();
@@ -174,55 +187,78 @@ export async function supervise(options: Supervision): Promise<void> {
 
   let saved = Promise.resolve();
   /** Tells what runs, with the one that was just started. One after the other, so that the last list is the newest. */
-  const record = (started: Running): Promise<void> => {
+  const record = (): Promise<void> => {
     const told = saved.then(() => {
-      const all = [...new Set([...running, started])];
-      const known = all.map(({ program: { name }, child }) => ({ name, pid: child.pid ?? 0 }));
+      const known = running.map(({ program: { name }, child }) => ({ name, pid: child.pid ?? 0 }));
       return options.running?.(known.filter(({ pid }) => pid > 0));
     });
     saved = told.catch(() => {});
     return told;
   };
 
+  const failed = new Set<string>();
+  const fail = (started: Running, error: Error) => {
+    const { project } = started.program;
+    if (stopping || (project && failed.has(project))) return;
+    if (!project) return finish(error);
+    failed.add(project);
+    try {
+      if (!options.onProjectFailure?.(project)) return finish(error);
+    } catch (cause) {
+      return finish(cause instanceof Error ? cause : error);
+    }
+    report(`${error.message}. Project ${project} stopped.`);
+    for (const peer of running.toReversed()) {
+      if (peer.program.project !== project) continue;
+      running.splice(running.indexOf(peer), 1);
+      if (peer !== started) background.push(end(peer));
+    }
+  };
+
   /** Starts one required program and records its readiness or opt-out. */
   const bring = async (program: Program): Promise<Stopped | "sits out" | undefined> => {
     if (program.undo !== undefined) undo.push(program);
-    const { name, withinMs = 60_000 } = program;
+    const { name, project, withinMs = 60_000 } = program;
     const started = start(program);
+    // Its partner can fail before this program announces readiness.
+    running.push(started);
     // Keep the first result even if the program exits while its PID is being recorded.
     const outcome = Promise.race([started.ended, started.ready]);
     try {
-      await record(started);
+      await record();
     } catch (error) {
       stop();
-      // Nobody else knows of it yet.
-      await end(started);
+      if (running.includes(started)) {
+        running.splice(running.indexOf(started), 1);
+        await end(started);
+      }
       throw error;
     }
     const limit = timer(withinMs);
     const first = await Promise.race([over.promise, outcome, limit.done]);
     limit.clear();
+    if (project && failed.has(project)) return stopping;
     if (typeof first === "object" && !(first instanceof Error)) {
-      running.push(started);
       ready.push({ name, line: first.line });
-      void started.ended.then((how) => finish(new Error(`${name} ${how}`)));
+      void started.ended.then((how) => fail(started, new Error(`${name} ${how}`)));
       return undefined;
     }
+    running.splice(running.indexOf(started), 1);
     if (program.ready === undefined && first === done) return undefined;
     if (typeof first !== "string" || first === "stop") {
       await end(started);
       return first;
     }
-    if (first !== "late" && program.maySitOut && started.child.exitCode === SITS_OUT) {
+    if (first !== "late" && program.maySitOut && started.child.exitCode === (program.sitOutCode ?? SITS_OUT)) {
       await end(started);
       satOut.push(name);
       if (program.maySitOut === "continue") report(`${name} ${first}. Startup continues.`);
       return "sits out";
     }
     const error = new Error(`${name} ${first === "late" ? `was not ready in ${withinMs / 1000} s` : first}`);
-    finish(error);
+    fail(started, error);
     await end(started);
-    return error;
+    return stopping;
   };
 
   /** One life of a program that the others don't need. Gives why it is gone, or `stop` when everything stops. */
@@ -233,7 +269,7 @@ export async function supervise(options: Supervision): Promise<void> {
     running.push(started);
     const limit = timer(withinMs);
     const stopped = over.promise.then(() => "stop" as const);
-    const told = record(started).then(
+    const told = record().then(
       () => started.ready,
       (error: unknown) => `could not be recorded: ${error instanceof Error ? error.message : String(error)}`,
     );
@@ -274,7 +310,7 @@ export async function supervise(options: Supervision): Promise<void> {
       }
       tried.resolve();
     };
-    asides.push(all());
+    background.push(all());
     return tried.promise;
   };
 
@@ -290,6 +326,7 @@ export async function supervise(options: Supervision): Promise<void> {
       for (const program of stage) {
         const cancelled = interrupted();
         if (cancelled) return cancelled;
+        if (program.project && failed.has(program.project)) continue;
         report(`Starting ${program.name}`);
         if (program.aside !== undefined) {
           await keep(program, program.aside);
@@ -316,7 +353,7 @@ export async function supervise(options: Supervision): Promise<void> {
   };
 
   const shutdown = async (): Promise<void> => {
-    await Promise.all(asides);
+    await Promise.all(background);
     for (const each of running.toReversed()) {
       report(`Stopping ${each.program.name}`);
       await end(each);

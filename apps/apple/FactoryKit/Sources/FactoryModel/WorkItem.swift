@@ -107,6 +107,17 @@ public struct ItemStatus: Hashable, Sendable {
   public internal(set) var recoveryCommand: String?
 }
 
+/// Which state of an item somebody has seen. A command about the item is only for exactly this one.
+public struct ItemVersion: Hashable, Sendable {
+  public let revision: String
+  /// The runs that were stopped or being stopped. Another run doesn't always give the item another revision.
+  public let stoppedRuns: [String]
+  public init(revision: String, stoppedRuns: [String]) {
+    self.revision = revision
+    self.stoppedRuns = stoppedRuns
+  }
+}
+
 /// An item as the factory gave it, before the approvals are known that it waits for.
 public struct ItemRecord: Hashable, Sendable {
   public var id: ItemID
@@ -115,13 +126,17 @@ public struct ItemRecord: Hashable, Sendable {
   public var title: String?
   public var startedAt: Date
   public var facts: ItemFacts
-  public var revision: String?
-  public init(id: ItemID, ticket: TicketKey, title: String?, startedAt: Date, facts: ItemFacts) {
+  /// Nil when the factory doesn't know the item's state. No command can be sent about it then.
+  public var version: ItemVersion?
+  public init(
+    id: ItemID, ticket: TicketKey, title: String?, startedAt: Date, facts: ItemFacts, version: ItemVersion? = nil
+  ) {
     self.id = id
     self.ticket = ticket
     self.title = title
     self.startedAt = startedAt
     self.facts = facts
+    self.version = version
   }
 }
 
