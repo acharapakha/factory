@@ -154,6 +154,7 @@ export function terminalFixture(scenario: string) {
           expectedRevision?: string;
         };
         writes.push({ operationName, payload, stepUp, ...(expectedRevision !== undefined && { expectedRevision }) });
+        if (scenario === "lost-start") throw new Error("Lost reply");
         if (
           operationName === "SubmitApprovalDecision" &&
           (!("expectedDigest" in payload) || payload.expectedDigest !== scope.scopeDigest)
@@ -161,15 +162,18 @@ export function terminalFixture(scenario: string) {
           throw new Error("Decision does not match the reviewed scope");
         const stored = receipts.get(commandId);
         if (stored) return stored;
+        const staleStart = operationName === "SubmitIntake" && scenario === "changed-ticket" && writes.length === 1;
         const code =
-          operationName === "CancelWork" && scenario === "agent-at-work" && expectedRevision !== "3"
+          staleStart || (operationName === "CancelWork" && scenario === "agent-at-work" && expectedRevision !== "3")
             ? "stale_revision"
             : decide(stepUp);
-        const reason = {
-          "closed-ticket": "closed_ticket",
-          "open-item": "open_item:item-9",
-          "missing-workflow": "workflow_missing",
-        }[scenario];
+        const reason = staleStart
+          ? "ticket_changed"
+          : {
+              "closed-ticket": "closed_ticket",
+              "open-item": "open_item:item-9",
+              "missing-workflow": "workflow_missing",
+            }[scenario];
         const intake = operationName === "SubmitIntake";
         const accepted = intake && scenario === "intake-pending";
         const receipt = {
@@ -186,7 +190,7 @@ export function terminalFixture(scenario: string) {
           disposition: accepted ? "accepted" : code || reason ? "declined" : "applied",
           acceptedAt: "2026-01-02T03:04:05.000Z",
           ...(reason
-            ? { decline: { code: "invalid_request", recovery: { variant: "ref", recoveryRef: reason } } }
+            ? { decline: { code: code ?? "invalid_request", recovery: { variant: "ref", recoveryRef: reason } } }
             : code
               ? { decline: { code, recovery: { variant: "none" } } }
               : !accepted && {
@@ -543,8 +547,32 @@ export function terminalFixture(scenario: string) {
         };
       },
     ],
-    ["GetCommand", (_principal, _input, params) => receipts.get(params.commandId ?? "")],
+    [
+      "GetCommand",
+      (_principal, _input, params) => {
+        if (scenario === "lost-start") throw new Error("Lost lookup");
+        return receipts.get(params.commandId ?? "");
+      },
+    ],
     write("SubmitIntake"),
+    [
+      "GetTicket",
+      (_principal, _input, { id }) => ({
+        projectId: "proj-1",
+        key: id,
+        answer:
+          scenario === "tracker-down"
+            ? { variant: "refusal", reason: "timeout" }
+            : {
+                variant: "ticket",
+                title: "Fix\u202e",
+                description: "Body\nNext",
+                comments: ["First\u034f", "Last"],
+                labels: { untrusted: true, sensitive: false, uSources: ["issue"], sSources: [] },
+                revision: `sha256:${(scenario === "changed-ticket" && writes.length === 0 ? "a" : "b").repeat(64)}`,
+              },
+      }),
+    ],
     ...(scenario === "no-mark"
       ? []
       : ([
@@ -608,6 +636,7 @@ export function terminalFixture(scenario: string) {
       },
     ]);
   const missing = new Set([
+    ...(scenario === "before-preview" ? ["GetTicket"] : []),
     ...(scenario.endsWith("before-progress") ? ["GetWorkProgress"] : []),
     // The other scenarios stand for a server from before a change could go back.
     ...(scenario.startsWith("returns:") ? [] : ["GetApprovalReturns", "SendBackApproval"]),

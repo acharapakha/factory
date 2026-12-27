@@ -60,8 +60,9 @@ export async function itemSource(projectId: string, workType = "ticket_without_v
       const { identifier } = ref;
       const times = (asked.get(identifier) ?? 0) + 1;
       asked.set(identifier, times);
-      assert.ok(identifier === "EX-6" || times <= 2, "the ticket was read again");
-      if (identifier === "EX-4" && times === 1)
+      // EX-8 changes text after preview. EX-9 times out at start, then answers with another label.
+      assert.ok(["EX-6", "EX-8", "EX-9"].includes(identifier) || times <= 2, "the ticket was read again");
+      if ((identifier === "EX-4" && times === 1) || (identifier === "EX-9" && times === 2))
         return { ok: false, error: { kind: "timeout", operation: "getIssue", timeoutMs: 1 } };
       const id = `id-${identifier === "EX-7" ? "EX-1" : identifier}`;
       return {
@@ -70,15 +71,15 @@ export async function itemSource(projectId: string, workType = "ticket_without_v
           id,
           identifier,
           teamId: "team-1",
-          title: "Title",
-          description: "Body",
+          title: identifier === "EX-9" ? "Title".repeat(110) : "Title",
+          description: identifier === "EX-8" && times > 1 ? "Edited" : "Body",
           state: {
             id: "state",
             teamId: "team-1",
             name: "State",
             category: identifier === "EX-3" ? "completed" : "unstarted",
           },
-          labelIds: [],
+          labelIds: identifier === "EX-9" && times > 1 ? ["urgent"] : [],
           priority: 0,
           archived: false,
           createdAtMs: 1,
@@ -91,7 +92,22 @@ export async function itemSource(projectId: string, workType = "ticket_without_v
             objectKind: "issue",
             verdict: "unattributed",
           },
-          comments: [],
+          comments: (identifier === "EX-9" ? ["second", "first"] : []).map((body) => ({
+            id: body,
+            issueId: id,
+            body,
+            createdAtMs: 1,
+            updatedAtMs: 1,
+            editedAtMs: null,
+            sourceRevision: "rev-1",
+            authorship: {
+              connectorInstanceId,
+              sourceObjectId: body,
+              sourceRevision: "rev-1",
+              objectKind: "comment" as const,
+              verdict: "unattributed" as const,
+            },
+          })),
           relations: [],
         },
       };

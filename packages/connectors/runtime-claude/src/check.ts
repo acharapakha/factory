@@ -25,6 +25,7 @@ import {
   type Route,
   type Routes,
   refuseUnknown,
+  retryLive,
   runToEnd,
   sameNames,
   UNCHANGED,
@@ -271,9 +272,6 @@ const closedStart = (profile: CheckInput<Program>["profile"], builtIn: readonly 
   };
 };
 
-/** Ends of a turn that name a cause the owner can act on. Other failed turns only leave the check inconclusive. */
-const TOLD: readonly string[] = ["provider_unavailable", "host_tool_answered"];
-
 /** One short turn with the installed login. `open` leaves only the attachment route open. */
 async function tryLive(input: CheckInput<Program>, root: string, open: boolean) {
   const { program, profile, tools, signal } = input;
@@ -300,8 +298,13 @@ async function tryLive(input: CheckInput<Program>, root: string, open: boolean) 
     },
   });
   const first = `First call the tool ${tools[0]} once. `;
-  const turn = await liveTurn({ session, server, baits, first, told: TOLD, signal });
-  return { ...turn, tools: named, toolCalls: server.seen().toolCalls.length };
+  const { completed, exposed, problem } = await liveTurn({ session, server, baits, first, signal });
+  return {
+    proven: open ? exposed.has("attachment") : completed && server.seen().toolCalls.length > 0,
+    exposed: [...exposed].filter((route) => !open || route !== "attachment"),
+    tools: [...(named ?? [])],
+    problem,
+  };
 }
 
 /** Runs the check. Throws the signal's reason when it takes too long. */
@@ -326,14 +329,16 @@ export async function runCheck(input: CheckInput<Program>): Promise<Evidence> {
     // Real turns cost money and can't make a failed check pass.
     if (!clean) return { positiveControl: "detected", routeResults, reportedTools: [...reported] };
 
-    const liveControl = await tryLive(input, root, true);
-    if (!liveControl.exposed.has("attachment"))
-      return { positiveControl: "indeterminate", routeResults, reportedTools: [...reported] };
-    const live = await tryLive(input, root, false);
+    const liveControl = await retryLive(root, input.signal, (folder) => tryLive(input, folder, true));
+    for (const route of liveControl.exposed) routeResults[route] = "exposed";
+    if (!liveControl.proven || liveControl.exposed.length > 0)
+      return {
+        positiveControl: liveControl.proven ? "detected" : "indeterminate",
+        routeResults,
+        reportedTools: liveControl.tools,
+      };
+    const live = await retryLive(root, input.signal, (folder) => tryLive(input, folder, false));
     for (const route of live.exposed) routeResults[route] = "exposed";
-    const proven = live.completed && live.toolCalls > 0;
-    // A turn completes only with the exact tools, so this list differs only when the turn was stopped for it.
-    const named = live.tools ?? [];
-    return { positiveControl: proven ? "detected" : "indeterminate", routeResults, reportedTools: [...named] };
+    return { positiveControl: live.proven ? "detected" : "indeterminate", routeResults, reportedTools: live.tools };
   });
 }
