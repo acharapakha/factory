@@ -4,6 +4,8 @@
 
 import { type RegisteredSchemaId, SCHEMA_VALIDATORS } from "../documents/schema-validators.ts";
 import type { StagedRequest } from "../generated/types/messaging/StagedRequest.ts";
+import type { InstanceProjectState } from "../generated/types/projects/InstanceProjectState.ts";
+import type { ProjectRequestProblemCode } from "../generated/types/projects/ProjectRequestProblemCode.ts";
 import type { UsageEntry } from "../generated/types/usage/UsageEntry.ts";
 import { validateAttachViewResponse } from "../generated/validators/attach.js";
 import { buildAttachCommand } from "./attach.ts";
@@ -3190,6 +3192,39 @@ function pointer(key: string): string {
 
 const INSTANCE_PROJECTS_SCHEMA = "urn:factory:projects:InstanceProjects:1";
 
+/** Newer values are allowed on the wire. A rule below that depends on a value applies only to these. */
+const PROJECT_STATES: ReadonlySet<unknown> = new Set<InstanceProjectState>([
+  "checking",
+  "setting_up",
+  "starting",
+  "ready",
+  "down",
+  "paused",
+  "refused",
+  "archived",
+]);
+const PROJECT_PROBLEMS: ReadonlySet<unknown> = new Set<ProjectRequestProblemCode>([
+  "repository_not_found",
+  "repository_empty",
+  "no_push_access",
+  "github_login",
+  "linear_login",
+  "team_not_found",
+  "team_ambiguous",
+  "team_in_use",
+  "repository_in_use",
+  "name_in_use",
+  "too_many_projects",
+  "passthrough_on",
+  "project_files_invalid",
+  "factory_outdated",
+  "setup_failed",
+  "database_unavailable",
+  "ticket_open",
+  "project_stopped",
+  "custom_profiles",
+]);
+
 function instanceProjectRules(
   node: Readonly<Record<string, unknown>>,
   path: string,
@@ -3206,7 +3241,7 @@ function instanceProjectRules(
     const at = `${path}/projects/${i}`;
     rowPaths?.add(at);
     const { state, projectId, requestId, changeOf, repository, linearTeam, found, problem } = project;
-    const needsId = state !== "checking" && state !== "refused";
+    const needsId = PROJECT_STATES.has(state) && state !== "checking" && state !== "refused";
     if ((needsId && typeof projectId !== "string") || (typeof projectId === "string" && !uuid(projectId)))
       fail(`${at}/projectId`, "Expected a project UUID");
     for (const field of ["projectId", "requestId"] as const) {
@@ -3245,7 +3280,10 @@ function instanceProjectRules(
       continue;
     }
     const { code, step, subject, matches } = problem;
+    const known = PROJECT_PROBLEMS.has(code);
     if (
+      known &&
+      PROJECT_STATES.has(state) &&
       !(
         (state === "refused" && code !== "database_unavailable") ||
         (state === "setting_up" && code === "database_unavailable") ||
@@ -3263,7 +3301,7 @@ function instanceProjectRules(
       );
       if (!Array.isArray(matches) || keys.size < 2 || keys.size !== matches.length)
         fail(`${problemPath}/matches`, "Give at least two matches with distinct team keys");
-    } else if (matches !== undefined && code !== "team_not_found") {
+    } else if (known && matches !== undefined && code !== "team_not_found") {
       fail(`${problemPath}/matches`, "Only team lookup problems can include matches");
     }
   }

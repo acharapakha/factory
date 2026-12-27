@@ -3,7 +3,6 @@ import { test } from "node:test";
 import instanceApi from "../documents/openapi.instance.v1.json" with { type: "json" };
 import inventory from "../fixtures/valid/projects/InstanceProjects/projects-and-requests.json" with { type: "json" };
 import input from "../fixtures/valid/projects/RequestProjectInput/docs.json" with { type: "json" };
-import result from "../fixtures/valid/projects/RequestProjectResult/checking.json" with { type: "json" };
 import {
   checkRules,
   validateContract,
@@ -11,7 +10,6 @@ import {
   validateProjectRepository,
   validateProjectTeamName,
   validateRequestProjectInput,
-  validateRequestProjectResult,
 } from "../src/index.ts";
 
 const schemaId = "urn:factory:projects:InstanceProjects:1";
@@ -112,7 +110,9 @@ test("only refused, down and setting-up rows can carry their applicable problem"
   assert.ok(!accepts("down", "team_not_found"));
   assert.ok(!accepts("setting_up", "setup_failed"));
   assert.ok(!accepts("refused", "database_unavailable"));
-  assert.ok(!accepts("refused", "setup_failed", "unknown_step"));
+  // A code that the rules don't know would pass here.
+  for (const code of instanceApi.components.schemas.ProjectRequestProblemCode_v1["x-extensible-enum"])
+    assert.ok(!accepts("ready", code), code);
   for (const state of ["checking", "starting", "ready", "paused", "archived"])
     assert.ok(!accepts(state, "repository_not_found"), state);
 });
@@ -181,16 +181,12 @@ test("discovery patterns bound the length they accept", () => {
   assert.ok(validateInstanceProjects.errors?.some(({ keyword }) => keyword === "pattern"));
 });
 
-test("only the list includes later lifecycle states and a refusal names its problem", () => {
-  for (const state of ["paused", "archived"]) {
-    assert.ok(list([{ ...row, state }]));
-    assert.ok(!validateRequestProjectResult({ ...result.value, state }));
-  }
+test("the list includes later lifecycle states and a refusal names its problem", () => {
+  for (const state of ["paused", "archived"]) assert.ok(list([{ ...row, state }]));
   assert.ok(!list([{ ...row, projectId: "project-1" }]));
   const refused = { ...request, state: "refused" };
   assert.ok(!list([refused]));
   const accepts = (code: string) => list([{ ...refused, problem: { step: "checking", code } }]);
   assert.ok(accepts("passthrough_on"));
   assert.ok(accepts("project_files_invalid"));
-  assert.ok(!accepts("busy_update"));
 });

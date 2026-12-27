@@ -240,7 +240,11 @@ function lint(rows: Operation[], schemas: readonly Authored[], report: (line: st
     if (MAY_GROW.has(id)) for (const answer of answers) mayGrow.add(answer);
     const others = [input, resultSchemaId].flatMap((id) => (id ? openIn(id) : []));
     if (others.length || (answers.length && !MAY_GROW.has(id)))
-      fail("open-object", "carries an object marked x-factory-open", "Close it. Only the answers in MAY_GROW may be open");
+      fail(
+        "open-object",
+        "carries an object marked x-factory-open",
+        "Close it. Only the answers in MAY_GROW may be open",
+      );
     if (input && authored.has(input)) {
       const fields = authorityFields(published, input);
       if (fields.length)
@@ -259,8 +263,7 @@ function lint(rows: Operation[], schemas: readonly Authored[], report: (line: st
     }
   }
   for (const id of open)
-    if (!mayGrow.has(id))
-      out.push(finding("open-object", `${id} is open outside an answer that may grow`, "Close it"));
+    if (!mayGrow.has(id)) out.push(finding("open-object", `${id} is open outside an answer that may grow`, "Close it"));
   for (const [id, path, output] of [
     ["GetVersions", "/versions", VERSIONS],
     ["GetCommand", PROJECT + LOOKUP, receipt("project")],

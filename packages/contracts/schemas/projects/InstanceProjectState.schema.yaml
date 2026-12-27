@@ -4,4 +4,5 @@ title: InstanceProjectState
 $comment: "lifecycle: draft."
 description: Current state of a project or a request to add it.
 type: string
+x-factory-open: true
 enum: [checking, setting_up, starting, ready, down, paused, refused, archived]

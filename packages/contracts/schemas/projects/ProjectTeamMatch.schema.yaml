@@ -4,7 +4,7 @@ title: ProjectTeamMatch
 $comment: "lifecycle: draft."
 description: A Linear team identified by its key and name.
 type: object
-additionalProperties: false
+x-factory-open: true
 required: [key, name]
 properties:
   key: { type: string, pattern: "^[A-Za-z0-9_-]{1,64}$" }

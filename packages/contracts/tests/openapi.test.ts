@@ -256,8 +256,20 @@ test("plain JSON writes require status 202 and a result carrying the request ID"
       "outputSchemaId: urn:factory:projects:RequestProjectResult:1",
       "outputSchemaId: urn:factory:projects:InstanceProjects:1",
     ),
-    ["plain-json"],
+    // The result that no call answers with any more is left open for nobody.
+    ["plain-json", "open-object"],
   );
+});
+
+// Why: an open object lets a misspelt field of a command pass unseen, and old clients refuse an answer that grew.
+test("an open object is refused in what a client sends and in every answer that is not named", () => {
+  const input = "inputSchemaId: urn:factory:projects:RequestProjectInput:1";
+  assert.deepEqual(check(input, "inputSchemaId: urn:factory:projects:RequestProjectResult:1"), [
+    "open-object",
+    "input-authority",
+  ]);
+  const answer = "outputSchemaId: urn:factory:projects:Capabilities:1";
+  assert.deepEqual(check(answer, "outputSchemaId: urn:factory:projects:InstanceProjects:1"), ["open-object"]);
 });
 
 // Why: a parameter reference into the wrong result would silently publish a dangling JSON pointer.
