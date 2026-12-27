@@ -61,11 +61,15 @@ interface Window extends Snapshot {
 export function activityBuffer() {
   const turns = new Map<string, Window>();
 
-  function current(id: string) {
+  function current(id: string, expiring = false) {
     const turn = turns.get(id);
-    if (turn && performance.now() - turn.received >= 6_000) {
+    if (!turn) return;
+    const remaining = turn.received + 6_000 - performance.now();
+    if (remaining <= 0) {
       turn.rows = [];
       if (turn.freshness === "running") turn.freshness = "stale";
+    } else if (expiring) {
+      turn.expiry = setTimeout(current, Math.ceil(remaining), id, true).unref();
     }
     return turn;
   }
@@ -101,7 +105,7 @@ export function activityBuffer() {
       role,
       startedAt,
       received,
-      expiry: setTimeout(current, Math.ceil(remaining), id).unref(),
+      expiry: setTimeout(current, Math.ceil(remaining), id, true).unref(),
       sequence: last?.sequence ?? previous?.sequence ?? 0,
       freshness: finished ? "finished" : "running",
       rows: [...(previous?.rows ?? []), ...rows].slice(-WINDOW_SIZE),
