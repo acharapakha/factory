@@ -276,13 +276,6 @@ export function fixtureHost(t: TestContext, existingRoot?: string) {
         return ok(undefined);
       },
     },
-    view: {
-      start: async () => ok({ id: "view" }),
-      append: () => ok(undefined),
-      stop: async () => {
-        steps.push("view");
-      },
-    },
     repository: async () => ({ path: workspace, hosts: [] }),
     skill: async () => [],
     readLaunch: async () => ({ ...pins, receipt, profileId: firstProfile(), content: launch }),

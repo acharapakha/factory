@@ -1,0 +1,24 @@
+{
+  "value": {
+    "projectId": "proj-1",
+    "itemId": "item-1",
+    "startedAt": "2026-01-02T03:04:05.000Z",
+    "endedAt": "2026-01-02T03:04:17.000Z",
+    "status": "delivered",
+    "totalMs": 12000,
+    "buckets": [
+      {
+        "kind": "slot",
+        "ms": 6000
+      },
+      {
+        "kind": "slot",
+        "ms": 6000
+      }
+    ],
+    "toolCalls": 0,
+    "coverage": "partial",
+    "gaps": []
+  },
+  "rejectedBy": "work-timing"
+}
