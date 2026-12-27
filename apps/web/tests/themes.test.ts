@@ -59,7 +59,8 @@ test("the page build takes its first paint, card colors and dimensions from the 
 const native = new URL("../../apple/tokens.json", import.meta.url);
 test("shared theme values agree with Apple", { skip: !existsSync(native) }, () => {
   const {
-    typography: { fontFamily, ...typography },
+    // The width of a zero relative to ordinary letters depends on the web font stack.
+    typography: { fontFamily, proseLineLengthCh, ...typography },
     ...shared
   } = tokens;
   assert.partialDeepStrictEqual(JSON.parse(readFileSync(native, "utf8")), { ...shared, typography });

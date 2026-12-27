@@ -103,7 +103,8 @@ function rules(name: string, c: Colors, dark: boolean) {
         "--body-size": `${(font.body / 16) * 100}%`,
         "--compact-size": `${(font.bodyCompact / 16) * 100}%`,
         "--heading-leading": String(lineHeight.heading),
-        "--line-length": `${typography.maxLineLengthCh}ch`,
+        "--line-length": `${typography.proseLineLengthCh}ch`,
+        "--code-line-length": `${typography.maxLineLengthCh}ch`,
         "--spacing-card": `${spacingPx.card}px`,
         "--strong": c["text-strong"],
         "--link": c.link,
@@ -132,9 +133,16 @@ function rules(name: string, c: Colors, dark: boolean) {
             color: "var(--strong)",
           },
         },
+        "banner-description": { base: { fontSize: "var(--text-body-size)" } },
         "segmented-control": { base: { ...border, borderColor: "var(--color-border)" } },
         "segmented-control-item": {
-          base: { ...border, borderColor: "transparent", color: "var(--color-text-primary)", transitionDuration: "0s" },
+          base: {
+            ...border,
+            minHeight: "var(--size-element-md)",
+            borderColor: "transparent",
+            color: "var(--color-text-primary)",
+            transitionDuration: "0s",
+          },
           "selected:selected": {
             backgroundColor: "var(--color-background-popover)",
             borderColor: "var(--color-border-control)",
