@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { ApiError, type StepUpOptions } from "@acharapakha/factory-contracts/sdk";
+import { commandLine, missingWorkflowCommand, PROGRAM } from "@acharapakha/factory-contracts/words";
 import { approvalCard } from "./approval-card.ts";
 import type { Client, createCommands } from "./commands.ts";
 import { criticalOf, criticalRefusal } from "./critical.ts";
@@ -8,7 +9,6 @@ import type { Outcome, Verb } from "./index.ts";
 import { startVerb } from "./intake.ts";
 import { listVerb } from "./list-verb.ts";
 import { itemOfApproval, openApprovals } from "./open-approvals.ts";
-import { commandLine, missingWorkflowCommand, PROGRAM } from "./program.ts";
 import { ID } from "./receipt-store.ts";
 import { directionVerb, resultVerb } from "./result.ts";
 import type { Review } from "./review-text.ts";

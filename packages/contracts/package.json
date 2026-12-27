@@ -9,6 +9,7 @@
     ".": "./src/index.ts",
     "./temporal": "./src/temporal.ts",
     "./sdk": "./src/sdk.ts",
+    "./words": "./src/words/index.ts",
     "./digest": "./src/digest.ts",
     "./operations": "./src/operations.ts",
     "./kernel": "./kernel/src/index.ts"

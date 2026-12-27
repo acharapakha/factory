@@ -3,11 +3,10 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { FAMILIES, reasonText } from "../apps/cli/src/reason-text.ts";
 import { workText } from "../apps/cli/src/status-text.ts";
-import { filesNamed, warningsIn } from "../apps/web/src/page/card-lines.ts";
 import { itemOf, viewOf } from "../apps/web/src/page/view.ts";
 import { openApproval, sampleBoard } from "../apps/web/tests/examples.ts";
+import { FAMILIES, filesNamed, reasonText, warningsIn } from "../packages/contracts/src/words/index.ts";
 import { NOW, statusCases, statusFacts } from "./apple-words.ts";
 
 const read = (path: string) => readFileSync(join(import.meta.dirname, "..", path), "utf8");
@@ -212,7 +211,7 @@ test("a stage can have any name", () => {
   assert.ok(says?.includes('the step "constructor"'), says);
 });
 
-// Why: even with identical files the two clients could pass different facts or clocks to the selector.
+// Why: even with shared words the two clients could pass different facts or clocks to the selector.
 test("the board and terminal tell the same status for the same item and inbox", () => {
   const board = sampleBoard();
   const [row] = board.items;

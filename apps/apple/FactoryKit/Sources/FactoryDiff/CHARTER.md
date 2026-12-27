@@ -18,7 +18,7 @@ Purpose: shows a stored change on the Mac and the iPhone, so that a person can d
 - The reader is a state machine that knows only what our own call of Git writes (`packages/features/session/src/activities/host/git.ts`). Anything else ends the reading of that file. Its other lines are shown raw with the mark `?`, and a warning stands at the top. A change of that call changes the reader too.
 - Every line of the text has a row, or is counted at the top until it is opened: binary content as folded, a line that shows more than 1,000 characters as cut. Binary content opens as the raw text it is, so text that poses as binary can be seen. It is not decoded.
 - A file's name that could be read as another one stands in quotes: with a space at an end, a sign that looks like a space, or letters from right to left, which are written out.
-- Dangerous signs are written out as in the terminal (`apps/cli/src/change-text.ts`). The mark `!` stands beside the line, and a copied line is the terminal's line. Search looks through the same text, also through what is folded or cut.
+- Dangerous signs are written out as in the terminal (`packages/contracts/src/words/change-text.ts`). The mark `!` stands beside the line, and a copied line is the terminal's line. Search looks through the same text, also through what is folded or cut.
 - Lines always wrap, so nothing is out of sight at the side.
 - The bytes are kept once. The rest has a fixed size for each line.
 
