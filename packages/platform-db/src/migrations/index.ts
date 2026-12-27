@@ -13,6 +13,7 @@ import { intakes } from "./intakes.ts";
 import { items } from "./items.ts";
 import { lastRecorded } from "./last-recorded.ts";
 import { platform } from "./platform.ts";
+import { projectChanges } from "./project-changes.ts";
 import { projects } from "./projects.ts";
 import { quota } from "./quota.ts";
 import { relay } from "./relay.ts";
@@ -69,4 +70,5 @@ export const migrations: readonly Expansion[] = [
   turnMeter,
   research,
   reproductions,
+  projectChanges,
 ];

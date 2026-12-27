@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import {
   type ActorRef,
   type SettingsPatchFor,
+  type SettingsSnapshotResult,
   type SettingsValues,
   settingsKeyMeta,
   type ToolCatalogueEntry,
@@ -275,6 +276,77 @@ async function planSettings(
   return { machine, user, userValues, stored, next };
 }
 
+/** Check both the source revisions and the result. The snapshot hash alone says nothing about provenance. */
+export function resolveSetup(
+  snapshot: SettingsSnapshotResult,
+  defaults: ResolutionInputs,
+  project: SettingsLayerRevision,
+  owner: OwnerLayer,
+  machine: SettingsLayerRevision | undefined,
+) {
+  const { snapshotHash, snapshotRef, layerRevisionRefs: refs, effectiveScope } = snapshot;
+  const projectId = project.subjectId;
+  const sources = [...(machine ? [machine] : []), owner, project];
+  if (
+    effectiveScope.projectId !== projectId ||
+    snapshotRef.projectId !== projectId ||
+    snapshotRef.digest !== snapshotHash ||
+    refs.length !== sources.length ||
+    !sources.every(({ layer, subjectId, revision, hash }, i) => {
+      const ref = refs[i];
+      return (
+        ref?.projectId === projectId &&
+        ref.kind === `settings_${layer}` &&
+        ref.id === subjectId &&
+        ref.revision === String(revision) &&
+        ref.digest === hash
+      );
+    })
+  )
+    return;
+
+  const machineValues = machine?.values ?? {};
+  if (
+    !validateSettingsPatchForProject(project.values) ||
+    !validateSettingsPatchForUser(owner.values) ||
+    !validateSettingsPatchForMachine(machineValues) ||
+    digest(json(owner.values)) !== owner.hash
+  )
+    return;
+  const layers = {
+    project: { revision: project.revision, values: project.values },
+    user: { revision: owner.revision, values: owner.values },
+    ...(machine && { machine: { revision: machine.revision, values: machineValues } }),
+  };
+  const result = resolve({ ...defaults, layers });
+  if (
+    result.ok &&
+    digest(json(result.value.values)) === snapshotHash &&
+    isDeepStrictEqual(result.value.values, snapshot.values) &&
+    isDeepStrictEqual(result.value.provenance, snapshot.provenance)
+  )
+    return { resolved: result.value, defaults, layers, project, machine };
+}
+
+/** The setup activity ID pins the host and pack inputs, including values hidden by other layers. */
+export function snapshotWorkflow(
+  machineId: string,
+  defaults: ResolutionInputs,
+  layer: SettingsLayerRevision,
+  user: SettingsLayerRevision,
+  machine: SettingsLayerRevision | undefined,
+) {
+  const basis = digest(
+    json({
+      ...(machine && { machine: [machine.revision, machine.hash] }),
+      user: [user.revision, user.hash],
+      project: [layer.revision, layer.hash],
+      defaults,
+    }),
+  );
+  return `project-setup/snapshot/${machineId}/${basis.slice(7)}`;
+}
+
 async function recordSettings(
   { owner, machineId, defaults }: SetupInput,
   plan: Awaited<ReturnType<typeof planSettings>>,
@@ -287,18 +359,18 @@ async function recordSettings(
   const user = await ensureLayer(instance, "user", owner.actorId, plan.user, plan.userValues, at);
   const layer = await ensureLayer(ctx, "project", projectId, plan.stored, plan.next, at);
   const ownerLayer: OwnerLayer = { ...user, layer: "user" };
-  const basis = digest(
-    json({
-      ...(machine && { machine: [machine.revision, machine.hash] }),
-      user: [user.revision, user.hash],
-      project: [layer.revision, layer.hash],
-      defaults,
-    }),
-  );
+  // A terminal change has no setup activity to replay.
+  const previous = (await readProjectSetup(ctx))?.snapshot;
+  if (
+    previous?.effectiveScope.machineId === machineId &&
+    previous.snapshotRef.provenanceRef === "project-change" &&
+    resolveSetup(previous, defaults, layer, ownerLayer, machine)
+  )
+    return { snapshot: previous, ownerLayer };
   const snapshot = await recordSnapshot(
     ctx,
     {
-      workflowId: `project-setup/snapshot/${machineId}/${basis.slice(7)}`,
+      workflowId: snapshotWorkflow(machineId, defaults, layer, user, machine),
       effectSeq: 0,
       machineId,
       resolvedAt: at,

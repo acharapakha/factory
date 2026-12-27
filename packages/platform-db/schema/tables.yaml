@@ -132,6 +132,7 @@ tables:
   turn_meter: { owner: session, scope: tenant }
   turn_usage_detail: { owner: session, scope: tenant }
   project_setups: { owner: projects, scope: tenant }
+  project_changes: { owner: projects, scope: tenant }
   intakes: { owner: intake, scope: tenant }
   tracker_updates: { owner: intake, scope: tenant }
   admission_policy: { owner: intake, scope: tenant }

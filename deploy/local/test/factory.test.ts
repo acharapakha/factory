@@ -1564,14 +1564,14 @@ function projectLauncher(t: TestContext) {
 test -z "$FACTORY_TOKEN" || exit 1
 case "$1" in
   compose) echo '{"services":{"postgres":{"environment":{"POSTGRES_DB":"demo"},"ports":[{"published":5543}]},"temporal":{"ports":[{"published":7233}]},"postgres-bootstrap":{"environment":{}}}}' ;;
-  image) touch "$HOME/inspected" ;;
+  image) touch "$HOME/inspected"; echo "sandbox-base@sha256:${"a".repeat(64)}" ;;
   *) exit 1 ;;
 esac`,
     { mode: 0o700 },
   );
   const run = `
     import { places, runProject } from "./deploy/local/factory.ts";
-    process.exitCode = await runProject([process.argv[2]], places(process.env.HOME), process.env, process.argv[1]);
+    process.exitCode = await runProject(process.argv.slice(2), places(process.env.HOME), process.env, process.argv[1]);
   `;
   const env = { HOME: user, PATH: `${user}:${process.env.PATH}`, FACTORY_TOKEN: "synthetic", OTHER: "unrelated" };
   const operator = join(user, "operator.mjs");
@@ -1625,4 +1625,29 @@ test("the project launcher forwards the terminal and exit status", (t) => {
     timeout: 15_000,
   });
   assert.equal(result.status, 2, result.stderr || result.stdout);
+});
+
+// Explain needs the exact defaults used at setup. A missing image must never hide project history.
+test("settings explain and add receive the setup image and data root", (t) => {
+  const { user, operator, env, args } = projectLauncher(t);
+  writeFileSync(operator, `console.log(JSON.stringify({args: process.argv.slice(2), env: process.env}));`);
+  for (const verb of ["history", "explain", "add"]) {
+    const command = ["settings", verb, crypto.randomUUID(), "policy.protected_paths"];
+    if (verb === "add") command.push("tools/**", "--command-id", "retry");
+    const { status, stderr, stdout } = spawnSync(process.execPath, [...args, ...command], {
+      cwd: repository,
+      env,
+      encoding: "utf8",
+      timeout: 15_000,
+    });
+    assert.equal(status, 0, stderr);
+    const received = JSON.parse(stdout);
+    assert.deepEqual(received.args, ["project", ...command]);
+    assert.equal(existsSync(join(user, "inspected")), verb !== "history");
+    assert.equal(received.env.FACTORY_DATA_ROOT, verb !== "history" ? join(user, "data") : undefined);
+    assert.equal(
+      received.env.FACTORY_SANDBOX_IMAGE,
+      verb !== "history" ? `sandbox-base@sha256:${"a".repeat(64)}` : undefined,
+    );
+  }
 });

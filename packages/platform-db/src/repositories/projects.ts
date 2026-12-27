@@ -11,12 +11,19 @@ import {
 import type { ProjectId } from "@acharapakha/factory-contracts/kernel";
 import type { ProjectContext } from "../bindings.ts";
 import { grantKind, instanceProject, lifecycle } from "../directory.ts";
+import { ProvisionError, StorageRefusal } from "../errors.ts";
 import { claimSetup } from "../runner.ts";
 import * as sql from "../statements/projects.ts";
 import { active, hasOpenItem } from "../statements/releases.ts";
 import { connect, type Options, principalKey, type Tx } from "../transaction.ts";
 import { rejectNul, repository } from "./activity.ts";
 import { openTicket } from "./intakes.ts";
+import {
+  applyChange,
+  type CheckProjectChange,
+  type ProjectChangeProof,
+  type ProjectChangeRequest,
+} from "./project-change.ts";
 
 export type { OwnerLayer, ProjectSetup, StoredSetup } from "../statements/projects.ts";
 
@@ -31,38 +38,6 @@ export async function readActiveRelease(ctx: ProjectContext) {
 
 export async function hasOpenItems(ctx: ProjectContext): Promise<boolean> {
   return repository(ctx).run(async (tx) => (await tx.query(hasOpenItem)).length > 0);
-}
-
-/**
- * - `busy`: another setup is running.
- * - `lock_lost`: the connection that kept other setups out is gone, so this one stops.
- * - `not_owner`: the installation or the project belongs to another login.
- * - `identity_closed`: access of the owner or a service was closed. Setup never opens it again.
- * - `ticket_open`: the file changed while a ticket is at work. `subject` is the ticket, if it can be named.
- * - `fixed_part`: tickets were started, and the file changed something that they rest on. `subject` is that part.
- * - `loosened`: tickets were started, and the changed file loosens the setting `subject`, which needs the owner's proof.
- * - `not_available`: a reserved, suspended or archived project, or one that was made another way.
- * - `incomplete`: a stored result is missing, so the project can't become active.
- */
-export class ProvisionError extends Error {
-  readonly code:
-    | "busy"
-    | "lock_lost"
-    | "invalid"
-    | "not_owner"
-    | "identity_closed"
-    | "ticket_open"
-    | "fixed_part"
-    | "loosened"
-    | "not_available"
-    | "incomplete";
-  readonly subject: string | undefined;
-  constructor(code: ProvisionError["code"], subject?: string) {
-    super(`Project setup ${code}`);
-    this.name = "ProvisionError";
-    this.code = code;
-    this.subject = subject;
-  }
 }
 
 export interface ProjectIdentities {
@@ -154,7 +129,7 @@ export function openDirectory(options: Options) {
         async (_tx, { result }) => result,
       );
     } catch (error) {
-      throw refusal instanceof ProvisionError ? refusal : error;
+      throw refusal instanceof ProvisionError || refusal instanceof StorageRefusal ? refusal : error;
     }
   }
 
@@ -167,6 +142,30 @@ export function openDirectory(options: Options) {
 
   return {
     close,
+
+    /** Recheck both grants even on replay. The project row excludes starts through receipt settlement. */
+    async commitChange(
+      ctx: ProjectContext,
+      request: ProjectChangeRequest,
+      proof: ProjectChangeProof,
+      check: CheckProjectChange,
+    ) {
+      const { projectId } = ctx;
+      const { owner, client } = repository(ctx);
+      if (!owner || !client?.verifiedOwnerChannel || projectId === instanceProject)
+        throw new ProvisionError("not_owner");
+      const key = principalKey(client.actor);
+      if (!key) throw new ProvisionError("invalid");
+      const input = structuredClone({ request, proof });
+      return scoped(projectId, async (run) => {
+        await run(sql.lockSetup);
+        await run(sql.lockDirectory);
+        await verify(run, projectId, key, []);
+        const [row] = await run(sql.projectRow, projectId);
+        if (!row?.standard) throw new ProvisionError("not_available");
+        return applyChange({ query: run }, ctx, client, row, input.request, input.proof, check);
+      });
+    },
 
     /**
      * Close admission before checking idle. Each scope waits for starts already holding its row,
