@@ -5,6 +5,7 @@ import { validateActorRef, validateId } from "../generated/validators/common.js"
 export const OWNER_CHANNELS = Object.freeze(["cli", "web", "macos", "ios", "api"] as const);
 type ClientOrigin = "human" | "run" | "connector";
 type ClientActor = Readonly<ActorRef> & { readonly kind: Exclude<ActorRef["kind"], "run"> };
+type ChatActor = Readonly<ActorRef> & { readonly kind: "client"; readonly onBehalfOf: Id; readonly via: Id };
 
 /** Identity established by a client verifier. Verified authorship grants no permissions. */
 export type ClientPrincipal = Readonly<{
@@ -24,6 +25,13 @@ export type ClientPrincipal = Readonly<{
     | Readonly<{
         actor: ClientActor;
         origin: ClientOrigin;
+        verifiedOwnerChannel: false;
+        channel?: never;
+      }>
+    | Readonly<{
+        /** A chat of the person in `onBehalfOf`, under the login named in `via`. It never speaks as that person. */
+        actor: ChatActor;
+        origin: "chat";
         verifiedOwnerChannel: false;
         channel?: never;
       }>
@@ -63,9 +71,10 @@ export function validateClientPrincipal(value: unknown): value is ClientPrincipa
   }
 
   if (value.verifiedOwnerChannel === false) {
-    return (
-      (value.origin === "human" || value.origin === "run" || value.origin === "connector") && hasKeys(value, clientKeys)
-    );
+    const { actor, origin } = value;
+    const chat =
+      origin === "chat" && actor.kind === "client" && actor.onBehalfOf !== undefined && actor.via !== undefined;
+    return (chat || origin === "human" || origin === "run" || origin === "connector") && hasKeys(value, clientKeys);
   }
   return (
     value.verifiedOwnerChannel === true &&

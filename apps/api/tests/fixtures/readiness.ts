@@ -15,8 +15,8 @@ export function boot(t: TestContext) {
   let previous: readonly string[] = [];
   return {
     env: { FACTORY_BOOT_ID: bootId, FACTORY_READINESS_FILE: file },
-    publish(ready: readonly string[], id = bootId, served = ready.length ? ready : previous) {
-      writeFileSync(`${file}.next`, JSON.stringify({ bootId: id, served, ready }), { mode: 0o600 });
+    publish(ready: readonly string[], id = bootId, served = ready.length ? ready : previous, more = {}) {
+      writeFileSync(`${file}.next`, JSON.stringify({ bootId: id, served, ready, ...more }), { mode: 0o600 });
       renameSync(`${file}.next`, file);
       previous = served;
     },

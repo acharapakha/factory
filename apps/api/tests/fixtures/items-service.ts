@@ -4,15 +4,22 @@ import { type ClientPrincipal, validateProjectId } from "@acharapakha/factory-co
 import type { buildWorkItemStart, readQueue, readTicket } from "@acharapakha/factory-features/intake/api";
 import { loadPacks } from "@acharapakha/factory-platform/packs";
 import type { ClientAuth } from "@acharapakha/factory-ports/client-auth";
-import { principal } from "./client-sessions.ts";
+import { chatOf, principal } from "./client-sessions.ts";
 
 const connectorInstanceId = "tracker:workspace-1";
 
 /** The phone and unverified logins share the owner's actor. Other names identify different people. */
 export function clientAuth(projectId: string) {
+  const seen = new Set<string>();
   return (credential: string): ClientAuth<ClientPrincipal> => ({
     async authenticate() {
       const owner = principal(`owner-${projectId}`);
+      // Withdrawn as soon as its first request has begun.
+      if (credential === "token-leaving" || credential === "token-leaving-chat") {
+        if (seen.has(credential)) return { ok: false, error: "unauthenticated" };
+        seen.add(credential);
+        return { ok: true, value: credential === "token-leaving" ? owner : chatOf(owner) };
+      }
       if (credential === "token-program") {
         const { channel, ...identity } = owner;
         const actor = {
@@ -24,6 +31,8 @@ export function clientAuth(projectId: string) {
         } as const;
         return { ok: true, value: { ...identity, actor, origin: "connector", verifiedOwnerChannel: false } };
       }
+      if (credential === "token-chat") return { ok: true, value: chatOf(owner) };
+      if (credential === "token-chat-of-member") return { ok: true, value: chatOf(principal(`member-${projectId}`)) };
       if (credential === "token-phone" && owner.verifiedOwnerChannel)
         return { ok: true, value: { ...owner, channel: "ios", clientId: "phone", sessionId: "mobile" } };
       if (credential === "token-unverified") {

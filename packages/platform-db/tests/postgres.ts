@@ -3664,6 +3664,82 @@ test("one owner session may spend a matching approval proof once before expiry",
   assert.equal((await readApproval(ctx, "late"))?.state.tag, "voided");
 });
 
+// Why: whoever forgets to ask who calls must still not let a chat answer. A program's same yes counts, so only the kind
+// of login makes the difference. What the owner merely takes part in is no chat's business either.
+test("storage refuses a chat every write on an approval and a direction, and lists only what the owner owns", async (t) => {
+  const { client, owner, context } = await desk(t, "chat-owner");
+  const { db } = await repositories(t);
+  const ctx = await context(p1);
+  const scope = gateScope("chat");
+  const { approvalId, scopeDigest: expectedDigest } = scope;
+  await deskWrite(
+    ctx,
+    client,
+  )(async ({ area }) => {
+    await area.open({ scope, waiter: waitOf(approvalId), bindingDigest });
+    return { result: true };
+  });
+  const { channel: _, ...human } = client;
+  const as = async (origin: "chat" | "connector") => {
+    const id = `${origin}-login`;
+    const login = {
+      ...human,
+      actor: { ...client.actor, kind: "client", actorId: id, onBehalfOf: "chat-owner", via: "helper" },
+      origin,
+      verifiedOwnerChannel: false,
+      principalScopeId: id,
+      clientId: id,
+    } as const;
+    const opened = await db.resolveScope(login, p1, client.actor);
+    assert.ok(opened.ok);
+    return { login, ctx: opened.value, write: deskWrite(opened.value, login) };
+  };
+  const answer = { commandId: command("answer"), approvalId, expectedDigest };
+  const yes: Write = async ({ area }) => ({
+    result: await area.approveWithoutOwner({ ...answer, decision: "approve" }, async () => true),
+  });
+  const chat = await as("chat");
+  const writes: Write[] = [
+    yes,
+    async ({ area }) => ({ result: await area.decide({ ...answer, decision: "deny" }, false) }),
+    async ({ area }) => {
+      await area.sendBack({ ...answer, decision: "deny", citationRef: "words" }, async () => true);
+      return { result: true };
+    },
+    async ({ area }) => ({ result: await area.close(approvalId, "revoked") }),
+  ];
+  for (const write of writes) await assert.rejects(chat.write(write), /invalid_request: approval$/);
+  assert.equal((await readApproval(ctx, approvalId))?.state.tag, "pending");
+  const program = await as("connector");
+  await program.write(yes);
+  assert.equal((await readApproval(ctx, approvalId))?.state.tag, "approved");
+  await assert.rejects(
+    chat.write(async ({ area }) => ({ result: await area.withdraw(approvalId, expectedDigest) })),
+    /invalid_request: approval$/,
+  );
+
+  const direction = {
+    commandId: command("direction"),
+    operationName: "SubmitDirection",
+    target: "ticket-chat",
+    preconditions: { expectedRevision: "1" },
+    payload: { traversalId: "traversal", resultDigest: digest("brief"), choice: "decline" },
+    originalSchemaId: "urn:factory:work:SubmitDirection:1",
+    causation: { variant: "root", correlationId: "direction" },
+    servingBuild: "test",
+  } as const;
+  await assert.rejects(async () => session.submitDirection(chat.ctx, direction, 0), /Owner login required/);
+
+  const listed = () => db.listProjects(chat.login, client.actor);
+  assert.deepEqual((await listed()).toSorted(), [p1, p2].toSorted());
+  await owner.query(
+    "update public.project_grants set grant_kind=$1 where principal_id=decode($2,'hex') and target_project_id=$3",
+    [grants.member, key(client.actor), p2],
+  );
+  assert.deepEqual(await listed(), [p1]);
+  assert.deepEqual((await db.listProjects(client)).toSorted(), [p1, p2].toSorted());
+});
+
 // Fresh pools and connector instances must share the same replay set, attempt budget and lock deadline.
 test("step-up survives restart and refuses a regressing database clock", async (t) => {
   const { owner, client, context } = await desk(t, "restart");

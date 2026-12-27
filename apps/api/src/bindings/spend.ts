@@ -1,8 +1,8 @@
 import { type SpendRollup, validateItemId } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import { projectSpend } from "@acharapakha/factory-features/session/api";
-import { isOwner, type ProjectContext, readTogether } from "@acharapakha/factory-platform-db";
-import { open, openForOwner, type Repositories } from "./commands.ts";
+import { type ProjectContext, readsAsOwner, readTogether } from "@acharapakha/factory-platform-db";
+import { open, openForOwnerOrChat, type Repositories } from "./commands.ts";
 import { type Binding, OperationProblem } from "./http.ts";
 
 /**
@@ -50,13 +50,13 @@ const spendOf = (context: ProjectContext, itemId: SpendRollup["rootItemId"]): Pr
     };
   });
 
-/** Only the project's owner sees what its work uses. A member and a stranger get the same refusal. */
+/** Only the project's owner and their chats see what its work uses. A member and a stranger get the same refusal. */
 export function spendBindings(db: Repositories): readonly Binding[] {
   return [
     [
       "GetProjectSpend",
       async (caller, _input, { projectId }) => {
-        const context = await openForOwner(db, caller, projectId);
+        const context = await openForOwnerOrChat(db, caller, projectId);
         return context && projectSpend(context);
       },
     ],
@@ -64,7 +64,7 @@ export function spendBindings(db: Repositories): readonly Binding[] {
       "GetSpend",
       async (caller, input, { projectId, id }) => {
         const context = await open(db, caller, projectId);
-        if (!context || !isOwner(context) || !validateItemId(id)) return undefined;
+        if (!context || !readsAsOwner(context) || !validateItemId(id)) return undefined;
         // No item starts another one yet. An answer for the chain would claim that this had been looked at.
         if (!input || typeof input !== "object" || !("scope" in input) || input.scope !== "own")
           throw new OperationProblem("invalid_request");

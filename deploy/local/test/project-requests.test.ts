@@ -42,6 +42,7 @@ const found = {
   team: { key: "_DOC", name: request.linearTeam },
   profile: "main",
   model: "model-1",
+  effort: "high",
   workType: "ticket",
   allowedHosts: [],
   skippedPaths: ["tools/release/**"],
@@ -222,16 +223,37 @@ test("discovery survives setup, startup and changes in readiness", (t) => {
   }
 });
 
-test("refusals preserve existing project labels, filenames, IDs and team matches", (t) => {
+// Why: clients refuse the whole list for one row that breaks the contract, so no such state may be stored or read.
+test("a problem names a project and never a file, and fits the state it is stored with", (t) => {
   const file = requestPaths(directory(t), requestKey(request)).state;
-  const subjects = ["MyProject", "api_v2", "2026-docs", "project.yaml", projectId];
-  for (const reason of [
-    ...subjects.map((subject) => ({ code: "project_files_invalid", subject })),
-    { code: "team_ambiguous", matches: [found.team] },
-  ]) {
-    const value = { state: "refused", projectId, since: request.since, problem: { step: "checking", ...reason } };
+  const other = { key: "OPS", name: "Ops" };
+  const draftDigest = `sha256:${"f".repeat(64)}`;
+  const write = (state: string, reason: object) => {
+    const value = { state, projectId, since: request.since, draftDigest, problem: { step: "checking", ...reason } };
     record(file, value);
+    return value;
+  };
+  for (const [state, reason] of [
+    ["refused", { code: "project_files_invalid" }],
+    ["refused", { code: "name_in_use", subject: "docs-site" }],
+    ["refused", { code: "team_ambiguous", matches: [found.team, other] }],
+    ["setting_up", { code: "database_unavailable", step: "access" }],
+    ["down", { code: "setup_failed", step: "capacity" }],
+  ] as const) {
+    const value = write(state, reason);
     assert.deepEqual(readState(file), value);
+  }
+  for (const [state, reason] of [
+    ["refused", { code: "project_files_invalid", subject: "project.yaml" }],
+    ["refused", { code: "name_in_use" }],
+    ["refused", { code: "team_ambiguous", matches: [found.team] }],
+    ["refused", { code: "setup_failed", step: "inventory" }],
+    ["refused", { code: "database_unavailable" }],
+    ["setting_up", { code: "setup_failed", step: "access" }],
+    ["ready", { code: "setup_failed", step: "access" }],
+  ] as const) {
+    write(state, reason);
+    assert.throws(() => readState(file), /Invalid project request record/, JSON.stringify([state, reason]));
   }
 });
 
@@ -245,6 +267,7 @@ test("discovery rejects blank values, unsafe branches and invalid identifiers", 
     { baseBranch: "refs/heads/main" },
     { model: "   " },
     { model: "two words" },
+    { effort: undefined },
     { skippedPaths: ["   "] },
     { account: "octo.dev" },
     { team: { ...found.team, key: "DOC.S" } },
@@ -265,7 +288,7 @@ test("state and hold records require the expected recovery fields", (t) => {
   const checking = { state: "checking", projectId, since: request.since };
   const settingUp = { ...checking, state: "setting_up", draftDigest: `sha256:${"f".repeat(64)}` };
   const hold = { kind: "update", since: request.since };
-  const retrying = { ...settingUp, problem: { code: "setup_failed", step: "inventory" } };
+  const retrying = { ...settingUp, problem: { code: "database_unavailable", step: "access" } };
   for (const state of [checking, settingUp, retrying]) {
     record(stateFile, state);
     assert.deepEqual(readState(stateFile), state);

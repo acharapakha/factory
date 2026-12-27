@@ -29,7 +29,16 @@ import { parseAccountEmails } from "../../packages/features/session/src/activiti
 import { loadPacks } from "../../packages/platform/packs/src/index.ts";
 import { type Board, boardLogin, boardProgram, boardStatus, findBoard, installBoard } from "./board.ts";
 import { compatible, launch } from "./launch.ts";
-import { acceptPause, cancelResume, requireClear, restartRequested, selected, watchIncident } from "./maintenance.ts";
+import {
+  acceptPause,
+  cancelResume,
+  clearAdditionHold,
+  onlyMaintenance,
+  requireClear,
+  restartRequested,
+  selected,
+  watchIncident,
+} from "./maintenance.ts";
 import { readProjects } from "./projects.ts";
 import { installation, localReport } from "./recovery.ts";
 import { type Program, supervise } from "./supervisor.ts";
@@ -490,9 +499,9 @@ const OWNER_STEPS: readonly { file(at: Places): string; how(at: Places): string 
 
 /** Asked for as long as the project file wants a code and there is none. */
 const approvalCodeFile = ({ secrets }: Places) => join(secrets, "stepup/owner");
-const enrolment = ({ secrets }: Places) =>
+const enrolment = ({ logins, secrets }: Places) =>
   "Set up your approval code. Run this in your own terminal, from the repository's folder. Its output is secret: " +
-  `don't let an agent run it or read it.\n     FACTORY_SECRETS_ROOT='${secrets}' node apps/api/src/main.ts stepup enroll`;
+  `don't let an agent run it or read it.\n     FACTORY_LOGIN_ROOT='${logins}' FACTORY_SECRETS_ROOT='${secrets}' node apps/api/src/main.ts stepup enroll`;
 
 /** Reads the lines of the project file that the other programs need. Setup is the one that checks the file. */
 export function readProject(at: Places): Project | string[] {
@@ -1159,6 +1168,15 @@ export async function up(
         boot.clear();
       },
       onReady: (without, off) => {
+        // A hold that must stay closes the queue for additions. It is no reason to stop a factory that works.
+        try {
+          if (existsSync(join(at.home, "project-requests", "hold.json"))) {
+            using _command = onlyMaintenance(at);
+            clearAdditionHold(at);
+          }
+        } catch (error) {
+          say(`Project additions stay closed. ${error instanceof Error ? error.message : String(error)}`);
+        }
         if (maintenance) cancelResume(at);
         if (maintenance && !off.includes("recovery check")) {
           unwatch = acceptPause(at, maintenance, stop);
