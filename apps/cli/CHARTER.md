@@ -16,7 +16,7 @@ Purpose: The factory command: a registry of verbs with safe terminal output.
 
 The command-line client. It owns startup, command registration, terminal input and output and exit codes, never business rules or server state. Of the workspace it may import only the generated client, `contracts/sdk`; otherwise Node built-ins and declared packages for terminal output.
 
-A token is never read from the command line. Text reaches the terminal only through the registry, which escapes control codes.
+A token is never read from the command line. The registry escapes control codes in all command output. The separate read-only viewer draws activity on the terminal during attach.
 
 ## Interface
 
@@ -24,6 +24,7 @@ A token is never read from the command line. Text reaches the terminal only thro
 - Below, `factory` stands for the program. Its own texts name it as it runs from the repository's folder, `node apps/cli/src/main.ts`, so a printed command can be copied.
 - `factory admission status` (or `factory admission`) shows whether starts are closed, the mode, the limit and every open item. `--json` includes the revision. The owner closes new starts in one project with `factory --project <id> admission drain` and reopens them with `factory --project <id> admission abort`. Both commands accept `--command-id` for retries. Neither stops work or changes the mode or limit. The update script must drain each project in `FACTORY_PROJECTS` separately and reopen each with the owner's login after startup succeeds. An empty list alone cannot certify shutdown.
 - `factory result <item>` checks the brief or report against its digest before showing it to the owner with its source revision. It quotes each agent text on one line and numbers the directions in order. `factory direction <item> <number|decline>` binds the choice to the current visit, digest and item revision.
+- `factory attach <run>` opens the checkout’s local read-only tmux viewer on the terminal connected to standard input. Leave with Ctrl-B d. It takes no `--json`. The CLI sends the client binding over private IPC. Only the viewer draws the activity, and the registry prints the outcome.
 - `factory queue` shows the tickets to do in the tracker, by priority and then by age: which are ready, and what the others wait for. It says how old the answer is and whether the list is cut. A cancelled ticket still holds up the others, and the text says that somebody should look. `--refresh` asks the tracker now, at most once a minute for everybody. It starts nothing and doesn't say what is started next.
 - `factory start <ticket>` starts a ticket, or names the item that already works on it. At a terminal it shows the full ticket and asks for a typed yes when the server offers `GetTicket`. A changed ticket needs another confirmation under a new command ID. With `--seen <digest>` it sends that revision without asking and refuses a server without `GetTicket`. Without a terminal or a preview on the server, a start without `--seen` keeps the original unguarded behaviour.
 - `factory spend [--month YYYY-MM]` shows the owner estimated costs by UTC month, ticket and start. For one month it lists only that month's totals and leaves out limits and warnings for whole starts. Usage and gaps with no known month appear separately, outside the selected total, under `undated` in `--json`.

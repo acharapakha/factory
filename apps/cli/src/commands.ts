@@ -133,7 +133,7 @@ export function createCommands(binding: () => Binding, { requestMs = 30_000, dis
         ...(beforeSend === undefined ? {} : { beforeSend }),
         onDeprecation: () => {},
       });
-    return { client, store: receiptStore(stateDir, base) };
+    return { client, store: receiptStore(stateDir, base), binding: { baseUrl: base, token } };
   }
 
   async function discover(
@@ -172,12 +172,17 @@ export function createCommands(binding: () => Binding, { requestMs = 30_000, dis
     async read(
       project: string | undefined,
       operations: readonly string[],
-      run: (scope: Awaited<ReturnType<typeof discover>>, call: CallOptions) => Promise<Outcome>,
+      run: (
+        scope: Awaited<ReturnType<typeof discover>>,
+        call: CallOptions,
+        binding: ReturnType<typeof context>["binding"],
+      ) => Promise<Outcome>,
     ): Promise<Outcome> {
       const before = sends;
       try {
-        const scope = await discover(context().client, project, operations);
-        return await run(scope, request);
+        const { client, binding } = context();
+        const scope = await discover(client, project, operations);
+        return await run(scope, request, binding);
       } catch (error) {
         if (error instanceof NoTerminal || error instanceof InputCancelled) throw error;
         const stopped = sends === before ? unreachable(error) : undefined;
