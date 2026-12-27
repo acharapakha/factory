@@ -2,7 +2,13 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { after, before, type TestContext, test } from "node:test";
 import { setTimeout } from "node:timers/promises";
-import type { ProfileChoiceRequest, RunCommandSignal, RunOutcome, TurnExecution } from "@acharapakha/factory-contracts";
+import type {
+  JournalRequest,
+  ProfileChoiceRequest,
+  RunCommandSignal,
+  RunOutcome,
+  TurnExecution,
+} from "@acharapakha/factory-contracts";
 import { Context } from "@temporalio/activity";
 import { Worker } from "@temporalio/worker";
 import { ApplicationFailure, CancelledFailure } from "@temporalio/workflow";
@@ -1559,14 +1565,120 @@ test("records a summary after failed teardown", async () => {
   );
 });
 
-// Why: an inaccessible journal cannot authorize native resume or fresh execution.
-test("fails over when the journal host disappears", async () => {
+// Why: the host can go away more than once. Asking again costs no recovery, and a seal still counts at the limit.
+for (const sealed of [true, false])
+  test(`the host returns after two outages with ${sealed ? "a seal at the recovery limit" : "an unfinished turn"}`, async () => {
+    const f = fixture();
+    loseTurn(f, sealed);
+    f.snapshot.values["run.max_recoveries"] = sealed ? 0 : 1;
+    const read = f.fakes["session.readJournal.v1"];
+    assert.ok(read);
+    const requests: JournalRequest[] = [];
+    f.fakes["session.readJournal.v1"] = async (input) => {
+      requests.push(input);
+      if (requests.length === 1) throw ApplicationFailure.nonRetryable("offline", "journal_unavailable");
+      if (requests.length === 2) throw ApplicationFailure.nonRetryable("offline", "host_unreachable");
+      return read(input);
+    };
+    const { result, histories } = await lab.run(f);
+    assert.equal(result.variant, "completed");
+    const [first, again, last] = requests;
+    assert.ok(first && requests.length === 3);
+    assert.deepEqual(again, first);
+    assert.deepEqual(last, first);
+    assert.equal(first.originalAttemptId, f.executions[0]?.fence.attemptId);
+    assert.equal(first.fence.generation, 2);
+    assert.equal(f.executions.length, sealed ? 1 : 2);
+    assert.equal(f.executions[1]?.possiblySeen, sealed ? undefined : true);
+    assert.equal(f.commits.length, 1);
+    assert.deepEqual(f.commits[0]?.fence, first.fence);
+    assert.equal(f.commits[0]?.logicalTurn.logicalTurnSeq, sealed ? 1 : 2);
+    const reads = histories[0]?.events
+      ?.flatMap((e) => e.activityTaskScheduledEventAttributes ?? [])
+      .filter((a) => a.activityType?.name === "session.readJournal.v1");
+    assert.equal(reads?.length, 3);
+    for (const call of reads) {
+      assert.equal(call.retryPolicy?.maximumAttempts, 1);
+      assert.ok(Number(call.scheduleToCloseTimeout?.seconds) > 0 && Number(call.scheduleToCloseTimeout?.seconds) <= 60);
+    }
+  });
+
+// Why: an inaccessible journal cannot authorize native resume, fresh execution or a successor.
+test("exhausts recovery after five minutes when the journal host disappears", async () => {
   const f = fixture("unreachable");
   loseTurn(f);
+  const fences = fencesOf(f);
   f.hooks.transition = async (i) => {
     if (i.toState === "recovering") lab.stopHost();
   };
-  assert.deepEqual(await unproven(f), { variant: "superseded", cause: "failover_decided", runId: f.start.runId });
+  assert.deepEqual(await unproven(f), { variant: "failed", cause: "recovery_exhausted", runId: f.start.runId });
+  const { startTime, closeTime } = await lab.handle(f).describe();
+  assert.ok(closeTime);
+  const elapsed = closeTime.getTime() - startTime.getTime();
+  assert.ok(elapsed >= 300_000 && elapsed < 315_000, String(elapsed));
+  assert.deepEqual(fences, ["new_attempt", "new_attempt", "stop"]);
+  assert.equal(f.executions.length, 1);
+  assert.equal(f.commits.length, 0);
+  await assertNoSummary(f);
+});
+
+// Why: giving up the turn can reveal a stored checkpoint even if the host never answers.
+test("a stored result wins when the journal wait expires", async () => {
+  const f = fixture();
+  loseTurn(f);
+  winner(f);
+  f.fakes["session.readTurn.v1"] = async (input) => ({
+    ...input,
+    turnOutcome: "result",
+    resultRef: "stored",
+    askIds: [],
+    failureObservations: [],
+    checkIns: [],
+  });
+  f.fakes["session.readJournal.v1"] = async () => {
+    throw ApplicationFailure.nonRetryable("offline", "journal_unavailable");
+  };
+  const { result } = await lab.run(f);
+  assert.deepEqual(result, { variant: "completed", runId: f.start.runId, resultRef: "stored" });
+  assert.equal(f.executions.length, 1);
+  assert.equal(f.commits.length, 0);
+});
+
+// Why: the stage deadline comes as a cancel. The run must leave the read and still check the turn before fencing it.
+test("a stage cancel interrupts a pending journal retry without claiming a safe end", async () => {
+  const f = fixture();
+  loseTurn(f);
+  const cancelled = Promise.withResolvers<void>();
+  f.hooks.transition = async (i) => {
+    if (i.toState === "cancelled") cancelled.resolve();
+  };
+  let reads = 0;
+  let interrupted = false;
+  f.fakes["session.readJournal.v1"] = async () => {
+    if (++reads === 2) {
+      await giveUp(f);
+      interrupted = await Promise.race([cancelled.promise.then(() => true), setTimeout(3000, false, { ref: false })]);
+    }
+    throw ApplicationFailure.nonRetryable("offline", "journal_unavailable");
+  };
+  assert.deepEqual(await unproven(f), { variant: "cancelled", runId: f.start.runId });
+  assert.ok(interrupted);
+  assert.equal(reads, 3);
+  assert.equal(f.abandonments[0]?.event, "stop_or_cancel");
+  assert.equal(f.executions.length, 1);
+});
+
+// Why: a different binding cannot become this turn's by waiting for the host.
+test("a permanent journal refusal ends recovery at once", async () => {
+  const f = fixture();
+  loseTurn(f);
+  let reads = 0;
+  f.fakes["session.readJournal.v1"] = async () => {
+    reads++;
+    throw ApplicationFailure.nonRetryable("changed", "journal_scope");
+  };
+  await assert.rejects(lab.run(f), endedWith("journal_scope", /changed/));
+  assert.equal(reads, 1);
   assert.equal(f.executions.length, 1);
 });
 
