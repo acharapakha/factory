@@ -504,6 +504,7 @@ export class ItemRun {
       if (endedBy(error, reason)) return this.#endsWith(reason);
     if (endedBy(error, "journal_unread")) return this.#endsWith("journal_unread");
     if (own && !this.#mayFail()) {
+      for (const reason of SPEND) if (endedBy(error, reason)) return this.#endsWith(reason);
       // The run cannot switch, or the item has used its last replacement.
       if (outcome?.variant === "superseded") {
         this.#endsWith("run_needs_another_provider");
@@ -880,6 +881,7 @@ const SHOWN = "protected_value_shown";
 const MISFITS = ["unknown_frame", "program_mismatch"] as const;
 /** A run that the owner stopped got no new session. */
 const NOT_RESUMED = ["provision_failed", "auth_isolation_unsupported"] as const;
+const SPEND = ["spend_limit", "spend_unknown"] as const;
 
 /**
  * Whether the run itself says that work may go on without it: nothing of it can write any more, and no turn of it may
@@ -888,12 +890,17 @@ const NOT_RESUMED = ["provision_failed", "auth_isolation_unsupported"] as const;
 function saysSafe(returned: RunOutcome | null, error: unknown): boolean {
   // A run returns its outcome only then, or when it completed before anybody cancelled it. Otherwise it fails.
   if (returned !== null) return true;
-  return [...MISFITS, ...NOT_RESUMED, "quota_retries_exhausted", "quota_reset_too_far", "quota_unreadable"].some(
-    (type) => {
-      const said: unknown = endedBy(error, type)?.details?.[1];
-      return typeof said === "object" && said !== null && "safe" in said && said.safe === true;
-    },
-  );
+  return [
+    ...MISFITS,
+    ...NOT_RESUMED,
+    ...SPEND,
+    "quota_retries_exhausted",
+    "quota_reset_too_far",
+    "quota_unreadable",
+  ].some((type) => {
+    const said: unknown = endedBy(error, type)?.details?.[1];
+    return typeof said === "object" && said !== null && "safe" in said && said.safe === true;
+  });
 }
 
 /** How a run ended that couldn't show that work may go on without it. */
