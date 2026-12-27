@@ -23,14 +23,17 @@ function loggedIn(t: TestContext) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "project-login-")));
   t.after(() => rmSync(root, { recursive: true }));
   const env = { FACTORY_LOGIN_ROOT: root };
-  const { status, stdout } = spawnSync(process.execPath, ["src/main.ts", "login", "create", "laptop"], {
-    cwd: new URL("../", import.meta.url),
-    env,
-    encoding: "utf8",
-    timeout: PROGRAM_LIMIT_MS,
-  });
-  assert.equal(status, 0);
-  return { root, env, token: stdout.trim() };
+  const login = (...args: string[]) => {
+    const result = spawnSync(process.execPath, ["src/main.ts", "login", ...args], {
+      cwd: new URL("../", import.meta.url),
+      env,
+      encoding: "utf8",
+      timeout: PROGRAM_LIMIT_MS,
+    });
+    assert.equal(result.status, 0);
+    return result.stdout.trim();
+  };
+  return { root, env, login, token: login("create", "laptop") };
 }
 
 /** The shipped example, filled in. */
@@ -44,13 +47,27 @@ const example = () =>
 
 // Why: the operator has only this text to go by, and it must never quote a login or start the service instead.
 test("the project command names what is missing and refuses what it can't do", (t) => {
-  assert.equal(command([]), "Use: project setup <file>, or project check <file>");
+  assert.match(command([]), /project inventory.*project idle/);
+  assert.match(command(["idle", "one"]), /project idle/);
+  assert.match(command(["inventory", "one"]), /project inventory/);
   assert.equal(command(["delete", "x"]), "Archiving or deleting a project isn't supported yet.");
   assert.equal(command(["setup", "missing.yaml"]), "Can't read the project file as UTF-8 text.");
   assert.equal(command(["setup", "package.json"]), "Set FACTORY_TOKEN.");
   const wrong = command(["setup", "package.json"], { ...loggedIn(t).env, FACTORY_TOKEN: "synthetic_canary" });
   assert.match(wrong, /^FACTORY_TOKEN is no valid login/);
   assert.ok(!wrong.includes("synthetic_canary"));
+});
+
+// A read covers the entire installation. Reject a program or revoked device before opening the database.
+test("project reads require a current direct owner login", (t) => {
+  const { env, token, login } = loggedIn(t);
+  const delegated = login("create", "bot", "--via", "bridge");
+  login("revoke", "laptop");
+  for (const verb of ["inventory", "idle"]) {
+    const read = (FACTORY_TOKEN: string) => command([verb], { ...env, FACTORY_TOKEN });
+    assert.match(read(delegated), /not a delegated one/);
+    assert.match(read(token), /no valid login/);
+  }
 });
 
 // Why: a good token was called invalid when the login folder was what needed repair.
