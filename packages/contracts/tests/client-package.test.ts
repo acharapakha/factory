@@ -121,7 +121,7 @@ test("the version has to fit what changed since the last release", (t) => {
   const root = mkdtempSync(join(tmpdir(), "factory-client-versions-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const words = { prefixes: [{ start: "a", text: "A" }], status: { done: "Done in {time}" } };
-  const state = { type: "string", enum: ["open", "shut"] };
+  const state = { type: "string", enum: ["open", "shut"], properties: {} };
   const http = {
     paths: { "/v1/work": {} },
     components: { State: state, One: { oneOf: [{ $ref: "A" }, { $ref: "B" }] } },
