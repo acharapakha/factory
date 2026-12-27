@@ -121,6 +121,22 @@ for (const [reason, reply] of Object.entries(cases)) {
   });
 }
 
+test("a queue whose ready tickets all fail the check says so, unlike one with nothing ready", async () => {
+  const choose = (tickets: Parameters<typeof queue>[0]) =>
+    selectReadyTicket({
+      project,
+      workType: entry,
+      reader: {
+        instanceId: "tracker",
+        listQueue: queue(tickets),
+        getIssueFacts: async () => ({ ok: true, value: [] }),
+      },
+    });
+  const none = (reason: string) => ({ ok: true, value: { variant: "none", reason } });
+  assert.deepEqual(await choose([queued(1)]), none("candidate_unconfirmed"));
+  assert.deepEqual(await choose([]), none("no_eligible_candidate"));
+});
+
 test("choice stops on tracker failure and skips conflicting local aliases before a tracker read", async () => {
   const listQueue = queue([queued(1, [dep(3), dep(4)]), queued(2)]);
   const outage = { kind: "rate_limited", retryAfterMs: 50 } as const;

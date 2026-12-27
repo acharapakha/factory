@@ -336,8 +336,10 @@ export async function selectReadyTicket({ reader, project, workType, local }: Re
   const { ordered, complete } = read.value;
   if (!complete) return ok({ variant: "none", reason: "incomplete_queue" } as const);
 
+  let unconfirmed = false;
   for (const candidate of ordered) {
     if (assessCandidate(candidate, local).state !== "eligible") continue;
+    unconfirmed = true;
     const { key, sourceId } = candidate;
     if (!sourceId) return err("malformed_payload");
     const refs = new Map([[sourceId, key]]);
@@ -383,5 +385,5 @@ export async function selectReadyTicket({ reader, project, workType, local }: Re
     if (!start.ok) return start;
     return ok({ variant: "ready", key, ticket, start: start.value } as const);
   }
-  return ok({ variant: "none", reason: "no_eligible_candidate" } as const);
+  return ok({ variant: "none", reason: unconfirmed ? "candidate_unconfirmed" : "no_eligible_candidate" } as const);
 }

@@ -102,6 +102,7 @@ test("the gate reports each missing schema and only ready operations are publish
           "intakes",
           "admission",
           "admission/drain",
+          "admission/policy",
           "tickets",
           "tickets/{id}",
           "inbox",

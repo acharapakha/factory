@@ -22,6 +22,7 @@ const target = { variant: "run", runId: "run-1" };
 const requests = {
   SubmitIntake: [{ ticketRef: "EX-1" }],
   DrainAdmission: [{ draining: true }],
+  SetAdmission: [{ mode: "auto", maxOpen: 1 }],
   SubmitDirection: [{ traversalId: "visit-1", resultDigest: expectedDigest, choice: "decline" }, "1"],
   SubmitSteer: [{ variant: "direct", target, text: "Check this", reviewedThrough: 0 }],
   StopWork: [{ runId: target.runId }],

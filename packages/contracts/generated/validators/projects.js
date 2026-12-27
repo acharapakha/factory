@@ -3369,6 +3369,7 @@ const schema69 = {
     "ResumeWork",
     "RetireResource",
     "SendBackApproval",
+    "SetAdmission",
     "StopWork",
     "SubmitApprovalDecision",
     "SubmitAttachInstruction",

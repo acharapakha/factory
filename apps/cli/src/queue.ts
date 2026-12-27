@@ -94,7 +94,7 @@ export function queueText(
   return [
     ...lines,
     `Tickets in ${source}, as of ${age(answer.at)} ago.${offer}`,
-    "Order: by priority, then the oldest first. The factory starts none of them by itself.",
+    "Order: by priority, then the oldest first. The factory takes them by itself only if the owner switched that on.",
     ...(complete
       ? []
       : [

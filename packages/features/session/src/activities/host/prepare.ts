@@ -161,6 +161,7 @@ export async function prepare(
       await serveWorkspaceTools({
         ...box,
         token,
+        hosts: source.hosts,
         ...(research && { research: true }),
         ...(review &&
           workspace && { review: { baseRevision: review.baseRevision, headRevision: workspace.baseRevision } }),

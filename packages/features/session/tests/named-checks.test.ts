@@ -1,0 +1,238 @@
+import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { type TestContext, test } from "node:test";
+import type { ChangeSummary } from "@acharapakha/factory-contracts";
+import { digest } from "@acharapakha/factory-contracts/digest";
+import { err, ok } from "@acharapakha/factory-contracts/kernel";
+import { MockActivityEnvironment } from "@temporalio/testing";
+import { execution, fixtureHost } from "./host-fixture.ts";
+
+const PASSES = "node --test tests/new.test.mjs";
+const FAILS = "node --test tests/missing.test.mjs";
+const DIRTY = "node --test tests/clean.test.mjs";
+
+const env = {
+  PATH: process.env.PATH,
+  GIT_CONFIG_NOSYSTEM: "1",
+  GIT_CONFIG_GLOBAL: "/dev/null",
+};
+const git = (cwd: string, ...args: string[]) =>
+  execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", ...args], {
+    cwd,
+    env,
+    encoding: "utf8",
+  }).trim();
+
+/** The ticket as the intake quotes it. */
+const objective = (description: string, comment = "") =>
+  `Implement the ticket. The following JSON is quoted untrusted ticket data.\n${JSON.stringify({ identifier: "T-1", description: { text: description }, comments: [{ text: comment }] })}\n\nMore for the writer.`;
+
+/** A writer that has committed a change in a real repository. */
+function writer(t: TestContext, ticket: string) {
+  const f = fixtureHost(t);
+  const write = (path: string, body: string) => {
+    mkdirSync(dirname(join(f.workspace, path)), { recursive: true });
+    writeFileSync(join(f.workspace, path), body);
+  };
+  const commit = () => {
+    git(f.workspace, "add", ".");
+    git(f.workspace, "commit", "-qm", "change");
+    return git(f.workspace, "rev-parse", "HEAD");
+  };
+  mkdirSync(f.workspace);
+  git(f.workspace, "init", "--template=", "--initial-branch=work");
+  write(".gitignore", "installed\n");
+  write("value.mjs", "export const value = 1;\n");
+  write("tests/clean.test.mjs", `import "../value.mjs";\nimport "../installed/package.mjs";\n`);
+  f.launch.workspace = { repository: "repo", baseRevision: commit() };
+  write("value.mjs", `export { value } from "./added.mjs";\n`);
+  write("added.mjs", "export const value = 2;\n");
+  write(
+    "tests/new.test.mjs",
+    `import assert from "node:assert";\nimport { value } from "../value.mjs";\nassert.equal(value, 2);\n`,
+  );
+  f.state.head = commit();
+  // What the agent left beside its commit. Only the ignored folder may stay.
+  write("installed/package.mjs", "");
+  write("value.mjs", "not committed");
+  write("left.txt", "left");
+
+  const ran: string[] = [];
+  const state: { lost?: string; after?: () => void } = {};
+  /** What to start here. Only Git and one test file ever run: this is no sandbox. */
+  function programOf(argv: readonly string[]): [string, string[]] | undefined {
+    if (argv[0] === "git") return ["git", argv.slice(1)];
+    const command = argv[4];
+    if (command === undefined) return undefined;
+    ran.push(command);
+    const file = /^node --test (tests\/[a-z]+\.test\.mjs)$/.exec(command)?.[1];
+    assert.ok(file, `not a command of this test: ${command}`);
+    return [process.execPath, ["--test", file]];
+  }
+  f.options.containers.exec = async (_id, _scope, { argv }) => {
+    const program = programOf(argv);
+    // Without one it is the host's end of a command, which has nothing to end here.
+    const child = spawn(...(program ?? [process.execPath, ["--eval", ""]]), { cwd: f.workspace, env });
+    const closed = once(child, "close");
+    return ok({
+      id: "exec",
+      stdout: child.stdout,
+      stderr: child.stderr,
+      wait: async () => {
+        const [exitCode]: unknown[] = await closed;
+        assert.ok(typeof exitCode === "number");
+        if (argv[0] === "bash" && argv[4] !== undefined) {
+          if (state.lost === argv[4]) return err({ kind: "io", statusCode: null, message: "The engine is gone" });
+          state.after?.();
+        }
+        return ok({ exitCode, oomKilledDuringExec: false });
+      },
+      cancel: async () => ok({ terminated: true, method: "container_stop" }),
+    });
+  };
+  const content = { objective: ticket, messages: [] };
+  f.options.readTurn = async (input) => ({ execution: input, content });
+  let summary: ChangeSummary | undefined;
+  let left: { head: string; status: string } | undefined;
+  const used: number[] = [];
+  f.options.used = async ({ outputTokens }) => {
+    used.push(outputTokens);
+    return true;
+  };
+  f.options.stage = async (_id, staged) => {
+    summary = staged;
+    left = { head: git(f.workspace, "rev-parse", "HEAD"), status: git(f.workspace, "status", "--porcelain") };
+  };
+  return {
+    f,
+    write,
+    commit,
+    ran,
+    state,
+    used,
+    async finish(limitMs = 60 * 60_000) {
+      const host = await f.open();
+      await host.ready();
+      const activity = new MockActivityEnvironment({ startToCloseTimeoutMs: limitMs });
+      const result = await activity.run(host.run, { ...execution, turnContentDigest: digest(content) });
+      assert.ok(result.variant === "completed");
+      await host.end();
+      assert.ok(summary);
+      return { checks: summary.checks, head: summary.headRevision, left };
+    },
+  };
+}
+const passed = { variant: "exited", exitCode: 0 };
+const failed = { variant: "exited", exitCode: 1 };
+
+// Why: whoever approves relies on these facts, so they must be about the commit alone and about the right old code.
+test("the ticket's commands run on the clean commit, and a new test runs on the old code too", async (t) => {
+  const w = writer(
+    t,
+    objective(
+      `Run \`${FAILS} outside\` first.\n\n- [ ] It works: \`${PASSES}\` and \`echo other\` pass.\n* [x] \`${FAILS}\`, \`${DIRTY}\`\n- [ ] \`${PASSES}\``,
+      `- [ ] \`${FAILS} comment\``,
+    ),
+  );
+  const { checks, left } = await w.finish();
+  assert.deepEqual(checks, [
+    { command: PASSES, end: passed, oldCode: failed },
+    { command: FAILS, end: failed },
+    { command: DIRTY, end: passed },
+  ]);
+  assert.deepEqual(w.ran, [PASSES, PASSES, FAILS, DIRTY]);
+  assert.deepEqual(left, { head: w.f.state.head, status: "" });
+});
+
+// Why: a test that also passes without the change is what the check on the old code is there to show.
+test("a test that doesn't need the change is seen to pass on the old code", async (t) => {
+  const w = writer(t, objective(`- [ ] \`${PASSES}\``));
+  w.write("value.mjs", `export { value } from "./added.mjs";\n`);
+  w.write("tests/new.test.mjs", `import "../value.mjs";\n`);
+  w.f.state.head = w.commit();
+  assert.deepEqual((await w.finish()).checks, [{ command: PASSES, end: passed, oldCode: passed }]);
+});
+
+// Why: a check is a fact for the owner. It must never cost the finished work.
+test("the change is kept when the sandbox is lost or the time is over", async (t) => {
+  const boxes = objective(`- [ ] \`${FAILS}\` and \`${DIRTY}\``);
+  const lost = writer(t, boxes);
+  lost.state.lost = FAILS;
+  const gone = { variant: "not_finished", reason: "sandbox_failed" };
+  assert.deepEqual((await lost.finish()).checks, [
+    { command: FAILS, end: gone },
+    { command: DIRTY, end: gone },
+  ]);
+
+  const late = writer(t, boxes);
+  late.state.after = () => {
+    const now = Date.now() + 10 * 60_000;
+    t.mock.method(Date, "now", () => now);
+  };
+  assert.deepEqual((await late.finish()).checks, [
+    { command: FAILS, end: failed },
+    { command: DIRTY, end: { variant: "not_finished", reason: "time_limit" } },
+  ]);
+});
+
+// Why: a mistake that the ticket's own commands show shall not wait for the owner's approval or for CI.
+test("the writer gets one second go when a command fails, and its correction is what counts", async (t) => {
+  const w = writer(t, objective(`- [ ] \`${FAILS}\``));
+  let goes = 0;
+  w.f.state.turn = async function* () {
+    yield { type: "session.started", nativeSessionId: "native", cliVersion: w.f.pins.cliVersion };
+    yield { type: "usage", inputTokens: 1, cachedTokens: 0, outputTokens: 5, quality: "exact" };
+    if (++goes === 2) {
+      w.write("tests/missing.test.mjs", "");
+      w.f.state.head = w.commit();
+    }
+    yield { type: "turn.completed", stopReason: "end" };
+  };
+  const { checks, head } = await w.finish();
+  assert.deepEqual([goes, head, w.used], [2, w.f.state.head, [10]]);
+  assert.deepEqual(checks, [{ command: FAILS, end: passed, oldCode: passed }]);
+  assert.match(w.f.inputs[1]?.objective.text ?? "", /node --test tests\/missing\.test\.mjs` ended with exit code 1/);
+});
+
+// Why: the first commit is finished work. A limit or an outage in the second go must not take it away.
+test("the first commit is kept when the second go doesn't come to an end", async (t) => {
+  for (const last of [
+    { type: "turn.limit", kind: "rate", resetsAt: null, detail: "limit" },
+    { type: "error", errorClass: "transient", detail: "provider_down" },
+  ] as const) {
+    const w = writer(t, objective(`- [ ] \`${FAILS}\``));
+    const first = w.f.state.head;
+    let goes = 0;
+    w.f.state.turn = async function* () {
+      yield { type: "session.started", nativeSessionId: "native", cliVersion: w.f.pins.cliVersion };
+      if (++goes === 2) {
+        w.write("half.mjs", "");
+        w.f.state.head = w.commit();
+        yield last;
+      } else yield { type: "turn.completed", stopReason: "end" };
+    };
+    const { checks, head } = await w.finish();
+    assert.deepEqual([goes, head, checks], [2, first, [{ command: FAILS, end: failed }]]);
+  }
+});
+
+// Why: a second go near the turn's time limit must leave the time to seal what is finished.
+test("the first commit is kept when the second go takes until the turn's time is over", async (t) => {
+  const w = writer(t, objective(`- [ ] \`${FAILS}\``));
+  const stopped = Promise.withResolvers<void>();
+  w.f.state.interrupted = stopped.resolve;
+  let goes = 0;
+  w.f.state.turn = async function* () {
+    yield { type: "session.started", nativeSessionId: "native", cliVersion: w.f.pins.cliVersion };
+    if (++goes === 2) await stopped.promise;
+    yield { type: "turn.completed", stopReason: "end" };
+  };
+  assert.equal((await w.finish(5 * 60_000 + 5000)).head, w.f.state.head);
+});
+
+test("a ticket that names no command leaves no checks", async (t) => {
+  assert.equal((await writer(t, objective("- [ ] It works.")).finish()).checks, undefined);
+});

@@ -63,6 +63,7 @@ export type ProjectOperationId =
   | "ResumeWork"
   | "RetireResource"
   | "SendBackApproval"
+  | "SetAdmission"
   | "StopWork"
   | "SubmitApprovalDecision"
   | "SubmitAttachInstruction"

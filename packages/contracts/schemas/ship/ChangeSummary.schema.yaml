@@ -32,3 +32,20 @@ properties:
   diffDigest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: bytes }
   commitCount: { type: integer, minimum: 0, maximum: 9007199254740991 }
   labels: { $ref: "urn:factory:common:Labels:1" }
+  checks:
+    description: >-
+      The commands that the ticket names, as the host ran them on this commit in the writer's sandbox. The writer could
+      change that sandbox, so they show mistakes and prove nothing against a hostile change. Absent when the ticket names
+      none, and for a commit made outside a writer's turn. oldCode is the same command with only the change's tests on
+      the base.
+    type: array
+    minItems: 1
+    maxItems: 20
+    items:
+      type: object
+      additionalProperties: false
+      required: [command, end]
+      properties:
+        command: { type: string, minLength: 1, maxLength: 1000 }
+        end: { $ref: "urn:factory:ship:CheckEnd:1" }
+        oldCode: { $ref: "urn:factory:ship:CheckEnd:1" }
