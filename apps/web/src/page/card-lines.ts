@@ -6,7 +6,7 @@
  * indented. Whatever isn't here is a warning, so a new line of the factory is never missed. Text from others is always
  * in quotes and on one line. It can't begin a line, so it can't pass for a harmless one or for a warning.
  */
-const HARMLESS: readonly (readonly [RegExp, RegExp?])[] = [
+export const HARMLESS: readonly (readonly [RegExp, RegExp?])[] = [
   [/^(If that must not happen, reject this change\. )?It would also:$/],
   [/^push a change and merge it\. First what the change says about itself, then what would be done\.$/],
   [/^Pull request (title|text): "/],
@@ -27,7 +27,7 @@ const HARMLESS: readonly (readonly [RegExp, RegExp?])[] = [
   [/^No fixed rule calls this change critical\. /],
 ];
 /** The page says this in a box of its own, with the reasons. */
-const CRITICAL = /^MAKE A CRITICAL CHANGE\. /;
+export const CRITICAL = /^MAKE A CRITICAL CHANGE\. /;
 
 /** For each line, whether it is a warning. Lines below a warning belong to it. */
 export function warningsIn(lines: readonly string[], saidCritical: boolean): readonly boolean[] {
@@ -42,8 +42,19 @@ export function warningsIn(lines: readonly string[], saidCritical: boolean): rea
   });
 }
 
+/** The line in which the request says how many files it changes. */
+export const FILES = /^Files changed: (\d+)$/;
+
 /** How many files the request says that it changes. Undefined when it doesn't say. */
 export function filesNamed(lines: readonly string[]): number | undefined {
-  const count = lines.flatMap((line) => /^Files changed: (\d+)$/.exec(line)?.[1] ?? [])[0];
+  const count = lines.flatMap((line) => FILES.exec(line)?.[1] ?? [])[0];
   return count === undefined ? undefined : Number(count);
+}
+
+/** A warning when the request doesn't say how many files its change has, or says another number. */
+export function fileCountPoint(lines: readonly string[], fileCount: number): string | undefined {
+  const named = filesNamed(lines);
+  if (named === fileCount) return;
+  const says = named === undefined ? "doesn't say how many files it changes" : `speaks of ${named} changed files`;
+  return `The request ${says}, and the change has ${fileCount}. Don't approve it before you know why.`;
 }
