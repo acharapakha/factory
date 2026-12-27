@@ -1,0 +1,70 @@
+name: mac
+# The Mac app and the Swift code that both apps share, called by ci.yml when their files changed.
+# Nothing in these jobs is signed, and no login is used.
+on:
+  workflow_call:
+    inputs:
+      app:
+        description: Whether the app itself runs too. False when only shared words or a contract changed.
+        required: true
+        type: boolean
+permissions:
+  contents: read
+jobs:
+  build:
+    if: inputs.app
+    runs-on: xcode-27
+    timeout-minutes: 12
+    defaults:
+      run:
+        working-directory: apps/apple
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: xcodebuild build -quiet -project Factory.xcodeproj -scheme FactoryMac -destination platform=macOS
+
+  tests:
+    # The screens of the Mac app, drawn in windows that never open.
+    if: inputs.app
+    runs-on: xcode-27
+    timeout-minutes: 12
+    defaults:
+      run:
+        working-directory: apps/apple
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: swift test --package-path Mac
+
+  shared-tests:
+    # The Swift code that the Mac and the iPhone app share.
+    runs-on: xcode-27
+    timeout-minutes: 12
+    defaults:
+      run:
+        working-directory: apps/apple
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: swift test --package-path FactoryKit
+
+  shared-release:
+    # A release has no made-up factory. Its code and the tests have to build without it.
+    runs-on: xcode-27
+    timeout-minutes: 12
+    defaults:
+      run:
+        working-directory: apps/apple
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: swift build --package-path FactoryKit -c release --build-tests -Xswiftc -enable-testing
+      # With the same flags, or everything is compiled a second time.
+      - name: Lay out 500 tickets within the time limit
+        run: >-
+          swift test --package-path FactoryKit -c release --skip-build -Xswiftc -enable-testing
+          --filter stress500Tickets1500DependenciesMeetsBudget

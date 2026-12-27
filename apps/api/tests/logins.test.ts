@@ -155,6 +155,86 @@ test("one owner survives renewal, delegated clients never gain owner authorship"
   assert.deepEqual(await logins.clientAuth(token).authenticate(), { ok: false, error: "unauthenticated" });
 });
 
+// Why: this login goes to every chat. It must never be mistaken for the owner's, turn into another kind, or make a login.
+test("the owner makes, renews and withdraws a login for chats, and a chat can't", async (t) => {
+  const { root, env, file, create, command, run } = setup(t);
+  const desk = create("desk");
+  const as = (token: string | undefined, ...args: string[]) =>
+    spawnSync(process.execPath, ["src/main.ts", ...args], {
+      cwd,
+      env: { ...env, ...(token !== undefined && { FACTORY_TOKEN: token }) },
+      encoding: "utf8",
+      timeout: PROGRAM_LIMIT_MS,
+    });
+  const made = (token: string, ...args: string[]) => {
+    const { status, stdout, stderr } = as(token, "login", "create", ...args);
+    assert.equal(status, 0, stderr);
+    return stdout.trim();
+  };
+  let now: number | undefined;
+  const logins = deviceLogins(root, fileSecretStore, () => now ?? Date.now());
+  const identity = async (token: string) => {
+    const result = await logins.clientAuth(token).authenticate();
+    return result.ok ? result.value : result.error;
+  };
+  const owner = await identity(desk);
+  assert.ok(typeof owner !== "string");
+
+  const chat = made(desk, "chats", "--chats");
+  const first = await identity(chat);
+  assert.ok(typeof first !== "string");
+  assert.deepEqual(first, {
+    kind: "client",
+    accountId: "owner",
+    clientId: first.clientId,
+    sessionId: first.sessionId,
+    principalScopeId: first.clientId,
+    origin: "chat",
+    verifiedOwnerChannel: false,
+    actor: {
+      instanceId: owner.actor.instanceId,
+      kind: "client",
+      actorId: first.clientId,
+      onBehalfOf: owner.actor.actorId,
+      via: "chats",
+    },
+  });
+  assert.match(run("list"), /"device":"chats",[^}]*"via":"chats","chats":true/);
+
+  create("bot", "--via", "chats");
+  const before = readFileSync(file, "utf8");
+  const refuse = (message: string, token: string | undefined, ...args: string[]) => {
+    const { status, stdout, stderr } = as(token, ...args);
+    assert.deepEqual([status, stdout, stderr], [1, "", `${message}\n`]);
+    assert.ok(readFileSync(file, "utf8") === before);
+  };
+  const ownerOnly = "Only the owner can do this. Set FACTORY_TOKEN to the owner's own login.";
+  for (const token of [undefined, "synthetic", chat]) refuse(ownerOnly, token, "login", "create", "more", "--chats");
+  refuse(ownerOnly, chat, "login", "create", "terminal");
+  refuse(ownerOnly, chat, "login", "create", "chats");
+  refuse(ownerOnly, chat, "login", "revoke", "desk");
+  refuse(ownerOnly, chat, "stepup", "enroll");
+  refuse("Only the owner's own login can run this command, not a delegated one.", chat, "project", "inventory");
+  const fixed = "Cannot change --chats on renewal.";
+  refuse(fixed, desk, "login", "create", "desk", "--chats");
+  refuse(fixed, desk, "login", "create", "bot", "--chats");
+  refuse(fixed, desk, "login", "create", "chats", "--via", "chats");
+  assert.equal(command("create", "x", "--chats", "extra").stderr, "Invalid login command.\n");
+
+  // Renewal keeps what it is. The old credential ends, and so does a withdrawn or expired one.
+  const second = made(desk, "chats");
+  assert.equal(await identity(chat), "unauthenticated");
+  const renewed = await identity(second);
+  assert.ok(typeof renewed !== "string");
+  assert.deepEqual({ ...renewed, sessionId: first.sessionId }, first);
+  now = Date.now() + 30 * 24 * 60 * 60 * 1000 + 60_000;
+  assert.equal(await identity(second), "unauthenticated");
+  now = undefined;
+  assert.equal(as(desk, "login", "revoke", "chats").status, 0);
+  assert.equal(await identity(second), "unauthenticated");
+  assert.equal(typeof (await identity(desk)), "object");
+});
+
 // The same unsafe snapshot must fail closed in the running API and local commands.
 test("damage, missing files, loose permissions and links never authenticate or erase the store", async (t) => {
   const { env, root, file, create, command } = setup(t);

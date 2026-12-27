@@ -17,6 +17,8 @@ import SwiftUI
 private final class MemoryLogins: LoginStore {
   struct Full: Error {}
   let keepsForever = Mutex(false)
+  /// Runs while a login is being removed.
+  let removing = Mutex<(@Sendable () -> Void)?>(nil)
   let kept = Mutex<[URL: String]>([:])
   let refuses: Bool
   init(refuses: Bool = false) { self.refuses = refuses }
@@ -31,6 +33,7 @@ private final class MemoryLogins: LoginStore {
   }
   func forget(_ factory: URL) throws {
     #expect(!Thread.isMainThread)
+    removing.withLock { $0 }?()
     if keepsForever.withLock({ $0 }) { throw Full() }
     kept.withLock { $0[factory] = nil }
   }
@@ -604,6 +607,35 @@ private final class Gate: Sendable {
   #expect(await session.signOut())
   if case .signedOut(nil) = session.state {} else { Issue.record("\(session.state)") }
   #expect(device.notes.isEmpty)
+}
+
+/// Why: the login was gone, but its page stayed, and the app said that the sign-out was done.
+@MainActor @Test(.timeLimit(.minutes(1))) func aCheckDuringTheSignOutDoesNotKeepThePage() async throws {
+  let server = try await Gate().serve()
+  let device = try Device()
+  defer { device.clear() }
+  let session = await device.start()
+  await session.signIn(address: server.address.absoluteString, login: "made-up-1")
+  _ = try? await source(session)?.send(FactoryCommand(start))
+  await session.signIn(address: server.address.absoluteString, login: "made-up-1")
+  guard case .unsettled = session.state else {
+    Issue.record("\(session.state)")
+    return
+  }
+  let isRemoving = Mutex(false)
+  let goOn = DispatchSemaphore(value: 0)
+  device.logins.removing.withLock {
+    $0 = {
+      isRemoving.withLock { $0 = true }
+      goOn.wait()
+    }
+  }
+  async let isOut = session.signOut()
+  await until { isRemoving.withLock { $0 } }
+  await session.ask()
+  goOn.signal()
+  #expect(await isOut)
+  if case .signedOut(nil) = session.state {} else { Issue.record("\(session.state)") }
 }
 
 /// Why: a file that this app can't read may stand for something that was done.

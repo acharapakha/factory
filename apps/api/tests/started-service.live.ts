@@ -68,9 +68,10 @@ async function setup(t: TestContext, settings: (projectId: string) => Readonly<R
   const address = /^Listening on (http:\S+)$/.exec(String(line))?.[1];
   assert.ok(address, String(line));
 
-  const factoryStreams = async (...args: string[]) => {
+  const factoryStreams = (...args: string[]) => terminalOf(token, ...args);
+  const terminalOf = async (login: string, ...args: string[]) => {
     const child = spawn(process.execPath, [file("../../cli/src/main.ts"), ...args], {
-      env: { PATH: process.env.PATH, FACTORY_API_URL: address, FACTORY_TOKEN: token, FACTORY_STATE_DIR: state },
+      env: { PATH: process.env.PATH, FACTORY_API_URL: address, FACTORY_TOKEN: login, FACTORY_STATE_DIR: state },
       stdio: ["ignore", "pipe", "pipe"],
     });
     let output = "";
@@ -105,8 +106,24 @@ async function setup(t: TestContext, settings: (projectId: string) => Readonly<R
     });
     return createClient({ baseUrl: address, token: made.stdout.trim(), projectId: project.projectId });
   };
+  /** The owner's command for logins, in their own terminal. */
+  const ownerLogin = async (...args: string[]) =>
+    (
+      await run(process.execPath, [file("../src/main.ts"), "login", ...args], { env: { ...env, FACTORY_TOKEN: token } })
+    ).stdout.trim();
   const ownerFor = (projectId: string) => createClient({ baseUrl: address, token, projectId });
-  return { ...project, grant, factory, factoryStreams, owner: ownerFor(project.projectId), ownerFor, asProgram, stop };
+  return {
+    ...project,
+    grant,
+    factory,
+    factoryStreams,
+    owner: ownerFor(project.projectId),
+    ownerFor,
+    asProgram,
+    ownerLogin,
+    terminalOf,
+    stop,
+  };
 }
 
 /** Stores an item, as a start with a setup would. */
@@ -197,12 +214,53 @@ async function terminalDrain(t: TestContext) {
   assert.deepEqual(await stop(), [0, null]);
 }
 
+// Why: the owner gives this login to every chat. The started service must open the owner's project to it, for one command.
+async function chatLogin(t: TestContext) {
+  const { factory, grant, openAsClient, asOwner, ownerLogin, terminalOf, projectId, stop } = await setup(t, (own) => ({
+    FACTORY_APPROVAL_CODE: "false",
+    FACTORY_PASSTHROUGH: own,
+  }));
+  await grant(1);
+  const itemId = "item-of-owner";
+  await seedItem(await openAsClient(), itemId);
+  const token = await ownerLogin("create", "chats", "--chats");
+  const chat = (...args: string[]) => terminalOf(token, ...args);
+  const started = await chat("start", "EX-1", "--command-id", "by-chat");
+  assert.match(started.output, /declined: .*\(project_not_set_up\) Command by-chat\./);
+  const [stored] = await asOwner("select receipt->'actor' as actor from public.command_receipts where command_id=$1", [
+    "by-chat",
+  ]);
+  assert.deepEqual(
+    Object.entries((stored?.actor ?? {}) as object)
+      .filter(([key]) => ["kind", "onBehalfOf", "via"].includes(key))
+      .sort(),
+    [
+      ["kind", "client"],
+      ["onBehalfOf", "owner"],
+      ["via", "chats"],
+    ],
+  );
+  assert.match((await chat("status", itemId)).output, /^Item: item-of-owner$/m);
+  for (const read of ["list", "spend", "admission"])
+    assert.equal((await chat(read)).output, (await factory(read)).output, read);
+  for (const args of [
+    ["cancel", itemId],
+    ["admission", "drain"],
+    ["steer", itemId, "Do it"],
+  ])
+    assert.match((await chat("--project", projectId, ...args)).output, /refused: /, args.join(" "));
+  await ownerLogin("revoke", "chats");
+  assert.match((await chat("status", itemId)).output, /unauthenticated/);
+  assert.deepEqual(await stop(), [0, null]);
+}
+
 // Each service gets its own project, home, login and port.
 describe("started service", { concurrency: 2 }, () => {
   test("the owner starts, sees and cancels work through the terminal program", ownerCommands);
   test("commands with protected values or secret patterns leave no receipt without MCP", protectedValues);
   test("secret patterns in stored command identifiers are quarantined", protectedIdentifiers);
   test("a program's login opens approvals and no work, and nothing with the mode off", programLogin);
+  test("a chat's login starts and reads for the owner and gives no other command", chatLogin);
   test("the API serves only FACTORY_PROJECTS and drains each project separately", separateDrains);
   test("a missing readiness file explains the refused start in the terminal", missingReadiness);
   test("the terminal drains, reads and reopens without changing the manual policy", terminalDrain);

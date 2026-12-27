@@ -109,7 +109,8 @@ private final class Screen {
   }
   func find(_ query: String) async {
     controller.look(for: query)
-    while controller.matches == nil { await Task.yield() }
+    let end = ContinuousClock.now + .seconds(30)
+    while controller.matches == nil, ContinuousClock.now < end { await Task.yield() }
     update()
   }
   /// Copies these lines the way a person does: selected, then from the menu.
@@ -164,11 +165,11 @@ private func lines(_ count: Int, _ text: (Int) -> String) -> String {
 }
 
 /// Why: an older change under a newer request would be approved for it.
-@MainActor @Test func onlyTheLastChangeIsShown() async {
+@MainActor @Test(.timeLimit(.minutes(1))) func onlyTheLastChangeIsShown() async {
   let controller = DiffController()
   let long = Data(lines(20_000) { "old \($0)" }.utf8), short = Data(lines(1) { _ in "new" }.utf8)
   let first = Task { await controller.load(long) }
-  while controller.loads < 1 { await Task.yield() }
+  while controller.loads < 1, !Task.isCancelled { await Task.yield() }
   await controller.load(short)
   await first.value
   #expect(controller.change?.bytes == short)

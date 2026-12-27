@@ -35,6 +35,8 @@ interface Repository {
   actor: ActorRef;
   principalScopeId: string | undefined;
   owner: boolean;
+  /** The owner for whom a chat reads what is addressed to them. Never set for anybody else. */
+  chatOf: ActorRef | undefined;
   run<T>(write: (tx: ProjectTx) => Promise<T>): Promise<T>;
   /** Read-only, with every read on the same commit. */
   snapshot<T>(read: (tx: Tx) => Promise<T>): Promise<T>;
@@ -51,9 +53,13 @@ export function repository(ctx: ProjectContext) {
 /** Whether the context was opened by an owner of the project, and not only by a member. */
 export const isOwner = (ctx: ProjectContext): boolean => repository(ctx).owner;
 
-/** Whether the login store issued this login to a program on behalf of `sponsor`. */
+/** Whether the context reads what is for the owner alone: the owner does, and so does a chat of theirs. */
+export const readsAsOwner = (ctx: ProjectContext): boolean =>
+  repository(ctx).owner || repository(ctx).chatOf !== undefined;
+
+/** Whether the login store issued this login to a program or a chat on behalf of `sponsor`. */
 const actsFor = ({ actor, origin }: ClientPrincipal, sponsor: ActorRef): boolean =>
-  origin === "connector" &&
+  (origin === "connector" || origin === "chat") &&
   actor.kind === "client" &&
   actor.via !== undefined &&
   actor.onBehalfOf === sponsor.actorId &&
@@ -74,11 +80,13 @@ export function openRepositoriesFor(
       validateDigest(tokenHash)
         ? (await store.withMachineTx((tx) => tx.query(lookupToken, Buffer.from(tokenHash.slice(7), "hex"))))[0]
         : undefined,
-    /** The projects this client can open. */
-    listProjects: (client: ClientPrincipal) =>
-      validateClientPrincipal(client) ? store.listProjects(client.actor) : Promise.resolve([]),
+    /** The projects this client can open. With `sponsor` a login issued on their behalf gets that person's list. */
+    listProjects: (client: ClientPrincipal, sponsor?: ActorRef) =>
+      validateClientPrincipal(client)
+        ? store.listProjects(sponsor && actsFor(client, sponsor) ? sponsor : client.actor)
+        : Promise.resolve([]),
     /**
-     * With `sponsor` a login that was issued to a program on this person's behalf opens a project that this person
+     * With `sponsor` a login that was issued to a program or a chat on this person's behalf opens a project that this person
      * owns, as a member and never as the owner. What it does is recorded under its own name.
      */
     async resolveScope(principal: ActorRef | ClientPrincipal, ref: string, sponsor?: ActorRef) {
@@ -100,6 +108,7 @@ export function openRepositoriesFor(
           actor,
           principalScopeId: client?.principalScopeId,
           owner: grantee === actor && store.isOwner(context),
+          chatOf: client?.origin === "chat" && grantee !== actor ? grantee : undefined,
           run: (fn) => store.withProjectTx(context, fn),
           snapshot: (fn) => store.withProjectTx(context, fn, "read"),
           runOnSnapshot: (fn) => store.withProjectTx(context, fn, "write"),

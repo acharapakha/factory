@@ -12,7 +12,7 @@ test("the terminal, board and Apple apps have the current words and the apps hav
 // Why: the macOS job costs minutes, so it starts for the fixtures that the Swift tests read, and for all of those.
 test("the job for the apps starts for the fixtures that their tests read, not for others", () => {
   const read = (path: string) => readFileSync(join(import.meta.dirname, "..", path), "utf8");
-  const [, selector = ""] = /job apple '([^']+)'/.exec(read(".github/workflows/ci.yml")) ?? [];
+  const [, selector = ""] = /job mac '([^']+)'/.exec(read(".github/workflows/ci.yml")) ?? [];
   const starts = (path: string) => new RegExp(`^(${selector})`).test(path);
   const folder = "apps/apple/FactoryKit/Tests/FactoryAPITests";
   const tests = readdirSync(join(import.meta.dirname, "..", folder))
@@ -27,10 +27,11 @@ test("the job for the apps starts for the fixtures that their tests read, not fo
 });
 
 // A stalled simulator needs its own limit so the job can still report which check began last.
-test("the iPhone checks time out before the Apple job", () => {
-  const ci = readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8");
-  const apple = ci.split("\n  apple-phone:")[1]?.split(/\n {2}\w/)[0] ?? "";
-  const step = apple.split("\n      - ").find((part) => part.includes("-runTests")) ?? "";
-  const limit = (block: string) => Number(/timeout-minutes: (\d+)/.exec(block)?.[1]);
-  assert.ok(limit(step) > 0 && limit(step) < limit(apple));
-});
+for (const job of ["ui-tests", "behavior-tests"])
+  test(`the steps on the simulator time out before the job ${job}`, () => {
+    const ios = readFileSync(new URL("../.github/workflows/ios.yml", import.meta.url), "utf8");
+    const block = ios.split(`\n  ${job}:`)[1]?.split(/\n  \w/)[0] ?? "";
+    const [limit = 0, ...steps] = [...block.matchAll(/timeout-minutes: (\d+)/g)].map(([, minutes]) => Number(minutes));
+    assert.equal(steps.length, 2);
+    assert.ok(steps.reduce((sum, minutes) => sum + minutes) < limit);
+  });
