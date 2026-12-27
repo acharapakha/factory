@@ -57,7 +57,7 @@ const base = "2".repeat(40);
 const labels = { untrusted: true, sensitive: false, uSources: ["ticket"], sSources: [] };
 
 const seed = randomBytes(20);
-const recovery = Array.from({ length: 12 }, () => randomBytes(12).toString("hex"));
+const recovery = Array.from({ length: 13 }, () => randomBytes(12).toString("hex"));
 const spare = [...recovery];
 const usedSteps = new Set<number>();
 /** The code an authenticator shows for a time step near now. Each call gives another one. */
