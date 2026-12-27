@@ -480,6 +480,7 @@ export type { ResourceRef } from "./types/tools/ResourceRef.ts";
 export type { ResourceRegisterInput } from "./types/tools/ResourceRegisterInput.ts";
 export type { ResourceRetireInput } from "./types/tools/ResourceRetireInput.ts";
 export type { ResourceStatus } from "./types/tools/ResourceStatus.ts";
+export type { StagedDelegation } from "./types/tools/StagedDelegation.ts";
 export type { StagedMessage } from "./types/tools/StagedMessage.ts";
 export type { StagedQuestion } from "./types/tools/StagedQuestion.ts";
 export type { StagedReportReceipt } from "./types/tools/StagedReportReceipt.ts";
@@ -1067,6 +1068,7 @@ export {
   validateResourceRegisterInput,
   validateResourceRetireInput,
   validateResourceStatus,
+  validateStagedDelegation,
   validateStagedMessage,
   validateStagedQuestion,
   validateStagedReportReceipt,

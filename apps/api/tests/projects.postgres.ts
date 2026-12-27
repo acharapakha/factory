@@ -20,6 +20,7 @@ import { after, before, type TestContext, test } from "node:test";
 import { deviceLogins } from "@acharapakha/factory-connectors/client-auth-file";
 import { fileSecretStore } from "@acharapakha/factory-connectors/secrets-file";
 import {
+  type AssemblyRequest,
   type ClientPrincipal,
   type CommandReceipt,
   type ProjectId,
@@ -30,6 +31,7 @@ import {
   validateSessionAssembly,
 } from "@acharapakha/factory-contracts";
 import { digest, digestBytes } from "@acharapakha/factory-contracts/digest";
+import { gatewayStore } from "@acharapakha/factory-features/gateway/api";
 import { machineDefaults, SERVED_TOOLS, serviceIdentities } from "@acharapakha/factory-features/projects/api";
 import { promotionActivities } from "@acharapakha/factory-features/promotion/activities";
 import { schedulingActivities } from "@acharapakha/factory-features/scheduling/activities";
@@ -37,11 +39,13 @@ import { type AssemblyHost, recordAssembly } from "@acharapakha/factory-features
 import { takeSnapshot } from "@acharapakha/factory-features/settings/activities";
 import { loadPacks } from "@acharapakha/factory-platform/packs";
 import {
+  bindRunToken,
   fenceAttempt,
   openRepositories,
   readActiveRelease,
   readCapacityPools,
   readItem,
+  readMailbox,
   readProjectSetup,
   readRuntimeRelease,
   readSettingsLayer,
@@ -49,6 +53,7 @@ import {
   recordItemTransition,
   recordRuntimeRelease,
   recordSettingsLayer,
+  reserveTurn,
   revokeRuntimeRelease,
   submitIntake,
 } from "@acharapakha/factory-platform-db";
@@ -1197,7 +1202,7 @@ test("a run of the small ticket type is admitted, gets its profile and is assemb
   assert.equal((await scheduling["scheduling.admit.v1"](slot)).variant, "granted");
 
   const files = new Map<string, unknown>();
-  const receipt = await recordAssembly({
+  const host: AssemblyHost = {
     context,
     packs: { common, roles, workTypes, digests },
     catalogue,
@@ -1212,7 +1217,8 @@ test("a run of the small ticket type is admitted, gets its profile and is assemb
         return { ok: true, value: { projectId: owner, digest, size: bytes.byteLength } };
       },
     },
-  }).run({
+  };
+  const request: AssemblyRequest = {
     ...stage,
     assignmentId,
     fence,
@@ -1223,13 +1229,17 @@ test("a run of the small ticket type is admitted, gets its profile and is assemb
     profileId: choice.profileId,
     roleMode: "default",
     purpose: "standard",
-  });
+  };
+  const receipt = await recordAssembly(host).run(request);
   assert.ok(!("refused" in receipt), JSON.stringify(receipt));
   const assembly = files.get(receipt.assemblyDigest);
   const content = files.get(receipt.launchContentDigest);
   assert.ok(validateSessionAssembly(assembly) && validateLaunchContent(content));
   const tools = assembly.resolvedComponents.filter(({ kind }) => kind === "tool").map(({ family }) => family);
-  assert.deepEqual(tools.toSorted(), SERVED_TOOLS);
+  assert.deepEqual(
+    tools.toSorted(),
+    SERVED_TOOLS.filter((name) => name !== "delegate"),
+  );
   assert.deepEqual([content.model, content.effort, content.skills], ["claude-test-1", "high", []]);
   assert.equal(content.sandboxImageDigest, `sha256:${"b".repeat(64)}`);
   const { values } = await snapshot(
@@ -1237,6 +1247,55 @@ test("a run of the small ticket type is admitted, gets its profile and is assemb
     { scope: { ...stage, runId, sessionId: "session" }, applyPoint: "next_turn" },
   );
   assert.ok(values["policy.hard_deny"].includes("skill:owner-denied"));
+
+  await t.test("a writer stages one plan in its own open turn without publishing it", async () => {
+    // Stand in for the pending project setting and the item's assignment decision.
+    const enabled: AssemblyHost = {
+      ...host,
+      async snapshot(identity, input) {
+        const saved = await snapshot(identity, input);
+        const delegation = { enabled: true, maxDepth: 1, maxHelpers: 4, maxRounds: 2, helperTimeMs: 1800000 };
+        return { ...saved, values: { ...saved.values, "project.delegation": delegation } };
+      },
+    };
+    const { runId, attemptId } = aFence({ runId: "writer", attemptId: "writing" });
+    const fence = await fenceAttempt(
+      context,
+      { projectId, runId, attemptId, variant: "new_attempt", requestId: "writing" },
+      testRunRules,
+    );
+    const writer = { ...request, fence, sessionId: "writer" };
+    await assert.rejects(recordAssembly(enabled).run(writer), /cannot run delegation helpers/);
+    const result = await recordAssembly({ ...enabled, delegationRole: async () => "writer" }).run(writer);
+    assert.ok(!("refused" in result));
+    const tokenHash = digestBytes(randomBytes(32));
+    const binding = { projectId, fence, tokenHash, assemblyDigest: result.assemblyDigest };
+    await bindRunToken(context, binding, new Date(Date.now() + 60_000).toISOString());
+    const logicalTurn = await reserveTurn(context, { projectId, fence, assignmentId, requestId: "turn" }, testRunRules);
+    const gateway = gatewayStore({ db, principal: services.gateway, servingBuild: "test" });
+    const signal = new AbortController().signal;
+    const admitted = await gateway.admit(tokenHash, signal);
+    assert.ok(admitted.ok);
+    const { delegate } = gateway.handlers;
+    assert.ok(delegate);
+    const plan = { parts: [{ objective: "Check the parser", paths: ["src"] }] };
+    const first = await delegate(admitted.value, plan, signal);
+    assert.ok(first.ok);
+    assert.equal(first.value.disposition, "staged");
+    assert.match(first.value.next, /Commit.*end your turn.*writer/);
+    assert.deepEqual(await delegate(admitted.value, plan, signal), first);
+    assert.deepEqual(await delegate(admitted.value, { ...plan, requestHandle: "another" }, signal), {
+      ok: false,
+      error: "IDEMPOTENCY_CONFLICT",
+    });
+    const { staged } = await readMailbox(context, { logicalTurn, fence });
+    assert.deepEqual(
+      staged.map((s) => s.requestIdentity),
+      [first.value.requestIdentity],
+    );
+    assert.equal(await readTogether(context, (read) => read.delegation(runId)), null);
+  });
+
   // Claude updates itself. The owner must still see and cancel the open ticket, so setup says what changed and goes on.
   const kept = await rows(projectId);
   const newer = join(root, "newer-claude");

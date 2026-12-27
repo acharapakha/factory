@@ -200,6 +200,7 @@ export async function prepare(
       ready,
       box,
       content,
+      factoryTools: binding.factoryTools,
       folders,
       output,
       view,

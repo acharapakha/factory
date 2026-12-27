@@ -686,6 +686,7 @@ test("the host gets launch and turn content only when it matches its receipt", a
   assert.deepEqual(await s.readers.readLaunch(receipt), {
     receipt,
     content,
+    factoryTools: ["evidence_read", "get_work_context", "pipeline_read", "record_evidence"],
     profileId: "profile",
     // The host starts no other program than this one.
     adapterVersion: run.assembly.resolvedComponents.find(({ kind }) => kind === "adapter")?.version,

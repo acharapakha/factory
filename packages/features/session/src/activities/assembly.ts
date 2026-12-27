@@ -12,6 +12,7 @@ import {
   type SettingsSnapshotResult,
   type ToolCatalogueEntry,
   validateAssemblyRefusal,
+  validateDelegationSettings,
   validateId,
   validateLaunchContent,
   validateSessionAssembly,
@@ -19,7 +20,12 @@ import {
 } from "@acharapakha/factory-contracts";
 import { canonicalJson, type JsonValue, sortSet } from "@acharapakha/factory-contracts/digest";
 import { compile } from "@acharapakha/factory-domain/policy";
-import { type AssemblyError, assembleSession, type ReviewWriters } from "@acharapakha/factory-domain/runs";
+import {
+  type AssemblyError,
+  type AssemblyInput,
+  assembleSession,
+  type ReviewWriters,
+} from "@acharapakha/factory-domain/runs";
 import {
   type ProjectContext,
   readItem,
@@ -45,6 +51,8 @@ export interface AssemblyHost {
   readonly catalogue: readonly ToolCatalogueEntry[];
   /** The tools the gateway has a handler for. A run that needs another one is refused. */
   readonly servedTools: readonly string[];
+  /** From the item's assignment. After a refusal the writer must work alone. */
+  delegationRole?(request: AssemblyRequest): Promise<NonNullable<AssemblyInput["delegationRole"]>>;
   /** Takes a settings snapshot, or gives the one already stored under this identity. */
   snapshot(
     identity: { workflowId: string; effectSeq: number },
@@ -281,6 +289,10 @@ async function assemble(host: AssemblyHost, request: AssemblyRequest): Promise<A
   if (!stageSettings || stageSettings.machineId !== machineId) refuse("Missing stage settings on this host");
   const binding = stageSettings.values["project.bindings.{role}"][role.roleId];
   const original = request.resumeFromDigest === undefined ? undefined : await once(context, request);
+  const delegation = "project.delegation" in values ? values["project.delegation"] : undefined;
+  const enabled = validateDelegationSettings(delegation) && delegation.enabled;
+  const delegationRole = enabled ? await host.delegationRole?.(request) : undefined;
+  if (enabled && !delegationRole) refuse("This worker cannot run delegation helpers yet");
   // A reviewer gets no tool of the factory: through them it would read what the writer said about its own work.
   const noTools = reviews || research ? host.catalogue.map(({ name }) => `tool:${name}`) : [];
   const { hardDeny } = compile(values, { hardDeny: [...packs.common.hardDenyFloor, ...noTools], protectedPaths: [] });
@@ -305,6 +317,7 @@ async function assemble(host: AssemblyHost, request: AssemblyRequest): Promise<A
     ...(reviewed && { writers: reviewed.writers }),
     roleMode: request.roleMode,
     purpose: request.purpose,
+    ...(delegationRole && { delegationRole }),
     workType,
     stageBinding,
     settings: values,

@@ -2687,7 +2687,7 @@
       "family": "tools",
       "name": "DelegateInput",
       "major": 1,
-      "digest": "sha256:88bc685b55725d0c4d9652ce90d67efc9974af83a29b7813100962cf123b578d"
+      "digest": "sha256:deb6823ad07f8a9fae229be80825c08001c13096444dae6b852d44195e63c7f0"
     },
     "urn:factory:tools:DeliveryPage:1": {
       "family": "tools",
@@ -2892,6 +2892,12 @@
       "name": "ResourceStatus",
       "major": 1,
       "digest": "sha256:83f4fdd295b3dd2288a765e11fa15f43acc06d273f7e793dfee6c2b1f1b33c57"
+    },
+    "urn:factory:tools:StagedDelegation:1": {
+      "family": "tools",
+      "name": "StagedDelegation",
+      "major": 1,
+      "digest": "sha256:cb69693138930fc8efd75f9a47e8b1b8794ead66db52f28a064fabeecb518aee"
     },
     "urn:factory:tools:StagedMessage:1": {
       "family": "tools",
@@ -5890,6 +5896,16 @@
       "inputDigest": "sha256:90e7a9b5dc0806d85fe9f5d594c62f5b6f86b87fc69703c22010a5c2ed79d77f",
       "outputSchemaId": "urn:factory:tools:StagedReportReceipt:1",
       "outputDigest": "sha256:0d9f0a8733661e5b60d9033ecc9eb86ca360794653279970ac519e7843a0dfa3",
+      "outageSafe": false
+    },
+    {
+      "name": "delegate",
+      "version": "1.0.0",
+      "owner": "pipeline",
+      "inputSchemaId": "urn:factory:tools:DelegateInput:1",
+      "inputDigest": "sha256:deb6823ad07f8a9fae229be80825c08001c13096444dae6b852d44195e63c7f0",
+      "outputSchemaId": "urn:factory:tools:StagedDelegation:1",
+      "outputDigest": "sha256:cb69693138930fc8efd75f9a47e8b1b8794ead66db52f28a064fabeecb518aee",
       "outageSafe": false
     },
     {

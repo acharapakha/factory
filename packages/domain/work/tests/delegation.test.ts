@@ -66,7 +66,7 @@ function admit(e: Request, state: DelegationState = initial) {
 const report = { outcome: "done", reportRef: "notes" } as const;
 const end = (index: number, round = 1) => ({ type: "part_ended", index, round, end: report }) as const;
 
-test("the project and tool drafts are closed, off and absent from live settings and tools", () => {
+test("the delegation tool has a closed input and the project setting stays off and pending", () => {
   assert.deepEqual(delegationDefaults, {
     enabled: false,
     maxDepth: 1,
@@ -78,7 +78,7 @@ test("the project and tool drafts are closed, off and absent from live settings 
   assert.equal(validateSettingsPatchForProject({ "project.delegation": settings }), false);
   const { plan } = request();
   assert.ok(validateDelegateInput(plan));
-  assert.equal(validateToolInput("delegate", plan).ok, false);
+  assert.ok(validateToolInput("delegate", plan).ok);
   for (const field of ["provider", "tools", "model", "network", "merge", "projectId"])
     assert.equal(validateDelegateInput({ parts: [{ ...part("src"), [field]: "chosen" }] }), false);
   assert.equal(admit(request(undefined, { settings: delegationDefaults })).decision.reason, "disabled");

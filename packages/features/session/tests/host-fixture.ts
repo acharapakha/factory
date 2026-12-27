@@ -285,7 +285,13 @@ export function fixtureHost(t: TestContext, existingRoot?: string) {
     },
     repository: async () => ({ path: workspace, hosts: [] }),
     skill: async () => [],
-    readLaunch: async () => ({ ...pins, receipt, profileId: firstProfile(), content: launch }),
+    readLaunch: async () => ({
+      ...pins,
+      receipt,
+      profileId: firstProfile(),
+      content: launch,
+      factoryTools: ["record_evidence"],
+    }),
     readTurn: async (input) => ({ execution: input, content: text }),
     original: async ({ originalAttemptId }) => {
       assert.equal(originalAttemptId, fence.attemptId, "another attempt held the turn");

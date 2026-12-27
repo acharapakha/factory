@@ -5,7 +5,7 @@
   "files": {
     "http/v1/openapi.public.v1.json": "sha256:21d62b751afb01912f707e49081d7f429370321950765c88e2582f83254f99a7",
     "http/v1/openapi.instance.v1.json": "sha256:0482ed9d99c5b54130c75256dc0e0c117639330bf1a7e0124fcf4958d892e531",
-    "compat/v1/openapi.compat.v1.json": "sha256:76c9e7d8da7ad800655df500b4c92bbd1c38e0116449345606d05a9b06352ac6"
+    "compat/v1/openapi.compat.v1.json": "sha256:0c698b673d53d403e2a5bce21495ecc87600838f33dcdb3c596b36c3612505b2"
   },
   "families": {
     "attach/v1": {
@@ -20678,6 +20678,68 @@
               "scope": { "type": "string", "enum": ["own", "chain"] }
             }
           }
+        },
+        "urn:factory:tools:DelegateInput:1": {
+          "name": "DelegateInput",
+          "digest": "sha256:38f93dc645c310a2d0f905c13a2f67ec4bca8b04a493a2851f51faa28d69deac",
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$id": "urn:factory:tools:DelegateInput:1",
+            "title": "DelegateInput",
+            "$comment": "Only an effective final turn publishes the request.",
+            "description": "Stage ordered parts of one change. Each helper uses a separate run and counts against the item's limits. Finish the turn after committing current work. A fresh writer run follows the decision and any helpers.",
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["parts"],
+            "properties": {
+              "requestHandle": { "$ref": "urn:factory:common:Id:1" },
+              "parts": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 64,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["objective", "paths"],
+                  "properties": {
+                    "objective": { "type": "string", "minLength": 1, "maxLength": 4096, "pattern": "\\S" },
+                    "paths": {
+                      "description": "Disjoint literal repository-relative roots. A trailing /** also denotes the whole subtree.",
+                      "type": "array",
+                      "minItems": 1,
+                      "maxItems": 64,
+                      "items": { "type": "string", "minLength": 1, "maxLength": 1024, "pattern": "\\S" }
+                    },
+                    "dependsOn": {
+                      "description": "Zero-based indexes of earlier parts whose success this part requires.",
+                      "type": "array",
+                      "uniqueItems": true,
+                      "maxItems": 63,
+                      "items": { "type": "integer", "minimum": 0, "maximum": 62 }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "urn:factory:tools:StagedDelegation:1": {
+          "name": "StagedDelegation",
+          "digest": "sha256:d4b50feaeed7b1c652f2fe208b90efeb2ed5007cc96db0a16fd6d447c87f4600",
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$id": "urn:factory:tools:StagedDelegation:1",
+            "title": "StagedDelegation",
+            "description": "A request staged for this turn. Only a final result publishes it for a decision.",
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["requestIdentity", "disposition", "next"],
+            "properties": {
+              "requestIdentity": { "$ref": "urn:factory:common:RequestIdentity:1" },
+              "disposition": { "const": "staged" },
+              "next": { "type": "string", "minLength": 1, "maxLength": 512 }
+            }
+          }
         }
       },
       "declarations": {
@@ -21238,7 +21300,31 @@
             }
           }
         ],
-        "urn:factory:tools:UsageGetInput:1": [{ "name": "chain", "value": { "itemId": "item-1", "scope": "chain" } }]
+        "urn:factory:tools:UsageGetInput:1": [{ "name": "chain", "value": { "itemId": "item-1", "scope": "chain" } }],
+        "urn:factory:tools:DelegateInput:1": [
+          {
+            "name": "ordered",
+            "value": {
+              "parts": [
+                { "objective": "Add the parser", "paths": ["src/**"] },
+                { "objective": "Check the parser", "paths": ["tests"], "dependsOn": [0] }
+              ]
+            }
+          }
+        ],
+        "urn:factory:tools:StagedDelegation:1": [
+          {
+            "name": "staged",
+            "value": {
+              "requestIdentity": {
+                "logicalTurn": { "projectId": "proj-1", "assignmentId": "asg-1", "logicalTurnSeq": 4 },
+                "publicationSlot": 1
+              },
+              "disposition": "staged",
+              "next": "Commit any current changes and end your turn. A fresh writer run follows the decision and any helpers."
+            }
+          }
+        ]
       }
     },
     "usage/v1": {
