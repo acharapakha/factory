@@ -884,9 +884,13 @@ async function leftOver({ running }: Places, problems?: string[]): Promise<Start
   if (!existsSync(running)) return [];
   const known: Started[] = JSON.parse(readFileSync(running, "utf8"));
   const now = await Promise.all(known.map(({ pid }) => startOf(pid)));
-  return known.filter(({ pid, since, group }, index) => {
-    // The system gives a process ID to nobody else while a group still has it.
-    if (group && !now[index] && !exists(pid) && exists(pid, true)) return true;
+  return known.filter((each, index) => {
+    const { pid, since, group } = each;
+    // Its leader has ended, or ps doesn't answer. Nothing may start then, but it could also be another program.
+    if (group && !now[index]) {
+      Object.assign(each, { since: undefined });
+      return exists(pid, true);
+    }
     if (!problems || (now[index] && since)) return since !== undefined && now[index] === since;
     // A failed ps could also mean the process ended. Never suggest killing an unidentified process.
     if (!exists(pid)) return false;
@@ -1151,7 +1155,7 @@ export async function previousStart(at: Places, env: NodeJS.ProcessEnv, mode: St
   if (command)
     found.push(
       `The command of an earlier ${command.name} still runs (process ${command.pid}). ` +
-        `Wait until it has ended, or stop it with: kill -- -${command.pid}`,
+        `Wait until it has ended${command.since ? `, or stop it with: kill -- -${command.pid}` : `. See what is left of it with: pgrep -lg ${command.pid}`}`,
     );
   else if (old.length > 0) {
     // The first of them stops the others in order, if it still runs.
@@ -1300,7 +1304,9 @@ export async function up(
   };
   if (!continueStartup()) return;
   // A crash can leave a request behind after acknowledging a pause but before finishing teardown.
-  if (temporary && (!existsSync(at.running) || readFileSync(at.running, "utf8") !== "[]"))
+  // The command of a killed backup is no launcher that failed to stop. Whether it still runs is asked below.
+  const stopped = () => JSON.parse(readFileSync(at.running, "utf8")).every(({ group }: Started) => group);
+  if (temporary && (!existsSync(at.running) || !stopped()))
     throw new Refused("The last start did not stop cleanly. Check it before resuming manually.");
   const resume = kind === "resume" || temporary;
   const afterUpdate = kind === "after-update";
@@ -1528,7 +1534,10 @@ async function boardCommand(at: Places, env: NodeJS.ProcessEnv, args: string[]):
  */
 async function lockSettings(at: Places) {
   try {
-    return onlyStart(at);
+    const lock = onlyStart(at);
+    if (!(await leftOver(at)).some(({ group }) => group)) return lock;
+    lock.close();
+    throw new Error("The command of a killed backup or update still runs");
   } catch {
     if ((await leftOver(at)).some(({ name }) => name === "API")) return undefined;
     throw new Refused(

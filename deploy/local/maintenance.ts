@@ -418,7 +418,9 @@ async function runLocked(
   for (const signal of signals) process.on(signal, stop);
   try {
     await prepare();
-    if (interrupted || !command.length || !incidentClear(at)) throw new Refused("Maintenance interrupted.");
+    if (interrupted || !incidentClear(at)) throw new Refused("Maintenance interrupted.");
+    // The shell would take it for an option of its own.
+    if (!command[0] || command[0].startsWith("-")) throw new Refused("Name a program as the maintenance command.");
     const child = spawn("/bin/sh", ["-c", HELD, "held", ...command], {
       env: { ...env, FACTORY_DATA_ROOT: at.data, FACTORY_POSTGRES_VOLUME: volume },
       stdio: ["inherit", "inherit", "inherit", "pipe"],
@@ -430,9 +432,15 @@ async function runLocked(
     if (pid && gate instanceof Socket) {
       // A stop can end it before it is let go.
       gate.on("error", () => {});
-      const since = await startOf(pid);
-      if (since) writePrivate(at.running, JSON.stringify([{ name: kind, pid, since, group: true }]));
-      gate.end(since ? "go\n" : "");
+      let go = "";
+      try {
+        const since = await startOf(pid);
+        if (!since) throw new Refused("Cannot identify the maintenance command, so it was not started.");
+        writePrivate(at.running, JSON.stringify([{ name: kind, pid, since, group: true }]));
+        go = "go\n";
+      } finally {
+        gate.end(go);
+      }
     }
     const [code] = await exit;
     // The foreground command can exit while a helper is still writing.
