@@ -530,6 +530,7 @@ export function terminalFixture(scenario: string) {
       },
     ],
     write("StopWork"),
+    write("SubmitSteer"),
     write("ResumeWork"),
     write("WithdrawApproval"),
     write("SendBackApproval"),
@@ -696,6 +697,25 @@ export function terminalFixture(scenario: string) {
         };
       },
     ]);
+  if (scenario === "asks") {
+    const talk = { pipelineId: "pipe-1", runId: "run-1", revision: "3" };
+    const at = { openedAt: "2026-01-02T03:04:05.000Z", waitUntil: "2099-01-02T03:04:05.000Z" };
+    const question = { variant: "question", id: "ask-1", runId: "run-1", sequence: 1, revision: "1", ...at };
+    const entries = [{ ...question, text: "Which\u202e?", options: ["Old", "New"], state: "open" }];
+    bindings.push(
+      ["GetWriterTalk", (_caller, _input, { id }) => ({ itemId: id, runId: "run-1", revision: "3", entries: [] })],
+      [
+        "GetWriterConversation",
+        (_caller, _input, { id }) => ({
+          ...talk,
+          itemId: id,
+          reviewedThrough: 0,
+          entries: id === "item-2" ? entries : [],
+        }),
+      ],
+      ["ListHumanSteps", () => ({ projectId: "proj-1", items: [] })],
+    );
+  }
   const missing = new Set([
     ...(scenario === "before-preview" ? ["GetTicket"] : []),
     ...(scenario.endsWith("before-progress") ? ["GetWorkProgress"] : []),

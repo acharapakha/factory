@@ -6,13 +6,18 @@
   "license": "PolyForm-Noncommercial-1.0.0",
   "type": "module",
   "bin": {
-    "factory": "./src/main.ts"
+    "factory": "./src/main.ts",
+    "factory-mcp": "./src/mcp.ts"
   },
   "exports": {
     ".": "./src/index.ts"
   },
   "dependencies": {
-    "@acharapakha/factory-contracts": "workspace:*"
+    "@acharapakha/factory-contracts": "workspace:*",
+    "@modelcontextprotocol/server": "2.6.0"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/client": "2.6.0"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",

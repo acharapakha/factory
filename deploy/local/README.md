@@ -261,6 +261,25 @@ node apps/cli/src/main.ts --project <projectId> start <ticket>
 
 `status <item>` says what happens now and since when, then what comes next and whether somebody has to act. It also shows the agents' time and tokens. Input counts every call of a turn, so the same conversation counts again each time it is sent, mostly as cached input. What Claude uses to shorten a long conversation is missing. At the end it says whether the ticket was delivered, failed (and why) or cancelled. `diff <approval>` prints the exact change before anything is pushed. `approve <approval>` shows what would be done and asks for your yes, or for your code if you want one. Nothing is merged before that. A script answers with `approve <approval> --yes <digest>`: the digest stands in the last line of the card, and a code can't be given this way. For an agent that answers for you, add `--unless-critical`: see "Critical changes". After the approval the change is shipped: it is merged when the checks are green. If a check fails, the item waits up to 30 minutes for a new run of it: `status` names the check and says until when. Run it again at the code host, or `cancel <item>`. The whole wait ends after two hours. A merge that is already being sent then can still land up to two minutes later, and `status` says so. `stop <item>` ends what the agent does now, and the item then waits for you. `resume <item>` lets it go on: the agent starts its step again from the beginning, without the files and commits from before the stop. If it had finished the step, its result counts. Resume only while the runner runs, because a step that finds none fails after a minute. `reject <approval> "<reason>"` ends the work without a merge. For another attempt, change the ticket and start it again. Put `node apps/cli/src/main.ts --project <projectId>` before each of these.
 
+## Let an agent use the factory
+
+An agent in any chat can use the factory with a login of its own. Never give it yours: your login can approve. Make its login once, in the repository's folder. The file is the only place where it stands.
+
+```sh
+(umask 077; FACTORY_LOGIN_ROOT="$HOME/.factory/logins" node apps/api/src/main.ts login create my-agent --via my-agent > "$HOME/.factory/my-agent.login")
+```
+
+**Today this login can't start a ticket.** It can't read the queue, tickets or status, or send a remark either. In a project with `passthrough: true` it reads what waits for approval and the exact change (see "Critical changes"). It can then also approve a change that no rule calls critical, with the command but not with the tools below. In every other project it is refused. It ends after 30 days: run the same command again.
+
+For Claude Code and Codex, in the repository's folder:
+
+```sh
+claude mcp add --scope user factory -e FACTORY_API_URL=http://127.0.0.1:8090 -e FACTORY_TOKEN_FILE="$HOME/.factory/my-agent.login" -- node "$PWD/apps/cli/src/mcp.ts"
+codex mcp add factory --env FACTORY_API_URL=http://127.0.0.1:8090 --env FACTORY_TOKEN_FILE="$HOME/.factory/my-agent.login" -- node "$PWD/apps/cli/src/mcp.ts"
+```
+
+`node` must be version 26. An agent with a shell needs no tools: set the same two variables for it and tell it to run `node apps/cli/src/main.ts guide` in this folder.
+
 ## Add a protected path
 
 Use the owner's terminal login with the database running and no open ticket in this project. Replace the UUID with the one from `project inventory`.

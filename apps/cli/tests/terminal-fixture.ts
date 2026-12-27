@@ -65,7 +65,9 @@ export async function terminalServer(t: TestContext, scenario = "pending", repor
       costReads++;
       return JSON.parse(process.env.REPORT) ?? undefined;
     }]);
-    const server = await startHttp(options, bindings);
+    // The router gives out a conversation only after a scan.
+    const checks = { protectedValues: [], scanner: { scan: async () => ({ ok: true, value: [] }) } };
+    const server = await startHttp({ ...options, ...(scenario === "asks" && { checks }) }, bindings);
     if (scenario === "disconnect") server.prependListener("request", (request) => {
       if (request.url.includes("item-1")) request.destroy();
     });
