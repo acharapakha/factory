@@ -2101,15 +2101,26 @@ for (const variant of ["completed", "failed"] as const) {
     assert.equal((await lab.run(f)).result.variant, variant);
     assert.equal(f.releases.at(-1)?.reason, "ended");
   });
-  test(`a cancel ends the wait of a ${variant} run for its slot`, async () => {
-    const f = fixture();
-    if (variant === "failed") refuseHost(f);
-    holdSlot(f, Number.POSITIVE_INFINITY, () => command(f, "cancel"));
-    if (variant === "completed") assert.equal((await lab.run(f)).result.variant, variant);
-    else await lab.run(f).catch(() => {});
-    const { startTime, closeTime } = await lab.handle(f).describe();
-    assert.ok(closeTime && closeTime.getTime() - startTime.getTime() < 2 * 60_000);
-  });
+  // Why: after a cancel of this run alone, the item could start another run in the same stage, so it must not pass as
+  // safe. The factory cancels when the stage or the item ends, and either frees the slot.
+  for (const by of ["owner", "factory"] as const)
+    test(`a cancel by the ${by} ends the wait of a ${variant} run for its slot`, async () => {
+      const f = fixture();
+      if (variant === "failed") refuseHost(f);
+      let asked = 0;
+      holdSlot(f, Number.POSITIVE_INFINITY, () => {
+        asked++;
+        if (by === "owner") return command(f, "cancel");
+        return lab
+          .handle(f)
+          .signal("session.runCommand.v1", { kind: "cancel", projectId, causeRef: "stage_time_over" });
+      });
+      const outcome = by === "owner" ? await unproven(f) : (await lab.run(f)).result;
+      assert.partialDeepStrictEqual(outcome, { variant, runId: f.start.runId });
+      assert.equal(asked, 1);
+      const { startTime, closeTime } = await lab.handle(f).describe();
+      assert.ok(closeTime && closeTime.getTime() - startTime.getTime() < 2 * 60_000);
+    });
 }
 test("a stopped run whose slot can never be given back still answers the owner", async () => {
   const f = fixture();
@@ -2125,7 +2136,7 @@ test("a stopped run whose slot can never be given back still answers the owner",
   f.hooks.transition = async (i) => {
     if (i.toState === "stopped") await command(f, "cancel");
   };
-  assert.equal((await lab.run(f)).result.variant, "cancelled");
+  assert.deepEqual(await unproven(f), { variant: "cancelled", runId: f.start.runId });
   const { startTime, closeTime } = await lab.handle(f).describe();
   assert.ok(closeTime && closeTime.getTime() - startTime.getTime() < 10 * 60_000);
   assert.ok(refused > 1);

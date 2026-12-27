@@ -204,6 +204,15 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
   /** No attempt of the run can write any more. */
   let fenced = !carried;
   let cancelled = false;
+  /** The owner can cancel this run alone. Its item may then start another one in the same stage. */
+  let cancelledAlone = false;
+  function noteCancel() {
+    for (const c of pending.commands) {
+      if (!("kind" in c) || c.kind !== "cancel") continue;
+      cancelled = true;
+      cancelledAlone ||= c.commandKey !== undefined;
+    }
+  }
   // A sealed result or a racing checkpoint can still settle a refusal.
   let leavingProvider = false;
   function leaveProvider() {
@@ -227,7 +236,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     pending,
     () => state,
     () => {
-      cancelled ||= pending.commands.some((c) => "kind" in c && c.kind === "cancel");
+      noteCancel();
       execution?.cancel();
     },
   );
@@ -336,7 +345,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     const removed = await clearSession(!replacing, closing);
     if (!after || !removed) return removed;
     // Nobody else may give the slot back while the item stays in this stage, and a later run would wait for it for days.
-    // So the run doesn't end before control took it. A cancel ends the item, which frees the slot.
+    // So the run doesn't end before control took it, unless it is cancelled.
     if (waits && !cancelled)
       await within(
         undefined,
@@ -1588,8 +1597,9 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       waits: outcome?.variant !== "superseded",
     });
     if (cleanupFailed || (replacing && (!removed || (switching && (slot || quota.blockFailed()))))) safe = false;
-    // Another run of the item would wait for the slot this one still holds. The end of the item frees it.
-    if (slot && !completed && !cancelled && patched("release-after-cleanup")) safe = false;
+    // Another run of the item would wait for the slot this one still holds. The end of the item or its stage frees it.
+    // The factory cancels only when one of them ends.
+    if (slot && (cancelled ? cancelledAlone : !completed) && patched("release-after-cleanup")) safe = false;
     if (!outcome) return { safe };
 
     const separate = patched(ISOLATE_SUMMARY);
@@ -1622,7 +1632,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     }
   }
   return CancellationScope.nonCancellable(async () => {
-    cancelled ||= pending.commands.some((c) => "kind" in c && c.kind === "cancel");
+    noteCancel();
     const work = new CancellationScope({ cancellable: true });
     const ended = work.run(loop);
     let outcome: wire.RunOutcome;
