@@ -114,13 +114,13 @@ function readDraft(file: string): Digest {
 
 // The draft or its place was refused. No setup step is to blame.
 const checkFailed: ProjectRequestProblem = { code: "setup_failed", step: "checking" };
-/** One consumer per launcher. Poll after ordinary startup and on the launcher's folder timer. */
 function newId(): ProjectId {
   const id = randomUUID();
   if (!validateProjectId(id)) throw new Error("Cannot generate a project ID.");
   return id;
 }
 
+/** One consumer per launcher. Poll after ordinary startup and on the launcher's folder timer. */
 export function additions({
   folder,
   projectsFolder,

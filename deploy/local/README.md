@@ -308,6 +308,8 @@ node deploy/local/factory.ts project inventory
 node deploy/local/factory.ts project idle
 ```
 
+A project whose setup was interrupted stays in `provisioning` and holds up updates, backups and new projects. Start the factory with its project file to finish it. If nobody will finish it, give it up with `node deploy/local/factory.ts project abandon <project UUID>`. That changes no project that has finished its setup.
+
 `inventory` prints JSON with a `projects` list and an `idle` flag. Each standard project has a `projectId`, `lifecycle`, `version`, `openWork` flag and `openKinds` list. The list of projects includes archived projects. The overall `openKinds` and `idle` also cover evaluation projects.
 
 Both commands name the kinds of work still open. These can be intakes, items, runs, deliveries, turns, approvals or effects. An effect can remain unsettled after its ticket ends. A plan with no pending step or invocation does not count.
