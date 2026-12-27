@@ -6,8 +6,8 @@ import { ID } from "./receipt-store.ts";
 
 type Step = Awaited<ReturnType<Client["getHumanStepDetails"]>>;
 
-function diagnosis(check: Step["view"]["lastObservation"]) {
-  switch (check?.variant) {
+function diagnosis(check: NonNullable<Step["view"]["lastObservation"]>) {
+  switch (check.variant) {
     case "met":
       return "Read access confirmed.";
     case "unavailable":
@@ -27,20 +27,11 @@ function diagnosis(check: Step["view"]["lastObservation"]) {
           }
         })
         .join(" ");
-    default:
-      return "Checking GitHub access.";
   }
 }
 
 export function stepText(step: Step, canReport: boolean) {
-  const { stepId, projectId } = step.view;
-  const lines = [instructionsText(step)];
-  if (canReport && step.view.state === "with_human")
-    lines.push(
-      "You can report done, failed or unsure. Only a check can confirm access.",
-      commandLine(projectId, "steps", "report", stepId, "done", "--revision", step.revision),
-    );
-  return [...lines, ...history(step.view)].join("\n");
+  return [...instructionLines(step, canReport), ...history(step.view)].join("\n");
 }
 
 function history({ projectId, stepId, reports }: Step["view"]) {
@@ -51,30 +42,51 @@ function history({ projectId, stepId, reports }: Step["view"]) {
   return lines;
 }
 
-function instructionsText({ view, latestNotice }: Step) {
-  const { stepId, state, instructions, nextCheckAt, lastObservation } = view;
-  if (state === "cancelled") return `Step ${stepId} was cancelled.`;
-  if (state === "done") return `Step ${stepId} is done. Read access confirmed.`;
-  if (state === "preparing") return `Checking GitHub access for step ${stepId}.`;
-  const lines = [
-    `Step ${stepId}`,
+function instructionLines({ view, latestNotice, revision }: Step, canReport: boolean) {
+  const { projectId, stepId, state, instructions, nextCheckAt, lastObservation, reports } = view;
+  if (state === "cancelled") return [`Step ${stepId} was cancelled.`];
+  if (state === "done") return [`Step ${stepId} is done. Read access confirmed.`];
+  if (state === "preparing") return [`Checking GitHub access for step ${stepId}.`];
+  const statusLines = [
     ...(latestNotice ? [`Last notice: ${latestNotice.notice} at ${latestNotice.sentAt}`] : []),
-    diagnosis(lastObservation),
+    ...(lastObservation ? [`Last check: ${diagnosis(lastObservation)}`] : []),
     ...(nextCheckAt ? [`Next check: ${nextCheckAt}`] : []),
   ];
-  if (!instructions || lastObservation?.variant === "met") return lines.join("\n");
+  if (state === "verifying")
+    return [`Waiting for GitHub read access to be confirmed for step ${stepId}.`, ...statusLines];
+
+  // Reports arrive newest first. Even an accepted report can still show the check that prompted it.
+  const [report] = reports.items;
+  if (
+    state === "with_human" &&
+    (report?.disposition === "pending" || report?.disposition === "accepted") &&
+    (!lastObservation || lastObservation.observedAt <= report.receivedAt)
+  )
+    return [
+      `Report recorded for step ${stepId}. The next check will show whether the account has read access.`,
+      ...statusLines,
+    ];
+  const lines = [`Step ${stepId}`, ...statusLines];
+  if (state !== "with_human" || !instructions || lastObservation?.variant === "met") return lines;
+  if (!lastObservation) lines.push("Checking GitHub access.");
   const { goal, agentReason, whyHuman, environment, actions, success, failureModes, reportBack } = instructions;
-  return [
+  const guide = [
     goal,
     agentReason,
     whyHuman,
     ...lines,
-    environment.workingDirectory,
+    ...(environment.workingDirectory ? [environment.workingDirectory] : []),
     ...actions.map((action) => (action.variant === "command" ? action.text : `${action.what} ${action.url}`)),
     ...success,
     ...failureModes.map((f) => `${f.symptom}: ${f.meaning} ${f.next}`),
     reportBack,
-  ].join("\n");
+  ];
+  if (canReport)
+    guide.push(
+      "You can report done, failed or unsure. Only a check can confirm access.",
+      commandLine(projectId, "steps", "report", stepId, "done", "--revision", revision),
+    );
+  return guide;
 }
 
 export function stepsVerb(commands: ReturnType<typeof createCommands>): Verb {
@@ -100,7 +112,14 @@ export function stepsVerb(commands: ReturnType<typeof createCommands>): Verb {
         (outcome === "done" || outcome === "failed" || outcome === "unsure")
       )
         return commands.read(project, ["GetHumanStepDetails", "HumanReport"], async (scope, call) => {
-          const revision = seen ?? (await scope.client.getHumanStepDetails(id, call)).revision;
+          let step: Step | undefined;
+          let revision: string;
+          if (seen === undefined) {
+            step = await scope.client.getHumanStepDetails(id, call);
+            revision = step.revision;
+          } else {
+            revision = seen;
+          }
           const result = await commands.submit({
             project: scope.project,
             operation: "HumanReport",
@@ -135,10 +154,13 @@ export function stepsVerb(commands: ReturnType<typeof createCommands>): Verb {
             };
           const show = commandLine(scope.project, "steps", "show", id);
           if (result.status === "refused" && result.code === "stale_revision") return { ...result, refreshStep: show };
+          const closed = step?.view.state === "done" || step?.view.state === "cancelled" ? step.view.state : undefined;
           return result.status === "applied"
             ? {
                 ...result,
-                note: `Report recorded. See the latest check with ${show}`,
+                note: closed
+                  ? `Report recorded. The step was already ${closed}.`
+                  : `Report recorded. See the latest check with ${show}`,
               }
             : result;
         });
