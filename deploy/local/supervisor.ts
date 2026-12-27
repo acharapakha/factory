@@ -1,5 +1,6 @@
 // Starts programs in stages, keeps them running and stops them in the opposite order.
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import { type ChildProcess, spawn } from "node:child_process";
 import { once } from "node:events";
 import { createInterface } from "node:readline";
@@ -47,17 +48,55 @@ export interface StartupProgress {
 /** Plans the next group once all earlier programs are ready, done, or have opted out. */
 export type ProgramStage = (progress: StartupProgress) => readonly Program[] | Promise<readonly Program[]>;
 
+/** How a project's start ended. Unless it is `ready`, nothing of the project runs once this is told. */
+export type ProjectStart =
+  /** Every program is ready or done. Has the readiness lines, in order. */
+  | { readonly is: "ready"; readonly lines: StartupProgress["ready"] }
+  /** One of its programs failed, or the project was ended meanwhile. The other projects go on. */
+  | { readonly is: "failed"; readonly reason: string }
+  /** Nothing was started: another project's start is under way, or this project runs or starts already. */
+  | { readonly is: "refused"; readonly because: "busy" | "running" }
+  /** Everything stops, for a reason that isn't this project's. */
+  | { readonly is: "stopped" };
+
+/**
+ * Starts and ends single projects while everything else runs. A project is in one of these states:
+ *
+ *     down     --start--> starting
+ *     starting --all ready--> up            --only steps, all done--> down
+ *     starting --a program fails, end--> ending
+ *     up       --a program fails, end--> ending
+ *     ending   --all gone--> down           --start--> starting, which first waits until all are gone
+ *
+ * One project starts at a time, and a second start is refused. When everything stops, a start under way ends first.
+ */
+export interface Projects {
+  /**
+   * Starts the programs one after another, all as part of this project. To opt out counts as a failure here, and
+   * `onProjectFailure` is only called for what fails after `ready`. An empty name, an aside or an undo is an error.
+   */
+  start(project: string, programs: readonly Program[]): Promise<ProjectStart>;
+  /**
+   * Ends the project's programs, the last one first, and resolves when they are gone. `onProjectFailure` isn't called.
+   * False if none ran under this project, or if everything stops anyway.
+   */
+  end(project: string): Promise<boolean>;
+}
+
 export interface Supervision {
   readonly programs: readonly (Program | ProgramStage)[];
   /** Aborted when everything should stop. */
   readonly signal: AbortSignal;
   readonly report: (line: string) => void;
-  /** Called with everything that runs, as soon as a program is started. The next step waits for its answer. */
+  /**
+   * Called with everything that runs, as soon as a program is started. The next step waits for its answer.
+   * Calling `projects.end` here for the project being started rejects because it would wait for this callback.
+   */
   readonly running?: (programs: readonly { readonly name: string; readonly pid: number }[]) => void | Promise<void>;
   /** Recheck a cancellable start before each program and before declaring readiness. */
   readonly continueStartup?: () => boolean;
   /** With the name of the program that cut startup short, if one did, and of the asides and opt-outs that are off. */
-  readonly onReady?: (without: string | undefined, off: readonly string[]) => void;
+  readonly onReady?: (without: string | undefined, off: readonly string[], projects: Projects) => void;
   /** Called before tearing down the programs still running, even if startup failed. Teardown waits for its answer. */
   readonly onStopping?: () => void | Promise<void>;
   /** Withdraw the project before stopping its partner. Return true while another project still needs the services. */
@@ -74,9 +113,7 @@ interface Running {
   readonly child: ChildProcess;
   readonly ended: Promise<string>;
 }
-interface Ready {
-  readonly line: string;
-}
+type Ready = StartupProgress["ready"][number];
 type Stopped = Error | "stop";
 
 const done = "ended with exit code 0";
@@ -109,16 +146,19 @@ function timer(ms: number): { readonly done: Promise<"late">; clear(): void } {
 export async function supervise(options: Supervision): Promise<void> {
   const { programs, signal, report, againAfterMs = [5_000, 30_000, 120_000] } = options;
   const { stopWithinMs = 20_000, undoWithinMs = 120_000 } = options;
-  const running: Running[] = [];
+  // A program leaves active when teardown takes charge of it, but stays in the PID record until it exits.
+  const active = new Set<Running>();
+  const inventory = new Map<ChildProcess, { name: string; pid: number }>();
   const undo: Program[] = [];
   /** Independent programs and the partners of failed programs still stopping. */
   const background: Promise<void>[] = [];
   const off = new Set<string>();
-  const ready: StartupProgress["ready"][number][] = [];
+  const ready: Ready[] = [];
   const satOut: string[] = [];
   /** Settles when a lasting program ends by itself, or when everything was asked to stop. */
   const over = Promise.withResolvers<Stopped>();
   let stopping: Stopped | undefined;
+  let tearingDown = false;
   const finish = (why: Stopped) => {
     stopping ??= why;
     over.resolve(why);
@@ -127,12 +167,13 @@ export async function supervise(options: Supervision): Promise<void> {
   if (signal.aborted) stop();
   signal.addEventListener("abort", stop, { once: true });
 
-  const start = (program: Program): Running & { readonly ready: Promise<Ready> } => {
+  const start = (program: Program): Running & { readonly ready: Promise<Pick<Ready, "line">> } => {
     const [file, ...args] = program.command;
     const { cwd, env } = program;
     // A group of its own: Ctrl-C in the terminal reaches only this process, which then stops the others in order.
     const child = spawn(file, args, { cwd, env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
-    const ready = Promise.withResolvers<Ready>();
+    if (child.pid !== undefined) inventory.set(child, { name: program.name, pid: child.pid });
+    const ready = Promise.withResolvers<Pick<Ready, "line">>();
     let message = "";
     let other = "";
     for (const stream of [child.stdout, child.stderr])
@@ -150,6 +191,7 @@ export async function supervise(options: Supervision): Promise<void> {
     const drained = new Promise<void>((resolve) => child.once("close", () => resolve()));
     const ended = once(child, "exit").then(
       async ([code, by]) => {
+        inventory.delete(child);
         // What it started may live on and hold its output open, which would hide that the program itself is gone.
         send(child, "SIGKILL");
         try {
@@ -167,12 +209,19 @@ export async function supervise(options: Supervision): Promise<void> {
         const reason = message || other;
         return `${code === null ? `was stopped by ${by}` : `ended with exit code ${code}`}${reason && `: ${reason}`}`;
       },
-      (error: Error) => `could not start: ${error.message}`,
+      (error: Error) => {
+        inventory.delete(child);
+        return `could not start: ${error.message}`;
+      },
     );
     return { program, child, ended, ready: ready.promise };
   };
 
   const end = async ({ program, child, ended }: Running): Promise<void> => {
+    if (!inventory.has(child)) {
+      await ended;
+      return;
+    }
     send(child, "SIGTERM");
     const limit = timer(stopWithinMs);
     if ((await Promise.race([ended, limit.done])) === "late") {
@@ -186,78 +235,102 @@ export async function supervise(options: Supervision): Promise<void> {
   };
 
   let saved = Promise.resolve();
+  const recording = new AsyncLocalStorage<{ pending: boolean }>();
   /** Tells what runs, with the one that was just started. One after the other, so that the last list is the newest. */
   const record = (): Promise<void> => {
-    const told = saved.then(() => {
-      const known = running.map(({ program: { name }, child }) => ({ name, pid: child.pid ?? 0 }));
-      return options.running?.(known.filter(({ pid }) => pid > 0));
+    const told = saved.then(async () => {
+      const current = { pending: true };
+      try {
+        await recording.run(current, () => options.running?.([...inventory.values()]));
+      } finally {
+        current.pending = false;
+      }
     });
     saved = told.catch(() => {});
     return told;
   };
 
-  const failed = new Set<string>();
-  const fail = (started: Running, error: Error) => {
-    const { project } = started.program;
-    if (stopping || (project && failed.has(project))) return;
-    if (!project) return finish(error);
-    failed.add(project);
-    try {
-      if (!options.onProjectFailure?.(project)) return finish(error);
-    } catch (cause) {
-      return finish(cause instanceof Error ? cause : error);
-    }
-    report(`${error.message}. Project ${project} stopped.`);
-    for (const peer of running.toReversed()) {
-      if (peer.program.project !== project) continue;
-      running.splice(running.indexOf(peer), 1);
-      if (peer !== started) background.push(end(peer));
-    }
+  /** Projects that failed or were ended, until they start again. `gone` settles when their programs have ended. */
+  const withdrawn = new Map<string, { readonly reason: string; readonly gone: Promise<void> }>();
+  /** The one project that starts while everything else runs. */
+  let adding: { readonly project: string; readonly settled: Promise<ProjectStart> } | undefined;
+
+  const members = (project: string) => [...active].filter(({ program }) => program.project === project);
+  /** One teardown owns the whole project, including a program still waiting for readiness. */
+  const withdraw = (project: string, reason: string) => {
+    const its = members(project).reverse();
+    for (const each of its) active.delete(each);
+    const gone = (async () => {
+      for (const each of its) await end(each);
+    })();
+    withdrawn.set(project, { reason, gone });
+    background.push(gone);
+    return gone;
   };
 
-  /** Starts one required program and records its readiness or opt-out. */
-  const bring = async (program: Program): Promise<Stopped | "sits out" | undefined> => {
+  const fail = (started: Running, error: Error) => {
+    const { project } = started.program;
+    if (stopping || (project && withdrawn.has(project))) return;
+    if (!project) return finish(error);
+    // A project that never became ready serves nothing yet, so its failure is only the answer to its start.
+    if (adding?.project !== project) {
+      try {
+        if (!options.onProjectFailure?.(project)) return finish(error);
+        // The callback may have ended this project and even requested a restart.
+        if (stopping || !active.has(started)) return;
+      } catch (cause) {
+        return finish(cause instanceof Error ? cause : error);
+      }
+    }
+    withdraw(project, error.message);
+    report(`${error.message}. Project ${project} stopped.`);
+  };
+
+  /** Starts one required program and records its readiness or opt-out. `lines` is given for a project added later. */
+  const bring = async (program: Program, lines?: Ready[]): Promise<Stopped | "sits out" | undefined> => {
     if (program.undo !== undefined) undo.push(program);
     const { name, project, withinMs = 60_000 } = program;
     const started = start(program);
     // Its partner can fail before this program announces readiness.
-    running.push(started);
+    active.add(started);
     // Keep the first result even if the program exits while its PID is being recorded.
     const outcome = Promise.race([started.ended, started.ready]);
     try {
       await record();
     } catch (error) {
-      stop();
-      if (running.includes(started)) {
-        running.splice(running.indexOf(started), 1);
-        await end(started);
-      }
+      if (!lines) stop();
       throw error;
     }
     const limit = timer(withinMs);
     const first = await Promise.race([over.promise, outcome, limit.done]);
     limit.clear();
-    if (project && failed.has(project)) return stopping;
+    if (project && withdrawn.has(project)) return stopping;
     if (typeof first === "object" && !(first instanceof Error)) {
-      ready.push({ name, line: first.line });
-      void started.ended.then((how) => fail(started, new Error(`${name} ${how}`)));
+      if (!inventory.has(started.child)) {
+        const how = await started.ended;
+        fail(started, new Error(`${name} ${how}`));
+        return stopping;
+      }
+      (lines ?? ready).push({ name, line: first.line });
+      void started.ended.then((how) => {
+        // One that was taken off the list was ended on purpose, and its project may be starting again by now.
+        if (active.has(started)) fail(started, new Error(`${name} ${how}`));
+      });
       return undefined;
     }
-    running.splice(running.indexOf(started), 1);
-    if (program.ready === undefined && first === done) return undefined;
-    if (typeof first !== "string" || first === "stop") {
-      await end(started);
-      return first;
+    if (program.ready === undefined && first === done) {
+      active.delete(started);
+      return undefined;
     }
+    if (typeof first !== "string" || first === "stop") return first;
     if (first !== "late" && program.maySitOut && started.child.exitCode === (program.sitOutCode ?? SITS_OUT)) {
-      await end(started);
+      active.delete(started);
       satOut.push(name);
       if (program.maySitOut === "continue") report(`${name} ${first}. Startup continues.`);
       return "sits out";
     }
     const error = new Error(`${name} ${first === "late" ? `was not ready in ${withinMs / 1000} s` : first}`);
     fail(started, error);
-    await end(started);
     return stopping;
   };
 
@@ -266,7 +339,7 @@ export async function supervise(options: Supervision): Promise<void> {
     const { name, withinMs = 60_000 } = program;
     const started = start(program);
     // It counts as running from its first moment, so a stop always finds it.
-    running.push(started);
+    active.add(started);
     const limit = timer(withinMs);
     const stopped = over.promise.then(() => "stop" as const);
     const told = record().then(
@@ -282,7 +355,7 @@ export async function supervise(options: Supervision): Promise<void> {
     const why = typeof first === "string" ? first : await Promise.race([started.ended, stopped]);
     if (why === "stop") return why;
     await end(started);
-    running.splice(running.indexOf(started), 1);
+    active.delete(started);
     return why === "late" ? `was not ready in ${withinMs / 1000} s` : why;
   };
 
@@ -314,6 +387,68 @@ export async function supervise(options: Supervision): Promise<void> {
     return tried.promise;
   };
 
+  const add = async (project: string, programs: readonly Program[]): Promise<ProjectStart> => {
+    const lines: Ready[] = [];
+    const before = withdrawn.get(project);
+    withdrawn.delete(project);
+    try {
+      await before?.gone;
+      for (const program of programs) {
+        if (stopping || withdrawn.has(project)) break;
+        report(`Starting ${program.name}`);
+        if (stopping || withdrawn.has(project)) break;
+        await bring({ ...program, project, maySitOut: false }, lines);
+      }
+    } catch (error) {
+      if (!stopping && !withdrawn.has(project))
+        withdraw(project, error instanceof Error ? error.message : String(error));
+    }
+    // Exit precedes the last lines of output. Let the exit handler report the reason before deciding readiness.
+    const exited = members(project).find(({ child }) => !inventory.has(child));
+    if (exited) await exited.ended;
+    const failure = withdrawn.get(project);
+    if (failure) await failure.gone;
+    else if (stopping) await withdraw(project, "The factory stopped.");
+    adding = undefined;
+    if (failure) return { is: "failed", reason: failure.reason };
+    return stopping ? { is: "stopped" } : { is: "ready", lines };
+  };
+
+  const projects: Projects = {
+    start: async (project, programs) => {
+      if (!project) throw new Error("A project name is required.");
+      if (programs.some(({ aside, undo }) => aside !== undefined || undo !== undefined))
+        throw new Error("A program of a project that starts later can't be an aside or have an undo.");
+      if (stopping) return { is: "stopped" };
+      if (adding && adding.project !== project) return { is: "refused", because: "busy" };
+      if (adding || members(project).length) return { is: "refused", because: "running" };
+      const { promise: settled, resolve } = Promise.withResolvers<ProjectStart>();
+      adding = { project, settled };
+      // Everything that stops waits for this first, so the newest program ends before those it relies on.
+      background.push(settled.then(() => {}));
+      resolve(add(project, programs));
+      return settled;
+    },
+    end: async (project) => {
+      if (!project) throw new Error("A project name is required.");
+      const starts = adding?.project === project ? adding.settled : undefined;
+      if (starts && recording.getStore()?.pending)
+        throw new Error(`Cannot end project ${project} from the running callback while it starts.`);
+      const its = members(project);
+      const ends = !stopping && !withdrawn.has(project) && (starts !== undefined || its.length > 0);
+      const gone = ends ? withdraw(project, "The project was ended.") : withdrawn.get(project)?.gone;
+      if (ends) report(`Stopping project ${project}`);
+      if (gone) await gone;
+      else if (stopping && !starts && its.length) {
+        // The stopping hook may itself be waiting for us. Once shutdown owns the programs, only wait.
+        if (tearingDown) await Promise.all(its.map(({ ended }) => ended));
+        else await withdraw(project, "The factory stopped.");
+      }
+      if (starts) await starts;
+      return ends;
+    },
+  };
+
   const interrupted = () => {
     if (!stopping && options.continueStartup?.() === false) stop();
     return stopping;
@@ -326,7 +461,7 @@ export async function supervise(options: Supervision): Promise<void> {
       for (const program of stage) {
         const cancelled = interrupted();
         if (cancelled) return cancelled;
-        if (program.project && failed.has(program.project)) continue;
+        if (program.project && withdrawn.has(program.project)) continue;
         report(`Starting ${program.name}`);
         if (program.aside !== undefined) {
           await keep(program, program.aside);
@@ -340,7 +475,7 @@ export async function supervise(options: Supervision): Promise<void> {
           }
           const ended = interrupted();
           if (ended) return ended;
-          options.onReady?.(program.name, [...off]);
+          options.onReady?.(program.name, [...off], projects);
           return over.promise;
         }
         if (stopped !== undefined) return stopped;
@@ -348,13 +483,14 @@ export async function supervise(options: Supervision): Promise<void> {
     }
     const ended = interrupted();
     if (ended) return ended;
-    options.onReady?.(undefined, [...off]);
+    options.onReady?.(undefined, [...off], projects);
     return over.promise;
   };
 
   const shutdown = async (): Promise<void> => {
-    await Promise.all(background);
-    for (const each of running.toReversed()) {
+    while (background.length) await Promise.all(background.splice(0));
+    tearingDown = true;
+    for (const each of [...active].reverse()) {
       report(`Stopping ${each.program.name}`);
       await end(each);
     }
