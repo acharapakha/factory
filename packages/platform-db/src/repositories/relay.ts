@@ -10,6 +10,7 @@ import {
 import type { ProjectContext } from "../bindings.ts";
 import { type OutboxDispatchEventType, outboxDispatchStep } from "../machines/outbox_dispatch.generated.ts";
 import { outboxWakeStep } from "../machines/outbox_wake.generated.ts";
+import { settledStepSignal } from "../statements/delivery.ts";
 import * as sql from "../statements/relay.ts";
 import { TransactionError, type Tx } from "../transaction.ts";
 import { repository } from "./activity.ts";
@@ -248,13 +249,21 @@ export async function relayOnce(
       const lost = typeof answer === "object" && answer.variant === "lost" ? answer.item : undefined;
       // The receipt, the delivery and the end of the item are one commit.
       const held = lost && (await holdLost(tx, lost));
-      const end = settled(
+      let end = settled(
         typeof answer !== "object" || answer.variant !== "lost"
           ? answer
           : held
             ? { variant: "applied", operationRef: receiptKey ?? id }
             : "uncertain",
       );
+      // Closure can commit while the send is in flight. Only an already settled signal is redundant.
+      if (
+        receiptKey === null &&
+        intent.kind === "dispatch" &&
+        (end.result === "target_not_found" || end.result === "target_rejected" || end.result === "retry_exhausted") &&
+        (await tx.query(settledStepSignal, id))[0]
+      )
+        end = settled("duplicate");
       const { result, state, failure, code, outcome } = end;
       const delay = state === "pending" ? Math.min(60, 2 ** (attempt - 1)) : 0;
       const [saved] = await tx.query(

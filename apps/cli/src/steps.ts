@@ -38,7 +38,7 @@ export function stepText(step: Step, canReport: boolean) {
   if (canReport && step.view.state === "with_human")
     lines.push(
       "You can report done, failed or unsure. Only a check can confirm access.",
-      commandLine(projectId, "steps", "report", stepId, "done"),
+      commandLine(projectId, "steps", "report", stepId, "done", "--revision", step.revision),
     );
   return [...lines, ...history(step.view)].join("\n");
 }
@@ -78,27 +78,33 @@ function instructionsText({ view, latestNotice }: Step) {
 }
 
 export function stepsVerb(commands: ReturnType<typeof createCommands>): Verb {
+  const usage =
+    "steps list, steps show <step> or steps report <step> done|failed|unsure [--revision <id>] [--command-id <id>]";
   return {
     name: "steps",
-    summary: "Use steps list, steps show <step> or steps report <step> done|failed|unsure.",
-    options: { after: { type: "string" } },
+    summary: `Use ${usage}.`,
+    options: { after: { type: "string" }, revision: { type: "string" }, "command-id": { type: "string" } },
     async run({ args, project, options }) {
       const [action, id, outcome] = args;
       const cursor = options.after;
+      const seen = options.revision;
+      const command = options["command-id"];
       if (
         action === "report" &&
         cursor === undefined &&
+        (seen === undefined || (typeof seen === "string" && ID.test(seen))) &&
+        (command === undefined || (typeof command === "string" && ID.test(command))) &&
         args.length === 3 &&
         id &&
         ID.test(id) &&
         (outcome === "done" || outcome === "failed" || outcome === "unsure")
       )
         return commands.read(project, ["GetHumanStepDetails", "HumanReport"], async (scope, call) => {
-          const { revision } = await scope.client.getHumanStepDetails(id, call);
+          const revision = seen ?? (await scope.client.getHumanStepDetails(id, call)).revision;
           const result = await commands.submit({
             project: scope.project,
             operation: "HumanReport",
-            commandId: randomUUID(),
+            commandId: command ?? randomUUID(),
             input: { stepId: id, expectedRevision: revision, outcome } as const,
             send: (client, commandId, input, request) =>
               client.humanReport(
@@ -112,6 +118,21 @@ export function stepsVerb(commands: ReturnType<typeof createCommands>): Verb {
                 request,
               ),
           });
+          if (result.status === "unknown")
+            return {
+              ...result,
+              retry: commandLine(
+                scope.project,
+                "steps",
+                "report",
+                id,
+                outcome,
+                "--revision",
+                revision,
+                "--command-id",
+                result.commandId,
+              ),
+            };
           const show = commandLine(scope.project, "steps", "show", id);
           if (result.status === "refused" && result.code === "stale_revision") return { ...result, refreshStep: show };
           return result.status === "applied"
@@ -121,6 +142,7 @@ export function stepsVerb(commands: ReturnType<typeof createCommands>): Verb {
               }
             : result;
         });
+      if (seen !== undefined || command !== undefined) return { status: "usage", message: `use ${PROGRAM} ${usage}` };
       if (action === "list" && args.length === 1 && cursor === undefined)
         return commands.read(project, ["ListHumanSteps"], async (scope, call) => {
           const data = await scope.client.listHumanSteps({}, call);
@@ -148,7 +170,7 @@ export function stepsVerb(commands: ReturnType<typeof createCommands>): Verb {
         });
       return {
         status: "usage",
-        message: `use ${PROGRAM} steps list, steps show <step> or steps report <step> done|failed|unsure`,
+        message: `use ${PROGRAM} ${usage}`,
       };
     },
   };

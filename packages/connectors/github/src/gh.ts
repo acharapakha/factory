@@ -29,8 +29,8 @@ export interface GhLogin {
 
 const run: GhExec = ({ file, args, options }) =>
   new Promise((resolve, reject) => {
-    execFile(file, args, options, (error, stdout) => {
-      if (error) reject({ code: error.code });
+    execFile(file, args, options, (error, stdout, stderr) => {
+      if (error) reject({ code: error.code, stderr });
       else resolve(stdout);
     });
   });
@@ -121,7 +121,13 @@ export function ghCredentials(
       timer.unref();
       return ok(token);
     } catch (e) {
-      if (diagnose) return unavailable("Cannot read the GitHub CLI login");
+      // gh also exits with 1 on local failures. Never include its output in a diagnosis.
+      const login =
+        record(e) &&
+        e.code === 1 &&
+        typeof e.stderr === "string" &&
+        (e.stderr.includes("no oauth token found for ") || e.stderr.includes("gh auth login"));
+      if (diagnose && !login) return unavailable("Cannot read the GitHub CLI login");
       return authFailed(
         record(e) && e.code === "ENOENT" ? "Install GitHub CLI and run gh auth login." : rejected.gh.error.reason,
       );

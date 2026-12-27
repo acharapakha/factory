@@ -54,16 +54,17 @@ function recoveryHome(t: TestContext) {
     "packages/platform/temporal/src/inspection.ts",
     `
     import { readFileSync } from "node:fs";
+    import { parseWorkflowId, WORKFLOW_TYPE } from "./routes.ts";
     export async function inspectTemporal(address, requests) {
       const states = JSON.parse(readFileSync("temporal", "utf8"));
       return requests.map(({projectId, routes}) => {
         const namespace = "proj-" + projectId;
         if (states[namespace]) return {projectId, namespace, state: states[namespace]};
         return {projectId, namespace, state: "registered", running: states.running ?? [], workflows: routes.map(route => {
-          const [kind, id] = route.workflowId.split("/");
+          const target = parseWorkflowId(route.workflowId);
           const state = states[route.workflowId] ?? "missing";
-          const type = kind === "wi" ? "WorkItemWorkflow" : "session.RunWorkflow.v1";
-          return {route, target: {kind: kind === "wi" ? "work_item" : "run", id},
+          const type = WORKFLOW_TYPE[target.kind];
+          return {route, target,
             presence: {state, status: states.status ?? "RUNNING", type, taskQueue: "control"}};
         })};
       });
@@ -190,6 +191,8 @@ esac
     lifecycle: "active",
     endedItemIds: [],
     endedRunIds: [],
+    stepIds: [],
+    endedStepIds: [],
     intakes: [],
     items: [],
     runs: [],
@@ -449,7 +452,10 @@ test("only known workflows on their own queue can finish cleanup", async (t) => 
   const { start, run, putJson, put, snapshot } = recoveryHome(t);
   await start("up");
   put("mounted", "");
-  putJson("inventory", snapshot({ endedItemIds: ["a"], endedRunIds: ["b"] }));
+  putJson(
+    "inventory",
+    snapshot({ endedItemIds: ["a"], endedRunIds: ["b"], stepIds: ["open"], endedStepIds: ["done"] }),
+  );
   const item = {
     workflowId: "wi/a",
     target: { kind: "work_item", id: "a" },
@@ -462,20 +468,30 @@ test("only known workflows on their own queue can finish cleanup", async (t) => 
     type: "session.RunWorkflow.v1",
     taskQueue: "control",
   };
-  putJson("temporal", { running: [item, ended] });
-  assert.match((await start("resume")).text, /wi\/a.*run\/b.*consistent.*Starting worker/s);
+  const step = (id: string) => ({
+    workflowId: `hs/${id}`,
+    target: { kind: "human_step", id },
+    type: "humanDesk.HumanStepWorkflow.v1",
+    taskQueue: "control",
+  });
+  putJson("temporal", { "hs/open": "open", running: [item, ended, step("open"), step("done")] });
+  assert.match(
+    (await start("resume")).text,
+    /hs\/open is open.*wi\/a.*run\/b.*hs\/done.*finishing.*consistent.*Starting worker/s,
+  );
   putJson("temporal", {
     running: [
       { ...item, workflowId: "wi/b", target: { kind: "work_item", id: "b" } },
       { ...item, type: "other" },
       { ...ended, taskQueue: "other" },
+      step("other"),
       { ...item, workflowId: "unexpected", target: null },
     ],
   });
   const { text } = await start("resume");
   assert.match(
     text,
-    /Needs owner: .*wi\/b.*Needs owner: .*wi\/a.*Needs owner: .*run\/b.*Needs owner: .*unexpected.*divergent/s,
+    /Needs owner: .*wi\/b.*Needs owner: .*wi\/a.*Needs owner: .*run\/b.*hs\/other.*unknown.*Needs owner: .*unexpected.*divergent/s,
   );
   assert.doesNotMatch(text, /Starting (proxy|runner|worker)/);
   put("mounted", "db");

@@ -17,6 +17,7 @@ import {
   readCapacityPools,
   readProjectSetup,
   readRuntimeRelease,
+  type StoredSetup,
 } from "@acharapakha/factory-platform-db";
 import type { CodeHost } from "@acharapakha/factory-ports/code-host";
 import { calledActivities, controlActivities } from "./activities.ts";
@@ -39,6 +40,19 @@ const github: Outside = {
 /** The open tickets need another build. The rest of the factory goes on without this worker. */
 export class OtherBuild extends Error {}
 
+export function stepReader(place: Place, repoId: string, stored: Pick<StoredSetup, "digest" | "snapshot">) {
+  const guide = githubReadGuide(place);
+  return (
+    guide &&
+    stored.snapshot && {
+      ...guide,
+      repoId,
+      setupDigest: stored.digest,
+      reminders: stored.snapshot.values["human_step.remind_schedule"],
+    }
+  );
+}
+
 /** The project as it was set up, or why this worker can't serve it. */
 async function readSetup(context: ProjectContext, { projectId, hostId, buildId }: WorkerConfig) {
   const [stored, release] = await Promise.all([readProjectSetup(context), readRuntimeRelease(context)]);
@@ -56,16 +70,7 @@ async function readSetup(context: ProjectContext, { projectId, hostId, buildId }
   const [repo, ...others] = configuration.repos;
   const place = repo && githubRepository(repo);
   if (!repo || !place || others.length > 0) throw new Error(`Project ${projectId} must name one repository on GitHub`);
-  const guide = githubReadGuide(place);
-  const reader = guide &&
-    stored.snapshot &&
-    stored.ownerLayer && {
-      ...guide,
-      repoId: repo.repoId,
-      setupDigest: stored.digest,
-      ownerId: stored.ownerLayer.subjectId,
-      reminders: stored.snapshot.values["human_step.remind_schedule"],
-    };
+  const reader = stepReader(place, repo.repoId, stored);
   const codex = stored.snapshot?.values["machine.providers.codex"].adapter === "codex";
   return {
     reader,

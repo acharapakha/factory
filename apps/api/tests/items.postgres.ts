@@ -184,7 +184,7 @@ async function waitingStep(t: TestContext) {
       service: actor,
       build: "test",
       scanner: { scan: async () => ({ ok: true, value: [] }) },
-      reader: { ...guide, ownerId: "owner", repoId: "repo-1", setupDigest: digest(["setup"]), reminders: ["1h"] },
+      reader: { ...guide, repoId: "repo-1", setupDigest: digest(["setup"]), reminders: ["1h"] },
     }),
   );
   const assignmentId = "waiting";
@@ -255,6 +255,7 @@ async function waitingStep(t: TestContext) {
 // Only the assignee may read the stored guide. The terminal must give a way forward while no task exists.
 test("a private repository denial reaches the owner through steps and text status", async (t) => {
   const { owner, member, projectId, asOwner, stepId, itemId, cli } = await waitingStep(t);
+  assert.deepEqual(await asOwner("select step_id from public.human_steps where setup ? 'ownerId'"), []);
   const view = await owner.getHumanStepDetails(stepId);
   assert.deepEqual(view.view, await owner.getHumanStep(stepId));
   assert.deepEqual([view.revision, view.latestNotice?.notice, view.view.nextCheckAt], ["2", "instructions", now]);
@@ -275,7 +276,7 @@ test("a private repository denial reaches the owner through steps and text statu
     assert.match(text, /missing or inaccessible/);
     assert.match(text, /No reply is needed/);
     assert.ok(text.includes(`--project ${projectId} cancel ${itemId}`));
-    assert.ok(text.includes(`--project ${projectId} steps report ${stepId} done`));
+    assert.ok(text.includes(`--project ${projectId} steps report ${stepId} done --revision ${view.revision}`));
     assert.doesNotMatch(text, /check that the factory's worker runs/);
   }
   assert.doesNotMatch(await cli("owner", "status", itemId, "--json"), /github|human_step|gh auth/i);
@@ -1561,7 +1562,7 @@ test("step reports reject extra text and protected IDs before writing", async (t
 
 // The two lock orders must both leave an unjudged report late. Only a guide check can close the step.
 test("step reports replay the first receipt and judgment and stay local after closure", async (t) => {
-  const { owner, projectId, stepId, scope, report, asOwner, desk, cli, restore } = await waitingStep(t);
+  const { owner, projectId, stepId, scope, report, asOwner, desk, cli, restore, context } = await waitingStep(t);
   const read = () => owner.getHumanStepDetails(stepId);
   const send = (input: ReturnType<typeof report>) => owner.humanReport(stepId, input);
   const first = report("first-report", "2", "done");
@@ -1585,9 +1586,19 @@ test("step reports replay the first receipt and judgment and stay local after cl
     ),
     [{ payload: { projectId, stepId, reportId: one.resultingRef?.id, outcome: "done" }, together: true }],
   );
+  await assert.rejects(cli("owner", "steps", "report", stepId, "failed", "--revision", "2"), {
+    code: 1,
+    stderr: /stale_revision.*steps show/,
+  });
   assert.match(await cli("owner", "steps", "report", stepId, "failed"), /Report recorded/);
   const [second, original] = (await read()).view.reports.items;
   assert.ok(original && second);
+  const relay = (targets: RelayTargets) => relayOnce(context, targets, undefined, "dispatch");
+  assert.equal((await relay(accepting))?.state, "delivered"); // Item start
+  assert.equal((await relay(accepting))?.state, "delivered"); // First report
+  // A missing workflow still needs attention while the report is pending.
+  const missing = await relay({ ...accepting, dispatch: async () => "target_not_found" });
+  assert.equal(missing?.state, "dead");
   const judge = desk["humanDesk.recordReport.v1"];
   const claim = { projectId, stepId, reportId: original.reportId };
   const accepted = { reportSeq: 1, disposition: "accepted" };
@@ -1618,7 +1629,22 @@ test("step reports replay the first receipt and judgment and stay local after cl
   const proof = await desk["humanDesk.observeStep.v1"]({ scope, stepId, observationSeq: 2 });
   assert.ok(proof.variant === "met");
   await assert.rejects(close(proof.evidenceRef, proof.observedAt, 1), refused);
-  await close(proof.evidenceRef, proof.observedAt, 2);
+  // The third signal races closure after the relay has claimed it.
+  const late = await relay({
+    ...accepting,
+    async dispatch(intent) {
+      assert.equal(intent.dedupeKey, before.resultingRef?.id);
+      await close(proof.evidenceRef, proof.observedAt, 2);
+      return "target_not_found";
+    },
+  });
+  assert.equal(late?.state, "delivered");
+  await asOwner(
+    `update public.intakes set record=record || '{"disposition":"dismissed","rejectionRef":"access_lost_again"}'`,
+  );
+  const finished = await relay({ ...accepting, dispatch: async () => "target_rejected" });
+  assert.equal(finished?.state, "delivered");
+  assert.deepEqual(await asOwner("select id from public.outbox where kind=1 and state<>2"), [{ id: missing.id }]);
   assert.deepEqual(await send(first), one);
   assert.deepEqual(await send(report("after", (await read()).revision, "done")).then((r) => r.disposition), "applied");
   const closed = await read();

@@ -63,13 +63,17 @@ test("each check reopens the login and distinguishes denied access from an unrea
   assert.equal(loads, 6);
 });
 
-test("a local CLI failure leaves access unknown", async () => {
+test("a missing login needs the owner while a local CLI failure leaves access unknown", async () => {
+  let failure: object = { code: 1, stderr: "no oauth token found for github.com account reader\n" };
   const reader = githubReadGuide(place, {
     exec: async () => {
-      throw new Error("Cannot read the keychain");
+      throw failure;
     },
     transport: async () => assert.fail("No token was available"),
   });
   assert.ok(reader);
-  assert.equal((await reader.guide.observe(recipe, reader.binding)).variant, "unavailable");
+  const check = () => reader.guide.observe(recipe, reader.binding);
+  assert.deepEqual(await check(), { variant: "unmet", diagnosis: [{ code: "oauth_token_rejected" }] });
+  for (failure of [{ code: 1, stderr: "Cannot read the keychain" }, { code: "ENOENT" }, { code: null }])
+    assert.equal((await check()).variant, "unavailable");
 });

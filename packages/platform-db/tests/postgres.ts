@@ -389,11 +389,19 @@ async function inventoryProof(t: TestContext) {
         operationId,
       ]);
   }
+  await owner.query(
+    `insert into public.human_steps(project_id,step_id,item_id,assignment_id,owner_key,setup,state,waiter,revision,outcome)
+     values ($1,'open','active','a',sha256('owner'::bytea),'{}','with_human','waiting',1,null),
+            ($1,'ended','ticket','b',sha256('owner'::bytea),'{}','done','done',2,'{}')`,
+    [b],
+  );
   const pending = {
     projectId: a,
     lifecycle: "active",
     endedItemIds: [],
     endedRunIds: [],
+    stepIds: [],
+    endedStepIds: [],
     intakes: [{ intakeId: "fresh", itemId: "ticket" }],
     items: [],
     runs: [],
@@ -420,6 +428,8 @@ async function inventoryProof(t: TestContext) {
     intakes: [],
     endedItemIds: ["ticket"],
     endedRunIds: ["over"],
+    stepIds: ["open"],
+    endedStepIds: ["ended"],
     items: [{ itemId: "active", status: "delivered", revision: 4 }],
     runs: [
       { runId: "new", itemId: null, phase: "requested", revision: 0 },

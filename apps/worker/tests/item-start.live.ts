@@ -89,7 +89,7 @@ test("a stored start runs on a Temporal server, and a cancel ends it, also when 
     service: actor,
     build: "test",
     scanner: { scan: async () => ({ ok: true, value: [] }) },
-    reader: { ...guide, ownerId: "owner", repoId: "repo-1", setupDigest: digest(["setup"]), reminders: ["1h"] },
+    reader: { ...guide, repoId: "repo-1", setupDigest: digest(["setup"]), reminders: ["1h"] },
   });
   const desk = registerActivities(steps);
   const intake = intakeActivities({

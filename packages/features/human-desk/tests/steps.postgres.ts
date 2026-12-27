@@ -28,7 +28,6 @@ async function desk(t: TestContext, ...answers: StepObservation[]) {
     asOwner("insert into public.project_grants values (decode($1,'hex'),$2,1,1,1)", [owner, id]);
   await grant(projectId);
   const reader: NonNullable<StepOptions["reader"]> = {
-    ownerId: "owner",
     account: "octo",
     repoId: "shop",
     setupDigest: digest(["setup"]),

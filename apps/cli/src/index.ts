@@ -286,7 +286,7 @@ export function createRegistry(): { add(verb: Verb): void; run(argv: readonly st
                 : unsent
                   ? `No command with ID ${commandId} was sent from this computer to this API. Check the ID, FACTORY_API_URL and FACTORY_STATE_DIR.`
                   : retry
-                    ? `The outcome is unknown. Check with "${commandLine(undefined, "command", commandId)}" or repeat this start with: ${retry}`
+                    ? `The outcome is unknown. Check with "${commandLine(undefined, "command", commandId)}" or repeat the command with ${retry}`
                     : `The outcome is unknown. Check with "${commandLine(undefined, "command", commandId)}".`,
             );
             break;

@@ -122,7 +122,8 @@ export async function HumanStepWorkflow(
     state.nextCheckAt = now() + state.schedule.reconcileIntervalMs;
     state.lastFailedDigest = observation.variant === "unmet" ? observation.digest : undefined;
     if (effect === "send_instructions") return notify("instructions", observation);
-    if (effect === "send_diagnosis") return notify("diagnosis", observation);
+    if (effect === "send_diagnosis")
+      return notify(observation.variant === "unavailable" ? "verification_delayed" : "diagnosis", observation);
     return invalidTransition();
   }
 
@@ -193,7 +194,8 @@ export async function HumanStepWorkflow(
         state.checkIndex = decision.checkIndex;
         state.delayedNoticeSent = decision.delayedNoticeSent;
         state.nextCheckAt = now() + decision.delayMs;
-        if (decision.sendDelayedNotice) await notify("verification_delayed", observation);
+        // After the short retries, keep polling with reminders and accept another report.
+        if (decision.sendDelayedNotice) return handOver(observation);
     }
   }
 

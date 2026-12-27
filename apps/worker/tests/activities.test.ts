@@ -28,3 +28,18 @@ test("the worker's list holds exactly what the features' workflows call", () => 
   });
   assert.deepEqual(stdout.trim().split(","), declared(), stderr);
 });
+
+test("a settings snapshot supplies step reminders without an owner settings layer", () => {
+  const read = `
+    import { stepReader } from "./src/bindings/service.ts";
+    const place = { hostname: "github.com", account: "reader", repo: { owner: "example", name: "shop" } };
+    const snapshot = { values: { "human_step.remind_schedule": ["1h"] } };
+    const reader = stepReader(place, "shop", { digest: "setup", snapshot });
+    console.log(JSON.stringify(reader?.reminders));
+  `;
+  const { stdout, stderr } = spawnSync(process.execPath, ["--input-type=module", "--eval", read], {
+    cwd: new URL("../", import.meta.url),
+    encoding: "utf8",
+  });
+  assert.equal(stdout.trim(), '["1h"]', stderr);
+});

@@ -42,7 +42,6 @@ export interface StepOptions {
         guide: SetupGuide;
         setupDigest: string;
         repoId: string;
-        ownerId: string;
         reminders: RemindSchedule;
       }
     | undefined;
@@ -171,7 +170,7 @@ export function stepActivities({ context, service, build, scanner, reader }: Ste
             origin.effectClass !== "repository_read"
           )
             return { result: { refused: true, reason: "unsupported_step" } };
-          const { binding, guide, reminders, ownerId } = reader;
+          const { binding, guide, reminders } = reader;
           const preparation = { recipe, reason: "I cannot fetch the starting commit.", prepared: [] };
           const instructions = renderInstructions(preparation, binding, guide.describe(recipe, binding));
           const stepId = digest(["human-step", context.projectId, commandId]);
@@ -186,7 +185,6 @@ export function stepActivities({ context, service, build, scanner, reader }: Ste
             return { result: { refused: true, reason: "invalid_parameters" } };
           const setup = {
             scope,
-            ownerId,
             target,
             recipe,
             instructions: instructions.value,

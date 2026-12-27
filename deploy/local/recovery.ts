@@ -237,7 +237,7 @@ const finalOperations = new Set<string>(EFFECT_OPERATION_FINAL);
 const stepStates = new Set<string>(EFFECT_STEP_STATES);
 const runPhases = new Set<string>(RUN_STATES);
 
-function request({ projectId: id, intakes, items, runs }: Project) {
+function request({ projectId: id, intakes, items, runs, stepIds }: Project) {
   // Inventory validates every directory ID before returning a project.
   const projectId = id as ProjectId;
   return {
@@ -245,6 +245,7 @@ function request({ projectId: id, intakes, items, runs }: Project) {
     routes: [
       ...[...intakes, ...items].map(({ itemId }) => buildRoute({ kind: "work_item", projectId, itemId })),
       ...runs.map(({ runId }) => buildRoute({ kind: "run", projectId, runId })),
+      ...stepIds.map((stepId) => buildRoute({ kind: "human_step", projectId, stepId })),
     ],
   };
 }
@@ -295,6 +296,7 @@ async function compare(snapshot: Inventory, address: string, projectId: string) 
     for (const { runId, phase } of project.runs)
       if (!runPhases.has(phase)) blocked.push(`${id} run/${runId} has unknown phase ${phase}`);
     const endedRuns = new Set(project.endedRunIds);
+    const endedSteps = new Set(project.endedStepIds);
     for (const row of project.turns) {
       const turn = `${id} run/${row.runId} (${row.phase}) reserves turn ${row.logicalTurnSeq}`;
       if (!runPhases.has(row.phase)) blocked.push(turn);
@@ -315,7 +317,7 @@ async function compare(snapshot: Inventory, address: string, projectId: string) 
     }
     for (const { route, target, presence } of result.workflows) {
       const name = `${id} ${route.workflowId}`;
-      const start = target.kind === "run" ? runStart : itemStart;
+      const start = target.kind === "run" ? runStart : target.kind === "work_item" ? itemStart : undefined;
       const pending = deliveries.some(
         (d) => d.kind === "dispatch" && d.state === "pending" && d.target === target.id && d.contract === start,
       );
@@ -342,7 +344,8 @@ async function compare(snapshot: Inventory, address: string, projectId: string) 
       else if (!expected.has(workflowId)) {
         if (
           (target.kind === "work_item" && endedItems.has(target.id)) ||
-          (target.kind === "run" && endedRuns.has(target.id))
+          (target.kind === "run" && endedRuns.has(target.id)) ||
+          (target.kind === "human_step" && endedSteps.has(target.id))
         )
           work.push(`${name} is finishing`);
         else blocked.push(`${name} is unknown to the database`);
