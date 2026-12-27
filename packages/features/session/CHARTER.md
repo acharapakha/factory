@@ -40,7 +40,7 @@ entries: ["./activities", "./activities/host", "./api", "./workflows"]
 api:
   imports: [contracts, domain-policy, domain-usage, platform-db]
 activities:
-  imports: [contracts, domain-channel, domain-policy, domain-runs, platform-db, ports/artifact-store]
+  imports: [contracts, domain-channel, domain-policy, domain-runs, domain-usage, platform-db, ports/artifact-store]
   implements:
     - session.abandonTurn.v1
     - session.bindRunToken.v1
@@ -202,6 +202,10 @@ Known limits:
 The session host can check both without a token. A tool outside `servedTools`, a skill the release lacks, a revoked release and an unknown model profile give a stored refusal. A stage of the validator reviews the finished change that `reviewed(itemId, traversalId)` names, and fails when there is none. Its launch content has `review`, its workspace is the commit under review, its rules ask for one JSON object as the last message, and it gets no tool of the factory. Through one it could read what the writer said about its own work. A later attempt that resumes the session gets the first assembly. `packs.digests` holds the archive digest of every loaded pack. Another digest than the pinned release has fails and names both.
 
 A researcher in either research stage runs in code mode on the original revision. The host gives it a read-only clone, `read_file` and `search`, with no proxy or factory tools. It discards the raw transcript and accepts only a valid brief or report after the last tool call. Both the message and the bound artifact must fit in 64 KiB. The host checks cited lines in regular files at the pinned revision. Withholding ends the run immediately with `brief_withheld` or `report_withheld`. After clean exact and pattern scans the host calls `keepArtifact` and seals `resultDigest` separately from a review. Control checks the bytes from `files.readResult(digest)` before commit. A missing file follows the same retry limit as a review and ends with `result_not_found`.
+
+### Turn admission
+
+The internal `meterTurn` helper compares prior usage of this item with the effective cap before a new invocation. Missing reports block both kinds of cap. A money cap also requires prices for earlier attempts and the proposed model. The usage domain compares upper bounds when the cache split is unknown. A disabled cap allows work despite gaps.
 
 ### Project spend
 

@@ -247,10 +247,11 @@ export async function reserved(
   project: string,
   t: C.LogicalTurn,
   fence: C.Fence,
-  { shared = false, sealed = false } = {},
+  { shared = false, sealed = false, running = false } = {},
 ) {
   if (t.projectId !== project || !C.validateLogicalTurn(t)) superseded();
-  await assertFence(tx, fence);
+  const current = await assertFence(tx, fence);
+  if (running && current.ended) superseded("the run has ended");
   const [row] = await tx.query(shared ? sql.shareTurn : sql.lockTurn, ...key(t));
   if (!row || row.reason || row.committed || !isDeepStrictEqual(row.fence, fence) || (row.sealed && !sealed))
     superseded();
