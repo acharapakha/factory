@@ -46,7 +46,7 @@ test("a program that doesn't fit gets the advice for what was seen", () => {
 // Why: the owner can still finish open work while new starts are closed.
 test("a drain refusal explains what can continue on both clients", () => {
   const words = reasonText("admission_draining");
-  assert.match(words, /New starts are closed.*Existing work continues/);
+  assert.match(words, /New starts are closed.*this project.*Existing work continues/);
   assert.equal(boardReasonText("admission_draining"), words);
 });
 

@@ -1,6 +1,6 @@
 import { isAbsolute, join } from "node:path";
 import { fsArtifactStore } from "@acharapakha/factory-connectors/artifacts-fs";
-import { formats, type ProjectId, validateProjectId } from "@acharapakha/factory-contracts";
+import type { ProjectId } from "@acharapakha/factory-contracts";
 import { admissionBindings } from "./admission.ts";
 import { approvalBindings } from "./approvals.ts";
 import type { VisibleProjects } from "./capabilities.ts";
@@ -10,6 +10,7 @@ import { intakeBindings } from "./intake.ts";
 import { logins } from "./logins.ts";
 import { programReach } from "./program-reach.ts";
 import { type OpenTracker, projectSource } from "./project-source.ts";
+import { parseRunnerProjects } from "./runner.ts";
 import { openChecks } from "./scan.ts";
 import { spendBindings } from "./spend.ts";
 import { readApprovalCode } from "./step-up.ts";
@@ -32,22 +33,20 @@ export async function openItems(
   const owner = await logins.owner().catch(() => {
     throw new StartError("The logins in FACTORY_LOGIN_ROOT can't be read");
   });
-  const project = env.FACTORY_PROJECTS?.trim();
-  if (!validateProjectId(project) || !formats.uuid(project))
-    throw new StartError("FACTORY_PROJECTS must name the one project served by the API");
+  const projects = new Set<string>(parseRunnerProjects(env.FACTORY_PROJECTS));
   const data = env.FACTORY_DATA_ROOT;
   if (data !== undefined && !isAbsolute(data)) throw new StartError("FACTORY_DATA_ROOT must be an absolute folder.");
   const checks = await openChecks(env);
   const source = await projectSource(tracker);
   const { db: database, close } = await openDatabase(login, 8);
-  // A grant on another project must never let a start bypass this project's drain.
+  // An update drains the listed projects. A grant elsewhere must never let a start bypass it.
   const db: Pick<typeof database, "resolveScope" | "listProjects"> = {
     async resolveScope(caller, ref, sponsor) {
-      if (ref !== project) return { ok: false, error: "not_found" };
+      if (!projects.has(ref)) return { ok: false, error: "not_found" };
       return database.resolveScope(caller, ref, sponsor);
     },
     async listProjects(caller) {
-      return (await database.listProjects(caller)).filter((id) => id === project);
+      return (await database.listProjects(caller)).filter((id) => projects.has(id));
     },
   };
   // Only approvals and a program's own receipts go through this.

@@ -52,10 +52,10 @@ async function setup(t: TestContext, settings: (projectId: string) => Readonly<R
   const { instanceId, kind, actorId } = login.value.actor;
   const key = digest({ instanceId, kind, actorId }).slice(7);
   await project.asOwner("insert into public.principals values (decode($1,'hex'),1,1)", [key]);
-  const grant = (right: number) =>
-    project.asOwner("insert into public.project_grants values (decode($1,'hex'),$2,$3,1,1)", [
+  const grant = (right: number, target = project) =>
+    target.asOwner("insert into public.project_grants values (decode($1,'hex'),$2,$3,1,1)", [
       key,
-      project.projectId,
+      target.projectId,
       right,
     ]);
 
@@ -91,8 +91,8 @@ async function setup(t: TestContext, settings: (projectId: string) => Readonly<R
     });
     return createClient({ baseUrl: address, token: made.stdout.trim(), projectId: project.projectId });
   };
-  const owner = createClient({ baseUrl: address, token, projectId: project.projectId });
-  return { ...project, grant, factory, owner, asProgram, stop };
+  const ownerFor = (projectId: string) => createClient({ baseUrl: address, token, projectId });
+  return { ...project, grant, factory, owner: ownerFor(project.projectId), ownerFor, asProgram, stop };
 }
 
 /** Stores an item, as a start with a setup would. */
@@ -119,11 +119,25 @@ const seedItem = (context: Parameters<typeof submitIntake>[0], itemId: string) =
     () => ({ code: "invalid_request", recovery: { variant: "none" } }),
   );
 
-// Why: a second grant must not let a caller start work outside the project being drained.
-test("the API hides and refuses a granted project outside FACTORY_PROJECTS", async (t) => {
-  const { grant, owner, stop } = await setup(t, () => ({ FACTORY_PROJECTS: crypto.randomUUID() }));
+// Why: an update must drain each served project, and a grant elsewhere must never let a start escape the drain.
+test("the API serves only FACTORY_PROJECTS and drains each project separately", async (t) => {
+  const first = await openProject(t);
+  const second = await openProject(t);
+  const { grant, owner, ownerFor, factory, stop } = await setup(t, () => ({
+    FACTORY_PROJECTS: `${first.projectId}, ${second.projectId}`,
+  }));
+  await grant(1, first);
+  await grant(1, second);
   await grant(1);
-  assert.deepEqual((await owner.getCapabilities()).authorizedChoices, []);
+  assert.deepEqual((await owner.getCapabilities()).authorizedChoices, [first.projectId, second.projectId].sort());
+  const closed = await factory("--project", first.projectId, "admission", "drain");
+  assert.equal(closed.code, 0, closed.output);
+  assert.equal((await ownerFor(first.projectId).getAdmission()).draining, true);
+  assert.equal((await seedItem(await second.openAsClient(), "item-second")).disposition, "applied");
+  const other = await ownerFor(second.projectId).getAdmission();
+  assert.equal(other.draining, false);
+  assert.deepEqual(other.activeItemIds, ["item-second"]);
+
   const denied = (error: unknown) => error instanceof ApiError && error.problem.code === "access_denied";
   await assert.rejects(owner.getAdmission(), denied);
   const commandId = "elsewhere";

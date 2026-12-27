@@ -3125,7 +3125,7 @@
   },
   {
    "code": "admission_draining",
-   "text": "New starts are closed while the factory drains. Existing work continues. Try again when starts reopen. (admission_draining)"
+   "text": "New starts are closed while this project drains. Existing work continues. Try again when starts reopen. (admission_draining)"
   },
   {
    "code": "not_found",

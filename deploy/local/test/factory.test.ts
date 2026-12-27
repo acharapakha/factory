@@ -660,6 +660,7 @@ test("the runner gets no secret, every address is loopback and no port is used t
   const services: Record<string, { ports?: { published: string }[] }> = JSON.parse(config).services;
   const used = Object.values(services).flatMap(({ ports = [] }) => ports.map(({ published }) => published));
   const api = programs.find(({ name }) => name === "API")?.env ?? {};
+  assert.equal(api.FACTORY_PROJECTS, PROJECT);
   const board = programs.find(({ name }) => name === "board")?.env ?? {};
   const ports = [api.FACTORY_API_PORT, api.FACTORY_MCP_PORT, api.FACTORY_RUNNER_PORT, board.FACTORY_BOARD_PORT];
   assert.equal(new Set([...used, ...ports]).size, new Set(used).size + 4);
@@ -771,6 +772,7 @@ test("a healthy stack is left alone, and an unclear one is not taken for a stopp
     { stackRuns: true, token: "t", boardToken: "board-login" },
   );
   assert.equal(programs[0]?.name, "database migration");
+  assert.equal(programs.find(({ name }) => name === "API")?.env.FACTORY_PROJECTS, PROJECT);
 
   const services: Record<string, { healthcheck?: unknown }> = JSON.parse(config).services;
   const lines = Object.keys(services)
