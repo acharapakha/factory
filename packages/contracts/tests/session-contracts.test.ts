@@ -518,3 +518,58 @@ test("a missing journal must name the requested turn", async () => {
   const other = { ...missing, logicalTurn: { ...turn, logicalTurnSeq: 8 } };
   await assert.rejects(call("session.readJournal.v1", other)(input), { code: "contract_violation" });
 });
+
+test("delegation selectors bind to a distinct parent run and valid helper paths", () => {
+  const start = fixture("session/RunStart/role");
+  const helper = { variant: "helper", parentRunId: "parent-run", partIndex: 0 } as const;
+  const closing = { variant: "closing", parentRunId: "parent-run" } as const;
+  const alone = { variant: "alone", parentRunId: "parent-run" } as const;
+  for (const delegation of [helper, closing, alone]) {
+    assert.ok(validateContract("urn:factory:session:RunStart:1", { ...start, delegation }).ok);
+    assert.ok(validateContract("urn:factory:session:AssemblyRequest:1", { ...request, delegation }).ok);
+  }
+  assert.equal(
+    validateContract("urn:factory:session:RunStart:1", {
+      ...start,
+      delegation: { variant: "closing", parentRunId: start.runId },
+    }).ok,
+    false,
+  );
+  assert.equal(
+    validateContract("urn:factory:session:RunStart:1", {
+      ...start,
+      purpose: "released_question",
+      delegation: closing,
+    }).ok,
+    false,
+  );
+  assert.equal(
+    validateContract("urn:factory:session:AssemblyRequest:1", {
+      ...request,
+      delegation: { variant: "alone", parentRunId: (request.fence as { runId: string }).runId },
+    }).ok,
+    false,
+  );
+  const clone = { ...fixture("session/LaunchContent/clone"), writer: true };
+  assert.ok(
+    validateContract("urn:factory:session:LaunchContent:1", {
+      ...clone,
+      delegation: { ...helper, allowedPaths: ["packages/a/**"] },
+    }).ok,
+  );
+  assert.equal(
+    validateContract("urn:factory:session:LaunchContent:1", {
+      ...clone,
+      writer: undefined,
+      delegation: closing,
+    }).ok,
+    false,
+  );
+  assert.equal(
+    validateContract("urn:factory:session:LaunchContent:1", {
+      ...clone,
+      delegation: { ...helper, allowedPaths: ["../escape"] },
+    }).ok,
+    false,
+  );
+});

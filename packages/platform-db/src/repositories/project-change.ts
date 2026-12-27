@@ -8,8 +8,17 @@ import {
 } from "@acharapakha/factory-contracts";
 import type { Instant, ProjectId } from "@acharapakha/factory-contracts/kernel";
 import type { ProjectContext } from "../bindings.ts";
+import { lifecycle } from "../directory.ts";
 import { ProvisionError, StorageRefusal } from "../errors.ts";
-import { finishStep, insertChange, type OwnerLayer, type StoredSetup, storedSetup } from "../statements/projects.ts";
+import { blockers } from "../statements/archive.ts";
+import {
+  finishStep,
+  insertChange,
+  moveProject,
+  type OwnerLayer,
+  type StoredSetup,
+  storedSetup,
+} from "../statements/projects.ts";
 import { hasOpenItem } from "../statements/releases.ts";
 import { clock } from "../statements/step-up.ts";
 import type { Tx } from "../transaction.ts";
@@ -26,10 +35,11 @@ import {
   type SnapshotLayers,
 } from "./settings.ts";
 
-export type ProjectChangeRequest = CommandRequest & {
-  operationName: "add_protected_path";
-  payload: { path: string };
-};
+export type ProjectChangeRequest = CommandRequest &
+  (
+    | { operationName: "add_protected_path"; payload: { path: string } }
+    | { operationName: "archive"; payload: { variant: "archive" } }
+  );
 
 export interface ProjectChangeProof {
   readonly tag: "verified";
@@ -52,6 +62,7 @@ export type CheckProjectChange = (current: {
       machine?: SettingsLayerRevision;
       resolve(layers: SnapshotLayers): Pick<SettingsSnapshot, "values" | "provenance">;
     }
+  | { subjectDigest: string; subject: { lifecycle: "archived" } }
   | undefined;
 
 function pinned(ref: Ref | undefined, layer: SettingsLayerRevision) {
@@ -75,14 +86,19 @@ export function applyChange(
 ) {
   const { projectId } = ctx;
   if (
-    request.operationName !== "add_protected_path" ||
     request.target !== projectId ||
-    typeof request.payload?.path !== "string"
+    (!(request.operationName === "archive" && request.payload?.variant === "archive") &&
+      !(request.operationName === "add_protected_path" && typeof request.payload?.path === "string"))
   )
-    invalid("Invalid protected path request");
+    invalid("Invalid project change request");
   return disposeWithin(tx, ctx, request, async (_, key) => {
-    if (row.tag !== "active") throw new ProvisionError("not_available");
-    if ((await tx.query(hasOpenItem))[0]) throw new ProvisionError("ticket_open");
+    if (row.tag !== "active" && !(row.tag === "suspended" && request.operationName === "archive"))
+      throw new ProvisionError("not_available");
+    if (request.operationName === "archive") {
+      const pending = await tx.query(blockers);
+      if (pending.length)
+        throw new ProvisionError("archive_blocked", pending.map(({ kind, id }) => `${kind} ${id}`).join(", "));
+    } else if ((await tx.query(hasOpenItem))[0]) throw new ProvisionError("ticket_open");
     const [stored] = await tx.query(storedSetup);
     if (!stored?.snapshot || !stored.ownerLayer) throw new ProvisionError("incomplete");
     const { snapshot, ownerLayer } = stored;
@@ -118,9 +134,44 @@ export function applyChange(
       }),
     );
     if (!checked || checked.subjectDigest !== aggregateDigest) stale();
+    const at = new Date(now).toISOString();
+    const recordUse = async (before: number, after: number, oldSnapshot: string | null, newSnapshot: string | null) => {
+      const [used] = await tx.query(
+        insertChange,
+        projectId,
+        key,
+        principal.actor.actorId,
+        at,
+        request.operationName,
+        before,
+        after,
+        oldSnapshot,
+        newSnapshot,
+        challengeId,
+        aggregateDigest.slice(7),
+      );
+      if (!used) throw new StorageRefusal("challenge_closed");
+    };
+    if (request.operationName === "archive") {
+      if (!("lifecycle" in checked.subject) || checked.subject.lifecycle !== "archived") stale();
+      if (!(await tx.query(moveProject, projectId, lifecycle.archived))[0]) throw new ProvisionError("not_available");
+      await recordUse(row.version, row.version + 1, null, null);
+      return {
+        variant: "applied",
+        resultingRef: {
+          projectId,
+          kind: "project",
+          id: projectId,
+          revision: String(row.version + 1),
+          schemaId: "urn:factory:projects:ProjectLifecycleCommand:1",
+          labels: { untrusted: false, sensitive: false, uSources: [], sSources: [] },
+          provenanceRef: request.commandId,
+        },
+      };
+    }
+    if (!("resolve" in checked)) stale();
     if (checked.machine ? refs.length !== 3 || !pinned(refs[0], checked.machine) : refs.length !== 2) stale();
 
-    const at = new Date(now).toISOString();
     const paths = checked.subject.patch?.["policy.protected_paths"];
     const prior = layer.values["policy.protected_paths"] ?? [];
     if (!Array.isArray(paths) || !paths.includes(request.payload.path) || !prior.every((path) => paths.includes(path)))
@@ -152,21 +203,7 @@ export function applyChange(
       checked.resolve,
     );
     if (!(await tx.query(finishStep, null, JSON.stringify(next), null))[0]) throw new ProvisionError("incomplete");
-    const [used] = await tx.query(
-      insertChange,
-      projectId,
-      key,
-      principal.actor.actorId,
-      at,
-      request.operationName,
-      layer.revision,
-      revision,
-      snapshot.snapshotRef.id,
-      next.snapshotRef.id,
-      challengeId,
-      aggregateDigest.slice(7),
-    );
-    if (!used) throw new StorageRefusal("challenge_closed");
+    await recordUse(layer.revision, revision, snapshot.snapshotRef.id, next.snapshotRef.id);
     return { variant: "applied", resultingRef: next.snapshotRef };
   });
 }

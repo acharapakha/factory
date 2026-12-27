@@ -10,6 +10,7 @@ import { isDeepStrictEqual } from "node:util";
 import { checkRegister, type Register } from "../../apps/api/src/bindings/incident-case.ts";
 import { isProjectAdditions, type ProjectRequestHold, readHold } from "../../apps/api/src/bindings/project-requests.ts";
 import {
+  databaseEnv,
   fileProblem,
   folderProblem,
   liveLauncher,
@@ -24,6 +25,7 @@ import {
   stackState,
   writePrivate,
 } from "./factory.ts";
+import { directory as projectDirectory } from "./launch.ts";
 import { additionProblem, inspectionPhases, resumeCommand, verifiedStorage } from "./recovery.ts";
 
 const directory = (at: Places) => join(at.home, "maintenance");
@@ -438,7 +440,7 @@ export async function offline(home: Places, input: NodeJS.ProcessEnv, command: s
   using _offline = launcher ? undefined : onlyStart(at);
   const { blockers, servedProjects, waitForUpdate } = await import("./update.ts");
   const files = await projectFiles(at, env, !backup, !launcher);
-  const projects = servedProjects(env, files);
+  const projects = servedProjects(at, env, files);
   const stack = readStack(config);
   const idle = async () => {
     const found = await blockers(at, stack, projects);
@@ -505,7 +507,7 @@ async function inspectOffline(
 export async function incidentStack(
   home: Places,
   settings: NodeJS.ProcessEnv,
-  confirm?: (stack: ReturnType<typeof readStack>) => ChildProcess,
+  confirm?: (stack: ReturnType<typeof readStack>, states: Awaited<ReturnType<typeof projectDirectory>>) => ChildProcess,
 ) {
   const { at, env, config: managed } = selection(home, settings, "deploy/local", confirm ? "confirm" : "stop");
   const config = managed ?? docker(env, "compose", "config", "--format", "json");
@@ -543,7 +545,10 @@ export async function incidentStack(
   try {
     await wait(compose(resumeCommand(["postgres"]).slice(1), 330_000));
     verifiedStorage(at, config, env, "postgres");
-    await wait(confirm(readStack(config)));
+    const stack = readStack(config);
+    const states = await projectDirectory(databaseEnv(at, stack));
+    if (interrupted) throw new Refused("Incident confirmation failed.");
+    await wait(confirm(stack, states));
   } finally {
     clearTimeout(timer);
     try {

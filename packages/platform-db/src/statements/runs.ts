@@ -397,6 +397,17 @@ export const runResult = declare<[string], string>(
     return result;
   },
 );
+/** What a completed helper turn left behind: the digest of its scanned report in the file store. */
+export const runReport = declare<[string], C.Digest>(
+  "callback",
+  `select checkpoint->>'reportDigest' as report from public.turns
+ where run_id=$1 and checkpoint->'outcome'->>'turnOutcome'='result' and checkpoint->>'reportDigest' is not null
+ order by logical_turn_seq desc limit 1`,
+  ({ report }) => {
+    if (!C.validateDigest(report)) throw new Error("Invalid helper report");
+    return report;
+  },
+);
 export const endTokens = declare<[string], void>("callback", "select public.end_run_tokens($1)", () => {});
 export const adopt = declare<[string, number, number, string, string, Buffer | null], boolean>(
   "callback",

@@ -7,18 +7,19 @@ import {
   earlierLabels,
   lastReview,
   researchResult,
+  runStart,
   selectedRun,
   summary,
 } from "../statements/assemblies.ts";
 import { agentSeconds, waitingForSlot } from "../statements/capacity.ts";
 import { head, priorActivity } from "../statements/core.ts";
-import { stageFinal } from "../statements/delegations.ts";
+import { helperReports, stageFinal } from "../statements/delegations.ts";
 import { bodiesOfItems, read as effect } from "../statements/effects.ts";
 import { startedItems } from "../statements/intakes.ts";
 import * as items from "../statements/items.ts";
 import { missingWorkflows } from "../statements/lost-items.ts";
 import { continuation, remarks } from "../statements/remarks.ts";
-import { itemAttemptUsage, itemTurns, itemUsage, runResult } from "../statements/runs.ts";
+import { itemAttemptUsage, itemTurns, itemUsage, runReport, runResult } from "../statements/runs.ts";
 import { lastSnapshot, snapshotByRef } from "../statements/settings.ts";
 import * as ship from "../statements/ship.ts";
 import { spendAttempts, spendStarts } from "../statements/spend.ts";
@@ -57,6 +58,8 @@ export function reads(tx: Tx, projectId: string) {
       });
     },
     delegation: (runId: string) => delegation(tx, known(runId)),
+    helperReports: (itemId: string, traversalId: string, parentRunId: string) =>
+      tx.query(helperReports, known(itemId), known(traversalId), known(parentRunId)),
     stageFinal: async (itemId: string, traversalId: string) =>
       (await tx.query(stageFinal, known(itemId), known(traversalId)))[0] ?? null,
     traversalRuns: (itemId: string, traversalId: string) =>
@@ -66,6 +69,10 @@ export function reads(tx: Tx, projectId: string) {
       (await tx.query(items.earlierPass, known(itemId), known(assignmentId), known(traversalId)))[0] ?? null,
     /** The journal of the turn that gave the run's result. */
     runResult: async (runId: string) => (await tx.query(runResult, known(runId)))[0] ?? null,
+    /** The digest of a completed helper run's scanned report. */
+    runReport: async (runId: string) => (await tx.query(runReport, known(runId)))[0] ?? null,
+    /** The earlier-pass start commit pinned on a run's launch, if any. */
+    runStart: async (runId: string) => (await tx.query(runStart, known(runId)))[0] ?? null,
     continuation: async (runId: string) => (await tx.query(continuation, known(runId)))[0] ?? null,
     /** All owner evidence for the gate, including inputs already received by an earlier writer. */
     async ownerInput(itemId: string) {

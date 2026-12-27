@@ -278,6 +278,15 @@ export function installation(
   };
 }
 
+/** The projects that the last start set up. An archived one is not among them. */
+export function lastProjects(home: string): readonly string[] | undefined {
+  try {
+    return readRecord(join(home, "installation.json")).projectId.split(",");
+  } catch {
+    return undefined;
+  }
+}
+
 type Inventory = Extract<Awaited<ReturnType<ReturnType<typeof migrationPlan>["inventory"]>>, { state: string }>;
 type Project = Inventory["projects"][number];
 
@@ -386,15 +395,16 @@ async function compare(snapshot: Inventory, address: string, projectId: string) 
     waiting.push("Database inventory incomplete.");
     for (const unread of snapshot.unread) waiting.push(`${unread.projectId} database ${unread.reason}`);
   }
-  const requests = snapshot.projects.map(request);
+  const current = snapshot.projects.filter((p) => p.lifecycle !== "archived");
+  const requests = current.map(request);
   const configured = projectId.split(",").filter(Boolean);
   for (const id of configured)
-    if (snapshot.state === "complete" && !requests.some((r) => r.projectId === id))
+    if (snapshot.state === "complete" && !snapshot.projects.some((r) => r.projectId === id))
       blocked.push(`${id} is absent from the database`);
   const results = await inspectTemporal(address, requests, {
     limit: { deadline: Date.now() + 30_000, signal: AbortSignal.timeout(30_000) },
   }).catch(() => []);
-  for (const [index, project] of snapshot.projects.entries()) {
+  for (const [index, project] of current.entries()) {
     const routes = requests[index]?.routes ?? [];
     const { projectId: id, deliveries } = project;
     if (project.lifecycle === "provisioning") blocked.push(`${id} provisioning. ${finishAddition}`);

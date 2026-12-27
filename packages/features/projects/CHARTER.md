@@ -55,9 +55,11 @@ Setup stores explicit bindings in the project layer and configured profiles in t
 - A stored machine layer is part of the snapshot made here. Services get no copy of it, so later snapshots on that machine fail. Nothing writes a machine layer yet.
 - `repositoryPath(dataRoot, projectId, repoId)` names the bare copy of a repository.
 - Owner settings that change after setup don't reach the project in the first version: its services read the copy made by the last setup that finished.
-- A changed file takes an active project back into provisioning, so it never looks active with settings it doesn't have. While a ticket is open it is refused before anything is written. Once a ticket was started, the whole `configuration` and the profile ID are fixed. The copy of a repository that a ticket may have used is never replaced. Archiving or deleting a project is not supported.
+- A changed file takes an active project back into provisioning, so it never looks active with settings it doesn't have. While a ticket is open it is refused before anything is written. Once a ticket was started, the whole `configuration` and the profile ID are fixed. The copy of a repository that a ticket may have used is never replaced. An archived UUID cannot be used again.
 
 `confirmProjectChange(change, host)` checks both owner scopes and asks for a six-digit authenticator code for one protected path addition or permanent archive. It builds the terminal preview and challenge from the same subject, including the project, command, login, setup and pinned revisions. A successful answer spends the code. The caller must pass the verified state to `checkedProjectChange` with freshly read inputs and database time under the project lock. Only the returned subject may be applied.
+
+`archiveProject` replays the owner’s command before requesting proof. A new archive needs an active or suspended standard project with no outstanding work or live connector binding. It checks the confirmed version and snapshot again under lock and takes the permanent archive transition. Setup and history stay readable.
 
 ## State
 

@@ -22,6 +22,9 @@ import { setTimeout as delay } from "node:timers/promises";
 import { detection } from "../../../apps/api/src/bindings/incident-case.ts";
 import { type Program, supervise } from "../supervisor.ts";
 
+/** Only a script that hangs takes this long. A busy computer needs more than five seconds for some. */
+const SCRIPT_MS = 30_000;
+
 function stack(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), "stack-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -83,7 +86,7 @@ esac
   const render = (services: object, volumes: object = { db: { name: "blue_db" } }) =>
     put("config.json", JSON.stringify({ name: "blue", services, volumes }));
   render({ postgres: {} });
-  const run = (...args: string[]) => spawnSync(script, args, { env, encoding: "utf8", timeout: 5000 });
+  const run = (...args: string[]) => spawnSync(script, args, { env, encoding: "utf8", timeout: SCRIPT_MS });
   return { env, script, run, put, has, render };
 }
 
@@ -176,7 +179,7 @@ test("the smoke test only ever wipes projects it made itself", (t) => {
   for (const args of [[], ["--stack"]]) {
     const log = join(dir, `log${args.length}`);
     const env = { ...process.env, ...inherited, PATH: `${dir}:${process.env.PATH}`, LOG: log };
-    assert.notEqual(spawnSync(script, args, { env, timeout: 5000 }).status, 0);
+    assert.notEqual(spawnSync(script, args, { env, timeout: SCRIPT_MS }).status, 0);
     const targets = readFileSync(log, "utf8").trim().split("\n");
     for (const target of targets) assert.match(target, /^nats-test-[0-9a-f]{16}$/, args.join());
     assert.ok(existsSync(script), "the inherited runtime path was removed");
@@ -263,7 +266,7 @@ test("cancellation removes partial containers and keeps data", async (t) => {
   const { run, env, script, put, has } = stack(t);
   assert.equal(run("down").status, 0);
   put("block");
-  const child = spawn(script, ["up"], { env, timeout: 5000 });
+  const child = spawn(script, ["up"], { env, timeout: SCRIPT_MS });
   const closed = once(child, "close");
   while (!has("running") && child.exitCode === null && !child.signalCode) await delay(20);
   child.kill("SIGINT");
@@ -305,7 +308,18 @@ test("an undo command that never ends is killed, and the others still run", { ti
   assert.ok(existsSync(join(dir, "undone")));
   const started = pids();
   assert.equal(started.length, 2);
-  for (const pid of started) assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+  const gone = () => {
+    for (const pid of started) assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+  };
+  // What the killed command started is gone once its new parent has collected it.
+  for (let tries = 0; tries < 100; tries += 1)
+    try {
+      gone();
+      break;
+    } catch {
+      await delay(20);
+    }
+  gone();
 });
 
 test("a direct stack start also respects an open incident", (t) => {

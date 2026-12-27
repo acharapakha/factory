@@ -17,7 +17,9 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createInterface } from "node:readline";
 import { after, before, type TestContext, test } from "node:test";
+import { fsArtifactStore } from "@acharapakha/factory-connectors/artifacts-fs";
 import { deviceLogins } from "@acharapakha/factory-connectors/client-auth-file";
 import { fileSecretStore } from "@acharapakha/factory-connectors/secrets-file";
 import {
@@ -27,13 +29,14 @@ import {
   type EffectProposal,
   type ProjectId,
   type SettingsValues,
+  validateCommandId,
   validateContract,
   validateItemId,
   validateLaunchContent,
   validateProjectId,
   validateSessionAssembly,
 } from "@acharapakha/factory-contracts";
-import { digest, digestBytes } from "@acharapakha/factory-contracts/digest";
+import { approvalScopeDigest, digest, digestBytes, stepScopeDigest } from "@acharapakha/factory-contracts/digest";
 import { gatewayStore } from "@acharapakha/factory-features/gateway/api";
 import {
   machineDefaults,
@@ -165,9 +168,13 @@ const command = `
           : { namespace: async () => {} }),
   };
   try {
-    console.log(await projectCommand(args, process.env, outside));
+    if (args[0] === "launcher") {
+      const { runProject, places } = await import("../../deploy/local/factory.ts");
+      process.exitCode = await runProject(args.slice(1), places(process.env.HOME), process.env, undefined,
+        async () => [{ projectId: args[2], state: "registered", running: [] }]);
+    } else console.log(await projectCommand(args, process.env, outside));
   } catch (error) {
-    console.error(setupMessage(error));
+    console.error(args[0] === "launcher" ? error.message : setupMessage(error));
     process.exitCode = 1;
   }`;
 interface Conditions {
@@ -835,7 +842,7 @@ test("setup refuses other logins, closed identities, changed files and loosened 
     [projectId],
   );
   assert.match(await refused(), /never opens it again/);
-  assert.match((await start(["archive", projectId]).ended).output, /isn't supported yet/);
+  assert.match((await start(["archive", projectId]).ended).output, /factory.ts project archive.*factory stopped/);
 
   const foreign = project("foreign");
   await operator.query("insert into public.principals values (sha256('other'),1,1)");
@@ -2346,6 +2353,26 @@ test("settings history lists only this key's additions and links terminal snapsh
   }
 });
 
+function confirmation(secrets = mkdtempSync(join(root, "confirmation-"))) {
+  const env = { FACTORY_SECRETS_ROOT: secrets };
+  for (const dir of ["postgres", "stepup"]) mkdirSync(join(secrets, dir), { mode: 0o700 });
+  const seed = randomBytes(20);
+  const record = { version: 1, seedHex: seed.toString("hex"), recoveryHashes: ["b".repeat(64)] };
+  assert.ok(process.env.FACTORY_MIGRATOR_PASSWORD);
+  writeFileSync(join(secrets, "postgres/factory_app"), password, { mode: 0o600 });
+  writeFileSync(join(secrets, "postgres/factory_migrator"), process.env.FACTORY_MIGRATOR_PASSWORD, { mode: 0o600 });
+  writeFileSync(join(secrets, "stepup/owner"), JSON.stringify(record), { mode: 0o600 });
+  let last = 0;
+  const code = () => {
+    const counter = Buffer.alloc(8);
+    last = Math.max(last + 1, Math.floor(Date.now() / 30000));
+    counter.writeBigUInt64BE(BigInt(last));
+    const mac = createHmac("sha1", seed).update(counter).digest();
+    return String((mac.readUInt32BE(mac.readUInt8(19) & 15) & 0x7fffffff) % 1000000).padStart(6, "0");
+  };
+  return { env, record, code };
+}
+
 // A terminal addition has to survive the same setup file, including its generated denies and file-only protections.
 test("settings add confirms one new path and recovers its receipt after restart", async (t) => {
   const { projectId, file, write, run } = project("addition");
@@ -2359,15 +2386,7 @@ test("settings add confirms one new path and recovers its receipt after restart"
   assert.ok(before?.snapshot);
   const path = "tools/new/**";
   const args = ["settings", "add", projectId, protectedPaths, path];
-  const secrets = mkdtempSync(join(root, "confirmation-"));
-  const env = { FACTORY_SECRETS_ROOT: secrets };
-  for (const dir of ["postgres", "stepup"]) mkdirSync(join(secrets, dir), { mode: 0o700 });
-  const seed = randomBytes(20);
-  const record = { version: 1, seedHex: seed.toString("hex"), recoveryHashes: ["b".repeat(64)] };
-  assert.ok(process.env.FACTORY_MIGRATOR_PASSWORD);
-  writeFileSync(join(secrets, "postgres/factory_app"), password, { mode: 0o600 });
-  writeFileSync(join(secrets, "postgres/factory_migrator"), process.env.FACTORY_MIGRATOR_PASSWORD, { mode: 0o600 });
-  writeFileSync(join(secrets, "stepup/owner"), JSON.stringify(record), { mode: 0o600 });
+  const { env, record, code } = confirmation();
   const attempt = (words: string[], extra?: Record<string, string>) =>
     start(words, { env: { ...env, ...extra } }).ended;
   const refused = async (words: string[], why: RegExp, extra?: Record<string, string>) => {
@@ -2379,11 +2398,7 @@ test("settings add confirms one new path and recovers its receipt after restart"
   await refused(args, /cannot be reconstructed/, { FACTORY_SANDBOX_IMAGE: "other" });
 
   const { child, ended } = start(args, { env, terminal: true });
-  const counter = Buffer.alloc(8);
-  counter.writeBigUInt64BE(BigInt(Math.floor(Date.now() / 30000)));
-  const mac = createHmac("sha1", seed).update(counter).digest();
-  const code = String((mac.readUInt32BE(mac.readUInt8(19) & 15) & 0x7fffffff) % 1000000).padStart(6, "0");
-  child.stdin.end(`${code}\n`);
+  child.stdin.end(`${code()}\n`);
   const { ok, output } = await ended;
   assert.ok(ok, output);
   assert.ok(!output.includes(record.seedHex));
@@ -2439,6 +2454,254 @@ test("settings add confirms one new path and recovers its receipt after restart"
   assert.ok(replay.ok, replay.output);
   assert.deepEqual(JSON.parse(replay.output), receipt);
   assert.deepEqual(await rows(projectId), saved);
+});
+
+// A denied change still has a diff. The owner must be able to read those bytes after restarting with no workers.
+async function rejectedChange(projectId: ProjectId) {
+  const change = Buffer.from("diff --git a/file b/file\n-old\n+new\n");
+  const files = fsArtifactStore({ root: join(data, "artifacts") });
+  assert.ok((await files.put(projectId, change)).ok);
+  const labels = { sensitive: false, untrusted: true, sSources: [], uSources: ["ticket"] };
+  const ref = {
+    projectId,
+    id: "change",
+    kind: "diff",
+    schemaId: "urn:factory:common:Ref:1",
+    labels,
+    provenanceRef: "ticket",
+  };
+  const operationKey = "ship";
+  const bundle = { operationKey, labels, items: [{ variant: "diff", ref, digest: digestBytes(change) }] };
+  const evidenceDigest = digest(bundle);
+  const step = {
+    operationKey,
+    stepId: "push",
+    action: "git_push",
+    targetRef: { system: "git", object: "org/repo" },
+    audience: digest("readers"),
+    finalRepresentationDigest: digest("push"),
+    evidenceDigest,
+    artifactRevision: "1".repeat(40),
+    conditions: [],
+    maximumInvocations: 1 as const,
+  };
+  const approval = {
+    approvalId: "rejected",
+    kind: "gate" as const,
+    actorRef: services.worker,
+    approverEligibilityRef: "owner",
+    policyRevision: "policy",
+    riskTier: "T3" as const,
+    evidenceRefs: [ref.id],
+    evidenceDigest,
+    steps: [{ ...step, stepScopeDigest: stepScopeDigest(step) }],
+  };
+  const scope = { ...approval, scopeDigest: approvalScopeDigest(approval) };
+  await within(
+    projectId,
+    `insert into public.items_projection values
+    ('${projectId}','finished','ticket_with_review','closed',0,'{"variant":"stable"}','manifest','[]',1,'origin'),
+    ('${projectId}','refused','ticket_with_review','failed',0,'{"variant":"stable"}','manifest','[]',1,'origin');
+    insert into public.approvals(project_id,approval_id,item_id,scope,binding_digest,state,bundle,opened_at,changed_at)
+    values ('${projectId}','rejected','refused','${JSON.stringify(scope)}','${digest("plan")}','denied','${JSON.stringify(bundle)}',1,2)`,
+  );
+}
+
+/** What the launcher needs to archive with the factory stopped. The owner gets a new authenticator each time. */
+async function archiving(t: TestContext, projectId: ProjectId) {
+  const secrets = join(root, "secrets");
+  rmSync(secrets, { recursive: true, force: true });
+  mkdirSync(secrets, { mode: 0o700 });
+  const { code, env: credentials } = confirmation(secrets);
+  const env = { ...credentials, HOME: root, PATH: `${root}:${process.env.PATH}`, FACTORY_PORT: "31570" };
+  writeFileSync(
+    join(root, "docker"),
+    `#!/bin/sh
+[ "$1" = ps ] && exit 0
+echo '{"services":{"postgres":{"environment":{"POSTGRES_DB":"factory"},"ports":[{"published":${process.env.POSTGRES_PORT}}]},"temporal":{"ports":[{"published":7233}]},"postgres-bootstrap":{"environment":{}}}}'
+`,
+    { mode: 0o700 },
+  );
+  // An earlier test's authenticator had another seed.
+  await within(
+    "00000000-0000-4000-8000-000000000000",
+    `delete from public.step_up_store where owner_id=(
+    select principal_id from public.project_grants where target_project_id='${projectId}' and grant_kind=1)`,
+  );
+  /** Runs until it asks for the code. */
+  const review = async (args: string[]) => {
+    const run = start(args, { env, terminal: true });
+    t.after(() => run.child.kill());
+    const prompting = new Promise<void>((resolve) =>
+      run.child.stdout.on("data", (text) => {
+        if (String(text).includes("Authenticator code")) resolve();
+      }),
+    );
+    await Promise.race([prompting, run.ended.then(({ output }) => assert.fail(output))]);
+    return run;
+  };
+  return { secrets, credentials, env, code, review };
+}
+
+// Why: both commands change the same state, and an archive can't be taken back.
+test("a stop during the review of an archive wins, and a stopped project is archived for good", async (t) => {
+  const { projectId, run } = project("archive-stopped");
+  await run();
+  const { credentials, code, review } = await archiving(t, projectId);
+  const folder = mkdtempSync(join(root, "control-"));
+  const bootId = crypto.randomUUID();
+  const login = await deviceLogins(logins, fileSecretStore).clientAuth(token).authenticate();
+  assert.ok(login.ok);
+  const { instanceId } = login.value.actor;
+  const control = async (variant: "suspend" | "resume") => {
+    const [row] = (await operator.query("select version from public.projects where id=$1", [projectId])).rows;
+    const file = join(folder, `${projectId}.control.json`);
+    const input = { projectId, bootId, instanceId, channel: "cli", commandId: variant, variant };
+    writeFileSync(file, JSON.stringify({ ...input, expectedRevision: String(row?.version) }), { mode: 0o600 });
+    const env = { ...credentials, FACTORY_BOOT_ID: bootId, FACTORY_PROJECTS: projectId };
+    return start(["control", file], { env }).ended;
+  };
+  const archive = ["launcher", "archive", projectId];
+  const overtaken = await review(archive);
+  const stop = await control("suspend");
+  assert.ok(stop.ok, stop.output);
+  overtaken.child.stdin.end(`${code()}\n`);
+  assert.match((await overtaken.ended).output, /project changed\. Review the archive again/);
+  assert.equal(await lifecycle(projectId), 3);
+
+  const next = await review(archive);
+  next.child.stdin.end(`${code()}\n`);
+  const { ok, output } = await next.ended;
+  assert.ok(ok, output);
+  assert.equal(await lifecycle(projectId), 4);
+  assert.match((await control("resume")).output, /archived/);
+  assert.equal(await lifecycle(projectId), 4);
+});
+
+test("permanent archive rechecks work after confirmation, replays offline and keeps the rejected diff readable", async (t) => {
+  const { projectId, run, refused } = project("archive");
+  await run();
+  await rejectedChange(projectId);
+  const { secrets, credentials, env, code, review } = await archiving(t, projectId);
+  const args = ["launcher", "archive", projectId, "--command-id", "archive-one"];
+  const attempt = () => start(args, { env }).ended;
+  await operator.query("update public.projects set version=7 where id=$1", [projectId]);
+  // A crashed launcher can leave a worker behind after releasing its lock.
+  writeFileSync(join(root, "ps"), "#!/bin/sh\necho today\n", { mode: 0o700 });
+  writeFileSync(join(root, "running.json"), JSON.stringify([{ name: "worker", pid: process.pid, since: "today" }]));
+  assert.match((await attempt()).output, /earlier start still runs/);
+  writeFileSync(join(root, "running.json"), "[]");
+  const first = await review(args);
+  try {
+    assert.match((await attempt()).output, /Another start/);
+    await within(projectId, `update public.approvals set state='approved'`);
+  } finally {
+    first.child.stdin.end(`${code()}\n`);
+  }
+  assert.match((await first.ended).output, /approval rejected/);
+  const waiting = (await attempt()).output;
+  assert.match(waiting, /approval rejected/);
+  assert.doesNotMatch(waiting, /settled yet/);
+  // Waiting may not help with this one, so the refusal has to say it.
+  await within(
+    projectId,
+    `insert into public.run_fences values ('${projectId}','ended',2,null,'attempt','stop',false,'{"tag":"stopped","runId":"ended"}',2);
+     insert into public.runs values ('${projectId}','ended','finished','stage','assignment','provider',null);
+     insert into public.attempts values ('${projectId}','ended',1,'attempt');
+     insert into public.turns values ('${projectId}','assignment',1,'ended',1,'attempt','[]',true)`,
+  );
+  assert.match((await attempt()).output, /turn ended\..*can't be settled yet/);
+  await within(
+    projectId,
+    "delete from public.turns; delete from public.attempts; delete from public.runs; delete from public.run_fences",
+  );
+  assert.equal(await lifecycle(projectId), 2);
+  await within(projectId, "update public.approvals set state='denied'");
+  const next = start(args, { env, terminal: true });
+  next.child.stdin.end(`${code()}\n`);
+  const { ok, output } = await next.ended;
+  assert.ok(ok, output);
+  assert.match(output, /permanently.*\nProject version 7 → 8\nCommand archive-one/);
+  const receipt = JSON.parse(output.slice(output.indexOf("{")));
+  assert.equal(receipt.disposition, "applied");
+  assert.equal(receipt.resultingRef.revision, "8");
+  assert.equal(await lifecycle(projectId), 4);
+  await operator.query(`set app.project_id='${projectId}'`);
+  assert.deepEqual(
+    (await operator.query("select operation,old_revision::int,new_revision::int from public.project_changes")).rows,
+    [{ operation: "archive", old_revision: 7, new_revision: 8 }],
+  );
+  await operator.query("reset app.project_id");
+  const replay = await attempt();
+  assert.ok(replay.ok, replay.output);
+  assert.deepEqual(JSON.parse(replay.output), receipt);
+  assert.match(await refused(), /archived/);
+  // Its services can still open it for its history. A worker left behind must not publish its build again.
+  const worker = spawnSync(process.execPath, ["../worker/src/main.ts"], {
+    cwd: new URL("../", import.meta.url),
+    encoding: "utf8",
+    timeout: 30_000,
+    env: {
+      ...environment(),
+      ...credentials,
+      PGDATABASE: "factory",
+      FACTORY_PROJECTS: projectId,
+      FACTORY_SCANNER: "/unused",
+      FACTORY_APPROVAL_CODE: "false",
+    },
+  });
+  assert.equal(worker.status, 1);
+  assert.match(worker.stderr, /is not active/);
+
+  mkdirSync(join(secrets, "runner"), { mode: 0o700 });
+  writeFileSync(join(secrets, "runner/key"), "synthetic-runner-key", { mode: 0o600 });
+  const scanner = execFileSync(
+    process.execPath,
+    [new URL("../../../packages/platform/scan/scripts/fetch-gitleaks.ts", import.meta.url).pathname],
+    { encoding: "utf8" },
+  ).trim();
+  const server = spawn(process.execPath, ["src/main.ts"], {
+    cwd: new URL("../", import.meta.url),
+    env: {
+      ...environment(),
+      ...credentials,
+      FACTORY_API_PORT: "0",
+      FACTORY_SCANNER: scanner,
+      FACTORY_ARCHIVED_PROJECTS: projectId,
+    },
+    stdio: ["ignore", "pipe", "inherit"],
+  });
+  const closed = once(server, "close");
+  t.after(async () => {
+    server.kill();
+    await closed;
+  });
+  const [line] = await Promise.race([once(createInterface({ input: server.stdout }), "line"), closed]);
+  const address = /^Listening on (http:\S+)$/.exec(String(line))?.[1];
+  assert.ok(address, String(line));
+  const { ApiError, createClient } = await import("@acharapakha/factory-contracts/sdk");
+  const history = createClient({ baseUrl: address, token, projectId });
+  assert.equal((await history.getAdmission()).draining, true);
+  const commandId = "reopen";
+  assert.ok(validateCommandId(commandId));
+  await assert.rejects(
+    history.drainAdmission({
+      commandId,
+      schemaId: "urn:factory:intake:DrainAdmission:1",
+      payload: { draining: false },
+    }),
+    (error) => error instanceof ApiError && error.problem.code === "access_denied",
+  );
+  const { operations } = await history.getProjectCapabilities();
+  assert.ok(operations.includes("GetAdmission") && !operations.includes("DrainAdmission"));
+  const result = spawnSync(process.execPath, ["../cli/src/main.ts", "--project", projectId, "diff", "rejected"], {
+    cwd: new URL("../", import.meta.url),
+    encoding: "utf8",
+    timeout: 15000,
+    env: { FACTORY_API_URL: address, FACTORY_TOKEN: token, FACTORY_STATE_DIR: root, PATH: process.env.PATH },
+  });
+  assert.equal(result.status, 0, result.stderr + result.stdout);
+  assert.match(result.stdout, /^\+new$/m);
 });
 
 async function find(first: string, linearTeam = "Docs", conditions?: Conditions) {

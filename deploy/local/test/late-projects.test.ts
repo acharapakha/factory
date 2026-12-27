@@ -710,7 +710,7 @@ suite("projects that are asked for later", { concurrency: 4 }, () => {
     put("slow-setup", "");
     const up = await launch();
     const request = await ask();
-    await until(() => lines("setups").length === 1, up.text);
+    await until(() => lines("setup-pid").length === 1, up.text);
     assert.deepEqual(readiness().additions, { open: true });
     await up.stop();
     assert.match(up.text(), /\nThe factory is stopped\./);
@@ -885,7 +885,9 @@ suite("projects that are asked for later", { concurrency: 4 }, () => {
     // Only the owner knows whether somebody still finishes it.
     putJson("rows", [...first, { projectId: other, lifecycle: "provisioning" }]);
     await (await ask()).to("refused", up.text);
-    assert.ok(up.text().includes(`run: node deploy/local/factory.ts project abandon ${other}`), up.text());
+    // The answer and the output come by two ways, so the line may follow a moment later.
+    const wayOut = `run: node deploy/local/factory.ts project abandon ${other}`;
+    await until(() => up.text().includes(wayOut), up.text);
     putJson("rows", [
       ...first,
       { projectId: other, lifecycle: "provisioning_failed", unused: true, claims: claims(2) },

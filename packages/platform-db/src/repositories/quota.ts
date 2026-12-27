@@ -12,7 +12,7 @@ export async function readQuotaAccount(ctx: ProjectContext, query: C.QuotaQuery)
   return repository(ctx).run(async (tx) => (await tx.query(sql.read, provider, providerAccountRef))[0]);
 }
 
-async function lock(tx: Tx, project: string, query: C.QuotaQuery) {
+export async function lockQuotaAccount(tx: Tx, project: string, query: C.QuotaQuery) {
   if (!C.validateQuotaQuery(query)) invalid("Invalid quota query");
   const { provider, providerAccountRef } = query;
   const [existing] = await tx.query(sql.lock, provider, providerAccountRef);
@@ -57,7 +57,7 @@ async function observe(
   const input = structuredClone(value);
   if (!C.validateContract("urn:factory:usage:QuotaObservation:1", input).ok) invalid("Invalid quota observation");
   const { provider, providerAccountRef, observedAt } = input;
-  const account = await lock(tx, project, { provider, providerAccountRef });
+  const account = await lockQuotaAccount(tx, project, { provider, providerAccountRef });
   await checkTime(tx, observedAt);
   const currentRevision = account.revision;
   if (input.variant === "unavailable" || !input.windows.length) {
@@ -104,7 +104,7 @@ export const recordQuotaActivity = recordActivityWith(
       decide: (current: sql.QuotaAccount) => sql.QuotaRetry | undefined,
     ) {
       if (cause !== "limit" && cause !== "outage") invalid("Invalid quota retry cause");
-      const account = await lock(tx, project, query);
+      const account = await lockQuotaAccount(tx, project, query);
       const next = decide(structuredClone(account));
       if (next === undefined) return account.revision;
       const { observedAt, retryAt, consecutiveFailures } = next;

@@ -54,6 +54,7 @@ export function recoveryHome(t: TestContext) {
   for (const name of [
     "factory.ts",
     "board.ts",
+    "check.ts",
     "recovery.ts",
     "supervisor.ts",
     "maintenance.ts",
@@ -103,6 +104,10 @@ export function recoveryHome(t: TestContext) {
     `
     import { readFileSync, existsSync, renameSync, appendFileSync } from "node:fs";
     appendFileSync("calls", (process.argv[2] ?? "migrate") + "\\n");
+    if (process.argv[2] === "directory") {
+      readFileSync(process.env.FACTORY_SECRETS_ROOT + "/postgres/factory_migrator");
+      console.log(readFileSync("inventory", "utf8"));
+    }
     if (process.argv[2] === "inventory") {
       console.log(readFileSync("inventory", "utf8"));
       if (existsSync("next")) renameSync("next", "inventory");

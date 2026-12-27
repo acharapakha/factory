@@ -313,6 +313,7 @@ interface Checkpoint {
   /** What a review answered. It has to be about the change that its run was started for. */
   review?: C.ReviewAnswer;
   research?: { result: C.ResearchBrief | C.ResearchReport | C.BugTriage | C.BugTest; resultDigest: C.Digest };
+  report?: { digest: C.Digest; size: number };
   labels: C.Labels;
   publication?: {
     pipelineId: string;
@@ -337,6 +338,7 @@ function validate(command: C.TurnCommit, data: Checkpoint) {
           "summary",
           "review",
           "research",
+          "report",
           "labels",
           "publication",
           "entries",
@@ -379,6 +381,16 @@ function validate(command: C.TurnCommit, data: Checkpoint) {
     )
       invalid("Invalid research result");
   }
+  if (
+    data.report &&
+    (data.review ||
+      data.research ||
+      c.turnOutcome !== "result" ||
+      !C.validateDigest(data.report.digest) ||
+      !Number.isSafeInteger(data.report.size) ||
+      data.report.size < 0)
+  )
+    invalid("Invalid helper report");
   const outcome: C.CommittedTurn = {
     logicalTurn: command.logicalTurn,
     checkpointId: command.checkpointId,
@@ -479,19 +491,21 @@ async function checkpoint(
     invalid("Invalid membership");
   if (evidenceIds.length && (await tx.query(sql.evidence, evidenceIds))[0] !== evidenceIds.length)
     invalid("Missing evidence");
-  const own = data.research
-    ? channel.joinLabels(data.labels, {
-        untrusted: true,
-        uSources: [checkpointId],
-        sensitive: false,
-        sSources: [],
-      })
-    : data.labels;
+  const own =
+    data.research || data.report
+      ? channel.joinLabels(data.labels, {
+          untrusted: true,
+          uSources: [checkpointId],
+          sensitive: false,
+          sSources: [],
+        })
+      : data.labels;
   const labels = await joinedLabels(tx, fence.runId, own, channel.joinLabels);
   const delegation = slots.find((s) => s.tool === "delegate")?.request.requestIdentity;
   const messages = command.stagedRequestIds.filter((id) => !equal(id, delegation));
   let delegationHead: Head | undefined;
   let summaryDigest: C.Digest | null = null;
+  let reportContext: { itemId: C.ItemId; traversalId: string } | undefined;
   if (data.completion.turnOutcome === "result") {
     // Use the launch that produced the result even when another attempt adopted the seal.
     const [launch] = await tx.query(launchOf, ...execution(data.completion.fence));
@@ -524,6 +538,14 @@ async function checkpoint(
       delegationHead = data.summary
         ? { headRevision: data.summary.headRevision, journalId: data.completion.journalRef }
         : (continueFrom ?? start ?? { headRevision: baseRevision });
+    }
+    if (outcome.turnOutcome === "result" && (launch?.delegation?.variant === "helper") !== Boolean(data.report))
+      invalid("Helper report must match a helper launch");
+    if (outcome.turnOutcome === "result" && data.report) {
+      const [assembly] = await tx.query(assemblyOf, ...execution(data.completion.fence));
+      if (!assembly || !(await tx.query(currentTraversal, assembly.request.itemId, assembly.request.traversalId))[0])
+        stale("STALE_TRAVERSAL");
+      reportContext = { itemId: assembly.request.itemId, traversalId: assembly.request.traversalId };
     }
     if (data.review && (!launch || !verifyReviewAnswer(launch, data.review)))
       invalid("The answer is not about the reviewed change");
@@ -589,6 +611,7 @@ async function checkpoint(
         summaryDigest,
         delegationHead,
         resultDigest: data.research?.resultDigest,
+        reportDigest: reportContext ? data.report?.digest : undefined,
         coversThrough,
       }),
     );
@@ -612,7 +635,7 @@ async function checkpoint(
     for (const d of deliveries)
       await tx.query(sql.deliver, t.projectId, d.deliveryId, d.messageId, d.recipientAssignmentId, JSON.stringify(d));
   }
-  return { disposition, replay: false };
+  return { disposition, replay: false, reportContext };
 }
 
 const activity = recordActivityWith((tx, _project, afterPositions) => ({
@@ -664,7 +687,7 @@ export async function commitTurn(
   const hash = digest(identity.input);
   let checked = false;
   const stored = await activity(ctx, identity, async ({ area, labelCursor }) => {
-    const { disposition, replay } = await area.checkpoint(command, data, outcome, hash, channel);
+    const { disposition, replay, reportContext } = await area.checkpoint(command, data, outcome, hash, channel);
     checked = true;
     const intents: Intent[] = disposition.postedMessageIds.map((eventId) => ({
       kind: "wake",
@@ -698,6 +721,35 @@ export async function commitTurn(
           sourceObjectId: brief.traversalId,
           sourceRevision: brief.sourceRevision,
           producer: { instanceId: repository(ctx).actor.instanceId, kind: "run", actorId: brief.runId },
+          parentRefs: [],
+          observedAt: committedAt,
+          labels,
+        },
+      });
+    }
+    if (data.report && !replay && reportContext) {
+      const { checkpointId, labels, committedAt } = disposition;
+      const aggregate = { kind: "item", id: reportContext.itemId };
+      artifacts.push({
+        artifactId: checkpointId,
+        digest: data.report.digest,
+        storageRef: data.report.digest,
+        mediaKind: "helper_report",
+        size: data.report.size,
+        contexts: [
+          { kind: "run", id: command.fence.runId },
+          { kind: "assignment", id: command.logicalTurn.assignmentId },
+          aggregate,
+        ],
+        aggregate,
+        labels,
+        inputs: [],
+        labelCursor: cursor,
+        provenance: {
+          provenanceId: checkpointId,
+          sourceKind: "helper_report",
+          sourceObjectId: reportContext.traversalId,
+          producer: { instanceId: repository(ctx).actor.instanceId, kind: "run", actorId: command.fence.runId },
           parentRefs: [],
           observedAt: committedAt,
           labels,
