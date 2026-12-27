@@ -1592,13 +1592,18 @@ test("two named projects admit tickets together and resume without inheriting le
 
 // Why: one gate covers the installation. A project left out must keep it closed, or the owner would never learn of it.
 test("an update closes the served projects before the API and reopens them only when all can serve", async (t) => {
-  const { start, put, projectFile } = recoveryHome(t);
+  const { start, put, projectFile, env } = recoveryHome(t);
   projectFile(2);
   const projects = `${PROJECT},${id(2)}`;
+  // Reopening beside an archived project reads the stack's settings again. They can come from the caller's variables.
+  Object.assign(env, { POSTGRES_PORT: "25432", FACTORY_TOKEN: "caller" });
   const gate = (name: string) =>
     `import { appendFileSync } from "node:fs"; appendFileSync("calls", "${name} " + process.env.FACTORY_PROJECTS + "\\n");`;
   put("deploy/local/close.ts", gate("close"));
-  put("deploy/local/update.ts", gate("reopen"));
+  put(
+    "deploy/local/update.ts",
+    `${gate("reopen")} if (process.env.POSTGRES_PORT !== "25432" || process.env.FACTORY_TOKEN === "caller") process.exit(1);`,
+  );
   put(
     "apps/runner/src/main.ts",
     `console.log("Runner ready for " + process.env.FACTORY_PROJECTS + " on host local-29560"); setInterval(() => {}, 1000);`,

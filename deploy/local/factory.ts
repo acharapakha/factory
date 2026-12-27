@@ -278,9 +278,9 @@ function programs(
       command: [node, "deploy/local/update.ts", "abort"],
       cwd,
       env: {
-        ...forDocker(env),
+        // It reads the stack's settings again, so it needs every variable that they came from.
+        ...forStack(env),
         ...gate(projects),
-        ...pick(env, ["FACTORY_PORT", "COMPOSE_FILE", "COMPOSE_PROJECT_NAME"]),
       },
     }),
     migration: {
