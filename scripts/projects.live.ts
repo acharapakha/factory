@@ -1,14 +1,14 @@
 // A chat asks for a second project while the factory runs: no file is edited, and nothing is started again.
 // Run with node --test scripts/projects.live.ts after building sandbox-base:local. It needs Docker and python3. The
 // request takes the real way: a chat's login, the agents' tool, the API, the queue, the lookup and the setup. Only
-// Claude, GitHub and Linear are stand-ins, where the factory calls them. PROJECTS_PART picks one of the two tests.
+// Claude, GitHub and Linear are stand-ins, where the factory calls them. PROJECTS_PART picks one of the three tests.
 
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { createInterface } from "node:readline";
 import { type TestContext, test } from "node:test";
 import { setTimeout } from "node:timers/promises";
@@ -69,14 +69,15 @@ async function machine(t: TestContext) {
   const tickets = [
     { ...ticket, identifier: "EX-1", teamId: "team-1" },
     { ...ticket, identifier: "DOC-1", teamId: "team-2" },
+    { ...ticket, identifier: "DOC-2", teamId: "team-2" },
   ];
   writeFileSync(join(outside, "tickets.json"), JSON.stringify(tickets));
 
   const said: string[] = [];
   /** The real start command. Gives the running factory, or what it wants the owner to do first. */
-  async function start() {
+  async function start(...options: string[]) {
     const mark = said.length;
-    const child = spawn(process.execPath, ["scripts/first-ticket-program.ts", "up"], {
+    const child = spawn(process.execPath, ["scripts/first-ticket-program.ts", "up", ...options], {
       cwd: repository,
       env: { ...env, FIRST_TICKET_OUTSIDE: outside },
       stdio: ["ignore", "pipe", "pipe"],
@@ -118,7 +119,7 @@ async function machine(t: TestContext) {
     mkdirSync(home);
     return ownersTerminal(home, env.FACTORY_PORT, token, said);
   };
-  return { at, env, outside, said, start, tool, terminal, owner, chat, secret: steps.secret };
+  return { user, at, env, outside, said, node, start, tool, terminal, owner, chat, secret: steps.secret };
 }
 type Machine = Awaited<ReturnType<typeof machine>>;
 type Tool = Awaited<ReturnType<Machine["tool"]>>;
@@ -151,6 +152,48 @@ const programs = ({ at }: Machine): ReadonlyMap<string, number> =>
   new Map(
     JSON.parse(readFileSync(at.running, "utf8")).map(({ name, pid }: { name: string; pid: number }) => [name, pid]),
   );
+
+/** The owner approves each ticket with a code, and it is merged. All of them wait for the owner at the same time. */
+async function deliver(
+  t: TestContext,
+  { terminal: terminalOf, owner, said, secret }: Machine,
+  tickets: readonly { project: string; item: string }[],
+  before?: (project: string, request: string) => Promise<void>,
+) {
+  const terminal = terminalOf(owner, "owner-terminal");
+  const status = async (project: string, item: string) => {
+    // When one of two waits has failed, the other must not go on.
+    t.signal.throwIfAborted();
+    const { code, text } = await terminal(["--project", project, "status", item, "--json"]);
+    assert.doesNotMatch(text, /"status":"(failed|cancelled)"/, last(said));
+    return code === 0 ? text : "";
+  };
+  const waiting = (project: string, item: string) =>
+    until(
+      `the approval request of ${item}`,
+      400_000,
+      async () => /"waitingApprovals":\["([^"]+)"/.exec(await status(project, item))?.[1],
+    );
+  const requests = await Promise.all(tickets.map(({ project, item }) => waiting(project, item)));
+  let used = "";
+  for (const [index, { project }] of tickets.entries()) {
+    const request = requests[index] ?? "";
+    await before?.(project, request);
+    // One code opens one approval.
+    used = await until("the next code", 60_000, () => (codeOf(secret) === used ? undefined : codeOf(secret)));
+    const approved = await terminal(["--project", project, "approve", request], used);
+    assert.equal(approved.code, 0, approved.text);
+  }
+  await Promise.all(
+    tickets.map(({ project, item }) =>
+      until(
+        `the merge of ${item}`,
+        600_000,
+        async () => /"status":"closed"/.test(await status(project, item)) || undefined,
+      ),
+    ),
+  );
+}
 
 // Why: the owner's wish is one sentence in a chat. Each part of the way is tested alone. Only this shows that a project
 // comes to work without an edited file or a restart, and that the project beside it doesn't notice.
@@ -214,47 +257,16 @@ test(
     assert.match(hidden.message, /^The repository octo\/site already belongs to another project\.$/);
     assert.doesNotMatch(JSON.stringify([hidden, (await tool.call("projects")).json]), /private-plans/);
 
-    const terminal = home.terminal(home.owner, "owner-terminal");
-    const chat = home.terminal(home.chat, "chat-terminal");
-    const status = async (project: string, item: string) => {
-      // When one of two waits has failed, the other must not go on.
-      t.signal.throwIfAborted();
-      const { code, text } = await terminal(["--project", project, "status", item, "--json"]);
-      assert.doesNotMatch(text, /"status":"(failed|cancelled)"/, last(said));
-      return code === 0 ? text : "";
-    };
-    const waiting = (project: string, item: string) =>
-      until(
-        `the approval request of ${item}`,
-        400_000,
-        async () => /"waitingApprovals":\["([^"]+)"/.exec(await status(project, item))?.[1],
-      );
     const both = [
       { project: first, item: firstItem, folder: outside },
       { project: second, item: secondItem, folder: join(outside, docs.name) },
     ];
-    // Both wait for the owner at the same time, so neither had to end for the other to begin.
-    const requests = await Promise.all(both.map(({ project, item }) => waiting(project, item)));
-    let used = "";
-    for (const [index, { project }] of both.entries()) {
-      const request = requests[index] ?? "";
+    const chat = home.terminal(home.chat, "chat-terminal");
+    await deliver(t, home, both, async (project, request) => {
       // The login that added the project decides nothing in it.
       const refused = await chat(["--project", project, "approve", request], codeOf(secret));
       assert.notEqual(refused.code, 0, refused.text);
-      // One code opens one approval.
-      used = await until("the next code", 60_000, () => (codeOf(secret) === used ? undefined : codeOf(secret)));
-      const approved = await terminal(["--project", project, "approve", request], used);
-      assert.equal(approved.code, 0, approved.text);
-    }
-    await Promise.all(
-      both.map(({ project, item }) =>
-        until(
-          `the merge of ${item}`,
-          600_000,
-          async () => /"status":"closed"/.test(await status(project, item)) || undefined,
-        ),
-      ),
-    );
+    });
     for (const { folder } of both) {
       const { stdout } = await run("git", ["-C", join(folder, "repository.git"), "show", "main:greeting.txt"]);
       assert.equal(stdout, "Hello, world\n");
@@ -358,4 +370,144 @@ test("a request goes on after the launcher dies in each of its steps", only("cra
   });
   factory.child.kill("SIGINT");
   assert.deepEqual(await factory.closed, [0, null], last(said));
+});
+
+/** The whole installation in two files: the database's volume and the home. The factory has no command for it. */
+async function savedCopy({ user, at, env }: Machine) {
+  const compose = { cwd: inRepository("deploy/local"), env };
+  const { stdout } = await run("docker", ["compose", "config", "--format", "json"], compose);
+  const { name, services, volumes } = JSON.parse(stdout);
+  const volume: string = volumes["postgres-data"].name;
+  const inVolume = (command: string) =>
+    run("docker", [
+      ...["run", "--rm", "--network", "none", "--user", "0", "--entrypoint", "sh"],
+      ...["--volume", `${volume}:/volume`, "--volume", `${user}:/user`, "--tmpfs", "/var/lib/postgresql"],
+      ...[services.postgres.image, "-c", command],
+    ]);
+  const home = join(user, "home.tar");
+  await inVolume("tar -cf /user/database.tar -C /volume .");
+  await run("tar", ["-cf", home, "-C", user, basename(at.home)]);
+  return {
+    /** What a new disk leaves: no home and no volume. */
+    async lose() {
+      await run(inRepository("deploy/local/stack.sh"), ["reset"], { env, cwd: repository, maxBuffer: 1e8 });
+      rmSync(at.home, { recursive: true, force: true });
+    },
+    async restore() {
+      assert.ok(!existsSync(at.home));
+      await run("tar", ["-xpf", home, "-C", user]);
+      const labels = [`com.docker.compose.project=${name}`, "com.docker.compose.volume=postgres-data"];
+      await run("docker", ["volume", "create", ...labels.flatMap((label) => ["--label", label]), volume]);
+      await inVolume("tar -xpf /user/database.tar -C /volume");
+    },
+  };
+}
+
+// Why: the files of an added project and of its request were written by the factory, not by the owner. A backup, an
+// update or its end that forgets one of them loses the project, or leaves the factory closed for new ones.
+test("an added project outlives a restored backup, an ended update and an update", only("update"), async (t) => {
+  const home = await machine(t);
+  const { at, said, env } = home;
+  let factory = await home.start();
+  assert.ok(factory.runs, last(said));
+  const [first = ""] = /^projectId: (.*)$/m.exec(readFileSync(join(at.home, "project.yaml"), "utf8"))?.slice(1) ?? [];
+  const tool = await home.tool();
+  t.after(() => tool.close());
+  const asked = await tool.call("project_add", { repository: "octo/docs", team: "Documents" });
+  assert.equal(asked.isError, false, JSON.stringify(asked.json));
+  const second = await isReady(tool, home);
+  const tickets = [
+    { project: first, item: await startTicket(tool, "EX-1", first) },
+    { project: second, item: await startTicket(tool, "DOC-1", second) },
+  ];
+  await deliver(t, home, tickets);
+
+  const requests = join(at.home, "project-requests");
+  const hold = join(requests, "hold.json");
+  /** What the factory wrote for the added project. */
+  const written = () => [
+    readFileSync(join(at.home, "projects/docs.yaml"), "utf8"),
+    ...readdirSync(requests)
+      .filter((name) => /\.(request|state)\.json$/.test(name))
+      .sort()
+      .map((name) => `${name} ${readFileSync(join(requests, name), "utf8")}`),
+  ];
+  const before = written();
+  assert.equal(before.length, 3);
+  const update = (action: string) =>
+    home.node(["deploy/local/update.ts", action], action === "stopped" ? {} : { FACTORY_TOKEN: home.owner });
+  const stack = (action: string) =>
+    run(inRepository("deploy/local/stack.sh"), [action], { env, cwd: repository, maxBuffer: 1e8 });
+
+  /** From the drain to the moment when the new version would be installed. */
+  async function stopForUpdate() {
+    await update("drain");
+    assert.deepEqual(JSON.parse(readFileSync(hold, "utf8")).projects.toSorted(), [first, second].toSorted());
+    const { json } = await tool.call("projects");
+    assert.equal(json.acceptsProjects, false, JSON.stringify(json));
+    factory.child.kill("SIGINT");
+    assert.deepEqual(await factory.closed, [0, null], last(said));
+    await stack("up");
+    await update("stopped");
+    await stack("down");
+  }
+  /** Both are served as before, and what is in them can be read. */
+  async function bothServed() {
+    const { json } = await tool.call("projects");
+    const rows: { projectId: string; name: string; state: string }[] = json.projects;
+    assert.deepEqual(
+      rows.map(({ projectId, name, state }) => `${projectId} ${name} ${state}`).sort(),
+      [`${first} factory ready`, `${second} docs ready`].sort(),
+    );
+    for (const { project, item } of tickets) {
+      const { json: status } = await tool.call("status", { item, project });
+      assert.equal(status.status, "closed", JSON.stringify(status));
+    }
+    assert.deepEqual(written(), before);
+    return json;
+  }
+  async function open() {
+    assert.ok(!existsSync(hold), "the hold was left behind");
+    assert.equal((await bothServed()).acceptsProjects, true);
+  }
+
+  // The backup of an update is taken here, so it holds the closed admission, too.
+  await stopForUpdate();
+  const copy = await savedCopy(home);
+  await copy.lose();
+  await copy.restore();
+  factory = await home.start();
+  assert.ok(factory.runs, last(said));
+  assert.equal((await bothServed()).acceptsProjects, false);
+  assert.match(factory.lines().join("\n"), /The update is not finished, so no project can be added\./);
+  const { json: read } = await tool.call("ticket", { ticket: "DOC-2", project: second });
+  const early = await tool.call("start", { ticket: "DOC-2", project: second, digest: read.digest });
+  assert.match(JSON.stringify(early.json), /admission_draining/);
+  assert.match(await update("abort"), /Admission is open\./);
+  await until("the open queue", 10_000, async () => (await tool.call("projects")).json.acceptsProjects || undefined);
+  await open();
+
+  await stopForUpdate();
+  factory = await home.start("--after-update");
+  assert.ok(factory.runs, last(said));
+  assert.match(factory.lines().join("\n"), /Admission is open\./);
+  await until("the open queue", 10_000, async () => (await tool.call("projects")).json.acceptsProjects || undefined);
+  await open();
+  const again = await tool.call("project_add", { repository: "octo/docs", team: "Documents", name: "other" });
+  assert.match(again.json.message, /already belongs to the project docs\./);
+
+  // The added project takes work again. The first change is merged, so Claude needs another one to make.
+  const control = join(home.user, "control.json");
+  const acts = JSON.parse(readFileSync(control, "utf8"));
+  acts.work = { ...acts.work, old_text: "Hello, world", new_text: "Hello, moon", message: "Say hello to the moon" };
+  writeFileSync(control, JSON.stringify(acts));
+  const item = await startTicket(tool, "DOC-2", second);
+  await until("the approval request", 400_000, async () => {
+    const { json: status } = await tool.call("status", { item, project: second });
+    assert.doesNotMatch(String(status.status), /failed|cancelled/, last(said));
+    return status.waitingApprovals?.length ? true : undefined;
+  });
+  factory.child.kill("SIGINT");
+  assert.deepEqual(await factory.closed, [0, null], last(said));
+  assert.ok(![home.owner, home.chat].some((login) => said.join("\n").includes(login)), "a program printed a login");
 });

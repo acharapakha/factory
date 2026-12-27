@@ -1,6 +1,6 @@
 // The factory's own programs with a stand-in for GitHub and one for the ticket tracker. The live runs of the whole
 // factory start them in place of the real entries. Everything else is what the owner runs.
-//   node scripts/first-ticket-program.ts setup <project file> | find <request> <first file> <project ID> | api | worker | up
+//   node scripts/first-ticket-program.ts setup <project file> | find <request> <first file> <project ID> | api | worker | up [--after-update]
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -175,37 +175,43 @@ try {
         };
       },
     });
-  else if (name === "up")
+  else if (name === "up") {
+    assert.ok(args.length === 0 || (args.length === 1 && args[0] === "--after-update"), "Unknown arguments of up");
     // The whole start as the owner runs it. Only GitHub and Linear are not real, and the build can be another one.
-    await up(places(), process.env, (program) => {
-      const entries: Record<string, string[]> = {
-        "project setup": ["setup", ...program.command.slice(4)],
-        "project find": ["find", ...program.command.slice(4)],
-        API: ["api"],
-        worker: ["worker"],
-      };
-      // These reach nothing but the factory's own database and services.
-      const own = [
-        ...["local stack", "database migration", "project inventory", "project abandon"],
-        ...["close admission", "reopen admission", "board", "proxy", "runner"],
-      ];
-      // biome-ignore lint/suspicious/noUndeclaredEnvVars: The live proof sets this for its child process.
-      const build = process.env.FIRST_TICKET_BUILD;
-      const other = build && "FACTORY_WORKFLOW_BUILD" in program.env ? { FACTORY_WORKFLOW_BUILD: build } : {};
-      // With more than one project the name ends with the project's ID.
-      const kind = program.name.replace(/ [0-9a-f-]{36}$/, "");
-      const args = entries[kind];
-      // A new program of the launcher must not reach the real GitHub or Linear from here unnoticed.
-      assert.ok(args || own.includes(kind), `no stand-in is decided for ${program.name}`);
-      return args === undefined
-        ? program
-        : {
-            ...program,
-            command: [process.execPath, import.meta.filename, ...args],
-            env: { ...program.env, ...other, FIRST_TICKET_OUTSIDE: outside },
-          };
-    });
-  else throw new Error("Unknown program");
+    await up(
+      places(),
+      process.env,
+      (program) => {
+        const entries: Record<string, string[]> = {
+          "project setup": ["setup", ...program.command.slice(4)],
+          "project find": ["find", ...program.command.slice(4)],
+          API: ["api"],
+          worker: ["worker"],
+        };
+        // These reach nothing but the factory's own database and services.
+        const own = [
+          ...["local stack", "database migration", "project inventory", "project abandon"],
+          ...["close admission", "reopen admission", "board", "proxy", "runner"],
+        ];
+        // biome-ignore lint/suspicious/noUndeclaredEnvVars: The live proof sets this for its child process.
+        const build = process.env.FIRST_TICKET_BUILD;
+        const other = build && "FACTORY_WORKFLOW_BUILD" in program.env ? { FACTORY_WORKFLOW_BUILD: build } : {};
+        // With more than one project the name ends with the project's ID.
+        const kind = program.name.replace(/ [0-9a-f-]{36}$/, "");
+        const args = entries[kind];
+        // A new program of the launcher must not reach the real GitHub or Linear from here unnoticed.
+        assert.ok(args || own.includes(kind), `no stand-in is decided for ${program.name}`);
+        return args === undefined
+          ? program
+          : {
+              ...program,
+              command: [process.execPath, import.meta.filename, ...args],
+              env: { ...program.env, ...other, FIRST_TICKET_OUTSIDE: outside },
+            };
+      },
+      args.length ? "after-update" : "start",
+    );
+  } else throw new Error("Unknown program");
 } catch (error) {
   console.error(name === "setup" ? setupMessage(error) : error);
   process.exit(error instanceof OtherBuild ? 75 : 1);
