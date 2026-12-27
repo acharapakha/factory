@@ -7,6 +7,8 @@ import { id, key, scoped } from "./scoped.ts";
 const promotion = { message_id: id, respondent_id: id, revision: id, opened_at: "instant", wait_until: "instant" };
 const resolution = { answer_id: id, option_id: id, cancel_reason: id, proof_ref: id };
 const nullable = [...Object.keys(promotion), ...Object.keys(resolution)];
+const update = [...nullable, "open"];
+const select = key("ask_id", "run_id", ...Object.keys(turnFields), "publication_slot", ...update);
 
 export const talk: Expansion = {
   tables: {
@@ -25,6 +27,7 @@ export const talk: Expansion = {
       ["ask_id"],
       {
         nullable,
+        rights: [{ feature: "messaging", select, insert: [...select, "proposal"], update }],
         unique: [{ columns: turnKey }, { columns: key("answer_id") }],
         indexes: [{ columns: key("run_id"), unique: true, where: { column: "open", equals: true } }],
         references: {
@@ -49,7 +52,6 @@ export const talk: Expansion = {
           "(open = ((message_id IS NOT NULL) AND (answer_id IS NULL) AND (proof_ref IS NULL)))",
         ],
       },
-      [...nullable, "open"],
     ),
   },
 };

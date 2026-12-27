@@ -20,6 +20,12 @@ export async function thread(tx: Tx, itemId: string, actorId: string) {
       throw new Error("Missing answer");
   }
   const entries = [...owner, ...posted].sort((a, b) => a.sequence - b.sequence);
+  let previous = 0;
+  for (const entry of entries) {
+    if (entry.sequence <= previous || entry.sequence > reviewedThrough)
+      throw new Error("Invalid conversation sequence");
+    previous = entry.sequence;
+  }
   return { entries, reviewedThrough, revision: String(reviewedThrough) };
 }
 

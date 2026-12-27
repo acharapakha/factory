@@ -6899,6 +6899,9 @@ test("conversation hides staging and reserves room for an answer while the quest
   const { project, writer, read, post, owner, empty, text, options } = await question(t);
   const { context, asOwner } = project;
   const { runId, itemId } = writer;
+  const app = await login("factory_app");
+  t.after(() => app.end());
+  await assert.rejects(app.query("select proposal from public.asks"), { code: "42501" });
   assert.throws(() => session.readConversation(context, itemId), /Owner login required/);
   const other = await conversation(t);
   assert.deepEqual(await other.read(), empty);
@@ -6930,6 +6933,14 @@ test("conversation hides staging and reserves room for an answer while the quest
   assert.equal((await read())?.entries[0]?.state, "cancelled");
   assert.equal((await session.writerTalk(owner, itemId))?.entries.length, 1);
 });
+
+for (const sequence of [0, 2, 3])
+  test(`conversation rejects question sequence ${sequence} with a remark at 2`, async (t) => {
+    const { project, read, post } = await question(t);
+    assert.equal((await post(1)).disposition, "applied");
+    await project.asOwner("update public.messages set body=jsonb_set(body,'{sequence}',$1::jsonb)", [sequence]);
+    await assert.rejects(read(), /Invalid conversation sequence/);
+  });
 
 // A selection is its own citation. The label stays with the question and is never attributed to the owner.
 test("conversation links the selected option and supplies the gate only the owner's evidence", async (t) => {
