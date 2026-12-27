@@ -15,6 +15,21 @@ export function principal(id: string): ClientPrincipal {
   };
 }
 
+/** What `login create <device> --chats` makes of this owner. */
+export function chatOf(owner: ClientPrincipal): ClientPrincipal {
+  const { instanceId, actorId } = owner.actor;
+  return {
+    kind: "client",
+    actor: { kind: "client", instanceId, actorId: `chat-of-${actorId}`, onBehalfOf: actorId, via: "my-chats" },
+    principalScopeId: `chat-of-${actorId}`,
+    sessionId: "chat-session",
+    accountId: owner.accountId,
+    clientId: `chat-of-${actorId}`,
+    origin: "chat",
+    verifiedOwnerChannel: false,
+  };
+}
+
 export function sessions() {
   type Login = { readonly actorId: string; readonly expiresAt: number; readonly revoked?: boolean };
   const logins = new Map<string, Login>([

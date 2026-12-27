@@ -214,7 +214,7 @@ For a capped start, the workflow calls `session.meterTurn.v1` after presentation
 
 ### Project spend
 
-`./api` exports `projectSpend(context)` for the HTTP binding after it opens the project for its owner. It reads starts and attempts in one snapshot and returns the usage domain's estimates, gaps and limit assessments.
+`./api` exports `projectSpend(context)` for the HTTP binding after it opens the project for its owner or a chat of theirs. It reads starts and attempts in one snapshot and returns the usage domain's estimates, gaps and limit assessments.
 
 ### Answers for the host
 

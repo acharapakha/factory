@@ -1,0 +1,249 @@
+// The projects of the installation, and the owner's way to ask for one more. The launcher carries a request out.
+import { readdirSync } from "node:fs";
+import { join } from "node:path";
+import {
+  type ActorRef,
+  type ClientPrincipal,
+  type InstanceProjects,
+  type ProjectId,
+  type RequestProjectInput,
+  type RequestProjectResult,
+  validateRequestProjectInput,
+} from "@acharapakha/factory-contracts";
+import { isChat } from "./chat-login.ts";
+import { type Binding, type CheckCommand, OperationProblem } from "./http.ts";
+import {
+  nameOf,
+  type ProjectRequest,
+  type ProjectRequestProblem,
+  type ProjectRequestState,
+  privateFolder,
+  readHold,
+  readRequest,
+  readState,
+  requestKey,
+  requestPaths,
+  store,
+} from "./project-requests.ts";
+import type { ProjectReadiness, Publication } from "./readiness.ts";
+
+const MAX_UNFINISHED = 10;
+const requestFile = /^([0-9a-f]{64})\.request\.json$/;
+
+type Row = InstanceProjects["projects"][number];
+type Closed = NonNullable<InstanceProjects["closedBecause"]>;
+/** Without a state the launcher hasn't taken the request, or what it wrote can't be read. Both count as `checking`. */
+type Entry = { readonly request: ProjectRequest; readonly state: ProjectRequestState | undefined };
+
+const unavailable = () => new OperationProblem("POLICY_STORE_UNAVAILABLE");
+const nothing: Publication = { served: [], ready: [], names: {}, additions: undefined };
+
+function entryAt(folder: string, key: string): Entry | undefined {
+  const paths = requestPaths(folder, key);
+  const request = readRequest(paths.request);
+  if (!request) return undefined;
+  try {
+    return { request, state: readState(paths.state) };
+  } catch {
+    // The launcher's log names the file.
+    return { request, state: undefined };
+  }
+}
+
+/** Every request in the folder, oldest first. The launcher reports a file that is no valid request and ignores it too. */
+function entriesIn(folder: string): Entry[] {
+  let files: string[];
+  try {
+    // In a folder that others can write to, no request can be read. That must not look like none.
+    privateFolder(folder);
+    files = readdirSync(folder);
+  } catch {
+    throw unavailable();
+  }
+  const entries = files.flatMap((file) => {
+    const key = requestFile.exec(file)?.[1];
+    if (!key) return [];
+    try {
+      return entryAt(folder, key) ?? [];
+    } catch {
+      return [];
+    }
+  });
+  return entries.sort((a, b) => Date.parse(a.request.since) - Date.parse(b.request.since));
+}
+
+const unfinished = ({ state }: Entry) => !state || !["ready", "down", "refused"].includes(state.state);
+
+/** Whether a project runs is the launcher's latest word. The request only says how far its addition has come. */
+function stateOf({ state }: Entry, { served, ready }: Publication) {
+  if (!state || state.state === "refused") return state?.state ?? "checking";
+  if (ready.includes(state.projectId)) return "ready";
+  // A project is served shortly before its request says that it starts.
+  if ((state.state === "checking" || state.state === "setting_up") && served.includes(state.projectId))
+    return "starting";
+  return state.state === "ready" ? "down" : state.state;
+}
+
+/**
+ * Every served project and every request once, joined by the project's ID: clients refuse a list that names an ID twice.
+ * The newest request that isn't refused keeps the ID. An older one with the same ID counts as unread.
+ */
+function joined(
+  entries: readonly Entry[],
+  served: readonly ProjectId[],
+): { id?: ProjectId; entry?: Entry | undefined }[] {
+  const holders = new Map<ProjectId, Entry>();
+  for (const entry of entries)
+    if (entry.state && entry.state.state !== "refused") holders.set(entry.state.projectId, entry);
+  const others = entries.flatMap((entry) => {
+    const { request, state } = entry;
+    if (!state || state.state === "refused") return [{ entry }];
+    if (holders.get(state.projectId) !== entry) return [{ entry: { request, state: undefined } }];
+    return served.includes(state.projectId) ? [] : [{ entry }];
+  });
+  return [...served.map((id) => ({ id, entry: holders.get(id) })), ...others];
+}
+
+const problemOf = ({ matches, ...problem }: ProjectRequestProblem): NonNullable<Row["problem"]> => ({
+  ...problem,
+  ...(matches && { matches: [...matches] }),
+});
+
+export function instanceProjects({
+  owner,
+  readiness,
+  folder,
+  ownsInstance,
+  listProjects,
+}: {
+  /** Asked each time, because the first login can come after the start. */
+  readonly owner: () => Promise<ActorRef | undefined>;
+  readonly readiness: Pick<ProjectReadiness, "publication" | "launcherGone">;
+  /** Where the launcher looks for requests. Without it nobody carries one out. */
+  readonly folder: string | undefined;
+  readonly ownsInstance: (who: ActorRef | ClientPrincipal) => Promise<boolean>;
+  /** The served projects this caller can open. */
+  readonly listProjects: (caller: ClientPrincipal) => Promise<readonly ProjectId[]>;
+}): readonly Binding[] {
+  /** The owner in person, or a chat of theirs. A chat can't open the installation, so its owner must own it. */
+  async function mayAsk(caller: ClientPrincipal) {
+    if (!isChat(caller)) return caller.verifiedOwnerChannel && (await ownsInstance(caller));
+    const { onBehalfOf, instanceId } = caller.actor;
+    const person = await owner();
+    if (!person || onBehalfOf !== person.actorId || instanceId !== person.instanceId) return false;
+    return ownsInstance(person);
+  }
+
+  function closedBecause(publication: Publication | undefined): Closed | undefined {
+    if (!folder || readiness.launcherGone()) return "launcher_gone";
+    try {
+      // The launcher publishes a hold a moment after the update or backup has written it.
+      if (readHold(join(folder, "hold.json"))) return "maintenance";
+    } catch {
+      return "maintenance";
+    }
+    // A launcher that doesn't publish this field carries out no requests.
+    const additions = publication?.additions ?? { open: false, because: "restart_needed" };
+    return additions.open ? undefined : additions.because;
+  }
+
+  function answer(entry: Entry): RequestProjectResult {
+    const { requestId, name, since } = entry.request;
+    const state = stateOf(entry, readiness.publication() ?? nothing);
+    return { requestId, name, state, since: entry.state?.since ?? since };
+  }
+
+  async function keep(
+    folder: string,
+    caller: ClientPrincipal,
+    input: RequestProjectInput,
+    name: string,
+    checkLogin: CheckCommand | undefined,
+  ) {
+    const { requestId, repository, linearTeam } = input;
+    const identity = { instanceId: caller.actor.instanceId, principalScopeId: caller.principalScopeId, requestId };
+    // The login may have ended while the request was checked or stood in line.
+    await checkLogin?.();
+    const known = entryAt(folder, requestKey(identity));
+    if (known) {
+      const { request } = known;
+      if (request.repository !== repository || request.linearTeam !== linearTeam || request.name !== name)
+        throw new OperationProblem("IDEMPOTENCY_CONFLICT");
+      return answer(known);
+    }
+    if (closedBecause(readiness.publication())) throw unavailable();
+    if (entriesIn(folder).filter(unfinished).length >= MAX_UNFINISHED) throw unavailable();
+    const since = new Date().toISOString();
+    const { status, request } = await store(folder, { ...identity, repository, linearTeam, name, since });
+    if (status === "conflict") throw new OperationProblem("IDEMPOTENCY_CONFLICT");
+    return answer({ request, state: undefined });
+  }
+
+  /** One at a time, so that requests that come at once can't pass the limit together. */
+  let last: Promise<unknown> = Promise.resolve();
+  const request: Binding[1] = async (caller, input, _params, _stepUp, check, _cleanResult, checkLogin) => {
+    if (!(await mayAsk(caller))) return undefined;
+    await check?.();
+    if (!validateRequestProjectInput(input)) throw new OperationProblem("invalid_request");
+    const name = input.name ?? nameOf(input.repository);
+    if (!name) throw new OperationProblem("invalid_request");
+    if (!folder) throw unavailable();
+    const next = last.then(() => keep(folder, caller, input, name, checkLogin));
+    last = next.catch(() => {});
+    return next.catch((error: unknown) => {
+      // What the file system says can name a private path.
+      throw error instanceof OperationProblem ? error : unavailable();
+    });
+  };
+
+  function rowOf(caller: ClientPrincipal, entry: Entry, publication: Publication): Row {
+    const { request, state } = entry;
+    const current = stateOf(entry, publication);
+    const { found, problem } = state ?? {};
+    return {
+      name: request.name,
+      repository: request.repository,
+      linearTeam: request.linearTeam,
+      ...(request.principalScopeId === caller.principalScopeId && { requestId: request.requestId }),
+      // A later request may take over the ID of a refused one.
+      ...(state && current !== "refused" && { projectId: state.projectId }),
+      state: current,
+      ...(state?.state === current && { since: state.since }),
+      ...(found && { found: { ...found, allowedHosts: [], skippedPaths: [...found.skippedPaths] } }),
+      ...(problem && state?.state === current && { problem: problemOf(problem) }),
+    };
+  }
+
+  const list: Binding[1] = async (caller): Promise<InstanceProjects | undefined> => {
+    if (!(await mayAsk(caller))) return undefined;
+    const publication = readiness.publication();
+    // Asked second, so that a project served in between isn't taken for one the caller can't open.
+    const visible = await listProjects(caller);
+    const because = closedBecause(publication);
+    // Without the launcher's word nothing is known to run. Only a launcher that is gone explains that by itself.
+    if (!publication && because !== "launcher_gone") throw unavailable();
+    const current = publication ?? nothing;
+    const entries = folder
+      ? entriesIn(folder).filter(({ request }) => request.instanceId === caller.actor.instanceId)
+      : [];
+    // The chats act for the owner, who therefore sees what each of them asked for. A chat sees only its own requests.
+    const shown = ({ request }: Entry) => !isChat(caller) || request.principalScopeId === caller.principalScopeId;
+    const projects = joined(entries, current.served).flatMap(({ id, entry }): Row[] => {
+      const asked = entry && shown(entry) ? rowOf(caller, entry, current) : undefined;
+      if (id === undefined) return asked ? [asked] : [];
+      if (!visible.includes(id)) return [];
+      const state = entry ? stateOf(entry, current) : current.ready.includes(id) ? "ready" : "down";
+      return [{ ...asked, name: current.names[id] ?? `project-${id}`, projectId: id, state }];
+    });
+    return {
+      acceptsProjects: because === undefined,
+      ...(because && { closedBecause: because }),
+      projects,
+    };
+  };
+
+  return [
+    ["RequestProject", request],
+    ["ListInstanceProjects", list],
+  ];
+}
