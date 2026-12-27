@@ -66,18 +66,16 @@ async function api(
       sent.push(body);
       if (sent.length <= lose) return response.destroy();
       if (repeat)
-        return response
-          .writeHead(503, { "content-type": "application/problem+json" })
-          .end(
-            JSON.stringify({
-              type: `urn:factory:problem:${repeat}`,
-              title: "Refused",
-              status: 503,
-              code: repeat,
-              retryable: true,
-              correlationId: EARLIER,
-            }),
-          );
+        return response.writeHead(503, { "content-type": "application/problem+json" }).end(
+          JSON.stringify({
+            type: `urn:factory:problem:${repeat}`,
+            title: "Refused",
+            status: 503,
+            code: repeat,
+            retryable: true,
+            correlationId: EARLIER,
+          }),
+        );
       return answer({ requestId: body.requestId, name: "docs", state: stored, since }, 202);
     }
     const last = sent.at(-1);

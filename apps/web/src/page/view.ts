@@ -1,23 +1,19 @@
 // What a card says. Pure, so that the words can be read and tested without a browser.
+
+import {
+  agentTask,
+  isMerged,
+  lateStart,
+  type State,
+  statusSentence,
+  stoppedNext,
+} from "@acharapakha/factory-contracts/words";
 import type { Board, OpenApproval } from "../reads.ts";
 import { commandFor } from "./commands.ts";
-import words from "./generated/en.json" with { type: "json" };
-import { agentTask, isMerged, lateStart, statusSentence } from "./status-sentence.ts";
+
+export { looks, type State } from "@acharapakha/factory-contracts/words";
 
 type Row = Board["items"][number];
-
-export type State = "stuck" | "needs_you" | "waiting" | "working" | "unknown" | "delivered" | "failed" | "cancelled";
-/** Each state has a word and a shape, so that nobody has to tell colours apart. */
-export const looks: Readonly<Record<State, { readonly word: string; readonly mark: string }>> = {
-  stuck: { word: "Stuck", mark: "▲" },
-  needs_you: { word: "Needs you", mark: "◆" },
-  waiting: { word: "Waiting", mark: "◷" },
-  working: { word: "Working", mark: "●" },
-  unknown: { word: "State unknown", mark: "?" },
-  delivered: { word: "Delivered", mark: "✓" },
-  failed: { word: "Failed", mark: "×" },
-  cancelled: { word: "Cancelled", mark: "–" },
-};
 
 /** `end`: all that can be done about it today is to end the item. `resume`: the stopped run can also go on. */
 export type Way = "end" | "resume" | "workflow_missing";
@@ -138,7 +134,7 @@ function cardOf(row: Row, now: number, openApprovals: number | null, on: "list" 
   else if (state === "needs_you" && status.status === "running" && wait === "resume" && way !== "resume") {
     // The full run list can include a stopped run omitted from the tasks on this page.
     says = "The agent's run was stopped. It doesn't go on by itself.";
-    next = words.status.next.stopped;
+    next = stoppedNext;
     way = "resume";
   } else if (sentence.action === "end" && on !== "item") {
     note = "It can't be answered here or in the terminal yet.";

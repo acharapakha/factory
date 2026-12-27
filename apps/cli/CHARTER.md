@@ -2,7 +2,7 @@
 kind: app
 name: cli
 purpose: "The factory command: a registry of verbs with safe terminal output."
-imports: [contracts/sdk, contracts/operations]
+imports: [contracts/sdk, contracts/operations, contracts/words]
 external:
   - { name: "@modelcontextprotocol/server", verdict: direct, reason: "MCP over standard input and output" }
   - { name: "@modelcontextprotocol/client", verdict: direct, dev: true, reason: "drives the tool server in its test" }
@@ -16,7 +16,7 @@ Purpose: The factory command: a registry of verbs with safe terminal output.
 
 ## Boundary
 
-The command-line client. It owns startup, command registration, terminal input and output and exit codes. It may import the generated client, `contracts/sdk`, and the HTTP operation metadata, `contracts/operations`. Its other imports are Node built-ins and declared packages.
+The command-line client. It owns startup, command registration, terminal input and output and exit codes, never business rules or server state. Of the workspace it may import only the generated client (`contracts/sdk`), the HTTP operation metadata (`contracts/operations`) and shared text (`contracts/words`). It can also use Node built-ins and declared packages.
 
 A token is never read from the command line. Text reaches the terminal only through the registry, which escapes control codes.
 

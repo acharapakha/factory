@@ -1,6 +1,7 @@
 // What an agent has to know to work with the factory. The command prints it, and the tool server sends its rules.
+
+import { PROGRAM } from "@acharapakha/factory-contracts/words";
 import type { Verb } from "./index.ts";
-import { PROGRAM } from "./program.ts";
 
 export const INTRO =
   "The factory takes a ticket of a project, has agents build and review the change, asks the owner for approval, and then merges it. It starts nothing by itself.";

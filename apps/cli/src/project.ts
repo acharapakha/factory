@@ -1,6 +1,6 @@
+import { PROGRAM } from "@acharapakha/factory-contracts/words";
 import type { createCommands } from "./commands.ts";
 import type { Verb } from "./index.ts";
-import { PROGRAM } from "./program.ts";
 
 /** The ID of a request for a project, as this program makes it. */
 export const REQUEST_ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;

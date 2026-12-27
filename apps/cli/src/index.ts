@@ -1,10 +1,9 @@
 import { createInterface } from "node:readline";
 import type { Readable, Writable } from "node:stream";
 import { parseArgs } from "node:util";
+import { commandLine, PROGRAM, reasonText } from "@acharapakha/factory-contracts/words";
 import { InputCancelled, NoTerminal } from "./input-errors.ts";
 import { ticketPreviewRefusal } from "./preview-refusal.ts";
-import { commandLine, PROGRAM } from "./program.ts";
-import { reasonText } from "./reason-text.ts";
 import { refusalMessage } from "./refusal-message.ts";
 
 export { agentBinding, commandVerb, createCommands, environmentBinding } from "./commands.ts";

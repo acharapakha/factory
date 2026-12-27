@@ -5,9 +5,9 @@ import { join, resolve } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import { operations } from "@acharapakha/factory-contracts/operations";
 import { ApiError, type CallOptions, createClient } from "@acharapakha/factory-contracts/sdk";
+import { commandLine } from "@acharapakha/factory-contracts/words";
 import type { Outcome, Verb } from "./index.ts";
 import { InputCancelled, NoTerminal } from "./input-errors.ts";
-import { commandLine } from "./program.ts";
 import { CLOSED, shownProject } from "./project-text.ts";
 import {
   digest,

@@ -40,7 +40,7 @@ const FIX: Record<ImportRule, string> = {
   "app-not-to-domain": "A server app never imports a domain. Register the feature entry points that use it",
   "app-ports-type-only": "A server app imports ports type-only. Use import type",
   "client-contracts-only":
-    "A client app imports only the contracts SDK, charter-declared HTTP operation metadata and UI libraries",
+    "A client app may import only the SDK, words and charter-declared HTTP operation metadata from the workspace",
   "connector-own-port-only": "A connector imports only the port it implements (implements_port)",
   "ports-no-runtime": "Ports have no runtime imports besides kernel; contracts and others type-only",
   "entry-points-only":
@@ -257,7 +257,7 @@ export function depcruiseConfig(
   for (const { unit, charter } of apps.filter(({ charter }) => charter.bin !== undefined)) {
     const allowsOperations = charter.imports?.includes("contracts/operations") ?? false;
     const entries = contracts.flatMap(({ unit }) =>
-      targetFiles(unit, (key) => key === "./sdk" || (key === "./operations" && allowsOperations)),
+      targetFiles(unit, (key) => key === "./sdk" || key === "./words" || (key === "./operations" && allowsOperations)),
     );
     add(
       `client-contracts-only:${unit.folder}`,

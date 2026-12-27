@@ -1,8 +1,8 @@
 // The same commands as tools for an agent without a shell. Each tool runs a verb and shortens its answer.
 import { PassThrough, Readable } from "node:stream";
 import { text } from "node:stream/consumers";
+import { changeText } from "@acharapakha/factory-contracts/words";
 import { type CallToolResult, fromJsonSchema, McpServer } from "@modelcontextprotocol/server";
-import { changeText } from "./change-text.ts";
 import { agentBinding, chatLoginCheck } from "./commands.ts";
 import { INTRO, LOGIN, RULES } from "./guide.ts";
 import { ticketBody } from "./intake.ts";
