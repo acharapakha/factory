@@ -70,6 +70,7 @@ export async function prepare(
   const proxyToken = source.hosts.length ? randomBytes(32).toString("hex") : undefined;
   requireHost(!proxyToken || host.proxy, "proxy_missing");
   const resources = new Resources(host, {
+    hostId: host.hostId,
     receipt,
     image,
     workspace: !workspace ? "none" : review || research ? "read_only_clone" : "isolated_clone",

@@ -15,7 +15,7 @@ import { isCurrent } from "@acharapakha/factory-domain/runs";
 import { asyncLocalStorage, CancelledFailure } from "@temporalio/activity";
 import type { SessionHostOptions } from "./bindings.ts";
 import { reportCause } from "./check-cause.ts";
-import { attemptPath, type Resources, recover } from "./cleanup.ts";
+import { attemptPath, type Resources, recover, recoverHost } from "./cleanup.ts";
 import { execute, interrupted, WORKSPACE_TOOLS } from "./execute.ts";
 import { failed, failure, lossOf } from "./failures.ts";
 import { finish, keepMirror } from "./finish.ts";
@@ -50,8 +50,7 @@ export async function createSessionHost(options: SessionHostOptions) {
   try {
     requireHost(/^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$/.test(host.hostId), "invalid_host_id");
     await privateParent(root);
-    await rm(join(root, "turns"), { force: true, recursive: true });
-    await recover(host);
+    await recoverHost(host);
     await privateParent(checkFolder);
     await rm(checkFolder, { recursive: true });
     await privateParent(checkFolder);

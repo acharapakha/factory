@@ -22,7 +22,7 @@ import {
   removeEndedMirrors,
 } from "@acharapakha/factory-features/session/activities/host";
 import { MIN_VALUE_BYTES, openScanner } from "@acharapakha/factory-platform/scan";
-import type { HostSettings } from "./runner.ts";
+import type { EngineSettings, HostSettings } from "./runner.ts";
 import { openTestRunner, recoverReproductions } from "./test-runner.ts";
 import type { runnerTracing } from "./tracing.ts";
 
@@ -144,6 +144,35 @@ function observe(url: string, key: string, projectId: ProjectId, opening: AsyncD
   }
 }
 
+/** The container engine as every session host of this machine uses it, and the proxy that runs now. */
+export async function hostContainers({ dataRoot, dockerSocket, image, proxy }: EngineSettings, hostId: string) {
+  const container = proxy && (await readFile(proxy.idFile, "utf8").catch(() => "")).trim();
+  if (container === "") throw new Error("The proxy's container is not known. Start the proxy first");
+  const runtime = dockerRuntime({
+    dataRoot,
+    socketPath: dockerSocket,
+    // A runner that starts again finds the containers of the one before by this name.
+    instanceId: `factory-${hostId}`,
+    profileDir: fileURLToPath(new URL("../../../../images/sandbox-base", import.meta.url)),
+    imagePolicy: {
+      mode: "manifest",
+      approvedDigests: { "sandbox-base": [image] },
+    },
+    ...(container && { proxyContainerId: container }),
+  });
+  if (!runtime.ok) throw new Error(`The container settings are not valid: ${runtime.error.kind}`);
+  const containers: typeof runtime.value = {
+    ...runtime.value,
+    // What a crash left names the image of that time, and only the present one is approved. Its folders are emptied
+    // with this one, and a run is checked against it anyway.
+    createSandbox: (spec) => runtime.value.createSandbox({ ...spec, image }),
+  };
+  return {
+    containers,
+    ...(proxy && container && { proxy: { containerId: container, settingsFile: proxy.settingsFile } }),
+  };
+}
+
 /**
  * Opens the session host of one project on this machine and checks each configured profile before any work is taken.
  * The values that no output may contain are the run's token with its digest, the runner's key and all account
@@ -176,23 +205,9 @@ export async function openSessionHost(
   const readers = contentReaders(files);
   const scanner = await openScanner({ binaryPath: settings.scanner });
   if (!scanner.ok) throw new Error(`The scanner is not available: ${scanner.error.kind}`);
-  const container = proxy && (await readFile(proxy.idFile, "utf8").catch(() => "")).trim();
-  if (container === "") throw new Error("The proxy's container is not known. Start the proxy first");
-  const containers = dockerRuntime({
-    dataRoot,
-    socketPath: settings.dockerSocket,
-    // A runner that starts again finds the containers of the one before by this name.
-    instanceId: `factory-${hostId}`,
-    profileDir: fileURLToPath(new URL("../../../../images/sandbox-base", import.meta.url)),
-    imagePolicy: {
-      mode: "manifest",
-      approvedDigests: { "sandbox-base": [image] },
-    },
-    ...(container && { proxyContainerId: container }),
-  });
-  if (!containers.ok) throw new Error(`The container settings are not valid: ${containers.error.kind}`);
+  const { containers, proxy: running } = await hostContainers(settings, hostId);
 
-  await recoverReproductions(containers.value, dataRoot, projectId, hostId);
+  await recoverReproductions(containers, dataRoot, projectId, hostId);
 
   async function put(bytes: Uint8Array) {
     const kept = await files.put(projectId, bytes, digestBytes(bytes));
@@ -236,15 +251,10 @@ export async function openSessionHost(
         return agyRuntime({ ...options, program: settings.agyProgram });
       throw new Error("No program configured");
     },
-    containers: {
-      ...containers.value,
-      // What a crash left names the image of that time, and only the present one is approved. Its folders are emptied
-      // with this one, and a run is checked against it anyway.
-      createSandbox: (spec) => containers.value.createSandbox({ ...spec, image }),
-    },
+    containers,
     image,
     workspace: workspaceClone({ dataRoot }),
-    ...(proxy && container && { proxy: { containerId: container, settingsFile: proxy.settingsFile } }),
+    ...(running && { proxy: running }),
     async repository(id) {
       if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(id)) throw new Error("Invalid repository");
       return { path: join(dataRoot, "sources", projectId, id), hosts: proxy?.hosts ?? [] };

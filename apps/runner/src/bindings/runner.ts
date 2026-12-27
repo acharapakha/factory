@@ -8,6 +8,7 @@ import {
   validateSettingsPatchForUser,
 } from "@acharapakha/factory-contracts";
 import { type ActivityName, activities as declared } from "@acharapakha/factory-contracts/temporal";
+import { CLEAN_UP_MS, holdHost } from "@acharapakha/factory-features/session/activities/host";
 import {
   assertNamespaceMode,
   NAMESPACE_MODE_PER_PROJECT,
@@ -149,7 +150,7 @@ function workerProfiles(profileId: string, model: string, effort: string, extra?
   return result;
 }
 
-export function parseHostSettings(env: Readonly<Record<string, string | undefined>>): HostSettings {
+function reader(env: Readonly<Record<string, string | undefined>>) {
   const setting = (name: string) => {
     const value = env[name]?.trim();
     if (!value) throw new Error(`Set ${name}`);
@@ -160,23 +161,41 @@ export function parseHostSettings(env: Readonly<Record<string, string | undefine
     if (!isAbsolute(value)) throw new Error(`${name} must be an absolute path`);
     return value;
   };
+  return { setting, path };
+}
+
+export type EngineSettings = Pick<HostSettings, "dataRoot" | "dockerSocket" | "image" | "proxy">;
+
+/** What working with containers and run folders needs, without any agent program. */
+export function parseEngineSettings(env: Readonly<Record<string, string | undefined>>): EngineSettings {
+  const { setting, path } = reader(env);
   const image = setting("FACTORY_SANDBOX_IMAGE");
   if (!/^[\w./:-]+@sha256:[a-f0-9]{64}$/.test(image))
     throw new Error("FACTORY_SANDBOX_IMAGE must name the image by digest: <name>@sha256:<digest>");
   const hosts = allowedHosts(env.FACTORY_ALLOWED_HOSTS ?? "");
+  return {
+    dataRoot: path("FACTORY_DATA_ROOT"),
+    dockerSocket: path("FACTORY_DOCKER_SOCKET"),
+    image,
+    ...((hosts.length > 0 || env.FACTORY_PROXY_ID_FILE || env.FACTORY_PROXY_SETTINGS) && {
+      proxy: { hosts, idFile: path("FACTORY_PROXY_ID_FILE"), settingsFile: path("FACTORY_PROXY_SETTINGS") },
+    }),
+  };
+}
+
+export function parseHostSettings(env: Readonly<Record<string, string | undefined>>): HostSettings {
+  const { setting, path } = reader(env);
+  const engine = parseEngineSettings(env);
   const build = env.FACTORY_WORKFLOW_BUILD;
   const url = env.FACTORY_OTLP_TRACES_URL;
   const port = url && /^http:\/\/127\.0\.0\.1:([1-9]\d{0,4})\/v1\/traces$/.exec(url)?.[1];
-  const dataRoot = path("FACTORY_DATA_ROOT");
   const profileId = setting("FACTORY_PROFILE_ID");
   const model = setting("FACTORY_CLAUDE_MODEL");
   const effort = setting("FACTORY_CLAUDE_EFFORT");
   const profiles = workerProfiles(profileId, model, effort, env.FACTORY_PROFILES);
   const needs = (name: string) => Object.values(profiles).some(({ provider }) => provider === name);
   return {
-    dataRoot,
-    dockerSocket: path("FACTORY_DOCKER_SOCKET"),
-    image,
+    ...engine,
     scanner: path("FACTORY_SCANNER"),
     ...(build && url && port && Number(port) <= 65535 && { traces: { build, url } }),
     profileId,
@@ -187,9 +206,6 @@ export function parseHostSettings(env: Readonly<Record<string, string | undefine
     toolsUrl: setting("FACTORY_MCP_URL"),
     live: { url: setting("FACTORY_RUNNER_URL"), keyFile: path("FACTORY_RUNNER_KEY_FILE") },
     accountFile: path("FACTORY_ACCOUNT_FILE"),
-    ...((hosts.length > 0 || env.FACTORY_PROXY_ID_FILE || env.FACTORY_PROXY_SETTINGS) && {
-      proxy: { hosts, idFile: path("FACTORY_PROXY_ID_FILE"), settingsFile: path("FACTORY_PROXY_SETTINGS") },
-    }),
   };
 }
 
@@ -255,18 +271,24 @@ export function parseHosts(env: NodeJS.ProcessEnv, { projectIds }: RunnerShellCo
 
 const HOST_ID = /^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$/;
 
-/** Parses and validates host-runner config. Refuses any variable that isn't on the allowlist, by name only. */
-export function parseRunnerConfig(env: Readonly<Record<string, string | undefined>>): RunnerShellConfig {
+/** Refuses any variable that isn't on the allowlist, by name only, and reads this machine's name. */
+export function parseHostId(env: Readonly<Record<string, string | undefined>>): string {
   const unexpected = Object.keys(env).filter((name) => !ALLOWED_ENV.has(name));
   if (unexpected.length > 0) {
     throw new Error(`runner must not receive ${unexpected.sort().join(", ")}; start it with a clean environment`);
   }
 
-  const namespaceMode = assertNamespaceMode(env.FACTORY_NAMESPACE_MODE?.trim() || NAMESPACE_MODE_PER_PROJECT);
   const hostId = env.FACTORY_HOST_ID?.trim() ?? "";
   if (!HOST_ID.test(hostId) || hostId.includes("..")) {
     throw new Error("FACTORY_HOST_ID must be a valid host identifier");
   }
+  return hostId;
+}
+
+/** Parses and validates host-runner config. */
+export function parseRunnerConfig(env: Readonly<Record<string, string | undefined>>): RunnerShellConfig {
+  const hostId = parseHostId(env);
+  const namespaceMode = assertNamespaceMode(env.FACTORY_NAMESPACE_MODE?.trim() || NAMESPACE_MODE_PER_PROJECT);
   const temporalAddress = env.TEMPORAL_ADDRESS?.trim() || "127.0.0.1:7233";
   const rawProjects = env.FACTORY_PROJECTS?.trim() ?? "";
   const projectIds = rawProjects
@@ -291,6 +313,9 @@ const calls = Object.keys(declared)
   .filter(isActivity)
   .filter((name) => declared[name].execution === "host");
 
+/** The clean-up holds a project's folder for a minute at most. A runner that is ending needs less. */
+const LOCK_WAIT_MS = CLEAN_UP_MS + 15_000;
+
 /** One unversioned host worker per recovered project on `run.<hostId>`, with no workflows. */
 async function hostRegistrations(
   config: RunnerShellConfig,
@@ -310,7 +335,20 @@ async function hostRegistrations(
     try {
       const host = "projects" in settings ? settings.projects.get(projectId) : settings;
       if (!host) throw new Error("Missing project host settings");
-      const activities = await openSessionHost(host, projectId, config.hostId, report, checks, lifetime, tracing);
+      const lock = await holdHost(join(host.dataRoot, projectId, "host"), "a runner", LOCK_WAIT_MS);
+      if ("heldBy" in lock) {
+        failure = `The folder of project ${projectId} is used by ${lock.heldBy}. Wait until it has ended or stop it, then stop the factory and start it again.`;
+        report(`Runner skipped project ${projectId}. ${failure}`);
+        continue;
+      }
+      // A host that opened keeps the lock until the process ends, because its last calls can outlive the worker.
+      let activities: Awaited<ReturnType<typeof openSessionHost>>;
+      try {
+        activities = await openSessionHost(host, projectId, config.hostId, report, checks, lifetime, tracing);
+      } catch (error) {
+        lock.release();
+        throw error;
+      }
       registrations.push({
         role: "host",
         projectId,

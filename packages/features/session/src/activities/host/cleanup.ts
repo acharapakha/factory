@@ -41,6 +41,8 @@ export function leftBehind(reason: unknown) {
 interface Plan {
   /** Only a successful close or an owner check can clear this. */
   leftBehind?: string;
+  /** Whose containers these are. A marker of an earlier version doesn't say. */
+  hostId?: string;
   receipt: AssemblyReceipt;
   workspace: SandboxCreateSpec["workspace"];
   image: string;
@@ -51,8 +53,13 @@ interface Plan {
 export function attemptPath(root: string, { runId, attemptId, generation }: Fence) {
   return join(root, `${hash(JSON.stringify([runId, attemptId, generation]))}.attempt`);
 }
+/** What removing the rest of a run needs. No profile, account or program is among it. */
+export type RecoveryHost = Pick<
+  SessionHostOptions,
+  "root" | "projectId" | "containers" | "workspace" | "proxy" | "report" | "tracing"
+>;
 export class Resources {
-  readonly host: SessionHostOptions;
+  readonly host: RecoveryHost;
   readonly plan: Plan;
   readonly scope: SandboxCreateSpec["scope"];
   readonly operationId: string;
@@ -77,7 +84,7 @@ export class Resources {
     const release = this.trace((tracing) => tracing.protect(...values));
     if (release) this.redactions.defer(release);
   }
-  constructor(host: SessionHostOptions, plan: Plan) {
+  constructor(host: RecoveryHost, plan: Plan) {
     this.host = host;
     this.tracing = host.tracing;
     this.plan = plan;
@@ -278,6 +285,7 @@ function validPlan(p: unknown): p is Plan {
     !!p &&
     typeof p === "object" &&
     (!("leftBehind" in p) || leftBehind(p.leftBehind)) &&
+    (!("hostId" in p) || typeof p.hostId === "string") &&
     "receipt" in p &&
     validateAssemblyReceipt(p.receipt) &&
     "workspace" in p &&
@@ -288,7 +296,7 @@ function validPlan(p: unknown): p is Plan {
     (!("proxyHash" in p) || (typeof p.proxyHash === "string" && /^[a-f0-9]{64}$/.test(p.proxyHash)))
   );
 }
-export async function recover(host: SessionHostOptions, pending?: Resources) {
+export async function recover(host: RecoveryHost, pending?: Resources) {
   const data = await read(join(host.root, "active.json"));
   const plan: unknown = data === undefined ? pending?.plan : JSON.parse(data);
   if (!pending && data === undefined) return;
@@ -302,4 +310,27 @@ export async function recover(host: SessionHostOptions, pending?: Resources) {
   }
   await resources.cleanup(data === undefined ? "memory" : "disk");
   requireHost(!resources.errors.length, "cleanup_failed");
+}
+
+/**
+ * The other host that left a run in this folder. It gave its containers another label, so recovery under this name
+ * wouldn't find them and would still remove the marker that tells of them.
+ */
+export async function leftByOther(root: string, hostId: string): Promise<string | undefined> {
+  const data = await read(join(root, "active.json"));
+  const plan: unknown = data === undefined ? undefined : JSON.parse(data);
+  if (validPlan(plan) && plan.hostId !== undefined && plan.hostId !== hostId) return plan.hostId;
+  for (const name of await readdir(root)) {
+    const other = name.startsWith(REPRODUCTIONS) ? name.slice(REPRODUCTIONS.length) : hostId;
+    if (other !== hostId && (await readdir(join(root, name))).length) return other;
+  }
+}
+
+/**
+ * Removes what the last run of this host left: container, network and folders. Journals, mirrors, outputs and usage
+ * stay, because a later start goes on from them. Only for a caller that knows that no other host uses this folder.
+ */
+export async function recoverHost(host: RecoveryHost) {
+  await rm(join(host.root, "turns"), { force: true, recursive: true });
+  await recover(host);
 }

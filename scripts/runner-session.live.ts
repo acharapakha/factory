@@ -1,7 +1,7 @@
 // Run with node --test scripts/runner-session.live.ts after building sandbox-base:local. It needs Docker.
 import "./runner-reproduction.live.ts";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
@@ -24,7 +24,7 @@ import {
   validateLogicalTurn,
 } from "../packages/contracts/src/index.ts";
 import { SERVED_TOOLS } from "../packages/features/projects/src/api/index.ts";
-import { WORKSPACE_TOOL_NAMES } from "../packages/features/session/src/activities/host/index.ts";
+import { holdHost, WORKSPACE_TOOL_NAMES } from "../packages/features/session/src/activities/host/index.ts";
 import { type HostQuestions, serveHostQuestions } from "../packages/features/session/src/api/index.ts";
 import { StorageRefusal } from "../packages/platform-db/src/index.ts";
 
@@ -420,6 +420,75 @@ test("a program that changed since the check or the release does not start, and 
     assert.equal(launches(), "");
     assert.match(reports.join(), /Start the factory again/);
   }
+});
+
+/** The clean-up as its own process, which is how the launcher runs it. */
+function cleanUp(data: string, hostId: string, served: readonly string[] = []) {
+  const { status, stderr } = spawnSync(process.execPath, ["apps/runner/src/main.ts", "clean-up", ...served], {
+    cwd: new URL("../", import.meta.url),
+    env: {
+      PATH: process.env.PATH,
+      FACTORY_DATA_ROOT: data,
+      FACTORY_DOCKER_SOCKET: socket,
+      FACTORY_HOST_ID: hostId,
+      FACTORY_SANDBOX_IMAGE: docker("image", "inspect", "sandbox-base:local", "--format", "{{index .RepoDigests 0}}"),
+    },
+    encoding: "utf8",
+    timeout: 90_000,
+  });
+  return { status, stderr };
+}
+
+// Why: it removes containers without asking. One that may belong to another factory or to a live runner must stay, and
+// what a killed runner left must not stay up for good when its project is not served again.
+test("the clean-up removes only what this factory's own marker names, and nothing that a runner holds", async (t) => {
+  const { host, hostId, projectId } = await run(t, '"finished"');
+  const data = dirname(dirname(host));
+  const label = `label=factory.instance=factory-${hostId}`;
+  const left = () => [docker("ps", "-aq", "--filter", label), docker("network", "ls", "-q", "--filter", label)];
+  const before = left();
+  assert.ok(before.every(Boolean));
+  const name = docker("ps", "-a", "--filter", label, "--format", "{{.Names}}");
+  const stays = (at: string, id: string, served: readonly string[], said: RegExp) => {
+    const { status, stderr } = cleanUp(at, id, served);
+    assert.equal(status, 0, stderr);
+    assert.match(stderr, said);
+    assert.deepEqual(left(), before);
+    assert.ok(existsSync(join(host, "active.json")));
+  };
+
+  // The same folder after the factory's ports changed: it would not find the container, only the marker that names it.
+  stays(
+    data,
+    `other-${crypto.randomUUID()}`,
+    [],
+    new RegExp(`belongs to host ${hostId}, so nothing of it was removed`),
+  );
+  // A served project belongs to its runner.
+  stays(data, hostId, [projectId], /^$/);
+  // The same name with another data folder: the owner reads which one it is, since when, and how to remove it.
+  const other = join(data, "other-data");
+  mkdirSync(other, { mode: 0o700 });
+  const named = new RegExp(
+    `^Container ${name} of project ${projectId} exists since 20\\d\\d-.*docker rm -f ${name} && docker network rm \\S+\\n$`,
+  );
+  stays(other, hostId, [], named);
+  // Another factory's name: not even a word about it.
+  stays(other, `other-${crypto.randomUUID()}`, [], /^$/);
+  // Also when the project's folder is known there, but has no marker for it.
+  mkdirSync(join(other, projectId, "host"), { recursive: true, mode: 0o700 });
+  stays(other, hostId, [], named);
+  const lock = await holdHost(host, "a runner");
+  assert.ok("release" in lock);
+  stays(data, hostId, [], /is used by a runner \(process \d+\), so nothing of it was removed/);
+  lock.release();
+
+  const { status, stderr } = cleanUp(data, hostId);
+  assert.equal(status, 0, stderr);
+  assert.equal(stderr, `Project ${projectId} gets no runner now. What its last run left was removed.\n`);
+  assert.deepEqual(left(), ["", ""]);
+  assert.ok(!existsSync(join(host, "active.json")) && !existsSync(join(data, "projects", projectId, "runs", "run-1")));
+  assert.deepEqual(cleanUp(data, hostId), { status: 0, stderr: "" });
 });
 
 // Why: Docker lets the runner use one image. A crash before an update of the image would end every later start.

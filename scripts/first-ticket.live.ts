@@ -118,7 +118,7 @@ test("a ticket is worked on, sent back, corrected, approved and merged once, tho
     ["database migration", "project setup", "API", "board", "proxy", "worker", "runner"],
   );
   /** What `pnpm factory:up` does with the plan. Gives the process IDs once everything is ready. */
-  async function start(update?: "partial" | "full") {
+  async function start(update?: "partial" | "full", served = update !== "partial") {
     prepare(at, stack);
     keys.push(readFileSync(join(at.runner, "key"), "utf8"));
     const issued = await startLogins(at, env, report);
@@ -127,7 +127,7 @@ test("a ticket is worked on, sent back, corrected, approved and merged once, tho
       (program) => ({
         ...program,
         command:
-          update === "partial" && program.name === "runner"
+          !served && program.name === "runner"
             ? ([process.execPath, "-e", "process.exit(75)"] as const)
             : (standIns[program.name] ?? program.command),
         env: {
@@ -166,6 +166,7 @@ test("a ticket is worked on, sent back, corrected, approved and merged once, tho
     assert.equal(early, undefined, output.slice(-40).join("\n"));
     return {
       ended,
+      runner: programs.find(({ name }) => name === "runner") ?? assert.fail("runner"),
       kill: (name: string) => process.kill(pids.get(name) ?? assert.fail(name), "SIGKILL"),
       stop: () => {
         stop.abort();
@@ -226,8 +227,28 @@ test("a ticket is worked on, sent back, corrected, approved and merged once, tho
   };
 
   await until("the first turn", 180_000, () => (existsSync(turns) ? true : undefined));
+  const host = join(at.data, project.projectId, "host");
+  const cleanUp = async ({ runner }: { runner: Program }) => {
+    // It starts no agent, so it needs none of the runner's other settings.
+    const names = ["PATH", "HOME", "FACTORY_DATA_ROOT", "FACTORY_DOCKER_SOCKET", "FACTORY_HOST_ID"];
+    names.push("FACTORY_SANDBOX_IMAGE", "FACTORY_PROXY_ID_FILE", "FACTORY_PROXY_SETTINGS");
+    const { stderr } = await run(process.execPath, ["apps/runner/src/main.ts", "clean-up"], {
+      cwd: runner.cwd,
+      env: Object.fromEntries(names.map((name) => [name, runner.env[name]])),
+    });
+    report(`clean-up: ${stderr}`);
+    return stderr;
+  };
+  assert.match(await cleanUp(first), /is used by a runner \(process \d+\), so nothing of it was removed/);
   first.kill("runner");
   assert.match(await first.ended, /^runner was stopped by SIGKILL/);
+  // The factory runs again, but nobody serves the project, for example because the owner stopped it.
+  assert.ok(existsSync(join(host, "active.json")));
+  const unserved = await start(undefined, false);
+  assert.match(await cleanUp(unserved), /What its last run left was removed/);
+  assert.ok(!existsSync(join(host, "active.json")));
+  assert.equal(await unserved.stop(), "stopped");
+  // From here on the ticket goes on without the folders of that run.
 
   const second = await start();
   const approvalIn = (text: string) => /"waitingApprovals":\["([^"]+)"/.exec(text)?.[1];

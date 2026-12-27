@@ -22,6 +22,7 @@ function entry(value: unknown): value is Entry {
   );
 }
 
+type ProxyHost = Pick<SessionHostOptions, "proxy" | "report">;
 interface Writer {
   tail: Promise<void>;
   revoked: Set<string>;
@@ -31,7 +32,7 @@ const writers = new Map<string, Writer>();
 const stopped = "proxy_writer_stopped";
 
 /** A timed-out rename may still complete. Only a new runner can safely resume writes to this file. */
-async function inTurn(writer: Writer, host: SessionHostOptions, update: () => Promise<void>) {
+async function inTurn(writer: Writer, host: ProxyHost, update: () => Promise<void>) {
   const late = Promise.withResolvers<never>();
   const timer = setTimeout(() => {
     writer.stopped = true;
@@ -48,7 +49,7 @@ async function inTurn(writer: Writer, host: SessionHostOptions, update: () => Pr
 }
 
 // Several hosts in this process may share one proxy settings file. Serialize the entire read-modify-replace.
-export async function publish(host: SessionHostOptions, key: string, add?: Entry) {
+export async function publish(host: ProxyHost, key: string, add?: Entry) {
   requireHost(host.proxy?.settingsFile, "proxy_missing");
   const file = resolve(host.proxy.settingsFile);
   const writer = writers.get(file) ?? { tail: Promise.resolve(), revoked: new Set<string>(), stopped: false };

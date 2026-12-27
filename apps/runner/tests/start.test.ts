@@ -431,6 +431,26 @@ test("each project has its own host activities", async (t) => {
   assert.equal(stdout, `Runner ready for ${PROJECT}, ${second} on host mac-1\n`);
 });
 
+// Why: a start that comes while something still cleans up the project must not work beside it, and must not fail either.
+test("the runner waits until the project's folder is free", async (t) => {
+  const { env, data } = machine(t);
+  env.FACTORY_PROJECTS = `${PROJECT},${second}`;
+  const lock = new URL("../../../packages/features/session/src/activities/host/lock.ts", import.meta.url).href;
+  const code = `const { holdHost } = await import(${JSON.stringify(lock)});
+await holdHost(${JSON.stringify(join(data, PROJECT, "host"))}, "the clean-up");
+console.log("held");
+setInterval(() => {}, 1000);`;
+  const holder = spawn(process.execPath, ["--input-type=module", "-e", code], { stdio: ["ignore", "pipe", "inherit"] });
+  t.after(() => holder.kill("SIGKILL"));
+  await once(holder.stdout, "data");
+  let killed = false;
+  const runner = connected(env, "poll").then(({ stdout }) => ({ stdout, killed }));
+  await delay(5_000);
+  killed = true;
+  holder.kill("SIGKILL");
+  assert.deepEqual(await runner, { stdout: `Runner ready for ${PROJECT}, ${second} on host mac-1\n`, killed: true });
+});
+
 test("only the host that could not recover is left out of the runner", async (t) => {
   const { env, data } = machine(t);
   const root = join(data, PROJECT, "host");
