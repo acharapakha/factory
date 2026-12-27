@@ -7,7 +7,7 @@ import type { Tx } from "../transaction.ts";
 import { repository } from "./activity.ts";
 import { checkObjectiveReceipt, saveDelivery } from "./channel.ts";
 import { invalid } from "./refusal.ts";
-import { checkRecipient } from "./run-evidence.ts";
+import { checkLabels, checkRecipient } from "./run-evidence.ts";
 import { key, reserved } from "./runs.ts";
 
 type StagedEnd = "fresh_rehydration" | "regenerated_turn" | "failover_new_run" | "stop_or_cancel";
@@ -114,8 +114,7 @@ export async function readPresentation(ctx: ProjectContext, input: C.BatchReques
     const { batchId, objectiveRef, possiblySeen } = bound.batch;
     await checkObjectiveReceipt(tx, bound.batch, bound.objectiveDigest, fence);
     const deliveryIds = bound.batch.variant === "bound" ? bound.batch.deliveryIds : [];
-    if ((await tx.query(sql.labelSources, fence.runId)).some((labels) => labels.sensitive))
-      invalid("Unsafe turn content");
+    await checkLabels(ctx, tx, fence.runId);
     await checkRecipient(tx, request, deliveryIds);
     const abandoned = await tx.query(sql.abandonedSlots, logicalTurn.assignmentId);
     return {

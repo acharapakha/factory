@@ -44,6 +44,8 @@ export interface RunEvidence {
   readonly artifacts: readonly sql.StoredArtifact[];
   readonly citations: readonly C.Citation[];
   readonly labels: C.Labels;
+  /** Failed checks that sent the change back. Their output may be sensitive, and the writer still has to read it. */
+  readonly checks: readonly string[];
 }
 /** What a new record rests on. The labels must cover the context and every input. */
 export interface Derivation {
@@ -96,13 +98,15 @@ async function evidence(
     run.itemId,
     citations.filter((c) => c.actor.instanceId === instanceId),
   );
+  const artifacts = content.artifacts.filter((a) => a.id === objectiveRef || !hidden.has(contentKey("artifact", a.id)));
   const stored: RunEvidence = {
     producer: { instanceId, actorId: runId, kind: "run" },
     run: { runId, ...run },
     item,
     citations,
     labels,
-    artifacts: content.artifacts.filter((a) => a.id === objectiveRef || !hidden.has(contentKey("artifact", a.id))),
+    artifacts,
+    checks: await failedChecks(tx, run.itemId, artifacts),
     entries: content.entries.filter((e) => !hidden.has(contentKey("ledger", e.id))),
   };
   // Only private material is exempt from the check. Even an unreadable public entry can deny access.
@@ -115,6 +119,27 @@ async function evidence(
     artifacts: stored.artifacts.filter((a) => a.id === objectiveRef || !omitted.has(contentKey("artifact", a.id))),
     entries: stored.entries.filter((e) => !omitted.has(contentKey("ledger", e.id))),
   };
+}
+
+async function failedChecks(tx: Tx, itemId: string, artifacts: readonly sql.StoredArtifact[]) {
+  const findings = artifacts.filter((a) => a.mediaKind === "stage_finding" && a.labels.sensitive);
+  if (!findings.length) return [];
+  const returns = (await tx.query(ship.returns, itemId)).filter(({ kind }) => kind === "automatic_return");
+  return findings
+    .filter((a) => returns.some(({ body }) => body["artifactId"] === a.id && body["digest"] === a.digest))
+    .map((a) => a.provenanceRef);
+}
+
+/** Nothing sensitive reaches a turn, except the output of a check that sent this item's change back. */
+export function withheld({ checks }: Pick<RunEvidence, "checks">, { sensitive, sSources }: C.Labels) {
+  return sensitive && (!sSources.length || !sSources.every((source) => checks.includes(source)));
+}
+
+/** The host asks again before it starts the turn, because the labels may have grown since the presentation. */
+export async function checkLabels(ctx: ProjectContext, tx: Tx, runId: C.RunId) {
+  if (!(await tx.query(labelSources, runId)).some(({ sensitive }) => sensitive)) return;
+  const stored = await evidence(ctx, tx, runId);
+  if (withheld(stored, stored.labels)) invalid("Unsafe turn content");
 }
 
 function privateInputs(
@@ -398,7 +423,7 @@ export async function recordTurnObjective(
     const sources = await area.open(ctx, logicalTurn, fence, maxItemEvidence, false);
     if (remarkIds.length || deliveryIds.length) await area.requireWriter(fence, sources.run);
     const derived = derive(sources);
-    if (derived.labels.sensitive) invalid("Unsafe turn content");
+    if (withheld(sources, derived.labels)) invalid("Unsafe turn content");
     const batch: C.BoundBatch = deliveryIds.length
       ? { ...base, variant: "bound", deliveryIds }
       : { ...base, variant: "objective_only" };
@@ -486,7 +511,7 @@ export async function recordItemText(
 export async function presentObjective(
   ctx: ProjectContext,
   input: C.PresentationRequest,
-  receive: (context: C.Labels, content: C.Labels) => C.Labels,
+  receive: (evidence: RunEvidence, content: C.Labels) => C.Labels,
 ) {
   const request = structuredClone(input);
   if (!C.validatePresentationRequest(request)) invalid("presentation");
@@ -503,7 +528,7 @@ async function presentWithin(
   tx: Tx,
   ctx: ProjectContext,
   request: C.PresentationRequest,
-  receive: (context: C.Labels, content: C.Labels) => C.Labels,
+  receive: (evidence: RunEvidence, content: C.Labels) => C.Labels,
 ) {
   const { logicalTurn, fence, batchId } = request;
   await reserved(tx, ctx.projectId, logicalTurn, fence, { shared: true });
@@ -515,7 +540,7 @@ async function presentWithin(
   if (!content || !equal(content.digest, bound.objectiveDigest)) throw new Error("Missing objective");
   const deliveryIds = bound.batch.variant === "bound" ? bound.batch.deliveryIds : [];
   await checkRecipient(tx, request, deliveryIds);
-  await raiseRun(tx, stored, receive(stored.labels, content.labels));
+  await raiseRun(tx, stored, receive(stored, content.labels));
   return { objectiveRef, possiblySeen, deliveryIds, digest: content.digest };
 }
 

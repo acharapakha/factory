@@ -266,6 +266,20 @@ for (const automatic of [1, 2]) {
       }
       const labels = await readRunEvidence(s.context, writer.fence, ({ labels }) => ({ labels, value: labels }));
       assert.deepEqual(labels, failed ? { ...checkLabels, uSources: ["check", "tracker"] } : untrusted("tracker"));
+      if (failed) {
+        // The writer may read this check's output, but nothing else that is sensitive.
+        const { logicalTurn, fence } = writer;
+        await readPresentation(s.context, { logicalTurn, fence });
+        await s.asOwner("select public.raise_labels($1)", [
+          JSON.stringify({
+            kind: "run",
+            id: writer.runId,
+            source: "secret",
+            labels: { ...clean, sensitive: true, sSources: ["secret"] },
+          }),
+        ]);
+        await assert.rejects(readPresentation(s.context, { logicalTurn, fence }), /Unsafe turn content/);
+      }
       await writer.end();
 
       const reviewer = await pass(s, `review-${number}`, true);

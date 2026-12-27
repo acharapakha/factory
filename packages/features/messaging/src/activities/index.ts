@@ -5,10 +5,12 @@ import {
   bindBatch,
   type ProjectContext,
   presentObjective,
+  type RunEvidence,
   readTurnSources,
   recordTurnObjective,
   StorageRefusal,
   scanMailbox,
+  withheld,
 } from "@acharapakha/factory-platform-db";
 import type { ArtifactStore } from "@acharapakha/factory-ports/artifact-store";
 import { ApplicationFailure } from "@temporalio/activity";
@@ -35,10 +37,12 @@ async function settle<T>(work: Promise<T>): Promise<T> {
   }
 }
 
-// This host cannot revoke an open network connection. Withhold the whole batch on sensitive input.
-function receive(labels: Labels, content: Labels) {
+// This host cannot revoke an open network connection. Withhold the whole batch on sensitive input, except the check output that the writer has to act on.
+function receive(evidence: RunEvidence, content: Labels) {
+  const { labels } = evidence;
   const result = presentationCheck({ labels, discretionaryEgress: [] }, content, undefined, { sensitive: [] });
-  if (result.kind !== "present" || result.after.labels.sensitive) refuse("access_denied", "Unsafe turn content");
+  if (result.kind !== "present" || withheld(evidence, result.after.labels))
+    refuse("access_denied", "Unsafe turn content");
   return result.after.labels;
 }
 
@@ -99,7 +103,8 @@ export function messagingActivities({ context, files }: MessagingOptions) {
     const used = finding ? [ticket, finding] : [ticket];
     const citations = [...words, ...found.remarks.map((r) => r.citation)];
     const derive = (labels: Labels) => objectiveDerivation(labels, used, citations, received);
-    if (derive(found.evidence.labels).labels.sensitive) refuse("invalid_request", "Unsafe turn content");
+    if (withheld(found.evidence, derive(found.evidence.labels).labels))
+      refuse("invalid_request", "Unsafe turn content");
     const content = objectiveContent(
       work,
       reason,
