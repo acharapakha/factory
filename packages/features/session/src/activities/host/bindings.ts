@@ -77,6 +77,7 @@ export interface SessionHostOptions {
   factoryTools: readonly string[];
   createRuntime(options: {
     profile: SessionProfile;
+    providerAccountRef: string;
     tools: readonly string[];
     checkFolder: string;
     runToken(fence: Fence, signal: AbortSignal): Promise<string>;

@@ -15,6 +15,7 @@
     "./linear": "./linear/src/index.ts",
     "./linear-agent": "./linear-agent/src/index.ts",
     "./runtime-claude": "./runtime-claude/src/index.ts",
+    "./runtime-codex": "./runtime-codex/src/index.ts",
     "./secrets-file": "./secrets-file/src/index.ts",
     "./stepup-local": "./stepup-local/src/index.ts",
     "./workspace-clone": "./workspace-clone/src/index.ts"
@@ -25,10 +26,13 @@
     "conformance": "node --test container-docker/tests/docker.conformance.ts",
     "sandbox": "node --test container-docker/tests/docker.sandbox.ts",
     "live-claude": "node --test runtime-claude/tests/claude.live.ts",
-    "live-claude-usage": "node --test runtime-claude/tests/usage.live.ts"
+    "live-claude-usage": "node --test runtime-claude/tests/usage.live.ts",
+    "live-codex": "node --test runtime-codex/tests/codex.live.ts",
+    "live-github-guard": "node --test github/tests/protection.live.ts"
   },
   "dependencies": {
     "@acharapakha/factory-contracts": "workspace:*",
+    "@acharapakha/factory-platform": "workspace:*",
     "@acharapakha/factory-ports": "workspace:*",
     "marked": "18.4.4",
     "yaml": "2.9.1"

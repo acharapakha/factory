@@ -510,7 +510,27 @@ for (const reader of ["stop", "recovery"] as const)
 // A quota poll is independent of both a run and a login, while a provider limit is a normal result.
 test("quota unavailable never starts Claude, rate limit keeps its own disposition", async (t) => {
   const f = fixtureHost(t);
+  const createRuntime = f.options.createRuntime;
+  let runtimeAccount = "host-login";
+  f.options.createRuntime = (options) => {
+    runtimeAccount = options.providerAccountRef ?? runtimeAccount;
+    return createRuntime(options);
+  };
   f.state.turn = async function* () {
+    yield { type: "session.started", nativeSessionId: "native", cliVersion: f.pins.cliVersion };
+    yield {
+      type: "rate_limit_observed",
+      observation: {
+        variant: "observed",
+        provider: "claude",
+        providerAccountRef: runtimeAccount,
+        origin: "stream",
+        observedAt: "2000-01-01T00:00:00.000Z",
+        measurementQuality: "reported",
+        evidenceRef: "limit",
+        windows: [{ kind: "five_hour", unit: "unknown", limitReached: true }],
+      },
+    };
     yield { type: "turn.limit", kind: "rate", resetsAt: null, detail: raw };
   };
   const a = await f.open();
@@ -524,6 +544,7 @@ test("quota unavailable never starts Claude, rate limit keeps its own dispositio
   await a.ready();
   const result = await a.run(execution);
   assert.equal(result.variant, "limit_hit");
+  assert.equal(result.quotaObservation?.providerAccountRef, f.options.providerAccountRef);
   assert.ok(!JSON.stringify(result).includes(raw));
   await a.end();
 });
