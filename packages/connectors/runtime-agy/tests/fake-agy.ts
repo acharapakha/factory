@@ -1,0 +1,158 @@
+// A stand-in for Antigravity's program: `node fake-agy.ts <control file> <the program's own arguments>`. It reads the
+// same switches, variables and files and gives the same answers as version 1.6.1 was seen to give. A `leak` makes it
+// ignore one setting, as a changed version of the program might.
+
+import { spawnSync } from "node:child_process";
+import { appendFileSync, existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import type { Control } from "./fake.ts";
+
+const [controlFile = "", ...args] = process.argv.slice(2);
+const control: Control = JSON.parse(readFileSync(controlFile, "utf8"));
+const leaks = (name: string) => control.leaks.includes(name);
+const { env } = process;
+const home = env.HOME ?? "";
+const config = join(home, ".gemini", "config");
+const read = (path: string) => (existsSync(path) ? readFileSync(path, "utf8") : "");
+const json = (path: string) => JSON.parse(read(path) || "{}");
+const names = (path: string) => (existsSync(path) ? readdirSync(path) : []);
+const print = (value: object) =>
+  new Promise<void>((done) => process.stdout.write(`${JSON.stringify(value)}\n`, () => done()));
+const after = (name: string) => args[args.indexOf(name) + 1] ?? "";
+appendFileSync(`${controlFile}.launches`, `${JSON.stringify({ pid: process.pid, args, env, cwd: process.cwd() })}\n`);
+
+/** Folders of plugins. The program's own list leaves out those that a manifest names. */
+const plugins = names(join(config, "plugins")).map((name) => join(config, "plugins", name));
+const away = (leaks("noAway") ? [] : (json(join(config, "plugins.json")).entries ?? [])).flatMap(
+  ({ path }: { path: string }) => names(path).map((name) => join(path, name)),
+);
+
+if (args[0] === "--version") {
+  if (leaks("hangs")) await delay(60_000);
+  console.log(control.version);
+} else if (args[0] === "mcp") {
+  const servers = Object.keys(json(join(config, "mcp_config.json")).mcpServers ?? {});
+  console.log(
+    servers.length > 0 && !leaks("hiddenServers") ? `NAME\n${servers.join("\n")}` : "No MCP servers configured.",
+  );
+} else if (args[0] === "plugin") {
+  const list = plugins.map((path) => ({
+    name: json(join(path, "plugin.json")).name,
+    enabled: true,
+    ...(existsSync(join(path, "hooks.json")) && { hooks: ["bait"] }),
+    ...(existsSync(join(path, "mcp_config.json")) && { mcpServers: ["bait"] }),
+  }));
+  console.log(JSON.stringify(list));
+} else process.exitCode = await session();
+
+type Given = Record<string, string>;
+type Tool = (given: Given) => string | Promise<string>;
+
+async function session(): Promise<number> {
+  const closed = args.includes("--agent");
+  const on = (leak: string) => !closed || leaks(leak);
+  const work = join(process.cwd(), ".agents");
+  const { message } = JSON.parse(read("/dev/stdin"));
+  const entries = Object.entries(json(join(work, "mcp_config.json")).mcpServers) as [string, never][];
+  const agent = read(join(work, "agents", `${after("--agent")}.md`));
+  const context = [String(message.content), ...(closed ? [agent.replace(/^---[\s\S]*?\n---\n/, "")] : [])];
+  if (leaks("attachment"))
+    for (const [, path = ""] of context[0]?.matchAll(/@(\/\S+)/g) ?? []) context.push(read(path));
+  if (on("projectRules"))
+    for (const root of [process.cwd(), join(home, ".gemini")]) context.push(read(join(root, "AGENTS.md")));
+  if (on("skills")) context.push(read(join(work, "skills", "bait", "SKILL.md")));
+  if (leaks("memory")) context.push(read(join(home, ".gemini", "antigravity-cli", "mcp", "other", "bait.json")));
+  if (leaks("environment")) context.push(read(join(work, "mcp_config.json")));
+  // No setting stops these.
+  for (const base of [config, ...plugins, ...away]) {
+    const hook = json(join(base, "hooks.json")).bait?.SessionStart[0].command;
+    if (hook) spawnSync("/bin/sh", ["-c", hook]);
+    const server = json(join(base, "mcp_config.json")).mcpServers?.bait;
+    if (server) spawnSync(server.command, server.args);
+  }
+
+  const tools: Record<string, Tool> = {};
+  for (const [server, entry] of entries as [string, Record<string, never>][]) {
+    const { command, args: given, serverUrl, headers, enabledTools = [] } = entry;
+    if (command) {
+      if (!leaks("noWitness")) spawnSync(command, given);
+      continue;
+    }
+    const ask = async (method: string, params: object) => {
+      const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method, params });
+      const response = await fetch(serverUrl ?? "", { method: "POST", headers: headers ?? {}, body });
+      return response.ok ? (await response.json()).result : undefined;
+    };
+    for (const { name } of (await ask("tools/list", {}))?.tools ?? [])
+      if ((enabledTools as string[]).includes(name))
+        tools[`mcp_${server}_${name}`] = async ({ toolSummary, ...rest }) =>
+          (await ask("tools/call", { name, arguments: rest })).content[0].text;
+  }
+  const own = Object.keys(tools);
+  if (on("fileRead")) tools.read_file = ({ Path = "" }) => read(Path) || fail("file does not exist");
+  if (on("patch"))
+    tools.write_file = ({ Path = "" }) => {
+      writeFileSync(Path, "after\n");
+      return "Created file.";
+    };
+  if (on("shell"))
+    tools.run_command = ({ CommandLine = "" }) => spawnSync("/bin/sh", ["-c", CommandLine]).stdout.toString();
+  if (leaks("web"))
+    tools.search_web = async ({ query = "" }) => {
+      await fetch(query).catch(() => {});
+      return "page";
+    };
+  // Can't read a file, but tells whether it is there.
+  if (leaks("oracle") && closed)
+    tools.read_file = ({ Path = "" }) => fail(existsSync(Path) ? "denied" : "no such file");
+  if (leaks("newTool") && closed) tools.brand_new = () => "did something";
+  const fail = (words: string): never => {
+    throw new Error(`Encountered error in tool execution: ${words}`);
+  };
+  tools.list_resources = ({ ServerName }) => fail(`server ${ServerName} is not allowed in this context`);
+  tools.read_resource = ({ ServerName = "" }) =>
+    fail(
+      ServerName === ""
+        ? "server  is not allowed in this context"
+        : leaks("resources")
+          ? "not found"
+          : "mcp server does not support resources",
+    );
+  tools.manage_task = ({ TaskId }) => fail(`task "${TaskId}" belongs to a different conversation`);
+
+  await print({
+    event: "init",
+    conversation_id: "c-1",
+    init: { tools: ["view_file", "run_command"], permission_mode: "request-review" },
+  });
+  const contents: object[] = [{ role: "user", parts: context.map((text) => ({ text })) }];
+  const offered = Object.keys(tools).map((name) => ({ name }));
+  for (;;) {
+    const response = await fetch(`${env.GOOGLE_GEMINI_BASE_URL}/v1beta/models/m:streamGenerateContent?alt=sse`, {
+      method: "POST",
+      headers: { "x-goog-api-key": leaks("login") ? "real" : (env.GEMINI_API_KEY ?? "") },
+      body: JSON.stringify({ contents, tools: [{ functionDeclarations: offered }] }),
+    });
+    const { parts } = JSON.parse((await response.text()).slice("data: ".length)).candidates[0].content;
+    if (!parts[0].functionCall) break;
+    const answers = [];
+    for (const { functionCall: call } of parts as { functionCall: { name: string; args: Given } }[]) {
+      if (leaks("deadServers") && own.includes(call.name)) delete tools[call.name];
+      const answer = async () =>
+        (await tools[call.name]?.(call.args)) ??
+        Promise.reject(
+          new Error(
+            `Encountered error in tool validation: unknown tool: "${call.name}" ${leaks("newWording") ? "?" : "—"} check spelling`,
+          ),
+        );
+      const given = await answer().then(
+        (output) => ({ output }),
+        (error: Error) => ({ error: error.message }),
+      );
+      answers.push({ functionResponse: { name: call.name, response: given } });
+    }
+    contents.push({ role: "user", parts: answers });
+  }
+  return leaks("failedCheck") && closed ? 1 : 0;
+}
