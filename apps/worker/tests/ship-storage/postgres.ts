@@ -358,6 +358,9 @@ before(async () => {
       "joined",
       "joined-late",
       "joined-push",
+      "joined-again-push",
+      "joined-again-pr",
+      "joined-again-merge",
       "joined-back",
       "crossed",
       "sent-back",
@@ -667,7 +670,7 @@ async function factory(t: TestContext, itemId: string, lateMerge?: string, looku
       atDesk,
       broker,
       brokerStore: stored,
-      recover: (ctx = service) => recoverShipment({ ...probes, context: ctx }, operationId),
+      recover: (ctx = service, id = operationId) => recoverShipment({ ...probes, context: ctx }, id),
       answer: (answer: "accept" | "by-hand", commit: string, ctx = desk) =>
         answerFoundPush({ ...probes, context: ctx }, operationId, { answer, commit }),
       found: async () => (await readRecovery(desk, operationId)).found,
@@ -2050,8 +2053,8 @@ test("after a join only the joined commit ships, and an approval of the commit b
   assert.ok(verdict.approvalScope.steps.every((step) => step.artifactRevision === joined.head));
 });
 
-test("a pushed change joins once, waits for the new pull request base and merges under a new approval", async (t) => {
-  const itemId = "joined-push";
+/** Joins a pushed change with a branch that moved before the merge, up to the approval of the joined commit. */
+async function joinPushed(t: TestContext, itemId: string) {
   const { root, mirror, finished, joined } = repositories(t);
   const change = await lookup(itemId, root, finished);
   const f = await factory(t, itemId, "8".repeat(40), change);
@@ -2108,6 +2111,12 @@ test("a pushed change joins once, waits for the new pull request base and merges
   assert.notEqual(approvalId, f.approvalId);
   await f.approve(verdict);
   const send = (step: string) => f.dispatch(step, verdict, operationId);
+  const accept = () => f.gate["gate.recordAccepted.v1"]({ scope, operationKey, approvalId, mergeStepId });
+  return { f, joined, operationId, send, accept };
+}
+
+test("a pushed change joins once, waits for the new pull request base and merges under a new approval", async (t) => {
+  const { f, joined, operationId, send, accept } = await joinPushed(t, "joined-push");
   assert.equal((await send("push")).receiptState, "observed");
   await f.probe("push", "observed", operationId);
   for (let i = 0; i < 2; i++) assert.equal((await send("pr")).recoveryRef, "host_unreadable");
@@ -2117,9 +2126,47 @@ test("a pushed change joins once, waits for the new pull request base and merges
   await settle(f, "pr", operationId);
   assert.equal((await send("merge")).receiptState, "uncertain");
   await settle(f, "merge", operationId);
-  await f.gate["gate.recordAccepted.v1"]({ scope, operationKey, approvalId, mergeStepId });
+  await accept();
   assert.deepEqual(f.sent, ["push", "pr", "push", "update", "merge"]);
 });
+
+// The one join is spent then, so the ticket ends. Nobody should have to free its place by hand.
+for (const [step, sent] of [
+  ["push", []],
+  ["pr", ["push"]],
+  ["merge", ["push", "update"]],
+] as const)
+  test(`a target that moves again before the ${step} of a joined push frees the place and leaves the pull request`, async (t) => {
+    const item = `joined-again-${step}`;
+    const { f, joined, operationId, send } = await joinPushed(t, item);
+    if (step !== "push") {
+      await send("push");
+      await f.probe("push", "observed", operationId);
+      f.pull.base = joined.base;
+    }
+    if (step === "merge") {
+      await send("pr");
+      await settle(f, "pr", operationId);
+    }
+    const { liveFacts } = f.host;
+    f.host.liveFacts = async (target) => {
+      const read = await liveFacts(target);
+      if (!read.ok) return read;
+      return { ok: true, value: { ...read.value, base_ref: { status: "known", state: "present", sha: foreign } } };
+    };
+    assert.partialDeepStrictEqual(await send(step), { receiptState: "denied", recoveryRef: "base_moved" });
+    await failDelivery(f.service, item);
+    // An operation that sent nothing stays planned, and holds no place.
+    const states = async () => {
+      const find = "select operation_id,state from public.operations where proposal->'scope'->>'itemId'=$1";
+      const found = new Map((await asOperator(find, [item])).map((row) => [row.operation_id, row.state]));
+      return [found.size, found.get(f.operationId), found.get(operationId)];
+    };
+    assert.deepEqual(await states(), [2, "abandoned", step === "push" ? "planned" : "in_progress"]);
+    assert.equal(await f.recover(f.service, operationId), "settled");
+    assert.deepEqual(await states(), [2, "abandoned", step === "push" ? "planned" : "abandoned"]);
+    assert.deepEqual(f.sent, ["push", "pr", ...sent]);
+  });
 
 /** A join stores its summary with it. Here it only has to be there. */
 const summaryOn = (itemId: string, { head, base }: Tip) =>

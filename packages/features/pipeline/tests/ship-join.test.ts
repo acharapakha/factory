@@ -35,12 +35,13 @@ describe("a target branch that moved", () => {
       assert.equal(item.inputs(name).length, 1, name);
   };
 
-  for (const twice of [false, true]) {
-    test(`a move before merge earns one new approval and ${twice ? "a second move ends the item" : "one merge"}`, async () => {
+  for (const again of [null, "gate", "push", "pr", "merge"]) {
+    test(`a move before merge earns one new approval and ${again ? `a second move found at the ${again} ends the item` : "one merge"}`, async () => {
       const { host, fakes } = restless(0, "broker");
       const dispatch = fakes["effect.dispatch.v1"];
       const plan = fakes["gate.planShip.v1"];
-      assert.ok(dispatch && plan);
+      const assess = fakes["gate.assess.v1"];
+      assert.ok(dispatch && plan && assess);
       const moved: Fakes = {
         ...fakes,
         "gate.planShip.v1": async (request) => {
@@ -49,29 +50,29 @@ describe("a target branch that moved", () => {
           if (pr && host.base > 1) pr.destination.effectClass = "update_pr";
           return next;
         },
+        "gate.assess.v1": async (request) =>
+          again === "gate" && host.base > 1
+            ? { variant: "failed", assessmentRef: "assess-again", reasonCode: "head_moved" }
+            : assess(request),
         "effect.dispatch.v1": async (request) => {
           const { operationId, stepId } = request;
-          if (stepId !== "merge" || (host.base > 1 && !twice)) return dispatch(request);
+          if (stepId !== (host.base > 1 ? again : "merge")) return dispatch(request);
           return { operationId, stepId, receiptState: "denied", recoveryRef: "base_moved", observationRefs: [] };
         },
       };
       await lab.item(given, moved, async (item) => {
         await approve(item, "appr-1");
-        await approve(item, "appr-1-next");
-        if (twice) await endsWith(item, "base_moved_after_push");
+        if (again !== "gate") await approve(item, "appr-1-next");
+        if (again) await endsWith(item, "base_moved_after_push");
         else assert.equal((await item.result()).item.tag, "closed");
         assert.deepEqual(previous(item), [undefined, "appr-1"]);
         assert.equal(item.inputs("gate.joinBase.v1").length, 1);
         assert.partialDeepStrictEqual(item.inputs("gate.joinBase.v1")[0], {
           pushed: { operationId: "opn-1", approvalId: "appr-1" },
         });
-        assert.deepEqual(host.sent, [
-          "op-key-1 push",
-          "op-key-1 pr",
-          "op-key-1.2 push",
-          "op-key-1.2 pr",
-          ...(twice ? [] : ["op-key-1.2 merge"]),
-        ]);
+        const steps = ["push", "pr", "merge"];
+        const sent = again === "gate" ? [] : again ? steps.slice(0, steps.indexOf(again)) : steps;
+        assert.deepEqual(host.sent, ["op-key-1 push", "op-key-1 pr", ...sent.map((step) => `op-key-1.2 ${step}`)]);
       });
     });
   }
