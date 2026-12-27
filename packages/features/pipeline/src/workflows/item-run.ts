@@ -301,6 +301,7 @@ export class ItemRun {
     if (!moved.ok) return false;
     const after = moved.value.state;
     tasks[assignmentId] = after;
+    if (before.tag === "waiting_quota") this.#notStopped(before.runId);
     // The run is told first, so an outage of the leases cannot keep it working.
     try {
       await this.#perform(moved.value.effects, cause);
@@ -376,7 +377,9 @@ export class ItemRun {
   /** Ends every task that has not ended, and through it its run, leases and human step. Each is tried; then failures throw. */
   async cancelTasks(causeRef: Id): Promise<void> {
     const failed: string[] = [];
-    for (const { assignmentId } of this.taskStates()) {
+    for (const { assignmentId, tag } of this.taskStates()) {
+      // The old child and its leases are already gone. Selecting a new runtime must not lift an owner's stop.
+      if (tag === "waiting_quota" && this.#revoked) continue;
       try {
         await this.task(assignmentId, { type: "task_cancelled" }, { causeRef });
       } catch (error) {
@@ -425,7 +428,7 @@ export class ItemRun {
   }
 
   /** Follows a started child to its end; whatever that is, the run is closed once. */
-  follow(runId: RunId, result: Promise<unknown>): void {
+  follow(runId: RunId, result: Promise<unknown>, byRole: boolean): void {
     this.#closed.push(
       result.catch((error: unknown) => {
         // Noted at once: an item whose workflow fails runs no job any more, and still has to say it.
@@ -433,8 +436,8 @@ export class ItemRun {
       }),
     );
     result.then(
-      (outcome) => this.post("result", () => this.#closeRun(runId, outcome as RunOutcome)),
-      (error) => this.post("result", () => this.#closeRun(runId, null, error)),
+      (outcome) => this.post("result", () => this.#closeRun(runId, byRole, outcome as RunOutcome)),
+      (error) => this.post("result", () => this.#closeRun(runId, byRole, null, error)),
     );
   }
 
@@ -443,20 +446,36 @@ export class ItemRun {
     await Promise.all(this.#closed);
   }
 
-  async #closeRun(runId: RunId, returned: RunOutcome | null, error?: unknown): Promise<void> {
+  async #closeRun(runId: RunId, byRole: boolean, returned: RunOutcome | null, error?: unknown): Promise<void> {
     const outcome = returned ?? unprovenOutcome(error);
     const { runs, tasks } = this.state;
     const assignmentId = runs[runId];
+    if (!assignmentId) return;
     delete runs[runId];
-    this.#notStopped(runId);
-    const task = assignmentId && tasks[assignmentId];
+    const task = tasks[assignmentId];
     const own = task && "runId" in task && task.runId === runId ? task : undefined;
+    if (byRole && returned && returned.runId !== runId) return this.#endsWith("run_end_unproven");
+    if (byRole && outcome?.variant === "superseded") {
+      // Only a normal return proves teardown. Error details can describe the same decision without that proof.
+      if (!returned || outcome.cause !== "failover_decided" || outcome.successorRunId !== undefined)
+        return this.#endsWith("run_end_unproven");
+      if (own?.tag === "running") {
+        const cancelled = Object.values(this.state.commands).some(
+          ({ command, answer }) =>
+            command.variant === "cancel" && command.runId === runId && answer?.variant === "applied",
+        );
+        if (cancelled) this.givenUp ??= "unfinishable";
+        await this.task(assignmentId, { type: "binding_exhausted" });
+        return;
+      }
+    }
+    this.#notStopped(runId);
     // The owner has to find out how the value got there, so the item says it. `follow` has noted it.
     if (endedBy(error, SHOWN)) return;
     if (endedBy(error, "brief_withheld")) return this.#endsWith("brief_withheld");
     if (endedBy(error, "journal_unread")) return this.#endsWith("journal_unread");
     if (own && !this.#mayFail()) {
-      // The item has one profile for a task, so a successor would meet the provider the run just had to leave.
+      // An exact choice cannot switch. Nor can a run that ended outside a running task.
       if (outcome?.variant === "superseded") {
         this.#endsWith("run_needs_another_provider");
         return;
@@ -483,7 +502,7 @@ export class ItemRun {
       this.state.unfinishable ??= "run_end_unproven";
       return;
     }
-    // Its task waits for something, and a new run would meet the provider that this one just had to leave.
+    // A wait for something else is not a request for failover.
     if (own && own.tag !== "running" && outcome?.variant === "superseded") this.givenUp ??= "unfinishable";
     // A run that ended while its task waits is succeeded when the wait ends.
     if (own?.tag === "running") await this.task(own.assignmentId, runEnded(outcome));
@@ -714,6 +733,7 @@ export class ItemRun {
       // Store before signalling. An earlier resume must not undo a stop, nor an earlier cancel a resume.
       if (command.variant === "resume" || (command.variant === "stop" && patched("stop-raises-revision")))
         await this.#record(state.item, { commandKey: command.commandKey });
+      if (command.variant === "cancel" && !state.runs[command.runId]) this.givenUp ??= "unfinishable";
       return this.commandRun(command.runId, command.variant, cause);
     }
     switch (command.variant) {

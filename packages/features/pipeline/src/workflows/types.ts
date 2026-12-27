@@ -33,15 +33,16 @@ export const WORK_ITEM_CURSOR_QUERY = "pipeline.cursor.v1";
 /** Query: the workflow's state, for status and tests. */
 export const WORK_ITEM_STATE_QUERY = "pipeline.state.v1";
 
-export interface TaskPlan {
+export type TaskPlan = (
+  | { readonly provider: string; readonly profileId: Id; readonly role?: never }
+  | { readonly role: string; readonly provider?: never; readonly profileId?: never }
+) & {
   readonly taskId: AssignmentId;
-  readonly provider: string;
-  readonly profileId: Id;
   readonly roleMode: RunStart["roleMode"];
   readonly dependsOn?: readonly AssignmentId[];
   /** A setup step only a human can do, asked for when the task starts, until it is settled. */
   readonly humanSetup?: HumanStepRequest["origin"];
-}
+};
 
 export interface StagePlan {
   /** A stage with `ship_gate` ships: its operation is planned once the work exists, at every pass. */
@@ -159,7 +160,7 @@ export interface WorkItemState extends ItemConfig {
   commands: Record<string, { readonly command: OwnerCommand; readonly answer: OwnerCommandDisposition | null }>;
   /** An owner stop reached the runs, so a resume must reach them too. */
   runsStopped: boolean;
-  /** The open runs that the owner stopped by name and has not let go on. Each waits for a person. */
+  /** Runs stopped by name. A stop that crossed a failover holds the assignment until resume. */
   stoppedRuns: readonly RunId[];
   lastRefusal: HumanStepRefusal | null;
   /** Why the last stage escalated or the item stopped. */

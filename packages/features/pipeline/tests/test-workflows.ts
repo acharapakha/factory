@@ -24,9 +24,21 @@ const finish = defineSignal("test.finish");
  * profile does the same but can't show that work may go on without the run.
  */
 async function run(start: RunStart): Promise<RunOutcome> {
-  if (!start.profileId) throw ApplicationFailure.nonRetryable("Expected an exact profile");
-  const profileId = start.profileId.replace(/^unproven_/, "");
-  if (profileId === start.profileId) return ends(start, profileId, { safe: true });
+  // A replacement finishes the work, or waits for the review deadline. The first run can lose a race to cancel.
+  if (start.role && start.predecessor) return ends(start, start.role === "validator" ? "held" : "default", {});
+  if (start.role && start.role !== "unproven_moves") {
+    const { runId } = start;
+    if (start.role === "other")
+      return { variant: "superseded", runId: "other" as typeof runId, cause: "failover_decided" };
+    if (start.role === "claimed")
+      return { variant: "superseded", runId, cause: "successor_started", successorRunId: "other" as typeof runId };
+    if (start.role === "lead" || start.role === "validator") await ends(start, "held", {});
+    return { variant: "superseded", runId, cause: "failover_decided" };
+  }
+  const name = start.profileId ?? start.role;
+  if (!name) throw ApplicationFailure.nonRetryable("Expected a role or an exact profile");
+  const profileId = name.replace(/^unproven_/, "");
+  if (profileId === name) return ends(start, profileId, { safe: true });
   const outcome = await ends(start, profileId, {});
   throw ApplicationFailure.nonRetryable("not shown", "run_end_unproven", outcome);
 }
