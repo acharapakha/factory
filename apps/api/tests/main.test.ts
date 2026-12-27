@@ -167,6 +167,44 @@ test("publishes only bound families and refuses protected requests", { timeout: 
   }
 });
 
+test("validates and scans a plain project request before the handler acts", {
+  timeout: PROGRAM_LIMIT_MS,
+}, async (t) => {
+  const { baseUrl } = await listening(
+    t,
+    withBindings(`
+      import { principal } from "./tests/fixtures/client-sessions.ts";
+      const server = await startHttp({
+        host: "127.0.0.1",
+        port: 0,
+        clientAuth: () => ({ authenticate: async () => ({ ok: true, value: principal("owner") }) }),
+        checks: { protectedValues: ["protected-value"], scanner: { scan: async () => ({ ok: true, value: [] }) } },
+      }, [["RequestProject", async (_caller, input, _params, _stepUp, check) => {
+        await check?.();
+        return input;
+      }]]);
+      console.log("Listening on http://127.0.0.1:" + server.address().port);
+    `),
+  );
+  const body = { requestId: "2f7b755a-3ca4-4a46-92c7-8fd5d76ff6fc", repository: "acme/docs", linearTeam: "Docs" };
+  const send = (body: string | undefined) =>
+    fetch(`${baseUrl}/v1/instance/project-requests`, {
+      method: "POST",
+      headers: { authorization: "Bearer example-token", "content-type": "application/json" },
+      body: body ?? null,
+    });
+  const accepted = await send(JSON.stringify(body));
+  assert.equal(accepted.status, 202);
+  assert.deepEqual(await accepted.json(), body);
+  for (const invalid of [undefined, "{", JSON.stringify({ ...body, requestId: "bad" })]) {
+    const response = await send(invalid);
+    assert.equal(response.status, 400);
+    assert.match(await response.text(), /"code":"invalid_request"/);
+  }
+  const refused = await send(JSON.stringify({ ...body, linearTeam: "protected-value" }));
+  assert.match(await refused.text(), /"code":"quarantined"/);
+});
+
 test("rejects announced and streaming bodies without waiting for them", { timeout: PROGRAM_LIMIT_MS }, async (t) => {
   const { baseUrl } = await listening(t);
   const { host } = new URL(baseUrl);

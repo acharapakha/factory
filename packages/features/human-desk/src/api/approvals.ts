@@ -49,7 +49,7 @@ import { type Card, card, type StoredApproval } from "./card.ts";
 import { changeOf } from "./change.ts";
 import { markOf } from "./mark.ts";
 import { mayReturn, returnsOf } from "./returns.ts";
-import { programMay, programMayWithdraw, type Role, roleOf } from "./who-approves.ts";
+import { programMay, programMayWithdraw, type Role, readsFor, roleOf } from "./who-approves.ts";
 
 export type ApprovalProblem =
   | "invalid_request"
@@ -304,9 +304,21 @@ export function approvalApi(deps: ApprovalApiDeps) {
     const project = await deps.resolve(principal, projectId);
     // Owning the installation is not enough. A plain member of a project decides nothing in it.
     if (!project.ok || (owner && !isOwner(project.value))) return null;
-    const stored = await readApproval(project.value, approvalId);
+    return withCard(project.value, owner, approvalId);
+  }
+
+  async function withCard(ctx: ProjectContext, owner: ProjectContext | null, approvalId: string) {
+    const stored = await readApproval(ctx, approvalId);
     // Without evidence there is no card. An approval inside a run has no receiver for its answer yet.
-    return stored?.waiter.kind === "item" && stored.bundle ? { ctx: project.value, owner, stored } : null;
+    return stored?.waiter.kind === "item" && stored.bundle ? { ctx, owner, stored } : null;
+  }
+
+  /** `open` for a read. A chat of the owner gets no further than this. */
+  async function openToRead(caller: Caller, approvalId: string) {
+    const { principal, projectId } = caller;
+    if (!readsFor(principal, deps.owner)) return open(caller, approvalId);
+    const project = await deps.resolve(principal, projectId);
+    return project.ok ? withCard(project.value, null, approvalId) : null;
   }
 
   async function openAsOwner(caller: Caller, approvalId: string) {
@@ -408,16 +420,16 @@ export function approvalApi(deps: ApprovalApiDeps) {
   return {
     get: (caller: Caller, approvalId: string): Answer<ApprovalView> =>
       answered(async () => {
-        const found = await open(caller, approvalId);
+        const found = await openToRead(caller, approvalId);
         if (!found) return err("access_denied");
-        const { ctx, owner, stored } = found;
-        const may = await mayOf(caller.principal, owner ? "owner" : "program", ctx, stored);
+        const { ctx, stored } = found;
+        const may = await mayOf(caller.principal, roleOfCaller(caller.principal), ctx, stored);
         return ok(viewOf(caller.projectId, stored, await card(ctx, stored), may));
       }),
 
     readChange: (caller: Caller, approvalId: string, memberId: string): Answer<DeskEvidence> =>
       answered(async () => {
-        const found = await open(caller, approvalId);
+        const found = await openToRead(caller, approvalId);
         if (!found) return err("access_denied");
         if (!deps.files) return err("POLICY_STORE_UNAVAILABLE");
         return changeOf(deps.files, caller.projectId, found.stored, memberId);
@@ -518,7 +530,7 @@ export function approvalApi(deps: ApprovalApiDeps) {
 
     readMark: (caller: Caller, approvalId: string): Answer<ApprovalMark> =>
       answered(async () => {
-        const found = await open(caller, approvalId);
+        const found = await openToRead(caller, approvalId);
         if (!found) return err("access_denied");
         const { ctx, stored } = found;
         const mark = await readTogether(ctx, (read) => markOf(read, stored));

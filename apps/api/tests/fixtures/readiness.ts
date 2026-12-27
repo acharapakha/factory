@@ -12,11 +12,13 @@ export function boot(t: TestContext) {
   t.after(() => rmSync(root, { recursive: true }));
   const file = join(root, "ready");
   const bootId = randomUUID();
+  let previous: readonly string[] = [];
   return {
     env: { FACTORY_BOOT_ID: bootId, FACTORY_READINESS_FILE: file },
-    publish(ready: readonly string[], id = bootId) {
-      writeFileSync(`${file}.next`, JSON.stringify({ bootId: id, ready }), { mode: 0o600 });
+    publish(ready: readonly string[], id = bootId, served = ready.length ? ready : previous, more = {}) {
+      writeFileSync(`${file}.next`, JSON.stringify({ bootId: id, served, ready, ...more }), { mode: 0o600 });
       renameSync(`${file}.next`, file);
+      previous = served;
     },
   };
 }
