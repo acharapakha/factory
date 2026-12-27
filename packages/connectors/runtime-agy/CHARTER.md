@@ -74,6 +74,8 @@ The first starts of the check have a home made for them and a stand-in for the m
 
 5. Only if all of this passed, a short turn with the installed login follows, because an account could be offered more tools. The model writes the names of its tools into a call. A name there that is neither a tool of the run nor one of the three above fails the check, whatever a second try says. A name that only the account knows is reported as `unlisted_tool`. This rests on what the model says, so it can find an open tool but not prove that there is none. A turn that proves nothing gets one more try, but not when a planted mark was in anything that the program printed or a tool was given, a broken-off answer included. Such a mark counts also when the time runs out.
 
+The check finds routes that are open, not a program that hides what it did: one that edits a planted file and then puts back its exact words is not seen.
+
 The program never puts a file into the prompt only because the prompt names it, whatever the settings. The open start therefore shows that mark, and the one of the shared descriptions, by reading the files.
 
 ## A turn
