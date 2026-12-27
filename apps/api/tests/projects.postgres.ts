@@ -1707,6 +1707,7 @@ test("setup pins every profile, shares components and keeps the pools across cha
   );
   const before = await rows(projectId);
   assert.doesNotMatch(await run({ env }), /machine has changed/);
+  assert.equal((await find(file)).found.ok, true, "a new project can still be drafted from it");
   assert.match(await run({ env: { FACTORY_CODEX_PROGRAM: join(root, "missing") } }), /Codex.*1\.2\.3/);
   configure(extras);
   assert.match(await refused({ env }), /ticket is still open/);
@@ -2250,7 +2251,9 @@ test("suspended and archived projects cannot supply drafts", async () => {
 test("a list of skipped paths must fit in the stored answer even after JSON escaping", async () => {
   const { file, run } = project("long-path");
   await run();
-  appendFileSync(file, `criticalPaths: ['${"\\".repeat(33000)}']\n`);
+  // Each path is valid, and the file is small enough. Only the escaped answer is too long.
+  const paths = Array.from({ length: 40 }, (_, index) => `'${index}${"\\".repeat(1000)}'`);
+  appendFileSync(file, `criticalPaths: [${paths.join(", ")}]\n`);
   const refused = await find(file);
   assert.deepEqual(refused.found, { ok: false, code: "project_files_invalid" });
   assert.ok(!existsSync(refused.draft));

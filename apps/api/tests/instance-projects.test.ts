@@ -285,7 +285,7 @@ test("the list shows each caller their own requests and only the projects they c
     acceptsProjects: true,
     projects: [
       { name: "factory", projectId: first, state: "ready" },
-      { name: "docs", requestId: mine.requestId, projectId: second, state: "checking", since, found, ...docs },
+      { name: "docs", requestId: mine.requestId, projectId: second, state: "checking", since, ...docs },
     ],
   });
   const other = await as("second-chat").listInstanceProjects();
@@ -302,7 +302,7 @@ test("the list shows each caller their own requests and only the projects they c
   progress("docs", { projectId: second, state: "starting", found });
   publish({ open: true }, { served, ready: [first] });
   assert.deepEqual(row(await as("chat").listInstanceProjects(), "docs"), [
-    { name: "docs", requestId: mine.requestId, projectId: second, state: "starting", since, found, ...docs },
+    { name: "docs", requestId: mine.requestId, projectId: second, state: "starting", since, ...docs },
   ]);
   assert.deepEqual(row(await as("second-chat").listInstanceProjects(), "docs"), [
     { name: "docs", projectId: second, state: "starting" },
@@ -322,6 +322,22 @@ test("a project the caller can't open isn't named", async (t) => {
   await ask("owner");
   progress("docs", { projectId: second, state: "ready", found });
   assert.deepEqual(row(await as("owner").listInstanceProjects(), "docs"), []);
+});
+
+test("a refusal names the project in the way only to a login that can open it", async (t) => {
+  for (const [hidden, subject] of [
+    ["", "docs"],
+    [second, undefined],
+  ] as const) {
+    const { ask, as, publish, progress } = await setup(t, { HIDDEN: hidden });
+    publish({ open: true }, { served: [first, second] });
+    await ask("chat", { name: "site" });
+    const problem = { step: "checking", code: "repository_in_use", subject: "docs" };
+    progress("site", { projectId: randomUUID(), state: "refused", problem });
+    const [refused] = row(await as("chat").listInstanceProjects(), "site");
+    assert.equal(refused?.problem?.code, "repository_in_use");
+    assert.equal(refused?.problem?.subject, subject);
+  }
 });
 
 // Why: clients refuse a whole list for one bad row, so one odd file would hide every project.
