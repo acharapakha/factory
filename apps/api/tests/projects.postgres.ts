@@ -2507,11 +2507,10 @@ async function rejectedChange(projectId: ProjectId) {
   );
 }
 
-test("permanent archive rechecks work after confirmation, replays offline and keeps the rejected diff readable", async (t) => {
-  const { projectId, run, refused } = project("archive");
-  await run();
-  await rejectedChange(projectId);
+/** What the launcher needs to archive with the factory stopped. The owner gets a new authenticator each time. */
+async function archiving(t: TestContext, projectId: ProjectId) {
   const secrets = join(root, "secrets");
+  rmSync(secrets, { recursive: true, force: true });
   mkdirSync(secrets, { mode: 0o700 });
   const { code, env: credentials } = confirmation(secrets);
   const env = { ...credentials, HOME: root, PATH: `${root}:${process.env.PATH}`, FACTORY_PORT: "31570" };
@@ -2523,27 +2522,76 @@ echo '{"services":{"postgres":{"environment":{"POSTGRES_DB":"factory"},"ports":[
 `,
     { mode: 0o700 },
   );
-  const args = ["launcher", "archive", projectId, "--command-id", "archive-one"];
-  const attempt = () => start(args, { env }).ended;
-  // This fixture owner used another seed in the preceding settings test.
+  // An earlier test's authenticator had another seed.
   await within(
     "00000000-0000-4000-8000-000000000000",
     `delete from public.step_up_store where owner_id=(
     select principal_id from public.project_grants where target_project_id='${projectId}' and grant_kind=1)`,
   );
+  /** Runs until it asks for the code. */
+  const review = async (args: string[]) => {
+    const run = start(args, { env, terminal: true });
+    t.after(() => run.child.kill());
+    const prompting = new Promise<void>((resolve) =>
+      run.child.stdout.on("data", (text) => {
+        if (String(text).includes("Authenticator code")) resolve();
+      }),
+    );
+    await Promise.race([prompting, run.ended.then(({ output }) => assert.fail(output))]);
+    return run;
+  };
+  return { secrets, credentials, env, code, review };
+}
+
+// Why: both commands change the same state, and an archive can't be taken back.
+test("a stop during the review of an archive wins, and a stopped project is archived for good", async (t) => {
+  const { projectId, run } = project("archive-stopped");
+  await run();
+  const { credentials, code, review } = await archiving(t, projectId);
+  const folder = mkdtempSync(join(root, "control-"));
+  const bootId = crypto.randomUUID();
+  const login = await deviceLogins(logins, fileSecretStore).clientAuth(token).authenticate();
+  assert.ok(login.ok);
+  const { instanceId } = login.value.actor;
+  const control = async (variant: "suspend" | "resume") => {
+    const [row] = (await operator.query("select version from public.projects where id=$1", [projectId])).rows;
+    const file = join(folder, `${projectId}.control.json`);
+    const input = { projectId, bootId, instanceId, channel: "cli", commandId: variant, variant };
+    writeFileSync(file, JSON.stringify({ ...input, expectedRevision: String(row?.version) }), { mode: 0o600 });
+    const env = { ...credentials, FACTORY_BOOT_ID: bootId, FACTORY_PROJECTS: projectId };
+    return start(["control", file], { env }).ended;
+  };
+  const archive = ["launcher", "archive", projectId];
+  const overtaken = await review(archive);
+  const stop = await control("suspend");
+  assert.ok(stop.ok, stop.output);
+  overtaken.child.stdin.end(`${code()}\n`);
+  assert.match((await overtaken.ended).output, /project changed\. Review the archive again/);
+  assert.equal(await lifecycle(projectId), 3);
+
+  const next = await review(archive);
+  next.child.stdin.end(`${code()}\n`);
+  const { ok, output } = await next.ended;
+  assert.ok(ok, output);
+  assert.equal(await lifecycle(projectId), 4);
+  assert.match((await control("resume")).output, /archived/);
+  assert.equal(await lifecycle(projectId), 4);
+});
+
+test("permanent archive rechecks work after confirmation, replays offline and keeps the rejected diff readable", async (t) => {
+  const { projectId, run, refused } = project("archive");
+  await run();
+  await rejectedChange(projectId);
+  const { secrets, credentials, env, code, review } = await archiving(t, projectId);
+  const args = ["launcher", "archive", projectId, "--command-id", "archive-one"];
+  const attempt = () => start(args, { env }).ended;
   await operator.query("update public.projects set version=7 where id=$1", [projectId]);
   // A crashed launcher can leave a worker behind after releasing its lock.
   writeFileSync(join(root, "ps"), "#!/bin/sh\necho today\n", { mode: 0o700 });
   writeFileSync(join(root, "running.json"), JSON.stringify([{ name: "worker", pid: process.pid, since: "today" }]));
   assert.match((await attempt()).output, /earlier start still runs/);
   writeFileSync(join(root, "running.json"), "[]");
-  const first = start(args, { env, terminal: true });
-  const prompting = new Promise<void>((resolve) =>
-    first.child.stdout.on("data", (text) => {
-      if (String(text).includes("Authenticator code")) resolve();
-    }),
-  );
-  await Promise.race([prompting, first.ended.then(({ output }) => assert.fail(output))]);
+  const first = await review(args);
   try {
     assert.match((await attempt()).output, /Another start/);
     await within(projectId, `update public.approvals set state='approved'`);

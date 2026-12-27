@@ -324,8 +324,9 @@ export function openDirectory(options: Options) {
       return locked(projectId, async (run) => {
         await verify(run, projectId, ownerKey, []);
         const [row] = await run(sql.projectRow, projectId);
-        if (!row?.standard || row.tag !== "active") throw new ProvisionError("not_available");
-        return { version: row.version, blockers: await run(blockers) };
+        if (!row?.standard || (row.tag !== "active" && row.tag !== "suspended"))
+          throw new ProvisionError("not_available");
+        return { tag: row.tag, version: row.version, blockers: await run(blockers) };
       });
     },
 

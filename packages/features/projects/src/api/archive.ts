@@ -33,7 +33,10 @@ export async function archiveProject(
   const replay = await replayCommand(project, request);
   if (replay) return replay;
 
-  const { version, blockers } = await directory.archivePreview({ projectId: project.projectId, owner: owner.actor });
+  const { tag, version, blockers } = await directory.archivePreview({
+    projectId: project.projectId,
+    owner: owner.actor,
+  });
   if (blockers.length)
     throw new ProvisionError("archive_blocked", blockers.map(({ kind, id }) => `${kind} ${id}`).join(", "));
   const setup = await readProjectSetup(project);
@@ -60,7 +63,7 @@ export async function archiveProject(
     if (checked?.subject.operation !== "archive") return;
     // The operator has just checked the blockers again while holding the project row.
     const transition = projectTransition(
-      { projectId: project.projectId, tag: "active" },
+      { projectId: project.projectId, tag },
       { type: "owner_archive_t3", proofFresh: true, versionMatches: version === projectVersion, outstanding: [] },
     );
     if (transition.ok && transition.value.state.tag === checked.subject.lifecycle)
