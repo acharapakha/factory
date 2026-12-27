@@ -44,6 +44,8 @@ public struct MacBoardView: View {
         ProgressView("Asking the factory…").frame(maxWidth: .infinity, maxHeight: .infinity).background(theme.background)
       }
     }
+    // Measure the space offered by the window even when the five column headings need more.
+    .frame(minWidth: 0, maxWidth: .infinity)
     .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { availableWidth = $0 }
     .onChange(of: BoardProjection.accessRefusal(board: board, queue: queue), initial: true) { _, refusal in
       if refusal != nil { model.clearOnAccessRefusal(board: board, queue: queue) }

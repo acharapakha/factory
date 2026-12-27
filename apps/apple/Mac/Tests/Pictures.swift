@@ -25,10 +25,8 @@
       }
     }
     @Test(arguments: Shown.allCases) func bothThemesAndLargeText(_ shown: Shown) async throws {
-      // The harmless request is drawn whole, down to its change.
-      let size = CGSize(width: 1_180, height: shown == .harmless ? 2_600 : 1_000)
-      try await draw(.everyday, shown, size: size)
-      try await draw(.everyday, shown, theme: .paper, size: size)
+      try await draw(.everyday, shown)
+      try await draw(.everyday, shown, theme: .paper)
       try await draw(.everyday, shown, text: .accessibility5)
       try await draw(.everyday, shown, theme: .paper, text: .accessibility5, size: CGSize(width: 760, height: 520))
     }

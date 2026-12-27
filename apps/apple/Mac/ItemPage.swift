@@ -8,23 +8,25 @@ struct ItemPage: View {
   let desk: Desk
   let id: ItemID
   var body: some View {
-    AnsweredPage(desk: desk, place: .item(id)) {
-      Answered(controller: desk.board) { board in
-        if let item = board.item(id) {
-          facts(item, at: board.asOf)
-        } else {
-          FactoryEmptyState(title: "Not on the board", message: "The factory's newest items no longer hold this one.")
-        }
-      }
-      if let detail = desk.detail {
-        Answered(controller: detail) { detail in
-          ReviewCard(review: detail.review)
-          UsageCard(usage: detail.usage)
-        }
+    AnsweredPage(desk: desk, place: .item(id)) { Document { page } }
+      .task { await desk.detail?.run() }
+      .task { await desk.core.command(.item(id))?.run() }
+  }
+
+  @ViewBuilder private var page: some View {
+    Answered(controller: desk.board) { board in
+      if let item = board.item(id) {
+        facts(item, at: board.asOf)
+      } else {
+        FactoryEmptyState(title: "Not on the board", message: "The factory's newest items no longer hold this one.")
       }
     }
-    .task { await desk.detail?.run() }
-    .task { await desk.core.command(.item(id))?.run() }
+    if let detail = desk.detail {
+      Answered(controller: detail) { detail in
+        ReviewCard(review: detail.review)
+        UsageCard(usage: detail.usage)
+      }
+    }
   }
 
   @ViewBuilder private func facts(_ item: WorkItem, at now: Date) -> some View {

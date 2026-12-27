@@ -10,6 +10,7 @@ import Testing
 private actor Held: FactorySource {
   enum Call: Hashable { case question, send }
   nonisolated let inner = StandInSource(.everyday, pace: 0.01)
+  nonisolated var boardReads: BoardReads { inner.boardReads }
   private(set) var sent: [FactoryCommand] = []
   private(set) var questions = 0
   private(set) var prepared: ApprovalID?

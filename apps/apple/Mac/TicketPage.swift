@@ -9,41 +9,43 @@ struct TicketPage: View {
   let key: TicketKey
 
   var body: some View {
-    AnsweredPage(desk: desk, place: .ticket(key)) {
-      if let ticket = desk.core.ticket(key) {
-        let hold = desk.core.startHold(of: key)
-        VStack(alignment: .leading, spacing: FactorySpacing.sm) {
-          HStack(spacing: FactorySpacing.md) {
-            if desk.listed(key) != nil { FactoryStateChip(hold.word, tone: hold == nil ? .success : .neutral) }
-            Text(verbatim: key.rawValue).factoryFont(.detail).foregroundStyle(theme.textSecondary)
-          }
-          Text(verbatim: ticket.title).factoryFont(.h2).foregroundStyle(theme.textStrong)
-            .fixedSize(horizontal: false, vertical: true)
-            .accessibilityAddTraits(.isHeader)
+    AnsweredPage(desk: desk, place: .ticket(key)) { Document { page } }
+      .task { await desk.queue.run() }
+      .task { await desk.core.command(.ticket(key))?.run() }
+  }
+
+  @ViewBuilder private var page: some View {
+    if let ticket = desk.core.ticket(key) {
+      let hold = desk.core.startHold(of: key)
+      VStack(alignment: .leading, spacing: FactorySpacing.sm) {
+        HStack(spacing: FactorySpacing.md) {
+          if desk.listed(key) != nil { FactoryStateChip(hold.word, tone: hold == nil ? .success : .neutral) }
+          Text(verbatim: key.rawValue).factoryFont(.detail).foregroundStyle(theme.textSecondary)
         }
-        Answered(controller: desk.board) { board in
-          let items = board.items.filter { $0.ticket == key }
-          if !items.isEmpty {
-            TitledCard(title: "Its work here") {
-              ForEach(items) { item in
-                Words(item.status(in: desk.board.state).now)
-                Button("Open the item") { desk.open(.item(item.id)) }.buttonStyle(DeskButton(isMain: true))
-              }
+        Text(verbatim: ticket.title).factoryFont(.h2).foregroundStyle(theme.textStrong)
+          .fixedSize(horizontal: false, vertical: true)
+          .accessibilityAddTraits(.isHeader)
+      }
+      Answered(controller: desk.board) { board in
+        let items = board.items.filter { $0.ticket == key }
+        if !items.isEmpty {
+          TitledCard(title: "Its work here") {
+            ForEach(items) { item in
+              Words(item.status(in: desk.board.state).now)
+              Button("Open the item") { desk.open(.item(item.id)) }.buttonStyle(DeskButton(isMain: true))
             }
           }
         }
-        Answered(controller: desk.queue) { _ in
-          if desk.listed(key) == nil {
-            Words("The ticket is no longer in the queue. This is how it was when you opened it.", tone: .attention)
-          } else if let hold {
-            Words(hold.text, tone: .attention)
-          }
-          facts(ticket)
+      }
+      Answered(controller: desk.queue) { _ in
+        if desk.listed(key) == nil {
+          Words("The ticket is no longer in the queue. This is how it was when you opened it.", tone: .attention)
+        } else if let hold {
+          Words(hold.text, tone: .attention)
         }
+        facts(ticket)
       }
     }
-    .task { await desk.queue.run() }
-    .task { await desk.core.command(.ticket(key))?.run() }
   }
 
   private func facts(_ ticket: TicketQueue.Ticket) -> some View {
@@ -72,15 +74,6 @@ extension TicketQueue.Ticket {
   }
 }
 
-extension StartHold {
-  /// It is not about this ticket alone: the next one waits for the same.
-  var isGeneral: Bool {
-    switch self {
-    case .notCurrent, .trackerSilent, .notListed, .openWork: true
-    case .started, .waitsFor: false
-    }
-  }
-}
 extension StartHold? {
   var word: String {
     switch self {

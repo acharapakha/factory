@@ -84,7 +84,7 @@ struct AnsweredPage<Content: View>: View {
   var body: some View {
     GeometryReader { window in
       VStack(spacing: 0) {
-        Document { content }.frame(minHeight: window.size.height * 0.4)
+        content.frame(minHeight: window.size.height * 0.4)
         if let note = desk.core.note {
           Words(note, tone: .attention).padding(.horizontal, FactorySpacing.xl).padding(.vertical, FactorySpacing.sm)
             .frame(maxWidth: .infinity, alignment: .leading)

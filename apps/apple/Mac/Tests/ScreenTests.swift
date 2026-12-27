@@ -1,6 +1,7 @@
 // The app's target holds this folder too. Only the package next to it defines this.
 #if SCREEN_TESTS
   import AppKit
+  import FactoryBoard
   import FactoryEntry
   import FactoryStandIn
   import FactoryTheme
@@ -37,6 +38,7 @@
     private actor TestSource: FactorySource {
       enum Call: Hashable { case board, approval, detail, queue }
       nonisolated let inner: StandInSource
+      nonisolated var boardReads: BoardReads { inner.boardReads }
       nonisolated let kinds: Set<FactoryCommand.Kind>
       /// No command gets an answer, and there is never a receipt.
       nonisolated let isDeaf: Bool
@@ -227,60 +229,6 @@
       #expect(await !made(.inboxUnknown).board.state.value!.nobodyIsNeeded)
     }
 
-    @Test func theBoardSaysWhichTicketsCanStart() async throws {
-      func groups(_ desk: Desk) async throws -> [String: [String]] {
-        await desk.board.refresh()
-        await desk.queue.refresh()
-        let all = BoardGroup.all(
-          try #require(desk.board.state.value), desk.queue.state.value, hold: desk.core.startHold)
-        #expect(Set(all.flatMap(\.rows).map(\.id)).count == all.flatMap(\.rows).count)
-        return Dictionary(uniqueKeysWithValues: all.map { ($0.id, $0.rows.map(\.key)) })
-      }
-      // All work has ended. The ticket of a cancelled item can be tried again, and that item stays below.
-      let source = TestSource(.nothingOpen)
-      let desk = await made(source)
-      let free = try await groups(desk)
-      #expect(free["Can start"] == ["LIB-51", "LIB-52", "LIB-44"])
-      #expect(free["Held up"] == ["LIB-48", "LIB-45", "LIB-47"])
-      let ended = try #require(free["Ended"]?.first)
-      await source.set {
-        $0.editQueue = { queue in
-          let again = TicketQueue.Ticket(
-            key: TicketKey(ended), title: "Once more", url: nil, isStarted: false, priority: .known(.low),
-            createdAt: .now, isReady: true, dependsOn: [])
-          return TicketQueue(
-            answer: .init(at: .now, tickets: [again], isComplete: true), failure: nil, isAsking: false,
-            canRefreshFrom: nil)
-        }
-      }
-      let again = try await groups(desk)
-      #expect(again["Can start"] == [ended])
-      #expect(again["Ended"]?.contains(ended) == true)
-
-      // A tracker that doesn't answer lets nothing start, and says so without its own code.
-      await source.set {
-        $0.editQueue = {
-          TicketQueue(
-            answer: $0.answer, failure: .init(at: .now, reason: "rate_limited"), isAsking: false, canRefreshFrom: nil)
-        }
-      }
-      #expect(try await groups(desk)["Can start"] == nil)
-      let silent = try #require(desk.queue.state.value)
-      let note = try #require(trackerNote(silent, hold: desk.core.startHold))
-      #expect(!note.contains("rate_limited"))
-      #expect(trackerNote(silent) { _ in nil }?.contains("rate_limited") == false)
-
-      // Open work holds up the next ticket.
-      let busy = await made(.everyday)
-      let waiting = try await groups(busy)
-      #expect(waiting["Can start"] == nil)
-      #expect(waiting["Can't start now"] == ["LIB-51", "LIB-52", "LIB-44"])
-      #expect(waiting["Held up"]?.contains("LIB-45") == true)
-      #expect(busy.core.startHold(of: "LIB-51")?.isGeneral == true)
-      busy.open(.ticket("LIB-51"))
-      #expect(busy.answer(.ticket("LIB-51")) == nil)
-    }
-
     @Test func aLongTitleIsWholeInLargeWords() {
       func height(_ view: some View) -> CGFloat {
         NSHostingView(rootView: view.frame(width: 400).environment(\.dynamicTypeSize, .accessibility3)).fittingSize
@@ -290,43 +238,7 @@
         QueueRow(
           tone: .info, title: Array(repeating: "library", count: words).joined(separator: " "), state: "", detail: nil)
       }
-      func boardLine(_ words: Int) -> some View {
-        BoardLine(
-          row: .init(
-            id: "", key: "", title: Array(repeating: "library", count: words).joined(separator: " "), state: "",
-            tone: .info, detail: "", place: .ticket("LIB-1")))
-      }
       #expect(height(queueRow(40)) > height(queueRow(20)))
-      #expect(height(boardLine(40)) > height(boardLine(20)))
-    }
-
-    @Test func aFileThatBecameALinkIsOneFile() {
-      let text = """
-        diff --git a/x b/x
-        deleted file mode 100644
-        --- a/x
-        +++ /dev/null
-        @@ -1 +0,0 @@
-        -old
-        diff --git a/x b/x
-        new file mode 120000
-        --- /dev/null
-        +++ b/x
-        @@ -0,0 +1 @@
-        +y
-
-        """
-      let change = Change(commit: "c", digest: "d", bytes: Data(text.utf8))
-      #expect(change.files.count == 2)
-      #expect(change.inShort.hasPrefix("1 file,"))
-    }
-
-    @Test func aFileHeaderIsNoRemovedLine() throws {
-      let text = "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n--- old\n+new\n"
-      let change = Change(commit: "c", digest: "d", bytes: Data(text.utf8))
-      #expect(
-        change.lines.map { FactoryDiffLine($0).kind }.prefix(6) == [.hunk, .hunk, .hunk, .hunk, .removed, .added])
-      #expect(FactoryDiffLine(change.lines[4]).content == "-- old")
     }
 
     // MARK: Commands
@@ -586,7 +498,6 @@
 
     // MARK: Keys
 
-    private static let down = "\u{F701}"
     /// What the desk says at one moment. A view that has it has been drawn with all of it.
     private struct Moment: Equatable {
       let page: Desk.Page
@@ -634,7 +545,7 @@
           NSEvent.keyEvent(
             with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0, windowNumber: window.windowNumber,
             context: nil, characters: key, charactersIgnoringModifiers: key, isARepeat: false,
-            keyCode: key == "\r" ? 36 : key == "\u{1b}" ? 53 : key == Screens.down ? 125 : 0))
+            keyCode: key == "\r" ? 36 : key == "\u{1b}" ? 53 : 0))
         return window.performKeyEquivalent(with: event)
       }
       /// Presses until something takes it, which happens once.
@@ -756,20 +667,60 @@
       }
     }
 
-    @Test func aTicketIsReachedAndOpenedWithTheKeysAlone() async throws {
-      let desk = await made(.nothingOpen)
-      await desk.queue.refresh()
-      desk.page = .board
-      let rows = BoardGroup.all(try #require(desk.board.state.value), desk.queue.state.value, hold: desk.core.startHold)
-        .flatMap(
-          \.rows)
-      let ticket = try #require(rows.first { if case .ticket = $0.place { true } else { false } })
+    @Test func choosingABoardCardOpensItsPage() async throws {
+      let source = TestSource(.everyday)
+      // Leave one started ticket without an item.
+      await source.set { $0.edit = { if $0.ticket == "LIB-40" { $0.ticket = "LIB-70" } } }
+      let desk = await made(source)
+      let model = BoardModel()
+      let keys = try await Keys(BoardPage(desk: desk, model: model))
+      defer { keys.window.close() }
+      func choose(_ key: TicketKey, opens place: Desk.Place) async throws {
+        desk.page = .board
+        model.choose(key)
+        try await Self.until { desk.page == .needsYou }
+        #expect(desk.place == place)
+      }
+      try await Self.until { model.scene?.cells["LIB-51"] != nil }
+      try await choose("LIB-38", opens: .item("item-38"))
+      try await choose("approval-41", opens: .approval("approval-41"))
+
+      keys.window.setContentSize(Self.smallest)
+      keys.window.layoutIfNeeded()
+      try await Self.until { model.scene == nil }
+      try await choose("LIB-51", opens: .ticket("LIB-51"))
+      try await choose("LIB-40", opens: .ticket("LIB-40"))
+      #expect(await source.calls == [.board: 1, .queue: 1])
+    }
+
+    @Test func theStoredChangeScrollsOnItsOwnAboveTheAnswer() async throws {
+      let desk = await made(TestSource(.everyday))
+      _ = try await opened(desk)
       let keys = try await Keys(desk)
-      for _ in 0...(try #require(rows.firstIndex(of: ticket))) { try await keys.press(Self.down, .command) }
-      #expect(desk.place == nil)
-      try await keys.press("\r", .command)
-      #expect(desk.place == ticket.place)
-      #expect(desk.page == .needsYou)
+      defer { keys.window.close() }
+      try await keys.press("d", .command)
+      func change(in view: NSView) -> NSTableView? {
+        if let table = view as? NSTableView, table.accessibilityLabel() == "Change" { return table }
+        return view.subviews.lazy.compactMap(change).first
+      }
+      let content = try #require(keys.window.contentView)
+      try await Self.until { change(in: content)?.numberOfRows ?? 0 > 0 }
+      let table = try #require(change(in: content))
+      let scroll = try #require(table.enclosingScrollView)
+      #expect(scroll.enclosingScrollView == nil)
+      #expect(scroll.contentSize.height > 0 && table.bounds.height > scroll.contentSize.height)
+      // The raw change has a direction character. Rebuilding it from the displayed lines would lose that warning.
+      let hasWarning = (0..<table.numberOfRows).contains { row in
+        let label = table.view(atColumn: 0, row: row, makeIfNecessary: true)?.accessibilityLabel() ?? ""
+        return label.contains("with characters written out") && label.contains("\\u{202e}")
+      }
+      #expect(hasWarning)
+      try await keys.press("j", [.command, .shift])
+      try await Self.until { !keys.fields.isEmpty }
+      keys.window.layoutIfNeeded()
+      let field = try #require(keys.fields.first)
+      #expect(content.bounds.contains(field.convert(field.bounds, to: content)))
+      #expect(!field.convert(field.bounds, to: content).intersects(scroll.convert(scroll.bounds, to: content)))
     }
 
     // MARK: Sign-in

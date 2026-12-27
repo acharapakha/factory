@@ -1,3 +1,4 @@
+import FactoryDiff
 import FactoryModel
 import FactoryTheme
 import SwiftUI
@@ -7,18 +8,38 @@ struct DecisionPage: View {
   @Environment(\.factoryTheme) private var theme
   let desk: Desk
   let approval: ApprovalController
+  @State private var showsChange = false
+
+  /// Both views must be about the request that was opened.
+  private var card: ApprovalCard? {
+    guard let card = approval.card.state.value, card.digest == approval.digest else { return nil }
+    return card
+  }
 
   var body: some View {
     AnsweredPage(desk: desk, place: .approval(approval.id)) {
-      heading
-      if let card = approval.card.state.value {
-        if case .stale(_, let readAt, _) = approval.card.state {
-          StaleNotice(readAt: readAt, note: approval.card.state.staleNote) {
-            Task { await approval.card.refresh() }
+      VStack(spacing: 0) {
+        if case .shown(let change) = card?.change {
+          HStack {
+            Button(showsChange ? "Show request" : "Show change") { showsChange.toggle() }
+              .buttonStyle(DeskButton()).keyboardShortcut("d")
+            Words("Commit \(change.commit.prefix(12))", .codeSmall)
+          }
+          .padding(.vertical, FactorySpacing.sm)
+        }
+        if showsChange, case .shown(let change) = card?.change {
+          DiffView(bytes: change.bytes)
+        } else {
+          Document {
+            heading
+            if case .stale(_, let readAt, _) = approval.card.state {
+              StaleNotice(readAt: readAt, note: approval.card.state.staleNote) {
+                Task { await approval.card.refresh() }
+              }
+            }
+            if let card { parts(card) }
           }
         }
-        // What was opened stays on the page only as long as it is what the request asks for.
-        if card.digest == approval.digest { parts(card) }
       }
     }
     .task { await approval.run() }
@@ -69,22 +90,15 @@ struct DecisionPage: View {
     if let detail = desk.detail {
       Answered(controller: detail) { ReviewCard(review: $0.review, decides: card.change) }
     }
-    ChangeCard(change: card.change)
+    switch card.change {
+    case .shown: EmptyView()
+    case .none: notShown("The request has no single change of files.")
+    case .unreadable: notShown("The stored change could not be read.")
+    case .differs: notShown("What the factory sent is not what the request is about, so nothing of it is shown.")
+    }
   }
-}
-
-extension ApprovalCard {
-  /// The one commit that all of the request is about, or nil when there is no such.
-  var commit: String? {
-    if case .shown(let change) = change { return change.commit }
-    let commits = Set(steps.compactMap(\.commit))
-    return commits.count == 1 ? commits.first : nil
-  }
-}
-
-extension Change {
-  var inShort: String {
-    "\(fileCount) \(fileCount == 1 ? "file" : "files"), \(added) lines added, \(removed) removed, commit \(commit.prefix(12))"
+  private func notShown(_ text: String) -> some View {
+    TitledCard(title: "The change can't be shown", tone: .danger) { Words(text) }
   }
 }
 
@@ -104,31 +118,5 @@ private struct ChecksCard: View {
         FactoryKeyValueRow(evidence.name, value: String(evidence.digest.rawValue.prefix(19)), monospacedValue: true)
       }
     }
-  }
-}
-
-private struct ChangeCard: View {
-  let change: ChangeAnswer
-
-  var body: some View {
-    switch change {
-    case .shown(let change):
-      TitledCard(title: "The change") {
-        Words(change.inShort)
-        if change.writtenOut > 0 {
-          Words("\(change.writtenOut) lines hold unseen signs. They are written out and marked.", tone: .attention)
-        }
-        if change.files.contains(where: \.isBinary) {
-          Words("Binary files are in the change. Their content is not shown.", tone: .attention)
-        }
-      }
-      ChangeLines(change: change)
-    case .none: notShown("The request has no single change of files.")
-    case .unreadable: notShown("The stored change could not be read.")
-    case .differs: notShown("What the factory sent is not what the request is about, so nothing of it is shown.")
-    }
-  }
-  private func notShown(_ text: String) -> some View {
-    TitledCard(title: "The change can't be shown", tone: .danger) { Words(text) }
   }
 }
