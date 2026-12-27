@@ -12,7 +12,7 @@
   /// The rows in a table of the system. A file's own row stays at the top while the file is read.
   final class DiffListView: NSScrollView, NSTableViewDataSource, NSTableViewDelegate {
     let table = DiffTable()
-    private let controller: DiffController
+    let controller: DiffController
     private var look: DiffLook
     private(set) var layout: DiffLayout?
     private var rows: DiffRows?
@@ -42,89 +42,50 @@
 
     func update(_ look: DiffLook) {
       guard width > 0, let change = controller.change, let next = controller.rows else { return self.look = look }
-      if layout?.change.id != change.id || self.look != look {
-        let anchor = layout?.change.id == change.id ? anchor() : nil
-        (self.look, rows) = (look, next)
-        layout = DiffLayout(change, look, width: width)
+      let old = layout?.change.id == change.id ? layout : nil
+      let new = old.flatMap { $0.width == width && $0.look == look ? $0 : nil } ?? DiffLayout(change, look, width: width)
+      if old?.look != look || rows != next || old?.columns != new.columns || old?.numberIsAbove != new.numberIsAbove {
+        let anchor = old == nil ? nil : anchor()
+        let chosen = old == nil ? [] : table.selectedRowIndexes.compactMap { rows?.row(at: $0) }
+        (self.look, rows, layout) = (look, next, new)
         backgroundColor = NSColor(look.theme.surface)
         table.backgroundColor = backgroundColor
+        // The table asks for the heights only as far as it needs them.
         table.reloadData()
+        table.selectRowIndexes(IndexSet(chosen.compactMap(next.index)), byExtendingSelection: false)
         scroll(to: anchor ?? (.file(0), 0))
-      } else if let old = rows, old != next {
-        replace(from: old, to: next)
       }
+      layout = new
       refresh()
-      if let target = controller.target, target != self.target { reveal(target.row) }
+      if let target = controller.target, target != self.target { reveal(target) }
       target = controller.target
-    }
-
-    /// Only the rows of the files that have changed are taken out and put in.
-    private func replace(from old: DiffRows, to next: DiffRows) {
-      let anchor = anchor()
-      let files = next.files(changedSince: old)
-      NSAnimationContext.runAnimationGroup { context in
-        context.duration = 0
-        table.beginUpdates()
-        for file in files { table.removeRows(at: IndexSet(old.starts[file] + 1..<old.starts[file + 1])) }
-        rows = next
-        for file in files { table.insertRows(at: IndexSet(next.starts[file] + 1..<next.starts[file + 1])) }
-        table.noteHeightOfRows(withIndexesChanged: IndexSet(files.map { next.starts[$0] }))
-        table.endUpdates()
-      }
-      if let anchor { scroll(to: anchor) }
     }
 
     override func tile() {
       super.tile()
-      let next = contentSize.width
-      guard next != width, next > 0 else { return }
-      let anchor = anchor()
-      width = next
-      table.tableColumns[0].width = next
-      guard let old = layout, let rows else { return update(look) }
-      let new = DiffLayout(old.change, look, width: next)
-      layout = new
-      if new.columns != old.columns || new.numberIsAbove != old.numberIsAbove {
-        // The table asks for the heights only as far as it needs them.
-        NSAnimationContext.runAnimationGroup { context in
-          context.duration = 0
-          table.noteHeightOfRows(withIndexesChanged: IndexSet(0..<rows.count))
-        }
-        if let anchor { scroll(to: anchor) }
-      }
-      refresh()
+      guard contentSize.width != width, contentSize.width > 0 else { return }
+      width = contentSize.width
+      table.tableColumns[0].width = width
+      update(look)
     }
 
     // MARK: Reading position
 
-    private var headHeight: CGFloat {
-      guard let layout, let rows, rows.count > 0 else { return 0 }
-      let top = max(0, table.row(at: CGPoint(x: 1, y: max(0, contentView.bounds.minY))))
-      switch rows.row(at: top) {
-      case .file(let file): return layout.height(.file(file), rows)
-      case .line(let line, _): return layout.height(.file(rows.file(of: line)), rows)
-      }
-    }
-
     /// The first row that can be read below the file's own row, and how much of it is hidden above.
     func anchor() -> (DiffRows.Row, CGFloat)? {
-      guard let rows, rows.count > 0 else { return nil }
-      let top = contentView.bounds.minY
-      if top <= 0 { return (.file(0), 0) }
-      let index = table.row(at: CGPoint(x: 1, y: top + headHeight))
-      return index < 0 ? nil : (rows.row(at: index), top + headHeight - table.rect(ofRow: index).minY)
+      let top = contentView.bounds.minY, first = table.row(at: CGPoint(x: 1, y: top))
+      guard let rows, let layout, top > 0, first >= 0 else { return nil }
+      // The table takes a pinned row for the one that is there.
+      let file = rows.file(of: rows.row(at: first)), head = layout.isPinned(file, rows) ? layout.height(.file(file), rows) : 0
+      let index = table.row(at: CGPoint(x: 1, y: top + head))
+      return index < 0 ? nil : (rows.row(at: index), top + head - table.rect(ofRow: index).minY)
     }
 
     private func scroll(to anchor: (DiffRows.Row, CGFloat)) {
       guard let layout, let rows, rows.count > 0 else { return }
-      switch anchor.0 {
-      case .file(let file): scroll(to: rows.starts[file], 0)
-      case .line(let line, _):
-        let file = rows.file(of: line)
-        // Of a row that is folded away only the file remains.
-        guard let index = rows.index(of: anchor.0) else { return scroll(to: rows.starts[file], 0) }
-        scroll(to: index, min(anchor.1, layout.height(anchor.0, rows) - 2) - layout.height(.file(file), rows))
-      }
+      // Of a row that is folded away only the file remains.
+      guard let index = rows.index(of: anchor.0) else { return scroll(to: rows.starts[rows.file(of: anchor.0)], 0) }
+      scroll(to: index, min(anchor.1, layout.height(anchor.0, rows) - 2) - layout.pinnedHeight(over: anchor.0, rows))
     }
 
     /// The table guesses the heights far away and corrects them when it gets there, so the place is looked up again.
@@ -139,12 +100,11 @@
       }
     }
 
-    /// The found row comes to the upper third, so that also a high one can be read from its start.
-    private func reveal(_ row: DiffRows.Row) {
-      guard let rows, let layout else { return }
-      guard let index = rows.index(of: row), case .line(let line, _) = row else { return scroll(to: (row, 0)) }
-      let head = layout.height(.file(rows.file(of: line)), rows)
-      scroll(to: index, -max(head, contentView.bounds.height / 3))
+    /// The place comes to the upper third, so that also what stands before it can be read.
+    private func reveal(_ target: DiffController.Target) {
+      guard let rows, let layout, let index = rows.index(of: target.row) else { return }
+      let above = max(layout.pinnedHeight(over: target.row, rows), contentView.bounds.height / 3)
+      scroll(to: index, layout.top(of: target.offset, in: target.row) - above)
     }
 
     // MARK: Rows
@@ -154,7 +114,10 @@
       guard let rows, let layout else { return 1 }
       return layout.height(rows.row(at: index), rows)
     }
-    func tableView(_ table: NSTableView, isGroupRow index: Int) -> Bool { rows?.row(at: index).isFile ?? false }
+    func tableView(_ table: NSTableView, isGroupRow index: Int) -> Bool {
+      guard let rows, let layout, case .file(let file) = rows.row(at: index) else { return false }
+      return layout.isPinned(file, rows)
+    }
     func tableView(_ table: NSTableView, shouldSelectRow index: Int) -> Bool { rows?.row(at: index).isFile == false }
     func tableView(_ table: NSTableView, viewFor column: NSTableColumn?, row index: Int) -> NSView? {
       let id = NSUserInterfaceItemIdentifier("row")
@@ -174,7 +137,7 @@
     private func fill(_ view: DiffRowView, _ index: Int) {
       guard let rows, let layout, index < rows.count else { return }
       let row = rows.row(at: index)
-      let picture = layout.picture(row, rows, query: controller.query, isMatch: controller.matchedRow == row)
+      let picture = layout.picture(row, rows, controller.matches, current: controller.current)
       view.show(row, picture, layout) { [controller] in controller.press(row) }
       view.isChosen = table.isRowSelected(index)
     }

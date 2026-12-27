@@ -24,7 +24,7 @@ enum DiffText: UInt8, Sendable {
     }
   }
 
-  /// The text without its mark. Any part of a line that is cut at `boundary` gives that part of the whole text.
+  /// The text without its mark. Any part of a line between two of its `cuts` gives that part of the whole text.
   func shown(_ part: Slice<UnsafeRawBufferPointer>) -> String {
     switch self {
     case .ascii, .plain: return String(decoding: part, as: UTF8.self)
@@ -45,19 +45,60 @@ enum DiffText: UInt8, Sendable {
     }
   }
 
-  /// The first place at or after `index` where the line can be parted without breaking a sign.
-  func boundary(_ index: Int, in line: Slice<UnsafeRawBufferPointer>) -> Int {
-    var index = min(index, line.endIndex)
-    while self != .bytes, index < line.endIndex, line[index] & 0xC0 == 0x80 { index += 1 }
-    return index
+  /// Where a part of a line begins: in the bytes of the line, and in its shown text in UTF-16 units.
+  struct Cut: Sendable {
+    var byte = 0
+    var shown = 0
   }
+
+  /// Parts a line so that each part shows at most `most` units and no sign is broken. The last place is the end.
+  func cuts(_ line: Slice<UnsafeRawBufferPointer>, most: Int) -> [Cut] {
+    var cuts = [Cut()], next = Cut()
+    // One byte is at most 6 units, as in `\x{ff}`.
+    if line.count * (self == .ascii ? 1 : 6) <= most { return [Cut(), Cut(byte: line.count)] }
+    while next.byte < line.count {
+      let start = line.startIndex + next.byte
+      var end = self == .ascii ? min(start + most, line.endIndex) : start + 1
+      while self != .bytes, end < line.endIndex, line[end] & 0xC0 == 0x80 { end += 1 }
+      let size = self == .ascii ? end - start : shown(line[start..<end]).utf16.count
+      if next.shown + size > cuts[cuts.count - 1].shown + most { cuts.append(next) }
+      next = Cut(byte: next.byte + end - start, shown: next.shown + size)
+    }
+    return cuts + [next]
+  }
+
+  /// A file's name for its heading, and whether it is written out. A name with a space at an end, with a sign that
+  /// looks like a space, or with letters from right to left stands in quotes and has such signs written out.
+  static func name(_ raw: Slice<UnsafeRawBufferPointer>) -> (String, Bool) {
+    let text = DiffText(of: raw), shown = text.shown(raw)
+    let signs = shown.unicodeScalars
+    guard [signs.first, signs.last].contains(" ") || signs.first == "\"" || signs.contains(where: isUnclear) else {
+      return (shown, text.isWrittenOut)
+    }
+    var out = "\""
+    for sign in signs {
+      if sign == "\"" || sign == "\\" && !text.isWrittenOut { out += "\\" }
+      if isUnclear(sign) { out += code(sign) } else { out.unicodeScalars.append(sign) }
+    }
+    return (out + "\"", true)
+  }
+
+  private static func isUnclear(_ sign: UnicodeScalar) -> Bool {
+    switch sign.value {
+    case ..<0x80: false
+    case 0x590...0x8ff, 0xfb1d...0xfdff, 0xfe70...0xfeff, 0x10800...0x10fff, 0x1e800...0x1efff: true
+    default: sign.properties.isWhitespace
+    }
+  }
+
+  private static func code(_ sign: UnicodeScalar) -> String { "\\u{\(String(sign.value, radix: 16))}" }
 
   private static func write(_ sign: UnicodeScalar, to out: inout String) {
     switch sign {
     case "\\": out += "\\\\"
     case "\t": out += "\\t"
     case "\r": out += "\\r"
-    case _ where isUnseen(sign): out += "\\u{\(String(sign.value, radix: 16))}"
+    case _ where isUnseen(sign): out += code(sign)
     default: out.unicodeScalars.append(sign)
     }
   }

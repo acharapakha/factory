@@ -11,7 +11,7 @@
 
   /// The rows in a table of the system. A file's own row stays at the top while the file is read.
   final class DiffListView: UITableView, UITableViewDataSource, UITableViewDelegate {
-    private let controller: DiffController
+    let controller: DiffController
     private var look: DiffLook
     private(set) var layout: DiffLayout?
     private var rows: DiffRows?
@@ -36,24 +36,20 @@
 
     func update(_ look: DiffLook) {
       guard bounds.width > 0, let change = controller.change, let next = controller.rows else { return self.look = look }
-      if layout?.change.id != change.id || self.look != look {
-        let anchor = layout?.change.id == change.id ? anchor() : nil
+      let isNew = layout?.change.id != change.id
+      if isNew || self.look != look || rows != next {
+        let anchor = isNew ? nil : anchor()
+        if isNew || self.look != look { layout = DiffLayout(change, look, width: bounds.width) }
         (self.look, rows) = (look, next)
-        layout = DiffLayout(change, look, width: bounds.width)
         backgroundColor = UIColor(look.theme.surface)
-        reloadData()
-        scroll(to: anchor ?? (.file(0), 0))
-      } else if rows != next {
-        let anchor = anchor()
-        rows = next
         // Taking out and putting in thousands of rows is far slower than this.
         reloadData()
         // Before that the table doesn't know its new height.
         layoutIfNeeded()
-        if let anchor { scroll(to: anchor) }
+        scroll(to: anchor ?? (.file(0), 0))
       }
       refresh()
-      if let target = controller.target, target != self.target { reveal(target.row) }
+      if let target = controller.target, target != self.target { reveal(target) }
       target = controller.target
     }
 
@@ -72,6 +68,12 @@
         super.layoutSubviews()
         refresh()
       }
+      if let layout, let rows, let paths = indexPathsForVisibleRows {
+        // The table pins every file's row, so a high one goes back to where it belongs.
+        for file in Set(paths.map(\.section)) where !layout.isPinned(file, rows) {
+          headerView(forSection: file)?.frame.origin.y = rect(forSection: file).minY
+        }
+      }
       reading = self.anchor()
     }
 
@@ -89,23 +91,21 @@
       let top = contentOffset.y + adjustedContentInset.top
       if top <= 0 { return (.file(0), 0) }
       for path in indexPathsForVisibleRows ?? [] where path.section < numberOfSections {
-        let frame = rectForRow(at: path), head = layout.height(.file(path.section), rows)
-        if frame.maxY > top + head + 1 { return (rows.row(at: path.row, in: path.section), top + head - frame.minY) }
+        let row = rows.row(at: path.row, in: path.section)
+        let frame = rectForRow(at: path), head = layout.pinnedHeight(over: row, rows)
+        if frame.maxY > top + head + 1 { return (row, top + head - frame.minY) }
       }
       return nil
     }
 
     private func scroll(to anchor: (DiffRows.Row, CGFloat)) {
       guard let rows, let layout, rows.count > 0 else { return }
-      switch anchor.0 {
-      case .file(let file): scroll(to: rect(forSection: file).minY)
-      case .line(let line, _):
-        let file = rows.file(of: line)
-        // Of a row that is folded away only the file remains.
-        guard let path = path(anchor.0) else { return scroll(to: rect(forSection: file).minY) }
-        let frame = rectForRow(at: path)
-        scroll(to: frame.minY + min(anchor.1, frame.height - 2) - layout.height(.file(file), rows))
-      }
+      let hidden = min(anchor.1, layout.height(anchor.0, rows) - 2) - layout.pinnedHeight(over: anchor.0, rows)
+      scroll(to: top(anchor.0, rows) + (path(anchor.0) == nil ? 0 : hidden))
+    }
+    /// Of a row that is folded away only the file remains.
+    private func top(_ row: DiffRows.Row, _ rows: DiffRows) -> CGFloat {
+      path(row).map { rectForRow(at: $0).minY } ?? rect(forSection: rows.file(of: row)).minY
     }
     private func scroll(to y: CGFloat) {
       let inset = adjustedContentInset
@@ -113,11 +113,11 @@
       contentOffset.y = max(-inset.top, min(y - inset.top, last))
     }
 
-    /// The found row comes to the upper third, so that also a high one can be read from its start.
-    private func reveal(_ row: DiffRows.Row) {
+    /// The place comes to the upper third, so that also what stands before it can be read.
+    private func reveal(_ target: DiffController.Target) {
       guard let rows, let layout else { return }
-      guard let path = path(row) else { return scroll(to: (row, 0)) }
-      scroll(to: rectForRow(at: path).minY - max(layout.height(.file(path.section), rows), bounds.height / 3))
+      let above = max(layout.pinnedHeight(over: target.row, rows), bounds.height / 3)
+      scroll(to: top(target.row, rows) + layout.top(of: target.offset, in: target.row) - above)
     }
 
     // MARK: Rows
@@ -146,7 +146,7 @@
 
     private func fill(_ view: DiffRowView, _ row: DiffRows.Row) {
       guard let rows, let layout else { return }
-      let picture = layout.picture(row, rows, query: controller.query, isMatch: controller.matchedRow == row)
+      let picture = layout.picture(row, rows, controller.matches, current: controller.current)
       view.show(row, picture, layout) { [controller] in controller.press(row) }
     }
     private func refresh() {
@@ -162,7 +162,7 @@
     // MARK: Selection
 
     func tableView(_ table: UITableView, willSelectRowAt path: IndexPath) -> IndexPath? {
-      guard let row = rows?.row(at: path.row, in: path.section), controller.isCut(row) else { return path }
+      guard let row = rows?.row(at: path.row, in: path.section), controller.opens(row) else { return path }
       controller.press(row)
       return nil
     }
@@ -173,22 +173,23 @@
     }
     /// All chosen lines when the pressed one is among them, else only that one.
     func copyAction(_ path: IndexPath) -> UIAction {
+      // The menu can stay open while the rows change, so it keeps the lines and not their places.
       let chosen = indexPathsForSelectedRows ?? []
       let paths = chosen.contains(path) ? chosen : [path]
+      let lines = lines(paths), id = controller.change?.id
       return UIAction(title: paths.count == 1 ? "Copy the line" : "Copy \(paths.count) lines") { [weak self] _ in
-        self?.copyLines(paths)
+        if let self, controller.change?.id == id { pasteboard.string = controller.copy(lines) }
       }
     }
-    private func copyLines(_ paths: [IndexPath]) {
-      guard let rows, !paths.isEmpty else { return }
-      pasteboard.string = controller.copy(paths.sorted().map { rows.row(at: $0.row, in: $0.section) })
+    private func lines(_ paths: [IndexPath]) -> [DiffRows.Row] {
+      paths.sorted().compactMap { rows?.row(at: $0.row, in: $0.section) }
     }
 
     override var canBecomeFirstResponder: Bool { true }
     override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
       action == #selector(copy(_:)) ? indexPathsForSelectedRows?.isEmpty == false : super.canPerformAction(action, withSender: sender)
     }
-    override func copy(_ sender: Any?) { copyLines(indexPathsForSelectedRows ?? []) }
+    override func copy(_ sender: Any?) { pasteboard.string = controller.copy(lines(indexPathsForSelectedRows ?? [])) }
   }
 
   private final class DiffCell: UITableViewCell {

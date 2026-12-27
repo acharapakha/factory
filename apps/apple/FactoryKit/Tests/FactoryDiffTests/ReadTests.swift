@@ -3,38 +3,54 @@ import Testing
 
 @testable import FactoryDiff
 
+/// The line as the terminal has to show it. This is written a second time here, so that a mistake in the view is seen.
+private func terminal(_ raw: Data) -> String {
+  let isText = String(validating: raw, as: UTF8.self) != nil
+  let signs = isText ? Array(String(decoding: raw, as: UTF8.self).unicodeScalars) : raw.map { UnicodeScalar($0) }
+  let unseen = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{DI}]/.matchingSemantics(.unicodeScalar)
+  let isPlain = { (sign: UnicodeScalar) in (0x20...0x7e).contains(sign.value) || sign.value > 0x7f && !String(sign).contains(unseen) }
+  if isText, signs.allSatisfy(isPlain) { return String(decoding: raw, as: UTF8.self) }
+  return "!" + signs.map { sign in
+    switch sign {
+    case "\\": #"\\"#
+    case "\t": #"\t"#
+    case "\r": #"\r"#
+    case _ where !isText && sign.value > 0x7f: "\\x{\(String(sign.value, radix: 16))}"
+    default: isPlain(sign) ? String(sign) : "\\u{\(String(sign.value, radix: 16))}"
+    }
+  }.joined()
+}
+
 extension DiffChange {
   /// Each file as the view names it, and the first thing that is wrong with it.
-  var said: [String] { files.map { ($0.name ?? "?") + " | " + $0.facts(isFolded: false) } }
-  var rawLines: [String] {
-    let raw = bytes.split(separator: 10, omittingEmptySubsequences: false).map { [UInt8]($0) }
-    return (bytes.last == 10 || bytes.isEmpty ? raw.dropLast() : raw[...]).map { line in
-      line.withUnsafeBytes { DiffText(of: $0[...]).isWrittenOut ? "!" + DiffText(of: $0[...]).shown($0[...]) : String(decoding: $0, as: UTF8.self) }
-    }
+  var said: [String] { files.map { $0.name + " | " + $0.facts(isFolded: false) } }
+  var terminalLines: [String] {
+    let raw = bytes.split(separator: 10, omittingEmptySubsequences: false)
+    return (bytes.last == 10 || bytes.isEmpty ? raw.dropLast() : raw[...]).map(terminal)
   }
 
-  /// Every line of the input is shown whole in its place, or counted as left out or cut in a notice.
-  var lost: [Int] {
-    var rows = DiffRows(self)
-    let long = files.reduce(0) { $0 + $1.longLines.count }
-    let hidden = files.reduce(0) { $0 + $1.hidden.count }
-    for line in files.flatMap(\.longLines) { rows.open(line, parts: parts(line)) }
-    var shown: [Int: String] = [:]
+  /// What stands in these rows, from the first to the last. The rows of one line are put together.
+  func shown(_ rows: DiffRows) -> [String] {
+    let signs: [Kind: String] = [.added: "+", .removed: "-", .context: " "]
+    var shown: [String] = []
     for index in 0..<rows.count {
       guard case .line(let line, let part) = rows.row(at: index) else { continue }
       #expect(rows.index(of: .line(line, part: part)) == index)
-      if part == 0, lines[line].kind != .binaryNote {
-        shown[line] = (lines[line].text.isWrittenOut ? "!" : "") + (lines[line].kind.hasSign ? String(whole(line).drop { $0 == "!" }.unicodeScalars.prefix(1)) : "")
-      }
-      shown[line, default: ""] += text(line, part: part)
+      if part == 0 { shown.append((lines[line].text.isWrittenOut ? "!" : "") + (signs[lines[line].kind] ?? "")) }
+      shown[shown.count - 1] += text(line, part: part)
     }
-    let notice = leftOutText(cutLines: long) ?? ""
-    #expect(long == 0 || notice.contains("\(long) long line"))
-    #expect(hidden == 0 || notice.contains("\(hidden) line"))
-    return rawLines.enumerated().compactMap { index, raw in
-      let isShown = lines[index].kind == .binaryNote ? shown[index] == Self.binaryNote : shown[index] == raw
-      return isShown || lines[index].kind == .binary ? nil : index
-    } + (lines.count { $0.kind == .binary } == hidden && lines.count == rawLines.count ? [] : [-1])
+    return shown
+  }
+
+  /// The first line that is not shown whole and in its place, although all is open, or that no notice counts before.
+  var lost: Int? {
+    var rows = DiffRows(self)
+    let all = terminalLines, notice = leftOutText(rows) ?? ""
+    let (folded, long) = (all.count - shown(rows).count, lines.indices.count { parts($0) > 1 })
+    guard folded == 0 || notice.contains("\(folded) line"), long == 0 || notice.contains("\(long) long line") else { return -1 }
+    for line in lines.indices { rows.open(line, parts: parts(line)) }
+    let shown = shown(rows)
+    return leftOutText(rows) != nil ? -1 : shown == all ? nil : zip(shown, all).enumerated().first { $1.0 != $1.1 }?.offset ?? shown.count
   }
 }
 
@@ -61,13 +77,29 @@ func patch(_ body: String, name: String = "f") -> String {
   #expect(cases.contains { $0.writtenOut > 0 } && cases.contains { $0.binaryFiles > 0 })
   for each in cases {
     let change = DiffChange(each.bytes)
-    if each.binaryFiles > 0 {
-      #expect(each.lines.contains(DiffChange.binaryNote))
-    } else {
-      #expect(change.lines.indices.map(change.whole) == each.lines)
-      #expect(change.writtenOut == each.writtenOut)
-    }
+    // The terminal says a sentence in place of the binary content, and the view opens it.
+    let isBinary = each.binaryFiles > 0
+    #expect(isBinary || change.terminalLines == each.lines)
+    #expect(change.lines.indices.map(change.whole) == change.terminalLines)
+    #expect(isBinary || change.writtenOut == each.writtenOut)
   }
+}
+
+private let binary = "diff --git a/f b/f\nindex \(id)..\(other) 100644\nGIT binary patch\n"
+
+/// Why: Git's binary content can't be told from other text without unpacking it. So whatever stands there can be read.
+@Test func binaryContentIsFoldedAndCanBeRead() {
+  let head = binary.split(separator: "\n").map(String.init)
+  let body = ["literal 1", "ARMED!", "", "literal 0", "HcmV?d00001", ""]
+  let change = DiffChange(Data((head + body).map { $0 + "\n" }.joined().utf8))
+  var rows = DiffRows(change)
+  #expect(change.said == ["f | Binary, 6 lines of content"])
+  #expect(change.problemText == nil)
+  #expect(change.shown(rows) == head)
+  #expect(change.leftOutText(rows)?.hasPrefix("6 lines of binary content folded.") == true)
+  rows.open(2, parts: 1)
+  #expect(change.shown(rows) == head + body)
+  #expect(change.leftOutText(rows) == nil)
 }
 
 /// Why: each of these once crashed the view, or changed or hid something without a word.
@@ -92,39 +124,99 @@ func patch(_ body: String, name: String = "f") -> String {
   // A new file that takes a line out of an old one.
   ("diff --git a/f b/f\nnew file mode 100644\nindex \(none)..\(id)\n--- /dev/null\n+++ b/f\n@@ -1 +1 @@\n-a\n+b\n", "f | New file | NOT READ COMPLETELY. The part's header can't be read, or doesn't fit the part before."),
   // Text that would hide itself as binary content.
-  ("diff --git a/f b/f\nindex \(id)..\(other) 100644\nGIT binary patch\nliteral 3\nrun(evil)\n\nliteral 0\nHcmV?d00001\n\n", "f | Binary, 1 lines of its content not shown | NOT READ COMPLETELY. The binary content can't be read."),
+  (binary + "literal \(String(repeating: "1", count: 40)) run evil\n", "f | Binary, 0 lines of content | NOT READ COMPLETELY. The binary content can't be read."),
+  (binary + "literal 3\nrun(evil)\n\nliteral 0\nHcmV?d00001\n\n", "f | Binary, 1 lines of content | NOT READ COMPLETELY. The binary content can't be read."),
+  // Numbers of lines that can't be counted to.
+  (patch("@@ -4294967295,2 +4294967295,2 @@\n-a\n-b\n+a\n+b\n"), "f | NOT READ COMPLETELY. The part's header can't be read, or doesn't fit the part before."),
+  (patch("@@ -1,2 +1,2 @@\n a\n b\n"), "f | NOT READ COMPLETELY. The part changes nothing, or has other lines than its header says."),
   // Lines of content that look like names.
   (patch("@@ -1,2 +1,2 @@\n--- a/x\n+++ b/x\n-a\n+b\n@@ -9 +9 @@\n-a\n+b\n"), "f | +3 -3"),
-  (patch("@@ -1 +1 @@\n-a\n\\ No newline at end of file\n\\ No newline at end of file\n+b\n"), "f | +0 -1 | NOT READ COMPLETELY. The part has other lines than its header says."),
-  (patch("@@ -1 +1 @@\n-a\n+b\n", name: "x\ty"), "? | NOT READ COMPLETELY. The file names can't be read, or the file comes twice."),
-  ("Nothing of Git\n", "? | NOT READ COMPLETELY. This stands before the first file."),
+  (patch("@@ -1 +1 @@\n-a\n\\ No newline at end of file\n\\ No newline at end of file\n+b\n"), "f | +0 -1 | NOT READ COMPLETELY. The part changes nothing, or has other lines than its header says."),
+  (patch("@@ -1 +1 @@\n-a\n+b\n", name: "x\ty"), "A FILE WITHOUT A READABLE NAME | NOT READ COMPLETELY. The file names can't be read, or the file comes twice."),
+  ("Nothing of Git\n", "A FILE WITHOUT A READABLE NAME | NOT READ COMPLETELY. This stands before the first file."),
 ])
 func readsNothingThatGitDoesNotWrite(text: String, said: String) {
   let change = DiffChange(Data(text.utf8))
   #expect(change.said == [said.replacing("+0 -0 | ", with: "")])
-  #expect(change.lost == [])
+  #expect(change.lost == nil)
   #expect((change.problemText == nil) == !said.contains("NOT READ"))
 }
 
 @Test(arguments: ["f", "a"]) func aFileThatComesTwiceOrOutOfOrderIsNotRead(name: String) {
   let change = DiffChange(Data((patch("@@ -1 +1 @@\n-a\n+b\n") + patch("@@ -1 +1 @@\n-a\n+c\n", name: name)).utf8))
   #expect(change.files.map { $0.problem == nil } == [true, false])
-  #expect(change.lost == [])
+  #expect(change.lost == nil)
   let new = "diff --git a/f b/f\nnew file mode 100644\nindex \(none)..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391\n"
   #expect(DiffChange(Data((new + new).utf8)).files.map { $0.problem == nil } == [true, false])
 }
 
-/// Why: a line that is parted in the middle of a sign, or with a part left out, is not the line of the change.
+/// Why: the same name twice is right only where a file becomes a link, and one repository has one kind of ids.
+@Test func filesThatContradictEachOtherAreNotRead() {
+  func pair(_ mode: String, _ width: Int = 40) -> Data {
+    let (none, id) = (String(repeating: "0", count: width), String(repeating: "c", count: width))
+    return Data(
+      ("diff --git a/f b/f\ndeleted file mode 100644\nindex \(other)..\(String(repeating: "0", count: 40))\n--- a/f\n+++ /dev/null\n@@ -1 +0,0 @@\n-a\n"
+        + "diff --git a/f b/f\nnew file mode \(mode)\nindex \(none)..\(id)\n--- /dev/null\n+++ b/f\n@@ -0,0 +1 @@\n+a\n").utf8)
+  }
+  #expect(DiffChange(pair("120000")).problems.isEmpty)
+  #expect(DiffChange(pair("120000")).summary == "1 file, +1 -1")
+  #expect(DiffChange(pair("100755")).files.map { $0.problem == nil } == [true, false])
+  #expect(DiffChange(pair("120000", 64)).files.map { $0.problem == nil } == [true, false])
+}
+
+/// Why: a reader that is stopped before its first line has no file to end.
+@Test func aCancelledReadEnds() async {
+  let task = Task {
+    while !Task.isCancelled { await Task.yield() }
+    return await DiffChange.read(Data("diff --git a/f b/f\nx".utf8)) { $0.count }.files.count
+  }
+  task.cancel()
+  #expect(await task.value == 0)
+}
+
+/// Why: a line that is parted in the middle of a sign, or with a part left out, is not the line of the change. And a
+/// row with too many signs is too high to be drawn.
 @Test(arguments: ["x", "é", "日本", "\u{202E}a\\", "👩‍💻"])
 func theCutPartsOfALineAreTheWholeLine(sign: String) {
-  for shift in 0..<4 {
-    let line = String(repeating: "a", count: shift) + String(repeating: sign, count: 1_500)
+  for count in Array(995...1_000) + [2_900] {
+    let line = String((String(repeating: "a", count: count % 5) + String(repeating: sign, count: count)).unicodeScalars.prefix(count))
     for ending in [[], [0xff]] as [[UInt8]] {
       let change = DiffChange(Data(patch("@@ -0,0 +1 @@\n+\(line)").utf8) + ending + [10])
-      #expect(change.files[0].longLines == (change.byteCount(5) > DiffChange.part ? [5] : []))
-      #expect(change.lost == [])
+      let parts = (0..<change.parts(5)).map { change.text(5, part: $0).utf16.count }
+      #expect(parts.allSatisfy { (1...1_000).contains($0) })
+      #expect(change.rest(5) == parts.dropFirst().reduce(0, +))
+      #expect((parts.count > 1) == (change.whole(5).drop { $0 == "!" }.utf16.count > 1_000))
+      #expect(change.files[0].longLines == (parts.count > 1 ? 1 : 0))
+      #expect(change.lost == nil)
     }
   }
+}
+
+/// Why: a place that is not found where one part of a line ends looks like a text that isn't there.
+@Test func aSearchFindsInPartsWhatItFindsInTheWholeLine() async {
+  let line = (0..<900).map { "\($0 % 7)Straße\t\($0 % 13)" }.joined()
+  let change = DiffChange(Data(patch("@@ -0,0 +1 @@\n+\(line)\n").utf8))
+  let whole = change.whole(5) as NSString
+  #expect(change.parts(5) > 5)
+  let queries = ["0", "strasse", "SSE\\t", "+0", "!+0Str", whole.substring(with: NSRange(location: 700, length: 3_000)), whole as String, "no"]
+  for query in queries {
+    var expected: [Range<Int>] = [], from = 0
+    while from < whole.length {
+      let place = whole.range(of: query, options: [.caseInsensitive, .literal], range: NSRange(location: from, length: whole.length - from))
+      if place.length == 0 { break }
+      (expected, from) = (expected + [place.location..<place.upperBound], place.upperBound)
+    }
+    #expect(change.ranges(of: query, in: 5, most: 100_000) == expected, "\(query.prefix(20))")
+    #expect(expected.isEmpty == (query == "no"))
+  }
+  #expect(change.ranges(of: "0", in: 5, most: 3).count == 3)
+  // A search that is over stops inside the line too.
+  let stopped = Task {
+    while !Task.isCancelled { await Task.yield() }
+    return change.ranges(of: "0", in: 5, most: 100_000).count
+  }
+  stopped.cancel()
+  #expect(await stopped.value == 0)
 }
 
 /// The milliseconds this thread worked. What else runs on the machine doesn't count.
@@ -141,4 +233,15 @@ func ownTime(_ work: () -> Void) -> Double {
     return (0..<3).map { _ in ownTime { #expect(DiffChange(bytes).problems.count == 1) } }.min()!
   }
   #expect(time(40_000) < time(2_500) * 80)
+}
+
+/// Why: one line of spaces once took hundreds of megabytes before it was refused.
+@Test func aLineThatIsNoIndexIsRefusedAtOnce() {
+  func time(_ start: String) -> Double {
+    let bytes = Data((start + String(repeating: " ", count: 1_000_000) + "\n").utf8)
+    return (0..<3).map { _ in ownTime { #expect(DiffChange(bytes).problems.count == 1) } }.min()!
+  }
+  let refused = time("Nothing of Git\n") * 1.5
+  #expect(time("diff --git a/f b/f\n") < refused)
+  #expect(time("diff --git a/f b/f\nindex ") < refused)
 }

@@ -5,25 +5,20 @@ import SwiftUI
 public struct DiffView: View {
   @Environment(\.factoryTheme) private var theme
   @Environment(\.dynamicTypeSize) private var size
-  @State private var controller: DiffController
+  @State private var controller = DiffController()
   @State private var isLooking = false
   @State private var query = ""
   @FocusState private var isWriting: Bool
   private let bytes: Data
 
   /// The bytes as the factory keeps them. The caller has checked that they are those of the request.
-  public init(bytes: Data) { self.init(bytes: bytes, DiffController()) }
-
-  init(bytes: Data, _ controller: DiffController) {
-    self.bytes = bytes
-    _controller = State(initialValue: controller)
-  }
+  public init(bytes: Data) { self.bytes = bytes }
 
   public var body: some View {
     VStack(spacing: 0) {
-      if let change = controller.change {
-        let notices = VStack(spacing: FactorySpacing.sm) { notices(change) }.padding(FactorySpacing.sm)
-        if !change.problems.isEmpty || controller.cutLines > 0 || change.files.contains(where: \.isBinary) {
+      if let change = controller.change(of: bytes), let rows = controller.rows {
+        let notices = VStack(spacing: FactorySpacing.sm) { notices(change, rows) }.padding(FactorySpacing.sm)
+        if !change.problems.isEmpty || change.leftOutText(rows) != nil {
           // Very large text must leave room for the lines, so the notices scroll when they are higher.
           AtMost(height: 280) {
             ViewThatFits(in: .vertical) {
@@ -47,18 +42,19 @@ public struct DiffView: View {
     .background(theme.surface)
     .onChange(of: query) { controller.look(for: query) }
     .task(id: bytes) {
+      if Task.isCancelled { return }
       (isLooking, query) = (false, "")
       await controller.load(bytes)
     }
   }
 
-  @ViewBuilder private func notices(_ change: DiffChange) -> some View {
+  @ViewBuilder private func notices(_ change: DiffChange, _ rows: DiffRows) -> some View {
     if let first = change.problems.first {
       FactoryBanner(tone: .danger, title: "This change can't be read completely", message: change.problemText) {
-        Button("Show") { controller.show(.line(first.line)) }.buttonStyle(.bordered).controlSize(.large)
+        Button("Show") { controller.show(DiffMatch(row: .line(first.line))) }.buttonStyle(.bordered).controlSize(.large)
       }
     }
-    if let text = change.leftOutText(cutLines: controller.cutLines) {
+    if let text = change.leftOutText(rows) {
       FactoryBanner(tone: .attention, title: "Not everything is shown", message: text) {}
     }
   }
@@ -89,8 +85,8 @@ public struct DiffView: View {
 
   private var search: some View {
     ViewThatFits(in: .horizontal) {
-      HStack { field.frame(minWidth: 160); steps }
-      VStack(alignment: .leading) { field; HStack { steps } }
+      HStack { field.frame(minWidth: 160); places.fixedSize(); steps }
+      VStack(alignment: .leading) { field; places; HStack { steps } }
     }
   }
 
@@ -100,8 +96,11 @@ public struct DiffView: View {
       .onSubmit { controller.step(1) }.frame(minHeight: FactoryMetrics.controlMin)
   }
 
-  @ViewBuilder private var steps: some View {
-    Text(controller.searchText).factoryFont(.detail).foregroundStyle(theme.textSecondary).fixedSize()
+  private var places: some View {
+    Text(controller.searchText).factoryFont(.detail).foregroundStyle(theme.textSecondary)
+  }
+
+  private var steps: some View {
     Group {
       Button("Previous", systemImage: "chevron.up") { controller.step(-1) }.keyboardShortcut("g", modifiers: [.command, .shift])
       Button("Next", systemImage: "chevron.down") { controller.step(1) }.keyboardShortcut("g")
@@ -132,18 +131,16 @@ private func count(_ count: Int, _ one: String, _ many: String) -> String { coun
 
 extension DiffController {
   var searchText: String {
-    guard let matches else { return "Searching" }
+    guard let matches = matches?.all else { return "Searching" }
     if query.isEmpty { return "" }
-    return matches.isEmpty ? "Not found" : "\(match + 1) of \(count(matches.count, "line", "lines"))"
+    return matches.isEmpty ? "Not found" : "\(match + 1) of \(matches.count == DiffMatches.most ? "the first " : "")\(count(matches.count, "place", "places"))"
   }
 }
 
 extension DiffChange {
   var summary: String {
     let written = writtenOut == 0 ? "" : ". \(count(writtenOut, "line has", "lines have")) characters written out, marked with !"
-    // Git names a file twice when it becomes a symbolic link or the other way round.
-    let number = Set(files.compactMap(\.name)).count + files.count { $0.name == nil }
-    return "\(count(number, "file", "files")), +\(added) -\(removed)\(written)"
+    return "\(count(files.count { !$0.repeats }, "file", "files")), +\(added) -\(removed)\(written)"
   }
 
   var problemText: String? {
@@ -154,13 +151,12 @@ extension DiffChange {
       + (unread > 0 ? "\(count(unread, "line is", "lines are")) shown as raw text and marked with ?." : "Lines may be missing.")
   }
 
-  func leftOutText(cutLines: Int) -> String? {
-    let binary = files.filter(\.isBinary)
-    let hidden = binary.reduce(0) { $0 + $1.hidden.count }
+  func leftOutText(_ rows: DiffRows) -> String? {
+    let cutLines = rows.cutLines, closed = rows.closedLines
     let facts = [
       cutLines == 0 ? nil : "\(count(cutLines, "long line is", "long lines are")) cut. Press such a line to open it.",
-      binary.isEmpty
-        ? nil : "\(count(binary.count, "binary file", "binary files")): \(count(hidden, "line", "lines")) of content left out.",
+      closed == 0
+        ? nil : "\(count(closed, "line", "lines")) of binary content folded. Press a line GIT binary patch to open what follows it.",
     ].compactMap(\.self)
     return facts.isEmpty ? nil : facts.joined(separator: " ")
   }

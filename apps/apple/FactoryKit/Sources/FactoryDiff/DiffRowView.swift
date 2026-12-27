@@ -30,7 +30,7 @@ final class DiffRowView: PlatformView {
       isAccessibilityElement = true
       accessibilityLabel = picture?.spoken
       accessibilityTraits = (picture?.isButton == true ? .button : .staticText)
-      if picture?.isHeading == true { accessibilityTraits.insert(.header) }
+      if row.isFile { accessibilityTraits.insert(.header) }
       if isChosen { accessibilityTraits.insert(.selected) }
     #endif
   }

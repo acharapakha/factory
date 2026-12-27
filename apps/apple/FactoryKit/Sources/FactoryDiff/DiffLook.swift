@@ -38,7 +38,6 @@ struct DiffPicture {
   var note: NSAttributedString?
   var spoken: String
   var isButton = false
-  var isHeading = false
   var fill: PlatformColor
 }
 
@@ -90,26 +89,42 @@ final class DiffLayout {
 
   func textLines(_ row: DiffRows.Row) -> Int {
     if let known = measured[row] { return known }
-    let text: String
-    switch row {
-    case .file: text = title(row)
-    case .line(let line, let part):
-      if change.parts(line) == 1 {
-        let count = lines(Int(change.lines[line].columns))
-        if count == 1 || !isUneven(line) { return count }
-      } else if change.lines[line].text == .ascii {
-        let sign = part == 0 && change.lines[line].kind.hasSign ? 1 : 0
-        return lines(min(DiffChange.part, change.byteCount(line) - part * DiffChange.part) - sign)
-      }
-      text = change.text(line, part: part)
+    if case .line(let line, _) = row, change.parts(line) == 1 {
+      let count = lines(Int(change.lines[line].columns))
+      if count == 1 || change.lines[line].text == .ascii { return count }
     }
-    let isEven = text.utf8.allSatisfy { $0 < 0x80 }
-    let count = isEven ? lines(text.utf8.count) : measure(string(text, .clear, bold: row.isFile))
+    let count = textLines(text(row), bold: row.isFile)
     measured[row] = count
     return count
   }
+  private func textLines(_ text: String, bold: Bool) -> Int {
+    text.utf8.allSatisfy { $0 < 0x80 } ? lines(text.utf8.count) : measure(string(text, .clear, bold: bold))
+  }
 
-  private func isUneven(_ line: Int) -> Bool { change.lines[line].text == .plain || change.lines[line].text == .written }
+  /// How far below the top of its row a place in the whole line stands.
+  func top(of offset: Int, in row: DiffRows.Row) -> CGFloat {
+    let text = text(row) as NSString, place = offset - start(row)
+    guard place > 0, place < text.length else { return 0 }
+    let before = text.substring(to: text.rangeOfComposedCharacterSequence(at: place).upperBound)
+    return top(row) + CGFloat(textLines(before, bold: row.isFile) - 1) * look.lineHeight
+  }
+
+  /// A file's row stays at the top while the file is read, but not a high one, which would leave no place for the lines.
+  func isPinned(_ file: Int, _ rows: DiffRows) -> Bool { height(.file(file), rows) <= 120 }
+  func pinnedHeight(over row: DiffRows.Row, _ rows: DiffRows) -> CGFloat {
+    let file = rows.file(of: row)
+    return row.isFile || !isPinned(file, rows) ? 0 : height(.file(file), rows)
+  }
+
+  private func text(_ row: DiffRows.Row) -> String {
+    switch row {
+    case .file(let file): change.files[file].name
+    case .line(let line, let part): change.text(line, part: part)
+    }
+  }
+  /// Where the text of the row begins in the whole name or line.
+  private func start(_ row: DiffRows.Row) -> Int { if case .line(let line, let part) = row { change.offset(line, part: part) } else { 0 } }
+
   private func lines(_ columns: Int) -> Int { max(1, (columns + self.columns - 1) / self.columns) }
   private func hasNumber(_ line: Int, _ part: Int) -> Bool { part == 0 && change.lines[line].number > 0 }
   private func measure(_ text: NSAttributedString) -> Int {
@@ -127,40 +142,38 @@ final class DiffLayout {
       string: text, attributes: [.font: bold ? boldFont : font, .paragraphStyle: style, .foregroundColor: color])
   }
 
-  private func title(_ row: DiffRows.Row) -> String {
-    guard case .file(let file) = row else { return "" }
-    return change.files[file].name ?? "A FILE WITHOUT A READABLE NAME"
-  }
-
   /// Only signs of normal width.
   private func note(_ row: DiffRows.Row, _ rows: DiffRows) -> String? {
     switch row {
     case .file(let id): return change.files[id].facts(isFolded: rows.isFolded(id))
     case .line(let line, _):
+      let closed = rows.closed(below: line)
+      if closed > 0 { return "BINARY FILE. \(closed) lines of its content are folded here. Open them." }
       guard change.parts(line) > 1, !rows.isOpen(line) else { return nil }
-      return "CUT HERE. \(change.byteCount(line) - DiffChange.part) more bytes. Open the whole line."
+      return "CUT HERE. \(change.rest(line)) more characters. Open the whole line."
     }
   }
 
-  func picture(_ row: DiffRows.Row, _ rows: DiffRows, query: String, isMatch: Bool) -> DiffPicture {
+  func picture(_ row: DiffRows.Row, _ rows: DiffRows, _ matches: DiffMatches? = nil, current: DiffMatch? = nil) -> DiffPicture {
     let theme = look.theme, palette = theme.palette
     let note = note(row, rows)
     var picture: DiffPicture
-    var plain: String
+    let plain = text(row)
     switch row {
     case .file(let id):
-      plain = title(row)
       let hasProblem = change.files[id].problem != nil
       let sign = (change.files[id].nameIsWrittenOut ? DiffText.mark : "") + (rows.isFolded(id) ? "\u{25B8}" : "\u{25BE}")
       picture = DiffPicture(
         sign: string(sign, PlatformColor(theme.textSecondary)),
         text: string(plain, PlatformColor(theme.textStrong), bold: true),
         note: string(note ?? "", PlatformColor(hasProblem ? theme.text(.danger) : theme.textSecondary)),
-        spoken: "File \(plain). \(note ?? "")", isButton: true, isHeading: true, fill: PlatformColor(theme.surfaceAlt))
+        spoken: "File \(plain). \(note ?? "")", isButton: true, fill: PlatformColor(theme.surfaceAlt))
     case .line(let line, let part):
       let info = change.lines[line]
       let colors = theme.diffLineColors(for: info.kind.look)
-      plain = change.text(line, part: part)
+      // This stands before the number, and a text of the line after it. So the word "empty" sounds different.
+      let isBlank = plain.unicodeScalars.allSatisfy(\.properties.isWhitespace)
+      let blank = isBlank ? plain.isEmpty ? "empty" : "only \(plain.unicodeScalars.count) spaces" : nil
       let mark = info.text.isWrittenOut ? DiffText.mark : ""
       picture = DiffPicture(
         number: string(hasNumber(line, part) ? String(info.number) : "", PlatformColor(colors.gutter)),
@@ -168,41 +181,36 @@ final class DiffLayout {
         text: string(plain, PlatformColor(info.kind == .head ? theme.textSecondary : colors.content)),
         note: note.map { string($0, PlatformColor(theme.text(.attention))) },
         spoken: [
-          info.kind.spoken + (hasNumber(line, part) ? ", line \(info.number)" : ""), part > 0 ? "part \(part + 1)" : nil,
+          info.kind.spoken, blank, hasNumber(line, part) ? "line \(info.number)" : nil, part > 0 ? "part \(part + 1)" : nil,
           info.text.isWrittenOut ? "with characters written out" : nil,
-        ].compactMap(\.self).joined(separator: ", ") + ": \(plain.isEmpty ? "empty" : plain) \(note ?? "")",
+        ].compactMap(\.self).joined(separator: ", ") + (blank == nil ? ": \(plain)" : "") + (note.map { ". \($0)" } ?? ""),
         isButton: note != nil, fill: PlatformColor(colors.resolvedBackground(over: palette.surface).color))
     }
-    if !query.isEmpty {
-      let text = NSMutableAttributedString(attributedString: picture.text)
-      let tone = theme.colors(for: .attention)
-      for range in found(query, in: plain, row) {
+    guard let matches else { return picture }
+    let start = start(row), tone = theme.colors(for: .attention)
+    func mark(_ text: NSAttributedString, from start: Int) -> NSAttributedString {
+      let text = NSMutableAttributedString(attributedString: text)
+      for match in matches.on(row.whole) {
+        let place = match.range.clamped(to: start..<start + text.length)
+        if place.isEmpty { continue }
         text.addAttributes(
-          isMatch
+          match == current
             ? [.backgroundColor: PlatformColor(tone.solid), .foregroundColor: PlatformColor(tone.onSolid)]
             : [.backgroundColor: PlatformColor(tone.fill), .underlineStyle: NSUnderlineStyle.single.rawValue],
-          range: range)
+          range: NSRange(location: place.lowerBound - start, length: place.count))
       }
-      picture.text = text
+      return text
     }
+    picture.text = mark(picture.text, from: start)
+    // The mark and Git's sign are the first signs of the whole line. The mark for what is not understood is ours.
+    if case .line(let line, 0) = row, start > 0, change.lines[line].kind != .unread { picture.sign = mark(picture.sign, from: 0) }
     return picture
-  }
-
-  /// A text that goes over the end of a part is marked in both.
-  private func found(_ query: String, in text: String, _ row: DiffRows.Row) -> [NSRange] {
-    guard case .line(let line, let part) = row, change.parts(line) > 1 else { return text.ranges(like: query) }
-    let before = part > 0 ? String(change.text(line, part: part - 1).suffix(query.count)) : ""
-    let after = part + 1 < change.parts(line) ? String(change.text(line, part: part + 1).prefix(query.count)) : ""
-    let start = before.utf16.count, whole = NSRange(location: start, length: text.utf16.count)
-    return (before + text + after).ranges(like: query).compactMap { range in
-      let common = NSIntersectionRange(range, whole)
-      return common.length > 0 ? NSRange(location: common.location - start, length: common.length) : nil
-    }
   }
 }
 
 extension DiffRows.Row {
   var isFile: Bool { if case .file = self { true } else { false } }
+  var whole: DiffRows.Row { if case .line(let line, _) = self { .line(line) } else { self } }
 }
 
 extension DiffChange.Kind {
@@ -211,7 +219,7 @@ extension DiffChange.Kind {
     case .added: .added
     case .removed: .removed
     case .hunk: .hunk
-    case .unread, .binary, .binaryNote: .notice
+    case .unread, .binary: .notice
     case .head, .context, .noLineEnd: .context
     }
   }
@@ -220,6 +228,7 @@ extension DiffChange.Kind {
     case .added: "+"
     case .removed: "-"
     case .unread: "?"
+    case .context: " "
     default: ""
     }
   }
@@ -227,7 +236,8 @@ extension DiffChange.Kind {
     switch self {
     case .unread: "Not understood"
     case .head: "Header"
-    case .noLineEnd, .binary, .binaryNote: "Note"
+    case .noLineEnd: "Note"
+    case .binary: "Binary"
     default: look.spokenPrefix
     }
   }
@@ -245,9 +255,9 @@ extension DiffChange.File {
     if newMode == "100755", oldMode != newMode { facts.append(oldMode == nil ? "Executable" : "Now executable") }
     if oldMode == "100755", newMode == "100644" { facts.append("No longer executable") }
     if added + removed > 0 { facts.append("+\(added) -\(removed)") }
-    if isBinary { facts.append("Binary, \(hidden.count) lines of its content not shown") }
-    if nameIsWrittenOut { facts.append("Characters of the name are written out") }
-    if isFolded { facts.append("Folded, \(lines.count - hidden.count) lines") }
+    if isBinary { facts.append("Binary, \(binary.count) lines of content") }
+    if nameIsWrittenOut { facts.append("The name is written out") }
+    if isFolded { facts.append("Folded, \(lines.count) lines") }
     if let problem { facts.append("NOT READ COMPLETELY. \(problem.reason)") }
     return facts.isEmpty ? "No lines changed" : facts.joined(separator: " | ")
   }

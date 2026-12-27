@@ -4,9 +4,7 @@ import Foundation
 struct DiffChange: Sendable {
   enum Kind: UInt8, Sendable {
     case head, hunk, context, added, removed, noLineEnd
-    /// Where the content of a binary file begins. A sentence of our own stands there.
-    case binaryNote
-    /// Part of a file that Git takes as binary. It is counted and not shown.
+    /// Part of a file that Git takes as binary. All but the first of these lines are folded until somebody opens them.
     case binary
     /// Not what Git writes in this place, or after such a line. It is shown and never interpreted.
     case unread
@@ -24,20 +22,21 @@ struct DiffChange: Sendable {
 
   struct File: Sendable {
     enum Change: Sendable { case modified, added, deleted }
-    /// Nothing when the name could not be read.
-    var name: String?
+    var name = "A FILE WITHOUT A READABLE NAME"
     var nameIsWrittenOut = false
+    /// It has the very name of the file before it, which became a symbolic link or was one.
+    var repeats = false
     var change = Change.modified
     var oldMode: String?
     var newMode: String?
     var lines: Range<Int>
-    /// The lines of binary content, which are not shown.
-    var hidden: Range<Int>
+    /// The lines of binary content after the first.
+    var binary: Range<Int>
     var added = 0
     var removed = 0
     var isBinary = false
     var problem: Problem?
-    var longLines: [Int] = []
+    var longLines = 0
   }
 
   struct Problem: Hashable, Sendable {
@@ -45,10 +44,9 @@ struct DiffChange: Sendable {
     let reason: String
   }
 
-  /// A line with more bytes is cut until somebody opens it. An opened one has a row for each part of this length.
-  static let part = 2_000
-  /// The terminal says the same.
-  static let binaryNote = "BINARY FILE: Git takes this file as binary. ITS CONTENT IS NOT SHOWN."
+  /// A line that shows more signs is cut until somebody opens it. An opened one has a row for each part of this length,
+  /// so that no row gets too high to be drawn.
+  static let part = 1_000
 
   let id = UUID()
   let bytes: Data
@@ -56,6 +54,8 @@ struct DiffChange: Sendable {
   fileprivate(set) var files: [File] = []
   fileprivate(set) var highestNumber = 0
   fileprivate(set) var writtenOut = 0
+  /// The parts of the long lines only.
+  private var cuts: [Int: [DiffText.Cut]] = [:]
   private let endsWithLineEnd: Bool
 
   /// It takes a while for a long change. `width` tells the columns of a text that is not all ASCII.
@@ -67,61 +67,98 @@ struct DiffChange: Sendable {
     self.bytes = bytes
     endsWithLineEnd = bytes.last == 10
     var reader = DiffReader()
-    bytes.withUnsafeBytes { all in
+    let isComplete = bytes.withUnsafeBytes { all in
       var start = 0
       while start < all.count {
-        if lines.count.isMultiple(of: 256), Task.isCancelled { return }
+        if lines.count.isMultiple(of: 256), Task.isCancelled { return false }
         let end = all[start...].firstIndex(of: 10) ?? all.count
         let raw = all[start..<end]
         var line = Line(start: start, kind: .unread, text: DiffText(of: raw))
         (line.kind, line.number) = reader.read(raw, at: lines.count)
-        if line.kind != .binary { measure(&line, raw, width) }
-        if line.text.isWrittenOut, line.kind != .binary { writtenOut += 1 }
+        let parts = line.text.cuts(raw, most: Self.part)
+        if parts.count > 2 {
+          // Its parts are measured when they are shown.
+          cuts[lines.count] = parts
+          reader.files[reader.files.count - 1].longLines += 1
+        } else {
+          let text = line.text.shown(line.kind.hasSign ? raw.dropFirst() : raw)
+          line.columns = UInt32(text.utf8.allSatisfy { $0 < 0x80 } ? text.utf8.count : width(text))
+        }
+        if line.text.isWrittenOut { writtenOut += 1 }
         highestNumber = max(highestNumber, Int(line.number))
-        if raw.count > Self.part, line.kind != .binary { reader.files[reader.files.count - 1].longLines.append(lines.count) }
         lines.append(line)
         start = end + 1
       }
+      return true
     }
+    guard isComplete else { return }
     reader.end(at: lines.count, isCutOff: !bytes.isEmpty && !endsWithLineEnd)
     files = reader.files
-  }
-
-  private func measure(_ line: inout Line, _ raw: Slice<UnsafeRawBufferPointer>, _ width: (String) -> Int) {
-    if line.kind == .binaryNote { return line.columns = UInt32(Self.binaryNote.utf8.count) }
-    let content = line.kind.hasSign ? raw.dropFirst() : raw
-    // The parts of a long line are measured when they are shown.
-    guard line.text != .ascii, raw.count <= Self.part else { return line.columns = UInt32(clamping: content.count) }
-    let text = line.text.shown(content)
-    line.columns = UInt32(clamping: text.utf8.allSatisfy { $0 < 0x80 } ? text.utf8.count : width(text))
   }
 
   var added: Int { files.reduce(0) { $0 + $1.added } }
   var removed: Int { files.reduce(0) { $0 + $1.removed } }
   var problems: [Problem] { files.compactMap(\.problem) }
 
-  func byteCount(_ line: Int) -> Int { end(line) - lines[line].start }
-
   private func end(_ line: Int) -> Int {
     line + 1 < lines.count ? lines[line + 1].start - 1 : bytes.count - (endsWithLineEnd ? 1 : 0)
   }
 
-  func parts(_ line: Int) -> Int { max(1, (byteCount(line) + Self.part - 1) / Self.part) }
+  func parts(_ line: Int) -> Int { cuts[line].map { $0.count - 1 } ?? 1 }
+  /// How many signs of a long line stand after its first part.
+  func rest(_ line: Int) -> Int { cuts[line].map { $0[$0.count - 1].shown - $0[1].shown } ?? 0 }
 
-  /// One part of a line, without the sign and the mark, which are shown beside it.
+  /// The whole line, as the terminal shows it.
+  func whole(_ line: Int) -> String { (0..<parts(line)).reduce(into: mark(line)) { $0 += raw(line, part: $1) } }
+  private func mark(_ line: Int) -> String { lines[line].text.isWrittenOut ? DiffText.mark : "" }
+
+  /// What a row shows of a line, without the sign and the mark, which are shown beside it.
   func text(_ line: Int, part: Int = 0) -> String {
-    if lines[line].kind == .binaryNote { return Self.binaryNote }
-    let start = lines[line].start
-    let sign = part == 0 && lines[line].kind.hasSign ? 1 : 0
-    return slice(line) { raw, text in
-      let from = text.boundary(start + part * Self.part, in: raw), to = text.boundary(start + (part + 1) * Self.part, in: raw)
-      return text.shown(raw[min(from + sign, to)..<to])
+    let text = raw(line, part: part)
+    return part == 0 && lines[line].kind.hasSign ? String(text.unicodeScalars.dropFirst()) : text
+  }
+  /// Where that begins in the whole line, in UTF-16 units.
+  func offset(_ line: Int, part: Int) -> Int {
+    mark(line).count + (part > 0 ? cuts[line]?[part].shown ?? 0 : lines[line].kind.hasSign ? 1 : 0)
+  }
+
+  private func raw(_ line: Int, part: Int) -> String {
+    slice(line) { raw, text in
+      guard let cuts = cuts[line] else { return text.shown(raw) }
+      return text.shown(raw[raw.startIndex + cuts[part].byte..<raw.startIndex + cuts[part + 1].byte])
     }
   }
 
-  /// The whole line, as the terminal shows it.
-  func whole(_ line: Int) -> String {
-    lines[line].kind == .binaryNote ? Self.binaryNote : slice(line) { raw, text in (text.isWrittenOut ? DiffText.mark : "") + text.shown(raw) }
+  /// All places of a text in the whole line.
+  func ranges(of query: String, in line: Int, most: Int) -> [Range<Int>] {
+    Self.ranges(of: query, in: (0..<parts(line)).lazy.map { ($0 == 0 ? mark(line) : "") + raw(line, part: $0) }, most: most)
+  }
+
+  /// It goes from part to part and keeps only as much of the text as a place can reach over.
+  static func ranges(of query: String, in parts: some Collection<String>, most: Int) -> [Range<Int>] {
+    // Large and small letters can differ in length, as in ß and SS.
+    let reach = query.utf16.count * 3
+    let text = NSMutableString()
+    var found: [Range<Int>] = []
+    var (start, left) = (0, parts.count)
+    for part in parts {
+      if Task.isCancelled || found.count == most { return found }
+      text.append(part)
+      left -= 1
+      guard left == 0 || text.length >= 2 * reach else { continue }
+      var from = 0
+      while from < text.length, found.count < most {
+        let rest = NSRange(location: from, length: text.length - from)
+        let place = text.range(of: query, options: [.caseInsensitive, .literal], range: rest)
+        guard place.length > 0, left == 0 || place.location + reach <= text.length else { break }
+        found.append(start + place.location..<start + place.upperBound)
+        from = place.upperBound
+      }
+      let done = max(from, text.length - reach)
+      if left > 0 { text.deleteCharacters(in: NSRange(location: 0, length: done)) }
+      start += done
+    }
+    return found
   }
 
   private func slice<T>(_ line: Int, _ body: (Slice<UnsafeRawBufferPointer>, DiffText) -> T) -> T {
@@ -157,17 +194,19 @@ private struct DiffReader {
   private var lastSign: UInt8 = 0
   private var binaryParts = 0
   private var binaryLine = 0
-  private var lastName: (bytes: [UInt8], wasDeleted: Bool)?
-  private var repeats = false
+  /// The mode is there only when that file was deleted.
+  private var lastName: (bytes: [UInt8], mode: String?)?
+  private var idLength: Int?
+  private var hasChange = false
 
   mutating func read(_ raw: Slice<UnsafeRawBufferPointer>, at line: Int) -> (DiffChange.Kind, UInt32) {
     if raw.starts(with: "diff --git ".utf8) {
       close(at: line)
-      files.append(DiffChange.File(lines: line..<line, hidden: line..<line))
+      files.append(DiffChange.File(lines: line..<line, binary: line..<line))
       return names(raw.dropFirst(11)) ? (.head, 0) : fail("The file names can't be read, or the file comes twice.", line)
     }
     if state == .start {
-      files.append(DiffChange.File(lines: line..<line, hidden: line..<line))
+      files.append(DiffChange.File(lines: line..<line, binary: line..<line))
       return fail("This stands before the first file.", line)
     }
     switch state {
@@ -190,14 +229,14 @@ private struct DiffReader {
       file.newMode = mode(raw, "new mode ")
       state = .indexOrEnd
       let fits = Set([file.oldMode, file.newMode]) == ["100644", "100755"]
-      return fits && !repeats ? (.head, 0) : fail("The new mode can't be read.", line)
+      return fits && !file.repeats ? (.head, 0) : fail("The new mode can't be read.", line)
     case .index, .indexOrEnd:
       return index(raw) ? (.head, 0) : fail("The index line can't be read.", line)
     case .body:
       if raw.elementsEqual("GIT binary patch".utf8) {
         (file.isBinary, binaryParts, state) = (true, 2, .binarySize)
-        file.hidden = line + 1..<line + 1
-        return (.binaryNote, 0)
+        file.binary = line + 1..<line + 1
+        return (.binary, 0)
       }
       state = .newName
       return isName(raw, "--- ", file.change == .added ? nil : old.token)
@@ -210,7 +249,7 @@ private struct DiffReader {
       if old.left == 0, new.left == 0 {
         return hunk(raw) ? (.hunk, 0) : fail("The part's header can't be read, or doesn't fit the part before.", line)
       }
-      return content(raw) ?? fail("The part has other lines than its header says.", line)
+      return content(raw) ?? fail("The part changes nothing, or has other lines than its header says.", line)
     case .hunkOrEnd:
       if raw.first == UInt8(ascii: "\\") {
         return content(raw) ?? fail("The note about the line end doesn't fit.", line)
@@ -218,7 +257,7 @@ private struct DiffReader {
       return hunk(raw) ? (.hunk, 0) : fail("This is more than the part's header says.", line)
     case .binarySize, .binaryData:
       guard binary(raw) else { return fail("The binary content can't be read.", line) }
-      file.hidden = file.hidden.lowerBound..<line + 1
+      file.binary = file.binary.lowerBound..<line + 1
       return (.binary, 0)
     case .end: return fail("Nothing can follow here.", line)
     case .start, .unread: return (.unread, 0)
@@ -261,15 +300,13 @@ private struct DiffReader {
       left.starts(with: "a/".utf8), right.starts(with: "b/".utf8), left.count > 2, left.dropFirst(2) == right.dropFirst(2)
     else { return false }
     let name = [UInt8](left.dropFirst(2))
-    name.withUnsafeBytes {
-      let text = DiffText(of: $0[...])
-      (file.name, file.nameIsWrittenOut) = (text.shown($0[...]), text.isWrittenOut)
-    }
+    (file.name, file.nameIsWrittenOut) = name.withUnsafeBytes { DiffText.name($0[...]) }
     // Git sorts by name. A name comes twice only where a file becomes a symbolic link or the other way round.
-    repeats = lastName?.bytes == name
-    if let last = lastName, repeats ? !last.wasDeleted : !last.bytes.lexicographicallyPrecedes(name) { return false }
-    lastName = (name, false)
-    return true
+    let last = lastName
+    file.repeats = last?.bytes == name
+    if file.repeats { return last?.mode != nil }
+    lastName = (name, nil)
+    return last.map { $0.bytes.lexicographicallyPrecedes(name) } ?? true
   }
 
   private func mode(_ raw: Raw, _ start: String) -> String? {
@@ -277,13 +314,17 @@ private struct DiffReader {
   }
 
   private mutating func index(_ raw: Raw) -> Bool {
+    guard raw.count <= 143, raw.starts(with: "index ".utf8) else { return false }
     let parts = raw.split(separator: UInt8(ascii: " "), omittingEmptySubsequences: false)
     let ids = parts.count > 1 ? parts[1] : raw[..<raw.startIndex]
     let length = (ids.count - 2) / 2
-    guard raw.starts(with: "index ".utf8), length == 40 || length == 64, ids.count == 2 * length + 2 else { return false }
+    guard length == 40 || length == 64, length == idLength ?? length, ids.count == 2 * length + 2 else { return false }
+    idLength = length
     let (from, dots, to) = (ids.prefix(length), ids.dropFirst(length).prefix(2), ids.suffix(length))
     let isHex = [from, to].joined().allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
-    guard isHex, !repeats || file.change == .added, dots.elementsEqual("..".utf8), !from.elementsEqual(to) else { return false }
+    // A file that comes twice was deleted, and is now a link and was none, or the other way round.
+    let isOtherKind = file.change == .added && (file.newMode == "120000") != (lastName?.mode == "120000")
+    guard isHex, !file.repeats || isOtherKind, dots.elementsEqual("..".utf8), !from.elementsEqual(to) else { return false }
     // The mode stands here only when it stays the same.
     if state == .names {
       guard parts.count == 3, let mode = mode(parts[2], "") else { return false }
@@ -293,7 +334,8 @@ private struct DiffReader {
     }
     func isNothing(_ id: Raw) -> Bool { id.allSatisfy { $0 == 48 } }
     guard isNothing(from) == (file.change == .added), isNothing(to) == (file.change == .deleted) else { return false }
-    if file.change == .deleted { lastName?.wasDeleted = true }
+    let mode = file.change == .deleted ? file.oldMode : nil
+    lastName?.mode = mode
     let isEmpty = file.change != .modified && Self.empty.contains { (file.change == .added ? to : from).elementsEqual($0.utf8) }
     state = isEmpty ? .end : .body
     return true
@@ -321,13 +363,14 @@ private struct DiffReader {
       file.change != .added || oldCount == 0, file.change != .deleted || newCount == 0
     else { return false }
     (old.next, old.left, new.next, new.left, lastSign, state) = (oldStart, oldCount, newStart, newCount, 0, .hunk)
+    hasChange = false
     return true
   }
 
   /// Git leaves out a count of 1. A range without lines starts at 0 here, because Git shows the lines around.
   private static func range(_ start: Substring, _ count: Substring?) -> (Int, Int)? {
     guard let first = Int(start), let count = count.map({ $0 == "1" ? nil : Int($0) }) ?? 1,
-      (first == 0) == (count == 0), start.first != "0" || start == "0"
+      (first == 0) == (count == 0), start.first != "0" || start == "0", first + count <= UInt32.max
     else { return nil }
     return (max(first, 1), count)
   }
@@ -346,7 +389,9 @@ private struct DiffReader {
       return (.noLineEnd, 0)
     }
     guard isOld || isNew, !isOld || old.left > 0, !isNew || new.left > 0 else { return nil }
-    let number = UInt32(clamping: isNew ? new.next : old.next)
+    hasChange = hasChange || isOld != isNew
+    guard hasChange || old.left + new.left > 2 else { return nil }
+    let number = UInt32(isNew ? new.next : old.next)
     if isOld { (old.left, old.next) = (old.left - 1, old.next + 1) }
     if isNew { (new.left, new.next) = (new.left - 1, new.next + 1) }
     if !isNew { file.removed += 1 }
@@ -360,7 +405,7 @@ private struct DiffReader {
   private mutating func binary(_ raw: Raw) -> Bool {
     if state == .binarySize {
       (state, binaryLine) = (.binaryData, 0)
-      return String(decoding: raw.prefix(40), as: UTF8.self).wholeMatch(of: /(?:literal|delta) (?:0|[1-9][0-9]*)/) != nil
+      return raw.count <= 30 && String(decoding: raw, as: UTF8.self).wholeMatch(of: /(?:literal|delta) (?:0|[1-9][0-9]*)/) != nil
     }
     guard let first = raw.first else {
       binaryParts -= 1

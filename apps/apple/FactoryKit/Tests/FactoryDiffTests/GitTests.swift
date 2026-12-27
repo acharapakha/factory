@@ -70,30 +70,39 @@
     ("foo\u{8}ar", "100644", text("1\n")), ("foobar", "100644", text("1\n")), ("bell\u{7}\u{b}\u{c}\r\n\u{1b}", "100644", text("1\n")),
     ("ünï \u{202E}", "100644", text("1\n")), ("!x\\ty", "100644", text("1\n")), ("!x\ty", "100644", text("1\n")),
     ("a b/a b", "100644", text("1\n")), ("long", "100644", text(String(repeating: "é\t", count: 1_500) + "\n")),
-    ("plain/foo", "100644", text("2\n")), ("plain.txt", "100644", text("2\n")),
+    ("plain/foo", "100644", text("2\n")), ("plain.txt", "100644", text("2\n")), (" ", "100644", text("1\n")),
+    ("run.sh ", "100644", text("1\n")), ("a\u{a0}b", "100644", text("1\n")), ("אב/x", "100644", text("1\n")),
+    ("\"run.sh \"", "100644", text("1\n")),
   ]
 
   @Test(arguments: ["sha1", "sha256"])
   func readsAllThatGitWrites(format: String) throws {
     let change = DiffChange(try Repository(format: format).diff(old, new))
-    let one = "New file | +1 -0"
+    let one = "New file | +1 -0", written = "\(one) | The name is written out"
+    let raw = change.terminalLines
+    let sizes = raw.indices.filter { raw[$0] == "GIT binary patch" }.map { raw[$0...].firstIndex { $0.hasPrefix("diff --git ") }! - $0 - 1 }
+    #expect(sizes.count == 2 && sizes.allSatisfy { $0 > 5 })
     #expect(
       change.said == [
-        "!x\\ty | \(one) | Characters of the name are written out", "!x\\ty | \(one)", "-- a/x | +1 -1", "a b/a b | \(one)",
-        "bell\\u{7}\\u{b}\\u{c}\\r\\u{a}\\u{1b} | \(one) | Characters of the name are written out",
+        "\" \" | \(written)",
+        "!x\\ty | \(one) | The name is written out", "!x\\ty | \(one)", "\"\\\"run.sh \\\"\" | \(written)", "-- a/x | +1 -1", "a b/a b | \(one)", "\"a\\u{a0}b\" | \(written)",
+        "bell\\u{7}\\u{b}\\u{c}\\r\\u{a}\\u{1b} | \(one) | The name is written out",
         "both.sh | Now executable | +1 -1", "bytes | +1 -1", "end | +1 -1",
-        "foo\\u{8}ar | \(one) | Characters of the name are written out", "foobar | \(one)", "gone | Deleted file | +0 -1",
+        "foo\\u{8}ar | \(one) | The name is written out", "foobar | \(one)", "gone | Deleted file | +0 -1",
         "gone-empty | Deleted file", "kind | Deleted file | +0 -1", "kind | New file | Symbolic link | +1 -0",
         "link | Symbolic link | +1 -1", "long | \(one)", "mode.sh | No longer executable", "new-empty | New file",
-        "new-picture | New file | Binary, \(change.files[18].hidden.count) lines of its content not shown",
+        "new-picture | New file | Binary, \(sizes[0]) lines of content",
         "new.sh | New file | Executable | +1 -0", "parts | +3 -2",
-        "picture | Binary, \(change.files[21].hidden.count) lines of its content not shown", "plain.txt | +1 -1",
-        "plain/foo | +1 -1", "tab\\tand \\\\ and \" | \(one) | Characters of the name are written out", "was-empty | +1 -0",
-        "with space | \(one)", "ünï \\u{202e} | \(one) | Characters of the name are written out",
+        "picture | Binary, \(sizes[1]) lines of content", "plain.txt | +1 -1",
+        "plain/foo | +1 -1", "\"run.sh \" | \(written)", "tab\\tand \\\\ and \" | \(one) | The name is written out", "was-empty | +1 -0",
+        "with space | \(one)", "ünï \\u{202e} | \(written)", "\"\\u{5d0}\\u{5d1}/x\" | \(written)",
       ])
-    #expect(change.lost == [])
-    #expect(change.files[18].hidden.count > 5 && change.files[21].hidden.count > 5)
-    let parts = change.files[20].lines.filter { change.lines[$0].kind == .added || change.lines[$0].kind == .removed }
+    #expect(change.lost == nil)
+    // One file became a link, so it stands there twice. Two others only look the same.
+    #expect(change.summary.hasPrefix("\(change.files.count - 1) files, "))
+    let folded = Set(change.shown(DiffRows(change)).filter { $0.hasPrefix("literal ") || $0.hasPrefix("delta ") })
+    #expect(folded.isEmpty)
+    let parts = change.files.first { $0.name == "parts" }!.lines.filter { change.lines[$0].kind == .added || change.lines[$0].kind == .removed }
     #expect(parts.map { change.lines[$0].number } == [7, 40, 39, 40, 41])
   }
 
@@ -112,11 +121,11 @@
     }
     // Within a line it makes no difference where, so its first, middle and last sign stand for all.
     for (index, line) in change.lines.enumerated() {
-      let length = change.byteCount(index)
+      let length = (index + 1 < change.lines.count ? change.lines[index + 1].start : bytes.count) - 1 - line.start
       for end in Set([0, 1, length / 2, length]).map({ line.start + $0 }) {
         let cut = DiffChange(bytes.prefix(end))
         #expect((cut.problemText == nil) == whole.contains(end), "cut at \(end)")
-        #expect(cut.lost == [], "cut at \(end)")
+        #expect(cut.lost == nil, "cut at \(end)")
       }
     }
   }
@@ -154,8 +163,8 @@
         damaged = Data(damaged)
       }
       let lost = DiffChange(damaged).lost
-      #expect(lost == [], "seed \(seed), round \(round)")
-      if !lost.isEmpty { return }
+      #expect(lost == nil, "seed \(seed), round \(round)")
+      if lost != nil { return }
     }
   }
 

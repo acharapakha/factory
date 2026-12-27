@@ -9,6 +9,7 @@ import Testing
 private final class Screen {
   let controller = DiffController()
   let list: DiffListView
+  private let look: DiffLook
   #if canImport(AppKit)
     private let window: NSWindow
   #else
@@ -18,7 +19,8 @@ private final class Screen {
   init(_ text: String, width: CGFloat = 700, size: DynamicTypeSize = .large) async {
     await controller.load(Data(text.utf8))
     let frame = CGRect(x: 0, y: 0, width: width, height: 500)
-    list = DiffListView(controller, DiffLook(theme: .paper, size: size))
+    look = DiffLook(theme: .paper, size: size)
+    list = DiffListView(controller, look)
     list.frame = frame
     #if canImport(AppKit)
       window = NSWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
@@ -33,7 +35,7 @@ private final class Screen {
   }
 
   func update() {
-    list.update(DiffLook(theme: .paper, size: list.layout?.look.size ?? .large))
+    list.update(look)
     settle()
   }
   func settle() {
@@ -76,6 +78,40 @@ private final class Screen {
     #endif
     settle()
   }
+  /// Where the list begins below the bars of the system.
+  var edge: CGFloat {
+    #if canImport(AppKit)
+      0
+    #else
+      list.adjustedContentInset.top
+    #endif
+  }
+  /// The row that is seen at this height.
+  func seen(at y: CGFloat) -> DiffRowView? {
+    #if canImport(AppKit)
+      var view = list.hitTest(CGPoint(x: 30, y: list.frame.height - y))
+    #else
+      var view = list.hitTest(CGPoint(x: 30, y: visible.minY + y), with: nil)
+    #endif
+    while let next = view, !(next is DiffRowView) { view = next.superview }
+    return view as? DiffRowView
+  }
+  /// The marked texts of a row: beside it and in it.
+  func marked(_ row: DiffRows.Row) -> [String] {
+    let picture = list.layout!.picture(row, controller.rows!, controller.matches, current: controller.current)
+    return [picture.sign, picture.text].flatMap { text in
+      var marked: [String] = []
+      text.enumerateAttribute(.backgroundColor, in: NSRange(location: 0, length: text.length)) { color, range, _ in
+        if color != nil { marked.append((text.string as NSString).substring(with: range)) }
+      }
+      return marked
+    }
+  }
+  func find(_ query: String) async {
+    controller.look(for: query)
+    while controller.matches == nil { await Task.yield() }
+    update()
+  }
   /// Copies these lines the way a person does: selected, then from the menu.
   func copied(_ lines: [Int]) -> String? {
     #if canImport(AppKit)
@@ -96,13 +132,13 @@ private final class Screen {
 }
 
 private func lines(_ count: Int, _ text: (Int) -> String) -> String {
-  patch("@@ -0,0 +1,\(count) @@\n" + (0..<count).map { "+\(text($0))\n" }.joined())
+  patch("@@ -0,0 +1\(count == 1 ? "" : ",\(count)") @@\n" + (0..<count).map { "+\(text($0))\n" }.joined())
 }
 
 /// Why: a row that is lower than its text hides the end of a line.
 @MainActor @Test func everyRowIsAsHighAsItsText() async {
   let texts = [
-    "", "short", String(repeating: "word and  more ", count: 40), String(repeating: " ", count: 300) + "after", String(repeating: "日本語 ", count: 50),
+    "", "short", String(repeating: "x", count: 998) + "é", String(repeating: "word and  more ", count: 40), String(repeating: " ", count: 300) + "after", String(repeating: "日本語 ", count: 50),
     String(repeating: "é", count: 90), "\t" + String(repeating: "👩‍💻", count: 60), String(repeating: "x", count: 5_000), "\u{FDFD}\u{FDFD}\u{FDFD}",
   ]
   let change = DiffChange(Data(lines(texts.count) { texts[$0] }.utf8), width: DiffLook.columns)
@@ -114,7 +150,7 @@ private func lines(_ count: Int, _ text: (Int) -> String) -> String {
       #expect(CGFloat(layout.columns) * layout.advance > width * 0.6 || width < 300)
       for index in 0..<rows.count {
         let row = rows.row(at: index)
-        let picture = layout.picture(row, rows, query: "", isMatch: false)
+        let picture = layout.picture(row, rows)
         let space = CGSize(width: layout.textWidth, height: .greatestFiniteMagnitude)
         let needed = [picture.text, picture.note].compactMap(\.self).reduce(layout.top(row)) {
           $0 + $1.boundingRect(with: space, options: .usesLineFragmentOrigin, context: nil).height
@@ -141,6 +177,15 @@ private func lines(_ count: Int, _ text: (Int) -> String) -> String {
   await cancelled.value
   #expect(controller.change == nil)
   await controller.load(short)
+  #expect(controller.change?.bytes == short)
+  #expect(controller.change(of: short) != nil && controller.change(of: long) == nil)
+  // One that starts late, after it was cancelled.
+  let late = Task {
+    while !Task.isCancelled { await Task.yield() }
+    await controller.load(long)
+  }
+  late.cancel()
+  await late.value
   #expect(controller.change?.bytes == short)
 }
 
@@ -174,7 +219,7 @@ private func lines(_ count: Int, _ text: (Int) -> String) -> String {
   screen.controller.press(.file(1))
   screen.update()
   let below = DiffRows.Row.line(screen.controller.change!.lines.count - 100)
-  screen.controller.show(below)
+  screen.controller.show(DiffMatch(row: below))
   screen.update()
   let place = try #require(screen.top(below))
   screen.controller.press(.file(0))
@@ -183,49 +228,217 @@ private func lines(_ count: Int, _ text: (Int) -> String) -> String {
 }
 
 /// Why: a hit that can't be seen looks like a text that isn't there.
-@MainActor @Test func aHitIsOpenedAndInSight() async throws {
-  let far = String(repeating: "x", count: 1_997) + "needle" + String(repeating: "y", count: 9_000) + "last\t"
-  let screen = await Screen(lines(400) { $0 == 300 ? far : "line \($0)" })
+@MainActor @Test func aHitIsOpenedMarkedAndInSight() async throws {
+  let far = String(repeating: "x", count: 997) + "needle" + String(repeating: "y", count: 4_500) + "last\t"
+  let screen = await Screen(lines(400) { $0 == 300 ? far : "line \($0)" }, width: 330)
   let controller = screen.controller
   controller.press(.file(0))
-  #expect(controller.cutLines == 1)
-  for (query, part) in [("Needle", 0), ("last\\t", 5)] {
-    controller.look(for: query)
-    while controller.matches == nil { await Task.yield() }
-    let row = DiffRows.Row.line(305, part: part)
-    #expect(controller.matches == [row])
-    screen.update()
-    let top = try #require(screen.top(row))
-    #expect(top >= screen.head() - 1 && top < screen.visible.height - 40)
-    let picture = screen.list.layout!.picture(row, controller.rows!, query: query, isMatch: true)
-    var marked = ""
-    picture.text.enumerateAttribute(.backgroundColor, in: NSRange(location: 0, length: picture.text.length)) { color, range, _ in
-      if color != nil { marked += (picture.text.string as NSString).substring(with: range) }
-    }
-    #expect(marked == (part == 0 ? "ne" : "last\\t"))
+  #expect(controller.rows?.cutLines == 1)
+  for (query, marked) in [("Needle", [0: ["ne"], 1: ["edle"]]), ("last\\t", [5: ["last\\t"]])] {
+    await screen.find(query)
+    #expect(controller.matches?.all.count == 1)
+    #expect(controller.rows?.cutLines == 0)
+    for part in 0..<6 { #expect(screen.marked(.line(305, part: part)) == marked[part] ?? []) }
+    // The marked text itself, and not only the start of its high row.
+    let row = DiffRows.Row.line(305, part: marked.keys.min()!), layout = screen.list.layout!
+    let place = try #require(screen.top(row)) + layout.top(of: controller.current!.range.lowerBound, in: row)
+    #expect(place >= screen.head() - 1 && place < screen.visible.height - 40)
   }
-  #expect(controller.cutLines == 0)
-  controller.look(for: "not there")
-  while controller.matches == nil { await Task.yield() }
+  await screen.find("not there")
   #expect(controller.searchText == "Not found")
+}
+
+@MainActor @Test func aHitInBinaryContentOpensIt() async {
+  let screen = await Screen(
+    "diff --git a/f b/f\nindex \(String(repeating: "a", count: 40))..\(String(repeating: "b", count: 40)) 100644\nGIT binary patch\nliteral 1\nARMED!\n\nliteral 0\nHcmV?d00001\n\n")
+  #expect(screen.top(.line(4)) == nil)
+  await screen.find("armed")
+  #expect(screen.marked(.line(4)) == ["ARMED"])
+  #expect(screen.top(.line(4)) != nil)
+}
+
+/// Why: a name of 240 signs in the largest text is higher than a phone, and lines under it could never be read.
+@MainActor @Test func aHighNameLeavesTheLinesInSight() async throws {
+  let body = "@@ -0,0 +1,300 @@\n" + (0..<300).map { "+line \($0)\n" }.joined()
+  for (name, size) in [(String(repeating: "n", count: 240), DynamicTypeSize.accessibility5), ("f", .large)] {
+    let screen = await Screen(patch(body, name: name), width: 330, size: size)
+    let isHigh = name != "f"
+    #expect((screen.head() > 300) == isHigh)
+    #expect(screen.seen(at: screen.edge + 5)?.spoken.hasPrefix("File \(name)") == true)
+    screen.scroll(to: 5_000)
+    let first = isHigh ? "Added," : "File f"
+    // The Mac can pin a row a moment after the table has moved.
+    for _ in 0..<50 where screen.seen(at: screen.edge + 5)?.spoken.prefix(6) != first[...] {
+      try await Task.sleep(for: .milliseconds(20))
+      screen.settle()
+    }
+    #expect(screen.seen(at: screen.edge + 5)?.spoken.prefix(6) == first[...])
+    await screen.find("line 250")
+    let top = try #require(screen.top(.line(255)))
+    #expect(top >= 0 && top < 300)
+    #expect(screen.seen(at: top + 5)?.spoken == "Added, line 251: line 250")
+    let (row, _) = try #require(screen.list.anchor())
+    screen.resize(700)
+    screen.resize(330)
+    #expect(screen.list.anchor()?.0 == row)
+  }
 }
 
 @MainActor @Test func copiesEachChosenLineWholeAndAsTheTerminalShowsIt() async {
   let long = String(repeating: "z", count: 6_000)
   let screen = await Screen(lines(4) { ["one", "a\tb", "!a\\tb", long][$0] })
-  #expect(screen.copied([5, 6, 7, 8]) == "+one\n!+a\\tb\n+!a\\tb\n+\(long)")
+  let copied = "+one\n!+a\\tb\n+!a\\tb\n+\(long)"
+  #expect(screen.copied([5, 6, 7, 8]) == copied)
+  // What is copied can be looked for, with Git's sign and the mark.
+  for (index, line) in copied.split(separator: "\n").enumerated() {
+    await screen.find(String(line))
+    #expect(screen.controller.matches?.all.map(\.row) == [.line(5 + index)])
+    #expect(screen.marked(.line(5 + index)).first == (index == 1 ? "!+" : "+"))
+  }
 }
+
+#if canImport(UIKit)
+  /// Why: the menu is open for a while, and what is pasted then stands somewhere without the change beside it.
+  @MainActor @Test func anOpenMenuKeepsItsLine() async {
+    let screen = await Screen(lines(3) { [String(repeating: "z", count: 3_000), "one", "two"][$0] })
+    screen.list.pasteboard = .withUniqueName()
+    let copy = screen.list.copyAction(screen.list.path(.line(6))!)
+    screen.controller.press(.line(5))
+    screen.update()
+    copy.performWithSender(nil, target: nil)
+    #expect(screen.list.pasteboard.string == "+one")
+    screen.list.pasteboard.string = "before"
+    await screen.controller.load(Data(lines(3) { "other \($0)" }.utf8))
+    copy.performWithSender(nil, target: nil)
+    #expect(screen.list.pasteboard.string == "before")
+  }
+#else
+  /// Why: rows that move under a selection would be copied in place of the chosen line.
+  @MainActor @Test func theChosenLineStaysChosen() async {
+    let screen = await Screen(lines(3) { [String(repeating: "z", count: 3_000), "one", "two"][$0] })
+    screen.list.table.pasteboard = NSPasteboard(name: .init("test-\(UUID().uuidString)"))
+    defer { screen.list.table.pasteboard.releaseGlobally() }
+    screen.list.table.selectRowIndexes([screen.controller.rows!.index(of: .line(6))!], byExtendingSelection: false)
+    screen.controller.press(.line(5))
+    screen.update()
+    screen.list.table.copy(nil)
+    #expect(screen.list.table.pasteboard.string(forType: .string) == "+one")
+  }
+#endif
 
 /// Why: a color alone doesn't tell somebody who listens that a line is added, not understood or cut.
 @MainActor @Test func everyRowSaysWhatItIs() async throws {
   let screen = await Screen(patch("@@ -1 +1,2 @@\n-old\n+\u{202E}new\n+\(String(repeating: "z", count: 2_500))\nmore\n"))
   let (rows, layout) = (try #require(screen.controller.rows), try #require(screen.list.layout))
-  let said = [0, 6, 7, 8, 9].map { layout.picture(rows.row(at: $0), rows, query: "", isMatch: false).spoken }
+  let said = [0, 6, 7, 8, 9].map { layout.picture(rows.row(at: $0), rows).spoken }
   #expect(said[0] == "File f. +2 -1 | NOT READ COMPLETELY. This is more than the part's header says.")
-  #expect(said[1] == "Removed, line 1: old ")
-  #expect(said[2] == "Added, line 1, with characters written out: \\u{202e}new ")
-  #expect(said[3].hasSuffix("CUT HERE. 501 more bytes. Open the whole line."))
-  #expect(said[4] == "Not understood: more ")
+  #expect(said[1] == "Removed, line 1: old")
+  #expect(said[2] == "Added, line 1, with characters written out: \\u{202e}new")
+  #expect(said[3].hasSuffix("CUT HERE. 1501 more characters. Open the whole line."))
+  #expect(said[4] == "Not understood: more")
+}
+
+@MainActor private func list(in view: PlatformView) -> DiffListView? {
+  view as? DiffListView ?? view.subviews.lazy.compactMap { list(in: $0) }.first
+}
+
+/// Why: a line with the word "empty" and one with nothing must not sound the same, and a press must do what it says.
+@MainActor @Test func theRowsThatAreHeardAndPressed() async throws {
+  let screen = await Screen(lines(5) { ["", "empty", "   ", "only 3 spaces", String(repeating: "z", count: 1_500)][$0] })
+  func row(_ line: Int) throws -> DiffRowView { 
+    let top = try #require(screen.top(.line(line)))
+    return try #require(screen.seen(at: top + 5))
+  }
+  #expect(
+    try (5..<9).map { try row($0).spoken } == [
+      "Added, empty, line 1", "Added, line 2: empty", "Added, only 3 spaces, line 3", "Added, line 4: only 3 spaces",
+    ])
+  #expect(try !row(5).press())
+  #expect(try row(9).press())
+  screen.update()
+  #expect(screen.controller.rows?.cutLines == 0)
+  #expect(try row(9).spoken == "Added, line 5: " + String(repeating: "z", count: 999))
+}
+
+extension DiffRowView {
+  /// What the system reads aloud, and what it does for a press.
+  fileprivate var spoken: String {
+    #if canImport(AppKit)
+      isAccessibilityElement() ? accessibilityLabel() ?? "" : ""
+    #else
+      isAccessibilityElement ? accessibilityLabel ?? "" : ""
+    #endif
+  }
+  fileprivate func press() -> Bool {
+    #if canImport(AppKit)
+      accessibilityPerformPress()
+    #else
+      accessibilityActivate()
+    #endif
+  }
+}
+
+#if canImport(AppKit)
+  /// Why: in the largest text on a narrow screen the count once pushed the buttons for the next place out of sight.
+  @MainActor @Test func theSearchFitsInTheLargestText() async throws {
+    let bytes = Data(lines(20_000) { _ in "word" }.utf8)
+    let host = NSHostingView(rootView: DiffView(bytes: bytes).environment(\.dynamicTypeSize, .accessibility5))
+    let frame = CGRect(x: 0, y: 0, width: 330, height: 900)
+    let window = NSWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
+    window.contentView = host
+    func wait(_ isDone: () -> Bool) async throws {
+      for _ in 0..<500 where !isDone() {
+        try await Task.sleep(for: .milliseconds(10))
+        host.layoutSubtreeIfNeeded()
+      }
+      #expect(isDone())
+    }
+    try await wait { list(in: host)?.layout != nil }
+    let find = NSEvent.keyEvent(
+      with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0, windowNumber: window.windowNumber, context: nil,
+      characters: "f", charactersIgnoringModifiers: "f", isARepeat: false, keyCode: 3)
+    #expect(host.performKeyEquivalent(with: try #require(find)))
+    try await wait { window.firstResponder is NSTextView }
+    (window.firstResponder as? NSTextView)?.insertText("word", replacementRange: NSRange(location: 0, length: 0))
+    try await wait { list(in: host)?.controller.searchText == "1 of 20000 places" }
+    try await Task.sleep(for: .milliseconds(100))
+    host.layoutSubtreeIfNeeded()
+    // What is too wide makes the whole view wider.
+    #expect(try #require(list(in: host)).frame.width == 330)
+  }
+#endif
+
+/// Why: an older change under a newer request would be approved for it. This is the view that the apps use.
+@MainActor @Test func theViewShowsOnlyTheChangeItWasGiven() async throws {
+  func view(_ word: String) -> DiffView { DiffView(bytes: Data(lines(1) { _ in word }.utf8)) }
+  let frame = CGRect(x: 0, y: 0, width: 400, height: 500)
+  #if canImport(AppKit)
+    let host = NSHostingView(rootView: view("first")), window = NSWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
+    window.contentView = host
+    func settle() { host.layoutSubtreeIfNeeded() }
+    func show(_ next: DiffView) { host.rootView = next }
+    let root = host as NSView
+  #else
+    let host = UIHostingController(rootView: view("first")), window = UIWindow(frame: frame)
+    window.rootViewController = host
+    window.isHidden = false
+    func settle() { host.view.setNeedsLayout(); host.view.layoutIfNeeded() }
+    func show(_ next: DiffView) { host.rootView = next }
+    let root = host.view!
+  #endif
+  func wait(_ word: String) async throws {
+    for _ in 0..<500 where list(in: root)?.layout?.change.whole(5) != "+\(word)" {
+      try await Task.sleep(for: .milliseconds(10))
+      settle()
+    }
+    #expect(list(in: root)?.layout?.change.whole(5) == "+\(word)")
+  }
+  settle()
+  try await wait("first")
+  show(view("second"))
+  settle()
+  #expect(list(in: root) == nil)
+  try await wait("second")
 }
 
 /// Why: work for each row on the main thread stops the app for a long change. The numbers are printed.
@@ -241,7 +454,7 @@ private func lines(_ count: Int, _ text: (Int) -> String) -> String {
     await screen.controller.load(bytes)
     let open = ownTime { screen.update() }
     #expect(screen.controller.rows!.count > 20_000)
-    #expect(screen.list.anchor()?.0 == .file(0))
+    #expect(screen.visible.minY <= 0)
     screen.scroll(to: 100_000)
     let folds = (0..<4).map { _ in
       ownTime {
@@ -253,7 +466,7 @@ private func lines(_ count: Int, _ text: (Int) -> String) -> String {
     let resizes = (0..<20).map { step in ownTime { screen.resize(690 - CGFloat(step) * 15) } }.sorted()
     let scrolls = (0..<100).map { step in ownTime { screen.scroll(to: 100_000 + CGFloat(step) * 60) } }.sorted()
     let far = DiffRows.Row.line(screen.controller.change!.lines.count - 5_000)
-    screen.controller.show(far)
+    screen.controller.show(DiffMatch(row: far))
     screen.update()
     #expect((screen.head()..<400).contains(try #require(screen.top(far))))
     func ms(_ time: Double) -> String { String(format: "%.1f ms", time) }
