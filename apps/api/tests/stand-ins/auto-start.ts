@@ -1,6 +1,6 @@
 // Run the service with a synthetic tracker and database, and move its clock minute by minute.
 import { mock } from "node:test";
-import { setImmediate as settle, setTimeout as pause } from "node:timers/promises";
+import { setTimeout as pause, setImmediate as settle } from "node:timers/promises";
 import * as auth from "@acharapakha/factory-connectors/client-auth-file";
 import * as linear from "@acharapakha/factory-connectors/linear-agent";
 import { loadPacks } from "@acharapakha/factory-platform/packs";
@@ -97,8 +97,7 @@ mock.module("@acharapakha/factory-platform-db", {
       const { identifier } = ticket;
       record(`submit ${identifier}`);
       if (mode === "earlier" && identifier === "EX-1") return { variant: "refused", reason: "earlier_try" };
-      if (mode === "urgent")
-        record(JSON.stringify({ sourceObjectId, setupDigest, releaseId, blockerIds, account }));
+      if (mode === "urgent") record(JSON.stringify({ sourceObjectId, setupDigest, releaseId, blockerIds, account }));
       if (mode === "stop") {
         process.emit("SIGTERM", "SIGTERM");
         await pause(200);
