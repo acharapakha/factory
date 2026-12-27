@@ -7,6 +7,29 @@
     "stage": "ship",
     "openApprovals": 0,
     "waitsFor": {
+     "kind": "workflow_missing"
+    }
+   },
+   "now": "The factory could not find a workflow or part of its history. The item stays open. Check the original server and namespace and restore missing data if possible. Its workflows may still run and publish changes. (workflow_missing)",
+   "next": "only if you accept this risk, run this in the factory's repository.",
+   "offers": []
+  },
+  {
+   "facts": {
+    "status": "closed",
+    "endReason": "workflow_end_unproven",
+    "openApprovals": 0
+   },
+   "now": "Delivered. You ended the item without proof that all its workflows stopped. They may still run and publish changes. Check the repository before starting more work. (workflow_end_unproven)",
+   "next": "the factory has stopped watching this item.",
+   "offers": []
+  },
+  {
+   "facts": {
+    "status": "running",
+    "stage": "ship",
+    "openApprovals": 0,
+    "waitsFor": {
      "kind": "run_slot"
     }
    },
@@ -1173,6 +1196,29 @@
    },
    "now": "Cancelled. The reason is unknown.",
    "next": "nothing more happens with this item. A new start of the ticket makes a new one.",
+   "offers": []
+  },
+  {
+   "facts": {
+    "status": "running",
+    "stage": "ship",
+    "openApprovals": null,
+    "waitsFor": {
+     "kind": "workflow_missing"
+    }
+   },
+   "now": "The factory could not find a workflow or part of its history. The item stays open. Check the original server and namespace and restore missing data if possible. Its workflows may still run and publish changes. (workflow_missing)",
+   "next": "only if you accept this risk, run this in the factory's repository.",
+   "offers": []
+  },
+  {
+   "facts": {
+    "status": "closed",
+    "endReason": "workflow_end_unproven",
+    "openApprovals": null
+   },
+   "now": "Delivered. You ended the item without proof that all its workflows stopped. They may still run and publish changes. Check the repository before starting more work. (workflow_end_unproven)",
+   "next": "the factory has stopped watching this item.",
    "offers": []
   },
   {
@@ -3088,8 +3134,12 @@
    "text": "You ended it after its workflow had stopped without storing an end. It was shipping, so the change may be merged. Check the repository. (workflow_gone_while_shipping)"
   },
   {
+   "code": "workflow_end_unproven",
+   "text": "You ended the item without proof that all its workflows stopped. They may still run and publish changes. Check the repository before starting more work. (workflow_end_unproven)"
+  },
+  {
    "code": "workflow_missing",
-   "text": "The workflow server does not know this item. Nothing was ended. Check that the factory uses the right server and that its data is intact. Try to cancel again seven days after the last sign of work or, for an unconfirmed start, the last start attempt. (workflow_missing)"
+   "text": "The factory could not find a workflow or part of its history. The item stays open. Check the original server and namespace and restore missing data if possible. Its workflows may still run and publish changes. (workflow_missing)"
   },
   {
    "code": "source_update_failed",

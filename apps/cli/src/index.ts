@@ -41,6 +41,7 @@ export type Outcome =
       readonly commandId: string;
       /** The exact reason, as a code. */
       readonly reason?: string | undefined;
+      readonly recoveryCommand?: string;
     }
   | {
       readonly status: "refused";
@@ -287,16 +288,24 @@ export function createRegistry(): { add(verb: Verb): void; run(argv: readonly st
             const { status, code, commandId } = outcome;
             const projects = status === "refused" ? outcome.projects : undefined;
             const reason = status === "declined" ? outcome.reason : undefined;
+            const recoveryCommand = status === "declined" ? outcome.recoveryCommand : undefined;
             const origin = status === "refused" ? outcome.origin : undefined;
             const refusal = origin === undefined ? refusalMessage(code) : unreachableMessage(origin);
             const message = reason === undefined ? refusal : reasonText(reason);
             const details = [commandId && `Command ${commandId}.`, projects && `Projects: ${projects.join(", ")}.`];
-            writeLine(
-              io.err,
-              json
-                ? JSON.stringify({ status, commandId, code, reason, message, projects })
-                : [`factory: ${status}: ${code}. ${message}`, ...details].filter(Boolean).join(" "),
-            );
+            const summary = [`factory: ${status}: ${code}. ${message}`, ...details].filter(Boolean).join(" ");
+            if (json)
+              writeLine(
+                io.err,
+                JSON.stringify({ status, commandId, code, reason, message, projects, recoveryCommand }),
+              );
+            else {
+              writeLine(io.err, summary);
+              if (recoveryCommand) {
+                writeLine(io.err, "Only if you accept this risk, run this in the factory's repository.");
+                writeLine(io.err, recoveryCommand);
+              }
+            }
             break;
           }
           default:

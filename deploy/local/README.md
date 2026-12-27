@@ -176,6 +176,17 @@ While a ticket is open, a problem with Claude stops only the runner: see the nex
 - **`API …` or `worker …` about the database** The database stopped. Look at it with `pnpm stack:logs`.
 - **`worker … Temporal isn't ready …`** Run `pnpm stack:down`, then start again. Your data stays.
 
+## Check an update before stopping the factory
+
+Leave the installed build running. In a separate checkout with the proposed version, install its dependencies and use the same Compose settings as the running stack, including overrides from `.env`. Run `node deploy/local/check.ts`.
+
+The command checks the project file, local prerequisites, stack health and database compatibility. It leaves the running programs and database alone. On success it prints one line and exits 0.
+
+- `ready` means the installed schema matches.
+- `expand` means the new build adds migration steps. Back up the database before applying them.
+
+If the check fails, keep the old build running. Even on success, check outstanding work separately with the installed build's `inventory` command. The candidate doesn't try provider logins or prove that work has ended.
+
 ## When something changed while a ticket is open
 
 A ticket keeps the versions it started with. Claude updates itself, so a start can find another one. The factory then starts anyway, and the line `Open tickets keep what they started with …` says what is different and how to go back.
