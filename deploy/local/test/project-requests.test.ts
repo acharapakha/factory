@@ -111,12 +111,7 @@ test("the launcher can read a published request before the writer cleans up", as
 test("a state that is replaced while it is read counts as it was a moment ago", (t) => {
   const file = requestPaths(directory(t), requestKey(request)).state;
   const before = { projectId, state: "checking", since: request.since };
-  const after = {
-    projectId,
-    state: "refused",
-    since: request.since,
-    problem: { step: "checking", code: "check_failed" },
-  };
+  const after = { ...before, since: "2026-01-02T03:05:05.000Z" };
   record(file, before);
   record(`${file}.new`, after);
   const open = openSync;
