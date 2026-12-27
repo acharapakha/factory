@@ -8,7 +8,16 @@ import type { HostSettings } from "./runner.ts";
 
 type Tracing = NonNullable<SessionHostOptions["tracing"]>;
 export type TraceMessage =
-  | { kind: "open"; build: string; url: string; scanner: string; key: string; accounts: readonly string[] }
+  | {
+      kind: "open";
+      build: string;
+      url: string;
+      scanner: string;
+      key: string;
+      accounts: readonly string[];
+      /** Where the worker keeps its temporary files. */
+      folder: string;
+    }
   | { kind: "protect"; id: number; values: string[] }
   | { kind: "release"; id: number }
   | { kind: "start"; id: number; attrs: GenAiSpanAttrs }
@@ -32,10 +41,13 @@ function remove(folder: string) {
   }
 }
 
-function connect(lifetime: AsyncDisposableStack, options: Extract<TraceMessage, { kind: "open" }>): Tracing {
+function connect(
+  lifetime: AsyncDisposableStack,
+  options: Omit<Extract<TraceMessage, { kind: "open" }>, "folder">,
+): Tracing {
   // A terminated worker can't remove its temporary files. They are in a folder of their own, which is removed here.
   const folder = mkdtempSync(join(tmpdir(), "factory-tracing-"));
-  const worker = new Worker(new URL("./telemetry.ts", import.meta.url), { env: { ...process.env, TMPDIR: folder } });
+  const worker = new Worker(new URL("./telemetry.ts", import.meta.url));
   let pending = 0;
   let closed = false;
   const exited = new Promise<void>((resolve) => {
@@ -81,7 +93,7 @@ function connect(lifetime: AsyncDisposableStack, options: Extract<TraceMessage, 
     await exited;
     clearTimeout(timer);
   });
-  send(options);
+  send({ ...options, folder });
   let next = 0;
   return {
     protect(...values) {

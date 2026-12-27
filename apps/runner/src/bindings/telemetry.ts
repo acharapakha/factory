@@ -17,6 +17,8 @@ async function serve(port: NonNullable<typeof parentPort>) {
   const messages = on(port, "message");
   const options: TraceMessage | undefined = (await messages.next()).value?.[0];
   if (options?.kind !== "open") return;
+  // A worker has a copy of the environment, so this changes nothing for the runner.
+  process.env.TMPDIR = options.folder;
   const scanner = await openScanner({ binaryPath: options.scanner, limits: { timeoutMs: 4_000 } });
   if (!scanner.ok) return;
   using permanent = protect(0, [options.key]);
