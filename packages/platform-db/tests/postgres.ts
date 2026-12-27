@@ -1433,6 +1433,46 @@ test("a drain and a ticket start take turns, and a replay cannot reopen the proj
   assert.equal((await start("Over", "ticket-3")).disposition, "declined");
 });
 
+// The policy and open items must describe the same commit, even if a writer commits during the read.
+test("admission reads the gate and open items from one snapshot", async (t) => {
+  const { db, owner } = await repositories(t);
+  const projectId = "40000000-0000-4000-8000-0000000000a4";
+  await owner.query("insert into public.projects values ($1,1,2,1)", [projectId]);
+  const client = proofChannels("admission-snapshot");
+  await enrol(owner, client.actor, [[projectId, "owner"]]);
+  const scope = await db.resolveScope(client, projectId);
+  assert.ok(scope.ok);
+  const read = () => session.readAdmission(scope.value);
+  assert.equal((await ticketStarter(scope.value)("Start")).disposition, "applied");
+  const before = { mode: "manual", maxOpen: 1, revision: 0, draining: false, activeItemIds: ["item-ticket-1-1"] };
+  const after = { ...before, revision: 1, draining: true, activeItemIds: [] };
+  assert.deepEqual(await read(), before);
+
+  await owner.query("begin");
+  await owner.query(`set local app.project_id='${projectId}'`);
+  // Only the open-items query needs this table. It waits while the writer drains and dismisses the start together.
+  await owner.query("lock table public.items_projection in access exclusive mode");
+  await owner.query(
+    "insert into public.admission_policy (project_id,mode,max_open,revision,draining) values ($1,'manual',1,1,true)",
+    [projectId],
+  );
+  await owner.query(
+    `update public.intakes set record=record || '{"disposition":"dismissed","rejectionRef":"source_update_failed"}'
+     where project_id=$1`,
+    [projectId],
+  );
+  const commit = async () => {
+    try {
+      await waitBehind(owner, 1);
+    } finally {
+      await owner.query("commit");
+    }
+  };
+  const [during] = await Promise.all([read(), commit()]);
+  assert.deepEqual(during, during.revision === before.revision ? before : after);
+  assert.deepEqual(await read(), after);
+});
+
 // A ticket with two items at work would be built twice and merged twice. An ended one must be startable again.
 test("a ticket has one item at work, and a new try after its end", async (t) => {
   const { relayOnce } = await import("../src/index.ts");

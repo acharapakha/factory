@@ -66,18 +66,30 @@ async function setup(t: TestContext, settings: (projectId: string) => Readonly<R
   const address = /^Listening on (http:\S+)$/.exec(String(line))?.[1];
   assert.ok(address, String(line));
 
-  /** Runs the terminal program and gives its exit code and everything it printed. */
-  const factory = async (...args: string[]) => {
+  const factoryStreams = async (...args: string[]) => {
     const child = spawn(process.execPath, [file("../../cli/src/main.ts"), ...args], {
       env: { PATH: process.env.PATH, FACTORY_API_URL: address, FACTORY_TOKEN: token, FACTORY_STATE_DIR: state },
       stdio: ["ignore", "pipe", "pipe"],
     });
     let output = "";
-    for (const stream of [child.stdout, child.stderr])
-      stream.on("data", (chunk) => {
-        output += String(chunk);
-      });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (chunk) => {
+      const text = String(chunk);
+      stdout += text;
+      output += text;
+    });
+    child.stderr.on("data", (chunk) => {
+      const text = String(chunk);
+      stderr += text;
+      output += text;
+    });
     const [code]: unknown[] = await once(child, "close");
+    return { code, stdout, stderr, output };
+  };
+  /** Runs the terminal program and gives its exit code and everything it printed. */
+  const factory = async (...args: string[]) => {
+    const { code, output } = await factoryStreams(...args);
     return { code, output };
   };
   const stop = async () => {
@@ -92,7 +104,7 @@ async function setup(t: TestContext, settings: (projectId: string) => Readonly<R
     return createClient({ baseUrl: address, token: made.stdout.trim(), projectId: project.projectId });
   };
   const ownerFor = (projectId: string) => createClient({ baseUrl: address, token, projectId });
-  return { ...project, grant, factory, owner: ownerFor(project.projectId), ownerFor, asProgram, stop };
+  return { ...project, grant, factory, factoryStreams, owner: ownerFor(project.projectId), ownerFor, asProgram, stop };
 }
 
 /** Stores an item, as a start with a setup would. */
@@ -151,21 +163,34 @@ test("the API serves only FACTORY_PROJECTS and drains each project separately", 
 
 // Why: the owner needs the current state after a lost reply. A receipt can predate an abort.
 test("the terminal drains, reads and reopens without changing the manual policy", async (t) => {
-  const { grant, projectId, factory, stop } = await setup(t);
+  const { grant, projectId, factory, factoryStreams, stop } = await setup(t);
   await grant(1);
   const read = async () => {
     const { code, output } = await factory("admission", "status", "--json");
     assert.equal(code, 0, output);
     return JSON.parse(output);
   };
-  const drain = () => factory("admission", "drain", "--command-id", "close", "--json");
-  const closed = await drain();
-  assert.equal(closed.code, 0, closed.output);
+  const drain = ["admission", "drain", "--command-id", "close"];
+  const closed = await factoryStreams(...drain, "--json");
+  assert.equal(closed.code, 0, closed.stderr);
+  assert.deepEqual(JSON.parse(closed.stdout), {
+    status: "applied",
+    commandId: "close",
+    project: projectId,
+    result: { kind: "admission", id: projectId },
+  });
   const initial = { projectId, mode: "manual", maxOpen: 1, activeItemIds: [] };
   assert.deepEqual(await read(), { ...initial, draining: true, revision: 1 });
   assert.match((await factory("admission")).output, /Draining.*New starts are closed/);
   assert.equal((await factory("admission", "abort")).code, 0);
-  assert.deepEqual(await drain(), closed);
+  const repeated = await factoryStreams(...drain, "--json");
+  assert.equal(repeated.code, 0, repeated.stderr);
+  assert.equal(repeated.stdout, closed.stdout);
+  const lines = ["This command applied a drain.", "Admission is open now."];
+  assert.deepEqual(JSON.parse(repeated.stderr || "null"), { lines });
+  const text = await factoryStreams(...drain);
+  assert.equal(text.code, 0, text.stderr);
+  assert.match(text.stdout, /This command applied a drain\. Admission is open now\./);
   assert.deepEqual(await read(), { ...initial, draining: false, revision: 2 });
   assert.deepEqual(await stop(), [0, null]);
 });

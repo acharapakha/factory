@@ -8,7 +8,7 @@ export function admissionVerb(commands: ReturnType<typeof createCommands>): Verb
     name: "admission",
     summary: "Show open items (status), close new starts (drain) or reopen them (abort). Existing work continues.",
     options: { "command-id": { type: "string" } },
-    async run({ args, options, project }) {
+    async run({ args, options, project, show }) {
       const [action = "status"] = args;
       const id = options["command-id"];
       if (args.length <= 1 && action === "status" && id === undefined)
@@ -38,11 +38,19 @@ export function admissionVerb(commands: ReturnType<typeof createCommands>): Verb
           client.drainAdmission({ commandId, schemaId: "urn:factory:intake:DrainAdmission:1", payload }, call),
       });
       if (outcome.status !== "applied") return outcome;
-      const result = draining ? "Closed new starts." : "Reopened admission.";
-      return {
-        ...outcome,
-        note: `${result} Check the current state with ${commandLine(project, "admission", "status")}.`,
-      };
+      // A replay's receipt describes the original command, so read the gate again.
+      const current = await commands.read(outcome.project, ["GetAdmission"], async ({ client }, call) => {
+        const data = await client.getAdmission(call);
+        const text = data.draining ? "New starts are closed now." : "Admission is open now.";
+        return { status: "ok", data, text };
+      });
+      const result = draining ? "This command applied a drain." : "This command set admission to open.";
+      const state =
+        current.status === "ok"
+          ? current.text
+          : `Current admission state is unavailable. Check it with ${commandLine(outcome.project, "admission", "status")}.`;
+      if (options.json === true) show([result, state]);
+      return { ...outcome, note: `${result} ${state}` };
     },
   };
 }
