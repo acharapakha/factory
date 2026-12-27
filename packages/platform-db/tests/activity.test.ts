@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { type TestContext, test } from "node:test";
 import { validateItemId, validateSettingsSnapshot } from "@acharapakha/factory-contracts";
 import { digest, digestBytes } from "@acharapakha/factory-contracts/digest";
-import { resolveTestSettings } from "@acharapakha/factory-testkit";
+import { aFence, aLogicalTurn, resolveTestSettings, testChannelRules } from "@acharapakha/factory-testkit";
 import { DatabaseError, Pool } from "pg";
 import {
   openRepositories,
@@ -16,6 +16,7 @@ import {
   recordSettingsLayer,
   recordSnapshot,
   relayOnce,
+  stageDelegation,
 } from "../src/index.ts";
 
 const projectId = "10000000-0000-4000-8000-000000000001";
@@ -52,6 +53,48 @@ async function session(
   assert.ok(scope.ok);
   return scope.value;
 }
+
+// A resumed writer can retry its tool call. Only the live attempt may recover the original slot.
+test("a delegation follows its reserved turn across native adoption", async (t) => {
+  const logicalTurn = aLogicalTurn({ projectId });
+  const first = aFence();
+  const fence = aFence({ generation: 2, attemptId: "next" });
+  const plan = { parts: [{ objective: "Check", paths: ["src"] }] };
+  const request = {
+    requestIdentity: { logicalTurn, publicationSlot: 3 },
+    inputDigest: digest(plan),
+    proposalRef: "original",
+    originatingFence: first,
+    adoptedFences: [],
+    state: "staged",
+  };
+  const current = { run_id: fence.runId, generation: "2", attempt_id: fence.attemptId };
+  const ctx = await session(t, (sql) => {
+    if (sql.includes("from public.run_fences"))
+      return [
+        {
+          ...current,
+          prior_attempt_id: fence.attemptId,
+          reason: "new_attempt",
+          terminal: false,
+          run_state: { tag: "idle", runId: fence.runId },
+        },
+      ];
+    if (sql.includes("from public.turns"))
+      return [
+        { ...current, reserved: true, abandon_reason: null, checkpoint: null, sealed: null, lineage: [first, fence] },
+      ];
+    if (sql.includes("from public.staged_messages")) return [{ request, tool: "delegate" }];
+    throw new Error("Unexpected write");
+  });
+  const proposal = { plan, admissionRef: "admitted" };
+  await assert.rejects(
+    stageDelegation(ctx, { logicalTurn, fence: first }, proposal, testChannelRules),
+    /attempt_superseded/,
+  );
+  const retry = await stageDelegation(ctx, { logicalTurn, fence }, proposal, testChannelRules);
+  assert.deepEqual(retry, { ...request, adoptedFences: [fence] });
+});
 
 // A retry must compare canonical input before invoking business code, even when keys arrive in a different order.
 test("a stored activity wins on replay and a changed request never runs", async (t) => {

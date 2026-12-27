@@ -1,0 +1,232 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import type { RequestIdentity } from "@acharapakha/factory-contracts";
+import { digest } from "@acharapakha/factory-contracts/digest";
+import * as db from "@acharapakha/factory-platform-db";
+import { clean, type LiveProject, openOwner, openProject, startRun } from "@acharapakha/factory-platform-db/live-run";
+import { aTurnCommit, testChannelRules as rules } from "@acharapakha/factory-testkit";
+
+const baseRevision = "a".repeat(40);
+const headRevision = "b".repeat(40);
+const plan = {
+  requestHandle: "split",
+  parts: [
+    { objective: "Check the change", paths: ["tests"] },
+    { objective: "Explain it", paths: ["docs"] },
+  ],
+};
+const accepted = { reason: "accepted", provider: "local", reviewer: null, timeLimitMs: 1200 } as const;
+const refused = { reason: "helper_limit", limit: 1 } as const;
+
+async function writer(project: LiveProject, name: string) {
+  const { context: ctx, asOwner } = project;
+  const { logicalTurn, fence, runId, itemId } = await startRun(project, name, {
+    item: "one",
+    traversal: "first",
+    writing: baseRevision,
+  });
+  const batchId = `batch-${name}`;
+  const checkpointId = `checkpoint-${name}`;
+  const input = { logicalTurn, fence };
+  await db.bindBatch(
+    ctx,
+    input,
+    {
+      logicalTurn,
+      batchId,
+      variant: "objective_only",
+      objectiveRef: "objective",
+      possiblySeen: false,
+      refused: [],
+    },
+    rules,
+    digest("objective"),
+  );
+  const stage = (value = plan) => db.stageDelegation(ctx, input, { plan: value, admissionRef: "admitted" }, rules);
+  const journalId = `journal-${digest(name).slice(7)}`;
+  const final = { itemId, traversalId: "traversal-first", runId, headRevision, journalId };
+  const commit = (stagedRequests: RequestIdentity[], change = false, fail = false) => {
+    const command = aTurnCommit({
+      ...input,
+      batchId,
+      checkpointId,
+      journalRef: journalId,
+      stagedRequestIds: stagedRequests,
+    });
+    return db.commitTurn(
+      ctx,
+      command,
+      {
+        labels: clean,
+        resultRef: journalId,
+        completion: {
+          ...input,
+          variant: "completed",
+          journalRef: journalId,
+          journalDigest: digest(checkpointId),
+          usageRef: "usage",
+          consumedDeliveryIds: [],
+          stagedRequests,
+          turnOutcome: "result",
+          failureObservations: [],
+          stopReason: "end",
+          ...(change && { wipCommit: headRevision }),
+        },
+        ...(change && {
+          summary: {
+            repository: "repo",
+            baseRevision,
+            headRevision,
+            truncated: false,
+            files: [],
+            diffRef: "diff",
+            diffDigest: digest("diff"),
+            commitCount: 1,
+            labels: clean,
+          },
+        }),
+        ...(fail && { intents: [{ kind: "wake", topic: "", eventId: "" }] }),
+      },
+      rules,
+    );
+  };
+  // Stand in for the later run transition. A checkpoint alone does not close the run.
+  const complete = () =>
+    asOwner(
+      `update public.run_fences set run_state='{"tag":"completed"}'::jsonb || jsonb_build_object('runId',run_id),terminal=true where run_id=$1`,
+      [runId],
+    );
+  const read = () => db.readTogether(ctx, (r) => r.delegation(runId));
+  return { stage, commit, read, complete, final, input, checkpointId };
+}
+
+test("only the selected plan appears with the writer's checkpoint, without posting mail", async (t) => {
+  const project = await openProject(t);
+  const { context: ctx } = project;
+  const { stage, commit, read, input, final } = await writer(project, "planner");
+  const mail = await db.stageMessage(
+    ctx,
+    input,
+    { tool: "pipeline_send", inputDigest: digest("mail"), proposalRef: "note", admissionRef: "yes" },
+    rules,
+  );
+  const staged = await stage();
+  assert.notDeepEqual(staged.requestIdentity, mail.requestIdentity);
+  assert.equal(staged.inputDigest, digest(plan));
+  assert.deepEqual(await stage(), staged);
+  await assert.rejects(stage({ ...plan, parts: plan.parts.slice(1) }), /IDEMPOTENCY_CONFLICT/);
+  const selected = [staged.requestIdentity];
+  assert.equal(await read(), null);
+  await assert.rejects(commit(selected, true, true), /invalid/i);
+  assert.equal(await read(), null);
+  const saved = await commit(selected, true);
+  assert.deepEqual(saved.postedMessageIds, []);
+  assert.deepEqual(await commit(selected, true), saved);
+  await assert.rejects(commit([], true), /IDEMPOTENCY_CONFLICT/);
+  const published = await read();
+  assert.ok(published);
+  assert.deepEqual(published.identity, staged.requestIdentity);
+  assert.deepEqual(published.plan, plan);
+  assert.deepEqual(published.head, { headRevision, journalId: final.journalId });
+  await assert.rejects(stage(), /attempt_superseded/);
+  const other = await openProject(t);
+  assert.equal(await db.readTogether(other.context, (r) => r.delegation(final.runId)), null);
+  const omitted = await writer(project, "omitted");
+  await omitted.stage();
+  await omitted.commit([]);
+  assert.equal(await omitted.read(), null);
+});
+
+test("an owner remark turns the selected request into an abandoned slot", async (t) => {
+  const project = await openProject(t);
+  const { stage, commit, read, final, input, checkpointId } = await writer(project, "interrupted");
+  const staged = await stage();
+  const { context: owner } = await openOwner(project);
+  await db.postRemark(owner, {
+    commandId: "remark",
+    operationName: "SubmitSteer",
+    target: final.itemId,
+    originalSchemaId: "urn:factory:work:SubmitSteer:1",
+    servingBuild: "test",
+    causation: { variant: "root", correlationId: "remark" },
+    preconditions: { expectedRevision: "0" },
+    payload: {
+      variant: "direct",
+      text: "Change the plan",
+      reviewedThrough: 0,
+      target: { variant: "run", runId: final.runId },
+    },
+  });
+  await commit([staged.requestIdentity], true);
+  const outcome = await db.readTurn(project.context, { logicalTurn: input.logicalTurn, checkpointId });
+  assert.equal(outcome.restart, true);
+  assert.equal(await read(), null);
+  assert.deepEqual(await project.asOwner("select request->>'state' as state from public.staged_messages"), [
+    { state: "abandoned" },
+  ]);
+});
+
+test("decision retries keep the first answer and parts finish once in plan order", async (t) => {
+  const project = await openProject(t);
+  const { context: ctx } = project;
+  const { stage, commit, complete, read } = await writer(project, "plan");
+  await commit([(await stage()).requestIdentity]);
+  const request = await read();
+  assert.ok(request);
+  assert.deepEqual(request.head, { headRevision: baseRevision });
+  await assert.rejects(db.recordDelegationDecision(ctx, request, accepted), /stale_revision/);
+  await complete();
+  await assert.rejects(
+    db.recordDelegationDecision(ctx, { ...request, inputDigest: digest("different") }, accepted),
+    /IDEMPOTENCY_CONFLICT/,
+  );
+  assert.deepEqual(await db.recordDelegationDecision(ctx, request, accepted), accepted);
+  assert.deepEqual(await db.recordDelegationDecision(ctx, request, refused), accepted);
+  const end = { outcome: "done", reportRef: "report" } as const;
+  const failed = { outcome: "out_of_scope" } as const;
+  await assert.rejects(db.recordDelegationEnd(ctx, request, 1, failed), /invalid_request/);
+  await db.recordDelegationEnd(ctx, request, 0, end);
+  await db.recordDelegationEnd(ctx, request, 1, failed);
+  await db.recordDelegationEnd(ctx, request, 0, end);
+  await assert.rejects(db.recordDelegationEnd(ctx, request, 0, failed), /IDEMPOTENCY_CONFLICT/);
+  await assert.rejects(db.recordDelegationEnd(ctx, request, 2, end), /invalid_request/);
+  assert.deepEqual((await read())?.ends, [end, failed]);
+  const next = await writer(project, "next");
+  await next.commit([(await next.stage()).requestIdentity]);
+  await next.complete();
+  const second = await next.read();
+  assert.ok(second);
+  assert.deepEqual(await db.recordDelegationDecision(ctx, second, refused), refused);
+  assert.deepEqual(await db.recordDelegationDecision(ctx, second, accepted), refused);
+  await assert.rejects(db.recordDelegationEnd(ctx, second, 0, end), /invalid_request/);
+});
+
+test("one completed non-delegating run wins the pass even when two runs have the same head", async (t) => {
+  const project = await openProject(t);
+  const { context: ctx } = project;
+  const planner = await writer(project, "planner");
+  await planner.commit([(await planner.stage()).requestIdentity], true);
+  await planner.complete();
+  await assert.rejects(db.recordStageFinal(ctx, planner.final), /invalid_request/);
+  const a = await writer(project, "one");
+  const b = await writer(project, "two");
+  await a.commit([], true);
+  await b.commit([], true);
+  await assert.rejects(db.recordStageFinal(ctx, a.final), /invalid_request/);
+  await a.complete();
+  await b.complete();
+  await assert.rejects(db.recordStageFinal(ctx, { ...a.final, journalId: b.final.journalId }), /invalid_request/);
+  const contenders = [a.final, b.final];
+  const attempts = await Promise.allSettled(contenders.map((value) => db.recordStageFinal(ctx, value)));
+  const { itemId, traversalId } = a.final;
+  const saved = await db.readTogether(ctx, (r) => r.stageFinal(itemId, traversalId));
+  assert.ok(saved);
+  assert.equal(attempts.filter((a) => a.status === "fulfilled").length, 1);
+  for (const value of contenders) {
+    if (value.runId === saved.runId) {
+      assert.deepEqual(saved, { runId: value.runId, headRevision, journalId: value.journalId });
+      assert.deepEqual(await db.recordStageFinal(ctx, value), saved);
+    } else await assert.rejects(db.recordStageFinal(ctx, value), /IDEMPOTENCY_CONFLICT/);
+  }
+  assert.equal(await db.readTogether(ctx, (r) => r.stageFinal(itemId, "other")), null);
+});

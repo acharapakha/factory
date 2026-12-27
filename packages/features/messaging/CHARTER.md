@@ -16,7 +16,7 @@ activities:
 external:
   - { name: "@temporalio/activity", verdict: direct, reason: Final activity failures }
 tables:
-  owns: [owner_remarks, messages, staged_messages, deliveries, resolutions, asks, spawn_intents]
+  owns: [owner_remarks, messages, staged_messages, delegation_plans, deliveries, resolutions, asks, spawn_intents]
 ---
 
 # Messaging

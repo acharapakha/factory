@@ -13,6 +13,8 @@ tables:
       edge_counter_projection,
       stage_outputs,
       stage_turns,
+      delegation_steps,
+      stage_finals,
       research_directions,
       untrusted_reproductions,
     ]

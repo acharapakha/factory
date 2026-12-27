@@ -89,7 +89,7 @@ set +m
 node --test --test-reporter=./scripts/isolation-reporter.ts packages/platform-db/tests/postgres.ts packages/platform/bus/tests/nats.ts
 # Keep running the other proofs after a test failure, but return the failure to CI.
 status=0
-TMPDIR="$scratch/tmp" node --test packages/platform-db/tests/ticket-outline.postgres.ts packages/features/*/tests/*.postgres.ts apps/api/tests/{items,approvals}.postgres.ts || status=$?
+TMPDIR="$scratch/tmp" node --test packages/platform-db/tests/{ticket-outline,delegations}.postgres.ts packages/features/*/tests/*.postgres.ts apps/api/tests/{items,approvals}.postgres.ts || status=$?
 # The session's control activities, on the database the proofs above migrated.
 node --test packages/features/session/tests/control.live.ts || status=$?
 # Temporal takes the starts from the relay and runs the worker proofs.

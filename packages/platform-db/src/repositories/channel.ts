@@ -3,13 +3,14 @@ import * as C from "@acharapakha/factory-contracts";
 import { canonicalJson, digest, sortSet, verifyReviewAnswer } from "@acharapakha/factory-contracts/digest";
 import type { Result } from "@acharapakha/factory-contracts/kernel";
 import type { ProjectContext } from "../bindings.ts";
-import { activeItem, launchOf } from "../statements/assemblies.ts";
+import { activeItem, result as assemblyOf, launchOf } from "../statements/assemblies.ts";
 import * as sql from "../statements/channel.ts";
 import { head } from "../statements/core.ts";
+import { type Head, savePlan } from "../statements/delegations.ts";
 import { waiting } from "../statements/remarks.ts";
 import * as turns from "../statements/runs.ts";
 import { TransactionError, type Tx } from "../transaction.ts";
-import { type AfterPositions, priorAnswer, recordActivityWith, repository } from "./activity.ts";
+import { type AfterPositions, priorAnswer, recordActivityWith, rejectNul, repository } from "./activity.ts";
 import { assertSameSummary, saveChangeSummary } from "./assemblies.ts";
 import type { Artifact, LedgerEntry } from "./evidence.ts";
 import type { Intent } from "./outbox.ts";
@@ -166,12 +167,35 @@ interface Proposal {
   admissionRef: string;
 }
 export async function stageMessage(ctx: ProjectContext, input: C.BatchRequest, value: Proposal, channel: StageRules) {
+  return stage(ctx, input, structuredClone(value), channel);
+}
+
+export async function stageDelegation(
+  ctx: ProjectContext,
+  input: C.BatchRequest,
+  value: { plan: C.DelegateInput; admissionRef: string },
+  channel: StageRules,
+) {
+  const { plan, admissionRef } = structuredClone(value);
+  if (!C.validateDelegateInput(plan)) invalid("Invalid delegation");
+  rejectNul(plan);
+  const inputDigest = digest(json(plan));
+  return stage(ctx, input, { tool: "delegate", inputDigest, proposalRef: inputDigest, admissionRef }, channel, plan);
+}
+
+async function stage(
+  ctx: ProjectContext,
+  input: C.BatchRequest,
+  value: Proposal,
+  channel: StageRules,
+  plan?: C.DelegateInput,
+) {
   const request = structuredClone(input);
-  const { tool, inputDigest, proposalRef, admissionRef } = structuredClone(value);
+  const { tool, inputDigest, proposalRef, admissionRef } = value;
   const { logicalTurn: t, fence } = request;
   if (
     !C.validateBatchRequest(request) ||
-    tool !== "pipeline_send" ||
+    tool !== (plan ? "delegate" : "pipeline_send") ||
     !C.validateDigest(inputDigest) ||
     !C.validateId(proposalRef) ||
     !C.validateId(admissionRef)
@@ -182,6 +206,7 @@ export async function stageMessage(ctx: ProjectContext, input: C.BatchRequest, v
     const slots = await tx.query(sql.slots, ...key(t));
     const match = slots.find((s) => s.tool === tool && s.request.inputDigest === inputDigest);
     if (match) return adopted(match.request, row.lineage, admissionRef, channel);
+    if (plan && slots.some((s) => s.tool === tool)) conflict("The turn already has a delegation");
     const publicationSlot = (slots.at(-1)?.request.requestIdentity.publicationSlot ?? 0) + 1;
     const staged: C.StagedRequest = {
       requestIdentity: { logicalTurn: t, publicationSlot },
@@ -210,6 +235,7 @@ export async function stageMessage(ctx: ProjectContext, input: C.BatchRequest, v
       )[0]
     )
       throw new TransactionError("conflict");
+    if (plan) await tx.query(savePlan, ctx.projectId, ...key(t), publicationSlot, JSON.stringify(plan));
     return next.value.state.request;
   });
 }
@@ -374,9 +400,8 @@ async function checkpoint(
     superseded();
   const [binding] = await tx.query(sql.binding, ...key(t));
   if (!binding || binding.batch.variant === "empty" || binding.batch.batchId !== batchId) invalid("Invalid batch");
-  const staged = (await tx.query(sql.lockSlots, ...key(t))).map((s) =>
-    adopted(s.request, row.lineage, checkpointId, channel),
-  );
+  const slots = await tx.query(sql.lockSlots, ...key(t));
+  const staged = slots.map((s) => adopted(s.request, row.lineage, checkpointId, channel));
   const bound = await tx.query(sql.bound, ...key(t));
   if (
     !equal(
@@ -385,8 +410,6 @@ async function checkpoint(
     )
   )
     invalid("Invalid membership");
-  const mutations = channel.checkpointMutations({ command, currentFence: fence, lineage: row.lineage, staged, bound });
-  if (!mutations.ok) invalid(mutations.error);
   if (evidenceIds.length && (await tx.query(sql.evidence, evidenceIds))[0] !== evidenceIds.length)
     invalid("Missing evidence");
   const own = data.research
@@ -403,10 +426,36 @@ async function checkpoint(
     const { resultRef: _, ...rest } = outcome;
     outcome = { ...rest, turnOutcome: "continue", restart: true };
   }
+  // The seal selects slots. A delegation on a turn that continues is abandoned, even on a late restart.
+  const delegation = slots.find((s) => s.tool === "delegate")?.request.requestIdentity;
+  const messages = command.stagedRequestIds.filter((id) => !equal(id, delegation));
+  const publishPlan = outcome.turnOutcome === "result" && messages.length < command.stagedRequestIds.length;
+  const mutations = channel.checkpointMutations({
+    command: publishPlan ? command : { ...command, stagedRequestIds: messages },
+    currentFence: fence,
+    lineage: row.lineage,
+    staged,
+    bound,
+  });
+  if (!mutations.ok) invalid(mutations.error);
+  let delegationHead: Head | undefined;
   if (data.summary && !outcome.restart) await saveChangeSummary(tx, t.projectId, row.lineage, data.summary);
   if (data.completion.turnOutcome === "result") {
     // Use the writer's launch even when another attempt adopted the seal.
     const [launch] = await tx.query(launchOf, ...execution(data.completion.fence));
+    if (publishPlan) {
+      if (!launch?.writer || !launch.workspace || launch.review || launch.research || data.review || data.research)
+        invalid("Only a writer can delegate");
+      if (!data.summary) {
+        const [assembly] = await tx.query(assemblyOf, ...execution(data.completion.fence));
+        if (!assembly || !(await tx.query(activeItem, assembly.request.itemId, assembly.request.traversalId)).length)
+          superseded("STALE_TRAVERSAL");
+      }
+      const { continueFrom, start, baseRevision } = launch.workspace;
+      delegationHead = data.summary
+        ? { headRevision: data.summary.headRevision, journalId: data.completion.journalRef }
+        : (continueFrom ?? start ?? { headRevision: baseRevision });
+    }
     if (data.review && (!launch || !verifyReviewAnswer(launch, data.review)))
       invalid("The answer is not about the reviewed change");
     if (launch?.research || data.research) {
@@ -423,7 +472,14 @@ async function checkpoint(
       if (!(await tx.query(activeItem, brief.itemId, brief.traversalId)).length) superseded("STALE_TRAVERSAL");
     }
   }
-  const posts = await publications(tx, command, data, staged, labels, channel);
+  const posts = await publications(
+    tx,
+    { ...command, stagedRequestIds: messages },
+    data,
+    staged.filter((r) => !equal(r.requestIdentity, delegation)),
+    labels,
+    channel,
+  );
   const disposition: C.TurnDisposition = {
     logicalTurn: t,
     checkpointId,
@@ -451,6 +507,7 @@ async function checkpoint(
         disposition,
         outcome,
         review: data.review,
+        delegationHead,
         resultDigest: data.research?.resultDigest,
         coversThrough,
       }),

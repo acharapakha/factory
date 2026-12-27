@@ -201,7 +201,7 @@ It moves only the stored clock. Used codes stay used, a lock keeps its remaining
 
 ### Run storage
 
-The statement allowlist also includes `runs`, `assemblies`, `spend`, `channel`, `remarks` and `talk`. Control passes the domain functions to the repository. The database opens no connection to a host. Control authenticates the workflow cause and host results, verifies admission and runtime selection, and supplies sealed journals and authorized publication inputs. It receives no SQL capability.
+The statement allowlist also includes `runs`, `assemblies`, `spend`, `channel`, `delegations`, `remarks` and `talk`. Control passes the domain functions to the repository. The database opens no connection to a host. Control authenticates the workflow cause and host results, verifies admission and runtime selection, and supplies sealed journals and authorized publication inputs. It receives no SQL capability.
 
 A final refusal is a `StorageRefusal`. Its `code` is `invalid_request`, `attempt_superseded`, `stale_revision`, `runtime_revoked` or `IDEMPOTENCY_CONFLICT`. Retry a `TransactionError` whole.
 
@@ -222,6 +222,12 @@ A final refusal is a `StorageRefusal`. Its `code` is `invalid_request`, `attempt
 - `commitTurn(ctx, command, prepared, rules)` takes the channel functions, the runs domain's `logicalTurnTransition` and the policy domain's `joinLabels`. Supply the checked completion, added labels, the change summary of a result with a commit and any accepted result reference, publications, facts and dispatch intents. The summary must fit the workspace base of the newest assembly in the turn's lineage. A repeated commit with another summary is a conflict. It is stored with the commit and names the head on the run, which is how a stage check finds the work. Work that was given up leaves neither. The answer of a review is stored in the checkpoint, and only if it is about the change that the attempt that wrote it was started for. `read.review(itemId)` in `readTogether` gives the last review of an item with its answer, or null for the answer. Only this checkpoint can publish a turn's messages and acknowledge its deliveries together. Questions, spawns and approval requests are refused. Only the spawn table remains reserved in the registry. `readTurn(ctx, request)` returns a committed outcome only. `readCommittedTurn(ctx, runId, reference)` finds it by its checkpoint or result reference. `readCommit`, `readReservation` and `readRunTransition` return the stored answer of an identical earlier call, for callers that need files or outside facts for a new one.
 
 Commits and run transitions join the labels of the run, its assignment and its item under the label lock. They raise the labels and the provenance labels of each fact, so give each fact its own provenance ID. A caller can add labels but never lower them. Launch content, message bodies and change summaries are read only through their views.
+
+#### Delegation storage
+
+- `stageDelegation(ctx, request, { plan, admissionRef }, channel)` shares the message slots and returns a staged request. One plan fits a logical turn. A repeat with the same digest gets its slot back. Include its identity in the sealed completion and checkpoint command to select it. Only a writer's effective result publishes it. A continuation, including one caused by an owner remark, abandons it.
+- In `readTogether`, `delegation(runId)` returns the published plan with its identity, digest, starting head, checkpoint labels, decision and ordered ends. Treat the words as untrusted. The workflow supplies the decision and ends after the writer completes. Pass the read's `runId`, `identity` and `inputDigest` as `request` to `recordDelegationDecision(ctx, request, decision)` and `recordDelegationEnd(ctx, request, index, end)`. Repeats return the first decision. A different end for the same zero-based index conflicts.
+- `recordStageFinal(ctx, { itemId, traversalId, runId, headRevision, journalId })` selects one completed change of the active pass. The workflow chooses the closing writer. A checkpoint that delegated cannot be the final. `stageFinal(itemId, traversalId)` in `readTogether` reads that choice even after a return.
 
 #### Lock order
 
