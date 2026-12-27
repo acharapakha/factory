@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { execFile, execFileSync, spawn } from "node:child_process";
 
-import { createHmac, randomBytes, randomUUID } from "node:crypto";
+import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 
 import { once } from "node:events";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -150,9 +150,31 @@ try {
     { mode: 0o700 },
   );
   /** Claude updates itself. */
-  const update = (version: string) =>
-    writeFileSync(control, JSON.stringify({ version, scenario: "completed", leaks: [], work, corrected }));
+  const update = (version: string, changed: Partial<typeof work> = {}) => {
+    const next = { ...work, ...changed };
+    writeFileSync(control, JSON.stringify({ version, scenario: "completed", leaks: [], work: next, corrected }));
+  };
   return { claude, turns, tokens, faults, update };
+}
+
+/** `keys` are the runner's. The programs of the machine collected the run tokens themselves. */
+export function assertNoSecrets(
+  { tokens, secret, stack }: Pick<Awaited<ReturnType<typeof machine>>, "tokens" | "secret" | "stack">,
+  logins: readonly string[],
+  keys: readonly string[],
+  output: readonly string[],
+) {
+  const said = output.join("\n");
+  const runTokens = [...new Set(readFileSync(tokens, "utf8").trim().split("\n"))];
+  assert.ok(runTokens.length >= 2 && runTokens.every((each) => each.length >= 43), "the run tokens were not collected");
+  // Storage knows a login and a token by its digest, so a printed digest is a leak, too.
+  const digests = [...logins, ...runTokens].flatMap((each) => {
+    const digest = createHash("sha256").update(each).digest();
+    return [digest.toString("hex"), digest.toString("base64url")];
+  });
+  const hidden = [ACCOUNT, secret.toString("hex"), ...logins, ...Object.values(stack.passwords), ...keys];
+  hidden.push(...runTokens, ...digests);
+  for (const value of hidden) assert.ok(!said.includes(value), "a program printed a secret");
 }
 
 /** Asks again until the answer is there. Another process gives it, so there is nothing to wait on. */

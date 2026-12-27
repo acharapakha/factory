@@ -10,6 +10,7 @@ import { type Program, supervise } from "../deploy/local/supervisor.ts";
 import type { Helpers } from "../packages/connectors/runtime-claude/tests/acting-claude.ts";
 import { run } from "./factory-up-home.ts";
 import {
+  assertNoSecrets,
   codeOf,
   inRepository,
   machine,
@@ -39,7 +40,8 @@ const cases = {
 };
 for (const [shard, scenarios] of Object.entries(shards)) {
   if (chosen && chosen !== shard) continue;
-  for (const scenario of scenarios) test(cases[scenario], { timeout: 840_000 }, (t) => prove(t, scenario));
+  for (const scenario of scenarios)
+    test(cases[scenario], { timeout: 840_000 / scenarios.length }, (t) => prove(t, scenario));
 }
 
 async function prove(t: TestContext, scenario: Scenario) {
@@ -61,6 +63,7 @@ async function prove(t: TestContext, scenario: Scenario) {
   let worker: number | undefined;
   const report = (line: string) => {
     output.push(line);
+    if (line.includes("It stays off, and everything else goes on.")) stopped ??= line;
     if (line.startsWith("[worker] Worker ready ")) starts++;
     // biome-ignore lint/suspicious/noUndeclaredEnvVars: As in the first-ticket proof.
     if (process.env.FIRST_TICKET_LOG) console.error(line);
@@ -107,20 +110,23 @@ async function prove(t: TestContext, scenario: Scenario) {
   void ended.then((why) => {
     stopped = why;
   });
+  const key = readFileSync(join(at.runner, "key"), "utf8");
   const factory = ownersTerminal(user, env.FACTORY_PORT, token, output);
+  const check = () => {
+    if (stopped) assert.fail(`The factory ended: ${stopped}`);
+    if (existsSync(faults)) assert.fail(readFileSync(faults, "utf8"));
+  };
   /** A cancelled ticket keeps its place until its last turn is cleaned up. `after` names the one that may still do so. */
   const start = (identifier: string, after?: string) =>
-    until(`start of ${identifier}`, 60_000, async () => {
+    // The worker frees such a place in a round that it makes once a minute.
+    until(`start of ${identifier}`, after ? 180_000 : 60_000, async () => {
+      check();
       const { code, text } = await factory(["start", identifier, "--json"]);
       if (code !== 0 && after && text.includes(`"open_item:${after}"`)) return;
       assert.equal(code, 0, text);
       return /item-[0-9a-f]{64}/.exec(text)?.[0] ?? assert.fail(text);
     });
   let item = await start(ticket.identifier);
-  const check = () => {
-    if (stopped) assert.fail(`The factory ended: ${stopped}`);
-    if (existsSync(faults)) assert.fail(readFileSync(faults, "utf8"));
-  };
   const wait = (step: string, within = 240_000) =>
     until(step, within, () => {
       check();
@@ -131,7 +137,10 @@ async function prove(t: TestContext, scenario: Scenario) {
     const before = starts;
     assert.ok(worker);
     process.kill(worker, "SIGKILL");
-    await until(`restart after ${step}`, 180_000, () => starts > before || undefined);
+    await until(`restart after ${step}`, 180_000, () => {
+      check();
+      return starts > before || undefined;
+    });
     rmSync(file(step));
   }
   const status = (wanted: "cancelled" | "closed" | "approval") =>
@@ -160,7 +169,8 @@ async function prove(t: TestContext, scenario: Scenario) {
     assert.equal(cancelled.code, 0, cancelled.text);
     await status("cancelled");
     assert.deepEqual(writes(), []);
-    home.updateClaude("2.1.356"); // Same program, ordinary work.
+    // The same program with ordinary work, unlike that of the first helper.
+    home.updateClaude("2.1.356", { new_text: "Hello, moon", message: "Say hello to the moon" });
     item = await start(other.identifier, item);
   }
 
@@ -190,16 +200,24 @@ async function prove(t: TestContext, scenario: Scenario) {
     assert.equal(second.outcome, both ? "done" : scenario === "scope" ? "out_of_scope" : "time_up");
     assert.equal(diff.commit, both ? second.headRevision : first.headRevision);
     if (both) assert.equal(second.report, "Changed farewell.txt.");
+    else assert.deepEqual([second.headRevision, second.report], [undefined, undefined]);
     if (scenario === "scope") {
       assert.partialDeepStrictEqual(third, { outcome: "done", report: "The wording is clear." });
       assert.equal(third.headRevision, undefined);
     }
+  } else {
+    // One writer's change is reviewed as always. The reviewer of the stand-in objects.
+    const shown = await factory(["approve", approval, "--full", "--unless-critical"], codeOf(home.secret));
+    assert.notEqual(shown.code, 0, shown.text);
+    assert.match(shown.text, /MAKE A CRITICAL CHANGE.*review_objection:/s);
   }
   assert.deepEqual(writes(), [], "a write before approval");
   const approved = await factory(["approve", approval], codeOf(home.secret));
   assert.equal(approved.code, 0, approved.text);
   await status("closed");
-  if (split) assert.equal(readFileSync(turns, "utf8"), "turn\n".repeat(expected.length));
+  // The writer that works alone and the reviewer follow the writer that asked, or both helpers' cancelled ticket.
+  const all = split ? expected.length : scenario === "limit" ? 3 : 5;
+  assert.equal(readFileSync(turns, "utf8"), "turn\n".repeat(all));
   assert.deepEqual(read("agents").trim().split("\n"), scenario === "limit" ? ["writer", "alone"] : expected);
   assert.equal(output.filter((line) => line.startsWith("worker was stopped by SIGKILL")).length, stops.length);
   assert.deepEqual(
@@ -210,10 +228,11 @@ async function prove(t: TestContext, scenario: Scenario) {
     execFileSync("git", ["-C", file("repository.git"), ...args], { encoding: "utf8" }).trim();
   assert.equal(git("rev-parse", "main^2"), diff.commit);
   assert.equal(git("rev-list", "--count", "main^1..main^2"), both ? "2" : "1");
-  assert.equal(git("show", "main:greeting.txt"), "Hello, world");
+  assert.equal(git("show", "main:greeting.txt"), scenario === "cancel" ? "Hello, moon" : "Hello, world");
   assert.equal(git("show", "main:farewell.txt"), both ? "Goodbye" : "Bye");
   if (both)
     assert.match((await factory(["status", item])).text, /^Tokens: 60 new input, 4,000 cached input, 80 output/m);
   stop.abort();
   assert.equal(await ended, "stopped");
+  assertNoSecrets(home, [token, issued.token, issued.boardToken], [key], output);
 }
