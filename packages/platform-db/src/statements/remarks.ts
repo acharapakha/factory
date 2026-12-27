@@ -108,12 +108,13 @@ export const bindRemarks = declare<[string, string, number, readonly string[]], 
  returning citation_id`,
   (r) => String(r.citation_id),
 );
-export const waiting = declare<[string, number], boolean>(
+export const waiting = declare<[string, number, string], boolean>(
   "callback",
-  `select from public.owner_remarks m where run_id=$1 and logical_turn_seq is distinct from $2
+  `select from public.owner_remarks m where run_id=$1 and assignment_id=$3 and logical_turn_seq is distinct from $2
+ and item_id=(select item_id from public.runs where run_id=$1)
  and not exists(select from public.turns t where t.assignment_id=m.assignment_id
   and t.logical_turn_seq=m.logical_turn_seq and t.checkpoint_id is not null)
- union all select from public.deliveries where delivery->>'resolvedRunId'=$1
+ union all select from public.deliveries where assignment_id=$3 and delivery->>'resolvedRunId'=$1
   and logical_turn_seq is null and delivery->>'state'='pending' limit 1`,
   () => true,
 );

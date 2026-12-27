@@ -36,8 +36,7 @@ function stored(r: Row): Stored {
     throw new Error("Invalid stored evidence");
   return { id, digest, labels, provenanceRef, observedAt };
 }
-function entry(r: unknown): StoredEntry {
-  if (!record(r)) throw new Error("Invalid stored entry");
+function entry(r: Row): StoredEntry | undefined {
   const { position, committedAt, producer, schema, body } = r;
   if (!Number.isSafeInteger(position) || !C.validateInstant(committedAt) || !C.validateActorRef(producer))
     throw new Error("Invalid stored entry");
@@ -46,7 +45,7 @@ function entry(r: unknown): StoredEntry {
     return { ...base, agent: true, body };
   if (schema === "urn:factory:evidence:EvidenceBody:1" && C.validateEvidenceBody(body))
     return { ...base, agent: false, body };
-  throw new Error("Invalid stored entry");
+  return undefined;
 }
 function artifact(r: unknown): StoredArtifact {
   if (!record(r)) throw new Error("Invalid stored artifact");
@@ -60,7 +59,9 @@ function artifact(r: unknown): StoredArtifact {
   return { ...stored(r), mediaKind, size: Number(size), sourceObjectId };
 }
 
-interface ItemContent {
+export interface ItemContent {
+  inputs: [string, C.InputRef[]][];
+  omitted: string[];
   entries: StoredEntry[];
   artifacts: StoredArtifact[];
 }
@@ -72,7 +73,22 @@ export const itemEvidence = declare<[string, number], { content: ItemContent | n
     if (evidence === null) return { content: null };
     if (!record(evidence) || !Array.isArray(evidence.entries) || !Array.isArray(evidence.artifacts))
       throw new Error("Invalid stored evidence");
-    return { content: { entries: evidence.entries.map(entry), artifacts: evidence.artifacts.map(artifact) } };
+    const inputs: ItemContent["inputs"] = [];
+    const omitted: string[] = [];
+    const entries: StoredEntry[] = [];
+    function withInputs(row: unknown) {
+      if (!record(row) || !C.validateId(row.id)) throw new Error("Invalid stored evidence");
+      if (!Array.isArray(row.inputs) || !row.inputs.every(C.validateInputRef)) omitted.push(row.id);
+      else inputs.push([row.id, row.inputs]);
+      return { id: row.id, row };
+    }
+    for (const { id, row } of evidence.entries.map(withInputs)) {
+      const decoded = entry(row);
+      if (decoded) entries.push(decoded);
+      else omitted.push(id);
+    }
+    const artifacts = evidence.artifacts.map((row) => artifact(withInputs(row).row));
+    return { content: { inputs, omitted, entries, artifacts } };
   },
 );
 export const boundRun = declare<[string], { itemId: C.ItemId; assignmentId: C.AssignmentId }>(

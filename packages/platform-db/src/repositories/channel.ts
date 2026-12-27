@@ -164,11 +164,19 @@ export function presentationIdentity(request: C.PresentationRequest) {
   };
 }
 
-// A stored objective is only a binding. Only the fence that passed presentation may use it.
-// A completed journal can be adopted, so check the fence that ran it.
-export async function requirePresentation(tx: Tx, request: C.PresentationRequest, hash: C.Digest) {
-  if ((await priorAnswer(tx, objectiveIdentity(request.logicalTurn))) === undefined) return;
-  if ((await priorAnswer(tx, presentationIdentity(request))) !== hash) invalid("The batch was not presented");
+// A binding retry checks registration. The host and checkpoint also need the presenting fence.
+export async function checkObjectiveReceipt(tx: Tx, batch: C.BoundBatch, hash: C.Digest | null, fence?: C.Fence) {
+  const receipt = await priorAnswer(tx, objectiveIdentity(batch.logicalTurn));
+  if (receipt === undefined) return;
+  // Older workers registered the objective alone and left no presentation receipt.
+  if (batch.variant === "objective_only" && hash && equal(receipt, { objectiveRef: batch.objectiveRef, digest: hash }))
+    return;
+  if (!equal(receipt, batch)) invalid("Invalid stored batch");
+  if (fence && batch.variant !== "empty") {
+    const { logicalTurn, batchId } = batch;
+    if ((await priorAnswer(tx, presentationIdentity({ logicalTurn, batchId, fence }))) !== hash)
+      invalid("The batch was not presented");
+  }
 }
 
 export async function readBinding(ctx: ProjectContext, input: C.BatchRequest) {
@@ -408,7 +416,7 @@ async function checkpoint(
   const [binding] = await tx.query(sql.binding, ...key(t));
   if (!binding || binding.batch.variant === "empty" || binding.batch.batchId !== batchId) invalid("Invalid batch");
   if (!binding.objectiveDigest) invalid("Missing objective");
-  await requirePresentation(tx, { logicalTurn: t, fence: data.completion.fence, batchId }, binding.objectiveDigest);
+  await checkObjectiveReceipt(tx, binding.batch, binding.objectiveDigest, data.completion.fence);
   const staged = (await tx.query(sql.lockSlots, ...key(t))).map((s) =>
     adopted(s.request, row.lineage, checkpointId, channel),
   );
@@ -433,19 +441,20 @@ async function checkpoint(
       })
     : data.labels;
   const labels = await joinedLabels(tx, fence.runId, own, channel.joinLabels);
-  // The host sealed a candidate. Only the last one may publish a head or finish the run.
-  if (
-    outcome.turnOutcome === "result" &&
-    (mutations.value.deliveries.some((d) => d.state === "pending") ||
-      (await tx.query(waiting, fence.runId, t.logicalTurnSeq))[0])
-  ) {
-    const { resultRef: _, ...rest } = outcome;
-    outcome = { ...rest, turnOutcome: "continue", restart: true };
-  }
-  if (data.summary && !outcome.restart) await saveChangeSummary(tx, t.projectId, row.lineage, data.summary);
   if (data.completion.turnOutcome === "result") {
-    // Use the writer's launch even when another attempt adopted the seal.
+    // Use the launch that produced the result even when another attempt adopted the seal.
     const [launch] = await tx.query(launchOf, ...execution(data.completion.fence));
+    if (
+      launch?.writer &&
+      !launch.review &&
+      !launch.research &&
+      (mutations.value.deliveries.some((d) => d.state === "pending") ||
+        (await tx.query(waiting, fence.runId, t.logicalTurnSeq, t.assignmentId))[0])
+    ) {
+      const { resultRef: _, ...rest } = outcome;
+      outcome = { ...rest, turnOutcome: "continue", restart: true };
+    }
+    if (data.summary && !outcome.restart) await saveChangeSummary(tx, t.projectId, row.lineage, data.summary);
     if (data.review && (!launch || !verifyReviewAnswer(launch, data.review)))
       invalid("The answer is not about the reviewed change");
     if (launch?.research || data.research) {

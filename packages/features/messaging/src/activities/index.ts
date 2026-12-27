@@ -108,9 +108,6 @@ export function messagingActivities({ context, files }: MessagingOptions) {
       remarks,
       messages,
     );
-    // The bytes come first, so a stored digest always has its content.
-    const put = await files.put(projectId, content.bytes, content.digest);
-    if (!put.ok) throw new Error(`The file store refused the turn content: ${put.error.kind}`);
     return recordTurnObjective(
       context,
       request,
@@ -123,6 +120,10 @@ export function messagingActivities({ context, files }: MessagingOptions) {
           found.remarks.some((r) => r.possiblySeen) || found.deliveries.some(({ delivery }) => delivery.possibly_seen),
       },
       (now) => derive(now.labels),
+      async () => {
+        const put = await files.put(projectId, content.bytes, content.digest);
+        if (!put.ok) throw new Error(`The file store refused the turn content: ${put.error.kind}`);
+      },
       { deliveryTransition },
     );
   }

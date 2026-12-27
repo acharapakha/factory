@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { type TestContext, test } from "node:test";
 import {
+  type EvidenceItem,
+  type InputRef,
   type Labels,
   toolCatalogue,
   validateEvidenceAcceptance,
@@ -677,4 +679,124 @@ test("no refusal contains the token or its digest", async (t) => {
   const text = [...seen, ...logged].join("\n");
   assert.ok(!text.includes(run.token));
   assert.ok(!text.includes(digestBytes(Buffer.from(run.token)).slice(7)));
+});
+
+// A tool must still be able to resolve standing and brief the public entries after omissions.
+test("private inputs and their dependants stay out of both evidence tools", async (t) => {
+  const project = await openProject(t);
+  const { projectId, asOwner, provenance } = project;
+  const { itemId, token, runId, assignmentId } = await startRun(project, "private");
+  const { read, context, record } = await (await serve(t, project)).connect(token);
+  const text = "Private instruction";
+  await citeOwner(project, itemId, "remark", text);
+  await asOwner("insert into public.owner_remarks values ($1,'remark',$2,1,$3,$4,null)", [
+    projectId,
+    itemId,
+    runId,
+    assignmentId,
+  ]);
+  const aggregate = { kind: "item", id: itemId };
+  const labels = untrusted("tracker");
+  const digest = digestBytes(Buffer.from(text));
+  const ref = {
+    projectId,
+    kind: "artifact",
+    id: "turn",
+    digest,
+    labels,
+    provenanceRef: "turn",
+    schemaId: "urn:factory:work:Artifact:1",
+  };
+  const citation = {
+    ...ref,
+    kind: "citation",
+    id: "remark",
+    provenanceRef: "remark",
+    schemaId: "urn:factory:evidence:Citation:1",
+  };
+  await recordActivity(
+    project.context,
+    { workflowId: "facts", effectSeq: 0, operation: "test.v1", input: {} },
+    async ({ labelCursor }) => {
+      const base = { aggregate, contexts: [aggregate] as const, labels, labelCursor: await labelCursor() };
+      function fact(
+        eventId: string,
+        evidence: EvidenceItem[] = [],
+        inputs: InputRef[] = [],
+        subjectId: string = itemId,
+      ) {
+        return {
+          ...base,
+          eventId,
+          provenance: provenance(eventId, labels),
+          servingBuild: "test",
+          causation: { variant: "root" as const, correlationId: eventId },
+          inputs,
+          body: { variant: "fact" as const, factType: "check", subjectId, statement: text, evidence },
+        };
+      }
+      const turn = { kind: "artifact", id: ref.id, digest };
+      return {
+        result: null,
+        artifacts: [
+          {
+            ...base,
+            artifactId: ref.id,
+            digest,
+            size: text.length,
+            mediaKind: "turn_content",
+            storageRef: digest,
+            inputs: [],
+            provenance: provenance(ref.id, labels),
+          },
+        ],
+        entries: [
+          fact("object", [{ variant: "object", ref: citation }], [{ kind: "citation", id: citation.id, digest }]),
+          fact("output", [{ variant: "command", command: "build", exitCode: 0, excerpt: "", output: ref }], [turn]),
+          fact("report", [{ variant: "test", name: "test", outcome: "passed", report: ref }], [turn]),
+          fact("input", [], [turn]),
+          fact("subject", [], [], ref.id),
+          fact("indirect", [], [{ kind: "ledger", id: "input" }]),
+          fact("follows"),
+          fact("owner"),
+          fact("verified"),
+          fact("quote"),
+          fact("missing"),
+          fact("unknown"),
+          fact("derived", [], [{ kind: "ledger", id: "unknown" }]),
+        ],
+      };
+    },
+  );
+  // Simulate older entries with bases that a run cannot write today.
+  for (const [id, more] of [
+    ["follows", { follows: { entryId: "output", relation: "confirms" } }],
+    ["owner", { basis: { variant: "owner", citationId: "remark" } }],
+    ["verified", { basis: { variant: "verified", checkId: "report" } }],
+    ["quote", { variant: "interpretation", citationId: "remark", quote: text }],
+    ["unknown", { variant: "unrecognized" }],
+    ["missing", { follows: { entryId: "unknown", relation: "confirms" } }],
+  ] as const)
+    await asOwner("update public.ledger_entries set body=$2 where id=$1", [id, JSON.stringify(claim(text, more))]);
+  await record(claim("Public"));
+  assert.deepEqual(
+    (await read({ itemId })).entries.map((e) => e.body.statement),
+    ["Public"],
+  );
+  assert.deepEqual(
+    (await context(itemId, "full")).entries.map((e) => e.statement),
+    ["Public"],
+  );
+});
+
+// An older run could leave its private objective marked sensitive on the item.
+test("a private turn artifact does not deny later runs access to public evidence", async (t) => {
+  const project = await openProject(t);
+  const { itemId, token } = await startRun(project, "later");
+  await ticket(project, itemId, sensitive);
+  await project.asOwner("update public.artifacts set media_kind='turn_content'");
+  const { read, record, context } = await (await serve(t, project)).connect(token);
+  await record(claim("Available"));
+  assert.equal((await read({ itemId })).entries.length, 1);
+  assert.equal((await context(itemId, "full")).entries.length, 1);
 });

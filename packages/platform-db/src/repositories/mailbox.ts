@@ -5,7 +5,7 @@ import * as sql from "../statements/channel.ts";
 import { lockFence } from "../statements/runs.ts";
 import type { Tx } from "../transaction.ts";
 import { repository } from "./activity.ts";
-import { requirePresentation, saveDelivery } from "./channel.ts";
+import { checkObjectiveReceipt, saveDelivery } from "./channel.ts";
 import { invalid } from "./refusal.ts";
 import { checkRecipient } from "./run-evidence.ts";
 import { key, reserved } from "./runs.ts";
@@ -112,7 +112,7 @@ export async function readPresentation(ctx: ProjectContext, input: C.BatchReques
     const [bound] = await tx.query(sql.binding, ...key(logicalTurn));
     if (!bound?.objectiveDigest || bound.batch.variant === "empty") invalid("the turn has no stored objective");
     const { batchId, objectiveRef, possiblySeen } = bound.batch;
-    await requirePresentation(tx, { logicalTurn, fence, batchId }, bound.objectiveDigest);
+    await checkObjectiveReceipt(tx, bound.batch, bound.objectiveDigest, fence);
     const deliveryIds = bound.batch.variant === "bound" ? bound.batch.deliveryIds : [];
     if ((await tx.query(sql.labelSources, fence.runId)).some((labels) => labels.sensitive))
       invalid("Unsafe turn content");

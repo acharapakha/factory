@@ -17,7 +17,14 @@ import * as sql from "../statements/run-evidence.ts";
 import { sentBack } from "../statements/ship.ts";
 import type { Tx } from "../transaction.ts";
 import { recordActivityWith, repository } from "./activity.ts";
-import { bindWithin, objectiveIdentity, type PresentationRules, presentationIdentity, readBinding } from "./channel.ts";
+import {
+  bindWithin,
+  checkObjectiveReceipt,
+  objectiveIdentity,
+  type PresentationRules,
+  presentationIdentity,
+  readBinding,
+} from "./channel.ts";
 import { raise } from "./evidence.ts";
 import { conflict, invalid, superseded } from "./refusal.ts";
 import { assertFence, execution, json, key, reserved } from "./runs.ts";
@@ -79,28 +86,68 @@ async function evidence(
     check?.(null);
     invalid("the item has too many records");
   }
+  const citations = await tx.query(byItem, run.itemId, false);
+  // The host can present its own objective. Other turns' private artifacts are outside this run's tool snapshot.
   const stored: RunEvidence = {
     producer: { instanceId, actorId: runId, kind: "run" },
     run: { runId, ...run },
     item,
-    ...content,
-    citations: await tx.query(byItem, run.itemId, false),
+    entries: content.entries,
+    artifacts: content.artifacts.filter((a) => a.mediaKind !== "turn_content" || a.id === objectiveRef),
+    citations,
     labels,
   };
   check?.(stored);
   if (!within) invalid("the item has too many records");
-  // Check sensitivity on the whole item. Keep the private input digest and related facts out of tool results.
-  const privateIds = new Set(stored.entries.length ? await tx.query(sql.conversationIds, run.itemId) : []);
+
+  const conversations = content.entries.length ? await tx.query(sql.conversationIds, run.itemId) : [];
+  const hidden = privateInputs(
+    content,
+    conversations,
+    citations.filter((c) => c.actor.instanceId === instanceId),
+  );
   return {
     ...stored,
-    artifacts: stored.artifacts.filter((a) => a.mediaKind !== "turn_content" || a.id === objectiveRef),
-    entries: stored.entries.filter(
-      ({ id, body }) =>
-        !privateIds.has(id) &&
-        !(body.variant === "fact" && privateIds.has(body.subjectId)) &&
-        !body.evidence.some((item) => item.variant === "citation" && privateIds.has(item.citationId)),
-    ),
+    artifacts: stored.artifacts.filter((a) => a.id === objectiveRef || !hidden.has(a.id)),
+    entries: stored.entries.filter((e) => !hidden.has(e.id)),
   };
+}
+
+function privateInputs(content: sql.ItemContent, conversations: readonly string[], citations: readonly C.Citation[]) {
+  const hidden = new Set([...content.omitted, ...conversations]);
+  for (const a of content.artifacts) if (a.mediaKind === "turn_content") hidden.add(a.id);
+  // A stored input need not appear in the body. Follow both kinds of link, independent of ledger order.
+  const known = new Set([
+    ...content.entries.map((e) => `ledger/${e.id}`),
+    ...content.artifacts.map((a) => `artifact/${a.id}`),
+    ...citations.map((c) => `citation/${c.citationId}`),
+  ]);
+  const dependants = new Map<string, string[]>();
+  function link(id: string, input: string, kind?: string) {
+    if (kind && !known.has(`${kind}/${input}`)) hidden.add(id);
+    const outputs = dependants.get(input);
+    if (outputs) outputs.push(id);
+    else dependants.set(input, [id]);
+  }
+  for (const [id, inputs] of content.inputs) for (const input of inputs) link(id, input.id, input.kind);
+  for (const { id, body } of content.entries) {
+    if (body.variant === "fact") link(id, body.subjectId);
+    if (body.variant === "interpretation") link(id, body.citationId, "citation");
+    if ("follows" in body && body.follows) link(id, body.follows.entryId, "ledger");
+    if ("basis" in body) {
+      if (body.basis.variant === "owner") link(id, body.basis.citationId, "citation");
+      if (body.basis.variant === "verified") link(id, body.basis.checkId, "ledger");
+    }
+    for (const item of body.evidence) {
+      if (item.variant === "citation") link(id, item.citationId, "citation");
+      if (item.variant === "object") link(id, item.ref.id, item.ref.kind);
+      if (item.variant === "command" && item.output) link(id, item.output.id, item.output.kind);
+      if (item.variant === "test" && item.report) link(id, item.report.id, item.report.kind);
+    }
+  }
+  // Iterating a Set visits newly added IDs once, including dependants of earlier omissions.
+  for (const id of hidden) for (const output of dependants.get(id) ?? []) hidden.add(output);
+  return hidden;
 }
 
 async function raiseRun(tx: Tx, { run, labels: held }: RunEvidence, labels: C.Labels) {
@@ -142,6 +189,7 @@ const activity = recordActivityWith((tx, project) => ({
       conflict();
     await bindWithin(tx, request, batch, channel, digest);
   },
+  requireWriter: requireWriter.bind(undefined, tx),
   present: presentWithin.bind(undefined, tx),
   async hasRoom(itemId: C.ItemId) {
     if (!(await contentWithin(tx, itemId, maxItemEvidence - 1))) invalid("the item has too many records");
@@ -289,7 +337,10 @@ export async function readTurnSources(ctx: ProjectContext, input: C.BatchRequest
   return repository(ctx).run(async (tx) => {
     await reserved(tx, ctx.projectId, logicalTurn, fence, { shared: true });
     const [bound] = await tx.query(binding, ...key(logicalTurn));
-    if (bound) return { bound };
+    if (bound) {
+      await checkObjectiveReceipt(tx, bound.batch, bound.objectiveDigest);
+      return { bound };
+    }
     const stored = await evidence(ctx, tx, fence.runId);
     const [earlierPasses] = await tx.query(sql.earlierPasses, fence.runId);
     if (earlierPasses === undefined) throw new Error("Missing pass count");
@@ -312,17 +363,23 @@ export async function recordTurnObjective(
   input: C.BatchRequest,
   content: { digest: C.Digest; size: number; remarkIds: string[]; deliveryIds: string[]; possiblySeen: boolean },
   derive: (evidence: RunEvidence) => Derivation,
+  put: () => Promise<void>,
   channel: PresentationRules,
 ): Promise<C.BoundBatch> {
   const request = batchRequest(input);
   const { logicalTurn, fence } = request;
   const { digest, size, remarkIds, deliveryIds, possiblySeen } = structuredClone(content);
+  const key = digestOf(json(logicalTurn)).slice(7);
+  const artifactId = `turn-content-${key}`;
+  const base = { batchId: `batch-${key}`, logicalTurn, objectiveRef: artifactId, possiblySeen, refused: [] };
   let written = false;
   const stored = await activity(ctx, objectiveIdentity(logicalTurn), async ({ area, labelCursor }) => {
     const sources = await area.open(ctx, logicalTurn, fence, maxItemEvidence, false);
-    const key = digestOf(json(logicalTurn)).slice(7);
-    const artifactId = `turn-content-${key}`;
-    const base = { batchId: `batch-${key}`, logicalTurn, objectiveRef: artifactId, possiblySeen, refused: [] };
+    if (remarkIds.length || deliveryIds.length) await area.requireWriter(fence, sources.run);
+    const derived = derive(sources);
+    if (derived.labels.sensitive) invalid("Unsafe turn content");
+    // The store cannot retract bytes. Write only after both checks, before publishing the digest.
+    await put();
     const batch: C.BoundBatch = deliveryIds.length
       ? { ...base, variant: "bound", deliveryIds }
       : { ...base, variant: "objective_only" };
@@ -332,7 +389,7 @@ export async function recordTurnObjective(
       result: json(batch),
       artifacts: [
         {
-          ...contentOf(sources, artifactId, new Date().toISOString(), repository(ctx).actor, derive(sources)),
+          ...contentOf(sources, artifactId, new Date().toISOString(), repository(ctx).actor, derived),
           artifactId,
           digest,
           size,
@@ -343,7 +400,26 @@ export async function recordTurnObjective(
       ],
     };
   });
-  if (!C.validateBoundBatch(stored)) throw new Error("Invalid stored batch");
+  if (!C.validateBoundBatch(stored)) {
+    // Registration and binding used to be separate commits. Recover only the original objective.
+    if (written || deliveryIds.length) invalid("Invalid stored batch");
+    return repository(ctx).run(async (tx) => {
+      await reserved(tx, ctx.projectId, logicalTurn, fence);
+      const sources = await evidence(ctx, tx, fence.runId, undefined, maxItemEvidence, artifactId);
+      const original = sources.artifacts.find((a) => a.id === artifactId && a.mediaKind === "turn_content");
+      if (!original || !equal(stored, { objectiveRef: artifactId, digest: original.digest }))
+        invalid("Invalid stored batch");
+      if (sources.labels.sensitive || original.labels.sensitive) invalid("Unsafe turn content");
+      await checkRecipient(tx, request, []);
+      return bindWithin(
+        tx,
+        request,
+        { ...base, variant: "objective_only", possiblySeen: false },
+        channel,
+        original.digest,
+      );
+    });
+  }
   // A concurrent binder can win while the files are being written. Only its membership survives.
   if (!written && !equal((await readBinding(ctx, request))?.batch, stored)) conflict();
   return stored;

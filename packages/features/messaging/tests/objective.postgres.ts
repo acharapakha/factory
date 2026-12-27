@@ -377,6 +377,7 @@ async function writing(t: TestContext) {
       deliveryIds: consumedDeliveryIds,
     }: Pick<TurnExecution, "logicalTurn" | "batchId" | "deliveryIds">,
     turnOutcome: "result" | "continue" = "result",
+    result: Pick<Parameters<typeof commitTurn>[2], "review" | "research"> = {},
   ) {
     const checkpointId = `finish-${logicalTurn.logicalTurnSeq}`;
     const candidate = logicalTurn.logicalTurnSeq === 1 && turnOutcome === "result";
@@ -395,6 +396,7 @@ async function writing(t: TestContext) {
         command,
         {
           labels: clean,
+          ...result,
           ...(turnOutcome === "result" && { resultRef: journalRef }),
           ...(candidate && {
             summary: {
@@ -897,3 +899,151 @@ test("presentation rechecks the run's labels after a lost response", async (t) =
   await assert.rejects(show(), refusal("access_denied"));
   await assert.rejects(readPresentation(s.context, input), /Unsafe turn content/);
 });
+
+// Older workers registered the objective before binding it and left no separate presentation receipt.
+for (const interrupted of [false, true])
+  test(`an old objective can be ${interrupted ? "bound again" : "read"} and committed`, async (t) => {
+    const { s, run, finish } = await writing(t);
+    const { batch, execution } = await present(s, run);
+    const { logicalTurn, fence } = run;
+    const receipt = { objectiveRef: batch.objectiveRef, digest: execution.turnContentDigest };
+    await s.asOwner("delete from public.activity_results where operation='messaging.present.v1'");
+    await s.asOwner("update public.activity_results set result=$1 where operation='messaging.objective.v1'", [
+      JSON.stringify(receipt),
+    ]);
+    if (interrupted) {
+      await s.asOwner("delete from public.resolutions");
+      await s.save("ticket_objective", run, "Later text", untrusted("tracker"));
+      assert.deepEqual(await s.activities["messaging.bindBatch.v1"]({ logicalTurn, fence }), batch);
+    }
+    assert.equal((await readPresentation(s.context, { logicalTurn, fence })).turnContentDigest, receipt.digest);
+    assert.equal((await finish(execution)).turnOutcome, "result");
+  });
+
+test("unknown objective receipts are refused for good even on a binding retry", async (t) => {
+  const { s, run, finish } = await writing(t);
+  const { batch, execution } = await present(s, run);
+  const { logicalTurn, fence } = run;
+  const retry = () => s.activities["messaging.bindBatch.v1"]({ logicalTurn, fence });
+  const old = { objectiveRef: batch.objectiveRef, digest: execution.turnContentDigest };
+  const invalid = [
+    { ...old, extra: true },
+    { ...old, digest: digest("other") },
+    { ...old, objectiveRef: "other" },
+  ];
+  const save = (value: unknown) =>
+    s.asOwner("update public.activity_results set result=$1 where operation='messaging.objective.v1'", [
+      JSON.stringify(value),
+    ]);
+  for (const value of invalid) {
+    await save(value);
+    await assert.rejects(readPresentation(s.context, { logicalTurn, fence }), { code: "invalid_request" });
+    await assert.rejects(finish(execution), { code: "invalid_request" });
+    await assert.rejects(retry(), refusal("invalid_request"));
+  }
+  await s.asOwner("delete from public.resolutions");
+  for (const value of invalid) {
+    await save(value);
+    await assert.rejects(retry(), refusal("invalid_request"));
+  }
+});
+
+test("an objective receipt alone cannot authorize a batch with deliveries", async (t) => {
+  const { s, seed, show, input, finish } = await mailbox(t);
+  await seed(1, "letter");
+  const { execution } = await show();
+  await s.asOwner(
+    "update public.activity_results set result=$1 where operation='messaging.objective.v1' and workflow_id like '%/2'",
+    [JSON.stringify({ objectiveRef: execution.objectiveRef, digest: execution.turnContentDigest })],
+  );
+  await assert.rejects(readPresentation(s.context, input), { code: "invalid_request" });
+  await assert.rejects(finish(execution), { code: "invalid_request" });
+  await assert.rejects(s.activities["messaging.bindBatch.v1"](input), refusal("invalid_request"));
+});
+
+// File storage runs between the two transactions. Change the run while the worker has no locks.
+for (const change of ["sensitive", "stopping"])
+  test(`binding leaves no trace when the writer becomes ${change} during file storage`, async (t) => {
+    const { s, run, seed, input, post, scan } = await mailbox(t);
+    await post();
+    await seed(2, "letter");
+    const before = s.files.size;
+    const { get } = s.store;
+    s.store.get = async (...args) => {
+      if (change === "sensitive")
+        await s.asOwner("select public.raise_labels($1)", [
+          JSON.stringify({
+            kind: "run",
+            id: run.runId,
+            source: "secret",
+            labels: { ...clean, sensitive: true, sSources: ["secret"] },
+          }),
+        ]);
+      else await s.asOwner("update public.items_projection set status='stopping'");
+      return get(...args);
+    };
+    await assert.rejects(
+      s.activities["messaging.bindBatch.v1"](input),
+      refusal(change === "sensitive" ? "invalid_request" : "attempt_superseded"),
+    );
+    assert.equal(s.files.size, before);
+    assert.deepEqual(await scan(), ["letter"]);
+    assert.deepEqual(await s.asOwner("select logical_turn_seq from public.owner_remarks"), [
+      { logical_turn_seq: null },
+    ]);
+    assert.deepEqual(await s.asOwner("select from public.resolutions where logical_turn_seq=2"), []);
+    assert.deepEqual(
+      await s.asOwner(
+        "select from public.activity_results where operation='messaging.objective.v1' and workflow_id like '%/2'",
+      ),
+      [],
+    );
+    assert.deepEqual(await s.asOwner("select from public.artifacts where media_kind='turn_content'"), [{}]);
+  });
+
+test("a delivery for another assignment cannot keep a writer running", async (t) => {
+  const { s, run, seed, input, finish, scan } = await mailbox(t);
+  const { execution } = await present(s, { ...run, ...input });
+  await seed(1, "stray");
+  await s.asOwner("update public.deliveries set assignment_id='other'");
+  assert.deepEqual(await scan(), []);
+  assert.equal((await finish(execution)).turnOutcome, "result");
+});
+
+for (const role of ["review", "research"] as const)
+  test(`late mail cannot displace a finished ${role}`, async (t) => {
+    const { s, run, seed, input, finish } = await mailbox(t);
+    const { itemId, runId, content } = run;
+    const research = { kind: "brief" as const, itemId, traversalId: "traversal-writing" };
+    const review = { baseRevision: headRevision, diffDigest: digest("diff"), journalId };
+    const launch = { ...content, writer: false, ...(role === "review" ? { review } : { research }) };
+    await s.asOwner("update public.session_assemblies set launch_content=$1", [JSON.stringify(launch)]);
+    const { execution } = await present(s, { ...run, ...input });
+    await seed(1, "late");
+    const brief = {
+      ...research,
+      projectId: s.projectId,
+      runId,
+      sourceRevision: baseRevision,
+      body: { summary: "Options", questions: ["Which?"], directions: ["First", "Second"] },
+    };
+    const result = await finish(
+      execution,
+      "result",
+      role === "review"
+        ? {
+            review: {
+              schemaVersion: 1,
+              headRevision: baseRevision,
+              diffDigest: review.diffDigest,
+              answer: "approve",
+              summary: "Ready",
+              reasons: [],
+              lookedAt: [],
+            },
+          }
+        : { research: { brief, resultDigest: digest(brief) } },
+    );
+    assert.equal(result.turnOutcome, "result");
+    assert.ok(result.resultRef);
+  });
