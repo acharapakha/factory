@@ -32,6 +32,7 @@ export {
   type RuntimeFacts,
   repositoryPath,
   SERVED_TOOLS,
+  usedProviders,
 } from "../release.ts";
 export {
   abandonSetup,

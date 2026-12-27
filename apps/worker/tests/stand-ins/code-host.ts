@@ -58,10 +58,10 @@ export type DiskCodeHost = Pick<
 const CHECK = "test";
 /**
  * A write lands here at once or never, so the connector's own minutes would only be waited out. A killed worker's step
- * is looked for a minute after it began. The rest is reserve, so that this first look finds an absence that proves
+ * is looked for half a minute after its last sign of life. The rest is reserve, so that this first look finds an absence that proves
  * nothing yet, also when the next worker starts slowly.
  */
-export const SETTLE_TIME_MS = 90_000;
+export const SETTLE_TIME_MS = 60_000;
 const environment = {
   PATH: process.env.PATH,
   HOME: "/nonexistent",
