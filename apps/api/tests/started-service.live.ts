@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -115,6 +115,10 @@ async function setup(t: TestContext, settings: (projectId: string) => Readonly<R
   return {
     ...project,
     grant,
+    /** Makes this person an owner of the installation, as the first project setup does. */
+    grantInstance: () =>
+      project.asOwner("insert into public.project_grants values (decode($1,'hex'),'_instance',1,1,1)", [key]),
+    address,
     factory,
     factoryStreams,
     owner: ownerFor(project.projectId),
@@ -254,6 +258,42 @@ async function chatLogin(t: TestContext) {
   assert.deepEqual(await stop(), [0, null]);
 }
 
+// Why: the parts are proven alone. Here the real logins and grants decide who may bring in a repository.
+async function projectRequests(t: TestContext) {
+  const { env, publish } = boot(t);
+  const folder = realpathSync(mkdtempSync(join(tmpdir(), "factory-requests-")));
+  t.after(() => rmSync(folder, { recursive: true }));
+  const service = await setup(t, () => ({ ...env, FACTORY_PROJECT_REQUESTS: folder }));
+  const { grant, grantInstance, owner, ownerLogin, asProgram, projectId, address, stop } = service;
+  publish([projectId], undefined, undefined, { names: { [projectId]: "first" }, additions: { open: true } });
+  await grant(1);
+  const chatToken = await ownerLogin("create", "chats", "--chats");
+  const chat = createClient({ baseUrl: address, token: chatToken, projectId });
+  const program = await asProgram();
+  const ask = (who: typeof owner, repository = "octo/docs") =>
+    who.requestProject({ requestId: crypto.randomUUID(), repository, linearTeam: "Docs" });
+  const refused = (code: string) => (error: unknown) => error instanceof ApiError && error.problem.code === code;
+
+  // Owning a project is not owning the installation, and a chat has no more than its owner.
+  for (const who of [owner, chat, program]) {
+    await assert.rejects(ask(who), refused("access_denied"));
+    await assert.rejects(who.listInstanceProjects(), refused("access_denied"));
+  }
+  await grantInstance();
+  await assert.rejects(ask(program), refused("access_denied"));
+  assert.equal((await ask(owner)).state, "checking");
+  assert.equal((await ask(chat, "octo/site")).name, "site");
+  await assert.rejects(ask(chat, `octo/ghp_${"x9Kd2Lm4Qz".repeat(4).slice(0, 36)}`), refused("quarantined"));
+  assert.equal(readdirSync(folder).length, 2);
+  const names = async (who: typeof owner) => (await who.listInstanceProjects()).projects.map(({ name }) => name);
+  assert.deepEqual(await names(owner), ["first", "docs", "site"]);
+  assert.deepEqual(await names(chat), ["first", "site"]);
+  assert.ok((await chat.getCapabilities()).operations.includes("RequestProject"));
+  await ownerLogin("revoke", "chats");
+  await assert.rejects(ask(chat), refused("unauthenticated"));
+  assert.deepEqual(await stop(), [0, null]);
+}
+
 // Each service gets its own project, home, login and port.
 describe("started service", { concurrency: 2 }, () => {
   test("the owner starts, sees and cancels work through the terminal program", ownerCommands);
@@ -261,6 +301,7 @@ describe("started service", { concurrency: 2 }, () => {
   test("secret patterns in stored command identifiers are quarantined", protectedIdentifiers);
   test("a program's login opens approvals and no work, and nothing with the mode off", programLogin);
   test("a chat's login starts and reads for the owner and gives no other command", chatLogin);
+  test("the owner and their chat ask for a project once the owner owns the installation", projectRequests);
   test("the API serves only FACTORY_PROJECTS and drains each project separately", separateDrains);
   test("the API follows only the current boot’s published projects for reads and commands", publishedProjects);
   test("the terminal drains, reads and reopens without changing the manual policy", terminalDrain);

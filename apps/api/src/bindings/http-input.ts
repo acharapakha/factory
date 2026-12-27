@@ -154,7 +154,8 @@ export async function readInput(
   if (claimsCaller(request.headers)) return;
   const { expect, "transfer-encoding": encoding, "content-length": length } = request.headers;
   const contentTypes = request.headersDistinct["content-type"];
-  if (route.input?.kind !== "command") {
+  const jsonBody = "jsonBodySchemaId" in route ? route.jsonBodySchemaId : undefined;
+  if (route.input?.kind !== "command" && !jsonBody) {
     if (expect !== undefined || encoding !== undefined || !/^0*$/.test(length ?? "")) return;
     return readQuery(route.input, query, params);
   }
@@ -187,5 +188,6 @@ export async function readInput(
   if (stepUp && route.operationId === "SubmitApprovalDecision") {
     if (!object(value) || !object(value.payload) || value.payload.decision !== "approve") return;
   }
-  return decodeCommand(route.input, value, params);
+  if (route.input?.kind === "command") return decodeCommand(route.input, value, params);
+  return jsonBody && validateContract(jsonBody, value).ok ? { value } : undefined;
 }

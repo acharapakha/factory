@@ -316,7 +316,7 @@ For a separate owner login, run `login create desk --channel macos` or `login cr
 
 ## A login for your chats
 
-With this login an agent in any chat can start a ticket and read what the command line reads. It can't approve, reject, send back, remark, answer, cancel, or change a setting. What it starts is recorded under the login's name. Make it once, in the terminal that has your own `FACTORY_TOKEN`:
+With this login an agent in any chat can start a ticket, ask for another project and read what the command line reads. It can't approve, reject, send back, remark, answer, cancel, or change a setting. What it starts is recorded under the login's name. Make it once, in the terminal that has your own `FACTORY_TOKEN`:
 
 ```sh
 FACTORY_LOGIN_ROOT="$HOME/.factory/logins" node apps/api/src/main.ts login create chats --chats

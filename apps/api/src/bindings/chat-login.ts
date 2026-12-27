@@ -3,7 +3,8 @@ import type { ActorRef, ClientPrincipal } from "@acharapakha/factory-contracts";
 import type { openRepositories } from "@acharapakha/factory-platform-db";
 
 const ALLOWED: ReadonlySet<string> = new Set([
-  // The only one that writes.
+  // The only ones that write.
+  "RequestProject",
   "SubmitIntake",
   // What the terminal program reads.
   "GetAdmission",
@@ -29,6 +30,7 @@ const ALLOWED: ReadonlySet<string> = new Set([
   "GetWriterConversation",
   "GetWriterTalk",
   "ListHumanSteps",
+  "ListInstanceProjects",
   "ListWork",
 ]);
 

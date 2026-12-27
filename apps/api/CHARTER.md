@@ -114,9 +114,23 @@ The first creation initializes the store. A presented credential gets `login_una
 
 If a command crashes, first confirm that no login command is running. Then remove the empty lock folder with `rmdir "$FACTORY_LOGIN_ROOT/.writer"` and retry the command. If creation stopped before printing the credential, create the same device again to replace it.
 
+### Projects of the installation
+
+`RequestProject` asks for one more project and `ListInstanceProjects` shows the projects and the requests. Both take the owner in person or a chat of the owner, and in both cases the owner must own the installation (`_instance`). Everybody else gets `access_denied`. `src/bindings/instance-projects.ts` holds these rules.
+
+The API creates no project. It checks the request, scans it for secrets and stores it in the private folder `FACTORY_PROJECT_REQUESTS`, an absolute path. The launcher carries it out. The answer comes after the request is on disk.
+
+- A repeat with the same `requestId` and content gives the current state, also while requests are closed. Other content gives `IDEMPOTENCY_CONFLICT`. Two callers never share a `requestId`.
+- `POLICY_STORE_UNAVAILABLE` means that nothing was stored: requests are closed, ten are unfinished, or the folder can't be used. The list names the reason if requests are closed.
+- Requests are closed with `launcher_gone` without the folder, without a supervisor or once the parent process has ended; with `maintenance` while `hold.json` lies in the folder or the launcher says so; and with `restart_needed` if the launcher says so or doesn't publish `additions`.
+
+The list names a served project only to a caller who can open it. A chat sees its own requests. The owner sees those of every chat, but a `requestId` only of their own. The state of a served project comes from the readiness file and only the progress of an addition from its request. A request whose state file can't be read is `checking`, without details.
+
+The readiness file may also hold `"names":{"<project uuid>":"<name>"}` and `"additions":{"open":true}` or `{"open":false,"because":"maintenance"}`. A wrong value there counts as absent and never keeps a project from being served.
+
 ### Login for chats
 
-A chat may start a ticket (`SubmitIntake`) and read what the terminal program reads. `src/bindings/chat-login.ts` names each of these operations, and `src/bindings/http.ts` asks it before it reads the input. Everything else answers `access_denied`: an approval, a rejection, a remark, an answer or report in the owner's place, control over work, admission, settings and projects. An operation that is added later is refused too, and a test fails until somebody decides about it. `GetCapabilities` and `GetProjectCapabilities` list only what the caller may use.
+A chat may start a ticket (`SubmitIntake`), ask for a project (`RequestProject`) and read what the terminal program reads. `src/bindings/chat-login.ts` names each of these operations, and `src/bindings/http.ts` asks it before it reads the input. Everything else answers `access_denied`: an approval, a rejection, a remark, an answer or report in the owner's place, control over work, admission, settings and existing projects. An operation that is added later is refused too, and a test fails until somebody decides about it. `GetCapabilities` and `GetProjectCapabilities` list only what the caller may use.
 
 The list is not the only lock. The chat opens the owner's projects as a member under its own name, so each handler and the storage that ask for the owner in person refuse it. `openForOwnerOrChat` marks the handlers that a chat may use as well. The approvals give it no role, so neither passthrough nor a plain yes lets it answer one.
 
