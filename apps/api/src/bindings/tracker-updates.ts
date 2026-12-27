@@ -1,7 +1,12 @@
 import { setTimeout as pause } from "node:timers/promises";
 import { formats, type ProjectId, validateId, validateProjectId } from "@acharapakha/factory-contracts";
-import { observeTrackerUpdate, trackerUpdates } from "@acharapakha/factory-features/intake/api";
-import { isProjectActive, type ProjectContext, type TrackerUpdate } from "@acharapakha/factory-platform-db";
+import { observeTrackerUpdate, settleDisabledUpdates, trackerUpdates } from "@acharapakha/factory-features/intake/api";
+import {
+  isProjectActive,
+  type ProjectContext,
+  readProjectSetup,
+  type TrackerUpdate,
+} from "@acharapakha/factory-platform-db";
 import type { WorkflowStateInfo, WorkSourceError } from "@acharapakha/factory-ports/work-source";
 import type { Repositories } from "./commands.ts";
 import { gateway, StartError } from "./database.ts";
@@ -49,6 +54,12 @@ type Retry = { at: number; minutes: number };
 const projectFailure = (kind: Failure["kind"]) =>
   kind === "rate_limited" || kind === "unauthenticated" || kind === "timeout" || kind === "unavailable";
 
+function warn(projectId: ProjectId, itemId: string, result: { desired: string; reason: string }) {
+  process.stderr.write(
+    `Tracker status for ${projectId} item ${itemId} should be ${result.desired}. Check Linear (${result.reason}).\n`,
+  );
+}
+
 async function deliver(
   context: ProjectContext,
   update: Awaited<ReturnType<typeof trackerUpdates>>[number],
@@ -62,10 +73,8 @@ async function deliver(
   const { connectorInstanceId, teamId, issueId, itemId } = update;
   const observe = async (seen: TrackerUpdate, read: Parameters<typeof observeTrackerUpdate>[2]) => {
     const result = await observeTrackerUpdate(context, seen, read);
-    if (!result || !("reason" in result)) return result;
-    process.stderr.write(
-      `Tracker status for ${context.projectId} item ${itemId} should be ${result.desired}. Check Linear (${result.reason}).\n`,
-    );
+    if (!result || result.reason === undefined) return result;
+    warn(context.projectId, itemId, result);
   };
 
   let failure: Failure | undefined;
@@ -134,27 +143,44 @@ async function deliver(
 }
 
 /** One pass at a time per project, using the same account queue as intake and the board. */
-export function trackerDelivery(env: NodeJS.ProcessEnv, db: Repositories, source: Source) {
-  const projects = permissions(env.FACTORY_TRACKER_STATUS);
+export function trackerDelivery(
+  env: NodeJS.ProcessEnv,
+  db: Repositories,
+  source: Source,
+  configured: readonly ProjectId[],
+) {
+  const allowed = new Map(permissions(env.FACTORY_TRACKER_STATUS).map((p) => [p.projectId, p]));
+  const projects = env.FACTORY_TRACKER_STATUS === undefined ? [] : [...new Set([...configured, ...allowed.keys()])];
   const principal = gateway(env);
   const controller = new AbortController();
   const { signal } = controller;
   let active: Promise<void>[] = [];
 
-  async function scan({ projectId, connectorInstanceId, teamIds }: Permission, retries: Map<string, Retry>) {
+  async function scan(projectId: ProjectId, retries: Map<string, Retry>) {
     const opened = await db.resolveScope(principal, projectId);
     if (!opened.ok || !(await isProjectActive(opened.value))) return;
     const context = opened.value;
-    const setup = await source(context);
-    if (!setup || setup.project.connectorInstanceId !== connectorInstanceId) return;
+    const permission = allowed.get(projectId);
+    const setup = permission && (await source(context));
+    if (signal.aborted) return;
+    // A missing reader can also mean the plugin is unavailable. Only the settings can revoke permission.
+    const stored = permission && !setup ? await readProjectSetup(context) : undefined;
+    const connector =
+      setup?.project.connectorInstanceId ??
+      stored?.setup.configuration.connectors.find(({ port }) => port === "work-source")?.connectorInstanceId;
+    const teamsInProject = setup?.project.allowedTeamIds ?? stored?.setup.allowedTeamIds;
+    const enabled = (source: Pick<TrackerUpdate, "connectorInstanceId" | "teamId">) =>
+      !!permission &&
+      source.connectorInstanceId === permission.connectorInstanceId &&
+      permission.teamIds.includes(source.teamId) &&
+      (!teamsInProject || (source.connectorInstanceId === connector && teamsInProject.includes(source.teamId)));
+    for (const warning of await settleDisabledUpdates(context, enabled)) warn(projectId, warning.itemId, warning);
+    if (!permission) return "settled";
+    if (!setup || setup.project.connectorInstanceId !== permission.connectorInstanceId) return;
     const current = async () =>
       (await db.resolveScope(principal, projectId)).ok &&
       (await isProjectActive(context)) &&
       (await source(context))?.reader === setup.reader;
-    const enabled = (source: Pick<TrackerUpdate, "connectorInstanceId" | "teamId">) =>
-      source.connectorInstanceId === connectorInstanceId &&
-      teamIds.includes(source.teamId) &&
-      setup.project.allowedTeamIds.includes(source.teamId);
     const teams: Teams = new Map();
     const updates = await trackerUpdates(context, enabled);
     const pending = new Set(updates.flatMap((u) => [`item ${u.itemId}`, `team ${u.teamId}`]));
@@ -191,16 +217,16 @@ export function trackerDelivery(env: NodeJS.ProcessEnv, db: Repositories, source
     }
   }
 
-  async function run(project: Permission) {
+  async function run(projectId: ProjectId) {
     const retries = new Map<string, Retry>();
     let minutes = 1;
     while (!signal.aborted) {
       try {
-        await scan(project, retries);
+        if ((await scan(projectId, retries)) === "settled") return;
         minutes = 1;
       } catch {
         if (signal.aborted) return;
-        process.stderr.write(`Cannot check tracker updates for ${project.projectId}.\n`);
+        process.stderr.write(`Cannot check tracker updates for ${projectId}.\n`);
         minutes = Math.min(minutes * 2, 30);
       }
       await pause(minutes * 60_000, undefined, { signal, ref: false }).catch(() => {});
