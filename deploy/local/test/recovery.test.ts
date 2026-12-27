@@ -718,11 +718,19 @@ test("drain waits for its hold, freezes a just-added project, and abort releases
   assert.deepEqual([existsSync(hold), closed.size], [false, 0]);
   served = projects;
 
-  // A pre-additions launcher has no acknowledgement to send.
+  // An idle queue that waits for a restart still takes requests, until it has seen the hold.
   writePrivate(at.running, JSON.stringify([{ name: "factory:up", pid: process.pid, since: "today" }]));
+  writePrivate(readiness, JSON.stringify({ additions: { open: false, because: "restart_needed", busy: false } }));
+  discovered = false;
+  const waiting = update("drain");
+  const next = await newHold(at.home);
+  await pause(350);
+  assert.equal(discovered, false, "a record from before the hold must not allow enumeration");
+  publish(next, false);
+  assert.deepEqual(await waiting, { code: 0, stderr: "" });
+
+  // A pre-additions launcher has no acknowledgement to send.
   writePrivate(readiness, JSON.stringify({ ready: projects }));
-  assert.deepEqual(await update("drain"), { code: 0, stderr: "" });
-  writePrivate(readiness, JSON.stringify({ additions: { open: false, because: "restart_needed" } }));
   assert.deepEqual(await update("drain"), { code: 0, stderr: "" });
   crash = true;
   assert.match((await update("drain")).stderr, /Cannot identify the running launcher/);
@@ -1041,10 +1049,12 @@ async function pausedBackup(t: TestContext, change?: (home: Awaited<ReturnType<t
   const launcher = { name: "factory:up", pid: process.pid, since: "today", maintenance: id };
   writeFileSync(at.running, JSON.stringify([launcher]));
   // What a launcher after a resume says while it runs. The file has the last word of the one that stopped.
-  writePrivate(
-    join(at.home, "readiness.json"),
-    JSON.stringify({ served: [], ready: [], additions: { open: false, because: "restart_needed" } }),
-  );
+  const additions = (state: object) =>
+    writePrivate(
+      join(at.home, "readiness.json"),
+      JSON.stringify({ served: [], ready: [], additions: { open: false, ...state } }),
+    );
+  additions({ because: "restart_needed" });
   using lock = new DatabaseSync(join(at.home, "start.lock"));
   lock.exec("BEGIN EXCLUSIVE");
   const child = spawn(process.execPath, ["deploy/local/maintenance.ts", "backup", "true"], {
@@ -1057,6 +1067,7 @@ async function pausedBackup(t: TestContext, change?: (home: Awaited<ReturnType<t
     stderr += chunk;
   });
   const result = once(child, "close");
+  additions({ because: "maintenance", busy: false, holdSince: await newHold(at.home) });
   const until = Date.now() + 10_000;
   while (!existsSync(path(id)) && Date.now() < until && child.exitCode === null) await pause(25);
   change?.(home);

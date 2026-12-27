@@ -21,6 +21,7 @@ import { createServer } from "node:net";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import type { ProjectAdditions } from "../../apps/api/src/bindings/project-requests.ts";
 import { deviceLogins } from "../../packages/connectors/client-auth-file/src/index.ts";
 import { fileSecretStore } from "../../packages/connectors/secrets-file/src/index.ts";
 import { githubRepository, machineDefaults } from "../../packages/features/projects/src/api/index.ts";
@@ -1184,6 +1185,35 @@ export async function up(
     known = await Promise.all(programs.map(async (each) => ({ ...each, since: await startOf(each.pid) })));
     publish();
   };
+  const hold = () => readAdditionHold(join(requestFolder(at), "hold.json"));
+  let unpublished = false;
+  const show = (next: ProjectAdditions) => {
+    try {
+      boot.added.show(next);
+      unpublished = false;
+    } catch (error) {
+      if (!unpublished) console.error(`Cannot publish readiness: ${error instanceof Error ? error.message : error}`);
+      unpublished = true;
+    }
+  };
+  /** Without a queue nothing is ever busy, but maintenance goes on only once its own hold is acknowledged. */
+  const refuseAdditions = () => {
+    const look = () => {
+      try {
+        const current = hold();
+        show(
+          current
+            ? { open: false, because: "maintenance", busy: false, holdSince: current.since }
+            : { open: false, because: "restart_needed" },
+        );
+      } catch {
+        show({ open: false, because: "maintenance" });
+      }
+    };
+    const timer = setInterval(look, 250);
+    stop.signal.addEventListener("abort", () => clearInterval(timer), { once: true });
+    look();
+  };
   /** Takes projects that are asked for while the factory runs. Only a full start has the login for their setup. */
   const takeAdditions = async (programs: Projects) => {
     const { added } = boot;
@@ -1195,7 +1225,7 @@ export async function up(
       projectsFolder: join(at.home, "projects"),
       instanceId: owner.instanceId,
       signal: stop.signal,
-      hold: () => readAdditionHold(join(requestFolder(at), "hold.json")),
+      hold,
       until: closesAt,
       report: say,
       effects: additionEffects({
@@ -1211,21 +1241,11 @@ export async function up(
         say,
       }),
     });
-    let failed = false;
-    const show = () => {
-      try {
-        added.show(queue.status());
-        failed = false;
-      } catch (error) {
-        if (!failed) console.error(`Cannot publish readiness: ${error instanceof Error ? error.message : error}`);
-        failed = true;
-      }
-    };
     const look = async () => {
       if (stop.signal.aborted) return;
-      show();
+      show(queue.status());
       await queue.poll();
-      show();
+      show(queue.status());
     };
     const timer = setInterval(() => {
       adding = look();
@@ -1260,8 +1280,7 @@ export async function up(
         // The hold closes the queue for additions, and is no reason to stop a factory that works. Only opening
         // admission again ends the update, and that clears it.
         try {
-          if (readAdditionHold(join(requestFolder(at), "hold.json"))?.kind === "update")
-            say(unfinishedUpdate(boot.added.missing(), boot.added.served()));
+          if (hold()?.kind === "update") say(unfinishedUpdate(boot.added.missing(), boot.added.served()));
         } catch (error) {
           say(`Project additions stay closed. ${error instanceof Error ? error.message : String(error)}`);
         }
@@ -1271,11 +1290,11 @@ export async function up(
           publish();
         }
         ready = true;
-        if (resume || boot.apiOnly()) boot.added.show({ open: false, because: "restart_needed" });
+        if (resume || boot.apiOnly()) refuseAdditions();
         else
           adding = takeAdditions(programs).catch((error) => {
             say(`This start takes no new projects. ${error instanceof Error ? error.message : ""}`);
-            if (!stop.signal.aborted) boot.added.show({ open: false, because: "restart_needed" });
+            if (!stop.signal.aborted) refuseAdditions();
           });
         const closed = afterUpdate && (without || !boot.reopened()) ? "New starts remain closed.\n" : "";
         if (boot.apiOnly()) {
