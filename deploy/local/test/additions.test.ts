@@ -198,6 +198,8 @@ const taken = { state: "refused", problem: nameInUse };
 const conflict = { state: "down", problem: nameInUse };
 // No setup step failed for an active project, so the list cannot name one. The log says what was lost.
 const lost = { state: "down", log: "draft" };
+// The file is the project's own, so no name is in use.
+const stopped = { state: "down", log: "destination" };
 // The closed queue says that a restart is needed.
 const retry = {
   state: "setting_up",
@@ -211,8 +213,8 @@ const inventoryCases = [
   // lifecycle, absent with draft, absent without draft, matching, conflicting
   [undefined, unclaimed, unclaimed, taken, taken],
   ["provisioning_failed", failed, failed, taken, taken],
-  ["suspended", unclaimed, unclaimed, conflict, taken],
-  ["archived", unclaimed, unclaimed, conflict, taken],
+  ["suspended", unclaimed, unclaimed, stopped, taken],
+  ["archived", unclaimed, unclaimed, stopped, taken],
   ["provisioning", retry, unclaimed, taken, taken],
   ["active", create, lost, observe, conflict],
 ] as const;
@@ -240,7 +242,10 @@ for (const [lifecycle, absent, missing, matched, different] of inventoryCases) {
         const problem = "problem" in expected ? expected.problem : undefined;
         if (problem === nameInUse)
           assert.ok(f.messages.some((line) => line.includes(r.paths.draft) && line.includes(r.destination)));
-        if ("log" in expected) assert.ok(f.messages.some((line) => line.includes(r.paths.draft)));
+        if ("log" in expected) {
+          const named = expected.log === "draft" ? r.paths.draft : r.destination;
+          assert.ok(f.messages.some((line) => line.includes(named)));
+        }
         assert.deepEqual(f.trace, trace);
         assert.deepEqual(r.state(), { ...settingUp, state, ...(problem && { problem }) });
         if (file || state === "ready") assert.equal(readFileSync(r.destination, "utf8"), file ?? draft);
@@ -595,6 +600,17 @@ test("a request stops blaming the database once it answers, even if setup still 
   assert.deepEqual(queue.status(), closed);
 });
 
+test("a file that can't be placed is not blamed on the database", async (t) => {
+  const f = fixture(t);
+  const r = await f.request({}, { ...settingUp, problem: databaseUnavailable });
+  f.rows.set(projectId, { lifecycle: "active" });
+  f.effects.place = async () => {
+    throw new Error("No space left");
+  };
+  await f.boot().poll();
+  assert.deepEqual(r.state(), settingUp);
+});
+
 for (const delay of ["stopped", "backoff"]) {
   test(`checking in ${delay} lets the next request run`, async (t) => {
     const f = fixture(t);
@@ -634,7 +650,12 @@ for (const fault of ["invalid discovery", "oversized discovery", "invalid proble
     else
       f.effects.find = async (work) => {
         f.put(work.draft, draft);
-        return { found: { ...found, skippedPaths: [fault === "invalid discovery" ? "" : "é".repeat(33_000)] } };
+        return {
+          found: {
+            ...found,
+            skippedPaths: fault === "invalid discovery" ? [""] : Array.from({ length: 40 }, () => "é".repeat(1000)),
+          },
+        };
       };
     await f.boot().poll();
     assert.equal(f.trace.includes("setup"), false);

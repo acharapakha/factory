@@ -321,6 +321,11 @@ export function additions({
           return;
         }
         if (signal.aborted) return;
+        if (state.problem) {
+          // The database answered again.
+          const { problem: _answered, ...rest } = state;
+          state = save(entry, rest);
+        }
         const active = row?.lifecycle === "active";
         const commit = active && draftDigest(paths.draft) === prepared.draftDigest;
         // A lost draft cannot be linked, but a previous link can still be verified.
@@ -332,10 +337,14 @@ export function additions({
           reportOnce(`Project ${request.name} is set up but not served: ${placed.code}.`);
           return finish("refused", placed);
         }
+        if (placed === "matched" && (row?.lifecycle === "suspended" || row?.lifecycle === "archived")) {
+          // It is this very project, stopped by its owner. Nothing else has its name.
+          reportOnce(`Project ${work.projectId} in ${work.destination} is ${row.lifecycle}, so it is not started.`);
+          return finish("down");
+        }
         if (placed === "conflict" || (!active && placed === "matched")) {
           reportOnce(`Cannot use project file ${work.destination} for draft ${work.draft}.`);
-          const inactive = placed === "matched" && (row?.lifecycle === "suspended" || row?.lifecycle === "archived");
-          return finish(active || inactive ? "down" : "refused", {
+          return finish(active ? "down" : "refused", {
             step: "checking",
             code: "name_in_use",
             subject: request.name,
@@ -344,7 +353,9 @@ export function additions({
         if (active) {
           if (placed === "absent") {
             // Setup is complete, so there is no failed step to show. Only the file is missing.
-            reportOnce(`Cannot write project file ${work.destination}: its draft ${work.draft} is lost or changed.`);
+            reportOnce(
+              `Cannot write project file ${work.destination}: its draft ${work.draft} is missing, changed or open to others.`,
+            );
             return finish("down");
           }
           if (placed === "created") local.set(paths.request, "placed");
@@ -369,11 +380,6 @@ export function additions({
           return finish("refused", checkFailed);
         }
         if (row.lifecycle !== "provisioning") return finish("refused", checkFailed);
-        if (state.problem) {
-          // The database answered again.
-          const { problem: _answered, ...rest } = state;
-          state = save(entry, rest);
-        }
         if (retried.has(paths.request)) {
           // No problem to show: the request is fine, and the closed queue says that a restart is needed.
           retryAt.set(paths.request, Infinity);
