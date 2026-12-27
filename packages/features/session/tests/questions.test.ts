@@ -469,6 +469,28 @@ test("single-project map keeps both the project-selected and legacy routes", asy
   assert.deepEqual(plain.asked, []);
 });
 
+// Usage names no project. The short address can close while the runner is still sending the report.
+test("the runner's project is selected after the upload", async (t) => {
+  const { host, asked } = stubHost();
+  const projects = new Map<string, HostQuestions>([[scope.projectId, host]]);
+  const server = await serveHostQuestions(() => projects, key);
+  t.after(() => server.close());
+  const status = await new Promise<number | undefined>((resolve, reject) => {
+    const headers = { authorization: `Bearer ${key}`, expect: "100-continue" };
+    const upload = request(`${server.url}/host/v1/used`, { method: "POST", headers }, (reply) =>
+      resolve(reply.resume().statusCode),
+    );
+    upload.on("error", reject);
+    upload.once("continue", () => {
+      projects.set("p-2", host);
+      upload.end(JSON.stringify(used));
+    });
+    upload.flushHeaders();
+  });
+  assert.equal(status, 404);
+  assert.deepEqual(asked, []);
+});
+
 // A question already being answered keeps its project, even when the short address moves to another one.
 test("runner routes follow the current projects without redirecting an outstanding question", async (t) => {
   const first = scope.projectId;

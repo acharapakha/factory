@@ -1,6 +1,6 @@
 import { type HostQuestions, hostStore, serveHostQuestions } from "@acharapakha/factory-features/session/api";
 import { databaseLogin, gateway, openDatabase, optionalPort, StartError } from "./database.ts";
-import { projectReadiness } from "./readiness.ts";
+import type { ProjectReadiness } from "./readiness.ts";
 import { runnerKey } from "./scan.ts";
 
 /**
@@ -10,16 +10,16 @@ import { runnerKey } from "./scan.ts";
  */
 export async function startRunnerAnswers(
   env: NodeJS.ProcessEnv,
+  { configured, served }: ProjectReadiness,
   checked?: HostQuestions["checked"],
-  served = projectReadiness(env).served,
 ) {
   const port = optionalPort(env, "FACTORY_RUNNER_PORT");
   if (port === undefined) return undefined;
   if (!served) throw new StartError("FACTORY_PROJECTS must name at least one project");
-  const projectIds = served();
+  const projectIds = new Set([...configured, ...served()]);
   const key = await runnerKey(env);
   const principal = gateway(env);
-  const { db, close } = await openDatabase(await databaseLogin(env), Math.min(8, Math.max(2, projectIds.length * 2)));
+  const { db, close } = await openDatabase(await databaseLogin(env), 8);
   try {
     for (const projectId of projectIds) {
       if (!(await db.resolveScope(principal, projectId)).ok)

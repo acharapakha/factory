@@ -2,6 +2,7 @@ import { isAbsolute, join } from "node:path";
 import { fsArtifactStore } from "@acharapakha/factory-connectors/artifacts-fs";
 import type { Digest, ProjectId } from "@acharapakha/factory-contracts";
 import type { HostQuestions } from "@acharapakha/factory-features/session/api";
+import type { openRepositories } from "@acharapakha/factory-platform-db";
 import { admissionBindings } from "./admission.ts";
 import { approvalBindings } from "./approvals.ts";
 import type { VisibleProjects } from "./capabilities.ts";
@@ -11,7 +12,7 @@ import { intakeBindings } from "./intake.ts";
 import { logins } from "./logins.ts";
 import { programReach } from "./program-reach.ts";
 import { type OpenTracker, projectSource } from "./project-source.ts";
-import { projectReadiness } from "./readiness.ts";
+import type { ProjectReadiness } from "./readiness.ts";
 import { resultBindings } from "./result.ts";
 import { openChecks } from "./scan.ts";
 import { spendBindings } from "./spend.ts";
@@ -23,6 +24,22 @@ import { workBindings } from "./work.ts";
 
 const servingBuild = "api";
 
+type Database = Pick<ReturnType<typeof openRepositories>, "resolveScope" | "listProjects">;
+
+// An update drains the listed projects. A grant elsewhere must never let a start bypass it.
+export function servedProjects(database: Database, served: () => readonly ProjectId[]): Database {
+  return {
+    async resolveScope(caller, ref, sponsor) {
+      if (!served().some((id) => id === ref)) return { ok: false, error: "not_found" };
+      return database.resolveScope(caller, ref, sponsor);
+    },
+    async listProjects(caller) {
+      const projects = served();
+      return (await database.listProjects(caller)).filter((id) => projects.includes(id));
+    },
+  };
+}
+
 /**
  * The operations on items. Without `PGHOST` there are none. With it the database must work, and the installation must
  * have an owner, or the process stops.
@@ -31,8 +48,8 @@ export async function openItems(
   env: NodeJS.ProcessEnv,
   tracker: OpenTracker,
   { approvalCode, passthrough }: { readonly approvalCode: boolean; readonly passthrough: ProjectId | undefined },
+  { served, ready }: ProjectReadiness,
 ) {
-  const { served, ready } = projectReadiness(env, passthrough);
   if (env.PGHOST === undefined) return undefined;
   const login = await databaseLogin(env);
   const owner = await logins.owner().catch(() => {
@@ -48,17 +65,7 @@ export async function openItems(
     return true;
   };
   const { db: database, close } = await openDatabase(login, 8);
-  // An update drains the listed projects. A grant elsewhere must never let a start bypass it.
-  const db: Pick<typeof database, "resolveScope" | "listProjects"> = {
-    async resolveScope(caller, ref, sponsor) {
-      if (!served().some((id) => id === ref)) return { ok: false, error: "not_found" };
-      return database.resolveScope(caller, ref, sponsor);
-    },
-    async listProjects(caller) {
-      const projects = served();
-      return (await database.listProjects(caller)).filter((id) => projects.includes(id));
-    },
-  };
+  const db = servedProjects(database, served);
   const source = await projectSource(tracker, db, env).catch(async (error: unknown) => {
     await close();
     throw error;
@@ -97,5 +104,5 @@ export async function openItems(
   // Clients choose among these. A project has no stored name, so its ID stands in for one.
   const visibleProjects: VisibleProjects = async (caller) =>
     (await approving.listProjects(caller)).map((projectId) => ({ projectId, name: `project-${projectId}` }));
-  return { bindings, checks, checked, served, visibleProjects, close };
+  return { bindings, checks, checked, visibleProjects, close };
 }

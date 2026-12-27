@@ -157,10 +157,11 @@ export async function serveHostQuestions(
     const presented = /^Bearer (\S+)$/.exec(headers.authorization ?? "")?.[1] ?? "";
     if (!timingSafeEqual(Buffer.from(digestBytes(Buffer.from(presented))), expected)) return reply(401);
     if (request.method !== "POST" || !request.url?.startsWith(HOST_PATH)) return reply(404);
+    if (Number(headers["content-length"]) > MAX_BYTES) return reply(413);
+    const body = await readJson(request);
     const target = route(request.url.slice(HOST_PATH.length));
     if (!target) return reply(404);
-    if (Number(headers["content-length"]) > MAX_BYTES) return reply(413);
-    const answer = ask(target.host, target.question, await readJson(request), target.projectId);
+    const answer = ask(target.host, target.question, body, target.projectId);
     if (!answer) return reply(400);
     const late = Promise.withResolvers<never>();
     const timer = setTimeout(() => late.reject(new Error("The store did not answer in time")), limits.answer);

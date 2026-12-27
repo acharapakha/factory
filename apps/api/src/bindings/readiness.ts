@@ -4,6 +4,7 @@ import { formats, type ProjectId, validateProjectId } from "@acharapakha/factory
 import { StartError } from "./database.ts";
 
 export type ProjectReady = (projectId: ProjectId) => boolean;
+export type ProjectReadiness = ReturnType<typeof projectReadiness>;
 
 export function parseRunnerProjects(raw: string | undefined): readonly ProjectId[] {
   const trimmed = raw?.trim() ?? "";
@@ -65,11 +66,12 @@ export function projectReadiness(env: NodeJS.ProcessEnv, passthrough?: ProjectId
   const { FACTORY_PROJECTS: list, FACTORY_READINESS_FILE: file, FACTORY_BOOT_ID: boot } = env;
   const legacy = file === undefined && boot === undefined;
   // A standalone program login may name its one project through the switch alone.
-  const projects = list !== undefined ? parseRunnerProjects(list) : legacy && passthrough ? [passthrough] : [];
+  const projects = list !== undefined ? parseRunnerProjects(list) : passthrough ? [passthrough] : [];
   if (passthrough && (projects.length !== 1 || projects[0] !== passthrough))
     throw new StartError("FACTORY_PASSTHROUGH needs exactly its own project in FACTORY_PROJECTS");
   if (legacy) {
     return {
+      configured: projects,
       served: projects.length ? () => projects : undefined,
       ready: (id: ProjectId) => projects.length === 1 && projects[0] === id,
     };
@@ -86,6 +88,7 @@ export function projectReadiness(env: NodeJS.ProcessEnv, passthrough?: ProjectId
     }
   };
   return {
+    configured: projects,
     served: () => current().served,
     ready: (id: ProjectId) => current().ready.includes(id),
   };
