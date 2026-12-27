@@ -119,6 +119,10 @@ function checkInit(init: Init, plan: SessionPlan, program: Program): void {
   must(sameNames(plan.tools, init.tools), "adapter_incompatible", "tool_list_mismatch");
 }
 
+/** The provider turned the request down, so it did no work for it. */
+const turnedDown = ({ failed, loggedOut, rateLimited, status }: Result) =>
+  failed && (loggedOut || status === 401 || status === 403 || status === 429 || (status === undefined && rateLimited));
+
 /** How the turn ended by what the program said. Only a plain success with a normal stop completes it. */
 function verdict(result: Result, rejected: readonly ActiveLimit[]): Ended {
   if (result.loggedOut) return failure("auth", "login_missing");
@@ -147,9 +151,18 @@ async function* readTurn(
   const unnamed: RateLimit[] = [];
   let quotaIgnored = false;
   let result: Result | undefined;
+  /** A line that the model may have worked for, or another try. What it used can be missing in the result. */
+  let worked = false;
+  let refusals = 0;
   for await (const line of readLines(reading.running.output)) {
-    for (const frame of readFrames(line, plan.native.id)) {
+    const frames = readFrames(line, plan.native.id);
+    if (frames.length === 0) worked = true;
+    for (const frame of frames) {
       if (reading.state === "stopping") continue;
+      if (frame.kind === "provider_error") {
+        if (!frame.alone || ++refusals > 1) worked = true;
+        continue;
+      }
       if (frame.kind === "quota_ignored" || frame.kind === "rate_limit") {
         if (frame.kind === "quota_ignored" || frame.reset.kind === "invalid" || frame.remaining.kind === "invalid") {
           if (!quotaIgnored) console.warn("claude_quota_ignored");
@@ -173,10 +186,12 @@ async function* readTurn(
       reading.expectOpen();
       switch (frame.kind) {
         case "text":
+          worked = true;
           if (frame.text !== "") yield { type: "assistant.text", text: frame.text };
           break;
         case "call":
           if (seen.has(frame.id)) throw new OutputProblem("adapter_incompatible", "call_repeated");
+          worked = true;
           seen.add(frame.id);
           open.set(frame.id, frame.tool);
           if (!plan.tools.includes(frame.tool)) foreign.set(frame.id, frame.tool);
@@ -197,8 +212,8 @@ async function* readTurn(
         case "result":
           result = frame;
           reading.finished();
-          // A turn that failed before the provider counted reports zeros, which are no measurement.
-          if (!frame.failed || Object.values(frame.usage).some(Boolean))
+          // After a failure zeros are no measurement, unless the provider refused before the model did anything.
+          if (!frame.failed || Object.values(frame.usage).some(Boolean) || (turnedDown(frame) && !worked))
             yield { type: "usage", ...frame.usage, quality: "exact" };
           break;
       }

@@ -43,6 +43,8 @@ export async function execute(
   signal: AbortSignal,
   usage: ReturnType<typeof attemptUsage>,
   observe: ReturnType<typeof observations> | undefined,
+  /** Told once it is certain that the turn ended without sending anything. */
+  unsent: () => void,
 ) {
   const { receipt, content, tools, resources, output } = p;
   const { runtime, sessions, profile, providerAccountRef } = p.check;
@@ -174,6 +176,8 @@ export async function execute(
     usage.publish();
     signal.removeEventListener("abort", stop);
     await stopping;
+    // Only now: until a stop has ended, a preparation could still go on to the start.
+    if (handle.unsent?.()) unsent();
     resources.local.closeProgram = () => handle.close();
     await resources.closeProgram();
     await resources.step("run_folder_failed", () => rm(runDir, { force: true, recursive: true }));
