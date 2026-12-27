@@ -471,8 +471,7 @@ export async function projectCommand(
   outside: Partial<Outside & Discovery> = {},
 ): Promise<string> {
   const [verb, file] = args;
-  if (verb === "control" && file && args.length === 3 && validateDigest(args[2]))
-    return controlProject(file, args[2], env);
+  if (verb === "control" && file && args.length === 2) return controlProject(file, env);
   if (verb === "find") return findProject(args.slice(1), env, readProjectFile, outside);
   if (verb === "settings") return (file === "add" ? addPath : projectSettings)(args.slice(1), env);
   if ((verb === "inventory" || verb === "idle") && args.length === 1) return projectOperator(verb, env);

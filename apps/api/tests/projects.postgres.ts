@@ -1172,8 +1172,6 @@ test("a stop overtakes a tracker read, refuses a ticket that started first, and 
       import { ownerLogin } from "./src/bindings/project-operator.ts";
       import { projectReadiness } from "./src/bindings/readiness.ts";
       import { projectCommand } from "./src/bindings/projects.ts";
-      import { readProjectSetup, openRepositories } from "@acharapakha/factory-platform-db";
-      import { databaseLogin } from "./src/bindings/database.ts";
       const env = process.env;
       const [variant, commandId, cancel] = process.argv.slice(1);
       const projectId = env.FACTORY_PROJECTS;
@@ -1181,9 +1179,7 @@ test("a stop overtakes a tracker read, refuses a ticket that started first, and 
       const items = await openItems(env, () => { throw new Error("no tracker"); }, { approvalCode: true }, projectReadiness(env));
       const call = (name, body) => new Map(items.bindings).get(name)(owner, body, { projectId });
       const row = async () => (await call("ListInstanceProjects")).projects[0];
-      const db = openRepositories({ ...await databaseLogin(env), ready: { open: true }, max: 1 });
       try {
-        const { digest } = await readProjectSetup((await db.resolveScope(owner, projectId)).value);
         const { revision: expectedRevision } = await row();
         assert.ok(expectedRevision);
         const send = () => call("ControlProjectLifecycle", { commandId, expectedRevision,
@@ -1191,7 +1187,7 @@ test("a stop overtakes a tracker read, refuses a ticket that started first, and 
         const pending = send();
         const file = env.FACTORY_PROJECT_REQUESTS + "/" + projectId + ".control.json";
         while (!existsSync(file)) await pause(10);
-        await projectCommand(["control", file, digest], { ...env, FACTORY_SECRETS_ROOT: env.OPERATOR_ROOT });
+        await projectCommand(["control", file], { ...env, FACTORY_SECRETS_ROOT: env.OPERATOR_ROOT });
         // The launcher still starts or ends the programs. The answer doesn't wait for that.
         const answered = performance.now();
         const receipt = await pending;
@@ -1208,7 +1204,6 @@ test("a stop overtakes a tracker read, refuses a ticket that started first, and 
         console.log(JSON.stringify({ receipt, state: (await row()).state }));
       } finally {
         await items.close();
-        await db.close();
       }
     `;
     return JSON.parse(
@@ -1222,7 +1217,10 @@ test("a stop overtakes a tracker read, refuses a ticket that started first, and 
   };
   assert.partialDeepStrictEqual(control("suspend", "pause"), { state: "paused", receipt: { disposition: "applied" } });
   assert.equal((await finish())[0].decline?.code, "unroutable");
+  // The owner may change the file while the project is stopped. Setup takes it after the start, as for any project.
+  writeFileSync(file, readFileSync(file, "utf8").replace("effort: high", "effort: medium"));
   assert.equal(control("resume", "back").receipt.disposition, "applied");
+  assert.match(await run(), /is active/);
   const started = await pauseStart(t, login.value, projectId);
   assert.equal((await started())[1].disposition, "applied");
   assert.partialDeepStrictEqual(control("suspend", "busy"), {

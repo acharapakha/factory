@@ -5,7 +5,7 @@ import { type Env, openProjectDatabase, ownerLogin, SetupProblem } from "./proje
 import { readControl } from "./project-requests.ts";
 
 /** Only the launcher's operator has the directory login. The requesting device supplies the receipt channel. */
-export async function controlProject(file: string, setupDigest: string, env: Env) {
+export async function controlProject(file: string, env: Env) {
   const input = readControl(file);
   const owner = await ownerLogin(env);
   if (
@@ -30,7 +30,6 @@ export async function controlProject(file: string, setupDigest: string, env: Env
     context,
     { ...request, payload, preconditions: { expectedRevision } },
     lifecycleChange(projectId, variant),
-    setupDigest,
   );
   return result.disposition;
 }

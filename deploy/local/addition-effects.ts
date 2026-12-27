@@ -105,8 +105,6 @@ export function additionEffects({
   say: (line: string) => void;
 }): AdditionEffects {
   const read_ = new Map<string, LocalProject>();
-  /** Commands whose program has run, so the stored state may have changed. A second look only follows that state. */
-  const sent = new Set<string>();
 
   /** Every program that gets the owner's login passes here, and none may be of another build. */
   async function sameBuild() {
@@ -158,8 +156,7 @@ export function additionEffects({
 
   async function saveProjects(projectId?: string) {
     const known = added.known();
-    const running = added.active().filter((p) => !added.needsSetup(p.projectId));
-    const served = new Set<string>(running.map((p) => p.projectId));
+    const served = new Set<string>(added.active().map((p) => p.projectId));
     // A project that this start knew and doesn't serve had no successful setup.
     if (projectId && !known.some((p) => p.projectId === projectId)) served.add(projectId);
     try {
@@ -179,12 +176,12 @@ export function additionEffects({
   }
 
   const effects: AdditionEffects = {
-    async control(input, file, signal) {
+    async control(input, file, signal, again) {
       const { projectId } = input;
       const project = added.served().find((p) => p.projectId === projectId);
       if (!project || input.bootId !== added.bootId || signal.aborted) return;
       // The operator must finish before the launcher touches the pair. Even a failed child may have committed.
-      if (!sent.has(input.commandId)) {
+      if (!again) {
         try {
           if (input.variant === "resume") added.checkResume(project);
           await sameBuild();
@@ -192,7 +189,6 @@ export function additionEffects({
           say(`Check the project files and restart the factory before changing project ${projectId}.`);
           return;
         }
-        sent.add(input.commandId);
         const job = jobs.control(project, file, added.bootId);
         await programs.start(`control-${projectId}`, [rehearse(job)]);
         if (signal.aborted) return;

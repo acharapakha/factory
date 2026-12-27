@@ -44,7 +44,8 @@ type Inventory = {
 export class FactoryChanged extends Error {}
 
 export type AdditionEffects = {
-  control?(input: Control, file: string, signal: AbortSignal): Promise<void>;
+  /** `again` after a failure: the command may be stored already, so only follow what is. */
+  control?(input: Control, file: string, signal: AbortSignal, again: boolean): Promise<void>;
   /** Write a durable private draft on success. A rejected promise means the child failed. */
   find(
     work: Work,
@@ -432,7 +433,7 @@ export function additions({
         if (!input || input.instanceId !== instanceId) continue;
         busy = true;
         try {
-          await effects.control(input, file, signal);
+          await effects.control(input, file, signal, retryAt.has(file));
           rmSync(file);
           retryAt.delete(file);
         } catch (error) {

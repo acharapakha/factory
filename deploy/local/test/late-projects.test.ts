@@ -57,6 +57,7 @@ const api = `${helpers}
   const rows = () => JSON.parse(readFileSync("rows", "utf8"));
   const store = (row) => writeFileSync("rows", JSON.stringify([...rows().filter((r) => r.projectId !== row.projectId), row]));
   if (command === "login") console.log(verb === "list" ? "[]" : "token");
+  else if (verb === "inventory" && existsSync("stopping") && once("no-inventory")) process.exit(1);
   else if (verb === "inventory") {
     console.log(JSON.stringify({ projects: rows() }));
     const readiness = env.HOME + "/.factory/readiness.json";
@@ -79,6 +80,8 @@ const api = `${helpers}
     const { variant, projectId, bootId } = JSON.parse(readFileSync(request));
     if (env.FACTORY_BOOT_ID !== bootId || env.FACTORY_PROJECTS !== projectId || !env.FACTORY_TOKEN) process.exit(1);
     store({ ...rows().find((r) => r.projectId === projectId), lifecycle: variant === "suspend" ? "suspended" : "active" });
+    writeFileSync("stopping", "");
+    if (once("fill-disk")) writeFileSync("disk-full", "");
     if (once("lost-answer")) process.exit(1);
     if (once("new-checkout")) writeFileSync("head", "b".repeat(40));
   } else if (verb === "abandon") {
@@ -137,10 +140,17 @@ const conditions = `
   import { syncBuiltinESMExports } from "node:module";
   const { setTimeout } = globalThis;
   globalThis.setTimeout = (run, ms, ...args) => setTimeout(run, ms === 30_000 ? 500 : ms, ...args);
-  const { writeFileSync } = fs;
+  const { now } = Date;
+  Date.now = () => now() + (fs.existsSync("a-minute-later") ? 60_000 : 0);
+  const { writeFileSync, openSync } = fs;
+  fs.openSync = (file, ...args) => {
+    if (fs.existsSync("disk-broken") && String(file).endsWith("readiness.json")) throw new Error("Read-only disk");
+    return openSync(file, ...args);
+  };
   // The name of a new file still fits on a full disk. Its text doesn't.
   fs.writeFileSync = (file, text, ...args) => {
-    const full = fs.existsSync("disk-full") && !fs.existsSync(file);
+    const broken = fs.existsSync("disk-broken") && String(file).includes("readiness.json");
+    const full = broken || (fs.existsSync("disk-full") && !fs.existsSync(file));
     writeFileSync(file, full ? "" : text, ...args);
     if (full) throw new Error("No space left");
   };
@@ -426,6 +436,48 @@ suite("projects that are asked for later", { concurrency: 4 }, () => {
     const refused = await launch();
     assert.match(refused.text(), /Set passthrough: false/);
     assert.deepEqual(lines("started"), []);
+  });
+
+  // Why: the first look at what was stored can fail too. By the second one the checkout may be another.
+  test("a stop that is looked at again only follows what was stored", async (t) => {
+    const { launch, readiness, put, control } = await factory(t);
+    const up = await launch();
+    put("no-inventory", "");
+    void control(PROJECT, "suspend", up.text).catch(() => {});
+    await until(() => up.text().includes("Will check again"), up.text);
+    put("head", "b".repeat(40));
+    put("a-minute-later", "");
+    await until(() => JSON.stringify(readiness().additions).includes("restart_needed"), up.text);
+    await up.stop();
+  });
+
+  // Why: its programs run by then. Without the second try nobody could start a ticket before the next full start.
+  test("a started project becomes ready once its readiness can be written again", async (t) => {
+    const { launch, readiness, lines, put, remove, control } = await factory(t);
+    const up = await launch();
+    await control(PROJECT, "suspend", up.text);
+    put("disk-broken", "");
+    const started = control(PROJECT, "resume", up.text);
+    await until(() => up.text().includes("Will check again"), up.text);
+    assert.deepEqual(readiness().ready, []);
+    remove("disk-broken");
+    put("a-minute-later", "");
+    await started;
+    assert.deepEqual(readiness().ready, [PROJECT], up.text());
+    assert.equal(lines("started").length, 4);
+    await up.stop();
+  });
+
+  // Why: once the stop is stored, the API may not go on calling the project ready.
+  test("a stop is carried out although the disk is full by then", async (t) => {
+    const { launch, readiness, lines, put, remove, control } = await factory(t);
+    const up = await launch();
+    put("fill-disk", "");
+    await control(PROJECT, "suspend", up.text);
+    assert.deepEqual([readiness().served, readiness().ready], [[PROJECT], []], up.text());
+    for (const program of lines("started")) assert.throws(() => running([program]), /ESRCH/);
+    remove("disk-full");
+    await up.stop();
   });
 
   // Why: a resume starts what the record names. A project whose setup failed was not checked with this build.

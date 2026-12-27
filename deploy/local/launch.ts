@@ -305,7 +305,7 @@ export function launch(
       idle.delete(id);
       paused.delete(id);
     },
-    active: () => added.served().filter((p) => !idle.has(p.projectId)),
+    active: () => added.served().filter((p) => !idle.has(p.projectId) && !added.needsSetup(p.projectId)),
     checkResume(project: LocalProject) {
       project.checkFile();
       compatible(added.served());

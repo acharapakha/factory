@@ -169,7 +169,6 @@ export function openDirectory(options: Options) {
         payload: { variant: "suspend" | "resume" };
       },
       next: (from: "active" | "suspended") => "active" | "suspended" | undefined,
-      setupDigest: string,
     ) {
       const { projectId } = ctx;
       const { owner, client } = repository(ctx);
@@ -189,10 +188,7 @@ export function openDirectory(options: Options) {
         const from = row.tag;
         await run(lockStarts, projectId);
         return disposeWithin({ query: run }, ctx, input, async () => {
-          if (
-            input.preconditions.expectedRevision !== String(row.version) ||
-            (input.payload.variant === "resume" && (await run(sql.storedSetup))[0]?.digest !== setupDigest)
-          )
+          if (input.preconditions.expectedRevision !== String(row.version))
             return { variant: "declined", decline: { code: "stale_revision", recovery: { variant: "none" } } };
           const to = next(from);
           if (to === from || to !== (input.payload.variant === "resume" ? "active" : "suspended"))
