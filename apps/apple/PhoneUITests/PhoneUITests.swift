@@ -4,7 +4,7 @@ nonisolated final class PhoneUITests: XCTestCase {
   @MainActor private func launch(_ arguments: String...) -> XCUIApplication {
     continueAfterFailure = false
     let app = XCUIApplication()
-    app.launchArguments = ["-recordPhone"] + arguments
+    app.launchArguments = (arguments.contains("-scenario") ? [] : ["-recordPhone"]) + arguments
     app.launch()
     return app
   }
@@ -32,24 +32,34 @@ nonisolated final class PhoneUITests: XCTestCase {
       .matching(NSPredicate(format: "label CONTAINS 'method: squash'")).firstMatch
     XCTAssertTrue(merge.exists)
     code.tap()
-    code.typeText("652931")
+    code.typeText("6529317")
+    // Why: the keyboard covered the button, and a seventh digit went out with the code.
     let confirm = app.buttons["Confirm approval"]
+    XCTAssertEqual((code.value as? String)?.count, 6)
+    XCTAssertTrue(confirm.isHittable && confirm.isEnabled)
+    XCTAssertLessThanOrEqual(confirm.frame.maxY, app.keyboards.firstMatch.frame.minY)
     leaveAndReturn(app)
-    XCTAssertTrue(app.staticTexts["Checking again…"].waitForExistence(timeout: 10))
-    XCTAssertFalse(confirm.isEnabled)
+    // The connection is gone. The sheet says so instead of checking without an end.
+    let problem = app.staticTexts.matching(NSPredicate(format: "label ENDSWITH 'Nothing was sent.'")).firstMatch
+    XCTAssertTrue(problem.waitForExistence(timeout: 10))
+    XCTAssertFalse(confirm.exists)
     leaveAndReturn(app)
     XCTAssertTrue(confirm.wait(for: \.isEnabled, toEqual: true, timeout: 10))
     tap(confirm)
-    let result = app.staticTexts["Decision recorded. Tap OK above to continue."]
+    let result = app.buttons["Take back…"]
     XCTAssertTrue(result.waitForExistence(timeout: 10))
     XCTAssertTrue(result.isHittable)
-    let menu = app.buttons["Requests and results"]
+    let menu = app.buttons["Sent requests and results"]
     XCTAssertFalse(menu.exists)
-    tap(app.buttons["Back to list"])
+    XCTAssertTrue(confirm.waitForNonExistence(timeout: 10))
+    tap(app.buttons["BackButton"])
     tap(menu)
     let entry = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Approve request approval-41' AND label CONTAINS 'second factor'")).firstMatch
     tap(entry)
-    tap(app.buttons["Open work item"])
+    // The result at the bottom may cover the middle of this large button.
+    let work = app.buttons["Open work item"]
+    XCTAssertTrue(work.waitForExistence(timeout: 10))
+    work.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.1)).tap()
     tap(menu)
     tap(entry)
     XCTAssertTrue(result.waitForExistence(timeout: 10))
@@ -57,7 +67,6 @@ nonisolated final class PhoneUITests: XCTestCase {
 
   @MainActor func testChangedRequestClosesTheSheetAndLeavesTheExplanation() {
     let app = launch()
-    XCTAssertTrue(app.buttons["Find"].waitForExistence(timeout: 10))
     tap(app.buttons["Go to decision"])
     tap(app.buttons["Reject and end item…"])
     XCTAssertTrue(app.buttons["Go back"].waitForExistence(timeout: 10))
@@ -72,6 +81,28 @@ nonisolated final class PhoneUITests: XCTestCase {
     XCTAssertTrue(alert.staticTexts["The request has changed. Read it again. Nothing was sent."].exists)
     tap(alert.buttons["OK"])
     XCTAssertFalse(reason.exists)
+  }
+
+  /// Why: the refusal stood at the top of the page while the owner was at its end, so it looked as if nothing had happened.
+  @MainActor func testRefusedCodeIsInSightWithoutScrolling() {
+    let app = launch("-scenario", "code", "-open", "approval:approval-41")
+    tap(app.buttons["Read the change"])
+    XCTAssertTrue(app.buttons["Find"].waitForExistence(timeout: 10))
+    tap(app.buttons["Back to request"])
+    tap(app.buttons["Approve…"])
+    let confirm = app.buttons["Confirm approval"]
+    XCTAssertTrue(confirm.waitForExistence(timeout: 10))
+    XCTAssertFalse(confirm.isEnabled)
+    let code = app.secureTextFields.firstMatch
+    for _ in 0..<6 where !(code.exists && code.isHittable) { app.swipeUp() }
+    tap(code)
+    code.typeText("111111")
+    tap(confirm)
+    let ok = app.buttons["OK"]
+    XCTAssertTrue(ok.waitForExistence(timeout: 10))
+    XCTAssertTrue(ok.isHittable)
+    let refusal = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'The code was refused'")).firstMatch
+    XCTAssertTrue(refusal.exists && refusal.isHittable)
   }
 
   @MainActor func testBoardOpensATicketWithoutShowingTrackerCodes() {

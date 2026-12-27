@@ -20,7 +20,6 @@ struct ItemDetailScreen: View {
     PhoneScroll {
       StaleBanner(state: board.state, isAsking: board.isAsking) { await board.refresh() }
       if board.state.isFresh { StaleBanner(state: detail.state, isAsking: detail.isAsking) { await detail.refresh() } }
-      CommandStatusBanner(controller: command)
       if let item = board.state.value?.item(itemID) { itemBody(item) }
       else if case .failed(let problem) = board.state {
         FactoryEmptyState(title: "Could not load item", message: problem.text, tone: .danger) {
@@ -29,6 +28,7 @@ struct ItemDetailScreen: View {
       } else if case .loading = board.state { LoadingCard("Loading item…") }
       else { FactoryEmptyState(title: "Item not found", message: "This item is no longer on the board.", tone: .neutral) }
     }
+    .safeAreaInset(edge: .bottom, spacing: 0) { CommandDock(controller: command) }
     .refreshable { async let b: Void = board.refresh(); async let d: Void = detail.refresh(); _ = await (b, d) }
     .navigationTitle(board.state.value?.item(itemID)?.ticket.rawValue ?? itemID.rawValue)
     .navigationBarTitleDisplayMode(.inline).toolbarVisibility(.hidden, for: .tabBar)
@@ -50,7 +50,7 @@ struct ItemDetailScreen: View {
       ForEach(item.approvals) { approval in
         let tone: FactoryTone = approval.critical.isCriticalOrUnknown ? .danger : .attention
         NavigationLink(value: PhoneRoute.approval(approval.id)) {
-          FactoryCard(tone: tone, padding: FactorySpacing.lg) {
+          FactoryCard(tone: tone, toneLabel: "", padding: FactorySpacing.lg) {
             FactoryStateChip(approval.critical.chipTitle ?? "Approval waiting", tone: tone, showsIndicator: false)
             Text(verbatim: approval.title).factoryFont(.bodyStrong).foregroundStyle(theme.heading)
             Text("Asked at \(Clock.short(approval.askedAt)) · Tap to read before deciding").factoryFont(.detail).foregroundStyle(theme.link)
@@ -59,13 +59,15 @@ struct ItemDetailScreen: View {
       }
     }
 
-    FactoryCard(tone: status.attention.tone == .danger ? .danger : nil) {
+    FactoryCard(tone: status.attention.tone == .danger ? .danger : nil, toneLabel: "") {
       Text(status.now).factoryFont(.bodyStrong).foregroundStyle(theme.heading).fixedSize(horizontal: false, vertical: true)
       Text("Next: \(status.next)").factoryFont(.detail).foregroundStyle(theme.text).fixedSize(horizontal: false, vertical: true)
       if let command = status.recoveryCommand {
         Text(verbatim: command).factoryFont(.codeSmall).foregroundStyle(theme.textStrong).textSelection(.enabled)
       }
     }
+
+    itemActions(item, status: status)
 
     SectionHeading(title: "History")
     FactoryCard {
@@ -93,8 +95,6 @@ struct ItemDetailScreen: View {
 
     ReviewSection(detail: detail, expectedChange: nil, showsStaleBanner: !board.state.isFresh)
     if let value = detail.state.value { usageSection(value.usage) }
-
-    itemActions(item, status: status)
   }
 
   @ViewBuilder
@@ -108,15 +108,15 @@ struct ItemDetailScreen: View {
   private func itemActions(_ item: WorkItem, status: ItemStatus) -> some View {
     let offers = desk.offers(.item(itemID))
     if !item.status.offers.isEmpty {
-      SectionHeading(title: "Actions")
+      SectionHeading(title: "What you can do")
       if !command.isAvailable || (!command.offers(.resume) && !command.offers(.cancel)) {
         Text("This action is not offered from here. Use the terminal.").factoryFont(.detail).foregroundStyle(theme.textSecondary)
       } else if status.offers.isEmpty {
         Text("Refresh first before taking action on old data.").factoryFont(.detail).foregroundStyle(theme.text(.attention))
       } else if command.problem != nil || command.state.isUnsettled {
-        Text("Wait for the current request above to be resolved first.").factoryFont(.detail).foregroundStyle(theme.textSecondary)
+        Text("What you sent last is not settled yet. It stands below.").factoryFont(.detail).foregroundStyle(theme.textSecondary)
       } else if command.state != .ready {
-        Text("Dismiss the notice above with OK before taking another action.").factoryFont(.detail).foregroundStyle(theme.textSecondary)
+        Text("First read the result below and tap OK.").factoryFont(.detail).foregroundStyle(theme.textSecondary)
       } else {
         if offers.contains(.resume) {
           Button("Let stopped run go on…") {
@@ -129,7 +129,6 @@ struct ItemDetailScreen: View {
           }.buttonStyle(PhoneButtonStyle(.danger))
         }
       }
-      Color.clear.frame(height: 1).id("actions")
     }
   }
 
@@ -139,13 +138,13 @@ struct ItemDetailScreen: View {
     if let usage {
       FactoryCard {
         FactoryKeyValueRow("Agent time", value: usage.agentTime.map { Clock.span(minutes: Int($0.components.seconds / 60)) } ?? "None counted")
-        FactoryKeyValueRow("Turns", value: "\(usage.turns)", monospacedValue: true)
+        FactoryKeyValueRow("Turns", value: usage.turns.formatted(), monospacedValue: true)
         if let tokens = usage.tokens {
-          FactoryKeyValueRow("New input", value: tokens.newInput.map { "\($0)" } ?? "Unknown", monospacedValue: true)
-          FactoryKeyValueRow("Cached input", value: tokens.cachedInput.map { "\($0)" } ?? "Unknown", monospacedValue: true)
-          FactoryKeyValueRow("Output", value: "\(tokens.output)", monospacedValue: true)
+          FactoryKeyValueRow("New input", value: tokens.newInput.map { $0.formatted() } ?? "Unknown", monospacedValue: true)
+          FactoryKeyValueRow("Cached input", value: tokens.cachedInput.map { $0.formatted() } ?? "Unknown", monospacedValue: true)
+          FactoryKeyValueRow("Output", value: tokens.output.formatted(), monospacedValue: true)
         } else { FactoryKeyValueRow("Tokens", value: "None counted") }
-        Text(usage.turnsWithoutTokens > 0 ? "\(usage.turnsWithoutTokens) turn(s) missing token counts. Cost is not recorded." : "Cost is not recorded.").factoryFont(.caption).foregroundStyle(theme.textSecondary)
+        Text(usage.turnsWithoutTokens > 0 ? "\(usage.turnsWithoutTokens == 1 ? "1 turn has" : "\(usage.turnsWithoutTokens.formatted()) turns have") no token count. Cost is not recorded." : "Cost is not recorded.").factoryFont(.caption).foregroundStyle(theme.textSecondary)
       }
     } else { Text("Usage could not be read.").factoryFont(.detail).foregroundStyle(theme.textSecondary) }
   }
@@ -185,21 +184,21 @@ struct ReviewSection: View {
         switch review {
         case .none: Text("No review by a second agent is recorded.").factoryFont(.detail).foregroundStyle(theme.textSecondary)
         case .underWay(let s):
-          FactoryCard(tone: .info) {
+          FactoryCard(tone: .info, toneLabel: "") {
             FactoryStateChip("Under way", tone: .info, showsIndicator: false)
-            FactoryKeyValueRow("Commit", value: s.commit, monospacedValue: true)
+            FactoryKeyValueRow("Commit", value: String(s.commit.prefix(12)), monospacedValue: true)
           }
         case .unanswered(let s):
-          FactoryBanner(tone: .attention, title: "No valid answer", message: "The review of commit \(s.commit) ended without a usable answer.")
+          FactoryBanner(tone: .attention, title: "No valid answer", message: "The review of commit \(s.commit.prefix(12)) ended without a usable answer.")
         case .answered(let s, let answer):
           let badge = ReviewVerdictBadge.make(verdict: answer.verdict, detailState: detail.state)
           if let expectedChange, !review.isAbout(expectedChange) {
             FactoryBanner(tone: .attention, title: "Review is of an earlier change", message: "The review read an earlier change, not the one in this request.")
           }
           let cardTone: FactoryTone? = badge.tone == .attention ? .attention : nil
-          FactoryCard(tone: cardTone) {
+          FactoryCard(tone: cardTone, toneLabel: "") {
             FactoryStateChip(badge.text, tone: badge.tone, showsIndicator: cardTone == nil)
-            QuoteBlock(text: answer.summary, source: "In its own words · commit \(s.commit)")
+            QuoteBlock(text: answer.summary, source: "In its own words · commit \(s.commit.prefix(12))")
             ForEach(Array(answer.reasons.enumerated()), id: \.offset) { _, r in
               QuoteBlock(text: r.text, source: r.paths.isEmpty ? nil : "In \(r.paths.joined(separator: ", "))")
             }

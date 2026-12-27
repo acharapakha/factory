@@ -73,27 +73,37 @@ struct CommandBannerModel: Equatable {
     case .done(let c):
       .init(tone: .success, title: "Done", message: "\(c.action.text). \(CommandAnswer.done.text)", canAcknowledge: true)
     case .refused(let c, let r):
-      .init(tone: .danger, title: "Not done", message: "\(c.action.text). \(r.text)", canAcknowledge: true)
+      .init(tone: .danger, title: "Not done", message: "\(r.text) (\(c.action.text).)", canAcknowledge: true)
     }
   }
 }
 
-/// Full-width command notice with action buttons standing below it. Ended commands stay until OK.
-struct CommandStatusBanner: View {
+/// What became of a command, at the bottom of its page: there it is in sight wherever the page is scrolled to. It stays
+/// until OK.
+struct CommandDock: View {
   let controller: CommandController
+  /// For an approval that can still be taken back. Whoever does that has read how it ended.
+  var takeBack: (() -> Void)?
   @Environment(FactoryDesk.self) private var desk
 
   var body: some View {
-    if let m = CommandBannerModel.from(controller.state, problem: controller.problem) {
-      VStack(alignment: .leading, spacing: FactorySpacing.sm) {
-        FactoryBanner(tone: m.tone, title: m.title, message: m.message)
-        if m.isBusy { HStack(spacing: FactorySpacing.sm) { ProgressView(); Text("Checking with the factory…").factoryFont(.detail) } }
-        if m.canAsk { Button("Ask again") { Task { await controller.ask() } }.buttonStyle(PhoneButtonStyle(.secondary)) }
-        if m.canStopAsking, let subject = controller.state.command?.action.subject {
-          Button("Stop asking…") { desk.confirm(.giveUp, about: subject) }.buttonStyle(PhoneButtonStyle(.secondary))
+    let model = CommandBannerModel.from(controller.state, problem: controller.problem)
+    VStack(spacing: 0) {
+      if let m = model {
+        PhoneDock(title: m.title, note: m.message, tone: m.tone, isBusy: m.isBusy) {
+          if m.canAsk { Button("Ask again") { Task { await controller.ask() } }.buttonStyle(PhoneButtonStyle(.secondary)) }
+          if m.canStopAsking, let subject = controller.state.command?.action.subject {
+            Button("Stop asking…") { desk.confirm(.giveUp, about: subject) }.buttonStyle(PhoneButtonStyle(.secondary))
+          }
+          if m.canAcknowledge { Button("OK") { controller.dismiss() }.buttonStyle(PhoneButtonStyle(.secondary)) }
+          if m.canAcknowledge, let takeBack {
+            Button("Take back…") { controller.dismiss(); takeBack() }.buttonStyle(PhoneButtonStyle(.danger))
+          }
         }
-        if m.canAcknowledge { Button("OK") { controller.dismiss() }.buttonStyle(PhoneButtonStyle(.secondary)) }
       }
+    }
+    .onChange(of: model) { _, m in
+      if let m { AccessibilityNotification.Announcement("\(m.title). \(m.message)").post() }
     }
   }
 }
@@ -125,17 +135,26 @@ struct PhoneScroll<Content: View>: View {
     ScrollView {
       VStack(alignment: .leading, spacing: FactorySpacing.lg) { content }
         .padding(FactorySpacing.lg).frame(maxWidth: .infinity, alignment: .leading)
-    }.background(theme.background.ignoresSafeArea())
+    }.scrollDismissesKeyboard(.interactively).background(theme.background.ignoresSafeArea())
   }
 }
 
-struct PhoneSheet<Content: View>: View {
+struct PhoneSheet<Content: View, Bar: View>: View {
   let title: String
   let onClose: () -> Void
   @ViewBuilder let content: Content
+  /// Stands above the keyboard.
+  @ViewBuilder let bar: Bar
   var body: some View {
     NavigationStack {
-      PhoneScroll { content }
+      ScrollViewReader { proxy in
+        PhoneScroll { content }
+          .safeAreaInset(edge: .bottom, spacing: 0) { bar }
+          // The system brings the cursor above the keyboard, but not above the bar.
+          .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in
+            withAnimation { proxy.scrollTo(PhoneField.place, anchor: .bottom) }
+          }
+      }
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Go back", action: onClose) } }
@@ -144,24 +163,28 @@ struct PhoneSheet<Content: View>: View {
 }
 
 struct PhoneField: View {
+  static let place = "field"
   @Environment(\.factoryTheme) private var theme
   let label, prompt: String
   @Binding var text: String
   var isSecure = false
   var body: some View {
+    // The system's own placeholder is too pale to read.
+    let prompt = Text(prompt).foregroundStyle(theme.textSecondary)
     Text(label).factoryFont(.detailStrong).foregroundStyle(theme.heading)
     Group {
       if isSecure {
-        SecureField(prompt, text: $text)
+        SecureField(label, text: $text, prompt: prompt)
           .keyboardType(.numberPad).textContentType(.oneTimeCode)
           .autocorrectionDisabled().textInputAutocapitalization(.never)
       } else {
-        TextField(prompt, text: $text, axis: .vertical).lineLimit(3...6)
+        TextField(label, text: $text, prompt: prompt, axis: .vertical).lineLimit(3...6)
       }
     }.accessibilityLabel(label)
       .factoryFont(.body).foregroundStyle(theme.textStrong).padding(FactorySpacing.md)
       .background(RoundedRectangle(cornerRadius: FactoryRadius.element, style: .continuous).fill(theme.surfaceAlt))
       .overlay(RoundedRectangle(cornerRadius: FactoryRadius.element, style: .continuous).strokeBorder(theme.borderControl, lineWidth: FactoryMetrics.borderWidth))
+      .id(Self.place)
   }
 }
 
@@ -199,23 +222,49 @@ struct QuoteBlock: View {
   }
 }
 
+/// Stands at the bottom of a page. Words that need more room than it may take scroll, and the buttons stay.
 struct PhoneDock<Actions: View>: View {
   @Environment(\.factoryTheme) private var theme
+  @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+  @Environment(\.verticalSizeClass) private var height
+  var title: String?
   let note: String?
   let tone: FactoryTone
+  var isBusy = false
   @ViewBuilder let actions: Actions
+  @State private var wordsHeight: CGFloat = 0
+
   var body: some View {
-    VStack(alignment: .leading, spacing: FactorySpacing.sm) {
-      if let note {
-        HStack(alignment: .firstTextBaseline, spacing: FactorySpacing.sm) {
-          FactoryToneMark(tone: tone)
-          Text(note).factoryFont(.detailStrong).foregroundStyle(tone == .neutral ? theme.text : theme.text(tone)).fixedSize(horizontal: false, vertical: true)
-        }
+    let isLow = height == .compact
+    let page = isLow ? AnyLayout(HStackLayout(spacing: FactorySpacing.lg)) : AnyLayout(VStackLayout(alignment: .leading, spacing: FactorySpacing.sm))
+    let row = dynamicTypeSize.isAccessibilitySize && !isLow ? AnyLayout(VStackLayout(spacing: FactorySpacing.sm)) : AnyLayout(HStackLayout(spacing: FactorySpacing.sm))
+    page {
+      if title != nil || note != nil {
+        ScrollView { words.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { wordsHeight = $0 } }
+          .scrollBounceBehavior(.basedOnSize)
+          .frame(height: min(wordsHeight, isLow ? 96 : dynamicTypeSize.isAccessibilitySize ? 180 : 240))
       }
-      actions
+      row { actions }
     }.padding(.horizontal, FactorySpacing.lg).padding(.top, FactorySpacing.md).padding(.bottom, FactorySpacing.sm)
-      .frame(maxWidth: .infinity, alignment: .leading).background(theme.surface.ignoresSafeArea(edges: .bottom))
-      .overlay(alignment: .top) { Rectangle().fill(theme.borderEmphasized).frame(height: FactoryMetrics.borderWidth) }
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .background {
+        theme.surface.overlay(alignment: .top) {
+          Rectangle().fill(title == nil ? theme.borderEmphasized : theme.mark(tone)).frame(height: title == nil ? FactoryMetrics.borderWidth : 2)
+        }.ignoresSafeArea(edges: [.bottom, .horizontal])
+      }
+  }
+
+  private var words: some View {
+    HStack(alignment: .firstTextBaseline, spacing: FactorySpacing.sm) {
+      if isBusy { ProgressView().controlSize(.small) } else { FactoryToneMark(tone: tone, size: 11) }
+      VStack(alignment: .leading, spacing: FactorySpacing.xs) {
+        if let title { Text(title).factoryFont(.bodyStrong).foregroundStyle(theme.textStrong) }
+        if let note {
+          Text(verbatim: note).factoryFont(title == nil ? .detailStrong : .detail)
+            .foregroundStyle(title != nil || tone == .neutral ? theme.text : theme.text(tone))
+        }
+      }.fixedSize(horizontal: false, vertical: true)
+    }.frame(maxWidth: .infinity, alignment: .leading)
   }
 }
 
@@ -249,14 +298,16 @@ struct OutstandingMenu: ToolbarContent {
   var body: some ToolbarContent {
     if !subjects.isEmpty {
       ToolbarItem(placement: .topBarTrailing) {
-        Menu("Requests and results", systemImage: "tray.full") {
+        Menu {
           ForEach(subjects, id: \.self) { subject in
             NavigationLink(value: subject) {
               let action = desk.command(subject)?.state.command?.action.text ?? "Check approval"
               Text(verbatim: "\(action) — \(desk.title(of: subject))")
             }
           }
-        }
+        } label: {
+          Label("Sent", systemImage: "paperplane").labelStyle(.titleAndIcon)
+        }.accessibilityLabel("Sent requests and results")
       }
     }
   }

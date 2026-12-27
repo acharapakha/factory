@@ -8,9 +8,14 @@ struct ConfirmationSheet: View {
   let desk: FactoryDesk
   let id: Confirmation.ID
   @State private var words = ""
+  /// The button stands beside the facts and not below them, so somebody could approve without having seen the end.
+  @State private var hasSeenAll = false
 
   static let cancelWarning =
     "Ending this work item stops its remaining work for good. It cannot undo commits, pull requests or merges that were already published."
+  static let codeLength = 6
+  /// What of the entered text can be a code. A tap too many adds nothing, and a pasted code may have a gap.
+  static func code(_ typed: String) -> String { String(typed.filter { $0.isASCII && $0.isNumber }.prefix(codeLength)) }
 
   private func button(_ what: Confirmation.What) -> (title: String, style: PhoneButtonStyle.Kind) {
     switch what {
@@ -23,45 +28,75 @@ struct ConfirmationSheet: View {
     case .giveUp: ("Stop asking", .danger)
     }
   }
+  private func isReady(_ active: Confirmation) -> Bool {
+    active.isComplete(words) && desk.isConfirmationValid && (hasSeenAll || active.what != .command(.approve))
+      && (active.readiness != .ready(needsCode: true) || words.count == Self.codeLength)
+  }
 
   var body: some View {
     if let active = desk.confirmation, active.id == id {
       let action = button(active.what)
       PhoneSheet(title: action.title, onClose: desk.goBack) {
         facts(active)
-        if desk.confirmationStatus == .checking { LoadingCard("Checking again…") }
-        switch active.readiness {
-        case .asking: LoadingCard("Checking how to confirm…")
-        case .failed(let problem):
-          FactoryBanner(tone: .danger, title: "Could not start confirmation", message: problem.textOnce)
-        case .ready(let needsCode):
-          if needsCode {
-            PhoneField(label: "One-time authenticator code", prompt: "6-digit code", text: $words, isSecure: true)
+      } bar: {
+        let status = status(active)
+        PhoneDock(note: status?.text, tone: status?.tone ?? .neutral, isBusy: status?.isBusy ?? false) {
+          if isChecking {
+            Button("Check now") { Task { await checkNow(active) } }.buttonStyle(PhoneButtonStyle(.secondary)).disabled(isAsking(active))
+          } else if case .ready = active.readiness {
+            Button(action.title) {
+              Task { [words] in await desk.carryOut(id, words) }
+            }.buttonStyle(PhoneButtonStyle(action.style)).disabled(!isReady(active))
           }
-          Button(action.title) {
-            Task { [words] in await desk.carryOut(id, words) }
-          }.buttonStyle(PhoneButtonStyle(action.style)).disabled(!active.isComplete(words) || !desk.isConfirmationValid)
         }
       }
+      .onChange(of: words) { if active.readiness == .ready(needsCode: true) { words = Self.code(words) } }
     } else {
       // The presentation is still on screen during dismissal, after its facts are gone.
       theme.background.ignoresSafeArea()
     }
   }
 
+  private var isChecking: Bool { desk.confirmationStatus == .checking }
+  private func isAsking(_ active: Confirmation) -> Bool {
+    if case .approval(let id) = active.subject, desk.approval(id)?.card.isAsking == true { return true }
+    if case .ticket = active.subject, desk.queue.isAsking { return true }
+    return desk.board.isAsking
+  }
+  private func checkNow(_ active: Confirmation) async {
+    async let board: Void = desk.board.refresh()
+    if case .approval(let id) = active.subject { await desk.approval(id)?.card.refresh() }
+    if case .ticket = active.subject { await desk.queue.refresh() }
+    await board
+  }
+
+  /// Why the button is not there or does nothing.
+  private func status(_ active: Confirmation) -> (text: String, tone: FactoryTone, isBusy: Bool)? {
+    if case .failed(let problem) = active.readiness {
+      return ("The factory can't be asked how to confirm this. Nothing was sent. \(problem.textOnce)", .danger, false)
+    }
+    if let problem = desk.checkingProblem { return (problem, .attention, false) }
+    if isChecking {
+      return isAsking(active) ? ("Checking again…", .neutral, true) : ("This is old. Nothing was sent.", .attention, false)
+    }
+    if active.readiness == .asking { return ("Checking how to confirm…", .neutral, true) }
+    if active.what == .command(.approve), !hasSeenAll { return ("Read to the end before you approve.", .attention, false) }
+    return nil
+  }
+
   @ViewBuilder private func facts(_ active: Confirmation) -> some View {
     switch active.facts {
     case .sent(let command):
-      Text(verbatim: command.action.text).factoryFont(.h2)
+      heading(command.action.text)
       FactoryBanner(tone: .attention, title: "The factory may have acted already",
         message: "This device will forget the request. Check what happened before trying again.")
     case .ticket(let ticket):
-      Text(verbatim: ticket.title).factoryFont(.h2)
+      heading(ticket.title)
       FactoryKeyValueRow("Ticket", value: ticket.key.rawValue, monospacedValue: true)
       if let project = desk.board.state.value?.project { FactoryKeyValueRow("Project", value: project) }
       Text("The factory accepts this ticket and begins work as soon as a run slot is free.").factoryFont(.body)
     case .item(let item):
-      Text(verbatim: item.ticket.rawValue).factoryFont(.h2)
+      heading(item.ticket.rawValue)
       if let title = item.title { Text(verbatim: title).factoryFont(.bodyStrong) }
       if active.what == .command(.cancel) {
         FactoryBanner(tone: .danger, title: "Cannot be undone", message: Self.cancelWarning)
@@ -70,26 +105,64 @@ struct ConfirmationSheet: View {
         Text("If the agent had not finished this step, it starts again from the beginning and its work so far is lost.").factoryFont(.body)
       }
     case .request(let digest, let lines):
-      Text(verbatim: desk.title(of: active.subject)).factoryFont(.h2)
-      FactoryKeyValueRow("Request digest", value: digest.rawValue, monospacedValue: true)
-      if active.what == .command(.reject) {
+      heading(desk.title(of: active.subject))
+      switch active.what {
+      case .command(.reject):
         FactoryBanner(tone: .danger, title: "Cannot be undone", message: ApprovalPresentation.rejectConsequence)
-      } else if active.what == .command(.withdraw) {
+        PhoneField(label: "Reason (required)", prompt: "Why reject this change?", text: $words)
+      case .command(.withdraw):
         FactoryBanner(tone: .attention, title: "Only before shipping begins", message: ApprovalPresentation.withdrawConsequence)
-      } else {
-        FactoryBanner(tone: .danger, title: "Confirm the exact request", message: "Pushing and merging cannot be undone automatically.")
-      }
-      ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
-        if line.isWarning {
-          FactoryBanner(tone: .attention, title: "Warning", message: line.text)
-        } else {
-          Text(verbatim: line.text).factoryFont(.body).fixedSize(horizontal: false, vertical: true)
-            .accessibilityIdentifier("confirmation-line")
+      default:
+        approvalFacts(lines, canTakeBack: desk.command(active.subject)?.offers(.withdraw) ?? false)
+        if active.readiness == .ready(needsCode: true) {
+          PhoneField(label: "One-time authenticator code", prompt: "6-digit code", text: $words, isSecure: true)
         }
       }
-      if active.what == .command(.reject) {
-        PhoneField(label: "Reason (required)", prompt: "Why reject this change?", text: $words)
+      FactoryKeyValueRow("Request digest", value: digest.rawValue, monospacedValue: true)
+    }
+  }
+  private func heading(_ text: String) -> some View {
+    Text(verbatim: text).factoryFont(.h2).foregroundStyle(theme.heading).fixedSize(horizontal: false, vertical: true)
+  }
+
+  @ViewBuilder private func approvalFacts(_ lines: [ApprovalCard.Line], canTakeBack: Bool) -> some View {
+    WarningsCard(lines: lines.filter(\.isWarning))
+    ForEach(Array(lines.filter { !$0.isWarning }.enumerated()), id: \.offset) { _, line in
+      Text(verbatim: line.text.withShortCommits).factoryFont(.body).fixedSize(horizontal: false, vertical: true)
+        .accessibilityIdentifier("confirmation-line")
+    }
+    Text(ApprovalPresentation.approvalIsFinal(canTakeBack: canTakeBack)).factoryFont(.bodyStrong).foregroundStyle(theme.heading)
+      .fixedSize(horizontal: false, vertical: true)
+      // The end of these words has come into view, or was passed. At the largest text they are taller than the page.
+      .onGeometryChange(for: Bool.self) { proxy in
+        proxy.bounds(of: .scrollView).map { proxy.size.height <= $0.maxY } ?? false
+      } action: { if $0 { hasSeenAll = true } }
+  }
+}
+
+/// All that speaks against a request, in one place.
+struct WarningsCard<More: View>: View {
+  @Environment(\.factoryTheme) private var theme
+  let lines: [ApprovalCard.Line]
+  @ViewBuilder let more: More
+
+  var body: some View {
+    if lines.contains(where: { !$0.text.isEmpty }) {
+      FactoryCard(tone: .danger, padding: FactorySpacing.lg) {
+        Text("Read this first").factoryFont(.h4).foregroundStyle(theme.text(.danger)).accessibilityAddTraits(.isHeader)
+        ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
+          Text(verbatim: line.text).factoryFont(.body).foregroundStyle(theme.textStrong).fixedSize(horizontal: false, vertical: true)
+        }
+        more
       }
     }
   }
+}
+extension WarningsCard where More == EmptyView {
+  init(lines: [ApprovalCard.Line]) { self.init(lines: lines) { EmptyView() } }
+}
+
+extension String {
+  /// For the factory's own lines: twelve digits of a commit tell it apart, and forty break the sentence.
+  var withShortCommits: String { replacing(/\b[0-9a-f]{40}\b/) { $0.output.prefix(12) } }
 }

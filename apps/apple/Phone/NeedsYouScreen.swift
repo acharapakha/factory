@@ -11,7 +11,7 @@ struct NeedsYouSummary: Equatable {
 
   static func from(_ state: ScreenState<Board>) -> NeedsYouSummary? {
     guard let board = state.value else { return nil }
-    let count = board.approvals.count + board.needsYou.count + board.unknown.count
+    let count = board.needsYouCount
     if !board.knowsAllApprovals { return NeedsYouSummary(kind: .inboxUnknown, badgeCount: state.isFresh ? count : 0) }
     if board.nobodyIsNeeded {
       if case .stale(_, let readAt, _) = state { return NeedsYouSummary(kind: .staleAllClear(asOf: readAt), badgeCount: 0) }
@@ -90,7 +90,7 @@ struct NeedsYouScreen: View {
   private func approvalCard(_ approval: ApprovalSummary, board: Board, isLead: Bool) -> some View {
     let tone: FactoryTone = approval.critical.isCriticalOrUnknown ? .danger : .attention
     return NavigationLink(value: PhoneRoute.approval(approval.id)) {
-      FactoryCard(tone: tone, padding: isLead ? FactorySpacing.card : FactorySpacing.lg) {
+      FactoryCard(tone: tone, toneLabel: "", padding: isLead ? FactorySpacing.card : FactorySpacing.lg) {
         CardHeader(chip: approval.critical.chipTitle ?? (isLead ? "Approval waiting" : "Approval"), tone: tone, showsIndicator: false, key: board.item(approval.item)?.ticket.rawValue)
         Text(verbatim: approval.title).factoryFont(isLead ? .h3 : .bodyStrong).foregroundStyle(theme.heading).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
         Text("Waiting since \(Clock.short(approval.askedAt))").factoryFont(.detail).foregroundStyle(theme.textSecondary)
@@ -108,7 +108,7 @@ struct NeedsYouScreen: View {
     let tone = status.attention.tone
     let cardTone: FactoryTone? = (tone == .danger || tone == .attention) ? tone : nil
     return NavigationLink(value: PhoneRoute.item(item.id)) {
-      FactoryCard(tone: cardTone, padding: FactorySpacing.lg) {
+      FactoryCard(tone: cardTone, toneLabel: "", padding: FactorySpacing.lg) {
         CardHeader(chip: status.attention.word, tone: tone, showsIndicator: cardTone == nil, key: item.ticket.rawValue)
         Text(verbatim: item.title ?? "No title").factoryFont(.bodyStrong).foregroundStyle(theme.heading).multilineTextAlignment(.leading)
           .lineLimit(NeedsYouSummary.titleLineLimit(for: dynamicTypeSize)).fixedSize(horizontal: false, vertical: true)

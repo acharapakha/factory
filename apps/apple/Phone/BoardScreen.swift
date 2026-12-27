@@ -13,7 +13,17 @@ struct BoardScreen: View {
   var body: some View {
     let boardState = board.state, queueState = queue.state
     TimelineView(.periodic(from: .now, by: 5)) { time in
-      BoardListView(projection: model.projection, selection: Binding(get: { model.selection }, set: select))
+      Group {
+        if case .failed(let message) = model.projection.phase {
+          PhoneScroll {
+            FactoryEmptyState(title: "No answer", message: message, tone: .danger) {
+              Button("Try again") { Task { await refresh() } }.buttonStyle(PhoneButtonStyle(.primary))
+            }
+          }
+        } else {
+          BoardListView(projection: model.projection, selection: Binding(get: { model.selection }, set: select))
+        }
+      }
         .task(id: BoardModel.key(board: boardState, queue: queueState, now: time.date)) {
           await model.update(board: boardState, queue: queueState, now: time.date)
         }
@@ -21,10 +31,12 @@ struct BoardScreen: View {
     .onChange(of: BoardProjection.accessRefusal(board: boardState, queue: queueState), initial: true) {
       model.clearOnAccessRefusal(board: boardState, queue: queueState)
     }
-    .refreshable { async let q: Void = queue.refresh(); async let b: Void = board.refresh(); _ = await (q, b) }
+    .refreshable { await refresh() }
     .navigationTitle("Board")
     .toolbar { PhoneToolbarControls(appearance: appearance) }
   }
+
+  private func refresh() async { async let q: Void = queue.refresh(); async let b: Void = board.refresh(); _ = await (q, b) }
 
   // A second tap after going back must open the same card again.
   private func select(_ key: TicketKey?) {
@@ -53,12 +65,11 @@ struct TicketDetailView: View {
     PhoneScroll {
       StaleBanner(state: queue.state, isAsking: queue.isAsking) { await queue.refresh() }
       if queue.state.isFresh { StaleBanner(state: board.state, isAsking: board.isAsking) { await board.refresh() } }
-      CommandStatusBanner(controller: command)
 
       if let ticket {
-        FactoryStateChip(
-          startedItem != nil || ticket.isStarted ? "Started" : ticket.isReady ? "Ready" : "Blocked",
-          tone: startedItem != nil || ticket.isStarted ? .active : ticket.isReady ? .success : .attention)
+        let queued = BoardQueueState(ticket, isCurrent: queue.state.isFresh && board.state.isFresh)
+        let isStarted = startedItem != nil || ticket.isStarted
+        FactoryStateChip(isStarted ? "Started" : queued.word, tone: isStarted ? .active : queued.tone)
         Text(verbatim: ticket.title).factoryFont(.h2).foregroundStyle(theme.heading).fixedSize(horizontal: false, vertical: true)
 
         FactoryCard {
@@ -103,6 +114,7 @@ struct TicketDetailView: View {
         FactoryEmptyState(title: "Ticket not listed", message: StartHold.notListed.text, tone: .neutral)
       }
     }
+    .safeAreaInset(edge: .bottom, spacing: 0) { CommandDock(controller: command) }
     .refreshable { async let q: Void = queue.refresh(); async let b: Void = board.refresh(); _ = await (q, b) }
     .navigationTitle(ticketKey.rawValue).navigationBarTitleDisplayMode(.inline).toolbarVisibility(.hidden, for: .tabBar)
     .task(id: phase == .background) { guard phase != .background else { return }; await command.run() }
@@ -113,9 +125,9 @@ struct TicketDetailView: View {
     if !command.offers(.start) {
       Text("Starting tickets is not offered from here. Use the terminal.").factoryFont(.detail).foregroundStyle(theme.textSecondary)
     } else if command.problem != nil || command.state.isUnsettled {
-      Text("Wait for the current request above to be resolved first.").factoryFont(.detail).foregroundStyle(theme.textSecondary)
+      Text("What you sent last is not settled yet. It stands below.").factoryFont(.detail).foregroundStyle(theme.textSecondary)
     } else if command.state != .ready {
-      Text("Dismiss the notice above with OK before trying again.").factoryFont(.detail).foregroundStyle(theme.textSecondary)
+      Text("First read the result below and tap OK.").factoryFont(.detail).foregroundStyle(theme.textSecondary)
     } else if let hold = desk.startHold(of: ticketKey) {
       Text(hold.text).factoryFont(.detail).foregroundStyle(theme.text(.attention))
     }

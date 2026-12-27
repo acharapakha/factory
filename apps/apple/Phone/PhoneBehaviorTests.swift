@@ -392,10 +392,8 @@
           for line in would where !line.hasPrefix("Do these") {
             try expect(lines.contains { $0.text == line }, "missing from confirmation: \(line)")
           }
-          let rows = StepPresentation.rows(for: card.steps, lines: card.lines)
-          try expect(rows.count == 3 && rows.allSatisfy { $0.repository == "acme/library-map" }, "repository extracted")
-          try expect(rows[0].destination == "branch work/41" && rows[0].targetRevision == "9d1f0c7be24a", "push branch and target revision")
-          try expect(rows[2].destination == "pull request #119 → main" && rows[2].conditions == ["all required checks have passed"], "merge PR destination and conditions")
+          try expect(would[4].withShortCommits == "3. Merge it into \"main\" at 9d1f0c7be24a (method: squash).", "short commit in the shown step")
+          try expect(card.checks.map(\.text) == [would[5]], "the checks have their own place")
           try expect(card.warnings.contains { $0.text.contains("PUBLISH THE TICKET'S CODE OR ADDRESS") }, "disclosure warning included on confirmation")
           try expect(ApprovalPresentation.withdrawConsequence.contains("asks again") && ApprovalPresentation.withdrawConsequence.contains("only you can approve"), "withdraw explains replacement request")
         }),
@@ -448,6 +446,8 @@
           let (src, desk, ctrl) = try await opened(.code)
           let sheet = try await confirm(desk, .approve, .approval(ctrl.id))
           try expect(!sheet.isComplete("   ") && sheet.isComplete("123456"), "code required")
+          // Why: a digit too many was sent, and the refusal looked like a wrong code.
+          try expect(ConfirmationSheet.code("1234567") == "123456" && ConfirmationSheet.code("123 456") == "123456", "six digits at most")
           let window = try mount(ConfirmationSheet(desk: desk, id: sheet.id))
           defer { window.isHidden = true }
           try await waitUntil("secure one-time field") {
@@ -512,7 +512,7 @@
           try expect(menu.subjects.isEmpty, "only OK removes failure")
         }),
 
-        ("restoredRefusalScrollsWithItsActionAtLargestSize", {
+        ("restoredRefusalScrollsAboveItsActionAtLargestSize", {
           let src = RecordingSource()
           let previous = FactoryCommand(.cancel("item-35", seen: nil, reason: nil))
           src.saved = [previous]
@@ -523,7 +523,7 @@
           await command.ask()
           let banner = try expectSome(CommandBannerModel.from(command.state), "refusal")
           try expect(banner.canAcknowledge && banner.message.contains(Refusal.earlierUnsettled.text), "refusal with OK")
-          let window = try mount(PhoneScroll { CommandStatusBanner(controller: command) }
+          let window = try mount(Color.clear.safeAreaInset(edge: .bottom) { CommandDock(controller: command) }
             .environment(desk).dynamicTypeSize(.accessibility5).frame(width: 640, height: 180))
           defer { window.isHidden = true }
           try await waitUntil("scrollable refusal") {

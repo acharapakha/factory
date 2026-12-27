@@ -33,6 +33,7 @@ struct FactoryPhoneApp: App {
           screens
         #endif
       }
+      .onChange(of: appearance.themeID) { PhoneLaunchOptions.keep(appearance.themeID) }
     }
   }
 
@@ -53,14 +54,16 @@ struct FactoryPhoneApp: App {
 }
 
 enum PhoneLaunchOptions {
+  static func keep(_ theme: FactoryThemeID) { UserDefaults.standard.set(theme.rawValue, forKey: "theme") }
+
   static func initialAppearance() -> FactoryAppearance {
+    let defaults = UserDefaults.standard
+    let themeID = defaults.string(forKey: "theme").flatMap(FactoryThemeID.parse) ?? .solarizedDark
     #if DEBUG
-      let defaults = UserDefaults.standard
-      let themeID = defaults.string(forKey: "theme").flatMap(FactoryThemeID.parse) ?? .solarizedDark
       let textSize = defaults.string(forKey: "textSize").flatMap(parseDynamicType)
       return FactoryAppearance(themeID: themeID, dynamicTypeSizeOverride: textSize)
     #else
-      return FactoryAppearance(themeID: .solarizedDark)
+      return FactoryAppearance(themeID: themeID)
     #endif
   }
 
