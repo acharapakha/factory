@@ -26,6 +26,7 @@ The host also removes those directories; the connector never does. On Linux the 
   - `home/<assignmentId>` at `/home/sandbox`, a new and empty folder for each run;
   - `skills` at `/etc/factory/skills`, read-only, when the specification lists skills. Each skill must match its digest and hold no writable file or link, before the create, before the start and after it. Anything else is refused with the rule `skills`.
 - PID 1 collects every process that lost its parent, so ended commands don't fill the process limit.
+- `runReproduction` runs one Node test with a fixed command in a new read-only sandbox on its own isolated network. The host checks the file and supplies a scanner. The result contains only the observed assertion and outcome or a refusal.
 - `dockerRuntime(options)` returns the port's `ContainerRuntime`, or an error if the sandbox profile or an option is invalid.
   - `proxyContainerId` names the only container outside this connector that may join a sandbox network.
   - `LogOptions.since` is in Unix seconds.

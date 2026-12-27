@@ -199,3 +199,21 @@ export async function showsText(repository: string, branch: string, textFile: st
   if (end !== 0) throw new Error("Git can't read the history");
   return found;
 }
+
+/** Only on a fresh private clone, before it is mounted. A tag can resolve to a different object, and the
+ * checked-out bytes can differ from the committed blob even on a clean tree. */
+export async function matchesCheckout(
+  root: string,
+  revision: string,
+  file?: { readonly path: string; readonly bytes: Uint8Array },
+): Promise<boolean> {
+  const git = (...args: string[]) =>
+    run("git", [...settings, "-C", root, ...args], {
+      env,
+      timeout,
+      encoding: "buffer",
+      maxBuffer: Math.max(128, file?.bytes.length ?? 0),
+    });
+  if ((await git("rev-parse", "HEAD")).stdout.toString().trim() !== revision) return false;
+  return !file || (await git("cat-file", "blob", `HEAD:${file.path}`)).stdout.equals(file.bytes);
+}

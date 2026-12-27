@@ -1,4 +1,5 @@
 // Run with node --test scripts/runner-session.live.ts after building sandbox-base:local. It needs Docker.
+import "./runner-reproduction.live.ts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";

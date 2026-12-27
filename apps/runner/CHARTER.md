@@ -14,6 +14,7 @@ imports:
     kernel,
     platform-scan,
     platform-temporal,
+    ports/test-runner,
   ]
 external: []
 ---
@@ -47,6 +48,8 @@ Owns host-runner process startup, the check of its environment, and binding host
 | `FACTORY_SANDBOX_IMAGE`, `FACTORY_DOCKER_SOCKET`                           | The image by digest, and the engine. Containers carry the name `factory-<host ID>`, so a restarted runner finds those of the one before.                                                                                            |
 | `FACTORY_SCANNER`                                                          | The pinned scanner.                                                                                                                                                                                                                 |
 | `FACTORY_ALLOWED_HOSTS`, `FACTORY_PROXY_ID_FILE`, `FACTORY_PROXY_SETTINGS` | The hosts a sandbox may reach, and the proxy that lets it. Without hosts a sandbox reaches nothing. The other two belong together and count without hosts, too: a run that a crash left behind may still be connected to the proxy. |
+
+The host can also bind a reproduction verifier to one local repository and a pinned sandbox image. It checks a single Node test in a fresh read-only clone with no outgoing access. The caller supplies the protected values for scanning and keeps the proofs. No workflow calls this binding yet. Run `node --test scripts/runner-reproduction.live.ts` with the local sandbox image.
 
 `scripts/runner-session.live.ts` runs one turn on real containers.
 
