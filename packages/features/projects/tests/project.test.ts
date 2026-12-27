@@ -59,12 +59,13 @@ test("resolve a project and report gated changes", () => {
 });
 
 // Why: every start reads this line for itself. A project that stored it would refuse the change after its first ticket.
-test("the lines about approvals are checked and aren't part of what the project stores", () => {
+test("setup checks the launch switches without storing them", () => {
   const without = parseProjectFile(file, defaults);
   for (const line of [
     "approvalCode: true",
     "approvalCode: false # a plain yes",
     'criticalPaths: ["infra/**"]',
+    "allowedHosts: [registry.npmjs.org]",
     "passthrough: false",
     "approvalCode: false\npassthrough: true",
   ])
@@ -118,6 +119,30 @@ for (const [name, text, line] of [
     assert.equal(parsed.error.line, line, JSON.stringify(parsed.error));
     assert(!JSON.stringify(parsed.error).includes("hidden"));
   });
+
+test("reject host lists that the runner could not use", () => {
+  for (const value of [
+    "",
+    "registry.npmjs.org",
+    "[true]",
+    "[LOCAL.example]",
+    "[127.0.0.1]",
+    "[localhost]",
+    '[" *.example.org"]',
+    "[https://hidden.example]",
+    "[hidden.example:443]",
+    "[hidden.example/path]",
+  ]) {
+    assert.deepEqual(
+      parseProjectFile(`${file}\nallowedHosts: ${value}`, defaults),
+      {
+        ok: false,
+        error: { code: "invalid_allowed_hosts", line: 19 },
+      },
+      value,
+    );
+  }
+});
 
 // A schema-valid policy relaxation still requires an explicit widening.
 test("reject implicit widening", () => {

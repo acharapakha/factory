@@ -10,11 +10,11 @@ import {
   databaseEnv,
   fileProblem,
   folderProblem,
+  localProjects,
   onlyStart,
   type Places,
   places,
   Refused,
-  readProject,
 } from "./factory.ts";
 import { cancelResume, incidentStack, lockRegister, registerPath } from "./maintenance.ts";
 
@@ -87,21 +87,21 @@ async function run(at: Places, args: string[]) {
   using _lock = onlyStart(at);
   const { scope } = question(load(at), args);
   if (!FACTORY_TOKEN) throw new Error();
-  await incidentStack(at, settings, (stack) => {
-    const project = readProject(at);
-    if (Array.isArray(project)) throw new Error();
-    return spawn(process.execPath, ["apps/api/src/main.ts", "incident", ...args], {
+  const projects = await localProjects(at, settings);
+  if (!projects.length) throw new Error();
+  await incidentStack(at, settings, (stack) =>
+    spawn(process.execPath, ["apps/api/src/main.ts", "incident", ...args], {
       stdio: "inherit",
       env: {
         ...databaseEnv(at, stack),
         FACTORY_LOGIN_ROOT: at.logins,
         FACTORY_TOKEN,
-        FACTORY_APPROVAL_CODE: String(project.approvalCode),
+        FACTORY_APPROVAL_CODE: String(projects.some((p) => p.approvalCode)),
         FACTORY_INCIDENT_REGISTER: registerPath(at),
         FACTORY_INCIDENT_SCOPE: scope,
       },
-    });
-  });
+    }),
+  );
   // A new detection during the prompt takes precedence, even for the same entry.
   using _register = lockRegister(at);
   const record = load(at);

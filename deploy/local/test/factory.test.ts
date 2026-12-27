@@ -264,6 +264,21 @@ test("a timeout still fails startup when the stopped worker exits 75", async (t)
   assert.deepEqual(noted, ["start worker"]);
 });
 
+test("a project timeout stops its partner and allows the next project to start", async (t) => {
+  const { result, reported, noted } = await run(
+    t,
+    (log) => [
+      { ...lasting("worker", log), project: "one" },
+      { ...lasting("runner", log), project: "one", ready: /^never$/, withinMs: 300 },
+      { ...lasting("next", log), project: "two" },
+    ],
+    { onProjectFailure: (id) => id === "one" },
+  );
+  assert.equal(result, "stopped");
+  assert.ok(reported.some((line) => line.includes("runner was not ready in 0.3 s")));
+  assert.ok(noted.includes("stop worker") && noted.includes("start next"));
+});
+
 // Why: a planner that fails still has to clear readiness and stop the programs it relied on.
 test("a throwing stage runs the stopping hook and tears down earlier programs", async (t) => {
   let log: string;
@@ -773,13 +788,12 @@ test("only the setup gets the owner's login, and the programs agree on what the 
 });
 
 // Why: the first upgrade creates an open policy. Even a brief API start before closing it would admit work.
-test("an update closes all served projects before the API listens and reopens only after the runner", async (t) => {
-  const projects = `${PROJECT},22222222-aaaa-4222-8222-222222222222`;
+test("an update closes the project before the API listens and reopens only after the runner", async (t) => {
   const programs = plan(
     places(home(t)),
     readStack(config),
     machine,
-    { FACTORY_PROJECTS: projects },
+    {},
     {
       stackRuns: true,
       token: "owner",
@@ -788,7 +802,7 @@ test("an update closes all served projects before the API listens and reopens on
     },
   );
   const gates = ["close admission", "API", "reopen admission"];
-  for (const name of gates) assert.equal(programs.find((p) => p.name === name)?.env.FACTORY_PROJECTS, projects);
+  for (const name of gates) assert.equal(programs.find((p) => p.name === name)?.env.FACTORY_PROJECTS, PROJECT);
   const { noted } = await run(t, (log) =>
     programs.map(({ name, ready, maySitOut }) => {
       if (name === "worker") return { ...lasting(name, log, "process.exit(75)"), maySitOut: !!maySitOut };
@@ -1148,7 +1162,7 @@ test("a missing Codex program is left to setup but the second account address is
   assert.equal(factory("secrets", user).status, 0);
   const at = places(join(user, ".factory"));
   writeFileSync(join(at.runner, "account"), "owner@example.com", { mode: 0o600 });
-  writeFileSync(join(at.home, "project.yaml"), reviewWithCodex());
+  writeFileSync(join(at.home, "project.yaml"), reviewWithCodex(), { mode: 0o600 });
   const { stderr } = factory("up", user, "/bin:/usr/bin");
   assert.match(stderr, /one e-mail address per provider/);
   assert.doesNotMatch(stderr, /FACTORY_CODEX_PROGRAM/);
@@ -1292,7 +1306,7 @@ test("a start asks for the code's setup only where the project file wants a code
   assert.equal(factory("secrets", user).status, 0);
   const example = readFileSync(join(repository, "deploy/local/project.example.yaml"), "utf8").replace(/<[^>]*>/g, "x");
   const said = (text: string) => {
-    writeFileSync(join(user, ".factory/project.yaml"), text);
+    writeFileSync(join(user, ".factory/project.yaml"), text, { mode: 0o600 });
     return factory("up", user, "/bin:/usr/bin").stderr;
   };
   assert.doesNotMatch(said(example), /stepup enroll/);
@@ -1328,7 +1342,7 @@ test("the update check reports missing prerequisites while the installed factory
     .replace("<uuid>", PROJECT)
     .replace(/<[^>]*>/g, "value")
     .replace("effort: high", "effort: bogus");
-  writeFileSync(join(at.home, "project.yaml"), project);
+  writeFileSync(join(at.home, "project.yaml"), project, { mode: 0o600 });
   const tools = join(user, "tools");
   mkdirSync(tools);
   writeFileSync(join(tools, "docker"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });

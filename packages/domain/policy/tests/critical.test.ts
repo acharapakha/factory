@@ -283,6 +283,8 @@ test("in the larger files only the code that decides who approves needs the owne
     ["apps/worker/src/bindings/service.ts", 2],
     ["apps/worker/src/bindings/worker.ts", 3],
     ["deploy/local/factory.ts", 9],
+    ["deploy/local/launch.ts", 7],
+    ["deploy/local/projects.ts", 3],
   ] as const) {
     const text = source(file);
     const [[rule, ...names] = [], ...others] = rules([changed(file, text, "// Nothing left.\n")]);
@@ -314,6 +316,8 @@ test("a decision that is commented out, overruled or answered in advance needs t
       "projectIds.push(projectId)",
       "if (!projectIds.length) projectIds.push(projectId)",
     ],
+    ["deploy/local/launch.ts", "FACTORY_BOOT_ID: bootId", "FACTORY_BOOT_ID: undefined"],
+    ["deploy/local/projects.ts", "...launch, allowedHosts", "...launch, approvalCode: false, allowedHosts"],
     ["packages/platform-db/src/directory.ts", "active: 2", "active: 3"],
     ["packages/platform-db/src/repositories/projects.ts", "(await tx.query(projectActive))[0] === true", "true"],
     [
