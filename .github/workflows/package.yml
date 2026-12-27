@@ -1,6 +1,6 @@
 name: package
-# Template: the pipeline every workspace package runs, called once per package by ci.yml.
-# typecheck -> test (one job per shard) -> build (tsc, then pnpm pack: the exact tarball a release publishes)
+# Template: the pipeline every workspace package runs, called once per package by ci.yml after its typecheck.
+# test (one job per shard) -> build (tsc, then pnpm pack: the exact tarball a release publishes)
 # -> smoke (install that tarball in an empty folder and run each bin).
 # A stage the package has no script for is skipped, and so is what depends on it.
 on:
@@ -13,30 +13,8 @@ on:
 permissions:
   contents: read
 jobs:
-  typecheck:
-    if: contains(fromJSON(inputs.package).scripts, 'typecheck')
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        env:
-          GIT_CONFIG_COUNT: 2
-          GIT_CONFIG_KEY_0: init.defaultBranch
-          GIT_CONFIG_VALUE_0: main
-          GIT_CONFIG_KEY_1: advice.detachedHead
-          GIT_CONFIG_VALUE_1: "false"
-        with:
-          persist-credentials: false
-      - uses: $/.github/actions/setup
-        with:
-          mode: restore
-      - run: pnpm --filter "$NAME" run typecheck
-        env:
-          NAME: ${{ fromJSON(inputs.package).name }}
-
   test:
-    needs: typecheck
-    if: ${{ !cancelled() && !failure() && contains(fromJSON(inputs.package).scripts, 'test') }}
+    if: contains(fromJSON(inputs.package).scripts, 'test')
     name: ${{ matrix.shard == '1/1' && 'test' || format('test (shard {0})', matrix.shard) }}
     strategy:
       fail-fast: false

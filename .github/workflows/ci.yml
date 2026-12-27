@@ -3,8 +3,9 @@ name: ci
 #
 #   prepare ──┬── lint
 #             ├── boundaries (charter checks, workflow bundles, the checks' own fixtures, machine-file checks, scenarios, protected-paths summary)
-#             └── package / <each affected package on a PR, every package on main>:
-#                 typecheck → test (shards run in parallel) → build → smoke
+#             └── typecheck (one job: each affected package on a PR, every package on main)
+#                 └── package / <each of the same packages>:
+#                     test (shards run in parallel) → build → smoke
 #   audit (lockfile only, runs at once)
 #   security (zizmor workflow scan, real-binary scanner tests, full-range diff secret scan; runs at once)
 #   prepare ── isolation / <part> (required PostgreSQL, NATS and Temporal proofs)
@@ -143,6 +144,43 @@ jobs:
       - run: pnpm exec tsc -p scripts
       - run: pnpm exec tsc -p deploy/local
       - run: node --test 'scripts/*.test.ts'
+
+  typecheck:
+    # One job for all packages that prepare lists: they take seconds, and a job for each spent most of its time on setup.
+    # It checks every package even if one fails. The summary names those that failed.
+    needs: prepare
+    if: needs.prepare.outputs.packages != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        env:
+          GIT_CONFIG_COUNT: 2
+          GIT_CONFIG_KEY_0: init.defaultBranch
+          GIT_CONFIG_VALUE_0: main
+          GIT_CONFIG_KEY_1: advice.detachedHead
+          GIT_CONFIG_VALUE_1: "false"
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/setup
+        with:
+          mode: restore
+      - shell: bash
+        env:
+          PACKAGES: ${{ needs.prepare.outputs.packages }}
+        run: |
+          names=$(echo "$PACKAGES" | jq -r '.[] | select(.scripts | index("typecheck")) | .name')
+          if [ -z "$names" ]; then echo "No package has a typecheck."; exit; fi
+          mapfile -t names <<< "$names"
+          status=0
+          pnpm -r --no-bail --no-sort --report-summary "${names[@]/#/--filter=}" run typecheck || status=$?
+          jq -r --arg root "$PWD/" '.executionStatus | to_entries
+            | (map(select(.value.status == "passed")) | "Typecheck: \(length) packages passed"),
+              (.[] | select(.value.status != "passed") | "- \(.key | ltrimstr($root)): \(.value.status)")
+            ' pnpm-exec-summary.json | tee -a "$GITHUB_STEP_SUMMARY"
+          # A package that pnpm left out would otherwise look like a success.
+          jq -e --argjson count "${#names[@]}" '[.executionStatus[] | select(.status == "passed")] | length == $count' pnpm-exec-summary.json
+          exit "$status"
 
   boundaries:
     # Every unit's charter and the boundaries it declares; no path filter, since every
@@ -442,7 +480,7 @@ jobs:
         run: node --test "scripts/${TEST}.live.ts"
 
   package:
-    needs: prepare
+    needs: [prepare, typecheck]
     if: needs.prepare.outputs.packages != '[]'
     strategy:
       fail-fast: false
@@ -462,6 +500,7 @@ jobs:
         prepare,
         audit,
         lint,
+        typecheck,
         boundaries,
         security,
         isolation,
