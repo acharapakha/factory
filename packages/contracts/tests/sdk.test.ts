@@ -185,6 +185,7 @@ test("catalogued routes are callable, with scoped paths, queries and one depreca
     "uploadEnrollmentSecret",
     "verifyInstanceSettingsChallenge",
     "verifySettingsChallenge",
+    "watchRunActivity",
     "withdrawApproval",
   ]);
   const headers = { Deprecation: "@1800000000", Sunset: "Fri, 01 Jan 2027 00:00:00 GMT" };
@@ -482,6 +483,145 @@ test("activity rejects another run, cacheable answers, extra text and oversized 
   const client = sdk.createClient(options);
   await assert.rejects(client.getRunActivity("other"), /Invalid response target/);
   for (const _ of rejected) await assert.rejects(client.getRunActivity("run-1"), /Invalid API response/);
+});
+
+function capabilities(operations = ["GetRunActivity"]) {
+  return Response.json({ ...fixture("projects/ProjectCapabilities/no-bindings"), operations });
+}
+
+function header({ rows: _, ...snapshot }: { rows: unknown[] }) {
+  return { kind: "snapshot", snapshot };
+}
+
+async function nextPoll(t: TestContext, stream: AsyncGenerator<sdk.ActivityEvent, void>) {
+  const next = stream.next();
+  t.mock.timers.tick(1_000);
+  return (await next).value;
+}
+
+// Even a silent poll updates the clock. An overlapping window must never repeat an action.
+test("watch replays the window, reports gaps and starts over on the next turn", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { beforeAttempt, gap, betweenTurns, overlap } = watch;
+  const finished = { ...gap, freshness: "finished" };
+  const ended = { ...betweenTurns, phase: "completed" };
+  const requests = replies(
+    t,
+    capabilities(),
+    ...[beforeAttempt, gap, finished, betweenTurns, overlap, ended].map(uncached),
+  );
+  const stream = sdk.createClient(options).watchRunActivity("run-1");
+  assert.deepEqual((await stream.next()).value, header(beforeAttempt));
+  assert.equal(requests[0]?.url, `${baseUrl}/v1/projects/proj-1/capabilities`);
+  const pending = stream.next();
+  t.mock.timers.tick(999);
+  assert.equal(requests.length, 2);
+  t.mock.timers.tick(1);
+  assert.deepEqual((await pending).value, header(gap));
+  assert.deepEqual((await stream.next()).value, { kind: "row", row: gap.rows[0] });
+  assert.deepEqual((await stream.next()).value, { kind: "gap", after: 1, before: 3 });
+  assert.deepEqual((await stream.next()).value, { kind: "row", row: gap.rows[1] });
+  assert.deepEqual(await nextPoll(t, stream), header(finished));
+  assert.deepEqual(await nextPoll(t, stream), header(betweenTurns));
+  assert.deepEqual(await nextPoll(t, stream), header(overlap));
+  assert.deepEqual((await stream.next()).value, { kind: "gap", after: 0, before: 2 });
+  for (const row of overlap.rows) assert.deepEqual((await stream.next()).value, { kind: "row", row });
+  assert.deepEqual(await nextPoll(t, stream), { kind: "end", reason: "ended" });
+  assert.ok((await stream.next()).done);
+});
+
+test("watch marks a break in observation when the same producer recovers", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const first = { ...watch.gap, rows: watch.gap.rows.slice(0, 1) };
+  const resumed = {
+    ...watch.gap,
+    asOf: "2026-01-02T03:04:51.000Z",
+    rows: [...first.rows, { ...watch.gap.rows[1], sequence: 2 }],
+  };
+  replies(t, capabilities(), ...[first, watch.stale, resumed].map(uncached));
+  const stream = sdk.createClient(options).watchRunActivity("run-1");
+  assert.deepEqual((await stream.next()).value, header(first));
+  assert.deepEqual((await stream.next()).value, { kind: "row", row: first.rows[0] });
+  assert.deepEqual(await nextPoll(t, stream), header(watch.stale));
+  assert.deepEqual(await nextPoll(t, stream), header(resumed));
+  assert.deepEqual((await stream.next()).value, { kind: "gap", after: 1, before: 2 });
+  assert.deepEqual((await stream.next()).value, { kind: "row", row: resumed.rows[1] });
+  await stream.return();
+});
+
+for (const field of ["generation", "attemptId"] as const) {
+  test(`watch closes before displaying a changed ${field}`, async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const changed = { ...watch.gap, [field]: watch.replacement[field] };
+    replies(t, capabilities(), uncached(watch.silence), uncached(changed));
+    const stream = sdk.createClient(options).watchRunActivity("run-1");
+    assert.deepEqual((await stream.next()).value, header(watch.silence));
+    assert.deepEqual(await nextPoll(t, stream), { kind: "end", reason: "replaced" });
+    assert.ok((await stream.next()).done);
+  });
+}
+
+test("watch skips an unavailable operation and ends on lost access", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const denied = Response.json(watch.denial, { status: 404, headers: { "Content-Type": "application/problem+json" } });
+  const requests = replies(t, capabilities([]), capabilities(), uncached(watch.silence), denied);
+  const client = sdk.createClient(options);
+  const unavailable = client.watchRunActivity("run-1");
+  assert.deepEqual((await unavailable.next()).value, { kind: "end", reason: "unavailable" });
+  assert.ok((await unavailable.next()).done);
+  assert.equal(requests.length, 1);
+  const stream = client.watchRunActivity("run-1");
+  assert.deepEqual((await stream.next()).value, header(watch.silence));
+  assert.deepEqual(await nextPoll(t, stream), { kind: "end", reason: "denied" });
+  assert.ok((await stream.next()).done);
+});
+
+test("watch applies the read deadline to stalled activity and cancels during discovery", async (t) => {
+  const controller = new AbortController();
+  const opening = Promise.withResolvers<AbortSignal>();
+  let requests = 0;
+  t.mock.method(globalThis, "fetch", async (_input: unknown, init: RequestInit) => {
+    if (++requests === 1) return capabilities();
+    assert.ok(init.signal);
+    if (requests === 3) opening.resolve(init.signal);
+    return new Promise<Response>((_, reject) => {
+      const timer = setTimeout(() => reject(new Error("still waiting")), 500);
+      init.signal?.addEventListener(
+        "abort",
+        () => {
+          clearTimeout(timer);
+          reject(init.signal?.reason);
+        },
+        { once: true },
+      );
+    });
+  });
+  const client = sdk.createClient(options);
+  const stalled = client.watchRunActivity("run-1", { timeoutMs: 20 });
+  assert.deepEqual((await stalled.next()).value, { kind: "end", reason: "timeout" });
+  assert.ok((await stalled.next()).done);
+  const pending = client.watchRunActivity("run-1", { signal: controller.signal }).next();
+  const request = await opening.promise;
+  controller.abort();
+  assert.ok(request.aborted);
+  assert.deepEqual((await pending).value, { kind: "end", reason: "cancelled" });
+  assert.equal(requests, 3);
+});
+
+test("cancelling the client interrupts the delay and discards buffered rows", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const controller = new AbortController();
+  const requests = replies(t, capabilities(), uncached(watch.silence), capabilities(), uncached(watch.gap));
+  const client = sdk.createClient({ ...options, signal: controller.signal });
+  const quiet = client.watchRunActivity("run-1");
+  const busy = client.watchRunActivity("run-1");
+  await quiet.next();
+  const pending = quiet.next();
+  await busy.next();
+  controller.abort();
+  assert.deepEqual((await pending).value, { kind: "end", reason: "cancelled" });
+  assert.deepEqual((await busy.next()).value, { kind: "end", reason: "cancelled" });
+  assert.equal(requests.length, 4);
 });
 
 test("work timing distinguishes missing measurements and binds the item", async (t) => {

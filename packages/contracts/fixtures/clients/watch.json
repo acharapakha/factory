@@ -98,6 +98,32 @@
       }
     ]
   },
+  "stale": {
+    "projectId": "proj-1",
+    "runId": "run-1",
+    "attemptId": "attempt-1",
+    "generation": 1,
+    "phase": "in_turn",
+    "turn": 1,
+    "role": "reviewer",
+    "startedAt": "2026-01-02T03:04:05.000Z",
+    "asOf": "2026-01-02T03:04:50.000Z",
+    "freshness": "stale",
+    "rows": []
+  },
+  "betweenTurns": {
+    "projectId": "proj-1",
+    "runId": "run-1",
+    "attemptId": "attempt-1",
+    "generation": 1,
+    "phase": "idle",
+    "turn": null,
+    "role": "reviewer",
+    "startedAt": null,
+    "asOf": "2026-01-02T03:04:44.000Z",
+    "freshness": "absent",
+    "rows": []
+  },
   "replacement": {
     "projectId": "proj-1",
     "runId": "run-1",
