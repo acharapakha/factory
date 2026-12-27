@@ -305,7 +305,18 @@ test("an undo command that never ends is killed, and the others still run", { ti
   assert.ok(existsSync(join(dir, "undone")));
   const started = pids();
   assert.equal(started.length, 2);
-  for (const pid of started) assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+  const gone = () => {
+    for (const pid of started) assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+  };
+  // What the killed command started is gone once its new parent has collected it.
+  for (let tries = 0; tries < 100; tries += 1)
+    try {
+      gone();
+      break;
+    } catch {
+      await delay(20);
+    }
+  gone();
 });
 
 test("a direct stack start also respects an open incident", (t) => {
