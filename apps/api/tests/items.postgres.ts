@@ -1499,14 +1499,28 @@ test("the list counts every stage that a delivered item entered, returns include
   for (const [ticket, stages] of Object.entries(routes)) {
     const itemId = (await start(`start-${ticket}`, ticket)).resultingRef?.id;
     assert.ok(validateItemId(itemId));
-    const moves: Pick<TransitionRecordRequest, "fromState" | "toState" | "enteredStage">[] = [
+    const moves: Pick<TransitionRecordRequest, "fromState" | "toState" | "enteredStage" | "stageEvidence">[] = [
       { fromState: "received", toState: "running" },
       ...stages.map((stageId, index) => ({
         fromState: "running" as const,
         toState: "running" as const,
         enteredStage: { stageId, traversalId: `${itemId}-${index}` },
       })),
-      { fromState: "running", toState: "delivered" },
+      {
+        fromState: "running",
+        toState: "delivered",
+        stageEvidence: {
+          projectId,
+          itemId,
+          traversalId: `${itemId}-${stages.length - 1}`,
+          stageId: "ship",
+          assessmentRef: "assessment",
+          acceptedRevisionRef: "accepted",
+          outputs: [],
+          checkpoints: [],
+        },
+      },
+      { fromState: "delivered", toState: "closed" },
     ];
     for (const [index, move] of moves.entries()) {
       const eventId = `${itemId}-move-${index}`;
@@ -1542,7 +1556,7 @@ test("the list counts every stage that a delivered item entered, returns include
         status.stage?.traversalSeq,
       ]),
       Object.entries(routes)
-        .map(([key, stages]) => [key, "delivered", "ticket_with_review", "ship", stages.length])
+        .map(([key, stages]) => [key, "closed", "ticket_with_review", "ship", stages.length])
         .toReversed(),
     );
 });
