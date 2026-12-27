@@ -1,7 +1,7 @@
 // `pnpm factory:up` starts the whole factory on this machine and stops it on Ctrl-C.
 // `pnpm factory:secrets` makes the private folder for its passwords and keys.
 
-import { execFile } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import {
   chmodSync,
@@ -923,12 +923,41 @@ async function boardCode(at: Places, env: NodeJS.ProcessEnv): Promise<string> {
     : `${said}\nThe board doesn't run now. Enter the code only once pnpm factory:up has named the board's address.`;
 }
 
+/** The operator needs the database even while the services are stopped or a project file is missing. */
+export async function runProject(
+  args: readonly string[],
+  at: Places,
+  env: NodeJS.ProcessEnv,
+  program = join(import.meta.dirname, "../../apps/api/src/main.ts"),
+) {
+  if (args.length !== 1 || (args[0] !== "inventory" && args[0] !== "idle"))
+    throw new Error("Use: factory.ts project inventory or factory.ts project idle");
+  const problem = folderProblem(at.home);
+  if (problem) throw new Error(problem);
+  const { FACTORY_TOKEN, ...stackEnv } = env;
+  if (!FACTORY_TOKEN) throw new Error("Set FACTORY_TOKEN to the owner's terminal login.");
+  const config = await compose(stackEnv, "config", "--format", "json");
+  if (!config) throw new Error("Could not read the local stack's settings.");
+  const stack = readStack(config);
+  const result = spawnSync(process.execPath, [program, "project", ...args], {
+    stdio: "inherit",
+    env: {
+      ...pick(env, PLAIN),
+      ...databaseEnv(at, stack),
+      FACTORY_LOGIN_ROOT: at.logins,
+      FACTORY_TOKEN,
+    },
+  });
+  return result.status ?? 1;
+}
+
 if (import.meta.main) {
   const [command, ...rest] = process.argv.slice(2);
   try {
-    if (rest.length > 0 || !["up", "resume", "recovery", "secrets", "board"].includes(command ?? ""))
-      throw new Error("Usage: factory.ts up|resume|recovery|secrets|board");
-    if (command === "secrets") console.log(makeSecrets(places()));
+    if (command === "project") process.exitCode = await runProject(rest, places(), process.env);
+    else if (rest.length > 0 || !["up", "resume", "recovery", "secrets", "board"].includes(command ?? ""))
+      throw new Error("Usage: factory.ts up|resume|recovery|secrets|board|project");
+    else if (command === "secrets") console.log(makeSecrets(places()));
     else if (command === "board") console.log(await boardCode(places(), process.env));
     else if (command === "recovery") {
       const at = places();
