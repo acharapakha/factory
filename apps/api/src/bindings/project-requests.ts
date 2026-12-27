@@ -83,6 +83,7 @@ export function isProjectAdditions(value: unknown): value is ProjectAdditions {
 }
 
 const requestLimit = 4096;
+export const stateLimit = 64 * 1024;
 const keyPattern = /^[0-9a-f]{64}$/;
 const repositoryPattern =
   /^(?:https:\/\/github\.com\/)?[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}\/([A-Za-z0-9_.-]{1,100})$/;
@@ -113,6 +114,7 @@ export function requestPaths(folder: string, key: string) {
     request: join(folder, `${key}.request.json`),
     state: join(folder, `${key}.state.json`),
     draft: join(folder, `${key}.draft.yaml`),
+    found: join(folder, `${key}.found.json`),
   };
 }
 
@@ -286,9 +288,14 @@ export function readRequest(file: string): ProjectRequest | undefined {
   return request;
 }
 
+export function encodeState(state: ProjectRequestState): string | undefined {
+  const text = JSON.stringify(state);
+  return Buffer.byteLength(text) <= stateLimit && isState(JSON.parse(text)) ? text : undefined;
+}
+
 export function readState(file: string): ProjectRequestState | undefined {
   if (!/^[0-9a-f]{64}\.state\.json$/.test(basename(file))) throw new Error("Invalid project request state file name.");
-  return readRecord(file, isState, 64 * 1024);
+  return readRecord(file, isState, stateLimit);
 }
 
 export function readHold(file: string): ProjectRequestHold | undefined {

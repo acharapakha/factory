@@ -460,21 +460,27 @@ async function openWork({ project, owner }: SetupInput, { repositories }: SetupH
   return scope.ok && (await hasOpenItems(scope.value)) ? scope.value : undefined;
 }
 
+export function fileIdentity(project: Parsed) {
+  const { provider, profileId, workType, allowedTeamIds, configuration } = project;
+  const setup: ProjectSetup = { provider, profileId, workType, allowedTeamIds, configuration };
+  const fileDigest = (settings: Parsed["settings"]) =>
+    digest(json({ setup, settings, ...(!project.legacy && { profiles: project.profiles }) }));
+  return { setup, fileDigest };
+}
+
 async function runSteps(
   input: SetupInput,
   host: SetupHost,
   held: () => Promise<void>,
 ): Promise<readonly ReleaseChange[] | undefined> {
   const { project, owner } = input;
-  const { provider, profileId, workType, allowedTeamIds, configuration, projectId } = project;
-  const setup: ProjectSetup = { provider, profileId, workType, allowedTeamIds, configuration };
+  const { configuration, projectId } = project;
+  const { setup, fileDigest } = fileIdentity(project);
   const identities = { projectId, owner, services: Object.values(serviceIdentities(input.instanceId)) };
   const { directory } = host;
   // The owner must always reach an open ticket. So what is new here is only judged once none is open.
   const busy = await openWork(input, host);
   const profile = busy ? undefined : check(input);
-  const fileDigest = (settings: Parsed["settings"]) =>
-    digest(json({ setup, settings, ...(!project.legacy && { profiles: project.profiles }) }));
   let file = fileDigest(project.settings);
   // Earlier setups with extra profiles wrote the generated defaults as if the owner had chosen them.
   // Leave their open tickets alone. The next idle setup can record that the file made no choice.
