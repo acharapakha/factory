@@ -32,7 +32,11 @@ export const markOf = (
   { changes, ...known }: MarkInputs,
   findings: GateAssessment["findings"],
   labels: Labels,
-): CriticalMark => ({ hits: [...changes, ...criticalFindings({ ...known, findings, labels })] });
+  ownerInput: ShipSnapshot["ownerInput"],
+): CriticalMark => {
+  const answered = ownerInput.flatMap((entry) => (entry.kind === "answer" ? [entry.askId] : []));
+  return { hits: [...changes, ...criticalFindings({ ...known, findings, labels, answered })] };
+};
 
 const KIND = "critical_mark";
 export const markEvidence = (

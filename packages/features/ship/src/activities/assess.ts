@@ -124,7 +124,7 @@ export async function assess(store: ShipStore, host: GateHost, input: GateAssess
     await commit(store, { assessment, facts, bindingDigest });
     return { variant: "failed", assessmentRef, reasonCode: finding.reasonCode };
   }
-  const mark = markOf(bound.critical, assessment.findings, bound.bundle.labels);
+  const mark = markOf(bound.critical, assessment.findings, bound.bundle.labels, facts.ownerInput);
   const { bundle, approvalScope } = review(bound, assessment, mark);
   await commit(store, {
     assessment: { ...assessment, approvalId: approvalScope.approvalId, scopeDigest: approvalScope.scopeDigest },

@@ -28,7 +28,11 @@ import {
   brokerStore,
   readShipment,
 } from "@acharapakha/factory-features/broker/activities";
-import { approvalActivities, closeItemApprovals } from "@acharapakha/factory-features/human-desk/activities";
+import {
+  approvalActivities,
+  captureCitation,
+  closeItemApprovals,
+} from "@acharapakha/factory-features/human-desk/activities";
 import { pipelineActivities } from "@acharapakha/factory-features/pipeline/activities";
 import {
   acceptedLookup,
@@ -376,7 +380,6 @@ async function factory(t: TestContext, itemId: string, lateMerge?: string, looku
         settings: { snapshotId: settings.snapshotId, policy: "always_ask", mergePolicy: "ship_gate" },
         validation: { status: "missing" },
         declaredScope: { globs: ["src/**"], contractTests: [], evidenceRefs: [] },
-        steers: { status: "present", steers: [] },
         mayReturn: false,
         amendments: [],
         justifications: [],
@@ -929,13 +932,56 @@ test("an approval voided during the wait stops the second attempt", async (t) =>
   assert.deepEqual(f.sent, f.before);
 });
 
+/** A remark acknowledged by a finished writer. The delivery queue is now empty. */
+async function receivedRemark({ desk, request: { itemId } }: Awaited<ReturnType<typeof factory>>) {
+  const id = `remark-${itemId}`;
+  const clean = { untrusted: false, sensitive: false, uSources: [], sSources: [] };
+  await captureCitation(
+    desk,
+    { workflowId: id, effectSeq: 1 },
+    {
+      citationId: id,
+      projectId,
+      itemId,
+      kind: "owner_verbatim",
+      channel: "cli",
+      authenticatedOwnerChannel: true,
+      actor: owner.actor,
+      text: "Keep the old command.",
+      receivedAt: checkedAt,
+      labels: clean,
+      provenanceRef: id,
+    },
+    {
+      provenanceId: id,
+      sourceKind: "owner_verbatim",
+      producer: owner.actor,
+      parentRefs: [],
+      observedAt: checkedAt,
+      labels: clean,
+    },
+  );
+  await asOperator("insert into public.attempts values ($1,$2,1,$2)", [projectId, id]);
+  await asOperator("insert into public.run_fences values ($1,$2,1,null,$2,'stop',true,'{\"tag\":\"completed\"}',2)", [
+    projectId,
+    id,
+  ]);
+  await asOperator("insert into public.runs values ($1,$2,$3,'work',$2,'provider',$4)", [projectId, id, itemId, head]);
+  await asOperator("insert into public.turns values ($1,$2,1,$2,1,$2,'[]',false,null,$2)", [projectId, id]);
+  await asOperator("insert into public.owner_remarks values ($1,$2,$3,1,$2,$2,1)", [projectId, id, itemId]);
+  return id;
+}
+
 // Why: main moves after the owner took an approval back. The joined commit is another change, but their no was to the
 // same work. And a crash after the join must neither make a second one nor leave a commit without its summary.
 test("a joined change is stored once with its summary, needs a new approval and remembers the owner's no", async (t) => {
   const f = await factory(t, "joined");
-  await f.approve();
-  const { scopeDigest } = f.verdict.approvalScope;
-  await f.atDesk(async ({ area }) => ({ result: await area.withdraw(f.approvalId, scopeDigest) }));
+  const remark = await receivedRemark(f);
+  const first = await f.assess();
+  assert.ok(first.variant === "owner_required" && first.reasons.includes("steer_unresolved"));
+  await f.approve(first);
+  const { approvalId, scopeDigest } = first.approvalScope;
+  await f.atDesk(async ({ area }) => ({ result: await area.withdraw(approvalId, scopeDigest) }));
 
   const { itemId } = f.request;
   const [joinedHead, newBase] = ["5".repeat(40), "6".repeat(40)];
@@ -1006,13 +1052,16 @@ test("a joined change is stored once with its summary, needs a new approval and 
   await f.broker["effect.propose.v1"](proposal);
   const verdict = await f.gate["gate.assess.v1"]({
     ...{ gateKind: "ship", scope: proposal.scope, operationKey: proposal.operationKey },
-    previousApprovalId: f.approvalId,
+    previousApprovalId: approvalId,
   });
   assert.ok(verdict.variant === "owner_required", JSON.stringify(verdict));
-  assert.notEqual(verdict.approvalScope.approvalId, f.approvalId);
+  assert.notEqual(verdict.approvalScope.approvalId, approvalId);
+  assert.notEqual(verdict.approvalScope.scopeDigest, scopeDigest);
   const { body } =
     (await readTogether(f.service, (read) => read.shipRecord("assessment", verdict.assessmentRef))) ?? {};
   assert.match(JSON.stringify(Object(body).mark), /"rule":"taken_back"/);
+  assert.match(JSON.stringify(Object(body).mark), new RegExp(`steer_unresolved: ${remark}`));
+  assert.doesNotMatch(JSON.stringify(body), /Keep the old command/);
 });
 
 /** Asks the worker's own binding what ships, in a process of its own, because only the worker's programs may import it. */
@@ -1316,6 +1365,7 @@ test("a request that is still on its way neither outlives the next one nor keeps
 for (const kind of ["sent-back", "rejected"] as const)
   test(`a change that was ${kind} is not asked about again in its pass, and its no goes on to the next one`, async (t) => {
     const f = await factory(t, kind);
+    const remark = await receivedRemark(f);
     const { itemId } = f.request;
     const [here, there] = [
       { head, base },
@@ -1353,4 +1403,5 @@ for (const kind of ["sent-back", "rejected"] as const)
     const next = await assess(there, aware.id, pass);
     assert.equal((await next.ask()).state, "pending");
     assert.match(JSON.stringify(next.mark), /"rule":"taken_back"/);
+    assert.match(JSON.stringify(next.mark), new RegExp(`steer_unresolved: ${remark}`));
   });

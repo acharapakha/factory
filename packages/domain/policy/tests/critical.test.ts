@@ -265,8 +265,8 @@ test("in the larger files only the code that decides who approves needs the owne
     ["packages/features/broker/src/activities/authority.ts", 2],
     ["packages/features/broker/src/activities/dispatch.ts", 1],
     ["packages/features/ship/src/activities/assess.ts", 3],
-    ["packages/features/ship/src/activities/bind.ts", 2],
-    ["packages/features/ship/src/activities/store.ts", 4],
+    ["packages/features/ship/src/activities/bind.ts", 3],
+    ["packages/features/ship/src/activities/store.ts", 5],
     ["packages/features/session/src/activities/host/push.ts", 4],
     ["packages/features/projects/src/api/index.ts", 4],
     ["apps/api/src/bindings/approvals.ts", 3],
@@ -314,9 +314,10 @@ test("a decision that is commented out, overruled or answered in advance needs t
     ],
     [
       "packages/features/ship/src/activities/assess.ts",
-      "const mark = markOf(bound.critical, assessment.findings, bound.bundle.labels);",
+      "const mark = markOf(bound.critical, assessment.findings, bound.bundle.labels, facts.ownerInput);",
       "const mark: CriticalMark = { hits: [] };",
     ],
+    ["packages/features/ship/src/activities/store.ts", "ownerInput: await read.ownerInput(itemId)", "ownerInput: []"],
     [
       "deploy/local/factory.ts",
       'FACTORY_PASSTHROUGH: passthrough ? projectId : "false"',
@@ -384,6 +385,7 @@ const facts: CriticalGateFacts = {
   ticketNamed: [],
   takenBack: false,
   sentBack: false,
+  answered: [],
 };
 
 // Why: these findings stand on every change today, so counting them would make every change critical.

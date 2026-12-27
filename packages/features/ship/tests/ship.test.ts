@@ -753,7 +753,7 @@ test("reassessment returns CI and movement reasons without granting fresh author
 
 // Why: a missing reader field must yield a durable, named failure even when it cannot be fingerprinted.
 test("undefined evidence never reaches the canonical encoder", async () => {
-  for (const name of ["validation", "steers", "amendments", "justifications", "declaredScope"]) {
+  for (const name of ["validation", "ownerInput", "amendments", "justifications", "declaredScope"]) {
     const { snapshot, assess, store } = await fixture();
     Reflect.set(snapshot, name, undefined);
     const result = await assess();
@@ -765,6 +765,52 @@ test("undefined evidence never reaches the canonical encoder", async () => {
   const { snapshot, assess } = await fixture();
   Object.assign(snapshot.validation, { evidenceRefs: undefined });
   assert.partialDeepStrictEqual(await assess(), { variant: "failed", reasonCode: "inputs_unbound" });
+});
+
+// Why: receipt says nothing about compliance. Only the owner can judge the result, even after answering without steering.
+test("remarks stay open for O6 and an answer alone also reserves approval for the owner", async () => {
+  const { snapshot, assess, store } = await fixture();
+  for (const item of snapshot.evidence)
+    item.ref.labels = { untrusted: false, sensitive: false, uSources: [], sSources: [] };
+  const remark = { kind: "remark", id: "remark", digest: digest("instruction") } as const;
+  const answer = { kind: "answer", id: "answer", digest: digest("choice"), askId: "question", optionId: "o1" } as const;
+  const check = async (input: ShipSnapshot["ownerInput"]) => {
+    snapshot.ownerInput = input;
+    const result = await assess();
+    assert.equal(result.variant, "owner_required");
+    const record = store.records.get(result.assessmentRef);
+    const steer = record?.assessment.findings.find(({ rule }) => rule === "O6");
+    if (input.some(({ kind }) => kind === "remark")) {
+      assert.deepEqual(steer?.subjects, [remark.id]);
+      assert.deepEqual(steer.evidenceRefs, [remark.id]);
+    } else assert.equal(steer, undefined);
+    const hits = record?.mark?.hits;
+    assert.equal(hits?.length, 1);
+    if (!steer) assert.equal(hits[0]?.rule, "owner_answer");
+    assert.match(hits[0]?.reason ?? "", /factory talk/);
+    assert.deepEqual(record?.facts?.ownerInput, input);
+    return result.approvalScope.scopeDigest;
+  };
+  await check([remark]);
+  await check([remark, answer]);
+  const first = await check([answer]);
+  assert.notEqual(await check([{ ...answer, askId: "other" }]), first);
+  assert.notEqual(await check([{ ...answer, optionId: "o2" }]), first);
+  assert.notEqual(await check([{ ...answer, digest: digest("different") }]), first);
+});
+
+// Why: an incomplete citation or an uncorrelated answer must never be treated as an empty conversation.
+test("missing owner evidence blocks assessment", async () => {
+  const { snapshot, assess, store } = await fixture();
+  const answer = { kind: "answer", id: "answer", digest: digest("choice"), askId: "question", optionId: "o1" };
+  for (const key of ["id", "digest", "askId", "optionId", "kind"]) {
+    const entry = { ...answer };
+    Reflect.deleteProperty(entry, key);
+    Reflect.set(snapshot, "ownerInput", [entry]);
+    const result = await assess();
+    assert.partialDeepStrictEqual(result, { variant: "failed", reasonCode: "inputs_unbound" });
+    assert.deepEqual(store.records.get(result.assessmentRef)?.assessment.findings[0]?.subjects, ["ownerInput"]);
+  }
 });
 
 // Why: an empty project policy cannot erase migration or SQL risk.

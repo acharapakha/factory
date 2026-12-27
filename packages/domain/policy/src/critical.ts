@@ -188,6 +188,8 @@ export interface CriticalGateFacts {
   readonly takenBack: boolean | "unknown";
   /** The owner sent a change of this ticket back with words of their own, however long ago. */
   readonly sentBack: boolean;
+  /** Questions the owner answered on this ticket, in conversation order. */
+  readonly answered: readonly string[];
 }
 
 /** Findings that every change of such a project has, or that a rule above judges by itself. */
@@ -197,7 +199,9 @@ const NOT_THERE_YET = new Set(["validation_report", "declared_scope"]);
 
 /** What the gate knows besides the files. A finding of a kind that is new here is critical. */
 export function criticalFindings(facts: CriticalGateFacts): CriticalHit[] {
-  const { findings, labels, ownSources, ticketNamed, takenBack, sentBack } = facts;
+  const { findings, labels, ownSources, ticketNamed, takenBack, sentBack, answered } = facts;
+  const steered = findings.some(({ rule }) => rule === "O6");
+  const checkTalk = "Use factory talk to check that the change follows your remarks and answers.";
   const open = findings.flatMap(({ rule, code, subjects, subjectCount }) => {
     if (USUAL.has(rule)) return [];
     if (rule === "O3")
@@ -224,6 +228,7 @@ export function criticalFindings(facts: CriticalGateFacts): CriticalHit[] {
       "You sent this ticket's change back with your own words, and only you can say whether they are met.",
       sentBack ? ["Your words to the agent"] : [],
     ),
-    ...hit("open_finding", "The gate found something that only you can answer.", open),
+    ...hit("owner_answer", checkTalk, steered ? [] : answered),
+    ...hit("open_finding", steered ? checkTalk : "The gate found something that only you can answer.", open),
   ];
 }

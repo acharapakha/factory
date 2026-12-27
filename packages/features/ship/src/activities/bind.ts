@@ -14,12 +14,12 @@ import { baseMoved, type CodeHost, host_unreadable, unreadForNow } from "@achara
 import { fingerprint, isJson } from "./identity.ts";
 import { type MarkInputs, markInputs } from "./mark.ts";
 import { matchPlan, stepProblem } from "./plan.ts";
-import type { ShipSnapshot } from "./types.ts";
+import type { AssessmentFacts, ShipSnapshot } from "./types.ts";
 
 export type GateHost = Pick<CodeHost, "liveFacts">;
 
 export interface Bound {
-  facts: GateFacts;
+  facts: AssessmentFacts;
   baseRevision: string;
   steps: StepScopeFacts[];
   bundle: ApprovalEvidenceBundle;
@@ -186,6 +186,17 @@ export async function bind(
   )
     return "evidence";
 
+  // Bind the citations and choices, never their words. Delivery does not settle a remark.
+  if (!Array.isArray(data.ownerInput)) return "ownerInput";
+  const ownerInput: ShipSnapshot["ownerInput"] = [];
+  for (const entry of data.ownerInput) {
+    if (!validateId(entry?.id) || !validateDigest(entry.digest)) return "ownerInput";
+    const { kind, id, digest } = entry;
+    if (kind === "remark") ownerInput.push({ kind, id, digest });
+    else if (kind === "answer" && validateId(entry.askId) && validateId(entry.optionId))
+      ownerInput.push({ kind, id, digest, askId: entry.askId, optionId: entry.optionId });
+    else return "ownerInput";
+  }
   const observed = await observe(host, data, diagnosis);
   if (typeof observed === "string") return observed;
   const paths = summary.files.map((file) => file.path);
@@ -194,7 +205,7 @@ export async function bind(
   // The approval names the files of the summary, so the rules must have seen each of them.
   const critical = markInputs(data.critical, paths, policy.oneWayPaths);
   if (!critical) return "changedFiles";
-  const facts: GateFacts = {
+  const facts: AssessmentFacts = {
     gateKind: input.gateKind,
     headRevision,
     policy: settings.policy,
@@ -214,7 +225,13 @@ export async function bind(
           evidenceRefs: declaredScope.evidenceRefs,
         }
       : { status: "missing" },
-    steers: data.steers,
+    ownerInput,
+    steers: {
+      status: "present",
+      steers: ownerInput.flatMap(({ kind, id }) =>
+        kind === "remark" ? [{ steerId: id, citationRef: id, state: "open" as const }] : [],
+      ),
+    },
     amendments: data.amendments,
     justifications: data.justifications,
     evidenceRefs: [...new Set(evidence.map((e) => e.ref.id))],
