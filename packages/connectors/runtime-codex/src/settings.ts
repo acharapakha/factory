@@ -19,7 +19,7 @@ import {
 } from "@acharapakha/factory-platform/host-program";
 
 /** Changes when this connector starts or reads the program differently. */
-export const ADAPTER_VERSION = "codex-host-3";
+export const ADAPTER_VERSION = "codex-host-4";
 
 /** The program has two more. One hands work to other agents, the other goes on for a day: neither was checked. */
 export const EFFORTS = ["low", "medium", "high", "xhigh", "max"];

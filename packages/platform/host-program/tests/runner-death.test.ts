@@ -1,0 +1,152 @@
+import assert from "node:assert/strict";
+import { type ChildProcess, spawn } from "node:child_process";
+import { subscribe, unsubscribe } from "node:diagnostics_channel";
+import { once } from "node:events";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
+import { launch } from "@acharapakha/factory-platform/host-program";
+
+function alive(id: number) {
+  try {
+    process.kill(id, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function until(holds: () => boolean, what: string) {
+  const deadline = Date.now() + 5_000;
+  while (!holds()) {
+    if (Date.now() >= deadline) assert.fail(what);
+    await delay(5);
+  }
+}
+
+// The runner writes whole lines synchronously. Its first two children are the group leader and its watcher.
+async function run(
+  mode: string,
+  during?: (see: (line: string) => boolean, kill: () => void, children: () => number[]) => Promise<void>,
+) {
+  const runner = spawn(process.execPath, ["doomed-runner.ts", mode], {
+    cwd: import.meta.dirname,
+    stdio: ["ignore", "pipe", "inherit"],
+  });
+  const closed = once(runner, "close");
+  const children = () => Array.from(lines.matchAll(/^child (\d+)\n/gm), (match) => Number(match[1]));
+  let lines = "";
+  runner.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+    lines += chunk;
+  });
+  const see = (line: string) => lines.includes(line);
+  const kill = () => runner.kill("SIGKILL");
+  const left = () => {
+    const [leader, watcher] = children();
+    const child = Number(/^running \d+ (\d+)$/m.exec(lines)?.[1]);
+    return [leader, watcher, child, leader && -leader].filter((id): id is number => !!id && alive(id));
+  };
+  try {
+    await during?.(see, kill, children);
+    await until(() => runner.exitCode !== null || runner.signalCode !== null, "runner stayed");
+    const [code, signal] = await closed;
+    if (["exit", "turn", "seven", "zero", "signal"].includes(mode)) assert.equal(code, 0, lines);
+    else assert.equal(signal, "SIGKILL", lines);
+    await until(() => !left().length, `left ${left()} after ${mode}\n${lines}`);
+    if (mode === "other") {
+      const other = children()[2];
+      assert.ok(other && alive(other));
+    }
+    return lines;
+  } finally {
+    kill();
+    await closed;
+    const other = mode === "other" ? children()[2] : undefined;
+    const remaining = left();
+    if (other && alive(other)) remaining.push(other);
+    for (const id of remaining) {
+      try {
+        process.kill(id, "SIGKILL");
+      } catch {
+        // Already gone.
+      }
+    }
+    await until(() => !remaining.some(alive), "cleanup failed");
+  }
+}
+
+for (const mode of ["kill", "exit", "other"]) {
+  test(`the program and its child end with the runner (${mode})`, async () => {
+    await run(mode, async (see, kill) => {
+      await until(() => see(mode === "other" ? "another" : "running "), "program never started");
+      if (mode !== "exit") kill();
+    });
+  });
+}
+
+// Cover both sides of the gate. The last round waits for proof that the program got through.
+test("death throughout startup leaves no gate, program or watcher", async () => {
+  let started = 0;
+  for (let round = 0; round < 40; round++) {
+    const lines = await run("kill", async (see, kill) => {
+      await until(() => see("starting"), "runner never started");
+      const deadline = Date.now() + round;
+      await until(() => see("running ") || (round < 39 && Date.now() >= deadline), "start");
+      kill();
+    });
+    if (lines.includes("running ")) started++;
+  }
+  assert.ok(started > 0);
+});
+
+// A group signal can miss a child in the middle of a fork.
+test("the runner dies immediately after interrupting a program that keeps forking", async () => {
+  for (let round = 0; round < 40; round++)
+    await run("interrupt", async (see) => until(() => see("running "), "no interrupt"));
+});
+
+test("a lost watcher stops the turn and reports a transient failure", async () => {
+  const lines = await run("turn", async (see, _, children) => {
+    await until(() => see("running "), "program never started");
+    const watcher = children()[1];
+    assert.ok(watcher);
+    process.kill(watcher, "SIGKILL");
+  });
+  assert.match(lines, /"errorClass":"transient","detail":"watcher_lost"/);
+});
+
+// A normal end needs no forced exit of the runner, and the gate must preserve the program's status.
+test("independent watchers retire on exit and on a signal", async () => {
+  await Promise.all(
+    ["zero", "seven", "signal"].map(async (mode) => {
+      const lines = await run(mode);
+      assert.equal(lines.match(/^child /gm)?.length, 2);
+      assert.ok(lines.endsWith(`ended ${{ zero: 0, seven: 7, signal: null }[mode]}\n`), lines);
+    }),
+  );
+});
+
+// A successful spawn alone says nothing about whether the watcher ran its script.
+test("a silent watcher times out without letting the program start", { timeout: 5_000 }, async (t) => {
+  const cwd = mkdtempSync(join(tmpdir(), "gate-"));
+  const children: ChildProcess[] = [];
+  function intercept(message: unknown) {
+    const { process: child, options } = message as { process: ChildProcess; options: { args: string[] } };
+    children.push(child);
+    if (children.length === 2) options.args[2] = "read -r end";
+  }
+  const channel = "tracing:child_process.spawn:start";
+  subscribe(channel, intercept);
+  t.after(() => {
+    unsubscribe(channel, intercept);
+    for (const child of children) child.kill("SIGKILL");
+    rmSync(cwd, { force: true, recursive: true });
+  });
+  const command = { path: "/bin/sh", args: ["-c", ": > started"], env: {}, cwd, input: "" };
+  await assert.rejects(launch(command), { errorClass: "transient", reason: "watcher_lost" });
+  assert.equal(children.length, 2);
+  await until(() => children.every((child) => child.signalCode || child.exitCode !== null), "process stayed at gate");
+  assert.ok(!existsSync(join(cwd, "started")));
+});
