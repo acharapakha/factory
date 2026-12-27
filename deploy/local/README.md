@@ -222,7 +222,9 @@ node deploy/local/factory.ts project inventory
 node deploy/local/factory.ts project idle
 ```
 
-`inventory` prints JSON with a `projects` list and an `idle` flag. Each standard project has a `projectId`, `lifecycle`, `version` and `openWork`. The list includes archived projects. The idle check also covers evaluation projects.
+`inventory` prints JSON with a `projects` list and an `idle` flag. Each standard project has a `projectId`, `lifecycle`, `version`, `openWork` flag and `openKinds` list. The list of projects includes archived projects. The overall `openKinds` and `idle` also cover evaluation projects.
+
+Both commands name the kinds of work still open. These can be intakes, items, runs, deliveries, turns, approvals or effects. An effect can remain unsettled after its ticket ends. A plan with no pending step or invocation does not count.
 
 `idle` exits with 0 for idle, 2 for open work and 1 if it could not complete the check. **Neither command closes admission.** Close admission before checking for an update. A new ticket can otherwise start as soon as its project has been checked.
 

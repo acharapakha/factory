@@ -286,8 +286,19 @@ test("project commands distinguish idle, open work and an incomplete check", asy
   const { projectId, run, file } = project("inventory");
   await run();
   rmSync(file);
-  const read = (verb: string, expected: number) => {
-    const { status, stdout, stderr } = spawnSync(process.execPath, ["src/main.ts", "project", verb], {
+  // A driver can reject at shutdown even though the command already has its answer.
+  const read = (verb: string, expected: number, failClose?: "Client" | "Pool") => {
+    const inject = `
+      import { ${failClose} as Driver } from "pg";
+      const end = Driver.prototype.end;
+      Driver.prototype.end = function (...args) {
+        const closing = end.apply(this, args);
+        return closing?.then(() => { throw new Error("close failed"); });
+      };
+      await import("./src/main.ts");
+    `;
+    const args = failClose ? ["--input-type=module", "--eval", inject, "main"] : ["src/main.ts"];
+    const { status, stdout, stderr } = spawnSync(process.execPath, [...args, "project", verb], {
       cwd: new URL("../", import.meta.url),
       env: environment(),
       encoding: "utf8",
@@ -297,19 +308,39 @@ test("project commands distinguish idle, open work and an incomplete check", asy
     assert.equal(expected ? stdout : stderr, "");
     return expected ? stderr : stdout;
   };
-  assert.match(read("idle", 0), /idle.*closes nothing.*admission/);
+  assert.match(read("idle", 0, "Client"), /idle.*closes nothing.*admission/);
   const { rows } = await operator.query("select version from public.projects where id=$1", [projectId]);
-  const stored = { projectId, lifecycle: "active", version: rows[0]?.version, openWork: false };
-  assert.deepEqual(JSON.parse(read("inventory", 0)), { projects: [stored], idle: true });
+  const stored = { projectId, lifecycle: "active", version: rows[0]?.version, openWork: false, openKinds: [] };
+  assert.deepEqual(JSON.parse(read("inventory", 0)), { projects: [stored], idle: true, openKinds: [] });
 
   await within(
     projectId,
     `insert into public.intakes values
     ('${projectId}','fresh','source','one',1,'ticket','task','{"disposition":"observed"}','{}',null,null,now())`,
   );
-  assert.match(read("idle", 2), /open.*closes nothing/);
-  assert.deepEqual(JSON.parse(read("inventory", 0)), { projects: [{ ...stored, openWork: true }], idle: false });
+  assert.match(read("idle", 2, "Pool"), /open.*intakes.*closes nothing/);
   await within(projectId, "delete from public.intakes where intake_id='fresh'");
+
+  // A leftover plan holds no claim, but a pending step still counts even after its operation ends.
+  await within(
+    projectId,
+    `insert into public.operations values
+    ('${projectId}','old','old','digest','{}','planned','binding','{}')`,
+  );
+  assert.match(read("idle", 0), /idle/);
+  await within(
+    projectId,
+    `insert into public.steps values
+    ('${projectId}','old','push',0,'{}','{"tag":"abandoned","applied":"unknown"}')`,
+  );
+  assert.match(read("idle", 2), /open.*effects/);
+  await within(projectId, "update public.operations set state='abandoned' where operation_id='old'");
+  const openKinds = ["effects"];
+  assert.deepEqual(JSON.parse(read("inventory", 0)), {
+    projects: [{ ...stored, openWork: true, openKinds }],
+    idle: false,
+    openKinds,
+  });
 
   const grant = "update public.project_grants set state=$2 where target_project_id=$1 and grant_kind=1";
   await operator.query(grant, [projectId, 2]);

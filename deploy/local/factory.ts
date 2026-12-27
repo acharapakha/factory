@@ -1,7 +1,7 @@
 // `pnpm factory:up` starts the whole factory on this machine and stops it on Ctrl-C.
 // `pnpm factory:secrets` makes the private folder for its passwords and keys.
 
-import { execFile } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import {
   chmodSync,
@@ -24,7 +24,6 @@ import { DatabaseSync } from "node:sqlite";
 import { readProjectYaml } from "../../packages/features/projects/src/project-yaml.ts";
 import { criticalPathsOf, passthroughOf } from "../../packages/features/projects/src/switches.ts";
 import { parseAccountEmails } from "../../packages/features/session/src/activities/host/accounts.ts";
-import { runProject } from "./project.ts";
 import { type Program, supervise } from "./supervisor.ts";
 
 const REPOSITORY = realpathSync(join(import.meta.dirname, "../.."));
@@ -629,13 +628,6 @@ function checkProject({ file }: Project, env: NodeJS.ProcessEnv): Promise<string
   });
 }
 
-export async function sandboxImage(env: NodeJS.ProcessEnv, docker = true) {
-  const inspect = ["image", "inspect", "sandbox-base:local", "--format", "{{range .RepoDigests}}{{println .}}{{end}}"];
-  const built = docker && !env.FACTORY_SANDBOX_IMAGE ? await ask("docker", inspect, forDocker(env)) : undefined;
-  const image = env.FACTORY_SANDBOX_IMAGE ?? built?.split("\n").find((line) => line.startsWith("sandbox-base@"));
-  return { built, image };
-}
-
 type Found = { readonly machine: Machine } | { readonly missing: string[] };
 
 /** What this machine has for the project, and in words that say what to do, everything that is missing. */
@@ -653,7 +645,9 @@ async function lookAtMachine(at: Places, env: NodeJS.ProcessEnv, docker: boolean
     missing.push(...(await checkProject(project, env)));
   }
 
-  const { built, image } = await sandboxImage(env, docker);
+  const inspect = ["image", "inspect", "sandbox-base:local", "--format", "{{range .RepoDigests}}{{println .}}{{end}}"];
+  const built = docker && !env.FACTORY_SANDBOX_IMAGE ? await ask("docker", inspect, forDocker(env)) : undefined;
+  const image = env.FACTORY_SANDBOX_IMAGE ?? built?.split("\n").find((line) => line.startsWith("sandbox-base@"));
   if (docker && !image)
     missing.push(
       built === undefined
@@ -850,7 +844,33 @@ async function boardCode(at: Places, env: NodeJS.ProcessEnv): Promise<string> {
     : `${said}\nThe board doesn't run now. Enter the code only once pnpm factory:up has named the board's address.`;
 }
 
-export { compose, folderProblem, INSTANCE_ID, PLAIN, pick };
+/** The operator needs the database even while the services are stopped or a project file is missing. */
+export async function runProject(
+  args: readonly string[],
+  at: Places,
+  env: NodeJS.ProcessEnv,
+  program = join(import.meta.dirname, "../../apps/api/src/main.ts"),
+) {
+  if (args.length !== 1 || (args[0] !== "inventory" && args[0] !== "idle"))
+    throw new Error("Use: factory.ts project inventory or factory.ts project idle");
+  const problem = folderProblem(at.home);
+  if (problem) throw new Error(problem);
+  const { FACTORY_TOKEN, ...stackEnv } = env;
+  if (!FACTORY_TOKEN) throw new Error("Set FACTORY_TOKEN to the owner's terminal login.");
+  const config = await compose(stackEnv, "config", "--format", "json");
+  if (!config) throw new Error("Could not read the local stack's settings.");
+  const stack = readStack(config);
+  const result = spawnSync(process.execPath, [program, "project", ...args], {
+    stdio: "inherit",
+    env: {
+      ...pick(env, PLAIN),
+      ...databaseEnv(at, stack),
+      FACTORY_LOGIN_ROOT: at.logins,
+      FACTORY_TOKEN,
+    },
+  });
+  return result.status ?? 1;
+}
 
 if (import.meta.main) {
   const [command, ...rest] = process.argv.slice(2);

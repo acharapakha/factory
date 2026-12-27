@@ -3,7 +3,7 @@ import type { Client } from "pg";
 import { verify } from "./runner.ts";
 import type { Steps } from "./schema.ts";
 import { counter } from "./statements/core.ts";
-import { projectEntries, projectRow } from "./statements/projects.ts";
+import * as sql from "./statements/projects.ts";
 import { problems } from "./statements/relay.ts";
 import { OPEN_WORK } from "./statements/releases.ts";
 
@@ -20,33 +20,11 @@ async function readProject(client: Client, projectId: string) {
   if (scope.rows[0]?.id !== projectId) throw new Error("Project scope unavailable");
 
   const work = await client.query(`${OPEN_WORK} order by item_id`);
-  // A run has a fence before it has an assembly linking it to an item.
-  const runs = await client.query(`select f.run_id,r.item_id,f.revision,f.run_state->>'tag' as phase
-    from public.run_fences f left join public.runs r using(project_id,run_id)
-    where coalesce(f.run_state->>'tag','') not in ('completed','failed','superseded','cancelled')
-    order by f.run_id`);
-  // Include new starts and leased rows. The relay's problem list omits the first minute.
-  const deliveries = await client.query(`select id,kind,state,target_ref,contract,failure_code,delivery_outcome
-    from public.outbox where state<>2 order by id`);
-  const turns = await client.query(`select run_id,assignment_id,logical_turn_seq,t.generation,t.attempt_id,
-    f.run_state->>'tag' as phase
-    from public.turns t join public.run_fences f using(project_id,run_id)
-    where reserved order by assignment_id,logical_turn_seq`);
-  const approvals = await client.query(`select approval_id,item_id,run_id,state from public.approvals
-    where state not in ('denied','expired','voided','consumed') order by approval_id`);
-  // An item can end before a call is settled. A verified step can still carry applied=unknown.
-  const effects = await client.query(`select operation_id,proposal->'scope'->>'itemId' as item_id,state,
-    coalesce(tags,'{}') as tags from public.operations o
-    left join (
-      select operation_id,array_agg(receipt->>'tag' order by ordinal) as tags from public.steps s
-      where coalesce(receipt->>'tag','') not in ('proposed','authorized','denied','verified','abandoned')
-        or (receipt->>'applied'='unknown' and receipt->>'tag'<>'verified')
-        or exists(select from public.step_invocations i where i.operation_id=s.operation_id
-          and i.step_id=s.step_id and i.state not in ('released','consumed'))
-      group by operation_id
-    ) pending using(operation_id)
-    where state not in ('complete','refused','compensated','superseded_by_route','abandoned') or tags is not null
-    order by operation_id`);
+  const runs = await client.query(`${sql.runs} order by f.run_id`);
+  const deliveries = await client.query(`${sql.deliveries} order by id`);
+  const turns = await client.query(`${sql.turns} order by assignment_id,logical_turn_seq`);
+  const approvals = await client.query(`${sql.approvals} order by approval_id`);
+  const effects = await client.query(`${sql.effects} order by operation_id`);
   return { work, runs, deliveries, turns, approvals, effects };
 }
 
@@ -65,7 +43,7 @@ function project(projectId: string, entry: Record<string, unknown>, data: Awaite
 
   return {
     projectId,
-    lifecycle: projectRow.decode(entry).tag,
+    lifecycle: sql.projectRow.decode(entry).tag,
     intakes,
     items,
     runs: runs.rows.map((r) => ({
@@ -110,8 +88,8 @@ export async function inventory(steps: Steps, config: Parameters<typeof verify>[
   const unread: { projectId: string; reason: "read_failed" | "invalid_row" }[] = [];
   let entries: { projectId: string; row: Record<string, unknown> }[] | undefined;
   const outcome = await verify(steps, config, async (client) => {
-    const directory = await client.query(projectEntries.text);
-    entries = directory.rows.map((row) => ({ projectId: projectEntries.decode(row), row }));
+    const directory = await client.query(sql.projectEntries.text);
+    entries = directory.rows.map((row) => ({ projectId: sql.projectEntries.decode(row), row }));
     for (const { projectId, row } of entries) {
       await client.query("savepoint project");
       let reason: "read_failed" | "invalid_row" = "read_failed";

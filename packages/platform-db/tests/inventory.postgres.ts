@@ -34,6 +34,7 @@ test("operator inventory waits for starts and checks every stored project", asyn
       await db.query("rollback");
       for (const id of [active, evaluation]) {
         await db.query(`set app.project_id='${id}'`);
+        await db.query("delete from public.run_fences where run_id='new'");
         await db.query("delete from public.intakes where intake_id='fresh'");
       }
       await db.query("delete from public.project_grants where principal_id=$1", [key]);
@@ -44,21 +45,31 @@ test("operator inventory waits for starts and checks every stored project", asyn
     }
   });
 
-  assert.deepEqual(await directory.inventory(owner), { projects: [], idle: true });
+  const other = { ...owner, actor: { ...owner.actor, actorId: crypto.randomUUID() } };
+  const empty = { projects: [], idle: true, openKinds: [] };
+  assert.deepEqual(await directory.inventory(owner), empty);
+  await db.query("insert into public.principals values ($1,1,1)", [key]);
+  await db.query("insert into public.project_grants values ($1,$2,1,1,3)", [key, instance]);
+  await t.test("the installation owner still decides when the last project is gone", async () => {
+    assert.deepEqual(await directory.inventory(owner), empty);
+    await assert.rejects(directory.inventory(other), { code: "not_owner" });
+    await db.query("update public.project_grants set state=2 where principal_id=$1", [key]);
+    await assert.rejects(directory.inventory(owner), { code: "identity_closed" });
+  });
+  await db.query("update public.project_grants set state=1 where principal_id=$1", [key]);
   await db.query("insert into public.projects values ($1,1,2,7),($2,1,4,11),($3,2,2,1)", [
     active,
     archived,
     evaluation,
   ]);
-  await db.query("insert into public.principals values ($1,1,1)", [key]);
-  for (const id of [instance, active, archived, evaluation])
+  for (const id of [active, archived, evaluation])
     await db.query("insert into public.project_grants values ($1,$2,1,1,3)", [key, id]);
 
   const projects = [
-    { projectId: active, lifecycle: "active", version: 7, openWork: false },
-    { projectId: archived, lifecycle: "archived", version: 11, openWork: false },
+    { projectId: active, lifecycle: "active", version: 7, openWork: false, openKinds: [] },
+    { projectId: archived, lifecycle: "archived", version: 11, openWork: false, openKinds: [] },
   ];
-  assert.deepEqual(await directory.inventory(owner), { projects, idle: true });
+  assert.deepEqual(await directory.inventory(owner), { ...empty, projects });
 
   await t.test("only the verified owner of the installation and every project can inspect work", async () => {
     const { channel: _, ...session } = owner;
@@ -81,6 +92,8 @@ test("operator inventory waits for starts and checks every stored project", asyn
   await db.query(`set app.project_id='${active}'`);
   await db.query("begin");
   await db.query("select from public.projects where id=$1 for share", [active]);
+  // An unrelated login must be refused even while the project row is held by a start.
+  await assert.rejects(directory.inventory(other), { code: "identity_closed" });
   await db.query(start, [active]);
   const pending = directory.inventory(owner);
   const blocked = "select from pg_locks where not granted and pg_backend_pid()=any(pg_blocking_pids(pid))";
@@ -89,12 +102,25 @@ test("operator inventory waits for starts and checks every stored project", asyn
     assert.ok(Date.now() < deadline, "inventory did not wait for the start");
     await setTimeout(5);
   }
+  // An unrelated setup can still take the directory lock while the inventory waits.
+  const lock = await db.query("select pg_try_advisory_xact_lock(hashtextextended('project-directory', 1)) as free");
   await db.query("commit");
-  assert.deepEqual(await pending, { projects: [{ ...projects[0], openWork: true }, projects[1]], idle: false });
+  const openKinds = ["intakes"];
+  assert.deepEqual(await pending, {
+    projects: [{ ...projects[0], openWork: true, openKinds }, projects[1]],
+    idle: false,
+    openKinds,
+  });
+  assert.equal(lock.rows[0]?.free, true);
 
   await db.query(`update public.intakes set record='{"disposition":"dismissed"}'`);
-  assert.deepEqual(await directory.inventory(owner), { projects, idle: true });
+  assert.deepEqual(await directory.inventory(owner), { ...empty, projects });
   await db.query(`set app.project_id='${evaluation}'`);
-  await db.query(start, [evaluation]);
-  assert.deepEqual(await directory.inventory(owner), { projects, idle: false });
+  // An evaluation can have a run before there is an item or even an intake.
+  await db.query(
+    `insert into public.run_fences values
+    ($1,'new',0,null,'none','new_attempt',false,'{"tag":"requested","runId":"new"}',0)`,
+    [evaluation],
+  );
+  assert.deepEqual(await directory.inventory(owner), { projects, idle: false, openKinds: ["runs"] });
 });

@@ -13,6 +13,7 @@ import {
 import type { ProjectId } from "@acharapakha/factory-contracts/kernel";
 import { grantKind, instanceProject, lifecycle, live, projectKind } from "../directory.ts";
 import { declare } from "./declare.ts";
+import { OPEN_WORK } from "./releases.ts";
 
 /** The choices of the project file that services read later. */
 export interface ProjectSetup {
@@ -98,6 +99,55 @@ export const projectEntries = declare<[], ProjectId>(
     if (!validateProjectId(id)) throw new Error("Invalid project");
     return id;
   },
+);
+
+// A run has a fence before it has an assembly linking it to an item.
+export const runs = `select f.run_id,r.item_id,f.revision,f.run_state->>'tag' as phase
+    from public.run_fences f left join public.runs r using(project_id,run_id)
+    where coalesce(f.run_state->>'tag','') not in ('completed','failed','superseded','cancelled')`;
+// Include new starts and leased rows. The relay's problem list omits the first minute.
+export const deliveries = `select id,kind,state,target_ref,contract,failure_code,delivery_outcome
+    from public.outbox where state<>2`;
+export const turns = `select run_id,assignment_id,logical_turn_seq,t.generation,t.attempt_id,
+    f.run_state->>'tag' as phase
+    from public.turns t join public.run_fences f using(project_id,run_id)
+    where reserved`;
+export const approvals = `select approval_id,item_id,run_id,state from public.approvals
+    where state not in ('denied','expired','voided','consumed')`;
+// An item can end before a call is settled. A verified step can still carry applied=unknown.
+export const effects = `select operation_id,proposal->'scope'->>'itemId' as item_id,state,
+    coalesce(tags,'{}') as tags from public.operations o
+    left join (
+      select operation_id,array_agg(receipt->>'tag' order by ordinal) as tags from public.steps s
+      where coalesce(receipt->>'tag','') not in ('proposed','authorized','denied','verified','abandoned')
+        or (receipt->>'applied'='unknown' and receipt->>'tag'<>'verified')
+        or exists(select from public.step_invocations i where i.operation_id=s.operation_id
+          and i.step_id=s.step_id and i.state not in ('released','consumed'))
+      group by operation_id
+    ) pending using(operation_id)
+    where state not in ('complete','refused','compensated','superseded_by_route','abandoned') or tags is not null`;
+
+// A send-back can leave a plan with no pending step or invocation. Such a plan holds no claim.
+export const openKinds = declare<[], string>(
+  "private",
+  `with tickets as (${OPEN_WORK})
+   select 'intakes' as kind where exists(select from tickets where intake_id is not null)
+   union all select 'items' where exists(select from tickets where intake_id is null)
+   union all select 'runs' where exists(${runs})
+   union all select 'deliveries' where exists(${deliveries})
+   union all select 'turns' where exists(${turns})
+   union all select 'approvals' where exists(${approvals})
+   union all select 'effects' where exists(select from (${effects}) e where state<>'planned' or cardinality(tags)>0)`,
+  ({ kind }) => {
+    if (typeof kind !== "string") throw new Error("Invalid work kind");
+    return kind;
+  },
+);
+
+export const installationClaimed = declare<[], boolean>(
+  "private",
+  `select from public.project_grants where target_project_id='${instanceProject}' and grant_kind=${grantKind.owner} limit 1`,
+  () => true,
 );
 
 // Only the operator's entry runs the following statements.
