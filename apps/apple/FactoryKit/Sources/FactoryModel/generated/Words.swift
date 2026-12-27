@@ -85,7 +85,7 @@ enum Words {
     "begins.late": Sentence(now: "The ticket is accepted. The work on it has not begun yet.", next: "somebody has to check that the factory's worker runs. The work begins when the worker takes it up."),
     "begins.unknown": Sentence(now: "The ticket is accepted. The work on it has not begun yet.", next: "the factory's worker takes it up."),
     "noType": Sentence(now: "The kind of work is not chosen yet.", next: "somebody has to choose it."),
-    "paused": Sentence(now: "The work is paused.", next: "somebody has to let it go on."),
+    "paused": Sentence(now: "The work is paused.", next: "somebody has to let it go on.", offers: [.resume]),
     "parked": Sentence(now: "The work is parked: a part of the factory that it uses was withdrawn.", next: "it goes on when there is a replacement. Somebody has to provide it."),
     "stopping": Sentence(now: "The item is being cancelled.", next: "its runs and what it already sent come to their end. No other ticket starts before that.{nobody}"),
     "unknown": Sentence(now: "The state of the item is unknown.", next: "Unknown."),

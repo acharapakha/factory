@@ -103,6 +103,7 @@ export const RULES = [
   "review-workspace",
   "research-workspace",
   "run-start-bound",
+  "profile-binding",
   "successor-run-bound",
   "slot-grant",
   "turn-adoption",
@@ -3004,6 +3005,23 @@ function journalRules(node: Readonly<Record<string, unknown>>): RuleViolation[] 
 }
 
 function sessionRules(node: Readonly<Record<string, unknown>>, schemaId: string | undefined): RuleViolation[] {
+  const start = schemaId === "urn:factory:session:RunStart:1";
+  if (start || schemaId === "urn:factory:scheduling:ProfileChoiceRequest:1") {
+    const exact = node.provider !== undefined;
+    const role = node.role !== undefined;
+    if (
+      exact !== (node.profileId !== undefined) ||
+      (role && exact) ||
+      (start ? !role && !exact : role !== (node.workerStatus !== undefined))
+    )
+      return [
+        {
+          rule: "profile-binding",
+          path: "",
+          what: "use an exact provider and profile or a role with its required status",
+        },
+      ];
+  }
   switch (schemaId) {
     case "urn:factory:session:SuccessorStartedSignal:1":
       return successorRunBound(node, "");

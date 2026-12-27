@@ -219,6 +219,33 @@ test("every program pin must match the release before a sandbox is made", async 
   assert.deepEqual(f.sandboxes, []);
 });
 
+test("worker status withdraws a changed check and gives no program output", async (t) => {
+  const f = fixtureHost(t);
+  const a = await f.open();
+  const status = a.calls["session.workerStatus.v1"];
+  const request = { projectId: scope.projectId, hostId: f.options.hostId };
+  await assert.rejects(status({ ...request, hostId: "other" }), /invalid_request/);
+  const { expectedTools, ...pins } = f.pins;
+  assert.deepEqual(await status(request), {
+    ...request,
+    profiles: [{ ...pins, variant: "ready", profileId: "profile", providerAccountRef: "account", pollQuota: false }],
+  });
+  f.state.pinsFault = new Error(raw);
+  assert.deepEqual((await status(request)).profiles, [
+    { variant: "refused", profileId: "profile", reason: "program_unavailable" },
+  ]);
+  delete f.state.pinsFault;
+  f.pins.configDigest = hash("changed");
+  assert.deepEqual((await status(request)).profiles, [
+    { variant: "refused", profileId: "profile", reason: "program_changed" },
+  ]);
+  f.pins.configDigest = pins.configDigest;
+  assert.deepEqual((await status(request)).profiles, [
+    { variant: "refused", profileId: "profile", reason: "check_missing" },
+  ]);
+  assert.deepEqual(f.sandboxes, []);
+});
+
 // Two profile pools still have just one host, and a failed check of one can't withdraw the other's pass.
 test("the assembly selects Codex even when Claude is unavailable", async (t) => {
   const f = fixtureHost(t);
@@ -234,6 +261,7 @@ test("the assembly selects Codex even when Claude is unavailable", async (t) => 
       ? create(options)
       : {
           ...codex.options.createRuntime(options),
+          pollQuota: async () => null,
           provider: "codex",
           capabilities: () => ({ runsOn: "host", resume: false }),
         };
@@ -247,6 +275,14 @@ test("the assembly selects Codex even when Claude is unavailable", async (t) => 
   f.state.check = "timeout";
   assert.equal((await a.check()).outcome, "timeout");
   const poll = a.calls["session.pollQuota.v1"];
+  const { profiles } = await a.calls["session.workerStatus.v1"]({
+    projectId: scope.projectId,
+    hostId: f.options.hostId,
+  });
+  assert.equal(profiles[0]?.variant, "refused");
+  assert.ok(
+    profiles[1]?.variant === "ready" && profiles[1].pollQuota && profiles[1].providerAccountRef === providerAccountRef,
+  );
   const query = { projectId: scope.projectId, provider: "codex", providerAccountRef };
   assert.equal((await poll(query)).variant, "unavailable");
   await assert.rejects(poll({ ...query, providerAccountRef: "account" }), /access_denied/);
@@ -724,6 +760,43 @@ for (const reader of ["stop", "recovery"] as const)
     assert.ok(found?.variant === "found");
     assert.equal(found.phase, reader === "stop" ? "lost" : "completed");
   });
+
+test("a poll uses only a checked account and discards a different account's reply", async (t) => {
+  const f = fixtureHost(t);
+  const create = f.options.createRuntime;
+  const query = { projectId: scope.projectId, provider: "claude", providerAccountRef: "account" };
+  const polled: string[] = [];
+  f.options.createRuntime = (options) => ({
+    ...create(options),
+    async pollQuota(account) {
+      polled.push(account);
+      if (polled.length === 2) throw new Error(raw);
+      return {
+        variant: "observed",
+        observedAt: new Date().toISOString(),
+        provider: "claude",
+        providerAccountRef: polled.length === 1 ? account : "other",
+        origin: "rpc",
+        windows: [{ kind: "week", unit: "percent", remaining: 75, limitReached: false }],
+        measurementQuality: "reported",
+        evidenceRef: "poll",
+      };
+    },
+  });
+  const a = await f.open(false);
+  const poll = a.calls["session.pollQuota.v1"];
+  assert.equal((await poll(query)).variant, "unavailable");
+  assert.deepEqual(polled, []);
+  assert.equal((await a.check()).outcome, "isolated");
+  const reading = await poll(query);
+  assert.ok(reading.variant === "observed" && reading.windows[0]?.remaining === 75);
+  assert.equal((await poll(query)).variant, "unavailable");
+  assert.equal((await poll(query)).variant, "unavailable");
+  f.pins.configDigest = hash("changed");
+  assert.equal((await poll(query)).variant, "unavailable");
+  assert.deepEqual(polled, ["account", "account", "account"]);
+  assert.deepEqual(f.sandboxes, []);
+});
 
 // A quota poll is independent of both a run and a login, while a provider limit is a normal result.
 test("quota unavailable never starts Claude, rate limit keeps its own disposition", async (t) => {

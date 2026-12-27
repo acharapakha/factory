@@ -228,6 +228,7 @@ async function runTasksInTime(run: ItemRun, plan: StagePlan, runtime: StageRunti
 /** Runs the tasks in dependency order until all are done, or false once one failed or the stage was given up. */
 async function runTasks(run: ItemRun, plan: StagePlan, runtime: StageRuntime, limit: Limit): Promise<boolean> {
   const { state } = run;
+  const move = () => taskMove(plan.tasks, state.tasks, state.stoppedRuns);
   const left = () => (limit.until === undefined ? undefined : limit.until - Date.now());
   for (;;) {
     // A pause holds up what comes next, but not the end of the stage.
@@ -237,14 +238,14 @@ async function runTasks(run: ItemRun, plan: StagePlan, runtime: StageRuntime, li
       limit.told = true;
       await run.endRuns(run.givenUp);
       // A run that had completed before the cancel reached it was in time, and its result counts like any other.
-      if (taskMove(plan.tasks, state.tasks) !== "done") {
+      if (move() !== "done") {
         const [first] = run.taskStates();
         return fail(run, run.givenUp, first?.assignmentId);
       }
       await run.running();
     }
     await endUnfinishable(run);
-    switch (taskMove(plan.tasks, state.tasks)) {
+    switch (move()) {
       case "failed": {
         const failed = run.taskStates().find((task) => task.tag === "failed");
         return fail(run, failed?.assignmentId ?? "unfinishable", failed?.assignmentId);
@@ -255,15 +256,16 @@ async function runTasks(run: ItemRun, plan: StagePlan, runtime: StageRuntime, li
         await run.stage({ type: "all_tasks_done" });
         return true;
       case "start":
-        for (const task of startable(plan.tasks, state.tasks)) await startTask(run, task, runtime);
+        for (const task of startable(plan.tasks, state.tasks, state.stoppedRuns)) {
+          await startTask(run, task, runtime);
+          // Check the inbox and deadline again between starts whenever a replacement is possible.
+          if (plan.tasks.some((t) => t.role !== undefined)) break;
+        }
         break;
       case "wait":
         await run.waitUntil(
           () =>
-            taskMove(plan.tasks, state.tasks) !== "wait" ||
-            state.item.tag !== "running" ||
-            state.unfinishable !== null ||
-            run.givenUp !== null,
+            move() !== "wait" || state.item.tag !== "running" || state.unfinishable !== null || run.givenUp !== null,
           left(),
         );
     }
@@ -291,7 +293,9 @@ async function fail(run: ItemRun, cause: Id, assignmentId: AssignmentId | undefi
 
 async function startTask(run: ItemRun, plan: TaskPlan, runtime: StageRuntime): Promise<void> {
   const { state } = run;
-  const { taskId, provider, profileId, roleMode, humanSetup } = plan;
+  const { taskId, provider, profileId, role, roleMode, humanSetup } = plan;
+  const failover = state.tasks[taskId]?.tag === "waiting_quota";
+  if (failover) await run.task(taskId, { type: "failover_decided" });
   if (state.tasks[taskId]?.tag === "pending") await run.task(taskId, { type: "deps_satisfied" });
   const task = state.tasks[taskId];
   if (task?.tag !== "ready") return;
@@ -314,12 +318,11 @@ async function startTask(run: ItemRun, plan: TaskPlan, runtime: StageRuntime): P
     return;
   }
   const revoked = state.revokedRuns[taskId];
+  const previous = task.runId ?? revoked;
   const predecessor =
-    task.runId !== null
-      ? { runId: task.runId, reason: "resume" }
-      : revoked !== undefined
-        ? { runId: revoked, reason: "revoke" }
-        : undefined;
+    previous === undefined
+      ? undefined
+      : { runId: previous, reason: previous === revoked ? "revoke" : failover ? "failover" : "resume" };
   const runId = `run_${uuid4()}` as RunId;
   state.effectSeq += 1;
   const child = await startChild("session.RunWorkflow.v1", {
@@ -334,6 +337,7 @@ async function startTask(run: ItemRun, plan: TaskPlan, runtime: StageRuntime): P
         runId,
         provider,
         profileId,
+        role,
         roleMode,
         purpose: "standard",
         stageRuntime: runtime,
@@ -347,6 +351,6 @@ async function startTask(run: ItemRun, plan: TaskPlan, runtime: StageRuntime): P
     await settleSetup(runId);
   } finally {
     // Only now: a run that ended meanwhile must not finish its task before the wait it needs has begun.
-    run.follow(runId, child.result());
+    run.follow(runId, child.result(), role !== undefined);
   }
 }

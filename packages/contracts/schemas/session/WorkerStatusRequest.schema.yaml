@@ -1,0 +1,11 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:session:WorkerStatusRequest:1
+title: WorkerStatusRequest
+$comment: "lifecycle: draft."
+description: Ask the machine named by the settings snapshot about its checked profiles before requesting a slot.
+type: object
+additionalProperties: false
+required: [projectId, hostId]
+properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
+  hostId: { $ref: "urn:factory:common:Id:1" }

@@ -1,47 +1,68 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { type TestContext, test } from "node:test";
-import { type RunTransitionRequest, validateItemId } from "@acharapakha/factory-contracts";
+import {
+  type RunTransitionRequest,
+  validateItemId,
+  validateRoleDefinition,
+  validateWorkTypePackEntry,
+  type WorkerStatus,
+} from "@acharapakha/factory-contracts";
 import {
   fenceAttempt,
   openRepositories,
   recordCapacityPool,
   recordItemManifest,
+  recordItemTransition,
+  recordQuotaActivity,
   recordRunTransition,
   recordRuntimeRelease,
+  recordSnapshot,
   recordStageRuntime,
   revokeRuntimeRelease,
 } from "@acharapakha/factory-platform-db";
-import { aFence, aLogicalTurn, aRelease, testRunRules } from "@acharapakha/factory-testkit";
+import { aFence, aLogicalTurn, aRelease, resolveTestSettings, testRunRules } from "@acharapakha/factory-testkit";
 import { liveProject } from "@acharapakha/factory-testkit/postgres";
+import { parse } from "yaml";
 import { schedulingActivities } from "../src/activities/index.ts";
 
 const now = "2026-01-01T00:00:00.000Z";
 const type = (expected: string) => (error: unknown) =>
   error instanceof Error && "type" in error && error.type === expected && "nonRetryable" in error && error.nonRetryable;
 
-async function setup(t: TestContext, profiles: readonly string[]) {
+const pack = (file: string): unknown =>
+  parse(readFileSync(new URL(`../../../packs/${file}.yaml`, import.meta.url), "utf8"));
+const ticket = pack("pack-ticket/work-types/ticket-with-review");
+const validator = pack("pack-core/roles/validator");
+if (!validateWorkTypePackEntry(ticket) || !validateRoleDefinition(validator)) throw new Error("Missing review pack");
+
+const loaded = { roles: [validator], workTypes: [ticket] };
+async function setup(t: TestContext, profiles: readonly string[], strict = false) {
   const { projectId, actor, options } = await liveProject("scheduling");
   const db = openRepositories(options);
   t.after(() => db.close());
   const scope = await db.resolveScope(actor, projectId);
   assert.ok(scope.ok);
   const context = scope.value;
+  const providerOf = (id: string) => (id.startsWith("other") ? ("codex" as const) : ("claude" as const));
+  const accountOf = (id: string) => (providerOf(id) === "codex" ? "second" : "account");
   const pool = (profileId: string) =>
     recordCapacityPool(context, {
       poolId: `pool-${profileId}`,
       hostId: "mac",
       profileId,
-      provider: "claude",
-      providerAccountRef: "account",
+      provider: providerOf(profileId),
+      providerAccountRef: accountOf(profileId),
       totalSlots: 1,
       updatedAt: now,
     });
   await pool("main");
   const release = aRelease({ profiles });
+  for (const profile of release.manifest.profiles) profile.provider = providerOf(profile.profileId);
   await recordRuntimeRelease(context, { workflowId: "setup", effectSeq: 0 }, release);
   const itemId = "item";
   assert.ok(validateItemId(itemId));
-  const item = { projectId, itemId, admissionId: "admission", workType: "ticket", riskRef: "risk" };
+  const item = { projectId, itemId, admissionId: "admission", workType: "ticket_with_review", riskRef: "risk" };
   const component = release.manifest.sandboxImage;
   await recordItemManifest(context, item, {
     projectId,
@@ -57,17 +78,88 @@ async function setup(t: TestContext, profiles: readonly string[]) {
     admittedAt: now,
   });
   const stage = { projectId, itemId, traversalId: "stage" };
-  await recordStageRuntime(
+  const labels = { sensitive: false, untrusted: true, uSources: ["source"], sSources: [] };
+  const causation = { variant: "root", correlationId: "root" } as const;
+  const itemFact = (eventId: string): Parameters<typeof recordItemTransition>[3] => ({
+    eventId,
+    contexts: [{ kind: "item", id: itemId }],
+    labels,
+    causation,
+    servingBuild: "test",
+    provenance: {
+      provenanceId: eventId,
+      sourceKind: "unknown",
+      producer: actor,
+      parentRefs: [],
+      observedAt: now,
+      labels,
+    },
+  });
+  const pause = () =>
+    recordItemTransition(
+      context,
+      { projectId, itemId, workflowId: "wi/item", effectSeq: 2, fromState: "running", toState: "paused", causation },
+      {},
+      itemFact("pause"),
+    );
+  await recordItemTransition(
     context,
     {
-      ...stage,
-      itemManifestRef: "manifest",
+      projectId,
+      itemId,
       workflowId: "wi/item",
-      effectSeq: 1,
-      trigger: { variant: "stage_entered" },
+      effectSeq: 0,
+      fromState: "received",
+      toState: "running",
+      causation,
     },
-    { stageRuntimeRef: "stage", settingsSnapshotRef: "settings", pinnedAt: now },
+    {
+      expectedRevision: 0,
+      workType: item.workType,
+      manifestId: "manifest",
+      enter: { stageId: "review", traversalId: "stage" },
+    },
+    itemFact("start"),
   );
+  const snapshot = (effectSeq: number, chain: string[]) =>
+    recordSnapshot(
+      context,
+      { workflowId: "settings", effectSeq, machineId: "mac", resolvedAt: now, labels, provenanceRef: "settings" },
+      { scope: stage, applyPoint: "next_stage" },
+      (layers) => {
+        const resolved = resolveTestSettings(layers);
+        const modelProfiles = Object.fromEntries(
+          profiles.map((id) => [
+            id,
+            {
+              provider: providerOf(id),
+              model: id,
+              effort: "high",
+              modelClass: "review",
+            },
+          ]),
+        );
+        return {
+          ...resolved,
+          values: {
+            ...resolved.values,
+            "machine.providers.claude": { adapter: "claude", image: "image" },
+            "machine.providers.codex": { adapter: "codex", image: "image" },
+            "user.model_profiles.{id}": modelProfiles,
+            "project.bindings.{role}": { validator: { chain, ...(strict && { distinct_provider_from: "lead" }) } },
+          },
+        };
+      },
+    );
+  const settingsSnapshotRef = (await snapshot(0, [...profiles])).snapshotRef.id;
+  const pin = { stageRuntimeRef: "stage", settingsSnapshotRef, pinnedAt: now };
+  const scopeOfStage = { ...stage, itemManifestRef: "manifest" };
+  await recordStageRuntime(
+    context,
+    { ...scopeOfStage, workflowId: "wi/item", effectSeq: 1, trigger: { variant: "stage_entered" } },
+    pin,
+  );
+  await snapshot(1, []);
   const run = (runId: string, generation = 1) => {
     const fence = aFence({ runId, attemptId: `${runId}-${generation}`, generation });
     return { projectId, runId: fence.runId, assignmentId: aLogicalTurn().assignmentId, fence };
@@ -91,12 +183,20 @@ async function setup(t: TestContext, profiles: readonly string[]) {
       requestId,
     } as const;
     assert.deepEqual(await fenceAttempt(context, next, testRunRules), fence);
+    await recordStageRuntime(
+      context,
+      {
+        ...scopeOfStage,
+        workflowId: `run/${runId}`,
+        effectSeq: 0,
+        trigger: { variant: "provision_session", assignmentId: request.assignmentId, sessionId: runId },
+      },
+      pin,
+    );
     return request;
   };
   /** Stores that the run was cancelled, as a run does just before it ends. */
   const cancel = async (runId: string) => {
-    const labels = { sensitive: false, untrusted: true, uSources: ["source"], sSources: [] };
-    const causation = { variant: "root", correlationId: "root" } as const;
     const request: RunTransitionRequest = {
       projectId,
       runId: run(runId).runId,
@@ -122,7 +222,33 @@ async function setup(t: TestContext, profiles: readonly string[]) {
       servingBuild: "test",
     });
   };
-  return { context, pool, run, attempt, cancel, choice, call: schedulingActivities({ context, hostId: "mac" }) };
+  const digests = Object.fromEntries(
+    release.manifest.components.filter((c) => c.kind === "work_type_pack").map((c) => [c.family, c.digest]),
+  );
+  const writer: { provider: string | undefined } = { provider: "claude" };
+  const call = schedulingActivities({
+    context,
+    hostId: "mac",
+    packs: { ...loaded, digests },
+    writerProvider: async () => writer.provider,
+  });
+  const workerStatus: WorkerStatus = {
+    projectId,
+    hostId: "mac",
+    profiles: release.manifest.profiles.map(({ profileId, provider, cli, adapter }) => ({
+      variant: "ready",
+      profileId,
+      provider,
+      providerAccountRef: accountOf(profileId),
+      pollQuota: false,
+      cliVersion: cli.version,
+      cliDigest: cli.digest,
+      adapterVersion: adapter.version,
+      configDigest: adapter.digest,
+    })),
+  };
+  const review = { ...choice, role: "validator", workerStatus };
+  return { context, pool, run, attempt, pause, cancel, choice, call, review, writer };
 }
 
 // One host slot is shared by every run, so a second run must neither start early nor lose its place for good.
@@ -149,6 +275,21 @@ test("a second run waits for the slot and gets it after the release", async (t) 
   assert.equal((await call["scheduling.admit.v1"](second)).variant, "granted");
   // A lasting refusal must stop the workflow's retries.
   await assert.rejects(call["scheduling.admit.v1"]({ ...second, profileId: "other" }), type("IDEMPOTENCY_CONFLICT"));
+});
+
+// The item signals its runs to resume before recording the return to running.
+test("a resumed attempt can select its profile and get a slot while the item is paused", async (t) => {
+  const { call, attempt, choice, pause } = await setup(t, ["main"]);
+  await attempt("one");
+  await pause();
+  const resumed = await attempt("one", 2);
+  const profileId = "main";
+  const [selection, slot] = await Promise.all([
+    call["scheduling.chooseProfile.v1"]({ ...choice, fence: resumed.fence, provider: "claude", profileId }),
+    call["scheduling.admit.v1"]({ ...resumed, requestId: "resume", profileId }),
+  ]);
+  assert.equal(selection.variant, "selected");
+  assert.equal(slot.variant, "granted");
 });
 
 // An attempt that lost its run must not take the slot, or the attempt that replaced it waits for ever.
@@ -179,8 +320,12 @@ test("a run that has ended loses its slot to the next one", async (t) => {
 
 // A run can use only the profile its item chose, so any other or unclear choice has to fail for good.
 test("the profile is the only one with a slot, and an unclear or revoked choice fails", async (t) => {
-  const { call, choice, pool, context } = await setup(t, ["main", "spare", "bare"]);
+  const { call, choice, pool, context, attempt } = await setup(t, ["main", "spare", "bare"]);
   const choose = call["scheduling.chooseProfile.v1"];
+  await attempt("one");
+  // The stored traversal belongs to the validator.
+  const workerStatus = { projectId: choice.projectId, hostId: "mac", profiles: [] };
+  await assert.rejects(choose({ ...choice, role: "lead", workerStatus }), type("invalid_request"));
   assert.deepEqual(await choose(choice), {
     variant: "selected",
     profileId: "main",
@@ -195,11 +340,254 @@ test("the profile is the only one with a slot, and an unclear or revoked choice 
   const named = await choose({ ...choice, provider: "claude", profileId: "spare" });
   assert.equal(named.variant === "selected" && named.profileId, "spare");
   for (const wrong of [{ profileId: "unknown" }, { profileId: "main", provider: "codex" }, { profileId: "bare" }])
-    await assert.rejects(choose({ ...choice, ...wrong }), type("invalid_request"));
+    await assert.rejects(choose({ ...choice, provider: "claude", ...wrong }), type("invalid_request"));
   await revokeRuntimeRelease(
     context,
     { workflowId: "revoke", effectSeq: 0 },
     { releaseId: "first", reason: "unsafe", revokedAt: now },
   );
   await assert.rejects(choose(choice), type("runtime_revoked"));
+});
+
+// A newer snapshot on this machine has an empty chain. Review the actual writer with the stage's choices.
+test("review prefers a different provider in pinned order and falls back only to a checked profile", async (t) => {
+  const { call, review, attempt, pool, writer } = await setup(t, ["main", "other", "other2"]);
+  await attempt("one");
+  await pool("other");
+  await pool("other2");
+  const choose = call["scheduling.chooseProfile.v1"];
+  const selected = async () => {
+    const result = await choose(review);
+    assert.ok(result.variant === "selected");
+    return result;
+  };
+  assert.equal((await selected()).profileId, "other");
+  const [, first, second] = review.workerStatus.profiles;
+  assert.ok(first?.variant === "ready" && second?.variant === "ready");
+  first.configDigest = first.cliDigest;
+  assert.equal((await selected()).profileId, "other2");
+  second.providerAccountRef = "account";
+  assert.deepEqual(await selected(), {
+    variant: "selected",
+    profileId: "main",
+    provider: "claude",
+    providerAccountRef: "account",
+    skipped: ["other", "other2"].map((profileId) => ({ profileId, reason: "evidence_ineligible" })),
+  });
+  writer.provider = undefined;
+  assert.equal((await choose(review)).variant, "no_eligible_profile");
+  await attempt("one", 2);
+  await assert.rejects(choose(review), type("attempt_superseded"));
+});
+
+// An exact retry is still subject to the separation rule, even when the runner can start the writer's program.
+test("a strict binding excludes the writer for exact and role requests and refuses an unknown writer", async (t) => {
+  const { call, choice, review, attempt, pool, writer } = await setup(t, ["main", "other"], true);
+  await attempt("one");
+  await pool("other");
+  const choose = call["scheduling.chooseProfile.v1"];
+  const exact = { ...choice, profileId: "main", provider: "claude" };
+  const excluded = (profileId: string) => ({ profileId, reason: "diversity_excluded" });
+  assert.deepEqual(await choose(exact), { variant: "no_eligible_profile", skipped: [excluded("main")] });
+  const onlyWriter = { ...review.workerStatus, profiles: review.workerStatus.profiles.slice(0, 1) };
+  assert.deepEqual(await choose({ ...review, workerStatus: onlyWriter }), {
+    variant: "no_eligible_profile",
+    skipped: [{ profileId: "other", reason: "evidence_ineligible" }, excluded("main")],
+  });
+  writer.provider = "codex";
+  assert.equal((await choose(exact)).variant, "selected");
+  writer.provider = undefined;
+  assert.deepEqual(await choose(review), {
+    variant: "no_eligible_profile",
+    skipped: [excluded("main"), excluded("other")],
+  });
+});
+
+// One login has several pools. Even concurrent admissions can grant only one trial, and release permits the next.
+// Without a refusal, a missing reading must not cost the free slots.
+test("an elapsed refusal permits one trial across profiles sharing the account, a missing reading none", async (t) => {
+  const { call, context, attempt, pool } = await setup(t, ["main", "spare"]);
+  await pool("spare");
+  const requests = [
+    { ...(await attempt("one")), requestId: "first", profileId: "main" },
+    { ...(await attempt("two")), requestId: "second", profileId: "spare" },
+  ];
+  const admit = call["scheduling.admit.v1"];
+  const free = await Promise.all(
+    requests.map((request) => admit({ ...request, requestId: `free-${request.requestId}` })),
+  );
+  assert.deepEqual(
+    free.map((r) => r.variant),
+    ["granted", "granted"],
+  );
+  for (const { projectId, runId, fence, requestId } of requests)
+    await call["scheduling.release.v1"]({ projectId, runId, fence, requestId: `free-${requestId}` });
+  const past = (seconds: number) => new Date(Date.now() - 1000 * seconds).toISOString();
+  await recordQuotaActivity(
+    context,
+    { workflowId: "quota", effectSeq: 0, operation: "test", input: {} },
+    async ({ area }) => {
+      const account = { provider: "claude", providerAccountRef: "account" };
+      await area.retry(account, "limit", () => ({ observedAt: past(90), retryAt: past(60), consecutiveFailures: 1 }));
+      return { result: true };
+    },
+  );
+  const results = await Promise.all(requests.map((request) => admit(request)));
+  assert.deepEqual(results.map((r) => r.variant).sort(), ["granted", "unavailable"]);
+  const first = results.findIndex((r) => r.variant === "granted");
+  const winner = requests[first];
+  const next = requests[1 - first];
+  assert.ok(winner && next);
+  const { projectId, runId, fence, requestId } = winner;
+  await call["scheduling.release.v1"]({ projectId, runId, fence, requestId });
+  assert.equal((await admit(next)).variant, "granted");
+});
+
+// Keep the trial slot held. Only a later reading or success may open the other pool.
+for (const cause of ["early reset", "reading during outage", "refusal without readings", "distant window reset"])
+  test(`the account admits a single trial before reopening both pools (${cause})`, async (t) => {
+    const { call, context, attempt, pool } = await setup(t, ["main", "spare"]);
+    await pool("spare");
+    const first = { ...(await attempt("one")), requestId: "first", profileId: "main" };
+    const next = { ...(await attempt("two")), requestId: "second", profileId: "spare" };
+    const time = Date.now();
+    const at = (seconds: number) => new Date(time + 1000 * seconds).toISOString();
+    const account = { provider: "claude", providerAccountRef: "account" };
+    const observation = {
+      ...account,
+      variant: "observed" as const,
+      observedAt: at(-90),
+      origin: "stream" as const,
+      measurementQuality: "reported" as const,
+      evidenceRef: "reading",
+      windows: [{ kind: "week", unit: "percent" as const, remaining: 80, limitReached: false }],
+    };
+    const write = (effectSeq: number) => ({ workflowId: "quota", effectSeq, operation: "test", input: {} });
+    await recordQuotaActivity(context, write(0), async ({ area }) => {
+      if (cause === "distant window reset") {
+        await area.observe({
+          ...observation,
+          windows: [{ kind: "week", unit: "unknown", limitReached: true, resetsAt: at(8 * 86_400) }],
+        });
+      } else {
+        const early = cause === "early reset";
+        await area.retry(account, cause === "reading during outage" ? "outage" : "limit", () => ({
+          observedAt: at(early ? -240 : -100),
+          retryAt: at(early ? 300 : -70),
+          consecutiveFailures: 1,
+        }));
+        if (cause !== "refusal without readings") await area.observe(observation, () => early);
+      }
+      return { result: true };
+    });
+    const admit = call["scheduling.admit.v1"];
+    assert.equal((await admit(first)).variant, "granted");
+    assert.deepEqual(await admit(next), { variant: "unavailable", reason: "no_slot", heldBy: ["one"] });
+    await recordQuotaActivity(context, write(1), async ({ area }) => {
+      if (cause === "reading during outage")
+        await area.observe({ ...observation, observedAt: at(-10), evidenceRef: "later" });
+      else await area.retry(account, "limit", () => ({ observedAt: at(-10), retryAt: null, consecutiveFailures: 0 }));
+      return { result: true };
+    });
+    assert.equal((await admit(next)).variant, "granted");
+  });
+
+// A limit can arrive after selection. Each plan waits for its last block, but either plan can reopen the binding.
+test("admission rechecks quota and revocation and choice waits for the first unblocked account", async (t) => {
+  const { call, context, attempt, pool, review, choice } = await setup(t, ["main", "other"]);
+  const run = await attempt("one");
+  await pool("other");
+  const choose = call["scheduling.chooseProfile.v1"];
+  const exact = { ...choice, profileId: "main", provider: "claude" };
+  const admit = () => call["scheduling.admit.v1"]({ ...run, profileId: "main", requestId: "trial" });
+  assert.equal((await choose(exact)).variant, "selected");
+  const time = Date.now();
+  const at = (seconds: number) => new Date(time + 1000 * seconds).toISOString();
+  const first = { provider: "claude", providerAccountRef: "account" };
+  const second = { provider: "codex", providerAccountRef: "second" };
+  await recordQuotaActivity(
+    context,
+    { workflowId: "quota", effectSeq: 0, operation: "test", input: {} },
+    async ({ area }) => {
+      await area.observe({
+        ...first,
+        variant: "observed",
+        observedAt: at(0),
+        origin: "stream",
+        measurementQuality: "reported",
+        evidenceRef: "reading",
+        windows: [
+          { kind: "short", unit: "unknown", limitReached: true },
+          { kind: "long", unit: "percent", remaining: 0, limitReached: true, resetsAt: at(300) },
+        ],
+      });
+      await area.retry(second, "outage", () => ({ observedAt: at(0), retryAt: at(120), consecutiveFailures: 3 }));
+      return { result: true };
+    },
+  );
+  assert.deepEqual(await admit(), {
+    variant: "binding_exhausted",
+    hostId: "mac",
+    providerAccountRef: "account",
+    resetsAt: at(300),
+  });
+  const blocked = await choose(review);
+  assert.ok(blocked.variant === "binding_exhausted");
+  assert.equal(blocked.retryAt, at(120));
+  assert.deepEqual(blocked.skipped, [
+    { profileId: "other", reason: "provider_down" },
+    { profileId: "main", reason: "quota_exhausted" },
+  ]);
+  const alone = await choose(exact);
+  assert.ok(alone.variant === "binding_exhausted");
+  assert.equal(alone.retryAt, at(300));
+  await revokeRuntimeRelease(
+    context,
+    { workflowId: "revoke", effectSeq: 0 },
+    { releaseId: "first", reason: "unsafe", revokedAt: now },
+  );
+  await assert.rejects(admit(), type("runtime_revoked"));
+});
+
+// A stream-only account cannot supply another reading until a trial starts.
+test("an elapsed unknown reset permits a trial and a new refusal restores the wait", async (t) => {
+  const { context, call, attempt, review } = await setup(t, ["main"]);
+  const run = await attempt("one");
+  const account = { provider: "claude", providerAccountRef: "account" };
+  const time = Date.now();
+  const at = (seconds: number) => new Date(time + 1000 * seconds).toISOString();
+  const choose = () => call["scheduling.chooseProfile.v1"](review);
+  const admit = () => call["scheduling.admit.v1"]({ ...run, profileId: "main", requestId: "trial" });
+  await recordQuotaActivity(
+    context,
+    { workflowId: "quota", effectSeq: 0, operation: "test", input: {} },
+    async ({ area }) => {
+      await area.observe({
+        ...account,
+        variant: "observed",
+        observedAt: at(-90),
+        origin: "stream",
+        measurementQuality: "reported",
+        evidenceRef: "limit",
+        windows: [{ kind: "week", unit: "unknown", limitReached: true }],
+      });
+      await area.retry(account, "outage", () => ({ observedAt: at(-90), retryAt: at(-60), consecutiveFailures: 1 }));
+      return { result: true };
+    },
+  );
+  assert.equal((await choose()).variant, "selected");
+  assert.equal((await admit()).variant, "granted");
+  await recordQuotaActivity(
+    context,
+    { workflowId: "quota", effectSeq: 1, operation: "test", input: {} },
+    async ({ area }) => {
+      await area.retry(account, "limit", () => ({ observedAt: at(0), retryAt: at(60), consecutiveFailures: 2 }));
+      return { result: true };
+    },
+  );
+  assert.deepEqual(await choose(), {
+    variant: "binding_exhausted",
+    retryAt: at(60),
+    skipped: [{ profileId: "main", reason: "rate_limited" }],
+  });
 });

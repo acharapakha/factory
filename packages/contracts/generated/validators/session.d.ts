@@ -39,6 +39,8 @@ import type { TurnExecution } from "../types/session/TurnExecution.ts";
 import type { TurnExecutionResult } from "../types/session/TurnExecutionResult.ts";
 import type { TurnLoss } from "../types/session/TurnLoss.ts";
 import type { TurnReservationRequest } from "../types/session/TurnReservationRequest.ts";
+import type { WorkerStatus } from "../types/session/WorkerStatus.ts";
+import type { WorkerStatusRequest } from "../types/session/WorkerStatusRequest.ts";
 
 /** A standalone Ajv validator: a type guard that leaves its errors on the function. */
 interface Validator<T> {
@@ -86,3 +88,5 @@ export declare const validateTurnExecution: Validator<TurnExecution>;
 export declare const validateTurnExecutionResult: Validator<TurnExecutionResult>;
 export declare const validateTurnLoss: Validator<TurnLoss>;
 export declare const validateTurnReservationRequest: Validator<TurnReservationRequest>;
+export declare const validateWorkerStatus: Validator<WorkerStatus>;
+export declare const validateWorkerStatusRequest: Validator<WorkerStatusRequest>;

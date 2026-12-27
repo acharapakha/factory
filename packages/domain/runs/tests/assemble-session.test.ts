@@ -458,3 +458,24 @@ test("validators require independent context and no write access", () => {
   refused({ ...request, role: { ...role, writeAccess: "none" } }, "invalid_input");
   refused({ ...request, role: { ...role, independentContext: true }, resumeFrom: assembled(request) }, "invalid_input");
 });
+
+// Neither the role nor the binding may replace the other's independence requirement.
+test("assembly needs separate providers for both the role and the binding", () => {
+  const base = input();
+  const request: AssemblyInput = {
+    ...base,
+    role: { ...base.role, distinctProviderFrom: ["architect"] },
+    settings: {
+      ...base.settings,
+      "project.bindings.{role}": { lead: { chain: ["profile-1"], distinct_provider_from: "researcher" } },
+    },
+  };
+  const roleProviders = { architect: "other", researcher: "other" };
+  assembled({ ...request, roleProviders });
+  for (const role of ["architect", "researcher"])
+    refused(
+      { ...request, roleProviders: { ...roleProviders, [role]: "provider-1" } },
+      "provider_independence_unproven",
+    );
+  refused({ ...request, roleProviders: { architect: "other" } }, "provider_independence_unproven");
+});

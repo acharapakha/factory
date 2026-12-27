@@ -7,6 +7,7 @@ import {
   implementActivity,
   type ProvisionDisposition,
   type TurnExecution,
+  validateQuotaObservation,
 } from "@acharapakha/factory-contracts";
 import { verifyTurnContent } from "@acharapakha/factory-contracts/digest";
 import { isCurrent } from "@acharapakha/factory-domain/runs";
@@ -267,6 +268,18 @@ export async function createSessionHost(options: SessionHostOptions) {
         return { sessionId, disposition: "removed" } as const;
       });
     }),
+    implementActivity("session.workerStatus.v1", async ({ projectId, hostId }) => {
+      if (projectId !== host.projectId || hostId !== host.hostId) throw failure("invalid_request");
+      const signal = AbortSignal.timeout(10_000);
+      const statuses = await Promise.all(
+        Object.keys(host.profiles).map(
+          (profileId) =>
+            profiles.get(profileId)?.status(signal) ??
+            ({ variant: "refused", profileId, reason: "program_unavailable" } as const),
+        ),
+      );
+      return { projectId, hostId, profiles: statuses };
+    }),
     implementActivity("session.pollQuota.v1", async ({ projectId, provider, providerAccountRef }) => {
       if (
         projectId !== host.projectId ||
@@ -275,6 +288,21 @@ export async function createSessionHost(options: SessionHostOptions) {
         )
       )
         throw failure("access_denied");
+      // Profiles can share a login. Only a current isolation pass permits starting the program.
+      const signal = AbortSignal.timeout(10_000);
+      for (const check of profiles.values()) {
+        if (check.provider !== provider || check.providerAccountRef !== providerAccountRef || !check.runtime.pollQuota)
+          continue;
+        if ((await check.status(signal)).variant !== "ready") continue;
+        const reading = await check.runtime.pollQuota(providerAccountRef).catch(() => null);
+        if (
+          validateQuotaObservation(reading) &&
+          reading.provider === provider &&
+          reading.providerAccountRef === providerAccountRef
+        )
+          return reading;
+        break;
+      }
       return { provider, providerAccountRef, observedAt: new Date().toISOString(), variant: "unavailable" };
     }),
   ] as const;

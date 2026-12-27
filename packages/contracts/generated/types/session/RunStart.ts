@@ -6,7 +6,7 @@ import type { RunId } from "../common/RunId.ts";
 import type { StageRuntime } from "../releases/StageRuntime.ts";
 
 /**
- * The requested binding and execution mode of this assignment. Control verifies them against the recorded assignment and runtime selection. A successor identifies its predecessor. Allocate fresh attempt and session IDs deterministically in workflow history. A native resume keeps the original session ID. This contract does not authorize native transfer across runs. Such a transfer requires a verified predecessor link. Without one, use fresh failover.
+ * Request either an exact provider and profileId or the role whose binding to resolve. Control checks the request against the recorded assignment and runtime selection. A successor identifies its predecessor. Allocate fresh attempt and session IDs deterministically in workflow history. A native resume keeps the original session ID. This contract does not authorize native transfer across runs. Such a transfer requires a verified predecessor link. Without one, use fresh failover.
  */
 export interface RunStart {
   projectId: ProjectId;
@@ -14,8 +14,9 @@ export interface RunStart {
   traversalId: Id;
   assignmentId: AssignmentId;
   runId: RunId;
-  provider: string;
-  profileId: Id;
+  role?: string;
+  provider?: string;
+  profileId?: Id;
   roleMode: "default" | "code" | "web";
   purpose: "standard" | "released_question" | "check_in_validator";
   stageRuntime: StageRuntime;

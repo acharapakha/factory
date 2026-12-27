@@ -47,11 +47,14 @@ export interface AssemblyInput {
     readonly definition: Pick<WorkTypePackEntry["definition"], "permittedEffectClasses">;
   };
   readonly stageBinding: StageBinding;
-  readonly settings: Pick<SettingsValues, "session.skills" | "session.tools">;
+  readonly settings: Pick<SettingsValues, "session.skills" | "session.tools"> &
+    Partial<Pick<SettingsValues, "project.bindings.{role}">>;
   /** The effective hard-deny set, including the policy floor. */
   readonly hardDeny: readonly string[];
   readonly toolEntries: readonly ToolCatalogueEntry[];
   readonly revokedDigests: readonly string[];
+  /** Restrictions pinned at stage entry and those in force for the session both apply. */
+  readonly binding?: SettingsValues["project.bindings.{role}"][string];
   readonly roleProviders?: Readonly<Record<string, string>>;
   readonly resumeFrom?: SessionAssembly;
 }
@@ -199,7 +202,10 @@ export function assembleSession(input: AssemblyInput): Result<SessionAssembly, r
   const profile = manifest.profiles.find((item) => item.profileId === session.profileId);
   if (profile === undefined) return err([{ rejected: "missing_component", kind: "profile", name: session.profileId }]);
   const roleProviders = input.roleProviders ?? {};
-  for (const otherRole of role.distinctProviderFrom ?? []) {
+  const distinct = new Set<string>(role.distinctProviderFrom);
+  for (const binding of [input.binding, settings["project.bindings.{role}"]?.[role.roleId]])
+    if (binding?.distinct_provider_from) distinct.add(binding.distinct_provider_from);
+  for (const otherRole of distinct) {
     const otherProvider = Object.hasOwn(roleProviders, otherRole) ? roleProviders[otherRole] : undefined;
     if (!validateId(otherProvider) || otherProvider === profile.provider) {
       return err([{ rejected: "provider_independence_unproven", role: otherRole }]);

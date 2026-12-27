@@ -1949,13 +1949,13 @@
       "family": "scheduling",
       "name": "ProfileChoice",
       "major": 1,
-      "digest": "sha256:c91d2318f2fc5dc08207449c8081a407932ec33ed56a9baf42fd3032e44ecfdd"
+      "digest": "sha256:af2b05c7b3934db7ccb16cca211f9bfb9a321b6024352c221488d9b586a666fc"
     },
     "urn:factory:scheduling:ProfileChoiceRequest:1": {
       "family": "scheduling",
       "name": "ProfileChoiceRequest",
       "major": 1,
-      "digest": "sha256:847049dd82af0ff397b06fd0fc10d6dac4fe5aece6cea2a9abbda220010f96a1"
+      "digest": "sha256:1b3b289655508d4656dc647287acd798403f9cb7bf81cf6fbfee5573d50051ee"
     },
     "urn:factory:scheduling:ReleaseDisposition:1": {
       "family": "scheduling",
@@ -2195,7 +2195,7 @@
       "family": "session",
       "name": "RunStart",
       "major": 1,
-      "digest": "sha256:5a3db04d6c7537c4cc2b7146fde68f852e73214c8d45843fb7a6031e212586f5"
+      "digest": "sha256:5b596674778c145907f72bc5e0acee111d8603684d9e23eae76b88f63cce9955"
     },
     "urn:factory:session:RunTransitionReceipt:1": {
       "family": "session",
@@ -2298,6 +2298,18 @@
       "name": "TurnReservationRequest",
       "major": 1,
       "digest": "sha256:d8de47731cb24c56d3db17affd9b542c6023a55745f87e54b67a33b9d3e1ae86"
+    },
+    "urn:factory:session:WorkerStatus:1": {
+      "family": "session",
+      "name": "WorkerStatus",
+      "major": 1,
+      "digest": "sha256:83b3278af751953acadbaaf23aa9728b2955e3ebd7704d62fc5ccf5c590de6dd"
+    },
+    "urn:factory:session:WorkerStatusRequest:1": {
+      "family": "session",
+      "name": "WorkerStatusRequest",
+      "major": 1,
+      "digest": "sha256:cbd082092970d3bf313607017b01cd8226e26e9c0a48bcca420e8225e4d3b1d0"
     },
     "urn:factory:settings:EffectiveSettings:1": {
       "family": "settings",
@@ -2868,6 +2880,12 @@
       "name": "QuotaState",
       "major": 1,
       "digest": "sha256:a76a45b17232d779fa7572193aaba89f5aee348b104220673205d31b2a8b0c2c"
+    },
+    "urn:factory:usage:QuotaTurn:1": {
+      "family": "usage",
+      "name": "QuotaTurn",
+      "major": 1,
+      "digest": "sha256:52c38146da30a181a3b5e8d5b6dcfca0ca19b54154ac0ce35f19ee6c448992e7"
     },
     "urn:factory:usage:QuotaWindow:1": {
       "family": "usage",
@@ -4821,10 +4839,10 @@
       "callers": ["session.RunWorkflow"],
       "receivers": [],
       "input": "urn:factory:scheduling:ProfileChoiceRequest:1",
-      "inputDigest": "sha256:847049dd82af0ff397b06fd0fc10d6dac4fe5aece6cea2a9abbda220010f96a1",
+      "inputDigest": "sha256:1b3b289655508d4656dc647287acd798403f9cb7bf81cf6fbfee5573d50051ee",
       "output": ["urn:factory:scheduling:ProfileChoice:1"],
       "outputDigests": {
-        "urn:factory:scheduling:ProfileChoice:1": "sha256:c91d2318f2fc5dc08207449c8081a407932ec33ed56a9baf42fd3032e44ecfdd"
+        "urn:factory:scheduling:ProfileChoice:1": "sha256:af2b05c7b3934db7ccb16cca211f9bfb9a321b6024352c221488d9b586a666fc"
       },
       "identity": "none",
       "authority": "activeAttempt",
@@ -4861,7 +4879,7 @@
       "callers": ["pipeline.WorkItemWorkflow"],
       "receivers": [],
       "input": "urn:factory:session:RunStart:1",
-      "inputDigest": "sha256:5a3db04d6c7537c4cc2b7146fde68f852e73214c8d45843fb7a6031e212586f5",
+      "inputDigest": "sha256:5b596674778c145907f72bc5e0acee111d8603684d9e23eae76b88f63cce9955",
       "output": ["urn:factory:session:RunOutcome:1"],
       "outputDigests": {
         "urn:factory:session:RunOutcome:1": "sha256:71d3dfcca533c52bab4f3c9af4132c7c1dcedf7a803f7023243369d2c35f8ec1"
@@ -5324,6 +5342,26 @@
       "version": "1.0.0"
     },
     {
+      "id": "session.workerStatus.v1",
+      "kind": "activity",
+      "execution": "host",
+      "owner": "session",
+      "callers": ["session.RunWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:session:WorkerStatusRequest:1",
+      "inputDigest": "sha256:cbd082092970d3bf313607017b01cd8226e26e9c0a48bcca420e8225e4d3b1d0",
+      "output": ["urn:factory:session:WorkerStatus:1"],
+      "outputDigests": {
+        "urn:factory:session:WorkerStatus:1": "sha256:83b3278af751953acadbaaf23aa9728b2955e3ebd7704d62fc5ccf5c590de6dd"
+      },
+      "identity": "none",
+      "authority": "workflowControl",
+      "evidence": [],
+      "failures": ["invalid_request"],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
       "id": "settings.recordItemExtension.v1",
       "kind": "activity",
       "execution": "control",
@@ -5407,6 +5445,26 @@
       "evidence": [],
       "failures": ["invalid_request"],
       "lifecycle": "published",
+      "version": "1.0.0"
+    },
+    {
+      "id": "usage.recordQuotaTurn.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "accounting",
+      "callers": ["session.RunWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:usage:QuotaTurn:1",
+      "inputDigest": "sha256:52c38146da30a181a3b5e8d5b6dcfca0ca19b54154ac0ce35f19ee6c448992e7",
+      "output": ["urn:factory:usage:ObservationDisposition:1"],
+      "outputDigests": {
+        "urn:factory:usage:ObservationDisposition:1": "sha256:65791a63b0091c1522dc1404b2ab0e5a1cb53df1485c985822966a847827f20e"
+      },
+      "identity": "logicalTurnAndFence",
+      "authority": "workflowControl",
+      "evidence": [],
+      "failures": ["invalid_request", "stale_revision", "IDEMPOTENCY_CONFLICT"],
+      "lifecycle": "draft",
       "version": "1.0.0"
     }
   ],
@@ -7601,6 +7659,7 @@
     "probe-evidence-bound",
     "probe-outcome-consistent",
     "problem-consistent",
+    "profile-binding",
     "proposal-approval",
     "publication-mapping-bound",
     "publication-readiness",

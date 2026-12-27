@@ -381,6 +381,8 @@ export type { TurnExecution } from "./types/session/TurnExecution.ts";
 export type { TurnExecutionResult } from "./types/session/TurnExecutionResult.ts";
 export type { TurnLoss } from "./types/session/TurnLoss.ts";
 export type { TurnReservationRequest } from "./types/session/TurnReservationRequest.ts";
+export type { WorkerStatus } from "./types/session/WorkerStatus.ts";
+export type { WorkerStatusRequest } from "./types/session/WorkerStatusRequest.ts";
 export type { EffectiveSettings } from "./types/settings/EffectiveSettings.ts";
 export type { EnrollmentCheck } from "./types/settings/EnrollmentCheck.ts";
 export type { EnrollmentControl } from "./types/settings/EnrollmentControl.ts";
@@ -476,6 +478,7 @@ export type { ObservationDisposition } from "./types/usage/ObservationDispositio
 export type { QuotaObservation } from "./types/usage/QuotaObservation.ts";
 export type { QuotaQuery } from "./types/usage/QuotaQuery.ts";
 export type { QuotaState } from "./types/usage/QuotaState.ts";
+export type { QuotaTurn } from "./types/usage/QuotaTurn.ts";
 export type { QuotaWindow } from "./types/usage/QuotaWindow.ts";
 export type { SpendRollup } from "./types/usage/SpendRollup.ts";
 export type { SpendTotal } from "./types/usage/SpendTotal.ts";
@@ -932,6 +935,8 @@ export {
   validateTurnExecutionResult,
   validateTurnLoss,
   validateTurnReservationRequest,
+  validateWorkerStatus,
+  validateWorkerStatusRequest,
 } from "./validators/session.js";
 export {
   validateEnrollmentCheck,
@@ -1041,6 +1046,7 @@ export {
   validateQuotaObservation,
   validateQuotaQuery,
   validateQuotaState,
+  validateQuotaTurn,
   validateQuotaWindow,
   validateSpendRollup,
   validateSpendTotal,

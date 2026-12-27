@@ -42,6 +42,11 @@ export interface ProfileCandidateFacts {
   readonly policyAllowed?: boolean;
   readonly capabilities?: RuntimeCapabilityFacts;
   readonly maxConcurrency?: number;
+  /** Scheduling combines the stored window, refusal and outage deadlines for this account. */
+  readonly accountBlock?: {
+    readonly retryAt: string;
+    readonly reason: "rate_limited" | "provider_down" | "quota_exhausted";
+  };
 }
 
 export type ProfileSkipReason =
@@ -83,7 +88,10 @@ export interface ProfileSelection {
 
 export type ProfileSelectionError =
   | { readonly code: "EMPTY_ACTIVE_BINDING" }
-  | { readonly code: "invalid_input"; readonly reason: string }
+  | {
+      readonly code: "invalid_input";
+      readonly reason: "binding" | "profiles_or_candidates" | "clock" | "quotas" | "quota_account_key_mismatch";
+    }
   | { readonly code: "no_eligible_profile"; readonly skipped: readonly SkippedProfile[] };
 
 export interface ProfileSelectionInput {
@@ -406,23 +414,22 @@ export function nextProfile(input: ProfileSelectionInput): Result<ProfileSelecti
       skipped.push({ profileId, reason: "provider_down" });
       continue;
     }
-    if (candidate.health === "rate_limited") {
-      skipped.push({ profileId, reason: "rate_limited" });
-      if (quotaVerdict.clearAt !== undefined) {
-        if (earliestResetMs === undefined || quotaVerdict.clearAt.ms < earliestResetMs) {
-          earliestResetMs = quotaVerdict.clearAt.ms;
-          earliestResetIso = quotaVerdict.clearAt.iso;
-        }
-      }
-      continue;
+    const block = candidate.accountBlock;
+    const retry = block && parseWireInstant(block.retryAt);
+    if (retry === null) return err({ code: "invalid_input", reason: "quotas" });
+    let clear = quotaVerdict.clearAt;
+    let reason: ProfileSkipReason | undefined;
+    if (candidate.health === "rate_limited") reason = "rate_limited";
+    else if (quotaVerdict.blocked) reason = quotaVerdict.reason;
+    if (block && retry !== undefined && retry > now) {
+      reason ??= block.reason;
+      if (!clear || retry > clear.ms) clear = { ms: retry, iso: block.retryAt };
     }
-    if (quotaVerdict.blocked) {
-      skipped.push({ profileId, reason: quotaVerdict.reason });
-      if (quotaVerdict.clearAt !== undefined) {
-        if (earliestResetMs === undefined || quotaVerdict.clearAt.ms < earliestResetMs) {
-          earliestResetMs = quotaVerdict.clearAt.ms;
-          earliestResetIso = quotaVerdict.clearAt.iso;
-        }
+    if (reason) {
+      skipped.push({ profileId, reason });
+      if (clear && (earliestResetMs === undefined || clear.ms < earliestResetMs)) {
+        earliestResetMs = clear.ms;
+        earliestResetIso = clear.iso;
       }
       continue;
     }

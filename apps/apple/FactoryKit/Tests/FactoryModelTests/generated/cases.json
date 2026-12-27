@@ -1103,7 +1103,9 @@
    },
    "now": "The work is paused.",
    "next": "somebody has to let it go on.",
-   "offers": []
+   "offers": [
+    "resume"
+   ]
   },
   {
    "facts": {
@@ -2300,7 +2302,9 @@
    },
    "now": "The work is paused.",
    "next": "somebody has to let it go on.",
-   "offers": []
+   "offers": [
+    "resume"
+   ]
   },
   {
    "facts": {

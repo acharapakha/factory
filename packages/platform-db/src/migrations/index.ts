@@ -12,6 +12,7 @@ import { items } from "./items.ts";
 import { lastRecorded } from "./last-recorded.ts";
 import { platform } from "./platform.ts";
 import { projects } from "./projects.ts";
+import { quota } from "./quota.ts";
 import { relay } from "./relay.ts";
 import { releases } from "./releases.ts";
 import { remarks } from "./remarks.ts";
@@ -49,4 +50,5 @@ export const migrations: readonly Expansion[] = [
   turnUsage,
   commandChannels,
   remarks,
+  quota,
 ];

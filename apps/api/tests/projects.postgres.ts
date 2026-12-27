@@ -29,7 +29,7 @@ import {
   validateSessionAssembly,
 } from "@acharapakha/factory-contracts";
 import { digest, digestBytes } from "@acharapakha/factory-contracts/digest";
-import { SERVED_TOOLS, serviceIdentities } from "@acharapakha/factory-features/projects/api";
+import { machineDefaults, SERVED_TOOLS, serviceIdentities } from "@acharapakha/factory-features/projects/api";
 import { promotionActivities } from "@acharapakha/factory-features/promotion/activities";
 import { schedulingActivities } from "@acharapakha/factory-features/scheduling/activities";
 import { type AssemblyHost, recordAssembly } from "@acharapakha/factory-features/session/activities";
@@ -918,17 +918,10 @@ test("a run of the small ticket type is admitted, gets its profile and is assemb
   assert.ok(ticket);
   const at = new Date().toISOString();
   const labels = { sensitive: false, untrusted: false, sSources: [], uSources: [] };
-  const disabled = { adapter: "disabled", image: "disabled" };
-  const defaults = {
-    host: {
-      providers: { claude: disabled, codex: disabled, agy: disabled },
-      capabilities: [],
-      artifactsRoot: join(data, "artifacts"),
-      localDecisionEndpoint: "http://localhost",
-      localDecisionModel: "none",
-    },
-    pack: { common, presets },
-  };
+  const defaults = machineDefaults(
+    { image: environment().FACTORY_SANDBOX_IMAGE, dataRoot: data, codex: false },
+    { common, presets },
+  );
   // As the worker does it: a service can't open the reserved project that holds the owner's settings.
   const settings = { context, machineId: "mac", workTypes: [ticket], defaults };
   const snapshot: AssemblyHost["snapshot"] = (identity, request) => takeSnapshot(settings, identity, request);
@@ -936,7 +929,12 @@ test("a run of the small ticket type is admitted, gets its profile and is assemb
   const itemId = "item";
   assert.ok(validateItemId(itemId));
   const promotion = promotionActivities({ context, workTypes: [{ packId: "ticket", entry: ticket }], snapshot });
-  const scheduling = schedulingActivities({ context, hostId: "mac" });
+  const scheduling = schedulingActivities({
+    context,
+    hostId: "mac",
+    packs: { roles, workTypes, digests },
+    writerProvider: async () => undefined,
+  });
   const workType = ticket.definition.typeId;
   const manifest = await promotion["releases.resolveItemManifest.v1"]({
     projectId,
@@ -989,6 +987,14 @@ test("a run of the small ticket type is admitted, gets its profile and is assemb
     testRunRules,
   );
   const { assignmentId } = aLogicalTurn();
+  const resolved = await promotion["releases.resolveRuntime.v1"]({
+    ...stage,
+    itemManifestRef: manifest.manifestId,
+    workflowId: `run/${runId}`,
+    effectSeq: 1,
+    trigger: { variant: "provision_session", assignmentId, sessionId: "session" },
+  });
+  assert.deepEqual(resolved, runtime);
   const { runtimeManifestRef, selectionRevision } = runtime;
   const choice = await scheduling["scheduling.chooseProfile.v1"]({
     ...stage,

@@ -120,6 +120,7 @@ tables:
   capacity_pools: { owner: platform, scope: tenant }
   capacity_reservations: { owner: platform, scope: tenant }
   owner_remarks: { owner: messaging, scope: tenant }
+  quota_accounts: { owner: platform, scope: tenant }
   turn_usage: { owner: session, scope: tenant }
   project_setups: { owner: projects, scope: tenant }
   intakes: { owner: intake, scope: tenant }

@@ -74,6 +74,8 @@ interface ForRuns {
   ): Promise<{ readonly headRevision: string; readonly journalId: string } | undefined>;
   /** What a review in this stage is about: the agent's own finished change, before any join with the target branch. */
   reviewed(itemId: string, traversalId: string, read: Reads): ReturnType<AssemblyHost["reviewed"]>;
+  /** The provider of the run that finished the change this stage would review. */
+  writerProvider(itemId: string, traversalId: string, read: Reads): Promise<string | undefined>;
 }
 
 /** Whether a change that the owner sends back from this pass is worked on again. Not every work type has such a way. */
@@ -155,6 +157,7 @@ export function shipping({
         ticket: named,
         ownSources,
         summary,
+        provider: run.provider,
         headRevision,
         baseRevision,
         journalId,
@@ -315,11 +318,15 @@ export function shipping({
       }
       return () => joinChange({ ...joining, projectId, dataRoot, repository }, change, leftOver);
     },
+    async writerProvider(itemId, traversalId, read) {
+      return (await finishedChange(itemId, traversalId, read))?.provider;
+    },
     async reviewed(itemId, traversalId, read) {
       const change = await finishedChange(itemId, traversalId, read);
       if (!change) return undefined;
       const { headRevision, baseRevision, journalId, summary } = change;
       return {
+        writerProvider: change.provider,
         workspace: { repository: repoId, baseRevision: headRevision },
         review: { baseRevision, diffDigest: summary.diffDigest, journalId },
       };

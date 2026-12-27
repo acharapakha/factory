@@ -8,7 +8,7 @@ import {
 } from "@acharapakha/factory-contracts";
 import type { Clock, Instant } from "@acharapakha/factory-contracts/kernel";
 import { type ActivityName, activityNames } from "@acharapakha/factory-contracts/temporal";
-import { observeActivity, quotaStateActivity } from "@acharapakha/factory-features/accounting/activities";
+import { createQuotaStateActivity, quotaWrites } from "@acharapakha/factory-features/accounting/activities";
 import {
   type BrokerDependencies,
   brokerActivities,
@@ -40,7 +40,7 @@ import {
   shipStore,
 } from "@acharapakha/factory-features/ship/activities";
 import type { loadPacks } from "@acharapakha/factory-platform/packs";
-import { type ProjectContext, readTogether } from "@acharapakha/factory-platform-db";
+import { type ProjectContext, readQuotaAccount, readTogether } from "@acharapakha/factory-platform-db";
 import type { ArtifactStore } from "@acharapakha/factory-ports/artifact-store";
 import type { CheckLogHost } from "./check-log.ts";
 import { ciReturns } from "./ci-return.ts";
@@ -134,21 +134,35 @@ export function controlActivities(options: ControlOptions): readonly Implemented
   const settings = { context, machineId, workTypes, defaults };
   const snapshot: AssemblyHost["snapshot"] = (identity, request) => takeSnapshot(settings, identity, request);
   const writes = writesIn(workTypes, roles);
+  const loaded = {
+    common,
+    roles,
+    workTypes,
+    digests: Object.fromEntries(shippedPacks.map((p) => [p.packId, p.digest])),
+  };
   const resolver = shipping({ ...options, workTypes, writes });
   return [
     assessCheckInActivity,
     ingestJournalActivity,
-    observeActivity,
-    quotaStateActivity,
+    createQuotaStateActivity((query) => readQuotaAccount(context, query)),
+    ...listed(quotaWrites(context)),
     recordSummaryActivity,
     releaseLeasesActivity,
     ...unsupported,
     ...listed(settingsActivities(settings)),
     ...listed(promotionActivities({ context, workTypes: packs.packedWorkTypes, snapshot })),
-    ...listed(schedulingActivities({ context, hostId: machineId })),
+    ...listed(
+      schedulingActivities({
+        context,
+        hostId: machineId,
+        packs: loaded,
+        writerProvider: (itemId, traversalId) =>
+          readTogether(context, (read) => resolver.writerProvider(itemId, traversalId, read)),
+      }),
+    ),
     recordAssembly({
       context,
-      packs: { common, roles, workTypes, digests: Object.fromEntries(shippedPacks.map((p) => [p.packId, p.digest])) },
+      packs: loaded,
       catalogue,
       servedTools: SERVED_TOOLS,
       snapshot,
@@ -269,4 +283,5 @@ export const calledActivities: readonly ActivityName[] = [
   "settings.snapshot.v1",
   "usage.observe.v1",
   "usage.quotaState.v1",
+  "usage.recordQuotaTurn.v1",
 ];

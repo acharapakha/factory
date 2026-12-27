@@ -74,6 +74,7 @@ export type RunGuard = (typeof RUN_GUARDS)[number];
 export type RunTransitionId =
   | "requested.slots_granted.provisioning"
   | "requested.binding_exhausted.suspended"
+  | "requested.provision_failed.failed"
   | "provisioning.sandbox_ready.idle"
   | "provisioning.auth_isolation_unsupported.failed"
   | "provisioning.provision_failed.failed"
@@ -186,6 +187,9 @@ export function runStep(
       }
       if (type === "binding_exhausted") {
         return { id: "requested.binding_exhausted.suspended", to: "suspended" };
+      }
+      if (type === "provision_failed") {
+        return { id: "requested.provision_failed.failed", to: "failed" };
       }
       if (type === "stop_authorized") {
         return { id: "requested.stop_authorized.stopped", to: "stopped" };
