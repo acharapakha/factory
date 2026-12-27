@@ -115,9 +115,12 @@ async function setup(t: TestContext, settings: (projectId: string) => Readonly<R
   return {
     ...project,
     grant,
-    /** Makes this person an owner of the installation, as the first project setup does. */
+    /** Makes this person an owner of the installation, as the first project setup does. The ID is that of `_instance`. */
     grantInstance: () =>
-      project.asOwner("insert into public.project_grants values (decode($1,'hex'),'_instance',1,1,1)", [key]),
+      project.asOwner("insert into public.project_grants values (decode($1,'hex'),$2,1,1,1)", [
+        key,
+        "00000000-0000-4000-8000-000000000000",
+      ]),
     address,
     factory,
     factoryStreams,
