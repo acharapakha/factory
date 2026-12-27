@@ -64,7 +64,7 @@ type Token =
   | { readonly kind: "any" }
   | { readonly kind: "star" }
   | { readonly kind: "qmark" }
-  | { readonly kind: "lit"; readonly chars: readonly string[] };
+  | { readonly kind: "lit"; readonly text: string; readonly chars: readonly string[] };
 
 interface CompiledRule {
   readonly tokens: readonly Token[];
@@ -87,7 +87,7 @@ function tokenize(glob: string): CompiledRule {
   const tokens: Token[] = [];
   let literal: string[] = [];
   const push = (token: Token): void => {
-    if (literal.length > 0) tokens.push({ kind: "lit", chars: literal });
+    if (literal.length > 0) tokens.push({ kind: "lit", text: literal.join(""), chars: literal });
     literal = [];
     tokens.push(token);
   };
@@ -113,11 +113,12 @@ function tokenize(glob: string): CompiledRule {
       literal.push(ch);
     }
   }
-  if (literal.length > 0) tokens.push({ kind: "lit", chars: literal });
+  if (literal.length > 0) tokens.push({ kind: "lit", text: literal.join(""), chars: literal });
   return { tokens, hasQmark };
 }
 
 interface PreparedPath {
+  readonly text: string;
   readonly chars: readonly string[];
   /** At index `j`, the folded code-point width of the single NFC code point starting at `j` (so `?` covers expansions like `ß` -> `ss`). */
   readonly spans: readonly number[];
@@ -142,11 +143,18 @@ function preparePath(raw: string): PreparedPath | undefined {
     idx += piece.length;
   }
   if (idx !== chars.length) aligned = false;
-  return { chars, spans: aligned ? spans : [], alignmentLost: !aligned };
+  return { text: folded, chars, spans: aligned ? spans : [], alignmentLost: !aligned };
 }
 
 /** Linear-per-token DP glob matcher over Unicode code points (no exponential backtracking). */
-function matchTokens(tokens: readonly Token[], chars: readonly string[], spans: readonly number[] = []): boolean {
+function matchTokens(
+  tokens: readonly Token[],
+  text: string,
+  chars: readonly string[],
+  spans: readonly number[] = [],
+): boolean {
+  // Most rules end here. Without this, thousands of rules on a large change hold up the process for half a minute.
+  if (tokens.some((token) => token.kind === "lit" && !text.includes(token.text))) return false;
   const n = chars.length;
   let reach = new Uint8Array(n + 1);
   reach[0] = 1;
@@ -224,7 +232,7 @@ export function matchProtected(paths: readonly string[], rules: readonly string[
       if (
         c === undefined ||
         (c.hasQmark && prepared.alignmentLost) ||
-        matchTokens(c.tokens, prepared.chars, prepared.spans)
+        matchTokens(c.tokens, prepared.text, prepared.chars, prepared.spans)
       )
         hits.push({ path, rule });
     }
@@ -252,6 +260,6 @@ export function outsideScope(paths: readonly string[], scope: readonly string[])
   return paths.filter((path) => {
     if (foldPlainPath(path) === undefined) return true;
     const chars = [...path];
-    return !globs.some((tokens) => matchTokens(tokens, chars));
+    return !globs.some((tokens) => matchTokens(tokens, path, chars));
   });
 }
