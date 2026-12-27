@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { ProjectContext } from "@acharapakha/factory-platform-db";
-import { approvalStands } from "./authority.ts";
+import { pushStands } from "./authority.ts";
 import { type Probes, readProbe, recover, settle } from "./probe.ts";
 import { move, Refusal, receipt, required } from "./records.ts";
 import { recoveryStore } from "./store.ts";
@@ -43,12 +43,12 @@ function waiting(op: BrokerOperation) {
   return commit === null ? null : { stepId, state, commit };
 }
 
-/** Only the approved commit can be accepted. A denied push had a rule against it, whatever became of its approval. */
+/** Only the approved commit can be accepted. */
 const isApproved = async (
   tx: BrokerTransaction,
   op: BrokerOperation,
-  { state, commit }: NonNullable<ReturnType<typeof waiting>>,
-) => state.tag !== "denied" && commit === op.source.headRevision && (await approvalStands(tx, op));
+  { stepId, commit }: NonNullable<ReturnType<typeof waiting>>,
+) => commit === op.source.headRevision && (await pushStands(tx, op, stepId));
 
 /** Where the operation of an ended item stands, and the found push that waits for its owner, if one does. */
 export function readRecovery(

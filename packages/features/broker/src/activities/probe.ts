@@ -11,7 +11,7 @@ import {
 import type { ProjectContext } from "@acharapakha/factory-platform-db";
 import type { CodeHostProbeObservation, CodeHostProbeOutcome } from "@acharapakha/factory-ports/code-host";
 import { ApplicationFailure } from "@temporalio/activity";
-import { approvalStands, settleInvocation } from "./authority.ts";
+import { pushStands, settleInvocation } from "./authority.ts";
 import { listed } from "./facts.ts";
 import { answered, disposition, move, operation, Refusal, receipt, required, step } from "./records.ts";
 import { recoveryStore } from "./store.ts";
@@ -356,11 +356,12 @@ export async function recover(deps: Probes, tx: BrokerTransaction): Promise<"pen
       return type !== "probe_present_matching" || tag === "proposed" || tag === "denied";
     })
   ) {
-    // A conflict stays with the owner. Without the worker nobody else would record it.
+    // The owner can answer about another commit on the branch. Without the worker nobody else would record it.
     for (const { type, observation } of probes) {
-      const { tag } = receipt(op, observation.stepId);
-      if (type === "probe_present_conflicting" && (tag === "observed" || tag === "reconciling"))
-        move(op, observation.stepId, { type });
+      const { stepId } = observation;
+      const { tag } = receipt(op, stepId);
+      const open = step(op, stepId).action === "git_push" && (tag === "observed" || tag === "reconciling");
+      if (open && type === "probe_present_conflicting") move(op, stepId, { type });
     }
     return "needs_owner";
   }
@@ -374,7 +375,8 @@ export async function recover(deps: Probes, tx: BrokerTransaction): Promise<"pen
     if (!owner) return "needs_owner";
     const matched = type === "probe_present_matching";
     // A push that was given up and found later is adopted without a question only while its approval stands.
-    if (matched && step(op, stepKey).action === "git_push" && !(await approvalStands(tx, op))) return "needs_owner";
+    if (matched && step(op, stepKey).action === "git_push" && !(await pushStands(tx, op, stepKey)))
+      return "needs_owner";
     if (state.invocation === "reserved") await settle(tx, op, stepKey, matched);
     move(
       op,

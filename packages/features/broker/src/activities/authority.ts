@@ -53,12 +53,16 @@ export function invalidate(grant: BrokerApproval, cause: VoidCause) {
   if (grant.state.tag === "approved") change(grant, { type: cause });
 }
 
+/** The code host or its connector refused such a call by a rule. */
+const FORBIDDEN: ReadonlySet<string | undefined> = new Set(["policy_violation", "permission_denied"]);
+
 /**
- * Whether the approval that the operation was started with was never taken back: by no owner, no changed setting and no
- * moved target. The end of the item closes every approval, which says nothing about what was approved.
+ * Whether the push was approved and nothing spoke against it since: no owner, no changed setting, no moved target and no
+ * rule. The end of the item closes every approval, which says nothing about what was approved.
  */
-export async function approvalStands(tx: BrokerTransaction, op: BrokerOperation) {
-  if (op.approvalId === undefined) return false;
+export async function pushStands(tx: BrokerTransaction, op: BrokerOperation, stepId: string) {
+  if (op.approvalId === undefined || receipt(op, stepId).tag === "denied") return false;
+  if (op.attempts.some((a) => a.request.stepId === stepId && FORBIDDEN.has(a.reason))) return false;
   const state = (await tx.lockApproval(op.approvalId))?.state;
   if (state?.tag === "voided") return state.cause === "item_cancelled";
   return state?.tag === "approved" || state?.tag === "consumed";

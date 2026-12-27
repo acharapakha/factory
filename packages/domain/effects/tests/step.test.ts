@@ -130,6 +130,16 @@ test("an effect found after its release goes to the owner and stays possibly app
     const byHand = step(found.state, [{ type: "owner_abandon", decisionRef: "d", handled: "by_hand" }]).state;
     assert.partialDeepStrictEqual(byHand, { tag: "abandoned", handled: "by_hand", applied: "unknown" });
   }
+  // Also where an absence had been proved, or where the use was still reserved.
+  const conflict = step(reconciling, [{ type: "probe_present_conflicting" }]).state;
+  const absent = step(reconciling, [{ type: "probe_absent_authoritative", at: instant(T0 + 3 * HOUR) }]).state;
+  for (const [from, invocation] of [
+    [conflict, "consumed"],
+    [absent, "released"],
+  ] as const) {
+    const { state } = step(from, [{ type: "owner_abandon", decisionRef: "d", handled: "by_hand" }]);
+    assert.partialDeepStrictEqual(state, { applied: "unknown", invocation });
+  }
 });
 
 // Why: an event the state does not accept is a typed rejection that keeps the state and event, never a silent

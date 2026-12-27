@@ -272,7 +272,12 @@ const build: Builders<StepState, StepEvent, EffectsEffect, EffectStepTransitionI
         cause: proved ? "absent_past_budget" : s.cause,
         invocation: proved ? "released" : s.invocation,
         applied: proved ? "not_applied" : s.applied,
-        ...(e.handled && { handled: e.handled }),
+        // Something was found, so an earlier proof of its absence no longer counts, and the use may have been spent.
+        ...(e.handled && {
+          handled: e.handled,
+          applied: "unknown",
+          invocation: s.invocation === "reserved" ? "consumed" : s.invocation,
+        }),
       },
       effects: proved ? [{ type: "release_authority", stepKey: s.stepKey }] : none,
     };

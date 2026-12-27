@@ -1003,7 +1003,7 @@ test("recheck settles a rejected step without a GitHub read", async () => {
     encoding: "utf8",
     timeout: 30000,
   });
-  assert.equal(result.trim(), "settled");
+  assert.equal(result.trim(), "Settled.");
 });
 
 // Why: a project could never get other settings or another work type after its first ticket.

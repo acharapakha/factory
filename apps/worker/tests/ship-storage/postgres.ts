@@ -396,6 +396,7 @@ before(async () => {
       "found-gone",
       "found-revoked",
       "found-denied",
+      "found-forbidden",
       "found-twice",
       "found-late",
       "found-unsure",
@@ -1138,14 +1139,16 @@ const branchAt =
 
 /**
  * A push without an answer that a probe judged absent, on a ticket that was cancelled afterwards. With `revoked` the owner
- * took the approval back before that. With `denied` a rule refused the next attempt.
+ * took the approval back before that. With `denied` a rule refused the next attempt, with `forbidden` the code host did.
  */
-async function givenUp(t: TestContext, item: string, no?: "revoked" | "denied") {
+async function givenUp(t: TestContext, item: string, no?: "revoked" | "denied" | "forbidden") {
   const f = await unsent(t, item, "push");
   f.after.waited = 6 * MINUTE;
   await f.look();
   if (no === "revoked") await f.atDesk(async ({ area }) => ({ result: await area.close(f.approvalId, "revoked") }));
   if (no === "denied") f.after.access = "acl_deny";
+  if (no === "forbidden")
+    f.host.pushBranch = async () => ({ ok: false, error: { kind: "permission_denied", reason: "rule" } });
   if (no) assert.equal((await f.dispatch("push")).receiptState, "denied");
   await endCancelled(f, item, no === "revoked" ? no : "item_cancelled");
   const directory = openDirectory({
@@ -1287,6 +1290,7 @@ test("a found push whose branch is gone or can't be read is never accepted", asy
 for (const [no, tag] of [
   ["revoked", "proposed"],
   ["denied", "denied"],
+  ["forbidden", "proposed"],
 ] as const)
   test(`a found push whose approval was ${no} can only be dealt with by hand`, async (t) => {
     const f = await givenUp(t, `found-${no}`, no);
@@ -1323,6 +1327,7 @@ test("an answer about a push that was never given up spends its use and frees th
     });
   // The worker may be stopped, so the owner's own look has to record the conflict as well.
   assert.equal(await f.recover(f.desk), "needs_owner");
+  assert.partialDeepStrictEqual(await f.found(), { commit: foreign, acceptable: false });
   await sweep();
   assert.ok(await held());
   assert.equal(await f.answer("by-hand", foreign), "settled");
