@@ -1,0 +1,70 @@
+name: release client
+# Releases the client package for other repositories, in the version that packages/contracts/client-release.json names.
+# Only a person starts it: a merge releases nothing. The release stays as it is, so a version is released once.
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: release-client
+  cancel-in-progress: false
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      checks: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Only from main, and only when its CI passed
+        shell: bash
+        run: |
+          if [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo "::error::Start this on main."
+            exit 1
+          fi
+          gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/check-runs?check_name=ci-ok" |
+            jq -e 'any(.check_runs[]; .conclusion == "success")' > /dev/null ||
+            { echo "::error::ci-ok has not passed on this commit."; exit 1; }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: version
+        name: Refuse a version that is released
+        shell: bash
+        run: |
+          VERSION=$(jq -er .version packages/contracts/client-release.json)
+          TAG="client-v$VERSION"
+          STATE=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" |
+            jq -ser --arg tag "$TAG" '
+              [.[][] | select(.tag_name == $tag)] |
+              if length == 0 then "new"
+              elif length == 1 and .[0].draft then "draft"
+              else error("\($tag) is released already") end')
+          if [ -n "$(git ls-remote origin "refs/tags/$TAG")" ]; then
+            echo "::error::The tag $TAG exists already."
+            exit 1
+          fi
+          echo "state=$STATE" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+      - uses: $/.github/actions/setup
+        with:
+          mode: none
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @acharapakha/factory-contracts client-package check
+      - run: pnpm --filter @acharapakha/factory-contracts client-package build "$RUNNER_TEMP/client"
+      - name: Publish
+        shell: bash
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+          STATE: ${{ steps.version.outputs.state }}
+        # Public only once the file is there. A run that was cut off leaves a draft, which the next one finishes.
+        run: |
+          if [ "$STATE" = new ]; then
+            gh release create "$TAG" --draft --target "$GITHUB_SHA" \
+              --title "$TAG" --notes "Factory HTTP client, shared words, and compatibility fixtures."
+          fi
+          gh release upload "$TAG" "$RUNNER_TEMP"/client/factory-client-*.tgz --clobber
+          gh release edit "$TAG" --target "$GITHUB_SHA" --draft=false --latest=false

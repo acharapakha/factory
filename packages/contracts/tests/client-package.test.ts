@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 import release from "../client-release.json" with { type: "json" };
+import { checkVersion, lastReleased } from "../scripts/client-check.ts";
 
 const CONTRACTS = resolve(import.meta.dirname, "..");
 const CLI = join(CONTRACTS, "scripts/client-package.ts");
@@ -97,48 +98,76 @@ const json: string = canonicalJson({ project });
   );
 });
 
-test("release checks reject an unchanged version, removed words, and removed placeholders", (t) => {
-  const words: { status: Record<string, unknown> } = JSON.parse(
-    readFileSync(join(CONTRACTS, "src/words/en.json"), "utf8"),
-  );
-  const repo = mkdtempSync(join(tmpdir(), "factory-client-base-"));
-  t.after(() => rmSync(repo, { recursive: true, force: true }));
-  const files = join(repo, "packages/contracts");
-  mkdirSync(join(files, "src/words"), { recursive: true });
-  const git = (...args: string[]) => execFileSync("git", args, { cwd: repo, stdio: "pipe" });
-  git("init");
-  const check = (version: string, digest: string, vocabulary: object, failure: RegExp) => {
-    writeFileSync(join(files, "client-release.json"), JSON.stringify({ version, digest }));
-    writeFileSync(join(files, "src/words/en.json"), JSON.stringify(vocabulary));
-    git("add", ".");
-    git(
-      "-c",
-      "user.name=Test",
-      "-c",
-      "user.email=test@example.com",
-      "-c",
-      "commit.gpgsign=false",
-      "commit",
-      "-m",
-      "Record client release",
-      "--allow-empty",
-    );
-    const result = spawnSync(process.execPath, [CLI, "check", "--base", "HEAD"], {
-      encoding: "utf8",
-      env: { ...process.env, GIT_DIR: join(repo, ".git") },
-    });
-    assert.equal(result.status, 1, result.stderr);
-    assert.match(result.stderr, failure);
+// Clients pin a version. One that hides a change, or calls a new word a correction, misleads them.
+test("the version has to fit what changed since the last release", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "factory-client-versions-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const words = { prefixes: [{ start: "a", text: "A" }], status: { done: "Done in {time}" } };
+  const http = { paths: { "/v1/work": {} }, components: { State: { enum: ["open"] } } };
+  const make = (name: string, version: string, changes: { words?: object; http?: object; example?: string } = {}) => {
+    const folder = join(root, name);
+    const put = (path: string, value: unknown) => {
+      mkdirSync(dirname(join(folder, path)), { recursive: true });
+      writeFileSync(join(folder, path), JSON.stringify(value));
+    };
+    put("package.json", { name: "client", version });
+    put("words/words.json", { ...words, ...changes.words });
+    put("http/openapi.public.v1.json", { ...http, ...changes.http });
+    put("examples/one.json", changes.example ?? "one");
+    return folder;
   };
-  check(release.version, "0".repeat(64), words, /Client package changed at version/);
-  check(release.version, release.digest, { ...words, removed: "A previous word" }, /lost word key removed/);
-  check(
-    release.version,
-    release.digest,
-    {
-      ...words,
-      status: { ...words.status, nobody: "A previous text with {missing}" },
-    },
-    /lost placeholder \{missing\}/,
-  );
+  const released = make("released", "1.9.0");
+  const check = (version: string, changes?: Parameters<typeof make>[2]) => () =>
+    checkVersion(released, make("built", version, changes));
+
+  check("1.9.0")();
+  assert.throws(check("1.8.9"), /behind the released 1\.9\.0/);
+  assert.throws(check("1.9.0", { example: "two" }), /changed since its release 1\.9\.0/);
+  check("1.9.1", { example: "two" })();
+  check("1.9.1", { words: { status: { done: "Ready in {time}" } } })();
+
+  const additions = [
+    { words: { status: { ...words.status, open: "Open" } } },
+    { words: { prefixes: [...words.prefixes, { start: "b", text: "B" }] } },
+    { http: { paths: { ...http.paths, "/v1/new": {} } } },
+    { http: { components: { State: { enum: ["closed", "open"] } } } },
+  ];
+  for (const change of additions) {
+    assert.throws(check("1.9.1", change), /New since the release 1\.9\.0: .*1\.10\.0/);
+    check("1.10.0", change)();
+  }
+  for (const status of [{}, { done: "Done" }]) {
+    assert.throws(check("1.10.0", { words: { status } }), /words\.status.* lost .*new major/);
+    check("2.0.0", { words: { status } })();
+  }
+});
+
+// The comparison is only worth something against the newest release, and nothing else may pass for "none yet".
+test("the newest release is the one to compare with", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "factory-client-newest-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, "package"));
+  writeFileSync(join(root, "package/package.json"), "{}");
+  const tarball = execFileSync("tar", ["-czf", "-", "-C", root, "package"]);
+  const asked: string[] = [];
+  const answer = (tags: string[], status = 200) =>
+    t.mock.method(globalThis, "fetch", async (url: string) => {
+      asked.push(url);
+      if (url.startsWith("https://api.github.com/"))
+        return Response.json(
+          tags.map((tag) => ({ ref: `refs/tags/${tag}` })),
+          { status },
+        );
+      return new Response(tarball);
+    });
+  const folder = join(root, "released");
+  mkdirSync(folder);
+  answer([]);
+  assert.equal(await lastReleased(folder), undefined);
+  answer([], 403);
+  await assert.rejects(lastReleased(folder), /HTTP 403/);
+  answer(["client-v1.10.0", "client-v1.9.0", "client-vnext"]);
+  assert.equal(await lastReleased(folder), join(folder, "package"));
+  assert.ok(existsSync(join(folder, "package/package.json")));
+  assert.match(asked.at(-1) ?? "", /client-v1\.10\.0\/factory-client-1\.10\.0\.tgz$/);
 });

@@ -1,5 +1,4 @@
 import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { rolldown } from "rolldown";
@@ -103,7 +102,7 @@ function examples(folder: string, components: Record<string, unknown>) {
   }
 }
 
-export async function buildClient(folder: string, scratch: string, version: string): Promise<string> {
+export async function buildClient(folder: string, scratch: string, version: string): Promise<void> {
   const document: { info: { version: string }; components: { schemas: Record<string, unknown> } } = JSON.parse(
     readFileSync(join(CONTRACTS, OPENAPI), "utf8"),
   );
@@ -137,18 +136,5 @@ export async function buildClient(folder: string, scratch: string, version: stri
   examples(folder, document.components.schemas);
   copy(join(ROOT, "LICENSE"), join(folder, "LICENSE"));
   for (const file of ["README.md", "CHANGES.md"]) copy(join(CONTRACTS, "client", file), join(folder, file));
-
-  // Hash filenames and contents before adding the version, independent of tar metadata.
-  const hash = createHash("sha256").update(JSON.stringify(manifest));
-  const files = readdirSync(folder, { recursive: true, withFileTypes: true })
-    .filter((entry) => entry.isFile())
-    .map((entry) => relative(folder, join(entry.parentPath, entry.name)).split(sep).join("/"));
-  for (const file of files.sort()) {
-    const digest = createHash("sha256")
-      .update(readFileSync(join(folder, file)))
-      .digest("hex");
-    hash.update(JSON.stringify([file, digest]));
-  }
   write(join(folder, "package.json"), `${JSON.stringify({ ...manifest, version }, null, 2)}\n`);
-  return hash.digest("hex");
 }
