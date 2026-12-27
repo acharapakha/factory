@@ -108,11 +108,14 @@ async function prove(t: TestContext, scenario: Scenario) {
     stopped = why;
   });
   const factory = ownersTerminal(user, env.FACTORY_PORT, token, output);
-  const start = async (identifier: string) => {
-    const { code, text } = await factory(["start", identifier, "--json"]);
-    assert.equal(code, 0, text);
-    return /item-[0-9a-f]{64}/.exec(text)?.[0] ?? assert.fail(text);
-  };
+  /** A cancelled ticket keeps its place until its last turn is cleaned up. `after` names the one that may still do so. */
+  const start = (identifier: string, after?: string) =>
+    until(`start of ${identifier}`, 60_000, async () => {
+      const { code, text } = await factory(["start", identifier, "--json"]);
+      if (code !== 0 && after && text.includes(`"open_item:${after}"`)) return;
+      assert.equal(code, 0, text);
+      return /item-[0-9a-f]{64}/.exec(text)?.[0] ?? assert.fail(text);
+    });
   let item = await start(ticket.identifier);
   const check = () => {
     if (stopped) assert.fail(`The factory ended: ${stopped}`);
@@ -158,7 +161,7 @@ async function prove(t: TestContext, scenario: Scenario) {
     await status("cancelled");
     assert.deepEqual(writes(), []);
     home.updateClaude("2.1.356"); // Same program, ordinary work.
-    item = await start(other.identifier);
+    item = await start(other.identifier, item);
   }
 
   const approval = await status("approval");
