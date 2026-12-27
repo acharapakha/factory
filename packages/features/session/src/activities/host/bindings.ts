@@ -1,3 +1,4 @@
+import type { Worker } from "node:worker_threads";
 import type {
   AssemblyReceipt,
   BindRunTokenRequest,
@@ -13,7 +14,6 @@ import type {
   SessionProbeResult,
   TurnExecution,
 } from "@acharapakha/factory-contracts";
-import type { AttachView } from "@acharapakha/factory-ports/attach-view";
 import type { ContainerRuntime } from "@acharapakha/factory-ports/container-runtime";
 import type {
   SessionHandle,
@@ -110,7 +110,8 @@ export interface SessionHostOptions {
   >;
   image: string;
   workspace: Workspace;
-  view: Pick<AttachView<AssemblyReceipt, unknown>, "start" | "stop" | "append">;
+  /** Dedicated to this host. Install observeTurns in the worker before sending it turns. */
+  observer?: Worker;
   proxy?: { containerId: string; settingsFile: string };
   repository(id: string): Promise<{ path: string; hosts: readonly string[] }>;
   skill(id: string): Promise<readonly { path: string; bytes: Uint8Array; executable: boolean }[]>;

@@ -194,8 +194,6 @@ export async function openSessionHost(
     },
     image,
     workspace: workspaceClone({ dataRoot }),
-    // Nobody can open a view yet, so nothing is shown.
-    view: { start: async () => ok({ id: randomUUID() }), append: () => ok(undefined), stop: async () => {} },
     ...(proxy && container && { proxy: { containerId: container, settingsFile: proxy.settingsFile } }),
     async repository(id) {
       if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(id)) throw new Error("Invalid repository");

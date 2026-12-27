@@ -61,7 +61,7 @@ test("freezes the sandbox, checks the commit, and keeps only the mirror after te
   assert.equal(saved.summary.diffDigest, hash(Buffer.from(saved.diff).toString()));
   assert.equal(git(saved.mirror, "cat-file", "-t", f.state.head), "commit");
   assert.ok(!existsSync(f.workspace));
-  assert.deepEqual(f.steps.slice(-8), [
+  assert.deepEqual(f.steps.slice(-7), [
     "stop",
     "stage",
     "remove-sandbox",
@@ -69,7 +69,6 @@ test("freezes the sandbox, checks the commit, and keeps only the mirror after te
     "remove-empty",
     "network",
     "workspace",
-    "view",
   ]);
   assert.equal(f.sandboxes[1]?.workspace, "isolated_clone");
 });

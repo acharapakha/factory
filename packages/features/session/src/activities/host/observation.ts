@@ -16,7 +16,7 @@ interface Row {
   callCount: number;
 }
 
-interface Update {
+export interface Update {
   rows: Row[];
   timing?: { startMs: number; endMs: number; toolMs: number; callCount: number; incomplete: boolean };
 }

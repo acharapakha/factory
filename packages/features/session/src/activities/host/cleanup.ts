@@ -6,7 +6,6 @@ import {
   type SessionPreparationTag,
   sessionPreparationStep,
 } from "@acharapakha/factory-domain/runs";
-import type { ViewHandle } from "@acharapakha/factory-ports/attach-view";
 import type { NetworkHandle, SandboxCreateSpec } from "@acharapakha/factory-ports/container-runtime";
 import type { SessionHostOptions } from "./bindings.ts";
 import { hash, read, replace, requireHost, take } from "./private.ts";
@@ -33,7 +32,6 @@ export class Resources {
   network?: NetworkHandle;
   containerId?: string;
   tools?: WorkspaceToolsServer;
-  view?: ViewHandle;
   state: SessionPreparationTag = "preparing";
   readonly errors: string[] = [];
   constructor(host: SessionHostOptions, plan: Plan) {
@@ -122,7 +120,7 @@ export class Resources {
         const made = await containers.createNetwork({ operationId: this.operationId, scope: owner });
         this.network = take(made, "network_failed");
       });
-    const { containerId, network, view } = this;
+    const { containerId, network } = this;
     if (containerId)
       await this.step("container_remove_failed", async () => {
         take(await containers.remove(containerId, scope, { force: true }), "remove_failed");
@@ -165,7 +163,6 @@ export class Resources {
         delete plan.folders;
         if (this.errors.length) await this.save();
       });
-    if (view) await this.step("view_stop_failed", () => host.view.stop(view));
     await this.step("run_folder_failed", () => rm(join(root, "turns"), { force: true, recursive: true }));
     if (!this.errors.length)
       await this.step("cleanup_marker_failed", () => rm(join(root, "active.json"), { force: true }));

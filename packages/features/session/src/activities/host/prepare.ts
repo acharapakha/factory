@@ -165,8 +165,6 @@ export async function prepare(
       "tools_failed",
     );
     resources.tools = tools;
-    const view = take(await host.view.start(receipt), "view_failed");
-    resources.view = view;
     const ready = {
       variant: "ready",
       fence,
@@ -199,7 +197,6 @@ export async function prepare(
       content,
       folders,
       output,
-      view,
       tools,
       exposed: exposed.signal,
       async bound(presented: Fence, signal: AbortSignal) {

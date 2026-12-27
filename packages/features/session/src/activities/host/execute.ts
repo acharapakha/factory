@@ -10,9 +10,10 @@ import {
   type TurnInput,
 } from "@acharapakha/factory-ports/worker-runtime";
 import type { SessionHostOptions, Values } from "./bindings.ts";
+import type { observations } from "./observer.ts";
 import { handleOutput } from "./output.ts";
 import type { Prepared } from "./prepare.ts";
-import { Refusal, requireHost, take } from "./private.ts";
+import { Refusal, requireHost } from "./private.ts";
 import { watchProgress } from "./progress.ts";
 import type { attemptUsage } from "./used.ts";
 import { WORKSPACE_TOOL_NAMES } from "./workspace-tools/index.ts";
@@ -40,6 +41,7 @@ export async function execute(
   text: TurnContent,
   signal: AbortSignal,
   usage: ReturnType<typeof attemptUsage>,
+  observe: ReturnType<typeof observations> | undefined,
 ) {
   const { receipt, content, tools, resources, output } = p;
   const { runtime, sessions, profile, providerAccountRef } = p.check;
@@ -71,6 +73,7 @@ export async function execute(
       ...content.skills.map((s) => `/etc/factory/skills/${s.skillId}`),
     ].join("\n"),
   };
+  using observation = observe?.(request, content.review ? "reviewer" : "writer", spec.tools ?? p.pins.expectedTools);
   interrupted(signal);
   const known = sessions?.refs.get(receipt.sessionId);
   let possiblySeen = request.possiblySeen;
@@ -96,6 +99,7 @@ export async function execute(
   const progress = watchProgress(host, request.fence);
   let stopping: Promise<void> | undefined;
   const stop = () => {
+    observation?.interrupt();
     progress.end("was interrupted");
     stopping = resources.step("interrupt_failed", () =>
       handle.interrupt(signal.reason instanceof Error && signal.reason.name === "TimeoutError" ? "deadline" : "stop"),
@@ -110,12 +114,12 @@ export async function execute(
   } = {};
   async function* events() {
     for await (const event of handle.turn(input)) {
+      observation?.observe(event);
       progress.observe(event);
       switch (event.type) {
         case "session.started": {
           requireHost(event.cliVersion === p.ready.cliVersion, "version_mismatch");
           sessions?.refs.set(receipt.sessionId, sessions.sessionRef(event.nativeSessionId));
-          take(host.view.append(p.view, { sequence: input.sequence, phase: "running" }), "view_failed");
           break;
         }
         case "assistant.text":
@@ -151,15 +155,9 @@ export async function execute(
     const { end, quota } = observed;
     if (end?.type === "error") throw new RuntimeLoss(end.errorClass, end.detail);
     requireHost(gate.ok && end, "output_withheld");
-    take(
-      host.view.append(p.view, {
-        sequence: input.sequence,
-        phase: end.type === "turn.completed" ? "completed" : "limit",
-      }),
-      "view_failed",
-    );
     return { end, quota, lastMessage: said.join("") };
   } finally {
+    observation?.interrupt();
     progress.end("failed");
     usage.publish();
     signal.removeEventListener("abort", stop);
