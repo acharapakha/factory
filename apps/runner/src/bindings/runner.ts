@@ -285,6 +285,7 @@ async function hostRegistrations(
   settings: Hosts,
   report: (line: string) => void,
   checks: CheckReports,
+  lifetime: AsyncDisposableStack,
 ) {
   const registrations = [];
   let failure: string | undefined;
@@ -293,7 +294,7 @@ async function hostRegistrations(
     try {
       const host = "projects" in settings ? settings.projects.get(projectId) : settings;
       if (!host) throw new Error("Missing project host settings");
-      const activities = await openSessionHost(host, projectId, config.hostId, report, checks);
+      const activities = await openSessionHost(host, projectId, config.hostId, report, checks, lifetime);
       registrations.push({
         role: "host",
         projectId,
@@ -324,11 +325,12 @@ export async function runRunner(
   report: (line: string) => void,
   ready: (line: string) => void,
 ) {
+  await using lifetime = new AsyncDisposableStack();
   const checks = await checkReports(settings.live, config.projectIds, report);
   let stopping: Promise<unknown> | undefined;
   const stop = () => (stopping ??= Promise.all(Array.from(checks.values(), (check) => check.stop())));
   try {
-    const registrations = await hostRegistrations(config, settings, report, checks);
+    const registrations = await hostRegistrations(config, settings, report, checks, lifetime);
     const served = registrations.map(({ projectId }) => projectId);
     // The SDK starts draining on the signal. Withdraw now, even while open work is finishing.
     process.once("SIGINT", stop);

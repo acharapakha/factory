@@ -1,0 +1,43 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:work:WorkTiming:1
+title: WorkTiming
+description: >-
+  Elapsed time and item status from one snapshot. Measure from intake to delivery, failure or
+  cancellation, or to the snapshot while running. If the end was never recorded, endedAt, totalMs
+  and the other bucket's ms are null. With no coverage, all elapsed time is unattributed.
+type: object
+additionalProperties: false
+required: [projectId, itemId, startedAt, endedAt, status, totalMs, buckets, toolCalls, coverage, gaps]
+properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
+  itemId: { $ref: "urn:factory:common:ItemId:1" }
+  startedAt: { $ref: "urn:factory:common:Instant:1" }
+  endedAt:
+    description: Null while running or when the end time is unknown.
+    type: [string, "null"]
+    format: date-time
+    pattern: ^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$
+  status: { $ref: "urn:factory:work:ItemStatus:1" }
+  totalMs: { type: [integer, "null"], minimum: 0, maximum: 9007199254740991 }
+  buckets:
+    description: >-
+      The buckets divide totalMs without overlap. Each kind occurs at most once.
+      Model time is estimated. Count unfamiliar kinds as other.
+    type: array
+    items:
+      type: object
+      additionalProperties: false
+      required: [kind, ms]
+      properties:
+        kind:
+          type: string
+          pattern: ^[a-z][a-z0-9_]{0,63}$
+          enum: [slot, approval, preparation, model, tool, ci, other]
+          x-factory-open: true
+        ms: { type: [integer, "null"], minimum: 0, maximum: 9007199254740991 }
+  toolCalls: { type: integer, minimum: 0, maximum: 9007199254740991 }
+  coverage: { type: string, enum: [none, partial, complete] }
+  gaps:
+    type: array
+    uniqueItems: true
+    items: { type: string, enum: [clock, missing_sample, incomplete, conflict, ambiguous_lineage] }

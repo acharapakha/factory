@@ -3,9 +3,9 @@
   "compat": "compat/v1/openapi.compat.v1.json",
   "http": ["http/v1/openapi.public.v1.json", "http/v1/openapi.instance.v1.json"],
   "files": {
-    "http/v1/openapi.public.v1.json": "sha256:21d62b751afb01912f707e49081d7f429370321950765c88e2582f83254f99a7",
+    "http/v1/openapi.public.v1.json": "sha256:bc7bdc658e81c8a623a5929aca64260833ef0891ba0c476f4db89a5cc7065904",
     "http/v1/openapi.instance.v1.json": "sha256:0482ed9d99c5b54130c75256dc0e0c117639330bf1a7e0124fcf4958d892e531",
-    "compat/v1/openapi.compat.v1.json": "sha256:76c9e7d8da7ad800655df500b4c92bbd1c38e0116449345606d05a9b06352ac6"
+    "compat/v1/openapi.compat.v1.json": "sha256:57241c52bfc5a07d357c5ff9b0719ea7a976fcc0fd51c2e81b35f39ef5c84fff"
   },
   "families": {
     "attach/v1": {
@@ -13400,6 +13400,91 @@
               }
             ]
           }
+        },
+        "urn:factory:session:ActivityRow:1": {
+          "name": "ActivityRow",
+          "digest": "sha256:ac6a1c53c319df5db47d37ba199789d248be714af1cd2bcb2540b21e7e21e188",
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$id": "urn:factory:session:ActivityRow:1",
+            "title": "ActivityRow",
+            "description": "One observation of an executed turn. Sequence starts at one for each turn. The elapsed time and number of calls are cumulative for that turn. A null tool on a tool row means an unknown tool.",
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["sequence", "elapsedMs", "phase", "tool", "status", "call", "callCount"],
+            "properties": {
+              "sequence": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+              "elapsedMs": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+              "phase": { "type": "string", "enum": ["turn", "tool"] },
+              "tool": {
+                "description": "A short name from the tools enabled for this turn. Known names are read_file, write_file, edit_file, search, run, evidence_read, get_work_context, pipeline_read and record_evidence. Always null on turn rows.",
+                "type": ["string", "null"],
+                "pattern": "^[a-z][a-z_]{0,63}$"
+              },
+              "status": {
+                "type": "string",
+                "enum": ["working", "finished", "denied", "error", "limit", "interrupted"]
+              },
+              "call": {
+                "description": "Number assigned at call start within the turn, repeated at completion. Null on turn rows.",
+                "type": ["integer", "null"],
+                "minimum": 1,
+                "maximum": 9007199254740991
+              },
+              "callCount": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 }
+            }
+          }
+        },
+        "urn:factory:session:RunActivity:1": {
+          "name": "RunActivity",
+          "digest": "sha256:e664101d6cd4542e39c37f4b0d514d8d39eb0f30a5adbd08cac79177b060521a",
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$id": "urn:factory:session:RunActivity:1",
+            "title": "RunActivity",
+            "description": "The run's stored phase and the latest observations of its current turn, oldest first. Use asOf, the server time of this snapshot, to measure time since startedAt. Before and between turns there are no rows. A stale producer can resume with newer observations.",
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "projectId",
+              "runId",
+              "attemptId",
+              "generation",
+              "phase",
+              "turn",
+              "role",
+              "startedAt",
+              "asOf",
+              "freshness",
+              "rows"
+            ],
+            "properties": {
+              "projectId": { "$ref": "urn:factory:common:ProjectId:1" },
+              "runId": { "$ref": "urn:factory:common:RunId:1" },
+              "attemptId": {
+                "description": "Null exactly at generation zero, before the first attempt.",
+                "type": ["string", "null"],
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$"
+              },
+              "generation": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+              "phase": { "$ref": "urn:factory:work:RunPhase:1" },
+              "turn": { "type": ["integer", "null"], "minimum": 0, "maximum": 9007199254740991 },
+              "role": {
+                "description": "The assigned role when known. Current roles are writer, reviewer and researcher.",
+                "type": ["string", "null"],
+                "pattern": "^[a-z][a-z0-9_]{0,63}$"
+              },
+              "startedAt": {
+                "description": "When execution of this turn began, if known.",
+                "type": ["string", "null"],
+                "format": "date-time",
+                "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$"
+              },
+              "asOf": { "$ref": "urn:factory:common:Instant:1" },
+              "freshness": { "type": "string", "enum": ["absent", "running", "stale", "finished"] },
+              "rows": { "type": "array", "maxItems": 200, "items": { "$ref": "urn:factory:session:ActivityRow:1" } }
+            }
+          }
         }
       },
       "declarations": {},
@@ -13418,6 +13503,64 @@
               "runId": "run-1",
               "cause": "successor_started",
               "successorRunId": "run-2"
+            }
+          }
+        ],
+        "urn:factory:session:ActivityRow:1": [
+          {
+            "name": "start",
+            "value": {
+              "sequence": 1,
+              "elapsedMs": 0,
+              "phase": "turn",
+              "tool": null,
+              "status": "working",
+              "callCount": 0,
+              "call": null
+            }
+          }
+        ],
+        "urn:factory:session:RunActivity:1": [
+          {
+            "name": "preparing",
+            "value": {
+              "projectId": "proj-1",
+              "runId": "run-1",
+              "attemptId": null,
+              "generation": 0,
+              "phase": "requested",
+              "turn": null,
+              "role": null,
+              "startedAt": null,
+              "asOf": "2026-01-02T03:04:00.000Z",
+              "freshness": "absent",
+              "rows": []
+            }
+          },
+          {
+            "name": "start",
+            "value": {
+              "projectId": "proj-1",
+              "runId": "run-1",
+              "attemptId": "attempt-1",
+              "generation": 1,
+              "phase": "in_turn",
+              "turn": 1,
+              "role": "reviewer",
+              "startedAt": "2026-01-02T03:04:05.000Z",
+              "asOf": "2026-01-02T03:04:44.000Z",
+              "freshness": "running",
+              "rows": [
+                {
+                  "sequence": 1,
+                  "elapsedMs": 0,
+                  "phase": "turn",
+                  "tool": null,
+                  "status": "working",
+                  "callCount": 0,
+                  "call": null
+                }
+              ]
             }
           }
         ]
@@ -23378,6 +23521,71 @@
               "choice": { "type": "string", "enum": ["1", "2", "3", "4", "5", "6", "decline"] }
             }
           }
+        },
+        "urn:factory:work:WorkTiming:1": {
+          "name": "WorkTiming",
+          "digest": "sha256:ac02922d56147d6e44445aab24f06af39764147c80dff17f6f5982b25a3098ff",
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$id": "urn:factory:work:WorkTiming:1",
+            "title": "WorkTiming",
+            "description": "Elapsed time and item status from one snapshot. Measure from intake to delivery, failure or cancellation, or to the snapshot while running. If the end was never recorded, endedAt, totalMs and the other bucket's ms are null. With no coverage, all elapsed time is unattributed.",
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "projectId",
+              "itemId",
+              "startedAt",
+              "endedAt",
+              "status",
+              "totalMs",
+              "buckets",
+              "toolCalls",
+              "coverage",
+              "gaps"
+            ],
+            "properties": {
+              "projectId": { "$ref": "urn:factory:common:ProjectId:1" },
+              "itemId": { "$ref": "urn:factory:common:ItemId:1" },
+              "startedAt": { "$ref": "urn:factory:common:Instant:1" },
+              "endedAt": {
+                "description": "Null while running or when the end time is unknown.",
+                "type": ["string", "null"],
+                "format": "date-time",
+                "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$"
+              },
+              "status": { "$ref": "urn:factory:work:ItemStatus:1" },
+              "totalMs": { "type": ["integer", "null"], "minimum": 0, "maximum": 9007199254740991 },
+              "buckets": {
+                "description": "The buckets divide totalMs without overlap. Each kind occurs at most once. Model time is estimated. Count unfamiliar kinds as other.",
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["kind", "ms"],
+                  "properties": {
+                    "kind": {
+                      "type": "string",
+                      "pattern": "^[a-z][a-z0-9_]{0,63}$",
+                      "x-factory-open": true,
+                      "x-extensible-enum": ["slot", "approval", "preparation", "model", "tool", "ci", "other"]
+                    },
+                    "ms": { "type": ["integer", "null"], "minimum": 0, "maximum": 9007199254740991 }
+                  }
+                }
+              },
+              "toolCalls": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+              "coverage": { "type": "string", "enum": ["none", "partial", "complete"] },
+              "gaps": {
+                "type": "array",
+                "uniqueItems": true,
+                "items": {
+                  "type": "string",
+                  "enum": ["clock", "missing_sample", "incomplete", "conflict", "ambiguous_lineage"]
+                }
+              }
+            }
+          }
         }
       },
       "declarations": {},
@@ -23881,6 +24089,46 @@
               "traversalId": "visit",
               "resultDigest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
               "choice": "2"
+            }
+          }
+        ],
+        "urn:factory:work:WorkTiming:1": [
+          {
+            "name": "complete",
+            "value": {
+              "projectId": "proj-1",
+              "itemId": "item-1",
+              "startedAt": "2026-01-02T03:04:05.000Z",
+              "endedAt": "2026-01-02T03:10:23.000Z",
+              "status": "delivered",
+              "totalMs": 378000,
+              "buckets": [
+                { "kind": "slot", "ms": 12000 },
+                { "kind": "approval", "ms": 40000 },
+                { "kind": "preparation", "ms": 16000 },
+                { "kind": "model", "ms": 134000 },
+                { "kind": "tool", "ms": 65000 },
+                { "kind": "ci", "ms": 103000 },
+                { "kind": "other", "ms": 8000 }
+              ],
+              "toolCalls": 21,
+              "coverage": "complete",
+              "gaps": []
+            }
+          },
+          {
+            "name": "unrecorded",
+            "value": {
+              "projectId": "proj-1",
+              "itemId": "item-1",
+              "startedAt": "2026-01-02T03:04:05.000Z",
+              "endedAt": "2026-01-02T03:04:17.000Z",
+              "status": "delivered",
+              "totalMs": 12000,
+              "buckets": [{ "kind": "other", "ms": 12000 }],
+              "toolCalls": 0,
+              "coverage": "none",
+              "gaps": []
             }
           }
         ]
