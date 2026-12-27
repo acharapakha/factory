@@ -187,8 +187,8 @@ test("refuse incomplete reads", async () => {
   assert.deepEqual(answer, { ok: false, error: "malformed_payload" });
 });
 
-// A stored choice that cannot name exactly one program must never start on the primary profile.
-test("a missing or ambiguous role choice refuses the start", async () => {
+// Check every profile, including a fallback that might not run until much later.
+test("a missing role or unknown profile refuses the start", async () => {
   const ticket = await read();
   assert.ok(ticket.ok);
   const profiles = { default: { provider: "claude", model: "test", effort: "high", modelClass: "coding" } } as const;
@@ -196,7 +196,7 @@ test("a missing or ambiguous role choice refuses the start", async () => {
     const choices = { bindings: { lead: { chain } }, profiles };
     assert.deepEqual(buildWorkItemStart({ ...project, choices }, entry, ticket.value), {
       ok: false,
-      error: chain.length === 1 ? "unknown_profile:missing" : "one_profile:lead",
+      error: chain.length ? `unknown_profile:${chain.at(-1)}` : "one_profile:lead",
     });
   }
 });
