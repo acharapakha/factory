@@ -95,7 +95,7 @@ jobs:
             count=$(grep -czE "^($2|${3-$toolchain})" "$RUNNER_TEMP/changed") || [ $? -eq 1 ]
             if [ "$count" -gt 0 ]; then echo "$1=true"; else echo "$1=false"; fi | tee -a "$GITHUB_OUTPUT"
           }
-          job local-stack 'deploy/local/|apps/migrate/|packages/platform-db/|\.github/dependabot\.yml$'
+          job local-stack 'deploy/local/|apps/migrate/|apps/api/src/bindings/project-requests\.ts$|packages/platform-db/|\.github/dependabot\.yml$'
           # One of its tests installs this repository in a sandbox and runs all tests of the ports.
           job images 'images/|apps/proxy/|packages/ports/|packages/connectors/(container-docker|runtime-claude|workspace-clone)/|packages/features/session/(src/activities/host/|tests/host-fixture\.ts$)|scripts/session-host\.live\.ts$'
           job container-runtime 'images/|packages/ports/(src/container-runtime/|package\.json$)|packages/connectors/(container-docker/|package\.json$)'
