@@ -66,7 +66,7 @@ Set `FACTORY_MCP_PORT` to serve the factory tools of running agents at `http://1
 - `PGHOST`, `PGPORT` and `PGDATABASE` name the migrated database.
 - `FACTORY_SECRETS_ROOT` holds `postgres/factory_app`.
 - `FACTORY_SCANNER` is the absolute path of the pinned scanner binary.
-- `runner/key` in `FACTORY_SECRETS_ROOT` and the address in `FACTORY_ACCOUNT_FILE` (mode 0600) can be read. No tool call may contain one of them.
+- `runner/key` in `FACTORY_SECRETS_ROOT` and all addresses in `FACTORY_ACCOUNT_FILE` (mode 0600) can be read. Each must hold at least 8 bytes. No tool call or answer may contain one of them.
 - `FACTORY_INSTANCE_ID` names the instance. The service identity `gateway` of that instance needs a grant on each project.
 
 While the database is down every tool call is refused. The service connects again by itself.
@@ -149,7 +149,7 @@ node apps/api/src/main.ts project setup project.yaml
 | `FACTORY_INSTANCE_ID`                     | Names the instance. Its `worker` and `gateway` get access to the project.                                          |
 | `FACTORY_HOST_ID`                         | The same as the runner's. The project gets one run slot on this machine.                                           |
 | `FACTORY_WORKFLOW_BUILD`                  | The same as the worker's. The release names this build.                                                            |
-| `FACTORY_ACCOUNT_FILE`                    | Holds the address of the Claude account. A repository that shows it is refused.                                    |
+| `FACTORY_ACCOUNT_FILE`                    | One Claude address or one `provider: address` line per provider. Setup refuses a match in files or history.        |
 | `FACTORY_CLAUDE_PROGRAM`                  | The installed program. It is asked for its version only.                                                           |
 | `FACTORY_SANDBOX_IMAGE`                   | `<name>@sha256:<digest>`.                                                                                          |
 | `FACTORY_LINEAR_PLUGIN`                   | The folder of the Claude plugin with Linear. Needed when the file names a `work-source` connector.                 |

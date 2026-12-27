@@ -60,7 +60,7 @@ const program = join(root, "claude");
 writeFileSync(program, "#!/bin/sh\necho '2.0.0 (Claude Code)'\n", { mode: 0o755 });
 
 const accountFile = join(root, "account");
-writeFileSync(accountFile, "owner@example.invalid\n", { mode: 0o600 });
+writeFileSync(accountFile, "claude: first@example.invalid\ncodex: owner@example.invalid\n", { mode: 0o600 });
 
 /** The real command with a stand-in for GitHub, and for Temporal unless it runs. One of them can fail or wait. */
 const command = `
@@ -122,7 +122,7 @@ interface Conditions {
   wait?: "copy" | "namespace";
   /** Why the ticket tracker can't be used. */
   tracker?: string;
-  /** Where the copied repository names the address of the Claude account. */
+  /** Where the copied repository names the second account address. */
   holds?: "author" | "file";
   env?: Record<string, string>;
 }
@@ -574,15 +574,14 @@ test("the tracker is asked before the project opens, and a typo can be repaired 
 });
 
 // Why: an agent that is shown the address loses its ticket for good, and `git log` alone would show it to every agent.
-test("a repository that names the address of the Claude account is refused before the project opens", async () => {
-  for (const holds of ["author", "file"] as const) {
+for (const holds of ["author", "file"] as const)
+  test(`setup refuses the second account address in a repository's ${holds}`, async () => {
     const { projectId, refused } = project(`names-${holds}`);
     const text = await refused({ holds });
-    assert.match(text, /address of your Claude account appears in this repository.*isn't open yet/);
+    assert.match(text, /provider account address appears in this repository.*isn't open yet/);
     assert.doesNotMatch(text, /owner@example/i);
     assert.equal(await lifecycle(projectId), 5);
-  }
-});
+  });
 
 // Why: a project could never get other settings or another work type after its first ticket.
 test("a project takes a changed file once its tickets have ended, but keeps its repository", async (t) => {

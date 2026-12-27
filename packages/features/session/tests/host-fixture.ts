@@ -26,6 +26,7 @@ import { createSessionHost, type Pins, type SessionHostOptions, type Values } fr
 
 export const hash = (s: string) => digestBytes(Buffer.from(s));
 export const email = "private@example.invalid";
+export const secondEmail = "other@example.invalid";
 export const raw = "private assistant text";
 export function turn(seq: number) {
   const value = { projectId: "p-1", assignmentId: "assignment", logicalTurnSeq: seq };
@@ -117,7 +118,7 @@ export function fixtureHost(t: TestContext, existingRoot?: string) {
     profile,
     providerAccountRef: "account",
     accountKind: "cli_login",
-    accountEmail: email,
+    accountEmails: [email, secondEmail],
     gatewayUrl: "http://127.0.0.1:8080/mcp/v1",
     factoryTools: ["record_evidence"],
     image,

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
@@ -30,7 +30,7 @@ test("the service stops and names the setting its tool server or its runner addr
     [{ FACTORY_MCP_PORT: "port" }, "FACTORY_MCP_PORT is not a port"],
     [{ FACTORY_INSTANCE_ID: undefined }, "Set FACTORY_INSTANCE_ID to the instance of this service"],
     [{ FACTORY_SECRETS_ROOT: "/missing" }, "The database credential is not available"],
-    [{}, "The scanner is not available: binary-path-not-absolute"],
+    [{}, "FACTORY_SCANNER is not available: binary-path-not-absolute"],
     [{ FACTORY_MCP_PORT: undefined, FACTORY_RUNNER_PORT: "port" }, "FACTORY_RUNNER_PORT is not a port"],
     [
       { FACTORY_MCP_PORT: undefined, FACTORY_SECRETS_ROOT: "/missing", PGHOST: "x" },
@@ -47,6 +47,34 @@ test("the service stops and names the setting its tool server or its runner addr
     ],
   ] as const)
     assert.deepEqual(start({ ...env, ...change }), [1, "", `API stopped. ${cause}\n`]);
+});
+
+// Why: one short address in a longer file would cause every tool call to fail its exact scan.
+test("the tool server checks each provider address before opening the database", (t) => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "factory-accounts-")));
+  t.after(() => rmSync(root, { recursive: true }));
+  for (const name of ["runner", "postgres"]) mkdirSync(join(root, name), { mode: 0o700 });
+  writeFileSync(join(root, "postgres/factory_app"), "password", { mode: 0o600 });
+  const file = join(root, "runner/account");
+  writeFileSync(file, "claude: one@example.invalid\ncodex: two@example.invalid\n", { mode: 0o600 });
+  writeFileSync(join(root, "runner/key"), "synthetic-runner-key", { mode: 0o600 });
+  const env = {
+    FACTORY_SECRETS_ROOT: root,
+    FACTORY_ACCOUNT_FILE: file,
+    FACTORY_INSTANCE_ID: "local",
+    FACTORY_MCP_PORT: "0",
+    PGPORT: "1",
+    FACTORY_SCANNER: execFileSync(process.execPath, ["../../packages/platform/scan/scripts/fetch-gitleaks.ts"], {
+      cwd: new URL("../", import.meta.url),
+      encoding: "utf8",
+    }).trim(),
+  };
+  assert.match(String(start(env)[2]), /The database .*not ready/);
+  writeFileSync(file, "claude: one@example.invalid\ncodex: a@b.co");
+  const [status, out, said] = start(env);
+  assert.deepEqual([status, out], [1, ""]);
+  assert.match(String(said), /FACTORY_ACCOUNT_FILE .*at least 8 bytes/);
+  assert.doesNotMatch(String(said), /@/);
 });
 
 // Why: without its database the service would refuse the owner's every command, and nobody would know why.

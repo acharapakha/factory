@@ -26,8 +26,10 @@ import { ensureProjectNamespace } from "@acharapakha/factory-platform/temporal";
 import { ProvisionError, readiness } from "@acharapakha/factory-platform-db";
 import { openDirectory, openSetupRepositories } from "@acharapakha/factory-platform-db/provision";
 import { Connection } from "@temporalio/client";
+import { StartError } from "./database.ts";
 import { clientAuth, logins, operatorError } from "./logins.ts";
 import { linearTracker, namesLinear, type OpenTracker } from "./project-source.ts";
+import { accountEmails } from "./scan.ts";
 
 const MAX_FILE = 64 * 1024;
 
@@ -238,6 +240,7 @@ async function setUp(file: string, env: Env, { namespace, copy, mergeRule, track
   const { project, tracker: linear } = readProject(text, defaults);
   const { model } = project;
   const claude = claudeReader(program, model);
+  const addresses = await accountEmails(accountFile, [project.provider]);
 
   const secrets = fileSecretStore({ root: setting(env, "FACTORY_SECRETS_ROOT") });
   const database = async (role: "factory_app" | "factory_migrator") => {
@@ -278,10 +281,10 @@ async function setUp(file: string, env: Env, { namespace, copy, mergeRule, track
           await rm(path, { recursive: true });
           await get();
         });
-        if (await showsText(path, repo.baseRef, accountFile))
+        if (await showsText(path, repo.baseRef, addresses))
           throw new SetupProblem(
-            "The address of your Claude account appears in this repository, in a commit or a file. An agent that " +
-              "reads it ends its ticket. Use another Claude account or another repository for now.",
+            "A provider account address appears in this repository, in a commit or a file. An agent that " +
+              "reads it ends its ticket. Use another account or another repository for now.",
           );
       },
       async checkTracker() {
@@ -395,7 +398,8 @@ function keptMessage(kept: readonly ReleaseChange[], image: string): string {
 }
 
 export function setupMessage(error: unknown): string {
-  if (error instanceof SetupProblem || error instanceof DamagedPacks) return error.message;
+  if (error instanceof SetupProblem || error instanceof StartError || error instanceof DamagedPacks)
+    return error.message;
   if (error instanceof LoginError) return operatorError(error);
   if (error instanceof SetupRefused) {
     const { code, line, workTypes } = error;

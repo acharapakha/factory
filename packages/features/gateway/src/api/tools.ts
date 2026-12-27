@@ -26,7 +26,7 @@ import { filterAuthorizedTools } from "@acharapakha/factory-domain/policy";
 import { type Scanner, scanExact } from "@acharapakha/factory-platform/scan";
 import { type CallToolResult, Server } from "@modelcontextprotocol/server";
 import { definitions } from "./definitions.ts";
-import { expired, type Timeouts, within } from "./limits.ts";
+import { defaults, expired, type Timeouts, within } from "./limits.ts";
 
 export interface Admission {
   readonly assembly: Pick<
@@ -60,7 +60,7 @@ export interface GatewayOptions {
     scan(bytes: Uint8Array, signal: AbortSignal): ReturnType<Scanner["scan"]>;
   };
   /** Values that no call and no answer may contain, beside the call's own token. */
-  readonly protectedValues: readonly string[];
+  readonly protectedValues: Parameters<typeof scanExact>[1];
   readonly handlers: {
     readonly get_work_context?: Handler<GetWorkContextInput, WorkContext>;
     readonly record_evidence?: Handler<RecordEvidenceInput, EvidenceAcceptance>;
@@ -112,15 +112,46 @@ function texts(value: unknown): string[] {
   return isObject(value) ? Object.entries(value).flatMap(([name, inner]) => [name, ...texts(inner)]) : [];
 }
 
-/**
- * No protected value is in this JSON value, nor the token or its digest, by which storage knows it. JSON writes a
- * line break or a quote as other characters, so each text is searched as it is too. No encoded run crosses the NUL.
- */
-export function clean(value: unknown, token: string, { protectedValues }: Pick<GatewayOptions, "protectedValues">) {
-  const digest = digestBytes(Buffer.from(token)).slice("sha256:".length);
-  const bytes = Buffer.from([JSON.stringify(value), ...texts(value)].join("\0"));
-  const result = scanExact(bytes, [token, digest, ...protectedValues]);
+/** JSON escapes quotes and line breaks. Check each decoded name and text alongside the wire form. */
+function parts(value: unknown) {
+  return [JSON.stringify(value), ...texts(value)];
+}
+
+function exact(input: readonly string[], protectedValues: GatewayOptions["protectedValues"], token?: string) {
+  const values =
+    token === undefined
+      ? protectedValues
+      : [token, digestBytes(Buffer.from(token)).slice("sha256:".length), ...protectedValues];
+  // No encoded run crosses the NUL.
+  const result = scanExact(Buffer.from(input.join("\0")), values);
   return result.ok && result.value.length === 0;
+}
+
+export function clean(value: unknown, token: string, { protectedValues }: Pick<GatewayOptions, "protectedValues">) {
+  return exact(parts(value), protectedValues, token);
+}
+
+/** Shared by tool arguments, answers and public commands. No scanner details leave the check. */
+export async function scanJson(
+  value: unknown,
+  { scanner, protectedValues, timeouts }: Pick<GatewayOptions, "scanner" | "protectedValues" | "timeouts">,
+  { token, text, signal }: { token?: string; text?: readonly string[]; signal?: AbortSignal } = {},
+): Promise<"clean" | "quarantined" | "scan_timeout"> {
+  try {
+    const input = parts(value);
+    if (!exact(input, protectedValues, token)) return "quarantined";
+    if (signal?.aborted) return "scan_timeout";
+    const source = (text ?? input).join("\n");
+    if (!source) return "clean";
+    const bytes = Buffer.from(source);
+    const scan = await within(timeouts?.scan ?? defaults.scan, (deadline) =>
+      scanner.scan(bytes, signal ? AbortSignal.any([signal, deadline]) : deadline),
+    );
+    if (scan === expired || signal?.aborted || (!scan.ok && scan.error.kind === "timeout")) return "scan_timeout";
+    return scan.ok === true && scan.value.length === 0 ? "clean" : "quarantined";
+  } catch {
+    return "quarantined";
+  }
 }
 
 const maxOutputBytes = 1024 * 1024;
@@ -169,11 +200,8 @@ async function call(
   const output: unknown = JSON.parse(text);
   if (!isObject(output) || !validateContract(entry.outputSchemaId, output, { projectId }).ok)
     return failure("quarantined");
-  const bytes = Buffer.from(text);
-  if (!clean(output, token, options)) return failure("quarantined");
-  const scan = await within(options.timeouts.scan, (signal) => options.scanner.scan(bytes, signal));
-  if (scan === expired) return failure("scan_timeout");
-  if (scan.ok !== true || scan.value.length !== 0) return failure("quarantined");
+  const scan = await scanJson(output, options, { token, text: [text] });
+  if (scan !== "clean") return failure(scan);
   return { content: [{ type: "text", text }], structuredContent: output };
 }
 

@@ -1,3 +1,4 @@
+import { isAbsolute } from "node:path";
 import { fileSecretStore } from "@acharapakha/factory-connectors/secrets-file";
 import { validateActorRef } from "@acharapakha/factory-contracts";
 import { keepReady, openRepositories, readiness } from "@acharapakha/factory-platform-db";
@@ -18,6 +19,12 @@ export function gateway(env: NodeJS.ProcessEnv) {
   const principal = { instanceId: env.FACTORY_INSTANCE_ID, actorId: "gateway", kind: "service" };
   if (!validateActorRef(principal)) throw new StartError("Set FACTORY_INSTANCE_ID to the instance of this service");
   return principal;
+}
+
+export function secretsRoot(env: NodeJS.ProcessEnv) {
+  const root = env.FACTORY_SECRETS_ROOT ?? "";
+  if (!isAbsolute(root)) throw new StartError("FACTORY_SECRETS_ROOT must be an absolute folder");
+  return root;
 }
 
 /** The login for the database that `PGHOST`, `PGPORT` and `PGDATABASE` name. */

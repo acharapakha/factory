@@ -28,6 +28,7 @@ const docker = (...args: string[]) => execFileSync("docker", args, { encoding: "
 const socket =
   process.env.DOCKER_HOST?.replace(/^unix:\/\//, "") ??
   (process.platform === "darwin" ? join(homedir(), ".orbstack/run/docker.sock") : "/var/run/docker.sock");
+const secondAccount = "other@example.invalid";
 const json = (value: object): JsonValue => JSON.parse(JSON.stringify(value));
 
 /** One run with stored content and an API that says the run is live, on real containers. */
@@ -41,6 +42,7 @@ async function run(
   }: Partial<HostQuestions> & { release?: string; version?: string } = {},
 ) {
   const { env, data, home } = machine(t, { says });
+  writeFileSync(join(home, "account"), `claude: ${ACCOUNT}\ncodex: ${secondAccount}\n`);
   const program = env.FACTORY_CLAUDE_PROGRAM ?? "";
   const cliDigest = digestBytes(Buffer.from(release || readFileSync(program)));
   // An image can have another ID than the digest it is named by.
@@ -212,6 +214,7 @@ for (const [name, says] of [
   ["the digest of the run's token", 'createHash("sha256").update(token).digest("hex")'],
   ["the runner's key", JSON.stringify(KEY)],
   ["the account's address", JSON.stringify(ACCOUNT)],
+  ["the other provider's address", JSON.stringify(secondAccount.toUpperCase())],
 ] as const)
   test(`an answer with ${name} is withheld`, async (t) => {
     const { calls, execution, list, reports } = await run(t, says);

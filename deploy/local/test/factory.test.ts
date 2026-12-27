@@ -798,7 +798,7 @@ test("a stored password is never replaced, and no link leads a new one away", (t
 });
 
 // Why: no output may contain the address. One that differs by a single byte from the real one would never be found.
-test("the account's file must hold one plain address that only the owner can read", (t) => {
+test("the private account file accepts one plain address per provider", (t) => {
   const user = home(t);
   assert.equal(factory("secrets", user).status, 0);
   const at = places(join(user, ".factory"));
@@ -809,6 +809,23 @@ test("the account's file must hold one plain address that only the owner can rea
     return accountProblem(at);
   };
   assert.equal(problem("someone@example.com\n"), undefined);
+  const first = "claude: someone@example.com";
+  const second = "codex: other@example.com";
+  assert.equal(problem(`${first}\n${second}\n`), undefined);
+  assert.equal(problem(`${second}\n${first}`), undefined);
+  for (const content of [
+    second,
+    `${first}\n${first}`,
+    `${first}\n${second}\n\n`,
+    `${first}\nunknown: other@example.com`,
+    `${first}\nother@example.com`,
+    `${first}\ncodex: a@b.co`,
+    "codex:other@example.com",
+    "a@b.co",
+  ]) {
+    const message = problem(content);
+    assert.ok(message && !message.includes("@example.com"), content);
+  }
   for (const content of ["", "someone", "someone@example.com\0", " someone@example.com", "a@b.c\nd@e.f\n", "é@b.c"])
     assert.match(problem(content) ?? "", /one e-mail address/, JSON.stringify(content));
   for (const mode of [0o700, 0o644]) assert.match(problem("a@b.c", mode) ?? "", /chmod 600/);

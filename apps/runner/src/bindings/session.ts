@@ -14,10 +14,11 @@ import { contentReaders } from "@acharapakha/factory-features/messaging/activiti
 import {
   createSessionHost,
   liveAnswers,
+  parseAccountEmails,
   Refusal,
   removeEndedMirrors,
 } from "@acharapakha/factory-features/session/activities/host";
-import { openScanner } from "@acharapakha/factory-platform/scan";
+import { MIN_VALUE_BYTES, openScanner } from "@acharapakha/factory-platform/scan";
 import type { HostSettings } from "./runner.ts";
 
 /** The login of the Claude program on this machine. The project's setup records the same name. */
@@ -27,10 +28,10 @@ const SERVED_TOOLS = ["evidence_read", "get_work_context", "pipeline_read", "rec
 /** Claude can't be used while a ticket is open, or may be. The rest of the factory can go on without the runner. */
 export class NoAgent extends Error {}
 
-/** Reads one short line that only this user may read. The error names the place and never the content. */
+/** Reads a short file that only this user may read. The error names the place and never the content. */
 async function privateText(path: string, missing: string): Promise<string> {
   const info = await lstat(path).catch(() => undefined);
-  const text = info?.isFile() && info.size <= 4096 ? (await readFile(path, "latin1")).replace(/\n$/, "") : "";
+  const text = info?.isFile() && info.size <= 4096 ? await readFile(path, "latin1") : "";
   if (!text) throw new Error(`${missing} (${path})`);
   if (info?.uid !== process.getuid?.() || ((info?.mode ?? 0) & 0o7777) !== 0o600)
     throw new Error(`Only you may read ${path}. Run: chmod 600 '${path}'`);
@@ -39,8 +40,8 @@ async function privateText(path: string, missing: string): Promise<string> {
 
 /**
  * Opens the session host of one project on this machine and checks the installed program before any work is taken.
- * The values that no output may contain are the run's token with its digest, the runner's key and the account's
- * address. A sandbox gets no secret, so there is no secret store to read.
+ * The values that no output may contain are the run's token with its digest, the runner's key and all account
+ * addresses. A sandbox gets no secret, so there is no secret store to read.
  */
 export async function openSessionHost(
   settings: HostSettings,
@@ -49,14 +50,12 @@ export async function openSessionHost(
   report: (line: string) => void,
 ) {
   const { dataRoot, live, proxy, image, claude } = settings;
-  const accountEmail = await privateText(
-    settings.accountFile,
-    "Write the e-mail address of the Claude account that this machine is logged in with into this file",
+  const accounts = parseAccountEmails(
+    await privateText(settings.accountFile, "Write the provider addresses into this file"),
   );
-  // Plain characters only: an address with anything else in it would never be found in an output.
-  if (!/^[!-?A-~]+@[!-?A-~]+$/.test(accountEmail))
-    throw new Error(`${settings.accountFile} must hold one e-mail address and nothing else`);
-  const key = await privateText(live.keyFile, "The runner has no key for the API");
+  if (!accounts.ok) throw new Error(`${settings.accountFile} ${accounts.error}`);
+  const key = (await privateText(live.keyFile, "The runner has no key for the API")).replace(/\n$/, "");
+  if (key.length < MIN_VALUE_BYTES) throw new Error(`${live.keyFile} must hold at least ${MIN_VALUE_BYTES} bytes`);
   const answers = liveAnswers({ url: live.url, key });
   const root = join(dataRoot, projectId, "host");
   const files = fsArtifactStore({ root: join(dataRoot, "artifacts") });
@@ -115,7 +114,7 @@ export async function openSessionHost(
     profile: { model: claude.model, effort: claude.effort },
     providerAccountRef: ACCOUNT,
     accountKind: "cli_login",
-    accountEmail,
+    accountEmails: accounts.value,
     gatewayUrl: settings.toolsUrl,
     factoryTools: toolCatalogue.flatMap(({ name }) => (SERVED_TOOLS.includes(name) ? [name] : [])),
     createRuntime: (options) => claudeRuntime({ ...options, program: claude.program }),

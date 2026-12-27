@@ -73,7 +73,7 @@ export interface SessionHostOptions {
   profile: SessionProfile;
   providerAccountRef: string;
   accountKind: string;
-  accountEmail: string;
+  accountEmails: readonly string[];
   gatewayUrl: string;
   factoryTools: readonly string[];
   createRuntime(options: {

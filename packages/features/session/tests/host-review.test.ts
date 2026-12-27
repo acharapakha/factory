@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
-import { email, execution, fixtureHost, hash } from "./host-fixture.ts";
+import { execution, fixtureHost, hash, secondEmail } from "./host-fixture.ts";
 
 const head = "1".repeat(40);
 const review = {
@@ -128,7 +128,7 @@ for (const [name, last] of [
 
 // Why: JSON can write a value so that the scan of the raw text misses it. The owner would then be shown the value.
 test("an answer with a protected value written in another way is withheld", async (t) => {
-  const f = reviewing(t, JSON.stringify({ ...approve, summary: email }).replace("@", "\\u0040"));
+  const f = reviewing(t, JSON.stringify({ ...approve, summary: secondEmail }).replace("@", "\\u0040"));
   const a = await f.open();
   await a.ready();
   await assert.rejects(a.run(execution), { type: "turn_lost" });

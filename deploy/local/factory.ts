@@ -23,6 +23,7 @@ import { dirname, isAbsolute, join, relative } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { readProjectYaml } from "../../packages/features/projects/src/project-yaml.ts";
 import { criticalPathsOf, passthroughOf } from "../../packages/features/projects/src/switches.ts";
+import { parseAccountEmails } from "../../packages/features/session/src/activities/host/accounts.ts";
 import { type Program, supervise } from "./supervisor.ts";
 
 const REPOSITORY = realpathSync(join(import.meta.dirname, "../.."));
@@ -63,7 +64,7 @@ export interface Places {
   readonly secrets: string;
   readonly logins: string;
   readonly proxy: string;
-  /** What the runner reads: its key for the API and the address of the Claude account. */
+  /** What the runner reads: its key for the API and the provider account addresses. */
   readonly runner: string;
   /** Clones, journals and the file store of every project. */
   readonly data: string;
@@ -374,7 +375,7 @@ const OWNER_STEPS: readonly { file(at: Places): string; how(at: Places): string 
     file: accountFile,
     how: (at) =>
       `Write the e-mail address of the Claude account that this machine is logged in with into ${accountFile(at)}, ` +
-      "with mode 0600. No output of an agent may contain it.",
+      "with mode 0600. For multiple accounts, use one line per provider, like 'claude: you@example.com'.",
   },
   {
     file: projectFile,
@@ -565,15 +566,15 @@ async function leftOver({ running }: Places): Promise<Started[]> {
   return known.filter(({ since }, index) => since !== undefined && now[index] === since);
 }
 
-/** Why the file with the account's address can't be used. An address that is not exact is never found in an output. */
+/** Why the file with the account addresses can't be used. An address that is not exact is never found in an output. */
 export function accountProblem(at: Places): string | undefined {
   const file = accountFile(at);
   const info = lstatSync(file);
   const problem = fileProblem(file, info);
   if (problem !== undefined) return problem;
   const text = info.size <= 4096 ? readFileSync(file).toString("latin1") : "";
-  // One address in plain characters, with at most a line end after it.
-  return /^[!-?A-~]+@[!-?A-~]+\n?$/.test(text) ? undefined : `${file} must hold one e-mail address and nothing else`;
+  const accounts = parseAccountEmails(text);
+  return accounts.ok ? undefined : `${file} ${accounts.error}`;
 }
 
 /** Claude keeps plugins in these folders. One of them brings the owner's Linear integration. */

@@ -16,7 +16,7 @@ pnpm factory:secrets
 
 The last command makes the private folders in `~/.factory`. It worked when it prints `The secrets folder is …` and the list of your steps.
 
-## 1. Name the Claude account
+## 1. Name the provider accounts
 
 Write the e-mail address of the account that `claude` is logged in with. The factory never shows it, and no output of an agent may contain it.
 
@@ -25,6 +25,15 @@ Write the e-mail address of the account that `claude` is logged in with. The fac
 ```
 
 It prints nothing. If the file was there before, close it for others, too: `chmod 600 ~/.factory/runner/account`.
+
+For more than one provider, edit the same private file. Give each provider one line, including Claude. For example, the file can contain
+
+```text
+claude: you@example.com
+codex: other@example.com
+```
+
+Use plain ASCII addresses of at least eight characters. Restart after changing the file. The factory checks every listed address, ignoring letter case, even when another provider runs the ticket. Listing an address does not enable that provider.
 
 ## 2. Write the project file
 
