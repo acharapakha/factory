@@ -21,7 +21,12 @@ async function queue(t: TestContext, scenario: string, ...args: string[]) {
 }
 
 /** The board's stand-in, with any list of tickets. `work` names what it says about the factory's items. */
-async function boardQueue(t: TestContext, work: string, tickets: readonly object[], complete = true) {
+async function boardQueue(
+  t: TestContext,
+  work: string,
+  tickets: readonly object[],
+  { complete = true, asking = false } = {},
+) {
   const child = spawn(
     process.execPath,
     [
@@ -34,7 +39,7 @@ async function boardQueue(t: TestContext, work: string, tickets: readonly object
       backlog: { count: 0, complete: true } };
     const { baseUrl } = await startStandIn({ startHttp, OperationProblem }, {
       scenario: process.env.WORK,
-      queue: () => ({ projectId: "proj-1", source: "tracker", asking: false,
+      queue: () => ({ projectId: "proj-1", source: "tracker", asking: process.env.ASKING === "true",
         answer: { at: new Date().toISOString(), list } }),
     });
     process.send(baseUrl);
@@ -42,7 +47,7 @@ async function boardQueue(t: TestContext, work: string, tickets: readonly object
     ],
     {
       cwd: new URL("../../api/", import.meta.url),
-      env: { WORK: work, TICKETS: JSON.stringify(tickets), COMPLETE: String(complete) },
+      env: { WORK: work, TICKETS: JSON.stringify(tickets), COMPLETE: String(complete), ASKING: String(asking) },
       stdio: ["ignore", "ignore", "inherit", "ipc"],
     },
   );
@@ -98,10 +103,20 @@ test("queue says when the tracker failed, is still being asked, was asked too ea
   );
   assert.match(
     await queue(t, "too-early", "--refresh"),
-    /^Not asked again: .* from 03:05:00 UTC on\.\nTickets in tracker, as of 3 h 0 min ago\./,
+    /^Not asked again: .* from 03:05:00 UTC on\.\nTickets in tracker, as of 3 h 0 min ago\.\n/,
   );
   assert.match(await queue(t, "tracker-slow"), /is being asked\..*\nNothing is known about its tickets yet\.\n$/);
   assert.equal(await queue(t, "no-tracker"), "This project has no ticket tracker that the factory can read.\n");
+});
+
+// Why: a refresh asked for while one is under way brings nothing new, so the queue must not suggest one.
+test("queue does not suggest a refresh while the tracker is being asked", async (t) => {
+  const text = await boardQueue(t, "all-ended", [ticket(1)], { asking: true });
+  assert.match(
+    text,
+    /^The tracker \(tracker\) is being asked\. See its answer in a moment with: node apps\/cli\/src\/main\.ts queue\nTickets in tracker, as of [^.\n]* ago\.\n/,
+  );
+  assert.doesNotMatch(text, /Ask again now|--refresh/);
 });
 
 // Why: a start is refused while an item is open, so the queue must not offer one then, nor when nothing is ready.
@@ -126,7 +141,7 @@ test("queue offers a start when no item is open and a ticket is ready", async (t
 test("queue says that there is none to start only when the list is complete and no ticket is ready", async (t) => {
   const none = /\nNo ticket is ready, so there is none to start\.\n$/;
   assert.match(await boardQueue(t, "all-ended", []), none);
-  assert.match(await boardQueue(t, "all-ended", [], false), /\nStart a ticket with: [^\n]*\n$/);
+  assert.match(await boardQueue(t, "all-ended", [], { complete: false }), /\nStart a ticket with: [^\n]*\n$/);
 });
 
 test("queue names the tickets in progress, the first ten of them when there are more", async (t) => {
