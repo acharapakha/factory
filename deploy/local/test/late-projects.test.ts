@@ -1,5 +1,5 @@
 // Projects that are asked for while the factory runs: the real launcher, queue and files, with small programs in place
-// of the real ones. A request is stored as the API stores it.
+// of the real ones. The API's part is its own handlers over HTTP, with a stand-in for the database.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -19,6 +19,7 @@ import {
 } from "../../../apps/api/src/bindings/project-requests.ts";
 import { deviceLogins } from "../../../packages/connectors/client-auth-file/src/index.ts";
 import { fileSecretStore } from "../../../packages/connectors/secrets-file/src/index.ts";
+import { ApiError, createClient } from "../../../packages/contracts/src/sdk.ts";
 import { writePrivate } from "../factory.ts";
 import { id, PROJECT, recoveryHome } from "./home.ts";
 
@@ -38,6 +39,9 @@ const helpers = `
   const added = env.FACTORY_PROJECTS !== "${PROJECT}";
   const last = (line) => { console.log(line); setInterval(() => {}, 1000); };`;
 
+const binding = (name: string) =>
+  JSON.stringify(new URL(`../../../apps/api/src/bindings/${name}.ts`, import.meta.url).pathname);
+
 const api = `${helpers}
   const [, , command, verb, request, , projectId] = process.argv;
   const rows = () => JSON.parse(readFileSync("rows", "utf8"));
@@ -53,7 +57,7 @@ const api = `${helpers}
     else {
       beside("draft.yaml", readFileSync("draft", "utf8").replace("${id(2)}", projectId));
       beside("found.json", JSON.stringify({ ok: true, repository: "octo/repo2", account: "octo", baseBranch: "main",
-        team, profile: "main", model: "claude-test", workType: "ticket_with_review", allowedHosts: [],
+        team, profile: "main", model: "claude-test", effort: "high", workType: "ticket_with_review", allowedHosts: [],
         skippedPaths: [] }));
       if (once("crash-find")) kill();
     }
@@ -69,6 +73,15 @@ const api = `${helpers}
     if (failed || existsSync("late-failure")) process.exit(1);
   } else if (!command) {
     writeFileSync("api", JSON.stringify(env));
+    const { startHttp } = await import(${binding("http")});
+    const { instanceProjects } = await import(${binding("instance-projects")});
+    const { projectReadiness } = await import(${binding("readiness")});
+    const { clientAuth, logins } = await import(${binding("logins")});
+    const readiness = projectReadiness(env);
+    await startHttp({ host: "127.0.0.1", port: Number(env.FACTORY_API_PORT), clientAuth,
+      checks: { protectedValues: [], scanner: { scan: async () => ({ ok: true, value: [] }) } } },
+      instanceProjects({ owner: await logins.owner(), readiness, folder: env.FACTORY_PROJECT_REQUESTS,
+        ownsInstance: async () => true, listProjects: async () => readiness.served() }));
     last("Listening on loopback");
   }`;
 
@@ -102,7 +115,8 @@ async function factory(t: TestContext) {
   // These tests run beside the ones of the recovery.
   env.FACTORY_PORT = "29570";
   const logins = deviceLogins(at.logins, fileSecretStore);
-  await logins.create("test");
+  const token = (await logins.create("test"))();
+  const client = createClient({ baseUrl: "http://127.0.0.1:29570", token, projectId: PROJECT });
   const instanceId = (await logins.owner())?.instanceId;
   assert.ok(instanceId);
   put("bin/ps", '#!/bin/sh\nexec /bin/ps "$@"\n');
@@ -171,20 +185,8 @@ fi`;
     };
   }
 
-  async function ask(more: Partial<ProjectRequest> = {}) {
-    const request: ProjectRequest = {
-      instanceId: instanceId ?? "",
-      principalScopeId: "owner",
-      requestId: randomUUID(),
-      repository: "octo/repo2",
-      linearTeam: "Docs",
-      name: "docs",
-      since: new Date().toISOString(),
-      ...more,
-    };
-    const folder = join(at.home, "project-requests");
-    await store(folder, request);
-    const { state: file } = requestPaths(folder, requestKey(request));
+  const progress = (request: Pick<ProjectRequest, "instanceId" | "principalScopeId" | "requestId">) => {
+    const { state: file } = requestPaths(join(at.home, "project-requests"), requestKey(request));
     return {
       read: () => readState(file),
       async to(wanted: ProjectRequestState["state"], text: () => string) {
@@ -197,11 +199,32 @@ fi`;
         return reached;
       },
     };
+  };
+  /** As the owner's terminal asks. */
+  async function ask(name = "docs") {
+    const requestId = randomUUID();
+    await client.requestProject({ requestId, repository: "octo/repo2", linearTeam: "Docs", name });
+    return progress({ instanceId: instanceId ?? "", principalScopeId: "owner", requestId });
+  }
+  /** A request that is there although the API would take none now. */
+  async function leave(more: Partial<ProjectRequest> = {}) {
+    const request: ProjectRequest = {
+      instanceId: instanceId ?? "",
+      principalScopeId: "owner",
+      requestId: randomUUID(),
+      repository: "octo/repo2",
+      linearTeam: "Docs",
+      name: "docs",
+      since: new Date().toISOString(),
+      ...more,
+    };
+    await store(join(at.home, "project-requests"), request);
+    return progress(request);
   }
   const files = () => (existsSync(join(at.home, "projects")) ? readdirSync(join(at.home, "projects")) : []);
   const stored = () => (home.read("rows") as { projectId: string }[]).map(({ projectId }) => projectId);
   const remove = (name: string) => rmSync(join(root, name));
-  return { ...home, draft, lines, readiness, clean, launch, ask, files, stored, remove };
+  return { ...home, draft, lines, readiness, clean, launch, client, ask, leave, files, stored, remove };
 }
 
 const running = (started: readonly string[]) => {
@@ -210,14 +233,14 @@ const running = (started: readonly string[]) => {
 
 // Why: this is what the queue is for. The owner asks once, and nobody edits a file or starts anything again.
 test("a request becomes a served project while the open one goes on, and a resume accepts both", async (t) => {
-  const { at, put, putJson, snapshot, lines, readiness, launch, ask, files, read } = await factory(t);
+  const { at, put, putJson, snapshot, lines, readiness, launch, client, ask, leave, files, read } = await factory(t);
   put("late-failure", "");
   const up = await launch();
   await until(() => readiness().additions.open, up.text);
   assert.equal(read("api").FACTORY_PROJECT_REQUESTS, join(at.home, "project-requests"));
   assert.deepEqual(readiness().names, { [PROJECT]: "factory" });
   const before = lines("started");
-  const foreign = await ask({ instanceId: "local", name: "foreign" });
+  const foreign = await leave({ instanceId: "local", name: "foreign" });
   const { projectId, found } = await (await ask()).to("ready", up.text);
   assert.equal(found?.repository, "octo/repo2");
   assert.deepEqual(readiness().ready, [PROJECT, projectId]);
@@ -230,6 +253,15 @@ test("a request becomes a served project while the open one goes on, and a resum
   running(before);
   assert.equal(foreign.read(), undefined, "a request of another installation was taken");
   assert.deepEqual(files(), ["docs.yaml"]);
+  const { acceptsProjects, projects } = await client.listInstanceProjects();
+  assert.equal(acceptsProjects, true);
+  assert.deepEqual(
+    projects.map(({ name, projectId: each, state }) => [name, each, state]),
+    [
+      ["factory", PROJECT, "ready"],
+      ["docs", projectId, "ready"],
+    ],
+  );
   await up.stop();
   assert.deepEqual(readiness().ready, []);
   assert.deepEqual(readiness().additions, { open: false, because: "maintenance" });
@@ -243,7 +275,9 @@ test("a request becomes a served project while the open one goes on, and a resum
   const resumed = await launch("resume");
   assert.deepEqual(readiness().ready.toSorted(), [PROJECT, projectId].toSorted(), resumed.text());
   assert.deepEqual(readiness().additions, { open: false, because: "restart_needed" });
-  const waiting = await ask({ name: "later" });
+  await assert.rejects(ask("later"), (e) => e instanceof ApiError && e.problem.code === "POLICY_STORE_UNAVAILABLE");
+  assert.equal((await client.listInstanceProjects()).closedBecause, "restart_needed");
+  const waiting = await leave({ name: "later" });
   await pause(700);
   assert.equal(waiting.read(), undefined);
   await resumed.stop();
@@ -280,14 +314,14 @@ test("a refused request leaves no project, and the next one is taken", async (t)
   const up = await launch();
   const record = () => readFileSync(join(at.home, "installation.json"), "utf8");
   const before = record();
-  const refused = async (code: string, more: object = {}, request: Partial<ProjectRequest> = {}) => {
-    const { problem } = await (await ask(request)).to("refused", up.text);
+  const refused = async (code: string, more: object = {}, name?: string) => {
+    const { problem } = await (await ask(name)).to("refused", up.text);
     assert.deepEqual(problem, { step: "checking", code, ...more });
   };
   put("not-found", "");
   await refused("team_not_found", { matches: [{ key: "DOC", name: "Docs" }] });
   remove("not-found");
-  await refused("name_in_use", { subject: "factory" }, { name: "factory" });
+  await refused("name_in_use", { subject: "factory" }, "factory");
   draft((text) => text.replace("team2", "team1"));
   await refused("team_in_use", { subject: "factory" });
   draft((text) => text.replace("passthrough: false", "passthrough: true"));
@@ -315,16 +349,18 @@ test("a refused request leaves no project, and the next one is taken", async (t)
 
 // Why: an update or a backup looks at a set of projects and must not get another one meanwhile.
 test("a held queue says so and takes nothing until the hold is gone", async (t) => {
-  const { at, readiness, launch, ask } = await factory(t);
+  const { at, readiness, launch, client, ask, leave } = await factory(t);
   const up = await launch();
   const since = new Date().toISOString();
   const hold = join(at.home, "project-requests/hold.json");
   writePrivate(hold, JSON.stringify({ kind: "update", since, projects: [PROJECT] }));
-  const request = await ask();
+  await assert.rejects(ask(), (e) => e instanceof ApiError && e.problem.code === "POLICY_STORE_UNAVAILABLE");
+  const request = await leave();
   const held = JSON.stringify({ open: false, because: "maintenance", busy: false, holdSince: since });
   await until(() => JSON.stringify(readiness().additions) === held, up.text);
   await pause(700);
   assert.equal(request.read(), undefined);
+  assert.equal((await client.listInstanceProjects()).closedBecause, "maintenance");
   rmSync(hold);
   await request.to("ready", up.text);
   await up.stop();

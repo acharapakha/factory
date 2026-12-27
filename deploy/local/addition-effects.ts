@@ -23,9 +23,8 @@ type Draft = { readonly file: string; readonly name: string };
 type Work = Parameters<AdditionEffects["setup"]>[0];
 
 const checking = (code: ProjectRequestProblem["code"], subject?: string): ProjectRequestProblem => {
-  const problem = { step: "checking", code };
-  const named = { ...problem, subject };
-  return isProjectRequestProblem(named) ? named : problem;
+  const problem = { step: "checking", code } as const;
+  return subject === undefined ? problem : { ...problem, subject };
 };
 const labelOf = (file: string) => (basename(file) === "project.yaml" ? "factory" : basename(file, ".yaml"));
 
