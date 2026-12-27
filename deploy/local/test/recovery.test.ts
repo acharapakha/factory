@@ -501,7 +501,7 @@ test("resume and the local report verify the running services before trusting th
   const { text, calls } = await start("resume");
   assert.doesNotMatch(calls, /compose (up|stop)/);
   assert.equal(calls.match(/^inspect /gm)?.length, 1);
-  assert.match(text, /Runner ready here.*Starting worker.*The factory runs\./s);
+  assert.match(text, /Runner ready here.*Starting worker.*The factory runs for reads and recovery/s);
   const temporal = containers.find((c) => c.Id === "temporal");
   assert.ok(temporal);
   const drift = (change: object) =>
@@ -1442,11 +1442,19 @@ test("a single project keeps its runner settings and messages with a fresh boot 
   );
   const message =
     "The factory runs. API: http://127.0.0.1:29560. Stop it with Ctrl-C.\nBoard: http://factory.localhost:29563. A new browser needs a code. Get one with: pnpm factory:board\n";
-  assert.ok(text.includes(message), text);
+  const waiting = `New tickets for ${PROJECT} are closed until the API confirms program checks. `;
+  assert.ok(text.includes(message.replace("API:", `${waiting}API:`)), text);
   assert.equal(read("runner").FACTORY_ALLOWED_HOSTS, "legacy.example.org");
   assert.equal(read("runner").FACTORY_PROJECT_HOSTS, undefined);
   const first = read("admission");
   assert.deepEqual(first.ready, [PROJECT]);
+  put(
+    "apps/runner/src/main.ts",
+    `
+    console.log("Runner ready for ${PROJECT} on host local-29560");
+    console.log("API confirmed program checks for ${PROJECT}: 1 passed.");
+    setInterval(() => {}, 1000);`,
+  );
   put("mounted", "");
   const resumed = await start("resume");
   assert.ok(
@@ -1462,7 +1470,7 @@ test("a single project keeps its runner settings and messages with a fresh boot 
 });
 
 // Each runner has its own proxy settings file, including after a restart without setup.
-test("two named projects admit tickets together and resume without inheriting legacy hosts", async (t) => {
+test("two named projects serve open work together and resume without inheriting legacy hosts", async (t) => {
   const { at, start, put, projectFile, putJson, read, snapshot } = recoveryHome(t);
   rmSync(join(at.home, "project.yaml"));
   projectFile(2);
@@ -1475,10 +1483,18 @@ test("two named projects admit tickets together and resume without inheriting le
   put(
     "apps/runner/src/main.ts",
     `
-    import { writeFileSync } from "node:fs";
+    import { readFileSync, writeFileSync } from "node:fs";
     const id = process.env.FACTORY_PROJECTS;
     writeFileSync("runner-" + id, JSON.stringify(process.env));
     console.log("Runner ready for " + id + " on host local-29560");
+    if (id === "${id(2)}") {
+      const check = setInterval(() => {
+        const { ready } = JSON.parse(readFileSync(${JSON.stringify(join(at.home, "readiness.json"))}, "utf8"));
+        if (!ready.includes(id)) return;
+        clearInterval(check);
+        console.error("API confirmed program checks for " + id + ": 1 passed.");
+      }, 10);
+    }
     setInterval(() => {}, 1000);`,
   );
   for (const verb of ["up", "resume"]) {
@@ -1494,6 +1510,7 @@ test("two named projects admit tickets together and resume without inheriting le
       assert.ok(calls.includes(`/settings/${file}`));
     }
     assert.deepEqual(read("admission").ready, projects, text);
+    assert.ok(text.includes(`New tickets for ${id(3)} are closed until the API confirms program checks.`), text);
   }
 });
 

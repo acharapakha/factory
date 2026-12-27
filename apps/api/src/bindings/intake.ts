@@ -45,7 +45,7 @@ interface Options {
   readonly ready: ProjectReady;
   readonly researchAvailable?: boolean;
   readonly db: Repositories;
-  readonly passed?: ReadonlyMap<ProjectId, ReadonlySet<Digest>>;
+  readonly passed?: (projectId: ProjectId) => ReadonlySet<Digest> | undefined;
   readonly servingBuild: string;
   /** What was set up for this project, or undefined while nothing is. */
   readonly source: (context: ProjectContext) => Promise<IntakeSource | undefined>;
@@ -64,7 +64,7 @@ function refusal(reason: string, code: ProblemCode = "invalid_request"): NonNull
 /** Only new work needs a pass. A duplicate still names its original item after a runner restart. */
 function checkStart(
   start: ReturnType<typeof buildWorkItemStart>,
-  choices: NonNullable<IntakeSource["project"]["choices"]>,
+  choices: IntakeSource["project"]["choices"],
   workType: WorkTypePackEntry,
   manifest: RuntimeManifest,
   passed: ReadonlySet<Digest> | undefined,
@@ -86,17 +86,17 @@ function checkStart(
   const roles = [];
   for (const { stageId, primaryRole } of workType.stageBindings) {
     const tasks = start.value.stagePlans[stageId]?.tasks ?? [];
-    if (primaryRole !== "researcher") {
+    if (choices && primaryRole !== "researcher") {
       if (tasks.length) roles.push(primaryRole);
       continue;
     }
-    // Research has no binding. Its tasks name the project's own profile.
+    // Research and a project without choices have no binding. Their tasks name the project's own profile.
     for (const task of tasks) {
       const error = "profileId" in task && refusalFor(task.profileId, task.provider);
       if (error) return { ok: false, error };
     }
   }
-  const error = checkActiveBindings(choices, roles, refusalFor);
+  const error = choices && checkActiveBindings(choices, roles, refusalFor);
   return error ? { ok: false, error } : start;
 }
 
@@ -222,8 +222,8 @@ export function intakeBindings({
                 ticket.value,
                 tryNumber,
               );
-              return project.choices
-                ? checkStart(start, project.choices, chosen.value, release.manifest, passed?.get(context.projectId))
+              return project.choices || passed
+                ? checkStart(start, project.choices, chosen.value, release.manifest, passed?.(context.projectId))
                 : start;
             },
             (reason) => refusal(reason, reason === "ticket_changed" ? "stale_revision" : "invalid_request"),

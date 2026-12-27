@@ -90,7 +90,7 @@ While the database is down every tool call is refused. The service connects agai
 
 The runner has no database. Set `FACTORY_RUNNER_PORT` to answer its questions about live runs at `http://127.0.0.1:<port>`. Without it there is no such address. It needs `FACTORY_INSTANCE_ID`, the `PG` settings and `postgres/factory_app` as above, and `runner/key` in `FACTORY_SECRETS_ROOT`. Each question uses the same served list as items, even before a project is ready. If the gateway cannot open a project in either `FACTORY_PROJECTS` or the published list at startup, the API names that ID and stops before announcing readiness. Each later question still checks the gateway grant. The runner sends that key with every question. Use a new one at each start.
 
-The address stores what a turn used as numbers with the run's ID. It keeps the runner's latest set of passed profile checks in memory per project. Restart the runner after restarting the API to supply those checks again. Its other questions only read from the database: is a token bound to the live attempt, what was a lost attempt told to run, what must a push respect, and which messages has a turn staged. While the database is down there is no answer, and the runner then doesn't go on.
+The address stores what a turn used as numbers with the run's ID. It keeps the runner's latest set of passed profile checks in memory per project. After an API restart, new tickets wait for the next report. Approvals and program access still use the supervisor’s readiness file. Its other questions only read from the database: is a token bound to the live attempt, what was a lost attempt told to run, what must a push respect, and which messages has a turn staged. While the database is down there is no answer, and the runner then doesn't go on.
 
 ### Local device logins
 
@@ -189,7 +189,7 @@ settings:
     validator: { chain: [second] }
 ```
 
-A new ticket with choices requires a set of profiles that pass the runner checks, match the release pins and satisfy all required differences between the active roles at once. A single profile fixes the choice. With several, the run chooses again after a plan limit or a confirmed outage. A refusal names the profile in `profile_missing:<id>` or `profile_not_checked:<id>`. The runner checks again before launch. A review added at ticket start to a project without validation uses the primary Claude profile.
+Every new ticket requires profiles that are in the active release and passed the runner checks, including when every stage uses the primary profile. With role choices, the checked profiles must satisfy all required differences between the active roles at once. A single profile fixes the choice. With several, the run chooses again after a plan limit or a confirmed outage. A refusal names the profile in `profile_missing:<id>` or `profile_not_checked:<id>`. The runner checks again before launch. A review added at ticket start to a project without validation uses the primary Claude profile.
 
 While tickets are open, a project keeps the release they started with, also when a program, the image or the factory changed, or when a program cannot confirm its settings. The command then succeeds, writes nothing and says what is different, what still works and how to go back.
 
