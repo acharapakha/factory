@@ -1518,9 +1518,49 @@ test("a broken download or incompatible release keeps the previous board", async
   assert.equal(current(), "1.1.0");
   await publish("1.0.0", old);
   assert.equal(current(), "1.0.0");
-  writeFileSync(join(web, "1.1.0/main.js"), "changed");
-  await assert.rejects(publish("1.1.0", next), /differs/);
+  await assert.rejects(publish("1.1.0", archive("1.1.0", { extra: true })), /differs/);
   assert.equal(current(), "1.0.0");
+});
+
+// A damaged board tells the owner to install it again, so that has to work for the same version.
+test("installing again repairs a damaged board", async (t) => {
+  const folder = home(t);
+  const { web, archive, publish } = releases(t, folder);
+  const release = archive("1.0.0");
+  await publish("1.0.0", release);
+  const installed = join(web, "1.0.0");
+  const damage = [
+    () => rmSync(join(installed, ".checked")),
+    () => writeFileSync(join(installed, "main.js"), "changed"),
+    () => writeFileSync(join(installed, "factory-client.json"), "{"),
+    // Changed after the installation, so its own words about what it needs count for nothing.
+    () =>
+      writeFileSync(
+        join(installed, "factory-client.json"),
+        JSON.stringify({ client: "web", version: "1.0.0", start: 1, contract: "2.0.0", program: "main.js" }),
+      ),
+  ];
+  for (const change of damage) {
+    change();
+    assert.match(JSON.stringify(findBoard(folder, {})), /cannot check the installed board, so run/);
+    await publish("1.0.0", release);
+    assert.deepEqual(findBoard(folder, {}), { program: join(installed, "main.js") });
+    assert.deepEqual(readdirSync(web).sort(), ["1.0.0", "current"]);
+  }
+});
+
+test("a board for an earlier factory asks for a newer one, and an odd answer from GitHub is said plainly", async (t) => {
+  const folder = home(t);
+  const { archive, publish } = releases(t, folder);
+  await assert.rejects(
+    publish("1.0.0", archive("1.0.0", { contract: "0.9.0" })),
+    /so run pnpm factory:board install\.$/,
+  );
+  await assert.rejects(publish("1.0.0", archive("1.0.0", { contract: "2.0.0" })), /with an earlier version\.$/);
+  for (const answer of [null, {}, { tag_name: "v1.0.0" }]) {
+    t.mock.method(globalThis, "fetch", async () => Response.json(answer));
+    await assert.rejects(installBoard(folder), /names no board release/);
+  }
 });
 
 // Even a release matching GitHub's checksum must not write through links or outside its folder.

@@ -148,7 +148,7 @@ test("an empty home is told everything it lacks, and once it has it the factory 
   assert.equal(versions.status, 200);
   // The board repo also runs this against its built server.
   const printed = await run(process.execPath, ["deploy/local/factory.ts", "board"], { cwd: repository, env: boardEnv });
-  if (!realBoard) assert.equal(printed.stdout.split("\n")[0], `Stand-in code for port ${Number(env.FACTORY_PORT) + 3}`);
+  if (!realBoard) assert.equal(printed.stdout.trim(), `Stand-in code for port ${Number(env.FACTORY_PORT) + 3}`);
   else {
     const board = `http://127.0.0.1:${Number(env.FACTORY_PORT) + 3}`;
     const code = /[A-Z0-9]{4}-[A-Z0-9]{4}/.exec(printed.stdout)?.[0] ?? assert.fail(printed.stdout);

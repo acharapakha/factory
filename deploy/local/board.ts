@@ -38,7 +38,7 @@ function read(path: string, limit = maxBytes) {
 function check(folder: string, expected?: string) {
   if (!lstatSync(folder).isDirectory()) throw new Error("Expected a board folder.");
   const manifest = JSON.parse(read(join(folder, "factory-client.json"), 4096).toString());
-  const board = version(manifest.version);
+  const board = version(manifest?.version);
   if (manifest.client !== "web" || manifest.program !== "main.js" || (expected && board !== expected))
     throw new Error("The board does not match its release.");
   const file = join(repository, "packages/contracts/client-release.json");
@@ -52,7 +52,11 @@ function check(folder: string, expected?: string) {
       : needed.split(".")[0] !== offered.split(".")[0] || needed.localeCompare(offered, "en", { numeric: true }) > 0
         ? `contract ${needed} and this factory has contract ${offered}`
         : undefined;
-  if (problem) throw new BoardProblem(`Board ${board} needs ${problem}, so run ${install} with an earlier version.`);
+  const older = manifest.start < 1 || Number.parseInt(needed, 10) < Number.parseInt(offered, 10);
+  if (problem)
+    throw new BoardProblem(
+      `Board ${board} needs ${problem}, so run ${install}${older ? "" : " with an earlier version"}.`,
+    );
   const program = join(folder, "main.js");
   if (!read(program).length) throw new Error("The board program is empty.");
   return program;
@@ -78,6 +82,17 @@ function contents(folder: string) {
   }
   visit("");
   return sha256(Buffer.from(JSON.stringify(entries)));
+}
+
+/** The digest recorded at the installation, or undefined when the folder is damaged or was changed since. */
+function intact(folder: string) {
+  try {
+    if (!lstatSync(folder).isDirectory()) return undefined;
+    const digest = read(join(folder, ".checked"), 64).toString();
+    return digest === contents(folder) ? digest : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function location(home: string, create = false) {
@@ -107,9 +122,8 @@ export function findBoard(home: string, { FACTORY_BOARD_APP }: NodeJS.ProcessEnv
     }
     const selected = version(readlinkSync(current));
     const folder = join(web, selected);
-    const program = check(folder, selected);
-    if (read(join(folder, ".checked"), 64).toString() !== contents(folder)) throw new Error("The board changed.");
-    return { program };
+    if (!intact(folder)) throw new Error("The board changed.");
+    return { program: check(folder, selected) };
   } catch (error) {
     if (error instanceof BoardProblem) return { problem: error.message };
     return {
@@ -196,7 +210,9 @@ async function download(requested?: string) {
     return response;
   };
   const response = await get(`https://api.github.com/repos/${repo}/releases/${release}`);
-  const data = (await response.json()) as { tag_name: string; assets: { name: string; digest: string }[] };
+  const data = (await response.json()) as { tag_name?: string; assets?: { name: string; digest: string }[] } | null;
+  if (typeof data?.tag_name !== "string" || !Array.isArray(data.assets))
+    throw new Error("GitHub's answer names no board release.");
   const tag = version(data.tag_name.slice(1));
   if (data.tag_name !== `v${tag}` || (requested && requested !== tag)) throw new Error("Unexpected board release.");
   const name = `factory-web-${tag}.tgz`;
@@ -228,11 +244,14 @@ export async function installBoard(home: string, requested?: string) {
     const digest = contents(folder);
     writeFileSync(join(folder, ".checked"), digest, { flag: "wx", mode: 0o600 });
     const target = join(web, tag);
-    if (stat(target)) {
-      check(target, tag);
-      if (contents(target) !== digest || read(join(target, ".checked"), 64).toString() !== digest)
-        throw new Error(`The existing board ${tag} differs from the release.`);
-    } else renameSync(folder, target);
+    const existing = intact(target);
+    if (existing && existing !== digest)
+      throw new Error(`Board ${tag} in ${target} is intact but differs from the release, so it stays as it is.`);
+    if (!existing) {
+      // A damaged folder makes way for the checked one, and goes with the temporary folder.
+      if (stat(target)) renameSync(target, join(work, "damaged"));
+      renameSync(folder, target);
+    }
     const link = join(work, "current");
     symlinkSync(tag, link);
     renameSync(link, join(web, "current"));
