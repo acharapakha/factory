@@ -17,6 +17,7 @@ import type { ModelProfileMap, ResolutionInputs } from "@acharapakha/factory-dom
 type Repository = Pick<ProjectConfiguration["repos"][number], "codeHostInstanceId" | "externalRepoId">;
 
 /** The factory tools a run can call. Every other tool the packs name is denied to the project. */
+// Add delegate here and in the runner only for projects that opt in.
 export const SERVED_TOOLS: readonly string[] = [
   "evidence_read",
   "get_work_context",

@@ -23,6 +23,7 @@ export {
   type HumanStepRecipeName,
   type SetupGuide,
 } from "./human-desk.ts";
+export { foldLiteralRoot, foldPath, foldPlainPath, unsupportedGlobSyntax } from "./policy/paths.ts";
 export { type ClientPrincipal, OWNER_CHANNELS, validateClientPrincipal } from "./principal.ts";
 export { decodeProblemCore, HTTP_STATUS, type KnownProblemCode, problemType } from "./problems.ts";
 export {

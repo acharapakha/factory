@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {
+  type DelegateInput,
   type DeliveryPage,
   type Digest,
   type EvidenceAcceptance,
@@ -8,12 +9,15 @@ import {
   type Fence,
   type GetWorkContextInput,
   HTTP_STATUS,
+  type LogicalTurn,
   type PipelineReadInput,
   problemType,
   type RecordEvidenceInput,
   type SessionAssembly,
+  type StagedDelegation,
   type ToolCatalogueEntry,
   validateContract,
+  validateDelegateInput,
   validateEvidenceReadInput,
   validateGetWorkContextInput,
   validatePipelineReadInput,
@@ -34,10 +38,13 @@ export interface Admission {
     "projectId" | "itemId" | "runId" | "attemptId" | "resolvedComponents" | "toolSchemaRefs"
   >;
   readonly fence: Fence;
+  /** Captured before input scanning so a slow request cannot stage in a later turn. */
+  readonly logicalTurn?: LogicalTurn;
   readonly hardDeny: readonly string[];
 }
 
 type Refusal =
+  | "IDEMPOTENCY_CONFLICT"
   | "invalid_request"
   | "access_denied"
   | "attempt_superseded"
@@ -62,6 +69,7 @@ export interface GatewayOptions {
   /** Values that no call and no answer may contain, beside the call's own token. */
   readonly protectedValues: Parameters<typeof scanExact>[1];
   readonly handlers: {
+    readonly delegate?: Handler<DelegateInput, StagedDelegation>;
     readonly get_work_context?: Handler<GetWorkContextInput, WorkContext>;
     readonly record_evidence?: Handler<RecordEvidenceInput, EvidenceAcceptance>;
     readonly evidence_read?: Handler<EvidenceReadInput, EvidenceView>;
@@ -196,6 +204,9 @@ async function call(
 
   async function dispatch(signal: AbortSignal) {
     switch (entry.name) {
+      case "delegate":
+        if (handlers.delegate && validateDelegateInput(input)) return handlers.delegate(run, input, signal);
+        break;
       case "get_work_context":
         if (handlers.get_work_context && validateGetWorkContextInput(input))
           return handlers.get_work_context(run, input, signal);

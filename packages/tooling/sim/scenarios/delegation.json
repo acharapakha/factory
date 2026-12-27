@@ -1,0 +1,29 @@
+{
+  "id": "delegation",
+  "source": "work",
+  "title": "Recover a helper, refuse another round and cancel a separate traversal",
+  "instances": {
+    "pass": { "m": "delegation" },
+    "part": { "m": "run", "from": "in_turn" },
+    "other": { "m": "delegation", "from": "helping" }
+  },
+  "steps": [
+    { "i": "pass", "e": "request", "g": { "current_writer": true }, "expect": "admitting" },
+    { "i": "pass", "e": "request", "reject": true },
+    { "i": "pass", "e": "decide", "g": { "allowed": true }, "expect": "helping" },
+    { "i": "part", "e": "turn_lost", "expect": "recovering" },
+    { "i": "part", "e": "recovery_exhausted", "expect": "failed" },
+    { "i": "pass", "e": "part_ended", "g": { "more_parts": true }, "expect": "helping" },
+    { "i": "pass", "e": "part_ended", "g": { "more_parts": false, "last_part": true }, "expect": "closing" },
+    { "i": "pass", "e": "request", "g": { "current_writer": true }, "expect": "admitting" },
+    { "i": "pass", "e": "decide", "g": { "allowed": false, "refused": true }, "expect": "alone" },
+    { "i": "pass", "e": "request", "reject": true },
+    { "i": "pass", "e": "result", "g": { "current_writer": true }, "expect": "finished" },
+    { "i": "other", "e": "stop", "expect": "stopping" },
+    { "i": "other", "e": "part_ended", "reject": true },
+    { "i": "other", "e": "drained", "g": { "cancelled": true }, "expect": "cancelled" }
+  ],
+  "mustHold": [
+    { "text": "No helper after refusal", "verdict": "holds", "why": "The solo writer cannot request a round." }
+  ]
+}

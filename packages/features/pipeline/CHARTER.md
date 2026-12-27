@@ -13,6 +13,8 @@ tables:
       edge_counter_projection,
       stage_outputs,
       stage_turns,
+      delegation_steps,
+      stage_finals,
       work_intervals,
       research_directions,
       untrusted_reproductions,
@@ -42,7 +44,7 @@ entries:
 api:
   dispatches: [pipeline.directionReceived.v1]
 activities:
-  imports: [contracts, platform-db]
+  imports: [contracts, domain-work, platform-db]
   implements:
     - pipeline.assessStage.v1
     - pipeline.recordTransition.v1
@@ -112,7 +114,7 @@ workflow:
 
 - **Owns:** the workflow and its state, the owner-command Update, the task runs and human-step waits of a stage, the ship stage, continue-as-new at a stage boundary, and the activities that store transitions, claim turns and check what a stage left behind.
 - **Does not own:** transition rules (`domain-work`, `domain-effects`), any other activity, the run and human-step workflows, or API command dispatch.
-- **May import:** `kernel`, `contracts`, `domain-work`, `domain-effects` and `@temporalio/workflow` in the workflow; `contracts`, `platform-db` and `@temporalio/activity` in the activities; `@temporalio/testing` and `@temporalio/worker` in tests.
+- **May import:** `kernel`, `contracts`, `domain-work`, `domain-effects` and `@temporalio/workflow` in the workflow; `contracts`, `domain-work`, `platform-db` and `@temporalio/activity` in the activities; `@temporalio/testing` and `@temporalio/worker` in tests.
 
 ## Files
 
@@ -133,12 +135,13 @@ The pipeline owns `work_intervals`, which holds workflow timing by item and trav
 with fixed kinds and carry no turn content or decision evidence.
 
 - `./workflows` exports `WorkItemWorkflow`, its input, result and query types, and `decisions` for tests.
-- `./activities` exports `pipelineActivities({ context, producer, servingBuild, isAccepted?, writes? })` for one project's control worker.
+- `./activities` exports `pipelineActivities({ context, producer, servingBuild, isAccepted?, writes?, workTypes? })` for one project's control worker.
+- `stageChange` checks the stored final run, commit and journal for assessment and shipping. A published delegation requires a final, even after refusal. For an accepted delegation it returns the review stage required by `delegationReviewStage` or refuses the change.
 - `./activities` exports `workflowTiming(context, namespace)` for the control worker. Its `timing.run` sink queues writes to `work_intervals` without waiting for storage.
 - `readInterruption(context, { runId, commandKey, causeRef })` of `./activities` says whether a run was stopped, let go on or cancelled: by the owner's stored command, or by its own item that gave it up. A declined command, a command for another item or run, and any other cause get no answer, and the session refuses the transition. Two things can't be checked in storage, and there the workflow is trusted: the item of a run whose first session isn't assembled yet, and the causes `workflow_failed`, `unfinishable` and `stage_time_over`, because an item stores what follows only after its runs have closed.
   - `pipeline.recordTransition.v1` stores a transition once and answers with its number. A repeat gets the same number. An owner command is named by its delivery key and must be stored. That the stored command is of this item and of this kind is not checked: the workflow is trusted.
   - `pipeline.takeTurn.v1` claims the turn queued by the stage entry. A ship gate needs a delivery turn, other stages an agent turn. The workflow keeps one claim ID through retries and revocations. The claim covers one traversal. Returned work goes first. Agent stages may run in parallel. Deliveries take turns. A stage change requires settled shipments. An outcome can leave a claim until the worker confirms cleanup.
-  - `pipeline.assessStage.v1` passes a stage of agents when the run that began last in each assignment is completed and committed a change with its summary. An earlier run doesn't count. Of a stage that `writes` says changes nothing, such as a review, it asks only for the completed run. Otherwise it answers with the finding `no_change_summary`. The answer isn't stored under its request ID: a repeat judges the stored facts again, and it is refused once the item has left the traversal. A shipped stage passes when `isAccepted` finds the stored acceptance. Without that function, or without the acceptance, it goes to a person.
+  - `pipeline.assessStage.v1` passes an implementation with that final even if a helper failed or supplied only a report. Otherwise it passes a stage of agents when the run that began last in each assignment is completed and committed a change with its summary. An earlier run doesn't count. Of a stage that `writes` says changes nothing, such as a review, it asks only for the completed run. Otherwise it answers with the finding `no_change_summary`. The answer isn't stored under its request ID: a repeat judges the stored facts again, and it is refused once the item has left the traversal. A shipped stage passes when `isAccepted` finds the stored acceptance. Without that function, or without the acceptance, it goes to a person.
 - Update `pipeline.ownerCommand.v1`: pause, resume, stop, cancel and request_migration; stop, cancel and resume may name one run. A resume of a run that the owner has not stopped is refused, and so is one for an item that is being cancelled. A stop or resume of one run raises the item's revision before the run hears of it, so a resume decided before the stop and a cancel decided before the resume are stale. The run records its own phase separately, usually after it chooses a runtime. Until then a read can still show a stopped run with the new revision, and a cancel with that revision can succeed. The item gets no acknowledgement of that phase change, so waiting for signal delivery would leave the same gap. A resumed run that gets no sandbox ends the item with `run_not_resumed:<why>`. A key runs once, also for concurrent Updates. approve is refused: an approval counts only as the desk's signal. steer, extend, confirm_type and resolve_operation are refused until this workflow carries them out.
 - Signals: intake received, approval resolved, human step requested and closed, runtime revoked, migration required, check-in due, successor requested.
 - Queries: `pipeline.cursor.v1` (`{ effectSeq, awaitingEvidenceIds }`) and `pipeline.state.v1` (the whole state and the held turn slots).

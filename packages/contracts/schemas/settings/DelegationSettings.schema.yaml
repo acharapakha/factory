@@ -1,0 +1,14 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:settings:DelegationSettings:1
+title: DelegationSettings
+$comment: "lifecycle: draft. Project settings for ordered implementation helpers."
+description: Helpers count across the item. Rounds count within one traversal. The writer has depth zero.
+type: object
+additionalProperties: false
+required: [enabled, maxDepth, maxHelpers, maxRounds, helperTimeMs]
+properties:
+  enabled: { type: boolean }
+  maxDepth: { type: integer, minimum: 1, maximum: 9007199254740991 }
+  maxHelpers: { type: integer, minimum: 1, maximum: 9007199254740991 }
+  maxRounds: { type: integer, minimum: 1, maximum: 9007199254740991 }
+  helperTimeMs: { type: integer, minimum: 1, maximum: 9007199254740991 }
