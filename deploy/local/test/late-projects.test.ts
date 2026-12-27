@@ -63,6 +63,7 @@ const api = `${helpers}
     }
   } else if (verb === "setup" && added) {
     appendFileSync("setups", env.FACTORY_PROJECTS + "\\n");
+    writeFileSync("setup-pid", String(process.pid));
     while (existsSync("slow-setup")) await new Promise((done) => setTimeout(done, 20));
     const failed = existsSync("fail-setup");
     const row = { projectId: env.FACTORY_PROJECTS, lifecycle: failed ? "provisioning_failed" : "active",
@@ -376,6 +377,7 @@ test("a stop ends a running setup and leaves its request to the next start", asy
   assert.deepEqual(readiness().additions, { open: true });
   await up.stop();
   assert.match(up.text(), /\nThe factory is stopped\./);
+  assert.throws(() => process.kill(Number(lines("setup-pid")[0]), 0), { code: "ESRCH" });
   assert.deepEqual([readiness().ready, files()], [[], []]);
   assert.equal(request.read()?.state, "setting_up");
   remove("slow-setup");
