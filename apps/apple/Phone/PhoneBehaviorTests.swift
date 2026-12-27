@@ -742,13 +742,15 @@
         }),
       ]
 
+      // Each line goes out at once. `print` holds lines back, so a crash also took the results before it.
+      func say(_ line: String) { FileHandle.standardOutput.write(Data("\(line)\n".utf8)) }
       var failed: [String] = []
       for (name, run) in checks {
-        FileHandle.standardOutput.write(Data("RUN \(name)\n".utf8))
-        do { try await run(); print("PASS \(name)") }
-        catch { let msg = "\(name): \(error)"; print("FAIL \(msg)"); failed.append(msg) }
+        say("RUN \(name)")
+        do { try await run(); say("PASS \(name)") }
+        catch { let msg = "\(name): \(error)"; say("FAIL \(msg)"); failed.append(msg) }
       }
-      print("PhoneBehaviorTests: \(checks.count - failed.count)/\(checks.count) passed")
+      say("PhoneBehaviorTests: \(checks.count - failed.count)/\(checks.count) passed")
       return failed
     }
   }

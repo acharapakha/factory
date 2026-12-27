@@ -95,3 +95,9 @@ jobs:
           checks=$(grep -c '^RUN ' phone-tests.log)
           grep -Fx "PhoneBehaviorTests: $checks/$checks passed" phone-tests.log
         timeout-minutes: 5
+      - name: Show why the app ended
+        if: failure()
+        run: |
+          sleep 10
+          find ~/Library/Logs/DiagnosticReports -name 'FactoryPhone*' -exec head -c 20000 {} +
+        timeout-minutes: 1
