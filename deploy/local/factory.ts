@@ -202,6 +202,7 @@ export function plan(
         ...database,
         ...temporal,
         ...same,
+        ...pick(env, ["FACTORY_CODEX_PROGRAM"]),
         FACTORY_ACCOUNT_FILE: accountFile(at),
         FACTORY_CLAUDE_PROGRAM: machine.claudeProgram,
         FACTORY_LINEAR_PLUGIN: machine.linearPlugin,

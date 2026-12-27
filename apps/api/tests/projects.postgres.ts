@@ -330,6 +330,7 @@ test("a failed step is named, keeps the project closed and can be repeated", asy
   for (const [step, conditions] of steps) {
     const text = await refused(conditions);
     assert.match(text, new RegExp(`failed at step ${step}.*isn't open yet`));
+    if (step === "runtime_release") assert.match(text, /profile main.*claude --version/i);
     assert.equal(await lifecycle(projectId), 5);
     const { db, scope } = await open("worker", projectId);
     assert.equal(scope.ok, false);
@@ -949,7 +950,7 @@ test("a run of the small ticket type is admitted, gets its profile and is assemb
   assert.match(said, /status, approve, reject and cancel work/);
   assert.match(await run({ env: { FACTORY_WORKFLOW_BUILD: "build-2" } }), /git checkout build\b.*\n.*are stored/);
   write(undefined, undefined, "claude-test-3");
-  assert.match(await run(), /The model, its effort or the tools are different/);
+  assert.match(await run(), /The model, its effort or the tools are different[\s\S]*next turn is refused/);
   // A program that doesn't answer is no reason to hide the ticket either. What else changed is still told.
   const silent = await run({ env: { ...env, FACTORY_CLAUDE_PROGRAM: join(root, "missing") } });
   assert.match(silent, /Claude doesn't tell its version, and they started with 2\.0\.0/);
@@ -999,24 +1000,98 @@ test("setup refuses a role the runner cannot serve before creating a project", a
     assert.match(await refused(), /line 18: .*runner.*primary Claude/);
     assert.equal(await lifecycle(projectId), undefined);
   }
+  write('"project.bindings.{role}": { lead: { chain: [main] }, validator: { chain: [second] } }', "ticket_with_review");
+  appendFileSync(file, "profiles:\n  second: { provider: codex, model: test, effort: high, modelClass: review }\n");
+  assert.match(await refused(), /line 18: .*runner.*primary Claude/);
+  assert.equal(await lifecycle(projectId), undefined);
 });
 
-// An unbound model still belongs to the release. A file edit must never slip past an open ticket.
-test("setup pins every profile, shares components and keeps the pools across changes", async (t) => {
-  const { projectId, file, write, run, refused } = project("profiles");
+function installCodex(version: string, names: string[], instructions = version) {
   const codex = join(root, "codex");
-  const env = { FACTORY_CODEX_PROGRAM: codex };
+  const models = names.map((slug) => ({
+    slug,
+    tool_mode: "code_mode_only",
+    apply_patch_tool_type: null,
+    base_instructions: instructions,
+    experimental_supported_tools: [],
+    supported_reasoning_levels: [{ effort: "high" }],
+  }));
+  writeFileSync(`${codex}.models`, JSON.stringify({ models }));
   writeFileSync(
     codex,
     `#!/bin/sh
 case "$*" in
-  --version) echo 'codex-cli 1.2.3' ;;
-  'debug models --bundled') echo '{"models":[{"slug":"test","tool_mode":"code_mode_only","apply_patch_tool_type":null,"base_instructions":"","experimental_supported_tools":[],"supported_reasoning_levels":[{"effort":"high"}]}]}' ;;
+  --version) echo 'codex-cli ${version}' ;;
+  'debug models --bundled') cat "$0.models" ;;
   *) exit 1 ;;
 esac
 `,
     { mode: 0o755 },
   );
+  return { FACTORY_CODEX_PROGRAM: codex };
+}
+
+// An unused program may change or lose one model. Neither should prevent access to a running ticket.
+test("setup keeps both Codex profiles when an update drops one model", async () => {
+  const { projectId, file, run } = project("update");
+  appendFileSync(
+    file,
+    `profiles:
+  a: { provider: codex, model: first, effort: high, modelClass: coding }
+  b: { provider: codex, model: second, effort: high, modelClass: coding }
+`,
+  );
+  const models = ["first", "second"];
+  await run({ env: installCodex("1.0.0", models) });
+  await within(
+    projectId,
+    `insert into public.items_projection values ('${projectId}','item','ticket_without_validation','running',0,'{"variant":"stable"}','manifest','[]',1,'origin')`,
+  );
+  const before = await rows(projectId);
+  const missing = await run({ env: installCodex("1.1.0", ["first"]) });
+  assert.match(missing, /Codex could not confirm.*1\.0\.0/);
+  assert.doesNotMatch(missing, /next turn is refused/);
+  const updated = await run({ env: installCodex("1.1.0", models) });
+  assert.match(updated, /Codex is version 1\.1\.0.*1\.0\.0/);
+  assert.doesNotMatch(updated, /earlier model|next turn is refused/);
+  const catalogue = await run({ env: installCodex("1.0.0", models, "changed") });
+  assert.equal(catalogue.match(/earlier model/g)?.length, 1);
+  assert.doesNotMatch(catalogue, /next turn is refused/);
+  assert.deepEqual(await rows(projectId), before);
+});
+
+// The owner needs to know which profile to repair, even when no role uses it.
+test("setup explains how to repair a missing program or a changed provider", async () => {
+  const { file, write, run, refused } = project("repair");
+  appendFileSync(file, "profiles:\n  extra: { provider: codex, model: test, effort: high, modelClass: coding }\n");
+  const env = installCodex("1.2.3", ["test"]);
+  await run({ env });
+  const missing = await refused({ env: { FACTORY_CODEX_PROGRAM: join(root, "missing") } });
+  assert.match(missing, /profile extra.*codex --version.*remove.*unused.*stays active/i);
+  write();
+  appendFileSync(file, "profiles:\n  extra: { provider: claude, model: test, effort: high, modelClass: coding }\n");
+  assert.match(await refused(), /capacity.*profile name keeps its provider.*new name/i);
+});
+
+// Two successful reads of different versions cannot describe one installation.
+test("setup refuses a program that changes between profiles", async () => {
+  const { file, refused } = project("changing");
+  appendFileSync(file, "profiles:\n  extra: { provider: claude, model: test, effort: high, modelClass: coding }\n");
+  const changing = join(root, "changing");
+  writeFileSync(
+    changing,
+    `#!/bin/sh
+if [ -f "$0.seen" ]; then echo '2.1.0 (Claude Code)'; else touch "$0.seen"; echo '2.0.0 (Claude Code)'; fi
+`,
+    { mode: 0o755 },
+  );
+  assert.match(await refused({ env: { FACTORY_CLAUDE_PROGRAM: changing } }), /Claude changed during setup/);
+});
+
+// An unbound model still belongs to the release. A file edit must never slip past an open ticket.
+test("setup pins every profile, shares components and keeps the pools across changes", async (t) => {
+  const { projectId, file, write, run, refused } = project("profiles");
+  const env = installCodex("1.2.3", ["test"]);
   const extras = [
     "spare: { provider: claude, model: claude-test-2, effort: low, modelClass: coding }",
     "other: { provider: codex, model: test, effort: high, modelClass: review }",
@@ -1101,7 +1176,7 @@ esac
     timeout: 30_000,
   });
   assert.equal(worker.status, 1);
-  assert.match(worker.stderr, /another machine/);
+  assert.match(worker.stderr, /profile other.*no run slot.*mac/i);
 });
 
 // An existing review project has no stored review profile. A repeat must not upgrade it under an open ticket.

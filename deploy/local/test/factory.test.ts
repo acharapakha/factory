@@ -735,7 +735,7 @@ test("only the setup gets the owner's login, and the programs agree on what the 
     places("/home/x/.factory"),
     readStack(config),
     machine,
-    {},
+    { FACTORY_CODEX_PROGRAM: "/bin/codex" },
     { stackRuns: false, token: "secret-login", boardToken: "board-login" },
   );
   const holders = programs.filter(({ env, command }) => JSON.stringify([env, command]).includes("secret-login"));
@@ -758,6 +758,7 @@ test("only the setup gets the owner's login, and the programs agree on what the 
   assert.equal(env("API").FACTORY_DATA_ROOT, env("runner").FACTORY_DATA_ROOT);
   assert.equal(env("worker").FACTORY_WORKFLOW_BUILD, "build-1");
   assert.equal(env("project setup").FACTORY_WORKFLOW_BUILD, "build-1");
+  assert.equal(env("project setup").FACTORY_CODEX_PROGRAM, "/bin/codex");
   assert.equal(env("runner").FACTORY_CLAUDE_MODEL, "a-model");
 });
 

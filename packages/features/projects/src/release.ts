@@ -73,6 +73,17 @@ export interface RuntimeFacts {
   readonly packs: readonly { readonly packId: string; readonly version: string; readonly digest: Digest }[];
 }
 
+/** A profile couldn't be read, or two reads of the same program disagreed. */
+export class ProgramFailure extends Error {
+  readonly provider: string;
+  readonly profileId: string | undefined;
+  constructor(provider: string, profileId?: string) {
+    super(profileId ? "Missing runtime pins" : "Program changed during setup");
+    this.provider = provider;
+    this.profileId = profileId;
+  }
+}
+
 /** The same facts give the same release ID. */
 export function runtimeManifest(
   project: { profileId: string; storedProfiles: ModelProfileMap },
@@ -104,27 +115,29 @@ export function runtimeManifest(
   );
   // Keep the original program first, then use a stable order even if the file is rearranged.
   const programs = new Map<string, ReturnType<typeof component>>();
+  // Under an open ticket never mix versions of one program if only some of its models still exist.
+  const silent = new Set(needed?.profiles.filter((p) => !facts.pins[p.profileId]).map((p) => p.provider));
   const ids = Object.keys(project.storedProfiles)
     .filter((id) => id !== project.profileId)
     .sort();
   const profiles = [project.profileId, ...ids].map((profileId) => {
     const provider = project.storedProfiles[profileId]?.provider;
     if (!provider) throw new Error("Missing runtime profile");
-    const pins = facts.pins[profileId];
+    const pins = silent.has(provider) ? undefined : facts.pins[profileId];
     // Only for the comparison under open tickets. An unreadable program is reported separately.
     const prior =
       !pins && needed ? needed.profiles.find((p) => p.profileId === profileId && p.provider === provider) : undefined;
     const family = profileId === project.profileId ? `runtime-${provider}` : `runtime-${provider}-${profileId}`;
     const config = pins ? component("adapter", family, pins.adapterVersion, pins.configDigest) : prior?.adapter;
     const cli = pins ? component("cli", provider, pins.cliVersion, pins.cliDigest) : prior?.cli;
-    if (!config || !cli) throw new Error("Missing runtime pins");
+    if (!config || !cli) throw new ProgramFailure(provider, profileId);
     // A review can use exactly the writer's program. Each component may occur only once in the closure.
     const key = `${provider}:${config.version}:${config.digest}`;
     const adapter = programs.get(key) ?? { ...config };
     programs.set(key, adapter);
     const program = programs.get(provider);
     if (program && (program.version !== cli.version || program.digest !== cli.digest))
-      throw new Error("Program changed during setup");
+      throw new ProgramFailure(provider);
     programs.set(provider, { ...cli });
     return {
       profileId,
@@ -163,6 +176,7 @@ export interface ReleaseChange {
   readonly needed: string;
   /** Null when the required component is missing or unreadable. */
   readonly installed: string | null;
+  readonly affectsTurn: boolean;
 }
 const parts = { cli: "claude", sandbox_image: "sandbox_image", adapter: "session", workflow_build: "factory" } as const;
 const named = (kind: string): kind is keyof typeof parts => Object.hasOwn(parts, kind);
@@ -173,17 +187,28 @@ export function releaseChanges(
   installed: RuntimeManifest,
   facts: RuntimeFacts,
 ): ReleaseChange[] {
-  return needed.components.flatMap(({ kind, family, version, digest: bytes }) => {
+  const primary = needed.profiles[0];
+  const changes = needed.components.flatMap(({ kind, family, version, digest: bytes }) => {
     if (!named(kind)) return [];
-    const part = kind === "cli" && family === "codex" ? "codex" : parts[kind];
+    const part: ReleaseChange["part"] = kind === "cli" && family === "codex" ? "codex" : parts[kind];
     const missing = kind === "cli" && needed.profiles.some((p) => p.provider === family && !facts.pins[p.profileId]);
     const now = installed.components.find((c) => c.kind === kind && c.family === family);
     if (!missing && now && now.version === version && now.digest === bytes) return [];
     const image = kind === "sandbox_image";
+    const session = kind === "adapter" ? needed.profiles.find((p) => p.adapter.family === family) : undefined;
+    const affectsTurn = image || (kind === "cli" && family === primary?.provider) || session === primary;
     return [
-      { part, needed: image ? bytes : version, installed: missing || !now ? null : image ? now.digest : now.version },
+      {
+        part,
+        needed: image ? bytes : version,
+        installed: missing || !now ? null : image ? now.digest : now.version,
+        affectsTurn,
+        provider: session?.provider,
+      },
     ];
   });
+  // A new program can change its own model catalogue and hence every session digest.
+  return changes.filter(({ provider }) => !provider || !changes.some(({ part }) => part === provider));
 }
 
 /**

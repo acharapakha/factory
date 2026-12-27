@@ -23,6 +23,7 @@ export {
   githubRepository,
   machineDefaults,
   type Packs,
+  ProgramFailure,
   type ReleaseChange,
   type RuntimeFacts,
   repositoryPath,
@@ -122,7 +123,7 @@ export function parseProjectFile(text: string, defaults: ResolutionInputs) {
   const patch = { ...settings, [key]: configuration.configId };
   const primary = { provider, model, effort, modelClass: "coding" } as const;
   const profiles: ModelProfileMap = { [profileId]: primary };
-  const { profiles: extra = {} } = input;
+  const extra = input.profiles ?? {};
   if (!mapping(extra)) return fail("invalid_profile", "profiles");
   const work = defaults.pack.workTypes?.find(({ definition }) => definition.typeId === workType);
   const roles = new Set<string>(work?.stageBindings.map((stage) => stage.primaryRole));
@@ -147,10 +148,10 @@ export function parseProjectFile(text: string, defaults: ResolutionInputs) {
   const legacy = !Object.keys(extra).length && declared.every(([, entry]) => entry?.chain.length === 0);
   const explicit = !legacy && declared.length > 0;
   const bindings: RoleBindingMap = {};
-  if (review && (!explicit || settings[bindingsKey]?.validator?.chain.includes(reviewId)))
-    profiles[reviewId] = { ...primary, modelClass: "review" };
+  if (review) profiles[reviewId] = { ...primary, modelClass: "review" };
   let unsupportedRoleLine: number | undefined;
   if (explicit) {
+    if (!work) return err({ code: "unknown_work_type", line: line("workType"), workType });
     for (const [role, binding] of declared) {
       const path = ["settings", bindingsKey, role];
       if (!roles.has(role)) return fail("inactive_role", ...path);

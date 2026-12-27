@@ -14,6 +14,7 @@ import {
   githubRepository,
   machineDefaults,
   type Packs,
+  ProgramFailure,
   parseProjectFile,
   type ReleaseChange,
   repositoryPath,
@@ -37,8 +38,7 @@ import { accountEmails } from "./scan.ts";
 const MAX_FILE = 64 * 1024;
 
 /**
- * Every message is fixed text, a setting's name or a line number. Nothing quotes a file, a login or a driver.
- * An open ticket is named by its ID.
+ * Name projects, profiles and open tickets by ID. Never quote a login, a driver or raw file text.
  */
 class SetupProblem extends Error {}
 
@@ -197,6 +197,8 @@ function readProject(text: string, defaults: Defaults, { roles, workTypes }: Pac
     pack: { ...defaults.pack, roles, workTypes },
   });
   if (!parsed.ok) {
+    if ("workType" in parsed.error && typeof parsed.error.workType === "string")
+      checkWorkType(parsed.error.workType, workTypes);
     const { code, line } = parsed.error;
     throw new SetupProblem(`Project file, line ${line}: ${fileProblems[code] ?? code}`);
   }
@@ -214,7 +216,9 @@ function readProject(text: string, defaults: Defaults, { roles, workTypes }: Pac
   const readers = Object.entries(project.storedProfiles).map(([id, profile]) => {
     required.add(profile.provider);
     const name = profile.provider === "codex" ? "FACTORY_CODEX_PROGRAM" : "FACTORY_CLAUDE_PROGRAM";
-    const read = programReader(env ? setting(env, name) : "/nonexistent", profile, project.profileLines[id]);
+    const program = env ? env[name]?.trim() : "/nonexistent";
+    if (!program) throw new SetupProblem(`Set ${name} for profile ${id}, or remove the profile if unused.`);
+    const read = programReader(program, profile, project.profileLines[id]);
     return { id, read };
   });
   const pins = async () => {
@@ -385,7 +389,8 @@ const steps: Partial<Record<SetupStepFailed["step"], string>> = {
   runtime_release: "Check the installed programs, models and efforts. A revoked release is never used again.",
   capacity:
     "The project has another run slot, such as one for another FACTORY_HOST_ID or an earlier profileId. Put the " +
-    "earlier value back. If no ticket was started yet, you can also give the file a new projectId and start over.",
+    "earlier value back. A profile name keeps its provider. Give the changed profile a new name. " +
+    "If no ticket was started yet, you can also give the file a new projectId and start over.",
   access: "An identity, the settings or the release is missing.",
 };
 
@@ -405,29 +410,44 @@ const goBack: Record<ReleaseChange["part"], (change: ReleaseChange, image: strin
   sandbox_image: ({ needed }, image) =>
     "The sandbox image is another one. To let their agents go on, set " +
     `FACTORY_SANDBOX_IMAGE=${image.slice(0, image.indexOf("@"))}@${needed}, if Docker still has it.`,
-  // The version stands for how the factory starts Claude and comes with its build. It says nothing about the model.
+  // The adapter version comes with the build. It says nothing about the model.
   session: ({ needed, installed }) =>
     installed === null
       ? "A required session configuration is missing. Restore the earlier profiles."
       : needed === installed
-        ? "The model, its effort or the tools are different. To let their agents go on, put the earlier model and effort back."
-        : `This factory starts ${needed.startsWith("codex-") ? "Codex" : "Claude"} in another way (${installed}) than they began with (${needed}). To let their agents ` +
-          "go on, go back to the earlier build of the factory.",
+        ? "The model, its effort or the tools are different. Check the earlier model and effort and the program's model list."
+        : `This factory starts ${needed.startsWith("codex-") ? "Codex" : "Claude"} in another way (${installed}) than they began with (${needed}). ` +
+          "Go back to the earlier build of the factory to restore those settings.",
   factory: ({ needed, installed }) =>
     `The factory is build ${installed}, and only build ${needed} can go on with them. The worker doesn't start. To let ` +
     `them go on, run: git checkout ${needed.split("-")[0]}${needed.includes("-") ? " (it also had changes of its own)" : ""}`,
 };
 /** Nothing is changed under an open ticket, so this says what works, what doesn't, and how to go on. */
 function keptMessage(kept: readonly ReleaseChange[], image: string): string {
-  const waits = kept.some(({ part }) => part === "factory");
+  const warning = kept.some(({ part }) => part === "factory")
+    ? "Until then status shows them, and cancel, approve and reject are stored and take effect when that build runs."
+    : kept.some(({ affectsTurn }) => affectsTurn)
+      ? "Until then status, approve, reject and cancel work, but an agent's next turn is refused and ends its ticket."
+      : undefined;
   return [
     "Open tickets keep what they started with, and this machine has changed since:",
-    ...kept.map((change) => `- ${goBack[change.part](change, image)}`),
-    waits
-      ? "Until then status shows them, and cancel, approve and reject are stored and take effect when that build runs."
-      : "Until then status, approve, reject and cancel work, but an agent's next turn is refused and ends its ticket.",
+    ...new Set(kept.map((change) => `- ${goBack[change.part](change, image)}`)),
+    ...listed(warning),
     "Once no ticket is open, stop the factory and start it again: it then takes what is installed.",
   ].join("\n");
+}
+
+function stepAdvice({ step, cause }: SetupStepFailed) {
+  if (cause instanceof SetupProblem) return [cause.message];
+  if (cause instanceof ProgramFailure) {
+    const { provider, profileId } = cause;
+    const program = provider === "codex" ? "Codex" : "Claude";
+    if (!profileId) return [`${program} changed during setup. Wait for the update to finish.`];
+    return [
+      `For profile ${profileId}, run ${provider} --version and check the model and effort. Remove the profile if unused.`,
+    ];
+  }
+  return listed(steps[step]);
 }
 
 export function setupMessage(error: unknown): string {
@@ -443,7 +463,7 @@ export function setupMessage(error: unknown): string {
   if (error instanceof SetupStepFailed)
     return [
       `Setup failed at step ${error.step}.`,
-      ...(error.cause instanceof SetupProblem ? [error.cause.message] : listed(steps[error.step])),
+      ...stepAdvice(error),
       error.active ? "The project stays active." : "The project isn't open yet.",
       "Run the same command again to repeat it.",
     ].join(" ");

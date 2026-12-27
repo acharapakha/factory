@@ -369,7 +369,6 @@ async function planSlots({ project, machineId: hostId }: SetupInput, ctx: Projec
  * says what this machine has now instead. It is undefined when the project has what is installed.
  */
 export async function setUpProject(input: SetupInput, host: SetupHost): Promise<readonly ReleaseChange[] | undefined> {
-  checkRunner(input.project);
   return host.directory.exclusively((held) => runSteps(input, host, held));
 }
 

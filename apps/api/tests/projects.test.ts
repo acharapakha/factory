@@ -84,6 +84,8 @@ test("setup refuses an effort that Claude doesn't have before it reads or change
   assert.equal(command(["setup", file], settings), "The profile ID, its model or its effort isn't valid.");
   writeFileSync(file, second.replace("provider: codex", "provider: hidden"));
   assert.match(command(["setup", file], settings), /Only Claude and Codex/);
+  writeFileSync(file, second);
+  assert.match(command(["setup", file], settings), /Set FACTORY_CODEX_PROGRAM for profile second/);
 });
 
 // Why: a wrong ID was found only at the first ticket, or after minutes of starting, and the file couldn't be repaired.
@@ -102,7 +104,7 @@ test("a project file is checked by itself, before anything starts", (t) => {
     });
   };
   assert.deepEqual([check(text).status, check(text).stderr], [0, ""]);
-  for (const text of [second, bound]) {
+  for (const text of [second, bound, `${review}\nprofiles:`]) {
     const { status, stderr } = check(text);
     assert.equal(status, 0, stderr);
   }
@@ -159,6 +161,16 @@ for (const [name, text, reason] of [
   ["unknown profile", bound.replace("[second]", "[missing]"), /unknown profile/],
   ["long chain", bound.replace("[main]", "[main, main]"), /one profile/],
   ["inactive role", bound.replace("validator:", "researcher:"), /inactive role/],
+  [
+    "distinction from an inactive role",
+    bound.replace("[second]", "[second], distinct_provider_from: researcher"),
+    /inactive role/,
+  ],
+  [
+    "work type with bindings",
+    bound.replace("workType: ticket_with_review", "workType: typo"),
+    /has this workType\. .*: ticket_without_validation, ticket_with_review\./,
+  ],
   [
     "impossible distinction",
     bound.replace("provider: codex", "provider: claude").replace("[second]", "[second], distinct_provider_from: lead"),
