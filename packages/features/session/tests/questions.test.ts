@@ -186,16 +186,23 @@ test("nothing is asked for a caller without the key, from a web page or with ano
 // A valid report cannot succeed on a listener that has nowhere to keep it.
 test("a store without checked refuses even an empty report", async (t) => {
   const { url } = await open(t);
-  assert.equal((await post(`${url}/host/v1/checked`, { projectId: scope.projectId, passed: [] })).status, 400);
+  assert.equal(
+    (await post(`${url}/host/v1/checked`, { projectId: scope.projectId, runnerStart: 1, sequence: 1, passed: [] }))
+      .status,
+    400,
+  );
 });
 
 // Malformed questions must end before the store.
 test("unknown paths, other methods, malformed and oversized questions are refused", async (t) => {
   const { url, asked } = await open(t, { checked: async () => true });
-  const checks = { projectId: scope.projectId, passed: [hash("check")] };
+  const checks = { projectId: scope.projectId, runnerStart: 1, sequence: 1, passed: [hash("check")] };
   for (const wrong of [
     { ...checks, extra: 1 },
     { ...checks, passed: ["invalid"] },
+    { ...checks, runnerStart: 0 },
+    { ...checks, sequence: 1.5 },
+    { projectId: scope.projectId, passed: [] },
     { ...checks, passed: "bad" },
   ])
     assert.equal((await post(`${url}/host/v1/checked`, wrong)).status, 400);
@@ -385,7 +392,7 @@ test("multi-project listener routes same run ID separately, including usage, and
   assert.deepEqual(await live2.turn(execution2), execution2);
   assert.equal(await live1.open({ projectId: p1 }), true);
   assert.equal(await live2.open({ projectId: p2 }), false);
-  assert.equal(await live1.checked({ projectId: p1, passed: [hash("check")] }), true);
+  assert.equal(await live1.checked({ projectId: p1, runnerStart: 1, sequence: 1, passed: [hash("check")] }), true);
   assert.equal(s1.asked.at(-1), "checked");
   // Same runId in both projects routes usage to each project's own store.
   const u1 = { ...used, outputTokens: 20 };
@@ -427,7 +434,7 @@ test("multi-project listener routes same run ID separately, including usage, and
     ["staged", execution2],
     ["ended", { projectId: p2, runIds: [fence.runId] }],
     ["open", { projectId: p2 }],
-    ["checked", { projectId: p2, passed: [] }],
+    ["checked", { projectId: p2, runnerStart: 1, sequence: 1, passed: [] }],
   ] as const)
     assert.equal((await post(`${server.url}/host/v1/projects/${p1}/${question}`, body)).status, 400, question);
   await assert.rejects(live1.binding(bind2), { message: "no_live_answer" });
@@ -467,4 +474,103 @@ test("single-project map keeps both the project-selected and legacy routes", asy
   const plain = await open(t);
   assert.equal((await post(`${plain.url}/host/v1/projects/${p1}/binding`, bind)).status, 404);
   assert.deepEqual(plain.asked, []);
+});
+
+// Even a plausible lowercase word is private unless the host knows it as a tool.
+test("only closed activity and timing samples reach the selected project's store", async (t) => {
+  const calls: unknown[] = [];
+  const accept = async (sample: unknown) => {
+    calls.push(sample);
+    return true as const;
+  };
+  const host = { ...stubHost().host, activity: accept, timing: accept };
+  const server = await serveHostQuestions(new Map([[scope.projectId, host]]), key);
+  t.after(() => server.close());
+  const path = `${server.url}/host/v1/projects/${scope.projectId}/`;
+  const target = { logicalTurn: execution.logicalTurn, fence };
+  const row = { sequence: 1, elapsedMs: 1, phase: "tool", tool: "run", call: 1, callCount: 1, status: "working" };
+  const batch = { ...target, startedAtMs: 10, batch: 1, role: "writer", rows: [row] };
+  const timing = { ...target, startMs: 11, endMs: 12, toolMs: 1, callCount: 1, incomplete: false };
+  for (const [name, sample] of [
+    ["activity", batch],
+    ["timing", timing],
+  ] as const) {
+    for (const extra of [
+      { text: "private" },
+      { fence: { ...fence, login: "private" } },
+      { logicalTurn: { ...target.logicalTurn, projectId: "another" } },
+    ])
+      assert.equal((await post(path + name, { ...sample, ...extra })).status, 400);
+    assert.equal((await post(path + name, sample)).status, 200);
+  }
+  for (const extra of [
+    { role: "private" },
+    { role: "reviewer", rows: [{ ...row, tool: "write_file" }] },
+    { batch: 0 },
+    { rows: [{ ...row, tool: "private" }] },
+    { rows: [{ ...row, arguments: {} }] },
+    { rows: [{ ...row, call: null }] },
+    { rows: [row, row] },
+    { rows: Array.from({ length: 33 }, (_, i) => ({ ...row, sequence: i + 1 })) },
+  ])
+    assert.equal((await post(`${path}activity`, { ...batch, ...extra })).status, 400);
+  assert.equal((await post(`${path}timing`, { ...timing, toolMs: "private" })).status, 400);
+  assert.deepEqual(calls, [batch, timing]);
+});
+
+// Usage names no project. The short address can close while the runner is still sending the report.
+test("the runner's project is selected after the upload", async (t) => {
+  const { host, asked } = stubHost();
+  const projects = new Map<string, HostQuestions>([[scope.projectId, host]]);
+  const server = await serveHostQuestions(() => projects, key);
+  t.after(() => server.close());
+  const status = await new Promise<number | undefined>((resolve, reject) => {
+    const headers = { authorization: `Bearer ${key}`, expect: "100-continue" };
+    const upload = request(`${server.url}/host/v1/used`, { method: "POST", headers }, (reply) =>
+      resolve(reply.resume().statusCode),
+    );
+    upload.on("error", reject);
+    upload.once("continue", () => {
+      projects.set("p-2", host);
+      upload.end(JSON.stringify(used));
+    });
+    upload.flushHeaders();
+  });
+  assert.equal(status, 404);
+  assert.deepEqual(asked, []);
+});
+
+// A question already being answered keeps its project, even when the short address moves to another one.
+test("runner routes follow the current projects without redirecting an outstanding question", async (t) => {
+  const first = scope.projectId;
+  const second = "p-2";
+  const entered = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<boolean>();
+  const one = stubHost({
+    open: async () => {
+      entered.resolve();
+      return finish.promise;
+    },
+  });
+  const two = stubHost({ open: async () => false });
+  let projects = new Map<string, HostQuestions>();
+  const server = await serveHostQuestions(() => projects, key);
+  t.after(() => server.close());
+  const question = (id: string, prefix = "") => post(`${server.url}/host/v1/${prefix}open`, { projectId: id });
+  assert.equal((await question(first)).status, 404);
+  projects = new Map([[first, one.host]]);
+  assert.equal((await question(second)).status, 400);
+  const pending = question(first);
+  await entered.promise;
+  projects.set(second, two.host);
+  assert.equal((await question(first)).status, 404);
+  assert.equal((await question(first, `projects/${second}/`)).status, 400);
+  assert.equal((await question(second, `projects/${second}/`)).status, 200);
+  projects.delete(first);
+  assert.equal((await question(first, `projects/${first}/`)).status, 404);
+  assert.equal((await question(first)).status, 400);
+  assert.deepEqual(await (await question(second)).json(), { answer: false });
+  finish.resolve(true);
+  assert.deepEqual(await (await pending).json(), { answer: true });
+  assert.deepEqual([one.asked, two.asked], [["open"], ["open", "open"]]);
 });

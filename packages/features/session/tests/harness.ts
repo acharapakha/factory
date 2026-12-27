@@ -9,8 +9,10 @@ import {
   CONTROL_QUEUE,
   hostQueue,
 } from "@acharapakha/factory-contracts/temporal";
+import type { RunInterval } from "@acharapakha/factory-features/session/workflows";
+import { temporalLog } from "@acharapakha/factory-testkit/temporal-log";
 import { TestWorkflowEnvironment } from "@temporalio/testing";
-import { bundleWorkflowCode, Worker, type WorkflowBundleWithSourceMap } from "@temporalio/worker";
+import { bundleWorkflowCode, Worker, type WorkerOptions, type WorkflowBundleWithSourceMap } from "@temporalio/worker";
 
 export const at = "2026-01-01T00:00:00.000Z";
 const digest: wire.Digest = `sha256:${"a".repeat(64)}`;
@@ -69,6 +71,7 @@ export function fixture(runId: string = crypto.randomUUID(), project: string = p
   for (const ref of [snapshot.snapshotRef, ...snapshot.layerRevisionRefs]) ref.projectId = start.projectId;
   snapshot.effectiveScope.projectId = start.projectId;
   snapshot.effectiveScope.machineId = "host";
+  const intervals: RunInterval[] = [];
   const transitions: wire.RunTransitionRequest[] = [];
   const releases: wire.SlotRelease[] = [];
   const executions: wire.TurnExecution[] = [];
@@ -262,9 +265,25 @@ export function fixture(runId: string = crypto.randomUUID(), project: string = p
     "context.recordSummary.v1": async () => ({ summaryId: "summary" }),
     "recovery.ingestJournal.v1": async (i) => ({ ...i, status: "complete", entries: [] }),
   } satisfies Partial<AllActivities>;
-  const hooks: { committing?: () => Promise<void>; transition?: (i: wire.RunTransitionRequest) => Promise<void> } = {};
+  const hooks: {
+    dataConverter?: WorkerOptions["dataConverter"];
+    committing?: () => Promise<void>;
+    transition?: (i: wire.RunTransitionRequest) => Promise<void>;
+  } = {};
   const fakes: { -readonly [N in keyof AllActivities]?: AllActivities[N] } = activities;
-  return { start, snapshot, fakes, hooks, transitions, executions, commits, abandonments, releases, reports };
+  return {
+    start,
+    snapshot,
+    fakes,
+    hooks,
+    intervals,
+    transitions,
+    executions,
+    commits,
+    abandonments,
+    releases,
+    reports,
+  };
 }
 
 /**
@@ -279,6 +298,18 @@ function forReplay({ code }: WorkflowBundleWithSourceMap) {
   return { code: `${code.slice(0, at)}\n//# sourceMappingURL=data:application/json;charset=utf-8;base64,${inline}` };
 }
 
+export function timingSink(intervals: RunInterval[]) {
+  return {
+    timing: {
+      run: {
+        fn(_info: unknown, interval: RunInterval) {
+          intervals.push(structuredClone(interval));
+        },
+      },
+    },
+  };
+}
+
 export class Lab {
   env!: TestWorkflowEnvironment;
   bundle!: WorkflowBundleWithSourceMap;
@@ -287,6 +318,7 @@ export class Lab {
     this.env = await TestWorkflowEnvironment.createTimeSkipping();
     const workflowsPath = fileURLToPath(new URL("./test-workflows.ts", import.meta.url));
     this.bundle = await bundleWorkflowCode({
+      logger: temporalLog,
       workflowsPath,
       workflowInterceptorModules: [workflowsPath],
       // Every worker parses the source map. Without the sources' text it is much smaller, and still names file and line.
@@ -299,7 +331,14 @@ export class Lab {
   }
   stopHost!: () => void;
   async run(
-    f: { start: wire.RunStart; fakes: Partial<AllActivities>; legacyChoice?: boolean; replayEachTask?: boolean },
+    f: {
+      start: wire.RunStart;
+      fakes: Partial<AllActivities>;
+      intervals?: RunInterval[];
+      hooks?: { dataConverter?: WorkerOptions["dataConverter"] };
+      legacyChoice?: boolean;
+      replayEachTask?: boolean;
+    },
     act?: () => Promise<void>,
     pollHost?: string,
   ) {
@@ -314,9 +353,12 @@ export class Lab {
         }),
       );
     const options = { connection: this.env.nativeConnection };
+    const intervals = f.intervals ?? [];
     const control = await Worker.create({
       ...options,
       activities: fakes("control"),
+      sinks: timingSink(intervals),
+      ...(f.hooks?.dataConverter && { dataConverter: f.hooks.dataConverter }),
       taskQueue: CONTROL_QUEUE,
       workflowBundle: this.bundle,
       ...(f.replayEachTask && { maxCachedWorkflows: 0 }),
@@ -347,7 +389,11 @@ export class Lab {
           while (runId) {
             const history = await this.env.client.workflow.getHandle(workflowId, runId).fetchHistory();
             histories.push(history);
-            await Worker.runReplayHistory({ workflowBundle: this.#replayed }, history, workflowId);
+            await Worker.runReplayHistory(
+              { workflowBundle: this.#replayed, sinks: timingSink(intervals) },
+              history,
+              workflowId,
+            );
             runId =
               history.events?.at(-1)?.workflowExecutionContinuedAsNewEventAttributes?.newExecutionRunId ?? undefined;
           }

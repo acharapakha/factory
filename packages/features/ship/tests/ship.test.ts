@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ActivityContractError, validateContract, validateId } from "@acharapakha/factory-contracts";
+import {
+  ActivityContractError,
+  type ReviewAnswer,
+  validateContract,
+  validateId,
+  validateRunId,
+} from "@acharapakha/factory-contracts";
 import {
   approvalScopeDigest,
   digest,
@@ -8,6 +14,7 @@ import {
   verifyApprovalScopeDigest,
   verifyStepScopeDigest,
 } from "@acharapakha/factory-contracts/digest";
+import { temporalLog } from "@acharapakha/factory-testkit/temporal-log";
 import { MockActivityEnvironment } from "@temporalio/testing";
 import {
   type CiReturns,
@@ -83,7 +90,8 @@ test("a network error or cancellation while reading a log records no refusal", a
 // The connector also reports a failed download as an unavailable log.
 test("an unavailable log closes the request only on the last activity attempt", async () => {
   const read = () => withLog(async () => ({ kind: "unavailable", reason: "log_unavailable" }));
-  const attempt = (attempt: number) => new MockActivityEnvironment({ attempt, retryPolicy: { maximumAttempts: 2 } });
+  const attempt = (attempt: number) =>
+    new MockActivityEnvironment({ attempt, retryPolicy: { maximumAttempts: 2 } }, { logger: temporalLog });
   await assert.rejects(attempt(1).run(read), /log unavailable/i);
   assert.deepEqual(await attempt(2).run(read), { variant: "ineligible", reason: "ci_log_unavailable" });
 });
@@ -931,6 +939,71 @@ test("migration and SQL paths are one-way by default", async () => {
   const record = store.records.get(result.assessmentRef)?.assessment;
   assert.deepEqual(record?.findings.find((f) => f.code === "one_way_door")?.subjects, paths);
   assert.equal(record?.questions.find((q) => q.question === "reversibility")?.answer, "one_way");
+});
+
+// Why: a join changes the commit, and a return can reproduce the very same diff. Neither can inherit a favourable review.
+test("only a completed answer for this review pass, head and diff counts", async () => {
+  const { snapshot, assess, store } = await fixture();
+  const runId = "review-1";
+  assert.ok(validateRunId(runId));
+  const diffDigest = digest("diff");
+  const answer: ReviewAnswer = {
+    schemaVersion: 1,
+    headRevision: head,
+    diffDigest,
+    answer: "approve",
+    summary: "Read.",
+    reasons: [],
+    lookedAt: [],
+  };
+  const traversalId = "reading";
+  const run = { runId, traversalId, headRevision: head, phase: "completed", answer };
+  const check = async (reviewer: NonNullable<ShipSnapshot["reviewer"]>) => {
+    snapshot.reviewer = reviewer;
+    const verdict = await assess();
+    assert.equal(verdict.variant, "owner_required");
+    const record = store.records.get(verdict.assessmentRef);
+    assert.ok(record?.mark && record.bundle);
+    const named = record.bundle.items.find(({ ref }) => ref.kind === "agent_review");
+    return { verdict, record, named };
+  };
+  const first = await check({ traversalId, run });
+  assert.equal(first.named?.digest, digest({ ...answer }));
+  assert.ok(!first.verdict.reasons.includes("abstention"));
+  for (const other of [
+    { ...run, traversalId: "before" },
+    { ...run, phase: "cancelled" },
+    { ...run, headRevision: merged },
+    { ...run, answer: { ...answer, headRevision: merged } },
+    { ...run, answer: { ...answer, diffDigest: digest("before") } },
+  ]) {
+    const { verdict, record, named } = await check({ traversalId, run: other });
+    assert.ok(verdict.reasons.includes("abstention"));
+    assert.ok(record.mark?.hits.some((hit) => hit.rule === "missing_review"));
+    assert.equal(named, undefined);
+    assert.notEqual(verdict.approvalScope.scopeDigest, first.verdict.approvalScope.scopeDigest);
+  }
+  // An answer completed before cancellation stays an objection even if a later call was refused.
+  const objection: ReviewAnswer = {
+    ...answer,
+    answer: "ask_owner",
+    reasons: [{ code: "unsure", text: "Look.", paths: [] }],
+  };
+  const refusal = { decision: "spend_unknown", diffDigest } as const;
+  const timely = await check({ traversalId, run: { ...run, answer: objection, refusal } });
+  assert.ok(timely.verdict.reasons.includes("unfavourable"));
+  assert.ok(!timely.verdict.reasons.includes("abstention"));
+  assert.equal(timely.named?.digest, digest({ ...objection }));
+  const without = { ...run, phase: "failed", answer: null };
+  const latest = await check({ traversalId, run: { ...without, refusal } });
+  assert.equal(latest.record.facts?.review, "spend_unknown");
+  assert.deepEqual(latest.record.facts?.reviewedChange, { traversalId, runId, headRevision: head, diffDigest });
+  const stale = await check({
+    traversalId,
+    run: { ...without, refusal: { ...refusal, diffDigest: digest("before") } },
+  });
+  assert.equal(stale.record.facts?.review, "unanswered");
+  assert.notEqual(stale.verdict.approvalScope.scopeDigest, latest.verdict.approvalScope.scopeDigest);
 });
 
 // Why: an agent may approve what isn't critical, so the approval must cover the very mark that said so.

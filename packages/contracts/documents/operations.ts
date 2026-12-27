@@ -282,6 +282,7 @@ export const operations = [
     path: "/v1/projects/{projectId}/runs/{id}/attach",
     scope: "project",
     status: 200,
+    noStore: true,
     input: null,
   },
   {
@@ -465,6 +466,15 @@ export const operations = [
     input: null,
   },
   {
+    operationId: "GetRunActivity",
+    method: "GET",
+    path: "/v1/projects/{projectId}/runs/{id}/activity",
+    scope: "project",
+    status: 200,
+    noStore: true,
+    input: null,
+  },
+  {
     operationId: "GetSettingsChallenge",
     method: "GET",
     path: "/v1/projects/{projectId}/settings/challenges/{challengeId}",
@@ -486,6 +496,7 @@ export const operations = [
     path: "/v1/projects/{projectId}/tickets/{id}",
     scope: "project",
     status: 200,
+    noStore: true,
     input: null,
   },
   {
@@ -542,11 +553,21 @@ export const operations = [
     input: null,
   },
   {
+    operationId: "GetWorkTiming",
+    method: "GET",
+    path: "/v1/projects/{projectId}/work/{id}/timing",
+    scope: "project",
+    status: 200,
+    noStore: true,
+    input: null,
+  },
+  {
     operationId: "GetWriterConversation",
     method: "GET",
     path: "/v1/projects/{projectId}/work/{id}/talk/thread",
     scope: "project",
     status: 200,
+    noStore: true,
     input: null,
   },
   {
@@ -649,6 +670,14 @@ export const operations = [
         { name: "cursor", in: "query", integer: false },
       ],
     },
+  },
+  {
+    operationId: "ListInstanceProjects",
+    method: "GET",
+    path: "/v1/instance/projects",
+    scope: "instance",
+    status: 200,
+    input: null,
   },
   {
     operationId: "ListLeases",
@@ -796,6 +825,14 @@ export const operations = [
       targets: [],
       matchCommandId: false,
     },
+  },
+  {
+    operationId: "RequestProject",
+    method: "POST",
+    path: "/v1/instance/project-requests",
+    scope: "instance",
+    status: 202,
+    input: { kind: "json", schemaId: "urn:factory:projects:RequestProjectInput:1" },
   },
   {
     operationId: "ResumeWork",

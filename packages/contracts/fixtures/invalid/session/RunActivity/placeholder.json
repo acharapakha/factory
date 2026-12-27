@@ -1,0 +1,16 @@
+{
+  "value": {
+    "projectId": "proj-1",
+    "runId": "run-1",
+    "attemptId": "none",
+    "generation": 0,
+    "phase": "requested",
+    "turn": null,
+    "role": null,
+    "startedAt": null,
+    "asOf": "2026-01-02T03:04:00.000Z",
+    "freshness": "absent",
+    "rows": []
+  },
+  "rejectedBy": "run-activity"
+}

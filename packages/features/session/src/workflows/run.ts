@@ -10,6 +10,7 @@ import {
   isCancellation,
   log,
   patched,
+  proxySinks,
   setHandler,
   sleep,
   TimeoutFailure,
@@ -28,6 +29,13 @@ const REPORTED_QUOTA_RESET = "reported-quota-reset";
 const MAX_QUOTA_RETRIES = 3;
 const PROFILE_WAITS = "finite-profile-waits";
 const MAX_STALE_RETRIES = 3;
+
+type RunStep =
+  { kind: "slot"; requestId: wire.Id } | { kind: "preparation" } | { kind: "run_turn"; logicalTurnSeq: number };
+export type RunInterval = Pick<wire.RunStart, "projectId" | "itemId" | "traversalId"> &
+  RunStep & { fence: wire.Fence; startMs: number; endMs: number };
+export type RunTimingSinks = { timing: { run(interval: RunInterval): void } };
+const { timing } = proxySinks<RunTimingSinks>();
 
 type Selected = Extract<wire.ProfileChoice, { variant: "selected" }>;
 type Resolved = Extract<wire.RuntimeResolution, { variant: "resolved" }>;
@@ -170,6 +178,11 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
   let state: runs.RunState = wait
     ? { runId, tag: "suspended", provisioned: false }
     : { runId, tag: carried ? "idle" : "requested" };
+  // The workflow clock reconstructs the start on replay. A single sink call carries both ends.
+  function time(fence: wire.Fence, step: RunStep) {
+    const startMs = Date.now();
+    return () => timing.run({ projectId, itemId, traversalId, fence, ...step, startMs, endMs: Date.now() });
+  }
   let effectSeq = carried?.effectSeq ?? 0;
   const count = () => ++effectSeq;
   const pending = initial(start, carried?.pending);
@@ -551,35 +564,41 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     slot = { ...base, requestId, fence: current };
     let busy = 0;
     const until = wait?.deadline ?? Date.now() + MAX_REPORTED_QUOTA_WAIT_MS;
-    while (!interrupted()) {
-      const answer = await io.admit({ ...base, requestId, assignmentId, fence: current, profileId });
-      slotHeldBy = answer.variant === "unavailable" ? (answer.heldBy ?? []) : [];
-      if (answer.variant === "granted") {
-        slot = { ...slot, reservationIds: answer.reservationIds, generation: answer.generation };
-        requireValid(!session || session.hostId === answer.hostId);
-        if (checkedHostId !== undefined) requireValid(answer.hostId === checkedHostId);
-        else if (start.role && !patched("keep-session-host"))
-          requireValid(answer.hostId === settings?.effectiveScope.machineId);
-        return answer.hostId;
-      }
-      if (answer.variant === "binding_exhausted") {
-        if (state.tag === "admitting") leaveProvider();
-        polling = { ...answer, provider, ...(pollable && { pollable }) };
-        await release("limit");
-        return;
-      }
-      if (!patched(PROFILE_WAITS)) await condition(interrupted, "5s");
-      else {
-        if (interrupted()) return;
-        // Space out long waits for a slot so the queue cannot fill the history.
-        const left = until - Date.now();
-        if (left <= 0) {
-          if (!patched("end-busy-run"))
-            throw ApplicationFailure.nonRetryable("No slot became available", "provision_failed");
-          return null;
+    let finish: (() => void) | undefined;
+    try {
+      while (!interrupted()) {
+        finish ??= time(current, { kind: "slot", requestId });
+        const answer = await io.admit({ ...base, requestId, assignmentId, fence: current, profileId });
+        slotHeldBy = answer.variant === "unavailable" ? (answer.heldBy ?? []) : [];
+        if (answer.variant === "granted") {
+          slot = { ...slot, reservationIds: answer.reservationIds, generation: answer.generation };
+          requireValid(!session || session.hostId === answer.hostId);
+          if (checkedHostId !== undefined) requireValid(answer.hostId === checkedHostId);
+          else if (start.role && !patched("keep-session-host"))
+            requireValid(answer.hostId === settings?.effectiveScope.machineId);
+          return answer.hostId;
         }
-        await condition(interrupted, Math.min(left, 5_000 * 2 ** Math.min(busy++, 7)));
+        if (answer.variant === "binding_exhausted") {
+          if (state.tag === "admitting") leaveProvider();
+          polling = { ...answer, provider, ...(pollable && { pollable }) };
+          await release("limit");
+          return;
+        }
+        if (!patched(PROFILE_WAITS)) await condition(interrupted, "5s");
+        else {
+          if (interrupted()) return;
+          // Space out long waits for a slot so the queue cannot fill the history.
+          const left = until - Date.now();
+          if (left <= 0) {
+            if (!patched("end-busy-run"))
+              throw ApplicationFailure.nonRetryable("No slot became available", "provision_failed");
+            return null;
+          }
+          await condition(interrupted, Math.min(left, 5_000 * 2 ** Math.min(busy++, 7)));
+        }
       }
+    } finally {
+      finish?.();
     }
   }
   const now = () => {
@@ -644,6 +663,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     if (interrupted()) return;
     session = { hostId, receipt, profile, fence: current, native: false, ...(pollable && { pollable }) };
     let result: wire.ProvisionDisposition;
+    const finish = time(current, { kind: "preparation" });
     try {
       result = await io.provision(hostId)(receipt);
     } catch (error) {
@@ -651,6 +671,8 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       if (cause instanceof ApplicationFailure && cause.type?.toLowerCase() === "auth_isolation_unsupported")
         return "auth_isolation_unsupported";
       throw error;
+    } finally {
+      finish();
     }
     if (result.variant !== "ready") return result.variant;
     if (interrupted()) return;
@@ -744,6 +766,14 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
         return move({ type: state.tag === "suspended" ? "failover_decided" : result });
       } catch (error) {
         const cause = failure(error);
+        // An unavailable host at initial setup has seen no turn. close still has to prove the fence.
+        if (
+          !resume &&
+          !replacing &&
+          error instanceof ActivityFailure &&
+          (error.activityType === "session.workerStatus.v1" || error.activityType === "session.provision.v1")
+        )
+          return move({ type: "provision_failed" });
         if (!(cause instanceof ApplicationFailure && cause.type === "stale_revision")) throw error;
         if (patched(PROFILE_WAITS) && ++stale > MAX_STALE_RETRIES) throw error;
         if (!recovering) await release("interrupted");
@@ -1205,15 +1235,18 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       const { turn: logicalTurn, fence } = turn.state;
       handed = { logicalTurn, attemptId: fence.attemptId, hostId: session.hostId, stopped: true };
       let done = false;
+      const finish = time(fence, { kind: "run_turn", logicalTurnSeq: logicalTurn.logicalTurnSeq });
       const invocationResult = execution
         .run(() => run(invocation))
         .then(
           (value) => {
             done = true;
+            finish();
             return { value };
           },
           (error: unknown) => {
             done = true;
+            finish();
             return { error };
           },
         );
@@ -1598,6 +1631,13 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       await ended.catch(() => {});
       const { safe } = await close();
       if (told) throw withProof(told, safe);
+      if (
+        error instanceof ApplicationFailure &&
+        (error.type === "quota_reset_too_far" ||
+          error.type === "quota_retries_exhausted" ||
+          error.type === "quota_unreadable")
+      )
+        throw withProof(error, safe);
       throw error;
     }
     const { error } = await close(outcome);

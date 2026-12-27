@@ -76,6 +76,7 @@ function problemBody(reason: ProblemCode): BootstrapProblem {
 
 function problem(request: IncomingMessage, response: ServerResponse, code: ProblemCode) {
   const body = problemBody(code);
+  response.setHeader("Cache-Control", "no-store");
   response
     .writeHead(body.status, { "content-type": "application/problem+json", connection: "close" })
     .end(JSON.stringify(body), () => request.destroy());
@@ -280,6 +281,7 @@ export async function startHttp(
     if (!segments) return problem(request, response, "invalid_request");
     const route = match(request.method ?? "", segments);
     if (!route) return problem(request, response, "access_denied");
+    if ("noStore" in route && route.noStore) response.setHeader("Cache-Control", "no-store");
     const params = Object.fromEntries(route.parameters.map(({ name, index }) => [name, segments[index] ?? ""]));
     if (!Object.values(params).every(validateId)) return problem(request, response, "invalid_request");
 
@@ -311,7 +313,7 @@ export async function startHttp(
     const result: unknown =
       researchRead || route.operationId === "SubmitDirection"
         ? await route.handler(principal, input.value, params, undefined, check, cleanResult)
-        : checks && route.input?.kind === "command"
+        : checks && (route.input?.kind === "command" || route.input?.kind === "json")
           ? await route.handler(principal, input.value, params, security.stepUp, check)
           : security.stepUp
             ? await route.handler(principal, input.value, params, security.stepUp)

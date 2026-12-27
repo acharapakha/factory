@@ -231,12 +231,20 @@ export type { TransitionRecordReceipt } from "./types/pipeline/TransitionRecordR
 export type { TransitionRecordRequest } from "./types/pipeline/TransitionRecordRequest.ts";
 export type { Capabilities } from "./types/projects/Capabilities.ts";
 export type { CreateProjectRequest } from "./types/projects/CreateProjectRequest.ts";
+export type { InstanceProjectState } from "./types/projects/InstanceProjectState.ts";
+export type { InstanceProjects } from "./types/projects/InstanceProjects.ts";
 export type { NonProjectOperationId } from "./types/projects/NonProjectOperationId.ts";
 export type { ProjectCapabilities } from "./types/projects/ProjectCapabilities.ts";
 export type { ProjectCreated } from "./types/projects/ProjectCreated.ts";
 export type { ProjectLifecycleCommand } from "./types/projects/ProjectLifecycleCommand.ts";
 export type { ProjectName } from "./types/projects/ProjectName.ts";
 export type { ProjectOperationId } from "./types/projects/ProjectOperationId.ts";
+export type { ProjectRepository } from "./types/projects/ProjectRepository.ts";
+export type { ProjectRequestProblemCode } from "./types/projects/ProjectRequestProblemCode.ts";
+export type { ProjectTeamMatch } from "./types/projects/ProjectTeamMatch.ts";
+export type { ProjectTeamName } from "./types/projects/ProjectTeamName.ts";
+export type { RequestProjectInput } from "./types/projects/RequestProjectInput.ts";
+export type { RequestProjectResult } from "./types/projects/RequestProjectResult.ts";
 export type { Publication } from "./types/publication/Publication.ts";
 export type { PublicationDisposition } from "./types/publication/PublicationDisposition.ts";
 export type { PublicationRef } from "./types/publication/PublicationRef.ts";
@@ -349,6 +357,7 @@ export type { FinalCheck } from "./types/security/FinalCheck.ts";
 export type { ReleaseReceipt } from "./types/security/ReleaseReceipt.ts";
 export type { StepTarget } from "./types/security/StepTarget.ts";
 export type { SubmitApprovalDecision } from "./types/security/SubmitApprovalDecision.ts";
+export type { ActivityRow } from "./types/session/ActivityRow.ts";
 export type { AssemblyReceipt } from "./types/session/AssemblyReceipt.ts";
 export type { AssemblyRefusal } from "./types/session/AssemblyRefusal.ts";
 export type { AssemblyRequest } from "./types/session/AssemblyRequest.ts";
@@ -369,6 +378,7 @@ export type { QuotaPollRequest } from "./types/session/QuotaPollRequest.ts";
 export type { ReadTurnRequest } from "./types/session/ReadTurnRequest.ts";
 export type { ReproductionRequest } from "./types/session/ReproductionRequest.ts";
 export type { ReviewAnswer } from "./types/session/ReviewAnswer.ts";
+export type { RunActivity } from "./types/session/RunActivity.ts";
 export type { RunCommandSignal } from "./types/session/RunCommandSignal.ts";
 export type { RunFence } from "./types/session/RunFence.ts";
 export type { RunOutcome } from "./types/session/RunOutcome.ts";
@@ -528,6 +538,7 @@ export type { WorkReason } from "./types/work/WorkReason.ts";
 export type { WorkResult } from "./types/work/WorkResult.ts";
 export type { WorkReview } from "./types/work/WorkReview.ts";
 export type { WorkStatus } from "./types/work/WorkStatus.ts";
+export type { WorkTiming } from "./types/work/WorkTiming.ts";
 export {
   validateAttachChangedEvent,
   validateAttachClosePayload,
@@ -788,12 +799,20 @@ export {
 export {
   validateCapabilities,
   validateCreateProjectRequest,
+  validateInstanceProjectState,
+  validateInstanceProjects,
   validateNonProjectOperationId,
   validateProjectCapabilities,
   validateProjectCreated,
   validateProjectLifecycleCommand,
   validateProjectName,
   validateProjectOperationId,
+  validateProjectRepository,
+  validateProjectRequestProblemCode,
+  validateProjectTeamMatch,
+  validateProjectTeamName,
+  validateRequestProjectInput,
+  validateRequestProjectResult,
 } from "./validators/projects.js";
 export {
   validatePublication,
@@ -922,6 +941,7 @@ export {
   validateSubmitApprovalDecision,
 } from "./validators/security.js";
 export {
+  validateActivityRow,
   validateAssemblyReceipt,
   validateAssemblyRefusal,
   validateAssemblyRequest,
@@ -942,6 +962,7 @@ export {
   validateReadTurnRequest,
   validateReproductionRequest,
   validateReviewAnswer,
+  validateRunActivity,
   validateRunCommandSignal,
   validateRunFence,
   validateRunOutcome,
@@ -1117,4 +1138,5 @@ export {
   validateWorkResult,
   validateWorkReview,
   validateWorkStatus,
+  validateWorkTiming,
 } from "./validators/work.js";

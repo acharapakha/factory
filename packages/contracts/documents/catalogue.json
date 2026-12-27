@@ -1399,11 +1399,23 @@
       "major": 1,
       "digest": "sha256:23062bc6ab9e7f19b0fd974ab37c365e10fb3c281eb216ac39e962a616413e3a"
     },
+    "urn:factory:projects:InstanceProjectState:1": {
+      "family": "projects",
+      "name": "InstanceProjectState",
+      "major": 1,
+      "digest": "sha256:8f5d8804a3c1220c1c543e52334e9805ab4ab214eb7a132d3fc17da0307395e4"
+    },
+    "urn:factory:projects:InstanceProjects:1": {
+      "family": "projects",
+      "name": "InstanceProjects",
+      "major": 1,
+      "digest": "sha256:38883bd7b9d68c5eb355280b0db31793eb75dabe64252a10e8cecfac1c9edbea"
+    },
     "urn:factory:projects:NonProjectOperationId:1": {
       "family": "projects",
       "name": "NonProjectOperationId",
       "major": 1,
-      "digest": "sha256:fede4657a81f33b7ef940375cadbc5cc5e6ddcbc7868535adf35ad4344740297"
+      "digest": "sha256:e84f31e5a35c83605100ef37f1a176e53499ffcdd5f85e7e04d29c9fc57cadf7"
     },
     "urn:factory:projects:ProjectCapabilities:1": {
       "family": "projects",
@@ -1433,7 +1445,43 @@
       "family": "projects",
       "name": "ProjectOperationId",
       "major": 1,
-      "digest": "sha256:954f11f87bf4256a5127cbd2ed91b7a47456f15b93f85633906fea759cdf9b76"
+      "digest": "sha256:818666cb5b7aab49b7be987355f26dcd5aa1e29585feb74263176efbd779e72d"
+    },
+    "urn:factory:projects:ProjectRepository:1": {
+      "family": "projects",
+      "name": "ProjectRepository",
+      "major": 1,
+      "digest": "sha256:f4974d139944a81b3e964df3b7e06282611ed8c10c66785df540f0e75db879f2"
+    },
+    "urn:factory:projects:ProjectRequestProblemCode:1": {
+      "family": "projects",
+      "name": "ProjectRequestProblemCode",
+      "major": 1,
+      "digest": "sha256:08aecaa0f779685f5d50da9874867f08f4115c55221502943fb9f15878818aa0"
+    },
+    "urn:factory:projects:ProjectTeamMatch:1": {
+      "family": "projects",
+      "name": "ProjectTeamMatch",
+      "major": 1,
+      "digest": "sha256:756ac3b3e6fefc998c5400a6274b177ac72b5bcbf1899132f09abff91c548231"
+    },
+    "urn:factory:projects:ProjectTeamName:1": {
+      "family": "projects",
+      "name": "ProjectTeamName",
+      "major": 1,
+      "digest": "sha256:3b101cb1b07f212f20eadfb09f9bf5770775b908c1a3a99ef969edd142c26de8"
+    },
+    "urn:factory:projects:RequestProjectInput:1": {
+      "family": "projects",
+      "name": "RequestProjectInput",
+      "major": 1,
+      "digest": "sha256:bab86749830c6ef4b9acb4c25b820dbbd885051c70326b14b2e2be3bc956e6ab"
+    },
+    "urn:factory:projects:RequestProjectResult:1": {
+      "family": "projects",
+      "name": "RequestProjectResult",
+      "major": 1,
+      "digest": "sha256:84681649dce87588e388444475604acf0f73700a450e9039dfc9e24bba10e450"
     },
     "urn:factory:publication:Publication:1": {
       "family": "publication",
@@ -2107,6 +2155,12 @@
       "major": 1,
       "digest": "sha256:4d5a3351ee1dccce1706ce19c3dc9d3a43f5c3c1e7ac992b1c14478310113a7e"
     },
+    "urn:factory:session:ActivityRow:1": {
+      "family": "session",
+      "name": "ActivityRow",
+      "major": 1,
+      "digest": "sha256:4b646d78bdc151e946943b120cda9eb1f6816cd7f9942dc805287f4c00ecc56a"
+    },
     "urn:factory:session:AssemblyReceipt:1": {
       "family": "session",
       "name": "AssemblyReceipt",
@@ -2226,6 +2280,12 @@
       "name": "ReviewAnswer",
       "major": 1,
       "digest": "sha256:4677f881678c09f186512ca2fb532629464acd4f7126b01d73c7111a188c9e09"
+    },
+    "urn:factory:session:RunActivity:1": {
+      "family": "session",
+      "name": "RunActivity",
+      "major": 1,
+      "digest": "sha256:88f14029fd5a325ec775f8d5648325b481754d8f07e435acb458cf9b902018b1"
     },
     "urn:factory:session:RunCommandSignal:1": {
       "family": "session",
@@ -3180,6 +3240,12 @@
       "name": "WorkStatus",
       "major": 1,
       "digest": "sha256:1b8d9649f1bd9aa499287b3d5540126fb82c7a9497805aeb110c974f3d1877cd"
+    },
+    "urn:factory:work:WorkTiming:1": {
+      "family": "work",
+      "name": "WorkTiming",
+      "major": 1,
+      "digest": "sha256:dd8c3ff5d6b0f4d3a4f1ceafd92f8513b4b54e11d9be1e120ecd3c71c532c5d1"
     }
   },
   "declarations": [
@@ -6911,6 +6977,28 @@
       "outputDigest": "sha256:b199193f9ec498ad3ba48a6c57967c7da124dd418e14ffa65862625be0cf790e"
     },
     {
+      "operationId": "GetRunActivity",
+      "description": "Check that GetProjectCapabilities lists GetRunActivity before requesting it.",
+      "method": "GET",
+      "path": "/v1/projects/{projectId}/runs/{id}/activity",
+      "actors": ["owner"],
+      "scope": "project",
+      "idempotency": "R",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "POLICY_STORE_UNAVAILABLE",
+        "login_unavailable"
+      ],
+      "status": 200,
+      "outputSchemaId": "urn:factory:session:RunActivity:1",
+      "noStore": true,
+      "outputDigest": "sha256:88f14029fd5a325ec775f8d5648325b481754d8f07e435acb458cf9b902018b1"
+    },
+    {
       "operationId": "GetSettingsChallenge",
       "draft": true,
       "method": "GET",
@@ -7110,6 +7198,28 @@
       "outputDigest": "sha256:1b8d9649f1bd9aa499287b3d5540126fb82c7a9497805aeb110c974f3d1877cd"
     },
     {
+      "operationId": "GetWorkTiming",
+      "description": "Check that GetProjectCapabilities lists GetWorkTiming before requesting it.",
+      "method": "GET",
+      "path": "/v1/projects/{projectId}/work/{id}/timing",
+      "actors": ["owner"],
+      "scope": "project",
+      "idempotency": "R",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "POLICY_STORE_UNAVAILABLE",
+        "login_unavailable"
+      ],
+      "status": 200,
+      "outputSchemaId": "urn:factory:work:WorkTiming:1",
+      "noStore": true,
+      "outputDigest": "sha256:dd8c3ff5d6b0f4d3a4f1ceafd92f8513b4b54e11d9be1e120ecd3c71c532c5d1"
+    },
+    {
       "operationId": "GetWriterConversation",
       "method": "GET",
       "path": "/v1/projects/{projectId}/work/{id}/talk/thread",
@@ -7281,6 +7391,27 @@
       "outputSchemaId": "urn:factory:human-desk:HumanStepList:1",
       "inputDigest": "sha256:26da452fe155a63f0b242a13744b8ea5e60d2b0006ce9cd9e5470db800335410",
       "outputDigest": "sha256:d5b85c0c7e187afececf80601256a9de90396003f888de6f795c7aa7e6725957"
+    },
+    {
+      "operationId": "ListInstanceProjects",
+      "draft": true,
+      "method": "GET",
+      "path": "/v1/instance/projects",
+      "actors": ["human_owner", "chat"],
+      "scope": "instance",
+      "idempotency": "R",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "POLICY_STORE_UNAVAILABLE",
+        "login_unavailable"
+      ],
+      "status": 200,
+      "outputSchemaId": "urn:factory:projects:InstanceProjects:1",
+      "outputDigest": "sha256:38883bd7b9d68c5eb355280b0db31793eb75dabe64252a10e8cecfac1c9edbea"
     },
     {
       "operationId": "ListLeases",
@@ -7482,6 +7613,32 @@
       "outputSchemaId": "urn:factory:commands:CommandReceipt:1",
       "inputDigest": "sha256:91ca15b1f94abe1de14219455e14593bec413227375807469a50e2a057fd4786",
       "outputDigest": "sha256:1ba61c42494cce854bade8f05872776c9ef9ab532b786ddf5841450776befde6"
+    },
+    {
+      "operationId": "RequestProject",
+      "draft": true,
+      "plainJson": true,
+      "method": "POST",
+      "path": "/v1/instance/project-requests",
+      "actors": ["human_owner", "chat"],
+      "scope": "instance",
+      "idempotency": "C",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "POLICY_STORE_UNAVAILABLE",
+        "IDEMPOTENCY_CONFLICT",
+        "quarantined",
+        "login_unavailable"
+      ],
+      "status": 202,
+      "inputSchemaId": "urn:factory:projects:RequestProjectInput:1",
+      "outputSchemaId": "urn:factory:projects:RequestProjectResult:1",
+      "inputDigest": "sha256:bab86749830c6ef4b9acb4c25b820dbbd885051c70326b14b2e2be3bc956e6ab",
+      "outputDigest": "sha256:84681649dce87588e388444475604acf0f73700a450e9039dfc9e24bba10e450"
     },
     {
       "operationId": "ResumeWork",
@@ -7925,6 +8082,7 @@
   ],
   "rules": [
     "accepted-revision-labels",
+    "activity-row",
     "adoption-from-staged",
     "adoption-keeps-request",
     "approval-kind",
@@ -7978,6 +8136,7 @@
     "human-step-view",
     "ids-distinct",
     "instance-consistent",
+    "instance-projects",
     "intake-disposition",
     "intake-source-bound",
     "interpretation-citation",
@@ -8028,6 +8187,7 @@
     "retirement-decision",
     "retirement-representations-bound",
     "review-workspace",
+    "run-activity",
     "run-start-bound",
     "run-transition-bound",
     "run-transition-source",
@@ -8070,6 +8230,7 @@
     "work-predicates-cover",
     "work-refs-resolve",
     "work-result-bound",
-    "work-status"
+    "work-status",
+    "work-timing"
   ]
 }

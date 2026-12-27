@@ -1,0 +1,14 @@
+{
+  "value": {
+    "acceptsProjects": true,
+    "projects": [
+      {
+        "name": "docs",
+        "projectId": "a2fd46a4-4d4a-4a46-92c7-8fd5d76ff6fc",
+        "state": "ready",
+        "problem": { "step": "checking", "code": "repository_not_found" }
+      }
+    ]
+  },
+  "rejectedBy": "instance-projects"
+}

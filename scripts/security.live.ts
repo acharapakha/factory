@@ -41,7 +41,7 @@ function makeRepo(t: TestContext) {
   return { root, commit, git: (...args: string[]) => runGit(root, ...args) };
 }
 
-// biome-ignore lint/suspicious/noUndeclaredEnvVars: set by the security CI job to the fetched gitleaks binary.
+// biome-ignore lint/suspicious/noUndeclaredEnvVars: CI runs this proof directly with the pinned scanner.
 const binaryPath = process.env.SECURITY_SCANNER_BIN;
 assert.ok(binaryPath && binaryPath.length > 0, "SECURITY_SCANNER_BIN must be set to the pinned gitleaks binary");
 const scan = (cwd: string, base: string, head: string) => scanDiff({ cwd, base, head, binaryPath });

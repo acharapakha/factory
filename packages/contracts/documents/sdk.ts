@@ -27,6 +27,7 @@ import type {
   LeaseRenewInput,
   PauseWork,
   ProjectLifecycleCommand,
+  RequestProjectInput,
   ResourceRegisterInput,
   ResourceRetireInput,
   ResumeWork,
@@ -97,10 +98,14 @@ import {
 import {
   validateCapabilities,
   validateCreateProjectRequest,
+  validateInstanceProjects,
   validateProjectCapabilities,
   validateProjectLifecycleCommand,
+  validateRequestProjectInput,
+  validateRequestProjectResult,
 } from "../generated/validators/projects.js";
 import { validateSubmitApprovalDecision } from "../generated/validators/security.js";
+import { validateRunActivity } from "../generated/validators/session.js";
 import {
   validateEnrollmentControl,
   validateInstanceSettingsChallenge,
@@ -147,6 +152,7 @@ import {
   validateWorkResult,
   validateWorkReview,
   validateWorkStatus,
+  validateWorkTiming,
 } from "../generated/validators/work.js";
 import type { Command, MachineCommand } from "../src/generics.ts";
 import {
@@ -406,6 +412,18 @@ export function createClient(options: ClientOptions) {
         (result) => result.itemId === id,
         undefined,
         { schemaId: "urn:factory:work:WorkResult:1" },
+      );
+    },
+    async getWorkTiming(id: string, call?: CallOptions) {
+      return request(
+        `/v1/projects/${segment(projectId)}/work/${segment(id)}/timing`,
+        "GET",
+        200,
+        validateWorkTiming,
+        call,
+        (result) => result.itemId === id,
+        undefined,
+        { schemaId: "urn:factory:work:WorkTiming:1", noStore: true },
       );
     },
     async getWorkContext(id: string, depth: WorkContext["depth"], call?: CallOptions) {
@@ -1059,6 +1077,18 @@ export function createClient(options: ClientOptions) {
         { schemaId: "urn:factory:commands:CommandReceipt:1" },
       );
     },
+    async getRunActivity(id: string, call?: CallOptions) {
+      return request(
+        `/v1/projects/${segment(projectId)}/runs/${segment(id)}/activity`,
+        "GET",
+        200,
+        validateRunActivity,
+        call,
+        (result) => result.runId === id,
+        undefined,
+        { schemaId: "urn:factory:session:RunActivity:1", noStore: true },
+      );
+    },
     async getAttachInstructions(id: string, call?: CallOptions) {
       return request(
         `/v1/projects/${segment(projectId)}/runs/${segment(id)}/attach`,
@@ -1710,6 +1740,29 @@ export function createClient(options: ClientOptions) {
         body,
         { schemaId: "urn:factory:commands:MachineCommandReceipt:1" },
       );
+    },
+    async requestProject(body: RequestProjectInput, call?: CallOptions) {
+      if (
+        !validateRequestProjectInput(body) ||
+        checkRules(body, { schemaId: "urn:factory:projects:RequestProjectInput:1" }).length
+      )
+        throw new TypeError("Invalid request");
+
+      return request(
+        "/v1/instance/project-requests",
+        "POST",
+        202,
+        validateRequestProjectResult,
+        call,
+        (result) => result.requestId === body.requestId,
+        body,
+        { schemaId: "urn:factory:projects:RequestProjectResult:1" },
+      );
+    },
+    async listInstanceProjects(call?: CallOptions) {
+      return request("/v1/instance/projects", "GET", 200, validateInstanceProjects, call, undefined, undefined, {
+        schemaId: "urn:factory:projects:InstanceProjects:1",
+      });
     },
     async issueInstanceSettingsChallenge(
       body: MachineCommand<IssueInstanceSettingsChallenge, "urn:factory:settings:IssueInstanceSettingsChallenge:1">,
