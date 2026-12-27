@@ -65,6 +65,7 @@ What crosses every boundary of the factory: JSON Schema 2020-12 shapes, the Open
 ## Interface
 
 - `.` exports `buildAttachCommand`, which builds read-only attach arguments from a grant and structured target.
+- `.` exports `foldPath`, `foldPlainPath`, `foldLiteralRoot` and `unsupportedGlobSyntax` so policy and delegation compare repository paths with the same Unicode and syntax rules. These functions inspect spellings only.
 - The `attach-display-command` rule requires `displayCommand` to match the canonical attach arguments joined by spaces.
 - `.` exports `ClientPrincipal`, `OWNER_CHANNELS` and `validateClientPrincipal` for server-side client identity. The identity carries the actor, stable scope, session, account and client. A verified owner channel requires a human origin and a human actor with neither delegation nor an intermediary. These exports confer no permissions and are absent from `./sdk`.
 - `./operations` exports the generated `operations` catalogue of served HTTP route metadata and its `HttpOperation` type. The HTTP operation declarations are its source.

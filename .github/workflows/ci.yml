@@ -7,7 +7,7 @@ name: ci
 #                 typecheck → test (shards run in parallel) → build → smoke
 #   audit (lockfile only, runs at once)
 #   security (zizmor workflow scan, real-binary scanner tests, full-range diff secret scan; runs at once)
-#   prepare ── isolation (required PostgreSQL and NATS proofs)
+#   prepare ── isolation / <part> (required PostgreSQL, NATS and Temporal proofs)
 #   prepare ── local-stack (stack, migration or workflow changes)
 #   prepare ── launcher-tests (same changes as local-stack: start, stop, resume, backup and update of a local factory)
 #   prepare ── trace-storage (same changes as local-stack: expiry, purge and overload of the local traces)
@@ -51,6 +51,12 @@ jobs:
       isolation: ${{ steps.isolation.outputs.required }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        env:
+          GIT_CONFIG_COUNT: 2
+          GIT_CONFIG_KEY_0: init.defaultBranch
+          GIT_CONFIG_VALUE_0: main
+          GIT_CONFIG_KEY_1: advice.detachedHead
+          GIT_CONFIG_VALUE_1: "false"
         with:
           persist-credentials: false
           # Two commits: HEAD^1 is the base (the PR merge commit, or the previous main).
@@ -85,9 +91,8 @@ jobs:
           # What installs and starts every job. A path that ends in / stands for all files below it.
           toolchain='\.github/actions/setup/|\.github/workflows/ci\.yml$|\.gitignore$|\.nvmrc$|package\.json$|pnpm-lock\.yaml$|pnpm-workspace\.yaml$|tsconfig\.base\.json$'
           job() {
-            # The third part, if there is one, stands in the place of the toolchain.
             # grep ends with 1 when nothing matches, and with 2 when it failed. That must not skip a job.
-            count=$(grep -czE "^($2|${3-$toolchain})" "$RUNNER_TEMP/changed") || [ $? -eq 1 ]
+            count=$(grep -czE "^($2|$toolchain)" "$RUNNER_TEMP/changed") || [ $? -eq 1 ]
             if [ "$count" -gt 0 ]; then echo "$1=true"; else echo "$1=false"; fi | tee -a "$GITHUB_OUTPUT"
           }
           job local-stack 'deploy/local/|apps/migrate/|apps/api/src/bindings/project-requests\.ts$|packages/platform-db/|\.github/dependabot\.yml$'
@@ -102,6 +107,12 @@ jobs:
     # Reads only the lockfile; any known vulnerability fails.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        env:
+          GIT_CONFIG_COUNT: 2
+          GIT_CONFIG_KEY_0: init.defaultBranch
+          GIT_CONFIG_VALUE_0: main
+          GIT_CONFIG_KEY_1: advice.detachedHead
+          GIT_CONFIG_VALUE_1: "false"
         with:
           persist-credentials: false
       - uses: $/.github/actions/setup
@@ -115,6 +126,12 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        env:
+          GIT_CONFIG_COUNT: 2
+          GIT_CONFIG_KEY_0: init.defaultBranch
+          GIT_CONFIG_VALUE_0: main
+          GIT_CONFIG_KEY_1: advice.detachedHead
+          GIT_CONFIG_VALUE_1: "false"
         with:
           persist-credentials: false
       - uses: $/.github/actions/setup
@@ -137,6 +154,12 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        env:
+          GIT_CONFIG_COUNT: 2
+          GIT_CONFIG_KEY_0: init.defaultBranch
+          GIT_CONFIG_VALUE_0: main
+          GIT_CONFIG_KEY_1: advice.detachedHead
+          GIT_CONFIG_VALUE_1: "false"
         with:
           persist-credentials: false
           # Two commits: HEAD^1 is the base the protected-paths summary diffs against.
@@ -175,6 +198,12 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        env:
+          GIT_CONFIG_COUNT: 2
+          GIT_CONFIG_KEY_0: init.defaultBranch
+          GIT_CONFIG_VALUE_0: main
+          GIT_CONFIG_KEY_1: advice.detachedHead
+          GIT_CONFIG_VALUE_1: "false"
         with:
           persist-credentials: false
           # Full history so every commit in the range (including merged branches) is scanned.
@@ -200,18 +229,33 @@ jobs:
           node scripts/security.ts scan-diff --base "${BEFORE:-HEAD^1}" --head HEAD --scanner "$scanner"
 
   isolation:
+    # Each part on a machine and a database server of its own. scripts/isolation.test.ts holds the parts and their files
+    # to the script.
+    name: isolation (${{ matrix.part }})
     needs: prepare
     if: needs.prepare.outputs.isolation != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [storage, features, races, setup]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        env:
+          GIT_CONFIG_COUNT: 2
+          GIT_CONFIG_KEY_0: init.defaultBranch
+          GIT_CONFIG_VALUE_0: main
+          GIT_CONFIG_KEY_1: advice.detachedHead
+          GIT_CONFIG_VALUE_1: "false"
         with:
           persist-credentials: false
       - uses: $/.github/actions/setup
         with:
           mode: restore
-      - run: time bash packages/platform-db/tests/postgres.sh
+      - run: time bash packages/platform-db/tests/postgres.sh "$PART"
+        env:
+          PART: ${{ matrix.part }}
 
   local-stack:
     # Brings deploy/local up, checks it, takes it down: the signal for compose image bumps.
@@ -221,6 +265,12 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        env:
+          GIT_CONFIG_COUNT: 2
+          GIT_CONFIG_KEY_0: init.defaultBranch
+          GIT_CONFIG_VALUE_0: main
+          GIT_CONFIG_KEY_1: advice.detachedHead
+          GIT_CONFIG_VALUE_1: "false"
         with:
           persist-credentials: false
       - uses: $/.github/actions/setup
@@ -228,6 +278,8 @@ jobs:
           mode: restore
       - run: docker compose -f deploy/local/compose.yaml config -q
       - run: shellcheck --severity=info deploy/local/stack.sh deploy/local/check.sh deploy/local/nats/*.sh deploy/local/postgres/*.sh deploy/local/temporal/*.sh deploy/local/jaeger/*.sh deploy/local/test/*.sh
+      # Pulled first, since the start would print every step of every layer.
+      - run: docker compose -f deploy/local/compose.yaml pull --quiet
       # Run stack:up and stack:check once, then test recovery with those accounts.
       - run: deploy/local/test/nats.test.sh --stack
       # A volume from before the Postgres roles, with workflow data, upgrades in place.
@@ -242,6 +294,12 @@ jobs:
     timeout-minutes: 8
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        env:
+          GIT_CONFIG_COUNT: 2
+          GIT_CONFIG_KEY_0: init.defaultBranch
+          GIT_CONFIG_VALUE_0: main
+          GIT_CONFIG_KEY_1: advice.detachedHead
+          GIT_CONFIG_VALUE_1: "false"
         with:
           persist-credentials: false
       - uses: $/.github/actions/setup
@@ -258,6 +316,12 @@ jobs:
     timeout-minutes: 7
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        env:
+          GIT_CONFIG_COUNT: 2
+          GIT_CONFIG_KEY_0: init.defaultBranch
+          GIT_CONFIG_VALUE_0: main
+          GIT_CONFIG_KEY_1: advice.detachedHead
+          GIT_CONFIG_VALUE_1: "false"
         with:
           persist-credentials: false
       - uses: $/.github/actions/setup
@@ -275,6 +339,12 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        env:
+          GIT_CONFIG_COUNT: 2
+          GIT_CONFIG_KEY_0: init.defaultBranch
+          GIT_CONFIG_VALUE_0: main
+          GIT_CONFIG_KEY_1: advice.detachedHead
+          GIT_CONFIG_VALUE_1: "false"
         with:
           persist-credentials: false
       - uses: $/.github/actions/setup
@@ -301,6 +371,12 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        env:
+          GIT_CONFIG_COUNT: 2
+          GIT_CONFIG_KEY_0: init.defaultBranch
+          GIT_CONFIG_VALUE_0: main
+          GIT_CONFIG_KEY_1: advice.detachedHead
+          GIT_CONFIG_VALUE_1: "false"
         with:
           persist-credentials: false
       - uses: $/.github/actions/setup
@@ -332,12 +408,21 @@ jobs:
       FIRST_TICKET_WORKER_DIES: ${{ matrix.worker-dies }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        env:
+          GIT_CONFIG_COUNT: 2
+          GIT_CONFIG_KEY_0: init.defaultBranch
+          GIT_CONFIG_VALUE_0: main
+          GIT_CONFIG_KEY_1: advice.detachedHead
+          GIT_CONFIG_VALUE_1: "false"
         with:
           persist-credentials: false
       - uses: $/.github/actions/setup
         with:
           mode: restore
       - run: images/build.sh
+      # Pulled first, since the start would print every step of every layer.
+      - if: matrix.test == 'factory-up'
+        run: docker compose -f deploy/local/compose.yaml pull --quiet
       - env:
           TEST: ${{ matrix.test }}
         run: node --test "scripts/${TEST}.live.ts"
@@ -378,6 +463,12 @@ jobs:
     timeout-minutes: 2
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        env:
+          GIT_CONFIG_COUNT: 2
+          GIT_CONFIG_KEY_0: init.defaultBranch
+          GIT_CONFIG_VALUE_0: main
+          GIT_CONFIG_KEY_1: advice.detachedHead
+          GIT_CONFIG_VALUE_1: "false"
         with:
           persist-credentials: false
           sparse-checkout: scripts/isolation.ts
@@ -416,6 +507,12 @@ jobs:
       id-token: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        env:
+          GIT_CONFIG_COUNT: 2
+          GIT_CONFIG_KEY_0: init.defaultBranch
+          GIT_CONFIG_VALUE_0: main
+          GIT_CONFIG_KEY_1: advice.detachedHead
+          GIT_CONFIG_VALUE_1: "false"
         with:
           persist-credentials: false
           sparse-checkout: .nvmrc

@@ -8,7 +8,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { type TestContext, test } from "node:test";
-import { setTimeout } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { githubReadGuide } from "@acharapakha/factory-connectors/github";
@@ -2106,7 +2105,7 @@ test("the owner sees the writer's choices while idle and the selected option in 
   );
   assert.doesNotMatch(cli("status", itemId), /talk item-writer/);
   // Fill the wire text limit. The answer cites an option without repeating its text.
-  const remaining = 65536 - Buffer.byteLength(options.join("") + "Keep it");
+  const remaining = 65536 - Buffer.byteLength(`${options.join("")}Keep it`);
   await asOwner("update public.messages set body=jsonb_set(body,'{body,value,data,text}',to_jsonb(repeat('x',$1)))", [
     remaining,
   ]);
