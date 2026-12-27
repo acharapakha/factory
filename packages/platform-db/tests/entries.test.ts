@@ -45,6 +45,7 @@ test("no package entry opens a transaction", () => {
     "listOpenApprovals",
     "listPositions",
     "listRelayProblems",
+    "listStageTurns",
     "openRepositories",
     "pollRelay",
     "postRemark",
@@ -123,6 +124,7 @@ test("no package entry opens a transaction", () => {
     "stageMessage",
     "stepUpStore",
     "submitIntake",
+    "takeStageTurn",
     "writerTalk",
   ]);
   assert.deepEqual(Object.keys(migrate), ["migrationPlan"]);

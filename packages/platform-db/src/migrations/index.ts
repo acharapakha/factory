@@ -22,6 +22,7 @@ import { runOrder } from "./run-order.ts";
 import { runs } from "./runs.ts";
 import { settings } from "./settings.ts";
 import { ship } from "./ship.ts";
+import { stageTurns } from "./stage-turns.ts";
 import { stepUp } from "./step-up.ts";
 import { turnUsage } from "./turn-usage.ts";
 
@@ -51,4 +52,5 @@ export const migrations: readonly Expansion[] = [
   commandChannels,
   remarks,
   quota,
+  stageTurns,
 ];

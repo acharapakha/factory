@@ -6,7 +6,7 @@ owner: core
 imports: []
 machines: [ship_stage]
 tables:
-  owns: [item_links, items_projection, edge_counter_projection, stage_outputs]
+  owns: [item_links, items_projection, edge_counter_projection, stage_outputs, stage_turns]
 external:
   - name: "@temporalio/activity"
     verdict: direct
