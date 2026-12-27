@@ -217,7 +217,7 @@ enum Words {
     ("^Pull request (title|text): \"", nil),
     ("^Commits: [0-9]+, published with these messages:$", "^ {2}[0-9a-f]{12} \"|^ {4}declared as \"([^\"\\\\]|\\\\.)*\"( \\[cut: [^\\]]*\\])?: \""),
     ("^Files changed: [0-9]+$", "^ {2}[A-Za-z0-9_]+ \""),
-    ("^Workflow jobs that each step can start, as the workflow files say\\. Jobs that another workflow starts are not looked for:$", "^ {2}The (push|pull request|merge):( none\\.)?$|^ {4}\""),
+    ("^Jobs each step can start directly and workflows that may start after them:$", "^ {2}The (push|pull request|merge):( none\\.)?$|^ {4}\"|^ {4}Workflow \".*\" in \".*\" may start after another workflow runs\\.$"),
     ("^Do these steps, each at most once:$", nil),
     ("^1\\. Push commit |^2\\. (Open a|Update) pull request |^3\\. Merge it into ", nil),
     ("^Checks before the merge: ", nil),
