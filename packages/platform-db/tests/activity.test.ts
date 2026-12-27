@@ -419,6 +419,9 @@ const dispatch = {
   contract: "urn:factory:human-desk:HumanStepCancelledSignal:1",
   payload: { projectId, stepId: "step", reason: "owner_cancelled" },
 };
+/** Every query succeeds, but no stored step has settled the signal. */
+const answer = (sql: string, row: object) =>
+  sql.includes("with due") ? [row] : sql.includes("public.human_steps") ? [] : [{}];
 const targets: RelayTargets = {
   async check() {
     return "absent";
@@ -475,7 +478,7 @@ test("relay timeout aborts wake, check and dispatch and prevents a late resend",
 // A permanent refusal and an exhausted retry window need distinct operator outcomes.
 test("failed wake and expired dispatch stop polling with safe reasons", async (t) => {
   let row = wake;
-  const ctx = await session(t, (sql) => (sql.includes("with due") ? [row] : [{}]));
+  const ctx = await session(t, (sql) => answer(sql, row));
   const denied = await relayOnce(ctx, {
     ...targets,
     async publishWake() {
@@ -517,7 +520,7 @@ test("ended intake uses only evidence for its own row and exposes rejection on f
       },
     },
   };
-  const ctx = await session(t, (sql) => (sql.includes("with due") ? [row] : [{}]));
+  const ctx = await session(t, (sql) => answer(sql, row));
   for (const attempt of [1, 2]) {
     row.attempt_count = attempt;
     const rejected = await relayOnce(ctx, targets);
@@ -630,7 +633,7 @@ test("idle pollers resume dispatch while wakes wait and drain on abort", { timeo
 // A known refusal must not share the code of an exhausted transport failure.
 test("permanent dispatch errors stop at once and uncertain lookups expire without resending", async (t) => {
   let row = dispatch;
-  const ctx = await session(t, (sql) => (sql.includes("with due") ? [row] : [{}]));
+  const ctx = await session(t, (sql) => answer(sql, row));
   const refused = await relayOnce(ctx, {
     ...targets,
     async dispatch() {
