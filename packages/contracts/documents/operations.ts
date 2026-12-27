@@ -487,6 +487,14 @@ export const operations = [
     input: null,
   },
   {
+    operationId: "GetWriterConversation",
+    method: "GET",
+    path: "/v1/projects/{projectId}/work/{id}/talk/thread",
+    scope: "project",
+    status: 200,
+    input: null,
+  },
+  {
     operationId: "GetWriterTalk",
     method: "GET",
     path: "/v1/projects/{projectId}/work/{id}/talk",

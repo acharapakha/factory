@@ -1287,6 +1287,7 @@ const schema44 = {
     "GetWorkReason",
     "GetWorkReview",
     "GetWorkStatus",
+    "GetWriterConversation",
     "GetWriterTalk",
     "HumanReport",
     "IssueApprovalChallenge",

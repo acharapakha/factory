@@ -20,6 +20,7 @@ export interface OpenApproval {
 }
 interface Facts {
   readonly work: Work;
+  readonly openQuestion?: boolean;
   readonly reason: Partial<Reason>;
   /** Empty for a server from before this read. */
   readonly progress: Partial<Progress>;
@@ -249,6 +250,15 @@ function openTold(facts: Facts): Told {
   // Said only when the inbox was read in full and holds nothing for this item.
   const nobody = facts.approvals?.length === 0 ? " Nobody has to do anything now." : "";
   const { status } = facts.work;
+  if (facts.openQuestion) {
+    const stopped = facts.progress.waitsFor?.kind === "resume";
+    const pause = stopped ? " The run is stopped." : status === "paused" ? " The work is paused." : "";
+    const resume = stopped ? `\n  Let it go on: ${commandLine(facts.project, "resume", facts.work.itemId)}` : "";
+    return [
+      `The writer has a question for you.${pause}`,
+      `read it with ${commandLine(facts.project, "talk", facts.work.itemId)}${resume}`,
+    ];
+  }
   switch (status) {
     case "received":
     case "triaging":

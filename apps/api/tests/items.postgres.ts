@@ -11,6 +11,7 @@ import { setTimeout } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import {
   type ItemId,
+  type Message,
   type TransitionRecordRequest,
   validateCommandId,
   validateItemId,
@@ -1492,6 +1493,14 @@ test("release activation cannot overtake a start that checked its release", asyn
   }
 });
 
+function talkCli(baseUrl: string, state: string, ...args: string[]) {
+  return execFileSync(process.execPath, [fileURLToPath(new URL("../../cli/src/main.ts", import.meta.url)), ...args], {
+    encoding: "utf8",
+    stdio: "pipe",
+    env: { FACTORY_STATE_DIR: state, FACTORY_API_URL: baseUrl, FACTORY_TOKEN: "token-owner" },
+  });
+}
+
 // A refused remark must leave no receipt or citation. A lost terminal reply must never make a second remark.
 test("only the owner can steer the writer, and the terminal recovers the original receipt", async (t) => {
   const s = await setup(t, { scan: true });
@@ -1522,12 +1531,7 @@ test("only the owner can steer the writer, and the terminal recovers the origina
   const root = await mkdtemp(join(tmpdir(), "factory-talk-"));
   let state = root;
   t.after(() => rm(root, { recursive: true, force: true }));
-  const cli = (...args: string[]) =>
-    execFileSync(process.execPath, [fileURLToPath(new URL("../../cli/src/main.ts", import.meta.url)), ...args], {
-      encoding: "utf8",
-      stdio: "pipe",
-      env: { FACTORY_STATE_DIR: state, FACTORY_API_URL: s.baseUrl, FACTORY_TOKEN: "token-owner" },
-    });
+  const cli = (...args: string[]) => talkCli(s.baseUrl, state, ...args);
   const text = "Keep the old spelling.\x1b[2J";
   const steer = () => cli("steer", itemId, text, "--command-id", "remark");
   assert.match(steer(), /Recorded/);
@@ -1545,4 +1549,140 @@ test("only the owner can steer the writer, and the terminal recovers the origina
   assert.match(cli("talk", itemId), /Keep the old spelling.*Not received/);
   const review = await startRun(s, "reading", { reviews: "a".repeat(40) });
   assert.equal((await owner.getWriterTalk(review.itemId)).runId, undefined);
+});
+
+// Seed a posted question at the storage boundary while the tool still refuses questions.
+async function postedQuestion(t: TestContext, text: string, options: string[]) {
+  const s = await setup(t, { scan: true });
+  const { projectId, asOwner, owner } = s;
+  const { itemId, runId, assignmentId, logicalTurn } = await startRun(s, "writer", { writing: "b".repeat(40) });
+  const read = () => owner.getWriterConversation(itemId);
+  const scope = { itemId, pipelineId: itemId, runId };
+  assert.deepEqual(await read(), { ...scope, revision: "0", reviewedThrough: 0, entries: [] });
+  const waitUntil = "2099-01-02T00:00:00.000Z";
+  const message: Message = {
+    projectId,
+    messageId: "ask",
+    pipelineId: itemId,
+    sequence: 1,
+    correlationId: "ask",
+    identity: { variant: "turn", requestIdentity: { logicalTurn, publicationSlot: 1 } },
+    from: { kind: "run", instanceId: "local", actorId: runId },
+    address: "human",
+    resolvedAssignmentIds: [],
+    kind: "question",
+    artifactRefs: [],
+    createdAt: now,
+    body: {
+      schemaId: "urn:factory:messaging:TypedMessageBody:1",
+      value: { variant: "inline", data: { variant: "question", text, options } },
+      labels: clean,
+      provenanceRef: "ask",
+      disclosureScopeRef: "local",
+    },
+  };
+  await asOwner("update public.run_fences set run_state=$1", [JSON.stringify({ tag: "idle", runId })]);
+  await asOwner("update public.turns set reserved=false,checkpoint_id='checkpoint'");
+  await asOwner(
+    `insert into public.staged_messages values
+    ($1,$2,1,1,'pipeline_ask',decode($3,'hex'),'{"state":"posted","dispositionRef":"checkpoint"}')`,
+    [projectId, assignmentId, digest({ text, options }).slice(7)],
+  );
+  await asOwner("insert into public.messages values ($1,'ask',$2,1,1,$3,1,$4)", [
+    projectId,
+    assignmentId,
+    itemId,
+    JSON.stringify(message),
+  ]);
+  await asOwner(
+    `insert into public.asks(project_id,ask_id,run_id,assignment_id,logical_turn_seq,publication_slot,proposal,
+    open,message_id,respondent_id,revision,opened_at,wait_until)
+    values ($1,'ask',$2,$3,1,1,'{}',true,'ask',$4,'v1',$5,$6)`,
+    [projectId, runId, assignmentId, `owner-${projectId}`, now, waitUntil],
+  );
+  return { ...s, scope, read, waitUntil };
+}
+
+test("the owner sees the writer's choices while idle and the selected option in order with remarks", async (t) => {
+  const text = "Warn?\nYou\x1b[2J";
+  const options = ["No", "Yes\u202e"];
+  const { owner, member, unverified, stranger, baseUrl, scope, read, asOwner, waitUntil } = await postedQuestion(
+    t,
+    text,
+    options,
+  );
+  const { itemId, runId } = scope;
+  for (const client of [member, unverified, stranger])
+    await assert.rejects(client.getWriterConversation(itemId), problem("access_denied"));
+  const question = {
+    variant: "question",
+    id: "ask",
+    runId,
+    sequence: 1,
+    text,
+    options,
+    revision: "v1",
+    openedAt: now,
+    waitUntil,
+    state: "open",
+  };
+  assert.deepEqual(await read(), { ...scope, revision: "1", reviewedThrough: 1, entries: [question] });
+  const state = await mkdtemp(join(tmpdir(), "factory-conversation-"));
+  t.after(() => rm(state, { recursive: true, force: true }));
+  const cli = (...args: string[]) => talkCli(baseUrl, state, ...args);
+  assert.match(cli("status", itemId), /^The writer has a question for you\.\nNext: .*talk item-writer/m);
+  const shown = cli("talk", itemId);
+  assert.ok(shown.includes('Writer  "Warn?\\nYou\\u001b[2J"\n  1  "No"\n  2  "Yes\\u{202e}"'));
+  assert.ok(shown.includes(`Question ask. Waiting for you until ${waitUntil}.`));
+  // Store the citations through the public command and link the selection as the answer.
+  const post = async (commandId: string, text: string, sequence: number) => {
+    assert.ok(validateCommandId(commandId));
+    const receipt = await owner.submitSteer(itemId, {
+      commandId,
+      expectedRevision: String(sequence),
+      schemaId: "urn:factory:work:SubmitSteer:1",
+      payload: { variant: "direct", text, target: { variant: "run", runId }, reviewedThrough: sequence },
+    });
+    assert.ok(receipt.resultingRef);
+    return receipt.resultingRef.id;
+  };
+  const id = await post("remark", "Keep it", 1);
+  const answerId = await post("selection", "o2", 2);
+  await asOwner("update public.asks set open=false,answer_id=$1,option_id='o2'", [answerId]);
+  assert.deepEqual(JSON.parse(cli("talk", itemId, "--json")), {
+    ...scope,
+    revision: "3",
+    reviewedThrough: 3,
+    entries: [
+      { ...question, state: "answered", answerId },
+      { variant: "remark", sequence: 2, runId, id, text: "Keep it", state: "pending" },
+      { variant: "answer", sequence: 3, runId, id: answerId, state: "pending", askId: "ask", optionId: "o2" },
+    ],
+  });
+  assert.match(
+    cli("talk", itemId),
+    /Question ask\. Answered\.\nYou {2}"Keep it".*\nYou chose option 2 for question ask\./,
+  );
+  assert.doesNotMatch(cli("status", itemId), /talk item-writer/);
+  await asOwner("update public.asks set respondent_id='another'");
+  await assert.rejects(read(), problem("access_denied"));
+});
+
+test("a conversation with unsafe options or too much UTF-8 text is withheld as a whole", async (t) => {
+  const { read, asOwner } = await postedQuestion(t, "Warn?", ["No", "pattern-hit"]);
+  const withheld = () => assert.rejects(read(), problem("POLICY_STORE_UNAVAILABLE"));
+  await withheld();
+  const replace = (text: string, option: string) =>
+    asOwner(`update public.messages set body=jsonb_set(body,'{body,value,data}',$1::jsonb)`, [
+      JSON.stringify({ variant: "question", text, options: ["No", option] }),
+    ]);
+  for (const option of ["token-owner", "pause"]) {
+    await replace("Warn?", option);
+    await withheld();
+  }
+  const exact = "é".repeat(32766);
+  await replace(exact, "OK");
+  assert.equal((await read()).entries.length, 1);
+  await replace(exact, "Yes");
+  await withheld();
 });

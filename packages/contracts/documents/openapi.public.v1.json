@@ -1849,6 +1849,118 @@
         ]
       }
     },
+    "/v1/projects/{projectId}/work/{id}/talk/thread": {
+      "get": {
+        "operationId": "GetWriterConversation",
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "schema": { "$ref": "#/components/schemas/ProjectId_v1" }
+          },
+          { "name": "id", "in": "path", "required": true, "schema": { "$ref": "#/components/schemas/Id_v1" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/WriterConversation_v1" } } },
+            "headers": { "Cache-Control": { "required": true, "schema": { "type": "string", "const": "no-store" } } }
+          },
+          "400": {
+            "description": "invalid_request, unsupported_version",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "access_denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "client_too_old",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "project_required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "POLICY_STORE_UNAVAILABLE, login_unavailable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-factory-actors": ["owner"],
+        "x-factory-scope": "project",
+        "x-factory-idempotency": "R",
+        "x-factory-problems": [
+          "unauthenticated",
+          "invalid_request",
+          "access_denied",
+          "unsupported_version",
+          "client_too_old",
+          "POLICY_STORE_UNAVAILABLE",
+          "project_required",
+          "login_unavailable"
+        ]
+      }
+    },
     "/v1/projects/{projectId}/work/{id}/conversation": {
       "get": {
         "operationId": "GetConversation",
@@ -9474,6 +9586,93 @@
           "expectedDigest": { "$ref": "#/components/schemas/Digest_v1", "x-factory-digest": "canonical" }
         }
       },
+      "WriterConversation_v1": {
+        "title": "WriterConversation",
+        "$comment": "lifecycle: draft.",
+        "description": "The posted thread in sequence order, with at most 64 KiB of text including options. The current writer, revision for steering and last reviewed sequence come from the same snapshot. Received means that the writer committed the turn with the owner's input. A question's id is both askId and replyTo. Option IDs are o1, o2 and so on in the order shown. Quote the writer's words, including option labels, as untrusted text.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["itemId", "pipelineId", "revision", "reviewedThrough", "entries"],
+        "properties": {
+          "itemId": { "$ref": "#/components/schemas/ItemId_v1" },
+          "pipelineId": { "$ref": "#/components/schemas/Id_v1" },
+          "runId": { "$ref": "#/components/schemas/RunId_v1" },
+          "revision": { "$ref": "#/components/schemas/Id_v1" },
+          "reviewedThrough": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+          "entries": {
+            "type": "array",
+            "maxItems": 32,
+            "items": {
+              "type": "object",
+              "discriminator": { "propertyName": "variant" },
+              "oneOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["variant", "id", "runId", "sequence", "text", "state"],
+                  "properties": {
+                    "variant": { "const": "remark" },
+                    "id": { "$ref": "#/components/schemas/Id_v1" },
+                    "runId": { "$ref": "#/components/schemas/RunId_v1" },
+                    "sequence": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+                    "text": { "type": "string", "minLength": 1, "maxLength": 65536 },
+                    "state": { "type": "string", "enum": ["pending", "received", "cancelled"] }
+                  }
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "variant",
+                    "id",
+                    "runId",
+                    "sequence",
+                    "text",
+                    "options",
+                    "revision",
+                    "openedAt",
+                    "waitUntil",
+                    "state"
+                  ],
+                  "properties": {
+                    "variant": { "const": "question" },
+                    "id": { "$ref": "#/components/schemas/Id_v1" },
+                    "runId": { "$ref": "#/components/schemas/RunId_v1" },
+                    "sequence": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+                    "text": { "type": "string", "minLength": 1, "maxLength": 65536 },
+                    "options": {
+                      "type": "array",
+                      "minItems": 2,
+                      "maxItems": 6,
+                      "uniqueItems": true,
+                      "items": { "type": "string", "minLength": 1, "maxLength": 4096 }
+                    },
+                    "revision": { "$ref": "#/components/schemas/Id_v1" },
+                    "openedAt": { "$ref": "#/components/schemas/Instant_v1" },
+                    "waitUntil": { "$ref": "#/components/schemas/Instant_v1" },
+                    "state": { "type": "string", "enum": ["open", "answered", "cancelled"] },
+                    "answerId": { "$ref": "#/components/schemas/Id_v1" }
+                  }
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["variant", "id", "runId", "sequence", "askId", "optionId", "state"],
+                  "properties": {
+                    "variant": { "const": "answer" },
+                    "id": { "$ref": "#/components/schemas/Id_v1" },
+                    "runId": { "$ref": "#/components/schemas/RunId_v1" },
+                    "sequence": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+                    "askId": { "$ref": "#/components/schemas/Id_v1" },
+                    "optionId": { "type": "string", "pattern": "^o[1-6]$" },
+                    "state": { "type": "string", "enum": ["pending", "received", "cancelled"] }
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
       "WriterTalk_v1": {
         "title": "WriterTalk",
         "$comment": "lifecycle: draft.",
@@ -9856,6 +10055,7 @@
           "GetWorkReason",
           "GetWorkReview",
           "GetWorkStatus",
+          "GetWriterConversation",
           "GetWriterTalk",
           "HumanReport",
           "IssueApprovalChallenge",
