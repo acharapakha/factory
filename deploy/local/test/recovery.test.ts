@@ -1,7 +1,7 @@
 // The start after an outage: the real launcher in a disposable checkout, with small programs in place of the real ones.
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import {
   chmodSync,
@@ -25,6 +25,7 @@ import { type TestContext, test } from "node:test";
 import { setTimeout as pause } from "node:timers/promises";
 import { detection } from "../../../apps/api/src/bindings/incident-case.ts";
 import { parseHostSettings, parseRunnerConfig } from "../../../apps/runner/src/bindings/runner.ts";
+import { installBoard } from "../board.ts";
 import { places, writePrivate } from "../factory.ts";
 
 const repository = realpathSync(join(import.meta.dirname, "../../.."));
@@ -53,6 +54,7 @@ function recoveryHome(t: TestContext) {
   const putJson = (name: string, value: unknown) => put(name, JSON.stringify(value));
   for (const name of [
     "factory.ts",
+    "board.ts",
     "recovery.ts",
     "supervisor.ts",
     "maintenance.ts",
@@ -1409,6 +1411,53 @@ test("incompatible approval switches stop the start before setup", (t) => {
     assert.match(stderr, field === "approvalCode" ? /same approvalCode/ : /passthrough: false/);
     assert.doesNotMatch(stdout, /Starting project setup/);
   }
+});
+
+// The checkout still has a board of its own. Only an absent installation may fall back to it.
+test("a missing board leaves the API and workers running without a board login or address", async (t) => {
+  const { root, start, run } = recoveryHome(t);
+  renameSync(join(root, "apps/web"), join(root, "away"));
+  const { text, calls } = await start("up");
+  assert.match(text, /Starting API.*Starting worker.*Starting runner/s);
+  assert.match(text, /No board is installed.*pnpm factory:board install/);
+  assert.doesNotMatch(text, /Starting board|Board: http/);
+  assert.equal(calls.match(/login create/g)?.length, 1);
+  assert.match(run("board").stderr, /No board is installed/);
+});
+
+test("an incompatible board is skipped even when the checkout has a board", async (t) => {
+  const { root, env, start, put, putJson, run } = recoveryHome(t);
+  Object.assign(env, { FACTORY_BOARD_APP: join(root, "built") });
+  put("built/main.js", 'console.log("unexpected board")');
+  const manifest = { client: "web", version: "2.0.0", program: "main.js", start: 1, contract: "1.99.0" };
+  putJson("built/factory-client.json", manifest);
+  const { text, calls } = await start("up");
+  assert.match(text, /Board 2\.0\.0 .*contract 1\.99\.0.*contract 1\.\d+\.\d+.*pnpm factory:board install/);
+  assert.doesNotMatch(text, /Starting board|Board: http/);
+  assert.equal(calls.match(/login create/g)?.length, 1);
+  putJson("built/factory-client.json", { ...manifest, contract: "1.0.0", start: 2 });
+  assert.match(run("board").stderr, /start 2.*start 1/);
+  put("built/factory-client.json", "{");
+  assert.match(run("board").stderr, /cannot check the board/);
+});
+
+test("the installed board gets the settings, prints codes and takes precedence over the checkout", async (t) => {
+  const { at, run, start, env } = recoveryHome(t);
+  const app = join(repository, "scripts/stand-in-board");
+  const release = execFileSync("tar", ["--format=ustar", "-czf", "-", "-C", app, "main.js", "factory-client.json"]);
+  const digest = `sha256:${createHash("sha256").update(release).digest("hex")}`;
+  const asset = { name: "factory-web-1.0.0.tgz", digest };
+  t.mock.method(globalThis, "fetch", async (url: string) =>
+    url.endsWith("/latest") ? Response.json({ tag_name: "v1.0.0", assets: [asset] }) : new Response(release),
+  );
+  await installBoard(at.home);
+  const { text } = await start("up");
+  assert.match(text, /Board ready: http:\/\/factory.localhost:29563/);
+  assert.match(run("board").stdout, /Stand-in code for port 29563/);
+  writeFileSync(join(at.home, "clients/web/1.0.0/main.js"), 'console.log("unexpected board")');
+  assert.match(run("board").stderr, /cannot check the installed board/);
+  Object.assign(env, { FACTORY_BOARD_APP: app });
+  assert.match(run("board").stdout, /Stand-in code for port 29563/);
 });
 
 test("a single project keeps its runner settings and messages with a fresh boot on resume", async (t) => {

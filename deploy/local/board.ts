@@ -1,0 +1,243 @@
+import { createHash } from "node:crypto";
+import {
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { gunzipSync } from "node:zlib";
+import type { Program } from "./supervisor.ts";
+
+const repository = join(import.meta.dirname, "../..");
+const install = "pnpm factory:board install";
+const maxBytes = 128 * 1024 * 1024;
+const stat = (path: string) => lstatSync(path, { throwIfNoEntry: false });
+const sha256 = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
+
+class BoardProblem extends Error {}
+
+function version(value: unknown): string {
+  if (typeof value !== "string" || !/^(0|[1-9]\d{0,8})(\.(0|[1-9]\d{0,8})){2}$/.test(value))
+    throw new Error("Expected a version such as 1.0.0.");
+  return value;
+}
+
+function read(path: string, limit = maxBytes) {
+  const info = lstatSync(path);
+  if (!info.isFile() || info.nlink !== 1 || info.size > limit) throw new Error("Expected a regular board file.");
+  return readFileSync(path);
+}
+
+function check(folder: string, expected?: string) {
+  if (!lstatSync(folder).isDirectory()) throw new Error("Expected a board folder.");
+  const manifest = JSON.parse(read(join(folder, "factory-client.json"), 4096).toString());
+  const board = version(manifest.version);
+  if (manifest.client !== "web" || manifest.program !== "main.js" || (expected && board !== expected))
+    throw new Error("The board does not match its release.");
+  const file = join(repository, "packages/contracts/client-release.json");
+  // Checkouts before the first separate client release support the initial contract.
+  const offered = stat(file) ? version(JSON.parse(read(file, 64 * 1024).toString()).version) : "1.0.0";
+  const needed = version(manifest.contract);
+  if (!Number.isSafeInteger(manifest.start)) throw new Error("Invalid board start version.");
+  const problem =
+    manifest.start !== 1
+      ? `start ${manifest.start} and this factory supports start 1`
+      : needed.split(".")[0] !== offered.split(".")[0] || needed.localeCompare(offered, "en", { numeric: true }) > 0
+        ? `contract ${needed} and this factory has contract ${offered}`
+        : undefined;
+  if (problem) throw new BoardProblem(`Board ${board} needs ${problem}, so run ${install} with an earlier version.`);
+  const program = join(folder, "main.js");
+  if (!read(program).length) throw new Error("The board program is empty.");
+  return program;
+}
+
+/** Record the contents of the checked release. Never reuse a version folder just because its name matches. */
+function contents(folder: string) {
+  const entries: [string, string][] = [];
+  let remaining = maxBytes;
+  function visit(path: string) {
+    for (const name of readdirSync(join(folder, path)).sort()) {
+      const relative = join(path, name);
+      if (relative === ".checked") continue;
+      const file = join(folder, relative);
+      const info = lstatSync(file);
+      if (info.isDirectory()) visit(relative);
+      else {
+        remaining -= info.size;
+        if (remaining < 0) throw new Error("The board is too large.");
+        entries.push([relative, sha256(read(file))]);
+      }
+    }
+  }
+  visit("");
+  return sha256(Buffer.from(JSON.stringify(entries)));
+}
+
+function location(home: string, create = false) {
+  const clients = join(home, "clients");
+  const web = join(clients, "web");
+  for (const folder of [clients, web]) {
+    if (create && !stat(folder)) mkdirSync(folder, { mode: 0o700 });
+    const info = stat(folder);
+    if (info && (!info.isDirectory() || info.uid !== process.getuid?.() || info.mode & 0o022))
+      throw new Error("The board needs a private folder.");
+  }
+  return web;
+}
+
+export type Board = { program: string } | { problem: string };
+
+/** Pin the actual version for this whole start, including restarts by the supervisor. */
+export function findBoard(home: string, { FACTORY_BOARD_APP }: NodeJS.ProcessEnv): Board {
+  try {
+    if (FACTORY_BOARD_APP) return { program: check(resolve(FACTORY_BOARD_APP)) };
+    const web = location(home);
+    const current = join(web, "current");
+    if (!stat(current)) {
+      const program = join(repository, "apps/web/src/main.ts");
+      if (stat(program)?.isFile() && read(program).length) return { program };
+      return { problem: `No board is installed, so run ${install} to get one.` };
+    }
+    const selected = version(readlinkSync(current));
+    const folder = join(web, selected);
+    const program = check(folder, selected);
+    if (read(join(folder, ".checked"), 64).toString() !== contents(folder)) throw new Error("The board changed.");
+    return { program };
+  } catch (error) {
+    if (error instanceof BoardProblem) return { problem: error.message };
+    return {
+      problem: FACTORY_BOARD_APP
+        ? "The factory cannot check the board in FACTORY_BOARD_APP, so check that folder."
+        : `The factory cannot check the installed board, so run ${install}.`,
+    };
+  }
+}
+
+export async function boardLogin(home: string, env: NodeJS.ProcessEnv, login: (...args: string[]) => Promise<string>) {
+  const board = findBoard(home, env);
+  if ("problem" in board) return { board, boardToken: "" };
+  try {
+    return { board, boardToken: await login("create", "factory-board", "--channel", "web") };
+  } catch {
+    return { board: { problem: "The factory could not make a board login, so the board is off." }, boardToken: "" };
+  }
+}
+
+export function boardStatus(board: Board, port: number, off: readonly string[]) {
+  if ("problem" in board) return board.problem;
+  if (off.includes("board")) return "The board is off, for the reason above.";
+  return `Board: http://factory.localhost:${port}. A new browser needs a code. Get one with: pnpm factory:board`;
+}
+
+export function boardProgram(board: Board, env: Program["env"], port: number): Program[] {
+  if ("problem" in board) return [];
+  return [
+    {
+      name: "board",
+      command: [process.execPath, board.program],
+      cwd: repository,
+      env,
+      ready: /^Board ready: /,
+      aside: `To get it back, stop the factory and start it again. If another program uses port ${port}, stop that first, and enter no code at the board's address until then.`,
+    },
+  ];
+}
+
+/** A gzip-compressed tar of ordinary files and directories. Never interpret links, extensions or file modes. */
+function unpack(archive: Buffer, folder: string) {
+  const tar = gunzipSync(archive, { maxOutputLength: maxBytes });
+  const invalid = new Error("The board archive is incomplete or unsafe.");
+  for (let at = 0; at + 512 <= tar.length; ) {
+    const header = tar.subarray(at, at + 512);
+    if (header.every((byte) => byte === 0)) {
+      if (tar.length - at < 1024 || !tar.subarray(at).every((byte) => byte === 0)) throw invalid;
+      return;
+    }
+    const field = (start: number, length: number) =>
+      header.toString("latin1", start, start + length).split("\0")[0] ?? "";
+    const octal = (start: number, length: number) => {
+      const value = field(start, length).trim();
+      if (!/^[0-7]+$/.test(value)) throw invalid;
+      return Number.parseInt(value, 8);
+    };
+    const sum = header.reduce((total, byte, i) => total + (i >= 148 && i < 156 ? 32 : byte), 0);
+    if (sum !== octal(148, 8)) throw invalid;
+    const size = octal(124, 12);
+    const type = field(156, 1);
+    const prefix = field(345, 155);
+    const path = (prefix ? `${prefix}/` : "") + field(0, 100);
+    const name = path.replace(/^\.\//, "").replace(/\/$/, "");
+    const directory = type === "5" && size === 0;
+    if (!directory && type !== "0" && type !== "") throw invalid;
+    at += 512;
+    if (directory && path === "./") continue;
+    if (at + size > tar.length || !name.split("/").every((part) => /^[\w-][\w.-]*$/.test(part))) throw invalid;
+    const file = join(folder, name);
+    mkdirSync(directory ? file : dirname(file), { recursive: true, mode: 0o700 });
+    if (!directory) writeFileSync(file, tar.subarray(at, at + size), { flag: "wx", mode: 0o600 });
+    at += Math.ceil(size / 512) * 512;
+  }
+  throw invalid;
+}
+
+async function download(requested?: string) {
+  const repo = "acharapakha/factory-web";
+  const release = requested === undefined ? "latest" : `tags/v${version(requested)}`;
+  const get = async (url: string) => {
+    const response = await fetch(url, { signal: AbortSignal.timeout(60_000) });
+    if (!response.ok) throw new Error(`The board download failed (HTTP ${response.status}).`);
+    return response;
+  };
+  const response = await get(`https://api.github.com/repos/${repo}/releases/${release}`);
+  const data = (await response.json()) as { tag_name: string; assets: { name: string; digest: string }[] };
+  const tag = version(data.tag_name.slice(1));
+  if (data.tag_name !== `v${tag}` || (requested && requested !== tag)) throw new Error("Unexpected board release.");
+  const name = `factory-web-${tag}.tgz`;
+  const asset = data.assets.find((entry) => entry.name === name);
+  if (!asset || !/^sha256:[a-f0-9]{64}$/.test(asset.digest)) throw new Error("GitHub has no checksum for the board.");
+  const file = await get(`https://github.com/${repo}/releases/download/v${tag}/${name}`);
+  if (!file.body) throw new Error("The board download is empty.");
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for await (const chunk of file.body) {
+    size += chunk.length;
+    if (size > maxBytes) throw new Error("The board download is too large.");
+    chunks.push(chunk);
+  }
+  const archive = Buffer.concat(chunks);
+  if (`sha256:${sha256(archive)}` !== asset.digest) throw new Error("The board download failed its checksum.");
+  return { tag, archive };
+}
+
+export async function installBoard(home: string, requested?: string) {
+  const { tag, archive } = await download(requested);
+  const web = location(home, true);
+  const work = mkdtempSync(join(web, ".install-"));
+  try {
+    const folder = join(work, tag);
+    mkdirSync(folder, { mode: 0o700 });
+    unpack(archive, folder);
+    check(folder, tag);
+    const digest = contents(folder);
+    writeFileSync(join(folder, ".checked"), digest, { flag: "wx", mode: 0o600 });
+    const target = join(web, tag);
+    if (stat(target)) {
+      check(target, tag);
+      if (contents(target) !== digest || read(join(target, ".checked"), 64).toString() !== digest)
+        throw new Error(`The existing board ${tag} differs from the release.`);
+    } else renameSync(folder, target);
+    const link = join(work, "current");
+    symlinkSync(tag, link);
+    renameSync(link, join(web, "current"));
+    return `Board ${tag} is installed for the next start.`;
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+}
