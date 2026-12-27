@@ -186,7 +186,7 @@ test("investigate retries a brief read and quotes the chosen direction with both
     ]);
   await visit();
   const answer = await submitDirection(
-    await s.openAsClient(),
+    (await openOwner(s)).context,
     {
       commandId: "choose",
       operationName: "SubmitDirection",

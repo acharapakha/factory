@@ -17,9 +17,11 @@ import { basename, dirname, join } from "node:path";
 import {
   type Digest,
   formats,
+  type InstanceProjects,
   type ProjectId,
+  type ProjectRequestProblemCode,
+  validateContract,
   validateDigest,
-  validateGitBranchName,
   validateId,
   validateInstant,
   validateProjectId,
@@ -38,32 +40,16 @@ export type ProjectRequestFound = {
   team: Team;
   profile: string;
   model: string;
+  effort: string;
   workType: string;
   allowedHosts: readonly [];
   skippedPaths: readonly string[];
 };
 
 const states = ["checking", "setting_up", "starting", "ready", "down", "refused"] as const;
-const problemCodes = [
-  "repository_not_found",
-  "repository_empty",
-  "no_push_access",
-  "github_login",
-  "linear_login",
-  "team_not_found",
-  "team_ambiguous",
-  "team_in_use",
-  "repository_in_use",
-  "name_in_use",
-  "too_many_projects",
-  "passthrough_on",
-  "project_files_invalid",
-  "factory_outdated",
-  "setup_failed",
-] as const;
 export type ProjectRequestProblem = {
-  step: string;
-  code: (typeof problemCodes)[number];
+  step: NonNullable<InstanceProjects["projects"][number]["problem"]>["step"];
+  code: ProjectRequestProblemCode;
   subject?: string;
   matches?: readonly Team[];
 };
@@ -79,7 +65,25 @@ export type ProjectRequestState = {
 
 export type ProjectRequestHold = { kind: "update" | "backup"; since: string; projects?: readonly ProjectId[] };
 
+export type ProjectAdditions =
+  | { open: true }
+  | { open: false; because: "maintenance"; busy?: boolean; holdSince?: string }
+  | { open: false; because: "restart_needed"; busy?: boolean };
+
+export function isProjectAdditions(value: unknown): value is ProjectAdditions {
+  if (fields(value, ["open"]) && value.open === true) return true;
+  return (
+    fields(value, ["open", "because"], ["busy", "holdSince"]) &&
+    value.open === false &&
+    (!("busy" in value) || typeof value.busy === "boolean") &&
+    (value.because === "maintenance"
+      ? !("holdSince" in value) || typeof value.holdSince === "string"
+      : value.because === "restart_needed" && !("holdSince" in value))
+  );
+}
+
 const requestLimit = 4096;
+export const stateLimit = 64 * 1024;
 const keyPattern = /^[0-9a-f]{64}$/;
 const repositoryPattern =
   /^(?:https:\/\/github\.com\/)?[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}\/([A-Za-z0-9_.-]{1,100})$/;
@@ -110,6 +114,7 @@ export function requestPaths(folder: string, key: string) {
     request: join(folder, `${key}.request.json`),
     state: join(folder, `${key}.state.json`),
     draft: join(folder, `${key}.draft.yaml`),
+    found: join(folder, `${key}.found.json`),
   };
 }
 
@@ -148,52 +153,22 @@ function isRequest(value: unknown): value is ProjectRequest {
   );
 }
 
-function isTeam(value: unknown): value is Team {
-  return (
-    fields(value, ["key", "name"]) &&
-    typeof value.key === "string" &&
-    /^[A-Za-z0-9_-]{1,64}$/.test(value.key) &&
-    teamName(value.name)
-  );
+/** Whether the contract lets a client see this. One bad row would make it refuse the whole list. */
+function listed(row: Readonly<Record<string, unknown>>): boolean {
+  const request = { name: "name", repository: "owner/repository", linearTeam: "team" };
+  return validateContract("urn:factory:projects:InstanceProjects:1", {
+    acceptsProjects: true,
+    projects: [{ ...request, ...row }],
+  }).ok;
 }
 
 export function isProjectRequestFound(value: unknown): value is ProjectRequestFound {
-  return (
-    fields(value, [
-      "repository",
-      "account",
-      "baseBranch",
-      "team",
-      "profile",
-      "model",
-      "workType",
-      "allowedHosts",
-      "skippedPaths",
-    ]) &&
-    repositoryName(value.repository) !== undefined &&
-    typeof value.account === "string" &&
-    /^[A-Za-z0-9][A-Za-z0-9_-]{0,38}$/.test(value.account) &&
-    validateGitBranchName(value.baseBranch) &&
-    isTeam(value.team) &&
-    validateId(value.profile) &&
-    validateId(value.model) &&
-    validateId(value.workType) &&
-    Array.isArray(value.allowedHosts) &&
-    value.allowedHosts.length === 0 &&
-    Array.isArray(value.skippedPaths) &&
-    value.skippedPaths.every(printable)
-  );
+  return value !== undefined && listed({ state: "checking", found: value });
 }
 
+/** Whether this may be the reason of a refusal. */
 export function isProjectRequestProblem(value: unknown): value is ProjectRequestProblem {
-  return (
-    fields(value, ["step", "code"], ["subject", "matches"]) &&
-    typeof value.step === "string" &&
-    /^[a-z][a-z0-9_]{0,63}$/.test(value.step) &&
-    problemCodes.some((code) => code === value.code) &&
-    (!("subject" in value) || validateId(value.subject)) &&
-    (!("matches" in value) || (Array.isArray(value.matches) && value.matches.every(isTeam)))
-  );
+  return value !== undefined && listed({ state: "refused", problem: value });
 }
 
 function isState(value: unknown): value is ProjectRequestState {
@@ -201,12 +176,9 @@ function isState(value: unknown): value is ProjectRequestState {
     fields(value, ["state", "projectId", "since"], ["draftDigest", "found", "problem"]) &&
     states.some((state) => state === value.state) &&
     uuid(value.projectId) &&
-    validateInstant(value.since) &&
     (!("draftDigest" in value) || validateDigest(value.draftDigest)) &&
     (value.state === "checking" || value.state === "refused" || "draftDigest" in value) &&
-    (!("found" in value) || isProjectRequestFound(value.found)) &&
-    (!("problem" in value) || isProjectRequestProblem(value.problem)) &&
-    (value.state !== "refused" || "problem" in value)
+    listed(Object.fromEntries(Object.entries(value).filter(([field]) => field !== "draftDigest")))
   );
 }
 
@@ -226,7 +198,7 @@ function errorCode(error: unknown, code: string): boolean {
   return error instanceof Error && "code" in error && error.code === code;
 }
 
-function privateFolder(folder: string): void {
+export function privateFolder(folder: string): void {
   const stat = lstatSync(folder);
   if (
     !stat.isDirectory() ||
@@ -316,9 +288,14 @@ export function readRequest(file: string): ProjectRequest | undefined {
   return request;
 }
 
+export function encodeState(state: ProjectRequestState): string | undefined {
+  const text = JSON.stringify(state);
+  return Buffer.byteLength(text) <= stateLimit && isState(JSON.parse(text)) ? text : undefined;
+}
+
 export function readState(file: string): ProjectRequestState | undefined {
   if (!/^[0-9a-f]{64}\.state\.json$/.test(basename(file))) throw new Error("Invalid project request state file name.");
-  return readRecord(file, isState, 64 * 1024);
+  return readRecord(file, isState, stateLimit);
 }
 
 export function readHold(file: string): ProjectRequestHold | undefined {
