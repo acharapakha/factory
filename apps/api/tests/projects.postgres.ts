@@ -789,7 +789,7 @@ async function pauseStart(t: TestContext, caller: ClientPrincipal, projectId: Pr
         const own = { teamId, state: { ...state, teamId }, authorship: { ...authorship, connectorInstanceId } };
         return { ok: true, value: { ...value, ...own } };
       },
-    }));
+    }), db, process.env);
     const submit = new Map(intakeBindings({ db, servingBuild: "test", source })).get("SubmitIntake");
     const start = (commandId) =>
       submit(

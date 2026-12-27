@@ -609,3 +609,60 @@ describe("the real process", () => {
     });
   });
 });
+
+// Why: the count, the first page and a preview can all be waiting when the program reports a limit.
+test("a refusal stops the other queue calls and the preview until the reported reset", async () => {
+  const { fake, source, issue } = open();
+  fake.fault = "rate_limited";
+  const preview = () => source.getIssue({ kind: "id", id: issue.id });
+  const limited = (retryAfterMs: number) => ({ ok: false, error: { kind: "rate_limited", retryAfterMs } });
+  assert.deepEqual(await Promise.all([source.listQueue(), preview()]), [limited(60_000), limited(60_000)]);
+  fake.fault = null;
+  fake.clock += 59_999;
+  assert.deepEqual(await preview(), limited(1));
+  assert.equal(fake.commands.length, 1);
+  fake.clock++;
+  assert.equal(value(await preview()).id, issue.id);
+});
+
+// Why: a missing, stale or implausible reset must neither allow an immediate retry nor stop the tracker forever.
+test("a rejection without a usable reset or a bare 429 pauses calls briefly", async () => {
+  const rejected = (resetsAt?: number) => ({
+    type: "rate_limit_event",
+    rate_limit_info: { status: "rejected", resetsAt },
+  });
+  for (const event of [rejected(), rejected(1), rejected(1e20), { type: "result", api_error_status: 429 }]) {
+    const { fake, source } = open();
+    fake.tamper = () => ({ reply: { code: 1, stdout: JSON.stringify(event) } });
+    const read = () => source.listWorkflowStates(TEAM);
+    assert.deepEqual(await read(), { ok: false, error: { kind: "rate_limited", retryAfterMs: 30_000 } });
+    fake.tamper = () => ({});
+    fake.clock += 29_999;
+    assert.equal(errorKind(await read()), "rate_limited");
+    assert.equal(fake.commands.length, 1);
+    fake.clock++;
+    value(await read());
+  }
+});
+
+// Why: disposing a reader must not let a waiting call start a new program as the running one ends.
+test("dispose waits for the active program and closes the queue", async () => {
+  const fake = new FakeLinear();
+  const started = Promise.withResolvers<void>();
+  let calls = 0;
+  const source = linearAgentWorkSource(
+    agentOptions(fake, {
+      async run({ signal }) {
+        calls++;
+        started.resolve();
+        if (!signal.aborted) await once(signal, "abort");
+        return { code: null, stdout: "", stopped: "aborted" };
+      },
+    }),
+  );
+  const pending = source.listQueue();
+  await started.promise;
+  await source.dispose();
+  assert.equal(errorKind(await pending), "unavailable");
+  assert.equal(calls, 1);
+});

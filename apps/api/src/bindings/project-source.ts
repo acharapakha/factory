@@ -1,11 +1,13 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { linearAgentWorkSource } from "@acharapakha/factory-connectors/linear-agent";
+import { linearAgentCalls, linearAgentWorkSource } from "@acharapakha/factory-connectors/linear-agent";
 import { loadPacks } from "@acharapakha/factory-platform/packs";
-import { type ProjectContext, readProjectSetup } from "@acharapakha/factory-platform-db";
+import * as storage from "@acharapakha/factory-platform-db";
 import type { WorkSource } from "@acharapakha/factory-ports/work-source";
-import { StartError } from "./database.ts";
+import type { Repositories } from "./commands.ts";
+import { gateway, StartError } from "./database.ts";
 import type { IntakeSource } from "./intake.ts";
+import { type TrackerStorage, trackerQuota } from "./tracker-quota.ts";
 
 /** The owner's workspace: `linear:agent:<organization ID>:<name in Linear's addresses>`. */
 const LINEAR = /^linear:agent:([A-Za-z0-9_-]{1,64}):([A-Za-z0-9_-]{1,64})$/;
@@ -17,7 +19,7 @@ export interface Tracker {
 /** Reads a project's tickets and says whether its login can. */
 export type TicketReader = IntakeSource["reader"] & Pick<WorkSource, "health" | "listQueue">;
 /** The reader of a project's tickets, or undefined when nothing on this machine can read them. */
-export type OpenTracker = (tracker: Tracker) => TicketReader | undefined;
+export type OpenTracker = (tracker: Tracker, calls?: ReturnType<typeof linearAgentCalls>) => TicketReader | undefined;
 /** Whether this names an organization of Linear in the form that the reader needs. */
 export const namesLinear = (connectorInstanceId: string) => LINEAR.test(connectorInstanceId);
 
@@ -39,7 +41,7 @@ export function linearTracker(env: NodeJS.ProcessEnv): OpenTracker {
   const { name: plugin } = JSON.parse(readFileSync(join(pluginDir, ".claude-plugin/plugin.json"), "utf8"));
   if (!server || typeof plugin !== "string")
     throw new StartError("FACTORY_LINEAR_PLUGIN must be the folder of a Claude plugin with Linear's server");
-  return ({ connectorInstanceId, allowedTeamIds }) => {
+  return ({ connectorInstanceId, allowedTeamIds }, calls) => {
     const [, id, slug] = LINEAR.exec(connectorInstanceId) ?? [];
     if (!id || !slug) return undefined;
     const agent = { executable, pluginDir, plugin, server };
@@ -48,16 +50,25 @@ export function linearTracker(env: NodeJS.ProcessEnv): OpenTracker {
       organization: { id, slug },
       allowedTeamIds,
       agent,
+      ...(calls && { calls }),
     });
   };
 }
 
 /** Finds what a start needs to know of its project in what the setup stored. */
-export async function projectSource(tracker: OpenTracker) {
+export async function projectSource(
+  tracker: OpenTracker,
+  db: Repositories,
+  env: NodeJS.ProcessEnv,
+  store: TrackerStorage = storage,
+) {
   const { workTypes, shippedPacks } = await loadPacks();
-  const readers = new Map<string, { digest: string; reader: TicketReader }>();
-  return async (context: ProjectContext): Promise<(IntakeSource & { reader: TicketReader }) | undefined> => {
-    const stored = await readProjectSetup(context);
+  const readers = new Map<
+    string,
+    { digest: string; reader: TicketReader; calls: ReturnType<typeof linearAgentCalls> }
+  >();
+  return async (context: storage.ProjectContext): Promise<(IntakeSource & { reader: TicketReader }) | undefined> => {
+    const stored = await store.readProjectSetup(context);
     if (!stored?.snapshot) return undefined;
     const { values } = stored.snapshot;
     const bindings = values["project.bindings.{role}"];
@@ -65,12 +76,23 @@ export async function projectSource(tracker: OpenTracker) {
     const connector = configuration.connectors.find(({ port }) => port === "work-source");
     if (!connector) return undefined;
     const { connectorInstanceId } = connector;
-    // One reader for each project, because it waits for its own processes. Another file can allow other teams.
+    // A changed file may allow other teams. Both readers still share the same login and queue.
     const { digest } = stored;
-    const known = readers.get(context.projectId);
-    const reader = known?.digest === digest ? known.reader : tracker({ connectorInstanceId, allowedTeamIds });
+    const { projectId } = context;
+    const known = readers.get(projectId);
+    // The cached reader outlives the caller who first asked for tickets.
+    const calls =
+      known?.calls ??
+      linearAgentCalls(
+        trackerQuota(store, async () => {
+          const scope = await db.resolveScope(gateway(env), projectId);
+          if (!scope.ok) throw new Error("Cannot open the tracker account");
+          return scope.value;
+        }),
+      );
+    const reader = known?.digest === digest ? known.reader : tracker({ connectorInstanceId, allowedTeamIds }, calls);
     if (!reader) return undefined;
-    readers.set(context.projectId, { digest, reader });
+    readers.set(projectId, { digest, reader, calls });
     return {
       reader,
       workTypes,
