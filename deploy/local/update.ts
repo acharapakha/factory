@@ -191,7 +191,11 @@ async function main(env: NodeJS.ProcessEnv) {
     owner = { baseUrl: `http://127.0.0.1:${addresses(env).api}`, token: env.FACTORY_TOKEN ?? "" };
     const { authorizedChoices } = await createClient(owner).getCapabilities(call);
     if (authorizedChoices.length !== projects.length || !authorizedChoices.every((id) => projects.includes(id)))
-      throw new Refused("The owner's visible projects differ from FACTORY_PROJECTS or the project files.");
+      throw new Refused(
+        `This login sees these projects in the running factory: ${authorizedChoices.join(", ") || "none"}. ` +
+          `Expected were: ${projects.join(", ")}. If only an archived or suspended project is missing, run this again ` +
+          `with FACTORY_PROJECTS=${authorizedChoices.join(",")}. Otherwise use the login of an owner who sees all.`,
+      );
     if (action === "abort") {
       requireClear(home);
       await reopen(owner, projects);

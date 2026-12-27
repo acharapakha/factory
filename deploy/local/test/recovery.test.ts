@@ -691,8 +691,9 @@ test("recovery distinguishes an unresolved continuation from an unknown workflow
   }
 });
 
-async function managedHome(t: TestContext) {
+async function managedHome(t: TestContext, prepare?: (home: ReturnType<typeof recoveryHome>) => void) {
   const home = recoveryHome(t);
+  prepare?.(home);
   const { at, start, local, put, putJson, compose, volumes, containers } = home;
   await start("up");
   put("mounted", "");
@@ -751,6 +752,59 @@ test("an interrupted switch or a missing or open incident register blocks manage
   blocked(/incident register/);
   rmSync(register);
   blocked(/register.json/);
+});
+
+// Why: an installation may have no project.yaml at all. Its update and incident tools must still know its projects.
+test("the update and incident tools work with only named project files", async (t) => {
+  const { at, root, env, start, local, put, putJson, containers, projectFile } = await managedHome(t, (home) => {
+    rmSync(join(home.at.home, "project.yaml"));
+    home.projectFile(2);
+    home.putJson("inventory", home.snapshot({ projectId: id(2) }));
+  });
+  await start("up");
+  const stopped = local("update", "stopped", "echo", "copied");
+  assert.equal(stopped.status, 0, stopped.stderr);
+  assert.match(stopped.stdout, /copied/);
+
+  // The running factory leaves out an archived project whose file is still there.
+  projectFile(3);
+  const server = createServer((_, response) => {
+    response.setHeader("content-type", "application/json");
+    response.end(
+      JSON.stringify({ versions: { bootstrap: 1, families: [] }, authorizedChoices: [id(2)], operations: [] }),
+    );
+  });
+  t.after(() => server.close());
+  await once(server.listen(0, "127.0.0.1"), "listening");
+  const address = server.address();
+  assert.ok(address && typeof address === "object");
+  const abort = spawn(process.execPath, ["deploy/local/update.ts", "abort"], {
+    cwd: root,
+    env: { ...env, FACTORY_PORT: String(address.port), FACTORY_TOKEN: "owner" },
+    timeout: 10_000,
+  });
+  let said = "";
+  abort.stderr.on("data", (chunk) => {
+    said += chunk;
+  });
+  assert.deepEqual(await once(abort, "close"), [1, null]);
+  assert.ok(
+    said.includes(`archived or suspended project is missing, run this again with FACTORY_PROJECTS=${id(2)}.`),
+    said,
+  );
+  rmSync(join(at.home, "projects/repo3.yaml"));
+
+  const detected = randomUUID();
+  const stop = local("incident", "stop", id(2), detected, "empty");
+  assert.equal(stop.status, 0, stop.stderr);
+  Object.assign(env, { FACTORY_TOKEN: "synthetic" });
+  putJson(
+    "containers",
+    containers.filter((c) => c.Id === "db"),
+  );
+  put("apps/api/src/main.ts", 'if (process.env.FACTORY_APPROVAL_CODE !== "false") process.exit(1);');
+  const cleared = local("incident", "false-positive", detected);
+  assert.equal(cleared.status, 0, cleared.stderr);
 });
 
 // A command that starts a competing launcher must still own the same lock as the final inspection.
