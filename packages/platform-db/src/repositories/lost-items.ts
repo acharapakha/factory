@@ -1,8 +1,10 @@
 // The end of an item whose workflow is gone. Its workflow normally stores it, and nobody else can.
 import {
   type CommandReceipt,
+  type Fence,
   type ItemState,
   type Labels,
+  type LogicalTurn,
   type RunId,
   type TransitionRecordRequest,
   validateId,
@@ -17,7 +19,7 @@ import { ofItem } from "../statements/human-steps.ts";
 import { activeTurns, pendingShipment, releaseStageTurn, item as storedItem } from "../statements/items.ts";
 import * as sql from "../statements/lost-items.ts";
 import * as runs from "../statements/runs.ts";
-import type { Tx } from "../transaction.ts";
+import { TransactionError, type Tx } from "../transaction.ts";
 import { publishEntries, repository } from "./activity.ts";
 import { saveApproval } from "./approvals.ts";
 import { labelCursor } from "./evidence.ts";
@@ -42,11 +44,32 @@ export type WorkflowPresence =
   | { readonly state: "closed" | "incomplete"; readonly runs: readonly string[] };
 type Inspect = (target: WorkflowTarget) => Promise<WorkflowPresence>;
 
+type Reservation = ReturnType<typeof sql.reserved.decode>;
+export type CanAbandon = (turn: LogicalTurn, lineage: readonly Fence[]) => Promise<boolean>;
+
+export interface TurnReports {
+  reported: Set<string>;
+  report(line: string): void;
+}
+
+interface TurnCheck {
+  signal: AbortSignal;
+  canAbandon: CanAbandon | undefined;
+  reports: TurnReports | undefined;
+}
+
+function reportOnce(reports: TurnReports, line: string) {
+  if (reports.reported.has(line)) return;
+  reports.reported.add(line);
+  reports.report(line);
+}
+
 interface LostItem {
   readonly itemId: string;
   readonly status: ItemState;
   readonly revision: number;
   readonly unproven: boolean;
+  readonly abandon: readonly Reservation[];
   /** Runs to stop, in the order of their IDs. */
   readonly runs: readonly RunId[];
   readonly inspected: readonly RunId[];
@@ -73,6 +96,7 @@ export async function confirmLost(
   itemId: string,
   acceptMissing: boolean,
   inspect: Inspect,
+  check: TurnCheck,
 ): Promise<LostItem | "uncertain" | "not_lost" | typeof WORKFLOW_MISSING> {
   const { run } = repository(ctx);
   const item = await run(async (tx) => {
@@ -82,8 +106,33 @@ export async function confirmLost(
     return (await tx.query(activeTurns)).find((turn) => turn.itemId === itemId);
   });
   if (!item) return "not_lost";
-  const result = await confirmClosed(ctx, { itemId, ...item }, acceptMissing, inspect);
+  const result = await confirmClosed(ctx, { itemId, ...item }, acceptMissing, inspect, check);
   return over(item) && !acceptMissing && typeof result === "object" ? "not_lost" : result;
+}
+
+/** Only a stop or a lost database ends the sweep. What the database refuses for one item must not hold up the others. */
+function rethrowInterruption(error: unknown, signal: AbortSignal) {
+  signal.throwIfAborted();
+  const lost = error instanceof TransactionError && error.code === "unavailable";
+  if (lost || (error instanceof Error && error.name === "AbortError")) throw error;
+}
+
+async function canRecover(candidate: Reservation, { canAbandon, signal, reports }: TurnCheck) {
+  if (!canAbandon) return false;
+  if (!candidate.sealed) {
+    try {
+      if (await canAbandon(candidate.turn, candidate.lineage)) return true;
+    } catch (error) {
+      // An unreadable journal blocks this reservation alone.
+      rethrowInterruption(error, signal);
+    }
+  }
+  if (reports)
+    reportOnce(
+      reports,
+      `Run ${candidate.runId} ended with a reserved turn. Check host cleanup and look for a sealed or unreadable journal. Will retry.`,
+    );
+  return false;
 }
 
 async function confirmClosed(
@@ -91,6 +140,7 @@ async function confirmClosed(
   item: Pick<LostItem, "itemId" | "status" | "revision">,
   acceptMissing: boolean,
   inspect: Inspect,
+  check: TurnCheck,
 ): Promise<LostItem | "uncertain" | typeof WORKFLOW_MISSING> {
   const { run } = repository(ctx);
   const { itemId } = item;
@@ -111,8 +161,9 @@ async function confirmClosed(
   const started = "runs" in found ? found.runs : [];
   const known = await run((tx) => tx.query(sql.itemRuns, itemId, started));
   let isolated = false;
+  const alreadyEnded: RunId[] = [];
   // Also inspect runs that stored their end before cleaning up their host.
-  for (const { runId, unidentified, foreign } of known) {
+  for (const { runId, unfinished, unidentified, foreign } of known) {
     if (foreign) return "uncertain";
     const { state } = await inspect({ kind: "run", runId });
     if (state === "open") return "uncertain";
@@ -121,9 +172,15 @@ async function confirmClosed(
       if (unidentified && found.state === "closed") return "uncertain";
       isolated ||= unidentified;
       unproven = true;
-    }
+    } else if (!unfinished) alreadyEnded.push(runId);
   }
-  return { ...item, unproven, isolated, runs: unfinishedOf(known), inspected: known.map((r) => r.runId) };
+  // Only a run we stop ourselves can give back its turn without proof of closure and a host check.
+  const abandon: Reservation[] = [];
+  if (check.canAbandon && alreadyEnded.length) {
+    for (const candidate of await run((tx) => tx.query(sql.reserved, alreadyEnded)))
+      if (await canRecover(candidate, check)) abandon.push(candidate);
+  }
+  return { ...item, unproven, isolated, runs: unfinishedOf(known), abandon, inspected: known.map((r) => r.runId) };
 }
 
 /**
@@ -131,14 +188,24 @@ async function confirmClosed(
  * labels and others after them, so a run or an item that is held is not waited for: the transaction fails as a
  * conflict. Undefined when anything has changed since it was confirmed.
  */
-export async function holdLost(tx: Tx, { itemId, status, revision, runs: confirmed, inspected, isolated }: LostItem) {
+export async function holdLost(
+  tx: Tx,
+  { itemId, status, revision, runs: confirmed, inspected, isolated, abandon }: LostItem,
+) {
   const open = [];
   for (const approvalId of await tx.query(approvals.openOfItem, itemId)) {
     const [approval] = await tx.query(approvals.lock, approvalId);
     if (approval?.state.tag === "pending" || approval?.state.tag === "approved") open.push(approval.state);
   }
   const fences = new Map<RunId, ReturnType<typeof runs.holdFence.decode>>();
-  for (const runId of confirmed) for (const fence of await tx.query(runs.holdFence, runId)) fences.set(runId, fence);
+  // Keep the database order across both groups. Only the unfinished runs may be cancelled.
+  const lock = new Set([...confirmed, ...abandon.map((a) => a.runId)]);
+  for (const runId of inspected) {
+    if (!lock.has(runId)) continue;
+    const [fence] = await tx.query(runs.holdFence, runId);
+    if (!fence) return undefined;
+    fences.set(runId, fence);
+  }
   const cursor = await labelCursor(tx);
   await tx.query(sql.lockItem, itemId);
   const item = over({ status }) ? (await tx.query(storedItem, itemId))[0] : await openItem(tx, itemId);
@@ -150,14 +217,16 @@ export async function holdLost(tx: Tx, { itemId, status, revision, runs: confirm
   if (current.some((r) => r.foreign || !inspected.includes(r.runId))) return undefined;
   const unfinished = unfinishedOf(current);
   if (unfinished.some((id) => !confirmed.includes(id))) return undefined;
-  return { approvals: open, cursor, unfinished, fences };
+  return { approvals: open, cursor, unfinished, fences, abandon };
 }
 
-async function stopRuns(
-  tx: Tx,
-  unfinished: readonly RunId[],
-  fences: ReadonlyMap<RunId, ReturnType<typeof runs.holdFence.decode>>,
-) {
+type Held = NonNullable<Awaited<ReturnType<typeof holdLost>>>;
+
+async function abandonTurn(tx: Tx, { runId, turn, lineage }: Reservation) {
+  await tx.query(sql.abandonLeftover, runId, turn.assignmentId, turn.logicalTurnSeq, JSON.stringify(lineage));
+}
+
+async function stopRuns(tx: Tx, { unfinished, fences, abandon }: Held) {
   for (const runId of unfinished) {
     // As a stop does, so a turn that comes late is refused.
     const held = fences.get(runId);
@@ -166,13 +235,17 @@ async function stopRuns(
     await tx.query(runs.endTokens, runId);
     await tx.query(sql.abandonReserved, runId);
   }
+  for (const candidate of abandon) await abandonTurn(tx, candidate);
 }
 
 /** Inspect outside transactions. Only a recorded end permits recovery without the owner's cancel. */
 export async function recoverStageTurns(
   ctx: ProjectContext,
   options: {
-    inspect: Inspect;
+    inspect(target: WorkflowTarget, deadline: number): Promise<WorkflowPresence>;
+    canAbandon?: CanAbandon;
+    /** Keep across sweeps of one project so a blocked page cannot hide later runs. */
+    progress?: { afterRunId?: string; reported: Set<string> };
     clean(): Promise<boolean>;
     probe(operationId: string): Promise<void>;
     report(line: string): void;
@@ -180,13 +253,17 @@ export async function recoverStageTurns(
   },
 ) {
   const { run } = repository(ctx);
+  const { progress = { reported: new Set<string>() } } = options;
+  const reports = { reported: progress.reported, report: options.report };
+  const check = { canAbandon: options.canAbandon, signal: options.signal, reports };
+  const inspect: Inspect = (target) => options.inspect(target, Date.now() + 30_000);
   for (const turn of await run((tx) => tx.query(activeTurns))) {
     if (options.signal.aborted) break;
     const { itemId, traversalId } = turn;
     try {
       const accepted =
         turn.endReason?.split(":")[0] === WORKFLOW_END_UNPROVEN || turn.acceptedReason === acceptMissingReason(itemId);
-      const confirmed = await confirmClosed(ctx, turn, accepted, options.inspect);
+      const confirmed = await confirmClosed(ctx, turn, accepted, inspect, check);
       if (confirmed === "uncertain") continue;
       if (confirmed === WORKFLOW_MISSING) {
         options.report(`Cannot confirm workflow closure for ${itemId}`);
@@ -201,11 +278,11 @@ export async function recoverStageTurns(
         await options.probe(id);
       }
       if (options.signal.aborted) return;
-      // Commit the fence before inspecting the host. A delayed provision checks it after writing its marker.
+      // Check the host again after committing the fence. A delayed provision checks it after writing its marker.
       const ready = await run(async (tx) => {
         const held = await holdLost(tx, confirmed);
         if (!held || (await tx.query(pendingShipment, itemId)).length) return false;
-        await stopRuns(tx, held.unfinished, held.fences);
+        await stopRuns(tx, held);
         for (const { scope } of held.approvals)
           await saveApproval(tx, ctx.projectId, { tag: "voided", scope, cause: "item_cancelled" });
         if (!turn.needsHost) await tx.query(releaseStageTurn, itemId, traversalId);
@@ -217,10 +294,56 @@ export async function recoverStageTurns(
         if (!held || held.unfinished.length || held.approvals.length) return;
         if (!(await tx.query(pendingShipment, itemId)).length) await tx.query(releaseStageTurn, itemId, traversalId);
       });
-    } catch {
-      if (!options.signal.aborted) options.report(`Stage turn inspection failed for ${itemId}. Will retry.`);
+    } catch (error) {
+      rethrowInterruption(error, options.signal);
+      options.report(`Stage turn inspection failed for ${itemId}. Will retry.`);
     }
   }
+  // A later stage can have released the claim before the run gave back its logical turn.
+  if (!options.canAbandon || options.signal.aborted) return;
+  const deadline = Date.now() + 30_000;
+  const expired = () => options.signal.aborted || Date.now() >= deadline;
+  const page = await run((tx) => tx.query(sql.leftovers, progress.afterRunId ?? ""));
+  const full = page.length === sql.leftoverLimit;
+  if (full)
+    reportOnce(
+      reports,
+      `Reached the limit of ${sql.leftoverLimit} reserved turns. Continuing by run ID on the next sweep.`,
+    );
+  for (const candidate of page) {
+    if (expired()) return;
+    const { runId } = candidate;
+    // A single slow history must not keep the next sweep from reaching later runs.
+    progress.afterRunId = runId;
+    let found: WorkflowPresence;
+    try {
+      found = await options.inspect({ kind: "run", runId }, deadline);
+    } catch (error) {
+      rethrowInterruption(error, options.signal);
+      options.report(`Turn inspection failed for ${runId}. Will retry.`);
+      return;
+    }
+    if (found.state === "open") continue;
+    if (found.state !== "closed") {
+      reportOnce(
+        reports,
+        `Run ${runId} has a reserved turn. Workflow history is ${found.state}. Check the Temporal server and namespace. Ending the item cannot release this turn without proof of closure.`,
+      );
+      continue;
+    }
+    if (expired()) return;
+    if (!(await canRecover(candidate, check))) continue;
+    if (expired()) return;
+    try {
+      await run(async (tx) => {
+        if ((await tx.query(runs.holdFence, runId))[0]) await abandonTurn(tx, candidate);
+      });
+    } catch (error) {
+      rethrowInterruption(error, options.signal);
+      options.report(`Turn inspection failed for ${runId}. Will retry.`);
+    }
+  }
+  if (!full) progress.afterRunId = "";
 }
 
 const clear: Labels = { sensitive: false, untrusted: false, sSources: [], uSources: [] };
@@ -230,14 +353,15 @@ export async function endLost(
   tx: Tx,
   ctx: ProjectContext,
   { itemId, status, revision, unproven }: LostItem,
-  { approvals: open, cursor, unfinished, fences }: NonNullable<Awaited<ReturnType<typeof holdLost>>>,
+  held: Held,
   receipt: CommandReceipt,
   commandKey: string,
 ) {
   const { projectId } = ctx;
+  const { approvals: open, cursor, unfinished } = held;
   // Stop further use of approvals and run tokens. A retained claim still holds its slot.
   for (const { scope } of open) await saveApproval(tx, projectId, { tag: "voided", scope, cause: "item_cancelled" });
-  await stopRuns(tx, unfinished, fences);
+  await stopRuns(tx, held);
   // An acceptance after the end is recorded by the applied command at this revision.
   if (over({ status })) return;
   const [operationId] = await tx.query(sql.sentOperation, itemId);
