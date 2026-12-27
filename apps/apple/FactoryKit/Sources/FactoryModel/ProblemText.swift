@@ -114,6 +114,23 @@ extension CommandState.Unresolved {
   }
 }
 
+extension CommandState.Unresolved {
+  /// The same for a command that the factory has accepted.
+  public var textAfterAcceptance: String {
+    switch self {
+    case .notKnown: "The factory accepted it, but gives no receipt for it now. Nobody knows whether it was done. Look at the present state."
+    case .notAsked(let problem): "The factory accepted it. Whether it is done by now could not be asked. \(problem.text)"
+    }
+  }
+}
+
+extension TicketAnswer {
+  /// Why a start could not be asked for.
+  static func text(refused reason: String) -> String {
+    "The text of this ticket can't be read now. \(Words.trackerFailures[reason] ?? reasonText(reason)) Nothing was started."
+  }
+}
+
 extension ScreenState {
   /// What has to stand beside an old answer that is still shown. What it says about now may no longer be so.
   public var staleNote: String? {
@@ -128,7 +145,7 @@ extension FactoryCommand.Action {
     case .approve(let id, _, _): "Approve request \(id)"
     case .reject(let id, _, _): "Reject request \(id)"
     case .withdraw(let id, _): "Take back the approval of request \(id)"
-    case .start(let ticket, _): "Start ticket \(ticket)"
+    case .start(let ticket, _, _): "Start ticket \(ticket)"
     case .resume(let id, _): "Let item \(id) go on"
     case .cancel(let id, _, _): "End item \(id)"
     }

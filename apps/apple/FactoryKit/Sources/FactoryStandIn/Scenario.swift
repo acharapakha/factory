@@ -35,6 +35,8 @@ public enum Scenario: String, CaseIterable, Identifiable, Sendable {
   /// Two devices decide at once. The factory keeps the command of this one, and five seconds later the other has won.
   case otherDeviceWins
   case refused
+  /// While a start is being confirmed somebody writes something else in the ticket, so it is asked for again.
+  case ticketChanges
   /// An approval needs a one-time code. `123456` is right.
   case code
   /// 20,000 lines in 41 files.

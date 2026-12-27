@@ -15,7 +15,8 @@ extension FactoryCommand.Kind {
     case .approve: ["SubmitApprovalDecision", "IssueApprovalChallenge", "GetApprovalQuestion", "GetApproval"]
     case .reject: ["SubmitApprovalDecision", "GetApproval"]
     case .withdraw: ["WithdrawApproval", "GetApproval"]
-    case .start: ["SubmitIntake", "GetTicketQueue"]
+    // Only a factory that gives the text of a ticket compares it at the start. An older one would take any.
+    case .start: ["SubmitIntake", "GetTicket", "GetTicketQueue"]
     case .resume: ["ResumeWork", "GetWorkStatus"]
     case .cancel: ["CancelWork", "GetWorkStatus"]
     }
@@ -288,20 +289,21 @@ extension HTTPSource {
         Wire.withdrawApproval(
           projectId: project, id: id.rawValue, command: command.id, payload: .init(expectedDigest: digest.rawValue)),
         on: id.rawValue, noRevision)
-    case .start(let ticket, let seen):
-      // The factory starts a ticket by its key alone, so all that can be compared is what the tracker says right before.
+    case .start(let ticket, let seen, let revision):
+      // The factory compares the text. What only the queue knows, such as what the ticket waits for, is compared here.
       let now: TicketQueue
       do throws(SourceProblem) { now = try await queue(.now) } catch { return .failure(NotReady(why: .notSent(error))) }
       guard now.failure == nil, !now.isAsking, let answer = now.answer else {
         return .failure(NotReady(why: .notSent(.noAnswer)))
       }
-      guard let seen, answer.tickets.first(where: { $0.key == ticket }) == seen else {
+      guard let seen, let revision, answer.tickets.first(where: { $0.key == ticket }) == seen else {
         return .failure(NotReady(why: .notAsShown))
       }
       return ready(
         Wire.submitIntake(
-          projectId: project, command: command.id, payload: .init(ticketRef: ticket.rawValue, workType: nil)),
-        on: ticket.rawValue, [:])
+          projectId: project, command: command.id, expectedRevision: revision,
+          payload: .init(ticketRef: ticket.rawValue, workType: nil)),
+        on: ticket.rawValue, ["expectedRevision": revision])
     case .resume(let id, let seen), .cancel(let id, let seen, _):
       let work: Wire.WorkStatus
       do throws(SourceProblem) {
@@ -377,7 +379,7 @@ extension HTTPSource {
       if restored { return .notAllowed }
       let now = try? await transport.ask(Wire.getApprovalQuestion(projectId: project, id: id.rawValue))
       return now.map { $0.state != .known(.issued) } == true ? .confirmationOver : .notAllowed
-    case (.resume, "stale_revision"), (.cancel, "stale_revision"): return .notAsShown
+    case (.start, "stale_revision"), (.resume, "stale_revision"), (.cancel, "stale_revision"): return .notAsShown
     case (_, "access_denied"): return .notAllowed
     default: return .other(code: code)
     }

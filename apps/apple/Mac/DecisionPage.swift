@@ -33,7 +33,7 @@ struct DecisionPage: View {
           .asColumn()
         }
         if showsChange, case .shown(let change) = card?.change {
-          DiffView(bytes: change.bytes)
+          DiffView(change: change)
         } else {
           Document {
             heading

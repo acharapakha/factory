@@ -10,7 +10,8 @@ Purpose: shows a stored change on the Mac and the iPhone, so that a person can d
 
 ## Interface
 
-- `DiffView(bytes:)`: the one public name. It takes the exact stored bytes, scrolls by itself and needs a height. Theme and text size come from the environment.
+- `DiffView(bytes:)`: the one public type. It takes the exact stored bytes, scrolls by itself and needs a height. Theme and text size come from the environment.
+- `DiffChange` and `DiffView(parsed:)`, only within this package: `FactoryModel` reads a change once with them, counts its files, and lets nobody approve one that is not `isComplete`. The apps use `DiffView(change:)` from there.
 
 ## Promises
 

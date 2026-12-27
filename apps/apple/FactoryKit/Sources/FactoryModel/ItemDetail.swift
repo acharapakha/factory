@@ -61,7 +61,8 @@ public enum Review: Hashable, Sendable {
   public func isAbout(_ decided: ChangeAnswer?) -> Bool {
     switch (self, decided) {
     case (_, nil): true
-    case (.answered(_, let answer), .shown(let change)): answer.change == change.digest
+    case (.answered(let subject, let answer), .shown(let change)):
+      subject.commit == change.commit && answer.change == change.digest
     default: false
     }
   }

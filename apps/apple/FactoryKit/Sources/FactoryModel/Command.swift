@@ -10,7 +10,8 @@ public struct FactoryCommand: Identifiable, Hashable, Sendable {
     case withdraw(ApprovalID, digest: Digest)
     /// The next three carry what the owner saw. When it is no longer so, or is nil, nothing is sent: `notAsShown`. It is
     /// nil in a command from before this start of the app, for a note doesn't hold it.
-    case start(TicketKey, seen: TicketQueue.Ticket?)
+    /// `revision` names the text that the owner has read, and the factory starts no other.
+    case start(TicketKey, seen: TicketQueue.Ticket?, revision: String?)
     case resume(ItemID, seen: ItemVersion?)
     case cancel(ItemID, seen: ItemVersion?, reason: String?)
   }
@@ -43,7 +44,7 @@ extension FactoryCommand.Action {
   public var subject: FactoryCommand.Subject {
     switch self {
     case .approve(let id, _, _), .reject(let id, _, _), .withdraw(let id, _): .approval(id)
-    case .start(let ticket, _): .ticket(ticket)
+    case .start(let ticket, _, _): .ticket(ticket)
     case .resume(let id, _), .cancel(let id, _, _): .item(id)
     }
   }
@@ -99,7 +100,8 @@ public enum CommandState: Hashable, Sendable {
   }
   case ready
   case sending(FactoryCommand)
-  case accepted(FactoryCommand)
+  /// The factory has it. `unresolved` says why the last question about its end told nothing.
+  case accepted(FactoryCommand, unresolved: Unresolved? = nil)
   /// It may have arrived. The factory is about to be asked.
   case answerUnknown(FactoryCommand)
   /// Asking didn't tell either. It is asked again, until the owner gives up on it.
@@ -135,7 +137,7 @@ public enum CommandState: Hashable, Sendable {
     case (.ready, .send(let command)): self = .sending(command)
     case (.ready, .found(let command)): self = .answerUnknown(command)
     case (.sending(let command), .answered(_, let answer)),
-      (.accepted(let command), .answered(_, let answer)),
+      (.accepted(let command, _), .answered(_, let answer)),
       (.answerUnknown(let command), .answered(_, let answer)),
       (.unresolved(let command, _), .answered(_, let answer)):
       self =
@@ -148,6 +150,8 @@ public enum CommandState: Hashable, Sendable {
     case (.answerUnknown(let command), .unresolved(_, let why)),
       (.unresolved(let command, _), .unresolved(_, let why)):
       self = .unresolved(command, why)
+    // A question without an answer takes nothing back that the factory has said.
+    case (.accepted(let command, _), .unresolved(_, let why)): self = .accepted(command, unresolved: why)
     case (.done, .dismiss), (.refused, .dismiss), (.accepted, .giveUp), (.unresolved, .giveUp): self = .ready
     default: return false
     }
@@ -157,7 +161,7 @@ public enum CommandState: Hashable, Sendable {
   public var command: FactoryCommand? {
     switch self {
     case .ready: nil
-    case .sending(let command), .accepted(let command), .answerUnknown(let command), .unresolved(let command, _),
+    case .sending(let command), .accepted(let command, _), .answerUnknown(let command), .unresolved(let command, _),
       .done(let command), .refused(let command, _):
       command
     }

@@ -64,7 +64,7 @@
         await approval?.card.refresh()
         if kind == .withdraw {
           try await say(.approve, at: place, desk)
-          desk.core.command(place)?.dismiss()
+          await desk.core.command(place)?.dismiss()
           await approval?.card.refresh()
         }
         let name = "\(kind)-\(theme.id)-\(text)"
@@ -169,7 +169,7 @@
       try await save(DeskView(desk: desk).environment(session), "real-after", .solarizedDark, .large, size)
       desk.page = .board
       try await save(DeskView(desk: desk).environment(session), "real-board", .solarizedDark, .large, size)
-      #expect(session.signOut())
+      #expect(await session.signOut())
     }
     private func draw(
       _ scenario: Scenario, _ shown: Shown, theme: FactoryTheme = .solarizedDark, text: DynamicTypeSize = .large,

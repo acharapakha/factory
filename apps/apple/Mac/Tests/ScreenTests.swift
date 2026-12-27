@@ -52,6 +52,7 @@
       var isCardSilent = false
       var isOffline = false
       var newDigest: Digest?
+      var text: TicketText?
       var edit: @Sendable (inout ItemRecord) -> Void = { _ in }
       var editQueue: @Sendable (TicketQueue) -> TicketQueue = { $0 }
       init(
@@ -108,6 +109,9 @@
       func queue(_ refresh: QueueRefresh) async throws(SourceProblem) -> TicketQueue {
         try await pass(.queue)
         return editQueue(try await inner.queue(refresh))
+      }
+      func text(of ticket: TicketKey) async throws(SourceProblem) -> TicketAnswer {
+        if let text { .text(text) } else { try await inner.text(of: ticket) }
       }
       nonisolated func changes() -> AsyncStream<Void> { AsyncStream { _ in } }
       nonisolated func takes(_ kind: FactoryCommand.Kind) -> Bool { kinds.contains(kind) }
@@ -326,7 +330,7 @@
       desk.open(place)
       #expect(desk.core.approval(decision.id) === decision)
       #expect(desk.answer(place)?.title == "Your answer was not carried out")
-      desk.core.command(place)?.dismiss()
+      await desk.core.command(place)?.dismiss()
       desk.open(place)
       #expect(desk.core.approval(decision.id)?.digest == "changed")
 
@@ -348,7 +352,7 @@
       // First the owner reads how it ended.
       #expect(desk.answer(place)?.offers == [.understood])
       #expect(await source.notes.count == 1)
-      desk.core.command(place)?.dismiss()
+      await desk.core.command(place)?.dismiss()
       desk.leave()
       try await Self.until { await source.notes.isEmpty }
       #expect(desk.sent.map(\.place) == [place])
@@ -358,7 +362,7 @@
       #expect(kinds(desk.answer(place)) == [.withdraw])
       try await say(.withdraw, about: place, at: desk)
       #expect(desk.answer(place)?.title == "You took the approval back")
-      desk.core.command(place)?.dismiss()
+      await desk.core.command(place)?.dismiss()
       desk.leave()
       try await Self.until {
         await desk.core.follow()
@@ -609,7 +613,7 @@
         try await Self.until { desk.answer(place)?.title == end }
         #expect(await source.sent.count == count + 1, "\(key)")
         try await keys.press("\r")
-        #expect(desk.core.command(place)?.state == .ready, "\(key)")
+        try await Self.until { desk.core.command(place)?.state == .ready }
         keys.window.close()
       }
     }
@@ -641,6 +645,31 @@
       }
       try await keys.press("\r", .command)
       try await Self.until { desk.answer(place)?.title == "You approved this" }
+    }
+
+    /// Why: the last line of a ticket is as much an order to the agents as its title.
+    @Test func aStartWaitsUntilTheWholeTicketWasInSight() async throws {
+      let source = TestSource(.nothingOpen)
+      let lines = (0..<120).map { "Line \($0) of the ticket." }.joined(separator: "\n")
+      await source.set { $0.text = TicketText(title: "Long", description: lines, comments: ["Last"], revision: "one") }
+      let desk = await made(source)
+      await desk.queue.refresh()
+      desk.open(.ticket("LIB-51"))
+      let keys = try await Keys(desk)
+      defer { keys.window.close() }
+      try await keys.press("s", [.command, .shift])
+      try await Self.until { desk.core.confirmation?.text != nil }
+      try await Task.sleep(for: .milliseconds(200))
+      #expect(desk.core.confirmation?.isRead == false)
+      #expect(try await !keys.tryKey("\r", .command))
+      var pages = 0
+      while desk.core.confirmation?.isRead == false, pages < 40 {
+        try await keys.press(Keys.down, .command)
+        try await Task.sleep(for: .milliseconds(60))
+        pages += 1
+      }
+      #expect(desk.core.confirmation?.isRead == true && pages > 1, "\(pages) pages")
+      #expect(await source.sent.isEmpty)
     }
 
     @Test func aRejectionNeedsAReasonAndIsSentWithTheKeys() async throws {

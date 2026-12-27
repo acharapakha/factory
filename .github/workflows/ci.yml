@@ -99,7 +99,7 @@ jobs:
           job live-path 'apps/(ap[^p]|a[^p]|[^a])|deploy/local/|images/|packages/|scripts/(factory-up|first-ticket|runner-session)'
           # What the apps take from the TypeScript code is held up to date by a test in the lint job.
           # The fixtures are those that the Swift tests read. scripts/apple-generate.test.ts holds the two together.
-          job apple 'apps/apple/|packages/contracts/(published/http|fixtures/valid/(commands/CommandReceipt|human-desk/(ApprovalMark|ApprovalView|DeskBody|DeskEvidence|DeskPage)|intake/TicketQueue|usage/SpendRollup|work/(WorkList|WorkReview|WorkStatus)))/' '\.github/workflows/ci\.yml$'
+          job apple 'apps/apple/|packages/contracts/(published/http|fixtures/valid/(commands/CommandReceipt|human-desk/(ApprovalMark|ApprovalView|DeskBody|DeskEvidence|DeskPage)|intake/(TicketQueue|TicketText)|usage/SpendRollup|work/(WorkList|WorkReview|WorkStatus)))/' '\.github/workflows/ci\.yml$'
 
   audit:
     runs-on: ubuntu-latest

@@ -8,11 +8,16 @@ struct TicketPage: View {
   @Environment(\.factoryTheme) private var theme
   let desk: Desk
   let key: TicketKey
+  /// The board of all tickets, because a circle shows only there.
+  @State private var model = BoardModel()
 
   var body: some View {
     AnsweredPage(desk: desk, place: .ticket(key)) { Document { page } }
       .task { await desk.queue.run() }
       .task { await desk.core.command(.ticket(key))?.run() }
+      .task(id: BoardModel.key(board: desk.board.state, queue: desk.queue.state, now: .now)) {
+        await model.update(board: desk.board.state, queue: desk.queue.state)
+      }
   }
 
   @ViewBuilder private var page: some View {
@@ -20,10 +25,9 @@ struct TicketPage: View {
       let hold = desk.core.startHold(of: key)
       VStack(alignment: .leading, spacing: FactorySpacing.sm) {
         HStack(spacing: FactorySpacing.md) {
-          let card = BoardProjection.ticket(key, board: desk.board.state, queue: desk.queue.state)
-          if let card, card.stateWord == BoardQueueState.look.word {
+          if let card = model.projection.ticket(key), card.stateWord == BoardQueueState.look.word {
             FactoryStateChip(card.stateWord, tone: card.tone)
-          } else if desk.listed(key) != nil {
+          } else if desk.listed(key) != nil, model.projection.phase != .loading {
             FactoryStateChip(hold.word, tone: hold == nil ? .success : .neutral)
           }
           Text(verbatim: key.rawValue).factoryFont(.detail).foregroundStyle(theme.textSecondary)

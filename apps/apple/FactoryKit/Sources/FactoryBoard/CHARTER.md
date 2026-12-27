@@ -25,6 +25,7 @@ In each app, check scrolling and VoiceOver focus by hand or with a UI test. At a
 - `BoardProjection.make(board:queue:source:now:)` — single project projection producing phase, clock-derived notices, five columns, column-derived counts, backlog summary, and visible edges.
 - `BoardModel` — `@MainActor @Observable` coordinator running one asynchronous off-main-actor projection (and optional scene) for both views, invalidating on clock freshness deadlines, resetting trail on graph changes, and wiping data and selection on access refusal.
 - `BoardLayout.buildScene(for:geometry:)` — immutable scene with current-index column placement, interval-colored lane routing, Dynamic Type card scaling through `.xxxLarge`, and `BoardWalker` keyboard navigation.
-- `BoardProjection.ticket(_:board:queue:now:)` — the card of one ticket as the board shows it, for a page of its own.
+- `BoardProjection.ticket(_:)` — the card of one ticket as the board shows it, for a page of its own. The page keeps a `BoardModel` too: the projection reads the whole board, so no view makes one while it draws.
 - `OutsideTitleView` — a title that somebody else wrote, quoted and with its source, for every screen of both apps.
+- `TicketTextView` — all that a ticket says and what has changed in it, for the confirmation of a start in both apps.
 - `BoardListView` — accessible sectioned `List` with adaptive vertical layouts and initial VoiceOver focus synchronization.

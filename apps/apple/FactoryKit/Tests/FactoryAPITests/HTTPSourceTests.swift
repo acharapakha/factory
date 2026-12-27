@@ -94,6 +94,7 @@ private func problem(_ ask: () async throws -> Void) async -> SourceProblem? {
   }
   try check(Wire.WorkList.self, "work/WorkList")
   try check(Wire.WorkReview.self, "work/WorkReview")
+  try check(Wire.TicketText.self, "intake/TicketText")
   try check(Wire.TicketQueue.self, "intake/TicketQueue")
   try check(Wire.SpendRollup.self, "usage/SpendRollup")
   try check(Wire.DeskPage.self, "human-desk/DeskPage")
@@ -257,7 +258,7 @@ func oneRefusedLoginEndsTheWholeRead(_ part: String) async throws {
     Issue.record("The change is not shown")
     return
   }
-  #expect(change.lines.map(\.text) == ["hi"])
+  #expect(change.bytes == Data("hi".utf8) && !change.isComplete)
   world.evidence["bytes"] = Data("ho".utf8).base64EncodedString()
   let (_, wrong) = try await world.serve()
   #expect(try await wrong.approval("appr-1").change == .differs)
@@ -416,7 +417,7 @@ func theRepositorysOwnServerIsUnderstood() async throws {
       Issue.record("\(card.change)")
       continue
     }
-    #expect(!change.files.isEmpty)
+    #expect(change.fileCount > 0)
   }
   #expect(try await source.detail(of: #require(board.items.first).id).usage != nil)
   #expect(try await source.queue(.whenOld).answer != nil)
@@ -487,6 +488,27 @@ func refusalInvalidatesBothScreens(_ refused: String) async throws {
   #expect(board.state == .failed(.gone))
   await board.refresh()
   #expect(board.state.isFresh)
+}
+
+/// Why: what an agent will do stands in the ticket, so none of it may be missing, hidden or of another ticket.
+@Test func aTicketIsReadWhole() async throws {
+  var value = try Example.value("intake/TicketText/ticket")
+  var text = try #require(value["answer"] as? [String: Any])
+  text["description"] = "One\r\nTwo \u{202e}three"
+  value["answer"] = text
+  let whole = try Example.data(value)
+  let server = try await LocalServer { path in
+    path == "\(project)/tickets/EX-1" || path == "\(project)/tickets/EX-2" ? .init(body: whole) : nil
+  }
+  let source = try connect(server)
+  guard case .text(let read) = try await source.text(of: "EX-1") else {
+    Issue.record("No text")
+    return
+  }
+  #expect(read.title == "Greet by name" && read.comments == ["Keep the old greeting when no name is given."])
+  #expect(read.description.hasPrefix("One\nTwo ") && !read.description.contains("\u{202e}"))
+  #expect(read.revision == text["revision"] as? String)
+  await #expect(throws: SourceProblem.noAnswer) { try await source.text(of: "EX-2") }
 }
 
 /// Why: two tickets with one key ended the app when the board was drawn, and a start would be for either of them.

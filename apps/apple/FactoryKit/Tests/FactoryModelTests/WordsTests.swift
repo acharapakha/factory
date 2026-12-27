@@ -3,6 +3,57 @@ import Testing
 
 @testable import FactoryModel
 
+/// The stored change as lines. No sign of it can turn the text around or hide a line. It answers like the terminal's
+/// `change-text.ts`, and a test holds it to that.
+private struct TerminalText {
+  static let binary = "BINARY FILE: Git takes this file as binary. ITS CONTENT IS NOT SHOWN."
+  private(set) var lines: [String] = []
+  /// Lines with signs or bytes that are written out.
+  private(set) var writtenOut = 0
+  /// Files whose content is not shown.
+  private(set) var binaryFiles = 0
+
+  init(_ bytes: Data) {
+    var isEncoded = false
+    bytes.withUnsafeBytes { (all: UnsafeRawBufferPointer) in
+      var start = 0
+      while start < all.count {
+        let end = all[start...].firstIndex(of: 10) ?? all.count
+        let (line, changed) = Self.line(all[start..<end])
+        start = end + 1
+        if line.hasPrefix("diff --git ") { isEncoded = false }
+        if isEncoded { continue }
+        if line == "GIT binary patch" {
+          isEncoded = true
+          binaryFiles += 1
+          lines.append(Self.binary)
+          continue
+        }
+        if changed { writtenOut += 1 }
+        lines.append(line)
+      }
+    }
+  }
+
+  /// One line. Bytes that are no UTF-8 are written out too, because a replacement sign would hide them. A line with
+  /// something written out starts with `!`, and its own backslashes are doubled. All others stay as they are.
+  private static func line(_ bytes: Slice<UnsafeRawBufferPointer>) -> (String, changed: Bool) {
+    if bytes.allSatisfy({ (0x20...0x7e).contains($0) }) { return (String(decoding: bytes, as: UTF8.self), false) }
+    if let text = String(validating: bytes, as: UTF8.self) {
+      return text.unicodeScalars.contains(where: ChangeText.isUnseen) ? ("!" + ChangeText.writeOut(text, doubling: true), true) : (text, false)
+    }
+    var text = "!"
+    for byte in bytes {
+      if byte >= 0x80 {
+        text += "\\x{\(String(byte, radix: 16))}"
+      } else {
+        text += ChangeText.writeOut(String(UnicodeScalar(byte)), doubling: true)
+      }
+    }
+    return (text, true)
+  }
+}
+
 /// What the terminal's own code answered, written by `scripts/apple-generate.ts`.
 private struct Cases: Decodable {
   struct Facts: Decodable {
@@ -114,7 +165,7 @@ private struct Cases: Decodable {
 /// Why: a sign that turns text around or can't be seen could make the owner approve something else than they read.
 @Test func sameChangeTextAsTheTerminal() {
   for each in Cases.all.changes {
-    let text = ChangeText(each.bytes)
+    let text = TerminalText(each.bytes)
     #expect(text.lines == each.lines)
     #expect(text.writtenOut == each.writtenOut)
     #expect(text.binaryFiles == each.binaryFiles)
@@ -212,6 +263,8 @@ private struct Cases: Decodable {
   #expect(review(of: "sha256:d").isAbout(.shown(change)) && !review(of: "sha256:e").isAbout(.shown(change)))
   for answer in [ChangeAnswer.none, .unreadable, .differs] { #expect(!review(of: "sha256:d").isAbout(answer)) }
   #expect(review(of: "sha256:e").isAbout(nil))
+  let recommitted = Change(commit: "c2", digest: change.digest, bytes: change.bytes)
+  #expect(!review(of: change.digest).isAbout(.shown(recommitted)))
 }
 
 /// Why: the factory answers the same for a command that never came and for one that it may not show.

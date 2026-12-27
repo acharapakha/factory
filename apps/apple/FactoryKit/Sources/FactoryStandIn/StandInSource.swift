@@ -27,6 +27,8 @@ public actor StandInSource: FactorySource {
   private var isReachable: Bool
   private var opened: Set<ApprovalID> = []
   private var hasStarted = false
+  /// Somebody has written something else in the tickets.
+  private var hasNewTexts = false
   private var readers: [UUID: AsyncStream<Void>.Continuation] = [:]
 
   public init(_ scenario: Scenario = .everyday, pace: Double = 1, now: @escaping @Sendable () -> Date = { Date() }) {
@@ -51,7 +53,7 @@ public actor StandInSource: FactorySource {
       tickets = TicketQueue(
         answer: .init(at: now(), tickets: [], isComplete: true), failure: nil, isAsking: false, canRefreshFrom: nil)
     case .nobodyNeeded: records = records.filter { ["item-40", "item-39", "item-37", "item-31"].contains($0.id) }
-    case .nothingOpen: records = fixtures.ended.filter { $0.facts.state != .known(.delivered) }
+    case .nothingOpen, .ticketChanges: records = fixtures.ended.filter { $0.facts.state != .known(.delivered) }
     case .many:
       records = fixtures.open.prefix(2) + fixtures.many
       tickets = fixtures.manyTickets
@@ -105,6 +107,12 @@ public actor StandInSource: FactorySource {
         isAsking: false, canRefreshFrom: now().addingTimeInterval(60))
     }
     return tickets
+  }
+
+  public func text(of ticket: TicketKey) async throws(SourceProblem) -> TicketAnswer {
+    try await answer()
+    guard let listed = tickets.answer?.tickets.first(where: { $0.key == ticket }) else { return .refused(reason: "not_found") }
+    return .text(fixtures.text(of: listed, isNew: hasNewTexts))
   }
 
   public nonisolated func changes() -> AsyncStream<Void> {
@@ -205,13 +213,16 @@ public actor StandInSource: FactorySource {
     case .reject(let id, let digest, _): return refusal(id, digest)
     case .withdraw(let id, let digest):
       return cards[id].map { $0.isWithdrawable && $0.digest == digest } == true ? nil : .notAllowed
-    case .start(let key, let seen):
+    case .start(let key, let seen, let revision):
+      if scenario == .ticketChanges { hasNewTexts = true }
       let ticket = tickets.answer?.tickets.first { $0.key == key }
-      if ticket == nil || ticket != seen { return .notAsShown }
+      guard let ticket, ticket == seen, fixtures.text(of: ticket, isNew: hasNewTexts).revision == revision else {
+        return .notAsShown
+      }
       let board = Board(
         project: "library-map", asOf: now(), records: records, hasOlder: false, approvals: nil, knowsAllApprovals: false)
-      switch ticket.map(board.hold) {
-      case .some(nil): return nil
+      switch board.hold(on: ticket) {
+      case nil: return nil
       case .openWork: return .other(code: "open_item")
       default: return .notAllowed
       }
@@ -237,7 +248,7 @@ public actor StandInSource: FactorySource {
     case .approve(let id, _, _): close(id, approved: true)
     case .reject(let id, _, _): close(id, approved: false)
     case .withdraw(let id, _): withdraw(id)
-    case .start(let key, _): start(key)
+    case .start(let key, _, _): start(key)
     case .resume(let id, _):
       change(id) {
         $0.waitsFor = nil

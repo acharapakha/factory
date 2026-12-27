@@ -55,25 +55,28 @@ struct CommandBannerModel: Equatable {
   let tone: FactoryTone, title: String, message: String
   var isBusy = false, canAsk = false, canStopAsking = false, canAcknowledge = false
 
-  static func from(_ state: CommandState, problem: SourceProblem? = nil) -> CommandBannerModel? {
+  static func from(_ state: CommandState, problem: SourceProblem? = nil, isStuck: Bool = false) -> CommandBannerModel? {
     if state == .ready, let problem {
       return .init(tone: .attention, title: "Saved requests could not be read",
         message: "\(problem.text) Nothing can be sent until this is read.", canAsk: true)
     }
+    let stuck = isStuck ? " \(CommandController.stuckText)" : ""
     return switch state {
     case .ready: nil
     case .sending(let c):
       .init(tone: .info, title: "Sending…", message: "\(c.action.text). Waiting for the factory.", isBusy: true)
-    case .accepted(let c):
+    case .accepted(let c, let why?):
+      .init(tone: .attention, title: "Accepted by the factory", message: "\(c.action.text). \(why.textAfterAcceptance)", canAsk: true, canStopAsking: state.canGiveUp)
+    case .accepted(let c, nil):
       .init(tone: .active, title: "Accepted by the factory", message: "\(c.action.text). \(CommandAnswer.accepted.text)", isBusy: true, canStopAsking: state.canGiveUp)
     case .answerUnknown(let c):
       .init(tone: .attention, title: "No answer yet", message: "\(c.action.text). The connection dropped before an answer came. Asking what became of it.", isBusy: true, canStopAsking: state.canGiveUp)
     case .unresolved(let c, let why):
       .init(tone: .attention, title: "Outcome unknown", message: "\(c.action.text). \(why.text)", canAsk: true, canStopAsking: state.canGiveUp)
     case .done(let c):
-      .init(tone: .success, title: "Done", message: "\(c.action.text). \(CommandAnswer.done.text)", canAcknowledge: true)
+      .init(tone: .success, title: "Done", message: "\(c.action.text). \(CommandAnswer.done.text)\(stuck)", canAcknowledge: true)
     case .refused(let c, let r):
-      .init(tone: .danger, title: "Not done", message: "\(r.text) (\(c.action.text).)", canAcknowledge: true)
+      .init(tone: .danger, title: "Not done", message: "\(r.text) (\(c.action.text).)\(stuck)", canAcknowledge: true)
     }
   }
 }
@@ -87,7 +90,7 @@ struct CommandDock: View {
   @Environment(FactoryDesk.self) private var desk
 
   var body: some View {
-    let model = CommandBannerModel.from(controller.state, problem: controller.problem)
+    let model = CommandBannerModel.from(controller.state, problem: controller.problem, isStuck: controller.isStuck)
     VStack(spacing: 0) {
       if let m = model {
         PhoneDock(title: m.title, note: m.message, tone: m.tone, isBusy: m.isBusy) {
@@ -95,9 +98,9 @@ struct CommandDock: View {
           if m.canStopAsking, let subject = controller.state.command?.action.subject {
             Button("Stop asking…") { desk.confirm(.giveUp, about: subject) }.buttonStyle(PhoneButtonStyle(.secondary))
           }
-          if m.canAcknowledge { Button("OK") { controller.dismiss() }.buttonStyle(PhoneButtonStyle(.secondary)) }
+          if m.canAcknowledge { Button("OK") { Task { await controller.dismiss() } }.buttonStyle(PhoneButtonStyle(.secondary)) }
           if m.canAcknowledge, let takeBack {
-            Button("Take back…") { controller.dismiss(); takeBack() }.buttonStyle(PhoneButtonStyle(.danger))
+            Button("Take back…") { Task { if await controller.dismiss() { takeBack() } } }.buttonStyle(PhoneButtonStyle(.danger))
           }
         }
       }

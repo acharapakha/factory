@@ -94,10 +94,11 @@ struct Fixtures {
 
   static let base = "51aa7e90c8d2e1b7a4968035fce8129d1f0c7be2"
   static let criticalCommit = "7be24a5a3f60c8d2e1b7a4968035fce8129d1f0c"
+  static let harmlessCommit = "3f60c8d2e1b7a4968035fce8129d1f0c7be24a5a"
 
   func card(_ id: ApprovalID, revision: Int = 1, change: ChangeAnswer? = nil) -> ApprovalCard {
     let isCritical = Self.isCritical(id)
-    let commit = isCritical ? Self.criticalCommit : "3f60c8d2e1b7a4968035fce8129d1f0c7be24a5a"
+    let commit = isCritical ? Self.criticalCommit : Self.harmlessCommit
     let number = isCritical ? 119 : 120
     let bytes = isCritical ? Diffs.secondFactor : Diffs.openingHours
     let shown = change ?? .shown(Diffs.change(bytes, commit: commit))
@@ -164,7 +165,7 @@ struct Fixtures {
   }
 
   func detail(of item: ItemID) -> ItemDetail {
-    let subject = Review.Subject(run: "run-7", commit: "7be24a5a3f60")
+    let subject = Review.Subject(run: "run-7", commit: item == "item-42" ? Self.harmlessCommit : Self.criticalCommit)
     let review: Review =
       switch item {
       case "item-41":
@@ -199,6 +200,19 @@ struct Fixtures {
           turns: 6, turnsWithoutTokens: 1)
       }
     return ItemDetail(review: review, usage: usage)
+  }
+
+  /// The queue has the title only, and the ticket says more.
+  func text(of ticket: TicketQueue.Ticket, isNew: Bool) -> TicketText {
+    let description = [
+      "Whoever looks for a library should see this before they set out.", "",
+      isNew ? "Show it on the map, in the list and on the page of the library." : "Show it on the map and in the list.",
+      "Take the text from the calendar of the library. If there is none, show nothing.",
+    ]
+    return TicketText(
+      title: ticket.title, description: description.joined(separator: "\n"),
+      comments: ["The calendar can be empty."] + (isNew ? ["The page of the library matters most."] : []),
+      revision: "sha256:\(String(repeating: isNew ? "2b" : "1a", count: 32))")
   }
 
   var queue: TicketQueue {

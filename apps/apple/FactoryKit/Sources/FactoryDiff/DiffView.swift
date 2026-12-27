@@ -10,6 +10,12 @@ public struct DiffView: View {
   @State private var query = ""
   @FocusState private var isWriting: Bool
   private let bytes: Data
+  private var parsed: DiffChange?
+
+  package init(parsed: DiffChange) {
+    bytes = parsed.bytes
+    self.parsed = parsed
+  }
 
   /// The bytes as the factory keeps them. The caller has checked that they are those of the request.
   public init(bytes: Data) { self.bytes = bytes }
@@ -45,7 +51,7 @@ public struct DiffView: View {
     .task(id: bytes) {
       if Task.isCancelled { return }
       (isLooking, query) = (false, "")
-      await controller.load(bytes)
+      await controller.load(bytes, parsed: parsed)
     }
   }
 
@@ -155,7 +161,7 @@ extension DiffController {
 extension DiffChange {
   var summary: String {
     let written = writtenOut == 0 ? "" : ". \(count(writtenOut, "line has", "lines have")) characters written out, marked with !"
-    return "\(count(files.count { !$0.repeats }, "file", "files")), +\(added) -\(removed)\(written)"
+    return "\(count(fileCount, "file", "files")), +\(added) -\(removed)\(written)"
   }
 
   var problemText: String? {

@@ -26,6 +26,7 @@ private final class MemoryLogins: LoginStore {
     kept.withLock { $0[factory] = token }
   }
   func forget(_ factory: URL) throws {
+    #expect(!Thread.isMainThread)
     if keepsForever.withLock({ $0 }) { throw Full() }
     kept.withLock { $0[factory] = nil }
   }
@@ -69,13 +70,13 @@ private final class Gate: Sendable {
       if parts.last == "capabilities" {
         let id = parts[2]
         return answer(
-          #"{"projectId":"\#(id)","name":"Name of \#(id)","versions":\#(versions),"operations":["SubmitIntake","GetTicketQueue","GetCommand"],"channels":[]}"#)
+          #"{"projectId":"\#(id)","name":"Name of \#(id)","versions":\#(versions),"operations":["SubmitIntake","GetTicket","GetTicketQueue","GetCommand"],"channels":[]}"#)
       }
       if parts.last == "tickets" { return (try? queue(change: ["projectId": parts[2]])).map { .init(body: $0) } }
       if let sent = question.json, let id = sent["commandId"] as? String,
         let ticket = (sent["payload"] as? NSDictionary)?["ticketRef"] as? String
       {
-        let input = #"{"operationName":"SubmitIntake","payload":{"ticketRef":"\#(ticket)"},"preconditions":{},"target":"\#(ticket)"}"#
+        let input = #"{"operationName":"SubmitIntake","payload":{"ticketRef":"\#(ticket)"},"preconditions":{"expectedRevision":"\#(textRevision)"},"target":"\#(ticket)"}"#
         set { $0.sent[person, default: [:]][id] = HTTPSource.digest(Data(input.utf8)) }
       }
       guard parts.contains("commands"), let id = parts.last else { return LocalServer.Answer.none }
@@ -160,7 +161,7 @@ private final class Gate: Sendable {
 
   await #expect(throws: AnswerLost.self) { try await open.send(FactoryCommand(start)) }
   #expect(device.notes.count == 1)
-  #expect(next.signOut())
+  #expect(await next.signOut())
   #expect(device.notes.isEmpty)
   #expect(device.logins.kept.withLock { $0.isEmpty })
   // Why: a screen that is still there must not go on with a login that the owner has ended.
@@ -275,21 +276,25 @@ private final class Gate: Sendable {
   let next = await device.start()
   let desk = try #require(desk(next))
   func controller() -> CommandController? { desk.command(start.subject) }
+  let noted = FactoryCommand(.start("LIB-7", seen: nil, revision: nil), id: command.id)
   #expect(desk.outstanding == [start.subject] && controller()?.state.isUnsettled == true)
   // Neither a factory that gives no answer nor one that has lost it takes it away.
   gate.set { $0.isBroken = true }
   await desk.follow()
   #expect(desk.outstanding == [start.subject])
+  // What the factory has accepted stays so, and the page has to say that the last question told nothing.
+  #expect(controller()?.state == .accepted(noted, unresolved: .notAsked(.noAnswer)))
   gate.set { ($0.isBroken, $0.hasNoReceipt) = (false, [command.id.wire]) }
   await desk.follow()
   #expect(desk.outstanding == [start.subject] && device.notes.count == 1)
+  #expect(controller()?.state == .accepted(noted, unresolved: .notKnown))
   gate.set { ($0.hasNoReceipt, $0.disposition) = ([], "applied") }
   await desk.follow()
   guard case .done(let done) = controller()?.state, done.id == command.id else {
     Issue.record("\(String(describing: controller()?.state))")
     return
   }
-  controller()?.dismiss()
+  await controller()?.dismiss()
   await until { device.notes.isEmpty }
   #expect(desk.outstanding.isEmpty && next.ends.isEmpty)
 }
@@ -374,7 +379,7 @@ private final class Gate: Sendable {
   #expect(try await bobs.unsettled() == [] && session.ends.isEmpty)
   // Perhaps it is the same person after all, so the same thing is not sent twice.
   #expect(try await bobs.send(FactoryCommand(start)) == .refused(.earlierUnsettled))
-  #expect(session.signOut())
+  #expect(await session.signOut())
   #expect(device.notes.count == 1)
 
   await session.signIn(address: server.address.absoluteString, login: "made-up-2")
@@ -398,7 +403,7 @@ private final class Gate: Sendable {
   }
   async let entering: Void = session.signIn(address: server.address.absoluteString, login: "made-up-1")
   await until { server.questions.last?.path.contains(command.id.wire) == true }
-  #expect(session.signOut())
+  #expect(await session.signOut())
   gate.set { $0.holds = nil }
   await entering
   #expect(try old.all().own.map(\.id) == [command.id])
@@ -457,7 +462,7 @@ private final class Gate: Sendable {
   await until { session.stuck?.id == first }
   #expect(await session.answerStuck(try #require(session.stuck?.id), signIn: session.signInID, sendAgain: true) == nil)
   #expect(session.stuck == nil && posts() == 2)
-  #expect(try await open.noted().others.map(\.command.action) == [.start("LIB-8", seen: nil)])
+  #expect(try await open.noted().others.map(\.command.action) == [.start("LIB-8", seen: nil, revision: nil)])
   _ = try? await open.send(FactoryCommand(start))
   #expect(posts() == 3)
 }
@@ -537,6 +542,14 @@ private final class Gate: Sendable {
   async let two: Void = next.seen(first.id)
   _ = await (one, two)
   #expect(next.ends.map(\.command.id) == [second.id] && device.notes.count == 1)
+  // Why: an end whose note stays comes back as a new one at the next start, so it can't be called read.
+  let folder = try #require(device.notes.first).deletingLastPathComponent().path()
+  try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder)
+  await next.seen(second.id)
+  #expect(next.ends.map(\.command.id) == [second.id] && next.stuckEnd == second.id)
+  try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder)
+  await next.seen(second.id)
+  #expect(next.ends.isEmpty && next.stuckEnd == nil && device.notes.isEmpty)
 }
 
 /// Why: of two windows that send the same at once, only one may.
@@ -565,7 +578,7 @@ private final class Gate: Sendable {
   func signIn() async { await session.signIn(address: server.address.absoluteString, login: "made-up-1") }
   await signIn()
   if case .choosing = session.state {} else { Issue.record("\(session.state)") }
-  #expect(session.signOut())
+  #expect(await session.signOut())
 
   gate.set { $0.projects = ["proj-1"] }
   await signIn()
@@ -576,7 +589,7 @@ private final class Gate: Sendable {
     return
   }
   device.logins.keepsForever.withLock { $0 = true }
-  #expect(!session.signOut())
+  #expect(await !session.signOut())
   if case .unsettled = session.state {} else { Issue.record("\(session.state)") }
   #expect(device.notes.count == 1)
   let folder = try #require(device.notes.first).deletingLastPathComponent().path()
@@ -584,7 +597,7 @@ private final class Gate: Sendable {
   #expect(await !session.giveUp(found.id, signIn: session.signInID))
   try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder)
   device.logins.keepsForever.withLock { $0 = false }
-  #expect(session.signOut())
+  #expect(await session.signOut())
   if case .signedOut(nil) = session.state {} else { Issue.record("\(session.state)") }
   #expect(device.notes.isEmpty)
 }
@@ -651,7 +664,7 @@ private final class Gate: Sendable {
   if case .entering = next.state {} else { Issue.record("\(next.state)") }
 
   // Another login takes over while the old one's question is on its way, and that is then refused.
-  #expect(next.signOut())
+  #expect(await next.signOut())
   gate.set { $0.people = ["made-up-2": "alice"] }
   await next.signIn(address: server.address.absoluteString, login: "made-up-2")
   guard case .choosing = next.state else {

@@ -40,6 +40,9 @@ public final class FactorySession {
   public private(set) var state = State.opening
   /// Shown one by one, from the first. Each stays noted until the owner has seen it.
   public private(set) var ends: [End] = []
+  /// An end that the owner has read and that this device can't put away now. It stays, and OK can be pressed again.
+  package private(set) var stuckEnd: FactoryCommand.ID?
+  @ObservationIgnored private var leaving: Set<FactoryCommand.ID> = []
   /// The end to show now. It waits for the screens, which then show the way to an approval.
   package var shownEnd: End? { if case .open = state { ends.first } else { nil } }
   /// The owner wants to send what an earlier login has sent, too, and nobody can say how that ended.
@@ -60,6 +63,8 @@ public final class FactorySession {
   /// The owner knows of the unclear notes.
   @ObservationIgnored private var passedUnclear = false
   @ObservationIgnored private var isStepping = false
+  /// A sign-out is under way. The loop begins nothing with a login that goes.
+  @ObservationIgnored private var isLeaving = false
   /// Each step ends the ones before it, so that a late answer changes nothing.
   @ObservationIgnored private var turn = 0
   private static let (addressKey, projectKey) = ("factoryAddress", "factoryProject")
@@ -79,7 +84,7 @@ public final class FactorySession {
   /// window starts it with `.task`; together they ask no more than one. A window that closes interrupts no question.
   public func run() async {
     while !Task.isCancelled {
-      if !isStepping {
+      if !isStepping, !isLeaving {
         isStepping = true
         await Task { await step() }.value
         isStepping = false
@@ -145,12 +150,17 @@ public final class FactorySession {
     await settle()
     return true
   }
-  /// The owner has seen how exactly this command ended.
+  /// The owner has seen how exactly this command ended. It stays in `ends` until its note is gone: as long as it is there,
+  /// nothing takes the note for a new result.
   public func seen(_ id: FactoryCommand.ID) async {
-    guard let index = ends.firstIndex(where: { $0.command.id == id }) else { return }
-    let end = ends.remove(at: index)
+    guard let source, let end = ends.first(where: { $0.command.id == id }), leaving.insert(id).inserted else { return }
+    defer { leaving.remove(id) }
+    let isGone = await source.forget(end.command)
+    guard source === self.source else { return }
+    stuckEnd = isGone ? nil : id
+    guard isGone else { return }
+    ends.removeAll { $0.command.id == id }
     desk?.seen(end.command, end.answer)
-    _ = await source?.forget(end.command)
   }
 
   /// The owner has checked what `stuck` did, or leaves it at that. Only with `sendAgain` its note goes, so that the
@@ -165,22 +175,32 @@ public final class FactorySession {
 
   /// Removes the login and then its notes from this device. The login itself is ended in the terminal. False when not
   /// everything could be removed; the session goes on then, and it can be tried again.
-  public func signOut() -> Bool {
-    do {
-      if let address = Self.address(address) {
-        let login = try connection?.login.text ?? kept(for: address)
-        try logins.forget(address)
-        if let login {
-          func clean() throws { try SavedCommands.removeAll(of: login, at: address, in: folder) }
-          if let saved = source?.saved { try saved.close(clean) } else { try clean() }
-        }
-      }
-    } catch { return false }
+  public func signOut() async -> Bool {
+    guard !isLeaving else { return false }
+    isLeaving = true
+    defer { isLeaving = false }
+    let mine = turn
+    if let address = Self.address(address) {
+      let login = connection?.login.text ?? (held?.address == address ? held?.login : nil)
+      do { try await Self.remove(login, at: address, logins, folder, source?.saved) } catch { return false }
+      // Somebody signs in anew meanwhile, and that is another login.
+      guard turn == mine else { return true }
+    }
     settings.removeObject(forKey: Self.addressKey)
     settings.removeObject(forKey: Self.projectKey)
     held = nil
     leave(.signedOut(nil))
     return true
+  }
+  /// The Keychain and the files can keep it waiting, so the screens don't.
+  @concurrent private static func remove(
+    _ known: String?, at address: URL, _ logins: any LoginStore, _ folder: URL, _ saved: SavedCommands?
+  ) async throws {
+    let login = try known ?? logins.token(for: address)
+    try logins.forget(address)
+    guard let login else { return }
+    func clean() throws { try SavedCommands.removeAll(of: login, at: address, in: folder) }
+    if let saved { try saved.close(clean) } else { try clean() }
   }
   /// The only way out of a login and out of a connection. Nothing that was learned with it stays on a screen; what is
   /// still noted is found again by the next one.
@@ -189,7 +209,7 @@ public final class FactorySession {
     signInID = UUID()
     source?.saved?.close {}
     connection?.login.end()
-    (connection, source, desk, ends, stuck) = (nil, nil, nil, [], nil)
+    (connection, source, desk, ends, stuck, stuckEnd) = (nil, nil, nil, [], nil, nil)
     state = next
   }
 

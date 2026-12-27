@@ -16,7 +16,7 @@ public struct Confirmation: Identifiable, Equatable, Sendable {
     case sent(FactoryCommand)
   }
   public enum Readiness: Equatable, Sendable {
-    /// The factory is asked how an approval has to be confirmed.
+    /// The factory is asked how an approval has to be confirmed, or what the ticket says.
     case asking
     /// It gave no answer, and it is not asked again by itself. A new confirmation asks anew.
     case failed(SourceProblem)
@@ -28,8 +28,12 @@ public struct Confirmation: Identifiable, Equatable, Sendable {
   public let subject: FactoryCommand.Subject
   public let facts: Facts
   public internal(set) var readiness: Readiness
-  /// Whether all that has to be read before this very yes was on the screen. Only an approval asks for that.
+  /// Whether all that has to be read before this very yes was on the screen. An approval and a start ask for that.
   public internal(set) var isRead: Bool
+  /// What the ticket says that is to be started. Nil until the factory has said it.
+  public internal(set) var text: TicketText?
+  /// What is different since the owner has read this ticket before.
+  public internal(set) var changes: [String] = []
   /// Why the button is off as long as that is not so.
   public static let unreadText = "First read to the end what stands above. The button works when all of it was on the screen."
 
@@ -48,7 +52,7 @@ public struct Confirmation: Identifiable, Equatable, Sendable {
       .approve(id, digest: digest, code: readiness == .ready(needsCode: true) ? given : nil)
     case (.command(.reject), .approval(let id), .request(let digest, _)): .reject(id, digest: digest, reason: words)
     case (.command(.withdraw), .approval(let id), .request(let digest, _)): .withdraw(id, digest: digest)
-    case (.command(.start), _, .ticket(let ticket)): .start(ticket.key, seen: ticket)
+    case (.command(.start), _, .ticket(let ticket)): .start(ticket.key, seen: ticket, revision: text?.revision)
     case (.command(.resume), _, .item(let item)): .resume(item.id, seen: item.version)
     case (.command(.cancel), _, .item(let item)): .cancel(item.id, seen: item.version, reason: given)
     default: nil

@@ -1,3 +1,4 @@
+import FactoryBoard
 import FactoryModel
 import FactoryTheme
 import SwiftUI
@@ -12,6 +13,8 @@ struct Answer: Equatable {
   let title: String
   let text: String
   private(set) var offers: Set<Offer> = []
+  /// Why the message is still there after an OK.
+  private(set) var stuck: String?
 
   static let checking = Answer(tone: .attention, title: "Checking again…", text: "")
 
@@ -50,10 +53,12 @@ struct Answer: Equatable {
     case .ready: return nil
     case .sending:
       self.init(tone: .info, title: "Sending your \(it)", text: "Nothing is certain until the factory confirms it.")
-    case .accepted:
+    case .accepted(_, let unresolved):
       self.init(
-        tone: .info, title: "The factory has your \(it)",
-        text: "It has not carried it out yet. This page says so when it has.", offers: [.ask, .giveUp])
+        tone: unresolved == nil ? .info : .attention, title: "The factory has your \(it)",
+        text: before
+          + (unresolved?.textAfterAcceptance ?? "It has not carried it out yet. This page says so when it has."),
+        offers: [.ask, .giveUp])
     case .answerUnknown:
       self.init(tone: .attention, title: "Unknown whether your \(it) arrived", text: "The factory is being asked.")
     case .unresolved(_, let why):
@@ -71,6 +76,7 @@ struct Answer: Equatable {
         tone: .danger, title: "Your \(it) was not carried out", text: before + refusal.text,
         offers: [.understood])
     }
+    if controller.isStuck { stuck = CommandController.stuckText }
   }
   private static func end(of kind: FactoryCommand.Kind) -> (String, String) {
     switch kind {
@@ -100,7 +106,7 @@ struct Answer: Equatable {
     case .open where controller.command.offers(.approve):
       self.init(
         tone: .attention, title: "You can only reject this or leave it",
-        text: "Nobody approves a change that can't be shown. A rejection is final.",
+        text: controller.incompleteChange ?? "Nobody approves a change that can't be shown. A rejection is final.",
         offers: controller.canReject ? [.command(.reject)] : [])
     case .open:
       self.init(
@@ -176,11 +182,13 @@ struct AnswerBar: View {
         said
         ScrollView { said }
       }
+      // A text that comes late would be measured once without its scroll view, and so pass for read as a whole.
+      .id(confirming?.text)
       // Never in the part that scrolls: in large words nobody would find it there.
       if confirming != nil && desk.core.confirmationStatus == .checking {
         Words(desk.whyChecking(), .detail, tone: .attention)
       }
-      if isUnread { Words(FactoryModel.Confirmation.unreadText, .detail, tone: .attention) }
+      if isUnread && confirming?.readiness != .asking { Words(FactoryModel.Confirmation.unreadText, .detail, tone: .attention) }
       if approves && desk.hasUnreadChange(place) {
         Words("You have not opened the change yet.", .detail, tone: .attention)
       }
@@ -211,6 +219,12 @@ struct AnswerBar: View {
             Words(text.consequence)
           }
           .factoryRead(reading)
+        } else if confirming.what == .command(.start), let ticket = confirming.text {
+          VStack(alignment: .leading, spacing: FactorySpacing.md) {
+            TicketTextView(ticket, changes: confirming.changes)
+            Words(text.consequence)
+          }
+          .factoryRead(reading)
         } else {
           Words(text.consequence)
         }
@@ -220,6 +234,7 @@ struct AnswerBar: View {
         if answer.offers.contains(.understood) {
           Words("OK puts this message away. Close leaves the page, and the message stays at the side.", .detail)
         }
+        if let stuck = answer.stuck { Words(stuck, tone: .attention) }
       }
     }
   }
@@ -235,7 +250,14 @@ struct AnswerBar: View {
       }
     case .command(.reject): field("Why (needed)") { reason }
     case .command(.cancel): field("Why (if you want to say it)") { reason }
-    case .command(.withdraw), .command(.start), .command(.resume), .giveUp, nil: EmptyView()
+    case .command(.start):
+      switch confirming?.readiness {
+      case .asking: Words("Asking the tracker what the ticket says now", .detail)
+      case .failed(let problem):
+        Words("The text of the ticket can't be read, so it can't be started. \(problem.textOnce)", tone: .danger)
+      case .ready, nil: EmptyView()
+      }
+    case .command(.withdraw), .command(.resume), .giveUp, nil: EmptyView()
     }
   }
   private var reason: some View { TextField("", text: $words, axis: .vertical).lineLimit(1...4) }
@@ -288,7 +310,7 @@ struct AnswerBar: View {
         DeskAction("Open what it asks now", key: "o", isMain: true) { Task { await desk.openAnew(approval) } }
       }
       if answer.offers.contains(.understood) {
-        DeskAction("OK", key: .return, [], isMain: true) { command.dismiss() }
+        DeskAction("OK", key: .return, [], isMain: true) { Task { await command.dismiss() } }
       }
       Button(answer.offers.contains(.command(.reject)) ? "Leave it" : "Close", action: desk.leave)
         .buttonStyle(DeskButton()).keyboardShortcut(.cancelAction)

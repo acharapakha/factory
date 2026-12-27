@@ -306,9 +306,9 @@ struct BoardAgreementTests {
     #expect(p.cardsByID["TK-2"]?.stateWord == "Needs a look" && p.cardsByID["TK-3"]?.stateWord == "Needs a look")
     // The ticket's own page says the same, also about a circle, which one ticket alone doesn't show.
     for key: TicketKey in ["TK-2", "TK-3"] {
-      let card = BoardProjection.ticket(key, board: .fresh(board, readAt: now), queue: .fresh(q, readAt: now), now: now)
-      #expect(card == p.cardsByID[key])
+      #expect(p.ticket(key)?.stateWord == "Needs a look")
     }
+    #expect(p.ticket("TK-1") == nil)
   }
 
   /// Why: advancing the clock past 60s on unchanged .fresh states must degrade readiness, item promises, and notices.

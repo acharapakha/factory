@@ -35,6 +35,8 @@ public protocol FactorySource: Sendable {
   func approval(_ id: ApprovalID) async throws(SourceProblem) -> ApprovalCard
   func detail(of item: ItemID) async throws(SourceProblem) -> ItemDetail
   func queue(_ refresh: QueueRefresh) async throws(SourceProblem) -> TicketQueue
+  /// What the ticket says now, with the mark of exactly this text.
+  func text(of ticket: TicketKey) async throws(SourceProblem) -> TicketAnswer
 
   /// Gives a sign whenever it is worth asking again, until the reader stops. Each call gives a stream of its own.
   func changes() -> AsyncStream<Void>

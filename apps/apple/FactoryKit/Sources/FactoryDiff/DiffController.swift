@@ -27,13 +27,14 @@ final class DiffController {
   @ObservationIgnored private var search: Task<Void, Never>?
   @ObservationIgnored private(set) var loads = 0
 
-  func load(_ bytes: Data) async {
+  func load(_ bytes: Data, parsed: DiffChange? = nil) async {
     guard !Task.isCancelled else { return }
     search?.cancel()
     loads += 1
     let load = loads
     (change, rows, target, query, matches) = (nil, nil, nil, "", DiffMatches())
-    let next = await DiffChange.read(bytes)
+    let next: DiffChange
+    if let parsed { next = parsed } else { next = await DiffChange.read(bytes) }
     guard load == loads, !Task.isCancelled else { return }
     (change, rows) = (next, DiffRows(next))
   }

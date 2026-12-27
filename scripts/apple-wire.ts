@@ -16,6 +16,7 @@ const READS = [
   "GetInbox",
   "GetProjectCapabilities",
   "GetSpend",
+  "GetTicket",
   "GetTicketQueue",
   "GetWorkReview",
   "GetWorkStatus",

@@ -188,6 +188,34 @@ enum Wire {
     }
   }
 
+  struct TicketText: Decodable, Sendable {
+    let projectId: ProjectId
+    let key: Id
+    let answer: Answer
+    enum Answer: Decodable, Sendable {
+      case ticket(Ticket)
+      case refusal(Refusal)
+      case other(String)
+      init(from decoder: any Decoder) throws {
+        switch try decoder.variant("variant") {
+        case "ticket": self = .ticket(try Ticket(from: decoder))
+        case "refusal": self = .refusal(try Refusal(from: decoder))
+        case let value: self = .other(value)
+        }
+      }
+      struct Ticket: Decodable, Sendable {
+        let title: String
+        let description: String
+        let comments: [String]
+        let labels: Labels
+        let revision: Digest
+      }
+      struct Refusal: Decodable, Sendable {
+        let reason: Id
+      }
+    }
+  }
+
   struct TicketQueue: Decodable, Sendable {
     let projectId: ProjectId
     let source: Id?
@@ -1329,6 +1357,9 @@ extension Wire {
   }
   static func getSpend(projectId: String, id: String, scope: String) -> Read<SpendRollup> {
     Read(path: "/v1/projects/\(segment(projectId))/work/\(segment(id))/spend", query: [("scope", scope)])
+  }
+  static func getTicket(projectId: String, id: String) -> Read<TicketText> {
+    Read(path: "/v1/projects/\(segment(projectId))/tickets/\(segment(id))", query: [])
   }
   static func getTicketQueue(projectId: String, refresh: String? = nil) -> Read<TicketQueue> {
     Read(path: "/v1/projects/\(segment(projectId))/tickets", query: [("refresh", refresh)])

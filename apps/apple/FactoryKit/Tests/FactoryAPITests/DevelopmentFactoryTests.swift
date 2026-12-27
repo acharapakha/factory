@@ -132,7 +132,7 @@
         Issue.record("\(screen.command.state)")
         return
       }
-      screen.command.dismiss()
+      await screen.command.dismiss()
       #expect(screen.standing == .open)
       await desk.carryOut(try await asked(desk))
       #expect(screen.standing == .decided)

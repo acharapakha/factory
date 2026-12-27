@@ -56,6 +56,8 @@ struct TicketDetailView: View {
   let ticketKey: TicketKey
   let desk: FactoryDesk
   let command: CommandController
+  /// The board of all tickets, because a circle shows only there.
+  @State private var model = BoardModel()
   private var board: ScreenController<Board> { desk.board }
   private var queue: ScreenController<TicketQueue> { desk.queue }
 
@@ -67,7 +69,7 @@ struct TicketDetailView: View {
       if queue.state.isFresh { StaleBanner(state: board.state, isAsking: board.isAsking) { await desk.refresh() } }
 
       if let ticket {
-        if let card = BoardProjection.ticket(ticket.key, board: board.state, queue: queue.state) {
+        if let card = model.projection.ticket(ticket.key) {
           FactoryStateChip(card.stateWord, tone: card.tone)
         } else if startedItem != nil || ticket.isStarted { FactoryStateChip("Started", tone: .active) }
         OutsideTitleView(ticket.outsideTitle, .h2, isHeading: true)
@@ -125,6 +127,9 @@ struct TicketDetailView: View {
     .refreshable { async let q: Void = queue.refresh(); async let b: Void = board.refresh(); _ = await (q, b) }
     .navigationTitle(ticketKey.rawValue).navigationBarTitleDisplayMode(.inline).toolbarVisibility(.hidden, for: .tabBar)
     .task(id: phase == .background) { guard phase != .background else { return }; await command.run() }
+    .task(id: BoardModel.key(board: board.state, queue: queue.state, now: .now)) {
+      await model.update(board: board.state, queue: queue.state)
+    }
   }
 
   @ViewBuilder

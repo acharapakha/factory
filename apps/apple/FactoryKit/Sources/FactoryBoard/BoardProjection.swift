@@ -149,10 +149,8 @@ public struct BoardProjection: Equatable, Sendable {
   public var wasReadyCount: Int { isCurrent ? 0 : columns[BoardColumn.ready.rawValue].count }
 
   /// The card of one ticket exactly as the board shows it, for a page of its own. Nil when the factory's work stands there.
-  public static func ticket(
-    _ key: TicketKey, board: ScreenState<Board>, queue: ScreenState<TicketQueue>, now: Date = Date()
-  ) -> BoardCard? {
-    guard let card = make(board: board, queue: queue, now: now).cardsByID[key] else { return nil }
+  public func ticket(_ key: TicketKey) -> BoardCard? {
+    guard let card = cardsByID[key] else { return nil }
     return switch card.kind {
     case .queue, .trackerInProgress: card
     case .work, .approval: nil

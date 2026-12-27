@@ -10,7 +10,10 @@ public final class CommandController {
   /// The last thing that was done, and when that was learned. It stays after `dismiss`.
   private(set) var done: (kind: FactoryCommand.Kind, digest: Digest, at: Date)?
   @ObservationIgnored private let source: any FactorySource
-  @ObservationIgnored private var dismissal: Task<Void, Never>?
+  /// The owner has read the end, and this device can't put it away now. It stays, for a note that stays brings it back.
+  public private(set) var isStuck = false
+  public static let stuckText = "This device can't put this message away now. Unlock it, then press OK again."
+  @ObservationIgnored private var isLeaving = false
   @ObservationIgnored private let subject: FactoryCommand.Subject?
 
   /// It takes up a command from before that is not settled: one about `subject`, or any without that.
@@ -42,7 +45,7 @@ public final class CommandController {
       return item.status.offers.contains(offer) && item.record.version == seen
     }
     return switch action {
-    case .start(let key, let seen):
+    case .start(let key, let seen, _):
       startHold(of: key, board, queue) == nil && seen != nil
         && queue.state.value?.answer?.tickets.first { $0.key == key } == seen
     case .resume(let id, let seen): item(id, .resume, seen)
@@ -70,19 +73,21 @@ public final class CommandController {
     guard state.apply(.found(command)) else { return }
     state.apply(why.map { .unresolved(command.id, $0) } ?? .answered(command.id, .accepted))
   }
-  /// The owner has seen elsewhere how this one ended.
+  /// The owner has seen elsewhere how this one ended, and its note is gone.
   func seen(_ command: FactoryCommand, _ answer: CommandAnswer) {
     state.apply(.found(command))
     settle(command, answer)
-    if state.command?.id == command.id { dismiss() }
+    if state.command?.id == command.id { state.apply(.dismiss) }
   }
-  /// The owner has seen how it ended. Only now its note goes.
-  public func dismiss() {
-    guard let command = state.command, state.apply(.dismiss) else { return }
-    dismissal = Task { [source, dismissal] in
-      await dismissal?.value
-      _ = await source.forget(command)
-    }
+  /// The owner has seen how it ended. Its note goes first and then the end, so that it can't come back as a new one. False
+  /// when nothing was put away.
+  @discardableResult
+  public func dismiss() async -> Bool {
+    guard !isLeaving, let command = state.command, !state.isUnsettled else { return false }
+    isLeaving = true
+    defer { isLeaving = false }
+    isStuck = await !source.forget(command)
+    return !isStuck && state.command == command && state.apply(.dismiss)
   }
   /// The owner no longer waits for the answer and can decide anew. False when this device can't forget it now.
   @discardableResult
@@ -94,7 +99,6 @@ public final class CommandController {
   /// Takes up a command from before, and asks what became of one that is not settled. It never sends.
   public func ask() async {
     if state == .ready {
-      await dismissal?.value
       do throws(SourceProblem) {
         let command = try await source.unsettled().first { subject == nil || $0.action.subject == subject }
         problem = nil
@@ -102,7 +106,7 @@ public final class CommandController {
       } catch { problem = error }
     }
     switch state {
-    case .accepted(let command), .answerUnknown(let command), .unresolved(let command, _):
+    case .accepted(let command, _), .answerUnknown(let command), .unresolved(let command, _):
       do throws(SourceProblem) {
         let answer = try await source.outcome(of: command)
         if let answer { settle(command, answer) } else { state.apply(.unresolved(command.id, .notKnown)) }

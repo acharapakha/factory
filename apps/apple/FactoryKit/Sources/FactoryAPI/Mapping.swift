@@ -117,3 +117,11 @@ extension TicketQueue {
       canRefreshFrom: wire.refreshFrom, source: wire.source)
   }
 }
+
+extension TicketText {
+  init(_ wire: Wire.TicketText.Answer.Ticket) {
+    self.init(
+      title: written(wire.title), description: writtenLines(wire.description), comments: wire.comments.map(writtenLines),
+      revision: wire.revision)
+  }
+}

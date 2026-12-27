@@ -47,6 +47,7 @@
       var replacementRun: String?
       var cardOverride: [ApprovalID: ApprovalCard] = [:]
       var queueOverride: TicketQueue?
+      var textOverride: TicketText?
       nonisolated private let streams = Mutex<[UUID: AsyncStream<Void>.Continuation]>([:])
 
       init(_ scenario: Scenario = .everyday) { self.base = StandInSource(scenario, pace: quick) }
@@ -79,6 +80,9 @@
         let answer = if let queueOverride { queueOverride } else { try await base.queue(r) }
         queueCalls += 1
         return answer
+      }
+      func text(of ticket: TicketKey) async throws(SourceProblem) -> TicketAnswer {
+        if let textOverride { .text(textOverride) } else { try await base.text(of: ticket) }
       }
       nonisolated func changes() -> AsyncStream<Void> {
         let id = UUID()
@@ -235,7 +239,7 @@
           try expect(desk.board.state.value?.approvals.isEmpty == true, "nothing pending")
           let menu = OutstandingMenu(desk: desk)
           try expect(menu.subjects == [subject], "unread approval in menu")
-          ctrl.command.dismiss()
+          await ctrl.command.dismiss()
           await ctrl.command.ask()
           try expect(src.forgotten == [approvedID] && src.saved.isEmpty, "forgotten only after OK")
           try expect(ctrl.canWithdraw && !ApprovalPresentation.needsAckBeforeWithdraw(card: cardAfterApprove, approval: ctrl), "withdraw offered after OK")
@@ -253,7 +257,7 @@
           let withdrawID = try expectSome(src.sent.last?.id, "withdraw id")
           guard case .done = ctrl.command.state else { throw Failure(description: "withdraw done") }
           try expect(!src.forgotten.contains(withdrawID), "withdraw retained before OK")
-          ctrl.command.dismiss()
+          await ctrl.command.dismiss()
           await ctrl.command.ask()
           try expect(src.forgotten.contains(withdrawID) && CommandBannerModel.from(ctrl.command.state) == nil, "withdraw cleared on OK")
 
@@ -265,7 +269,7 @@
           let subject = PhoneRoute.approval(ctrl.id)
           let approval = try await confirm(desk, .approve, subject)
           try expect(await desk.carryOut(approval.id), "approve sent")
-          ctrl.command.dismiss()
+          await ctrl.command.dismiss()
           let menu = OutstandingMenu(desk: desk)
           src.cardProblem = .offline
           await ctrl.card.refresh()
@@ -283,7 +287,7 @@
           guard case .refused = refCtrl.command.state else { throw Failure(description: "expected refused") }
           let refBanner = CommandBannerModel.from(refCtrl.command.state)
           try expect(refBanner?.tone == .danger && refBanner?.canAcknowledge == true && refSrc.forgotten.isEmpty, "refusal retained before OK")
-          refCtrl.command.dismiss()
+          await refCtrl.command.dismiss()
           await refCtrl.command.ask()
           try expect(refSrc.forgotten == [refusedID] && refCtrl.command.state == .ready, "refusal forgotten on OK")
         }),
@@ -343,7 +347,7 @@
           await queue.refresh()
           let start = try await confirm(desk, .start, subject)
           try expect(await desk.carryOut(start.id), "start sent")
-          try expect(src.sent.last?.action == .start(ticket.key, seen: ticket), "exact snapshot sent")
+          try expect(src.sent.last?.action == .start(ticket.key, seen: ticket, revision: start.text?.revision) && start.text != nil, "exactly what was read is sent")
           try expect(board.state.value?.openWork.contains { $0.ticket == "LIB-51" } == true, "board has started LIB-51")
           try expect(desk.startHold(of: "LIB-52") != nil, "second start blocked by new open item")
         }),
@@ -510,6 +514,31 @@
           try expect(await desk.carryOut(long) && src.sent.count == 1, "then it goes out")
         }),
 
+        // Why: the last line of a ticket is as much an order to the agents as its title.
+        ("startWaitsUntilTheWholeTicketWasOnTheScreen", {
+          let src = RecordingSource(.nothingOpen)
+          let desk = FactoryDesk(src)
+          await desk.board.refresh(); await desk.queue.refresh()
+          let subject = PhoneRoute.ticket("LIB-51")
+          desk.open(subject)
+          for count in [1, 200] {
+            let lines = (0..<count).map { "Line \($0) of the ticket." }.joined(separator: "\n")
+            src.textOverride = TicketText(title: "Made up", description: lines, comments: [], revision: "\(count)")
+            let sheet = try await confirm(desk, .start, subject, reading: false)
+            let window = try mount(ConfirmationSheet(desk: desk, id: sheet.id))
+            defer { window.isHidden = true }
+            if count == 1 {
+              try await waitUntil("a short ticket is read at once") { desk.confirmation?.isRead == true }
+            } else {
+              try await waitUntil("long page") {
+                descendants(window).compactMap { $0 as? UIScrollView }.contains { $0.contentSize.height > 2_000 }
+              }
+              try await Task.sleep(for: .milliseconds(200))
+              try expect(await !desk.carryOut(sheet.id) && src.sent.isEmpty && desk.confirmation?.isRead == false, "nothing starts unread")
+            }
+          }
+        }),
+
         ("closingConfirmationKeepsTheTheme", {
           let (_, desk, ctrl) = try await opened()
           let sheet = try await confirm(desk, .reject, .approval(ctrl.id))
@@ -558,7 +587,7 @@
           path.wrappedValue = menu.subjects
           let command = try expectSome(desk.command(subject), "outstanding command")
           guard case .refused(_, .notSent(.loginUnavailable)) = command.state else { throw Failure(description: "missing refusal") }
-          command.dismiss()
+          await command.dismiss()
           try expect(menu.subjects.isEmpty, "only OK removes failure")
         }),
 
@@ -579,8 +608,13 @@
           try await waitUntil("scrollable refusal") {
             descendants(window).compactMap { $0 as? UIScrollView }.contains { $0.bounds.height > 0 && $0.contentSize.height > $0.bounds.height }
           }
-          command.dismiss()
+          await command.dismiss()
           try await waitUntil("acknowledged refusal") { src.saved.isEmpty }
+          // An OK that couldn't put it away says so, and an acceptance keeps what the last question told.
+          let stuck = CommandBannerModel.from(.done(previous), isStuck: true)
+          try expect(stuck?.canAcknowledge == true && stuck?.message.contains(CommandController.stuckText) == true, "OK can be tried again")
+          let accepted = CommandBannerModel.from(.accepted(previous, unresolved: .notAsked(.offline)))
+          try expect(accepted?.canAsk == true && accepted?.isBusy == false && accepted?.message.contains(SourceProblem.offline.text) == true, "failed check is shown")
         }),
 
         // Stale review shows staleNote and withholds green "No objection" verdict.
@@ -697,7 +731,7 @@
 
           let huge = StandInSource(.hugeChange, pace: quick)
           guard case .shown(let big) = try await huge.approval(huge.board().approvals[0].id).change else { throw Failure(description: "huge") }
-          try expect(big.lines.count == 20_000 && big.fileCount == 41 && !big.bytes.isEmpty, "whole huge diff")
+          try expect(big.isComplete && big.fileCount == 41 && !big.bytes.isEmpty, "whole huge diff")
         }),
       ]
 

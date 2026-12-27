@@ -1,7 +1,12 @@
 import Foundation
 
 /// A change as the factory stored it: the bytes once, where each line starts, and which lines belong to which file.
-struct DiffChange: Sendable {
+package struct DiffChange: Sendable, Hashable {
+  package static func == (lhs: Self, rhs: Self) -> Bool { lhs.bytes == rhs.bytes }
+  package func hash(into hasher: inout Hasher) { hasher.combine(bytes) }
+  package var fileCount: Int { files.count { !$0.repeats } }
+  package private(set) var isComplete = false
+
   enum Kind: UInt8, Sendable {
     case head, hunk, context, added, removed, noLineEnd
     /// Part of a file that Git takes as binary. All but the first of these lines are folded until somebody opens them.
@@ -48,7 +53,7 @@ struct DiffChange: Sendable {
   static let part = 1_000
 
   let id = UUID()
-  let bytes: Data
+  package let bytes: Data
   fileprivate(set) var lines: [Line] = []
   fileprivate(set) var files: [File] = []
   fileprivate(set) var highestNumber = 0
@@ -60,7 +65,7 @@ struct DiffChange: Sendable {
 
   @concurrent static func read(_ bytes: Data) async -> DiffChange { DiffChange(bytes) }
 
-  init(_ bytes: Data) {
+  package init(_ bytes: Data) {
     self.bytes = bytes
     endsWithLineEnd = bytes.last == 10
     var reader = DiffReader()
@@ -92,6 +97,7 @@ struct DiffChange: Sendable {
     guard isComplete else { return }
     reader.end(at: lines.count, isCutOff: !bytes.isEmpty && !endsWithLineEnd)
     files = reader.files
+    self.isComplete = problems.isEmpty
     for file in files {
       longestName = max(longestName, file.name.utf8.count)
       longestFacts = max(longestFacts, file.facts(isFolded: true).utf8.count)

@@ -46,6 +46,7 @@ public struct FactoryGate<Screens: View>: View {
       FactoryBanner(
         tone: end.answer == .done ? .success : .attention, title: "A request from before has ended",
         message: "\(end.command.action.text). \(end.answer.text)"
+          + (session.stuckEnd == end.command.id ? " \(CommandController.stuckText)" : "")
       ) {
         Button("OK") { Task { await session.seen(end.command.id) } }.controlSize(.large)
       }
@@ -219,7 +220,7 @@ public struct SignOutButton: View {
     if let session {
       Button("Sign out", systemImage: "rectangle.portrait.and.arrow.right") { asks = true }
         .confirmationDialog("Sign out on this device?", isPresented: $asks) {
-          Button("Sign out", role: .destructive) { failed = !session.signOut() }
+          Button("Sign out", role: .destructive) { Task { failed = await !session.signOut() } }
         } message: {
           Text(
             session.keepsLogin

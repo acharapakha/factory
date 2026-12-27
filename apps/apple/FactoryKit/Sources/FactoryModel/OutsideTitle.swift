@@ -20,7 +20,11 @@ public struct OutsideTitle: Hashable, Sendable {
 }
 
 /// Text from outside in quotation marks that it can't close itself, much like the factory's own lines have it.
-func inQuotes(_ text: String) -> String { "\"\(written(text).replacing("\"", with: "\\\""))\"" }
+/// A long one keeps its line ends.
+func inQuotes(_ text: String, isLong: Bool = false) -> String {
+  let shown = isLong ? writtenLines(text) : written(text)
+  return "\"\(shown.replacing("\"", with: "\\\""))\""
+}
 
 extension ApprovalSummary {
   public var outsideTitle: OutsideTitle { .init(title, from: .pullRequest) }
@@ -36,5 +40,8 @@ extension WorkItem {
   public var outsideTitle: OutsideTitle? { record.outsideTitle }
 }
 extension TicketQueue.Ticket {
+  public var outsideTitle: OutsideTitle { .init(title, from: .ticket) }
+}
+extension TicketText {
   public var outsideTitle: OutsideTitle { .init(title, from: .ticket) }
 }

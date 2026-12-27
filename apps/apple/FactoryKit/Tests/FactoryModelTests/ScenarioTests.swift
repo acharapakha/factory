@@ -29,6 +29,10 @@ private let quick = 0.01
   if case .approval(let id) = subject { await desk.approval(id)?.card.refresh() }
   return desk
 }
+/// As it is right now.
+private func revision(of key: TicketKey, _ source: StandInSource) async -> String? {
+  if case .text(let text) = try? await source.text(of: key) { text.revision } else { nil }
+}
 extension FactoryDesk {
   fileprivate var critical: ApprovalController { approval(Fixtures.critical)! }
   /// Confirms something and says yes to it.
@@ -88,10 +92,10 @@ extension FactoryDesk {
     Issue.record("\(desk.critical.command.state)")
     return
   }
-  desk.critical.command.dismiss()
+  await desk.critical.command.dismiss()
   try await desk.say(.approve, " 123456\n")
   #expect(desk.critical.standing == .decided)
-  desk.critical.command.dismiss()
+  await desk.critical.command.dismiss()
   #expect(!String(reflecting: desk.critical.command.done).contains("123456"))
 }
 
@@ -148,7 +152,8 @@ func aRequestThatMovesOnCanNotBeDecided(_ scenario: Scenario, _ standing: Approv
   let commands = CommandController(source)
   /// As the desk sends it.
   func start(_ key: TicketKey) async -> Bool {
-    let action = FactoryCommand.Action.start(key, seen: queue.state.value?.answer?.tickets.first { $0.key == key })
+    let action = FactoryCommand.Action.start(
+      key, seen: queue.state.value?.answer?.tickets.first { $0.key == key }, revision: await revision(of: key, source))
     guard commands.offers(action, board, queue) else { return false }
     await commands.send(action)
     return true
@@ -161,7 +166,7 @@ func aRequestThatMovesOnCanNotBeDecided(_ scenario: Scenario, _ standing: Approv
   #expect(commands.startHold(of: "LIB-48", board, queue) == .waitsFor(["LIB-40"]))
   #expect(commands.startHold(of: "LIB-99", board, queue) == .notListed)
   #expect(await start("LIB-51"))
-  commands.dismiss()
+  await commands.dismiss()
   await board.refresh()
   let hold = commands.startHold(of: "LIB-52", board, queue)
   guard case .openWork(let items) = hold else {
@@ -201,7 +206,7 @@ func aRequestThatMovesOnCanNotBeDecided(_ scenario: Scenario, _ standing: Approv
   func shown() -> WorkItem? { desk.board.state.value?.item(item) }
   let digest = desk.critical.digest
   #expect(try await desk.say(.approve))
-  desk.critical.command.dismiss()
+  await desk.critical.command.dismiss()
   await desk.board.refresh()
   #expect(shown()?.pullRequest == PullRequest.none)
   #expect(try await desk.say(.withdraw))
@@ -243,6 +248,36 @@ func aRequestThatMovesOnCanNotBeDecided(_ scenario: Scenario, _ standing: Approv
   #expect(!commands.offers(.resume("item-35", seen: other), board, queue))
 }
 
+/// Why: the agents do what the ticket says, and the owner had seen only its title. It can also change after that.
+@MainActor @Test func aTicketIsStartedOnlyWithTheTextThatWasRead() async throws {
+  let ticket = FactoryDesk.Subject.ticket("LIB-51")
+  let desk = try await opened(StandInSource(.ticketChanges, pace: quick), ticket)
+  desk.confirm(.command(.start), about: ticket)
+  let first = try #require(desk.confirmation?.id)
+  // Nothing is read before the text is here, whatever a screen says.
+  desk.hasShownAll(first)
+  #expect(await !desk.carryOut(first) && desk.confirmation?.isRead == false)
+  #expect(await until { desk.confirmation?.text != nil })
+  #expect(await !desk.carryOut(first) && desk.command(ticket)?.state == .ready)
+  desk.hasShownAll(first)
+  #expect(await desk.carryOut(first))
+
+  // It says something else by now, so that is asked anew.
+  #expect(await until { desk.confirmation?.text != nil })
+  let second = try #require(desk.confirmation)
+  #expect(second.id != first && !second.isRead && desk.command(ticket)?.state == .ready)
+  let said = second.changes.joined(separator: "\n")
+  #expect(said.contains("Nothing was started") && said.contains("\"Show it on the map and in the list.\""))
+  #expect(said.contains("on the page of the library.\"") && said.contains("Comment 2 is new"))
+  #expect(!said.contains("calendar"))
+  desk.hasShownAll(second.id)
+  #expect(await desk.carryOut(second.id))
+  guard case .done = desk.command(ticket)?.state else {
+    Issue.record("\(String(describing: desk.command(ticket)?.state))")
+    return
+  }
+}
+
 /// Why: a ticket with another title is another thing to do.
 @MainActor @Test func aTicketIsStartedOnlyAsItWasSeen() async throws {
   let source = StandInSource(.nothingOpen, pace: quick)
@@ -254,9 +289,9 @@ func aRequestThatMovesOnCanNotBeDecided(_ scenario: Scenario, _ standing: Approv
   let earlier = TicketQueue.Ticket(
     key: ticket.key, title: "Something else", url: ticket.url, isStarted: false, priority: ticket.priority,
     createdAt: ticket.createdAt, isReady: true, dependsOn: [])
-  #expect(commands.offers(.start("LIB-51", seen: ticket), board, queue))
-  #expect(!commands.offers(.start("LIB-51", seen: earlier), board, queue))
-  #expect(!commands.offers(.start("LIB-51", seen: nil), board, queue))
+  #expect(commands.offers(.start("LIB-51", seen: ticket, revision: nil), board, queue))
+  #expect(!commands.offers(.start("LIB-51", seen: earlier, revision: nil), board, queue))
+  #expect(!commands.offers(.start("LIB-51", seen: nil, revision: nil), board, queue))
 }
 
 #if os(macOS)
@@ -278,9 +313,9 @@ func theMadeUpChangesAreGits(_ bytes: Data) throws {
   git.waitUntilExit()
   let change = Diffs.change(bytes, commit: "c")
   #expect(git.terminationStatus == 0 && change.bytes == bytes)
-  #expect(files.map { $0.split(separator: "\t").last.map(String.init) } == change.files.map(\.path))
-  #expect(change.files.map(\.path) == change.files.map(\.path).sorted())
-  let ids = change.lines.map(\.text).filter { $0.hasPrefix("index ") }
+  let paths = files.compactMap { $0.split(separator: "\t").last }
+  #expect(change.isComplete && paths.count == change.fileCount && paths == paths.sorted())
+  let ids = String(decoding: bytes, as: UTF8.self).split(separator: "\n").filter { $0.hasPrefix("index ") }
   #expect(ids.count == files.count && ids.allSatisfy { $0.contains(/^index [0-9a-f]{40}\.\.[0-9a-f]{40}( 100644)?$/) })
 }
 #endif
@@ -296,7 +331,7 @@ func theMadeUpChangesAreGits(_ bytes: Data) throws {
   // An item that is at work counts, also when the tracker doesn't know it yet.
   let ticket = try #require(try await source.queue(.whenOld).answer?.tickets.first { $0.key == "LIB-51" })
   let commands = CommandController(source, about: .ticket("LIB-51"))
-  await commands.send(.start("LIB-51", seen: ticket))
+  await commands.send(.start("LIB-51", seen: ticket, revision: revision(of: "LIB-51", source)))
   #expect(try await startable() == [])
   #expect(try await !source.board().canStart(ticket))
 }
@@ -393,9 +428,8 @@ func theMadeUpChangesAreGits(_ bytes: Data) throws {
   let clock = ContinuousClock()
   var change: Change?
   let took = clock.measure { change = Diffs.change(bytes, commit: "c") }
-  #expect(change?.lines.count == 20_000)
-  #expect(change?.files.count == 41)
-  #expect(change?.files[1].added == 185)
+  #expect(change?.isComplete == true && change?.fileCount == 41)
+  #expect(bytes.count { $0 == 10 } == 20_000)
   // A debug build takes a fraction of a second.
   #expect(took < .seconds(5))
   print("20,000 lines: \(took)")

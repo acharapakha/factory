@@ -55,6 +55,8 @@ struct ConfirmationSheet: View {
                 Task { [words] in await desk.carryOut(id, words) }
               }.buttonStyle(PhoneButtonStyle(action.style)).disabled(!isReady(active))
             }
+          } else if case .failed = active.readiness, active.what == .command(.start) {
+            Button("Ask again") { desk.confirm(active.what, about: active.subject) }.buttonStyle(PhoneButtonStyle(.secondary))
           }
         }
       }
@@ -82,13 +84,18 @@ struct ConfirmationSheet: View {
   /// Why the button is not there or does nothing.
   private func status(_ active: Confirmation) -> (text: String, tone: FactoryTone, isBusy: Bool)? {
     if case .failed(let problem) = active.readiness {
+      if active.what == .command(.start) {
+        return ("The text of the ticket can't be read, so it can't be started. \(problem.textOnce)", .danger, false)
+      }
       return ("The factory can't be asked how to confirm this. Nothing was sent. \(problem.textOnce)", .danger, false)
     }
     if let problem = desk.checkingProblem { return (problem, .attention, false) }
     if isChecking {
       return isAsking(active) ? ("Checking again…", .neutral, true) : ("This is old. Nothing was sent.", .attention, false)
     }
-    if active.readiness == .asking { return ("Checking how to confirm…", .neutral, true) }
+    if active.readiness == .asking {
+      return (active.what == .command(.start) ? "Reading the ticket…" : "Checking how to confirm…", .neutral, true)
+    }
     if !active.isRead { return (Confirmation.unreadText, .attention, false) }
     return nil
   }
@@ -100,10 +107,17 @@ struct ConfirmationSheet: View {
       FactoryBanner(tone: .attention, title: "The factory may have acted already",
         message: "This device will forget the request. Check what happened before trying again.")
     case .ticket(let ticket):
-      OutsideTitleView(ticket.outsideTitle, .h2, isHeading: true)
+      if active.text == nil { OutsideTitleView(ticket.outsideTitle, .h2, isHeading: true) }
       FactoryKeyValueRow("Ticket", value: ticket.key.rawValue, monospacedValue: true)
       if let project = desk.board.state.value?.project { FactoryKeyValueRow("Project", value: project) }
-      Text("The factory accepts this ticket and begins work as soon as a run slot is free.").factoryFont(.body)
+      if let text = active.text {
+        VStack(alignment: .leading, spacing: FactorySpacing.lg) {
+          TicketTextView(text, changes: active.changes)
+          Text("The factory accepts this ticket and begins work as soon as a run slot is free.").factoryFont(.body)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .factoryRead(reading)
+      }
     case .item(let item):
       heading(item.ticket.rawValue)
       if let title = item.outsideTitle { OutsideTitleView(title, .bodyStrong) }

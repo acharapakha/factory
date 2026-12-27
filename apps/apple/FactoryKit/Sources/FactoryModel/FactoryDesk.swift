@@ -19,6 +19,8 @@ public final class FactoryDesk {
   private var commands: [Subject: CommandController] = [:]
   /// A ticket that is started is no longer listed. Each is of the time before the next loss of access.
   private var tickets: [TicketKey: (ticket: TicketQueue.Ticket, losses: Int)] = [:]
+  /// What the owner has read to its end, so that the next confirmation can say what is different.
+  @ObservationIgnored private var readTexts: [TicketKey: TicketText] = [:]
   /// How many pages show it.
   @ObservationIgnored private var pages: [Subject: Int] = [:]
   /// The factory knows only the last question about a request, so the next one waits for the one before.
@@ -31,6 +33,14 @@ public final class FactoryDesk {
     board = .board(source)
     queue = .queue(source)
     looking = CommandController(source)
+    source.boardReads.follow(self)
+  }
+  /// This login may no longer read the project. What was about to be confirmed goes at once, before any view asks.
+  func accessWasLost(_ problem: SourceProblem) {
+    readTexts = [:]
+    guard confirmation != nil else { return }
+    goBack()
+    note = "\(problem.textOnce) Nothing was sent."
   }
 
   /// Keeps the board up to date and asks about all that is outstanding, whatever page is open. The app starts it once.
@@ -194,7 +204,7 @@ public final class FactoryDesk {
         (board.state.value?.item(id)?.record.version).map {
           [.resume(id, seen: $0), .cancel(id, seen: $0, reason: nil)]
         } ?? []
-      case .ticket(let key): [.start(key, seen: listed(key))]
+      case .ticket(let key): [.start(key, seen: listed(key), revision: nil)]
       case .approval: []
       }
     return Set(actions.filter { command.offers($0, board, queue) }.map(\.kind))
@@ -205,10 +215,11 @@ public final class FactoryDesk {
     goBack()
     guard let facts = facts(what, subject) else { return }
     let isApproval = what == .command(.approve)
+    let asks = isApproval || what == .command(.start)
     let mine = Confirmation(
-      what: what, subject: subject, facts: facts, readiness: isApproval ? .asking : .ready(needsCode: false),
-      isRead: !isApproval)
+      what: what, subject: subject, facts: facts, readiness: asks ? .asking : .ready(needsCode: false), isRead: !asks)
     confirmation = mine
+    if what == .command(.start), case .ticket(let key) = subject { Task { await read(key, for: mine.id) } }
     guard isApproval, case .approval(let id) = subject, case .request(let digest, _) = facts else { return }
     enqueue(id) { [self] in
       // Whoever has gone back meanwhile gets no question.
@@ -220,8 +231,33 @@ public final class FactoryDesk {
       if confirmation?.id == mine.id { confirmation?.readiness = readiness }
     }
   }
+  /// Nothing can be started before its text is here: the queue holds only the title.
+  private func read(_ key: TicketKey, for id: Confirmation.ID) async {
+    let answer: TicketAnswer
+    do throws(SourceProblem) { answer = try await source.text(of: key) } catch {
+      if confirmation?.id == id { confirmation?.readiness = .failed(error) }
+      return
+    }
+    guard var asked = confirmation, asked.id == id else { return }
+    switch answer {
+    case .text(let text):
+      (asked.text, asked.readiness) = (text, .ready(needsCode: false))
+      asked.changes += readTexts[key].map(text.changes) ?? []
+      confirmation = asked
+    case .refused(let reason):
+      goBack()
+      note = TicketAnswer.text(refused: reason)
+    }
+  }
   /// A screen has shown the whole of what stands above the button of exactly this confirmation.
-  public func hasShownAll(_ id: Confirmation.ID) { if confirmation?.id == id { confirmation?.isRead = true } }
+  public func hasShownAll(_ id: Confirmation.ID) {
+    guard let shown = confirmation, shown.id == id else { return }
+    if case .ticket(let key) = shown.subject, shown.what == .command(.start) {
+      guard let text = shown.text else { return }
+      readTexts[key] = text
+    }
+    confirmation?.isRead = true
+  }
   private func enqueue(_ id: ApprovalID, _ work: @escaping @MainActor () async -> Void) {
     let key = UUID()
     questions[id] = (key, Task { [before = questions[id]?.task] in
@@ -271,7 +307,7 @@ public final class FactoryDesk {
         if listed?.isDecidable == false || !card.isDecidable { return close("The factory takes no decision on this request now.") }
         if kind == .approve {
           switch card.change {
-          case .shown: break
+          case .shown: if let problem = approval.incompleteChange { return close(problem) }
           case .differs: return close("The change does not match the request.")
           case .none, .unreadable: return close("The change cannot be read.")
           }
@@ -352,7 +388,18 @@ public final class FactoryDesk {
       await command.send(action)
     }
     await board.refresh()
-    if case .ticket = confirmation.subject { await queue.refresh() }
+    if case .ticket(let key) = confirmation.subject {
+      await queue.refresh()
+      if case .ticket(let seen) = confirmation.facts { await askAgain(key, seen, command) }
+    }
     return true
+  }
+  /// The ticket has changed since the owner read it, and nothing was started. It asks anew and says what is different.
+  private func askAgain(_ key: TicketKey, _ seen: TicketQueue.Ticket, _ command: CommandController) async {
+    func isHere() -> Bool { confirmation == nil && pages[.ticket(key)] != nil && startHold(of: key) == nil }
+    guard case .refused(_, .notAsShown) = command.state, isHere(), await command.dismiss() else { return }
+    if isHere() { confirm(.command(.start), about: .ticket(key)) }
+    guard confirmation?.subject == .ticket(key), let now = listed(key) else { return note = Refusal.notAsShown.text }
+    confirmation?.changes = ["Nothing was started."] + now.changes(since: seen)
   }
 }

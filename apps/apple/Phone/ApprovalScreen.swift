@@ -39,9 +39,9 @@ struct ApprovalPresentation: Equatable {
     case .notNow(.notDecidable): ("Factory takes no decision on this now.", .neutral)
     case .notNow(.notFromHere): ("Decisions are not offered from here.", .neutral)
     case .open:
-      if let card, case .shown = card.change {
+      if let card, case .shown(let change) = card.change, change.isComplete {
         card.critical.isCriticalOrUnknown ? ("Critical change. Cannot be undone once merged.", .danger) : ("Read the card, review and change before deciding.", .attention)
-      } else { ("Change cannot be read — approve is off.", .danger) }
+      } else { ("Change cannot be shown in full — approve is off.", .danger) }
     }
     return ApprovalPresentation(dockNote: note, dockTone: tone)
   }
@@ -251,7 +251,7 @@ struct ApprovalScreen: View {
         if approval.standing == .changed {
           FactoryBanner(tone: .danger, title: "This request changed while it was open", message: "Nothing was decided.").padding(FactorySpacing.sm)
         }
-        if case .shown(let change) = approval.card.state.value?.change { DiffView(bytes: change.bytes) }
+        if case .shown(let change) = approval.card.state.value?.change { DiffView(change: change) }
         else {
           FactoryEmptyState(title: "The change is no longer shown", message: "Go back to the request to see why.", tone: .attention)
             .padding(FactorySpacing.lg).frame(maxHeight: .infinity, alignment: .top)
@@ -279,6 +279,8 @@ struct ApprovalScreen: View {
       if approval.command.state != .ready {
         Text("First read the result below and tap OK. Then you can decide again.")
           .factoryFont(.detail).foregroundStyle(theme.text).fixedSize(horizontal: false, vertical: true)
+      } else if let problem = approval.incompleteChange {
+        Text(verbatim: problem).factoryFont(.detail).foregroundStyle(theme.text(.danger))
       } else if case .shown = card.change {
         EmptyView()
       } else {

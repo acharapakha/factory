@@ -41,10 +41,12 @@ private func problem(_ code: String, _ status: Int) -> LocalServer.Answer {
 let ticket = TicketQueue.Ticket(
   key: "LIB-7", title: "Greet by name", url: nil, isStarted: false, priority: .known(.high),
   createdAt: Date(timeIntervalSince1970: 1_767_323_045), isReady: true, dependsOn: [])
-let start = FactoryCommand.Action.start("LIB-7", seen: ticket)
+/// Names the text of the ticket that they read.
+let textRevision = "sha256:" + String(repeating: "cd", count: 32)
+let start = FactoryCommand.Action.start("LIB-7", seen: ticket, revision: textRevision)
 let nextStart = FactoryCommand.Action.start("LIB-8", seen: .init(
   key: "LIB-8", title: ticket.title, url: nil, isStarted: false, priority: ticket.priority, createdAt: ticket.createdAt,
-  isReady: true, dependsOn: []))
+  isReady: true, dependsOn: []), revision: textRevision)
 private let stopped = ItemVersion(revision: "rev-3", stoppedRuns: ["run-1"])
 private let resume = FactoryCommand.Action.resume("item-1", seen: stopped)
 private func cancel(_ reason: String? = nil) -> FactoryCommand.Action {
@@ -120,7 +122,7 @@ private final class Desk: Sendable {
       guard let payload = (sent["payload"] as? NSDictionary)?.mutableCopy() as? NSMutableDictionary else { return nil }
       let target = payload["ticketRef"] as? String ?? String(question.path.split(separator: "/")[4])
       let conditions = NSMutableDictionary()
-      if operation != "SubmitIntake" { conditions["expectedRevision"] = sent["expectedRevision"] ?? NSNull() }
+      conditions["expectedRevision"] = sent["expectedRevision"] ?? NSNull()
       if operation == "CancelWork" {
         conditions["reason"] = payload["reason"]
         payload["reason"] = nil
@@ -172,6 +174,7 @@ extension LocalServer {
   let start = try await sent(start)
   #expect(start.path == "\(project)/intakes")
   #expect(start.body["payload"] as? NSDictionary == ["ticketRef": "LIB-7"])
+  #expect(start.body["expectedRevision"] as? String == textRevision)
   let reject = try await sent(.reject("appr-1", digest: digest, reason: "Not now"))
   #expect(reject.path == "\(project)/approvals/appr-1/responses")
   #expect(
@@ -220,7 +223,7 @@ extension LocalServer {
   #expect(try await connect(late.address, folder()).send(command) == .refused(.notAsShown))
 }
 
-/// Why: the factory starts a ticket by its key, whatever it says by now.
+/// Why: the queue has no description and no comments, and an agent does what they say.
 @Test func aTicketThatIsNoLongerAsShownIsNotStarted() async throws {
   let desk = Desk()
   let server = try await desk.serve()
@@ -235,7 +238,15 @@ extension LocalServer {
   let failure = ["at": "2026-01-02T03:04:05.000Z", "reason": "timeout"]
   #expect(try await said(queue(["LIB-7": "Greet by name"], change: ["failure": failure])) == .refused(.notSent(.noAnswer)))
   #expect(try await said(queue(["LIB-7": "Greet by name"], change: ["asking": true])) == .refused(.notSent(.noAnswer)))
+  let unread = FactoryCommand(.start("LIB-7", seen: ticket, revision: nil))
+  desk.world.withLock { $0.queue = nil }
+  #expect(try await source.send(unread) == .refused(.notAsShown))
   #expect(server.commands.isEmpty && desk.folder.files.isEmpty)
+  desk.world.withLock { $0.refusal = "stale_revision" }
+  let late = FactoryCommand(start)
+  #expect(try await source.send(late) == .refused(.notAsShown))
+  #expect(await source.forget(late))
+  desk.world.withLock { $0.refusal = nil }
   #expect(try await said(queue()) == .done)
   #expect(server.questions.filter { $0.path.hasSuffix("/tickets") }.allSatisfy { $0.target.contains("refresh=now") })
 }
@@ -323,7 +334,7 @@ extension LocalServer {
   #expect(settled.id == command.id)
   // Until the owner has seen it, the app can end and show it again.
   #expect(server.commands.count == 1 && desk.folder.files.count == 1)
-  screen.dismiss()
+  await screen.dismiss()
   await screen.ask()
   #expect(screen.state == .ready && desk.folder.files.isEmpty)
 }
@@ -382,8 +393,10 @@ extension LocalServer {
 @Test func onlyWhatTheFactoryOffersIsSent() async throws {
   let desk = Desk()
   let server = try await desk.serve()
-  let source = try connect(server.address, desk.folder.url, ["SubmitIntake", "GetTicketQueue", "GetCommand", "CancelWork"])
+  let source = try connect(server.address, desk.folder.url, ["SubmitIntake", "GetTicket", "GetTicketQueue", "GetCommand", "CancelWork"])
   #expect(FactoryCommand.Kind.allCases.filter(source.takes) == [.start])
+  // Why: a factory without the text would start the ticket whatever it says.
+  #expect(try !connect(server.address, desk.folder.url, ["SubmitIntake", "GetTicketQueue", "GetCommand"]).takes(.start))
   // Why: a question takes the place of one that the owner is just answering elsewhere.
   await #expect(throws: SourceProblem.gone) { try await source.question(for: "appr-1", digest: digest) }
   #expect(try await source.send(FactoryCommand(cancel())) == .refused(.notOffered))
@@ -426,7 +439,7 @@ extension LocalServer {
   #expect(
     found.own.map(\.action) == [
       .approve("appr-1", digest: digest, code: nil), .reject("appr-2", digest: digest, reason: ""),
-      .withdraw("appr-3", digest: digest), .start("LIB-7", seen: nil), .resume("item-1", seen: nil), .cancel("item-2", seen: nil, reason: nil),
+      .withdraw("appr-3", digest: digest), .start("LIB-7", seen: nil, revision: nil), .resume("item-1", seen: nil), .cancel("item-2", seen: nil, reason: nil),
     ])
 }
 
@@ -506,7 +519,7 @@ extension LocalServer {
   let expected: [(FactoryCommand.Action, String)] = [
     (.reject("appr-1", digest: digest, reason: "No, \"später\"/\n"), "f918b86dad815e1e140fea73e032c039e1e896c26ba010e3ca0588a9c1cedc8e"),
     (.withdraw("appr-1", digest: digest), "86e445a716408eb9d86e5419f608b7cc46fe42a0db5416058fed1560e2e280ad"),
-    (start, "0e39a0e358f4ccded8993e6a42a5327c503ad926ed8d7ae2438d8235fd741938"),
+    (start, "13fd44db4a4ca06d9c4676845745c984fccb1c640b4e30315a53f06e6267be66"),
     (resume, "c42a6c451330dc0f674b487624094d37638c743e0e7053c138a973d6dab3ee0e"),
     (cancel("Too late"), "088fe71d17fb094543a6a3aa8a22165106ef3a700ce4c58ba0c81d5b9f983cf4"),
     (cancel(), "76516b8f6bcbe5ba900ed39a0e5ae38447c768b75f4be6ee265007cef9c69b6e"),
@@ -530,7 +543,7 @@ extension LocalServer {
         let whole = try? example(
           "commands/CommandReceipt/applied",
           ["projectId": "proj-1", "commandId": id, "operationName": "SubmitIntake", "originalSchemaId": "urn:factory:intake:SubmitIntake:1",
-           "normalizedInputDigest": "sha256:0e39a0e358f4ccded8993e6a42a5327c503ad926ed8d7ae2438d8235fd741938"]
+           "normalizedInputDigest": "sha256:13fd44db4a4ca06d9c4676845745c984fccb1c640b4e30315a53f06e6267be66"]
             .merging(change) { $1 }),
         var receipt = try? JSONSerialization.jsonObject(with: whole) as? [String: Any]
       else { return nil }

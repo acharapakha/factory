@@ -4,7 +4,8 @@ import SwiftUI
 struct FactorySeenParts: Equatable {
     /// The empty lines at an edge of the text can be cut by the edge of a page.
     private static let slack: CGFloat = 1
-    private var height: CGFloat = 0
+    private var size: CGSize = .zero
+    private var type: DynamicTypeSize?
     /// In order and apart from each other.
     private var parts: [ClosedRange<CGFloat>] = []
 
@@ -12,10 +13,13 @@ struct FactorySeenParts: Equatable {
     private(set) var firstUnseen: CGFloat? = 0
 
     /// `visible` is what of the text is on the screen now. It can go over its ends, and is nil when nothing is.
-    mutating func show(_ visible: ClosedRange<CGFloat>?, of height: CGFloat) {
+    mutating func show(_ visible: ClosedRange<CGFloat>?, of size: CGSize, type: DynamicTypeSize) {
+        let height = size.height
         guard height > 0, firstUnseen != nil else { return }
-        // At another width or text size the lines stand elsewhere, so nothing is known about them.
-        if abs(height - self.height) > Self.slack { (self.height, parts) = (height, []) }
+        // At another width or text size the lines stand elsewhere, so nothing is known about them, even at the same height.
+        if size.width != self.size.width || abs(height - self.size.height) > Self.slack || type != self.type {
+            (self.size, self.type, parts) = (size, type, [])
+        }
         if let visible, visible.upperBound > 0, visible.lowerBound < height {
             var new = max(0, visible.lowerBound)...min(height, visible.upperBound)
             var apart: [ClosedRange<CGFloat>] = []
@@ -45,15 +49,16 @@ public final class FactoryReading {
     public init() {}
 
     fileprivate struct Sight: Equatable {
-        let height: CGFloat
+        let size: CGSize
+        let type: DynamicTypeSize
         /// The page on which it scrolls, from the text's own top. Nil when it doesn't scroll.
         let top, bottom: CGFloat?
     }
     fileprivate func look(_ sight: Sight) {
-        height = sight.height
-        let top = sight.top ?? 0, bottom = sight.bottom ?? sight.height
+        height = sight.size.height
+        let top = sight.top ?? 0, bottom = sight.bottom ?? sight.size.height
         page = max(0, bottom - top)
-        seen.show(bottom > top ? top...bottom : nil, of: sight.height)
+        seen.show(bottom > top ? top...bottom : nil, of: sight.size, type: sight.type)
         if seen.firstUnseen == nil, !isWhole { isWhole = true }
     }
     /// Shows the first part that nobody has seen yet, with a little of what stands before it.
@@ -69,10 +74,20 @@ public final class FactoryReading {
 extension View {
     /// Marks the text that `reading` follows. There can be one in a scroll view.
     public func factoryRead(_ reading: FactoryReading) -> some View {
-        id(FactoryReading.place)
+        modifier(ReadingLayout(reading: reading))
+    }
+}
+
+private struct ReadingLayout: ViewModifier {
+    @Environment(\.dynamicTypeSize) private var type
+    let reading: FactoryReading
+
+    func body(content: Content) -> some View {
+        let type = type
+        return content.id(FactoryReading.place)
             .onGeometryChange(for: FactoryReading.Sight.self) { proxy in
                 let page = proxy.bounds(of: .scrollView)
-                return .init(height: proxy.size.height, top: page?.minY, bottom: page?.maxY)
+                return .init(size: proxy.size, type: type, top: page?.minY, bottom: page?.maxY)
             } action: {
                 reading.look($0)
             }

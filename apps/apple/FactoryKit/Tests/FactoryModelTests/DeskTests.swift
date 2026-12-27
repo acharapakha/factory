@@ -28,6 +28,9 @@ private actor Held: FactorySource {
   /// The approved request has been acted on.
   private var isUsed = false
   var isPending = false
+  var denied = false
+  var incomplete = false
+  var keepsNotes = false
 
   func set(_ change: @Sendable (isolated Held) -> Void) { change(self) }
   func failQuestion(_ problem: SourceProblem?) { questionProblem = problem }
@@ -45,6 +48,7 @@ private actor Held: FactorySource {
   }
 
   func board() async throws(SourceProblem) -> Board {
+    if denied { throw .gone }
     let board = try await inner.board()
     let records = board.items.map { item in
       let old = item.record
@@ -59,6 +63,10 @@ private actor Held: FactorySource {
   func approval(_ id: ApprovalID) async throws(SourceProblem) -> ApprovalCard {
     if let cardProblem { throw cardProblem }
     let card = try await inner.approval(id)
+    if incomplete {
+      let bytes = Data("diff --git a/x b/x\n".utf8)
+      return Fixtures(start: .now).card(id, change: .shown(Diffs.change(bytes, commit: Fixtures.criticalCommit)))
+    }
     guard isUsed else { return card }
     return ApprovalCard(
       id: card.id, digest: card.digest, title: card.title, end: .used, isDecidable: false, critical: card.critical,
@@ -66,6 +74,7 @@ private actor Held: FactorySource {
   }
   func detail(of item: ItemID) async throws(SourceProblem) -> ItemDetail { try await inner.detail(of: item) }
   func queue(_ refresh: QueueRefresh) async throws(SourceProblem) -> TicketQueue { try await inner.queue(refresh) }
+  func text(of ticket: TicketKey) async throws(SourceProblem) -> TicketAnswer { try await inner.text(of: ticket) }
   nonisolated func changes() -> AsyncStream<Void> { AsyncStream { _ in } }
   nonisolated func takes(_ kind: FactoryCommand.Kind) -> Bool { true }
   func question(for approval: ApprovalID, digest: Digest) async throws(SourceProblem) -> ApprovalQuestion {
@@ -87,7 +96,7 @@ private actor Held: FactorySource {
     return try await inner.outcome(of: command)
   }
   func unsettled() -> [FactoryCommand] { [] }
-  func forget(_: FactoryCommand) -> Bool { true }
+  func forget(_: FactoryCommand) -> Bool { !keepsNotes }
 }
 
 private let subject = FactoryDesk.Subject.approval(Fixtures.critical)
@@ -281,7 +290,12 @@ private let item = FactoryDesk.Subject.item("item-35")
     Issue.record("\(String(describing: desk.command(item)?.state))")
     return
   }
-  desk.command(item)?.dismiss()
+  // Why: a note that stays brings the message back at the next start, so OK can't have put it away.
+  await source.set { $0.keepsNotes = true }
+  #expect(await desk.command(item)?.dismiss() == false)
+  #expect(desk.outstanding == [item] && desk.command(item)?.isStuck == true)
+  await source.set { $0.keepsNotes = false }
+  await desk.command(item)?.dismiss()
   await desk.follow()
   #expect(desk.outstanding.isEmpty && desk.command(item) == nil)
 }
@@ -300,7 +314,7 @@ private let item = FactoryDesk.Subject.item("item-35")
   desk.close(subject)
   #expect(desk.open(subject))
   #expect(desk.approval(old.id)?.digest == old.digest && desk.approval(old.id)?.standing == .decided)
-  desk.approval(old.id)?.command.dismiss()
+  await desk.approval(old.id)?.command.dismiss()
   #expect(desk.open(subject) && desk.approval(old.id)?.digest == "changed")
 }
 
@@ -314,7 +328,7 @@ private let item = FactoryDesk.Subject.item("item-35")
   #expect(approval.end == .approved && approval.card.state.value?.end == nil)
   // Why: taking it back must not wipe away how the approval ended before the owner has seen it.
   #expect(approval.standing == .decided && desk.offers(subject).isEmpty)
-  approval.command.dismiss()
+  await approval.command.dismiss()
   desk.close(subject)
   await desk.follow()
   #expect(desk.outstanding == [subject] && desk.board.state.value?.approvals.contains { $0.id == Fixtures.critical } == false)
@@ -327,7 +341,7 @@ private let item = FactoryDesk.Subject.item("item-35")
   try await yes(desk, .withdraw)
   // The card that is shown is from before, and says that it is approved.
   #expect(approval.card.state.value?.end == .approved && approval.end == .withdrawn)
-  approval.command.dismiss()
+  await approval.command.dismiss()
   #expect(approval.standing == .closedElsewhere(.withdrawn) && desk.offers(subject).isEmpty)
   desk.close(subject)
   #expect(desk.outstanding.isEmpty && desk.approval(Fixtures.critical) == nil)
@@ -337,7 +351,7 @@ private let item = FactoryDesk.Subject.item("item-35")
   let source = Held()
   let desk = try await desk(source)
   try await yes(desk, .approve)
-  desk.approval(Fixtures.critical)?.command.dismiss()
+  await desk.approval(Fixtures.critical)?.command.dismiss()
   desk.close(subject)
   #expect(desk.outstanding == [subject])
   await source.use()
@@ -360,5 +374,42 @@ private let item = FactoryDesk.Subject.item("item-35")
   #expect(desk.open(subject))
   try await yes(desk, .withdraw)
   #expect(desk.approval(Fixtures.critical)?.end == .withdrawn)
+}
+
+/// Why: a yes to a part of a change is no yes to the rest.
+@MainActor @Test func anIncompletePatchCannotBeConfirmed() async throws {
+  let source = Held()
+  await source.set { $0.incomplete = true }
+  let desk = try await desk(source)
+  #expect(desk.offers(subject) == [.reject])
+  desk.confirm(.command(.approve), about: subject)
+  #expect(desk.confirmation == nil)
+}
+
+/// Why: whoever may no longer read a project still saw what was open of it.
+@MainActor @Test func aRefusalClearsOpenPagesAndTheirHeadings() async throws {
+  let source = Held()
+  let desk = try await desk(source)
+  let approval = try #require(desk.approval(Fixtures.critical))
+  let detail = ScreenController.detail(of: "item-35", source)
+  await detail.refresh()
+  try #require(detail.state.value != nil && approval.outsideTitle != nil)
+  await source.failCard(.gone)
+  await approval.card.refresh()
+  #expect(approval.outsideTitle == nil && approval.listed == nil)
+  await source.failCard(nil)
+  await approval.card.refresh()
+  try #require(approval.card.state.value != nil)
+  desk.confirm(.command(.approve), about: subject)
+  await source.set { $0.denied = true }
+  await desk.board.refresh()
+  #expect(approval.card.state.value == nil && detail.state.value == nil)
+  #expect(approval.outsideTitle == nil && desk.confirmation == nil)
+  #expect(desk.note?.contains("Nothing was sent") == true)
+  await source.set { $0.denied = false }
+  await desk.board.refresh()
+  #expect(approval.card.state.value == nil && detail.state.value == nil && desk.confirmation == nil)
+  await approval.card.refresh()
+  #expect(approval.card.state.value != nil && approval.outsideTitle != nil && desk.offers(subject) == [.approve, .reject])
 }
 #endif

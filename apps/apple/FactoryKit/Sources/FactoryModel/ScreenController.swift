@@ -1,7 +1,7 @@
 import Foundation
 import Observation
 
-/// Losing access on either read invalidates both, including questions still in flight.
+/// Losing access on either read takes all that was read of the project, including questions still in flight.
 @MainActor @Observable public final class BoardReads {
   // A live screen must renew its own refused read.
   fileprivate var refused: [ObjectIdentifier: SourceProblem] = [:]
@@ -10,6 +10,10 @@ import Observation
   }
   fileprivate let boards = NSHashTable<ScreenController<Board>>.weakObjects()
   fileprivate let queues = NSHashTable<ScreenController<TicketQueue>>.weakObjects()
+  fileprivate let cards = NSHashTable<ScreenController<ApprovalCard>>.weakObjects()
+  fileprivate let details = NSHashTable<ScreenController<ItemDetail>>.weakObjects()
+  private let desks = NSHashTable<FactoryDesk>.weakObjects()
+  func follow(_ desk: FactoryDesk) { desks.add(desk) }
   /// How often access was lost. What was kept before the last time may no longer be shown.
   private(set) var losses = 0
   var refusesQueue: Bool { refused[ObjectIdentifier(TicketQueue.self)] != nil }
@@ -27,6 +31,9 @@ import Observation
     losses += 1
     for board in boards.allObjects { board.invalidate() }
     for queue in queues.allObjects { queue.invalidate() }
+    for card in cards.allObjects { card.invalidate() }
+    for detail in details.allObjects { detail.invalidate() }
+    for desk in desks.allObjects { desk.accessWasLost(problem) }
   }
 }
 
@@ -56,6 +63,9 @@ public final class ScreenController<Value: Sendable> {
 
   @ObservationIgnored private var boardReads: BoardReads?
 
+  /// Being refused a card or an item says nothing about the rest of the project.
+  private var isProjectRead: Bool { Value.self == Board.self || Value.self == TicketQueue.self }
+
   fileprivate func invalidate() {
     question?.cancel()
     question = nil
@@ -79,6 +89,7 @@ public final class ScreenController<Value: Sendable> {
 
   /// Asks now. Whoever asks while a question is open waits for the same answer.
   public func refresh() async {
+    if !isProjectRead, boardReads?.problem != nil { return }
     if let question { return await question.value }
     answer.apply(.retry)
     isAsking = true
@@ -94,7 +105,7 @@ public final class ScreenController<Value: Sendable> {
         look()
       } catch {
         guard !Task.isCancelled else { return }
-        if let boardReads, error == .signedOut || error == .gone {
+        if isProjectRead, let boardReads, error == .signedOut || error == .gone {
           boardReads.refuse(ObjectIdentifier(Value.self), error)
           return
         }
@@ -129,11 +140,17 @@ extension ScreenController where Value == TicketQueue {
 }
 extension ScreenController where Value == ItemDetail {
   public static func detail(of item: ItemID, _ source: any FactorySource) -> ScreenController {
-    ScreenController(changes: source.changes) { () throws(SourceProblem) in try await source.detail(of: item) }
+    let screen = ScreenController(changes: source.changes) { () throws(SourceProblem) in try await source.detail(of: item) }
+    screen.boardReads = source.boardReads
+    source.boardReads.details.add(screen)
+    return screen
   }
 }
 extension ScreenController where Value == ApprovalCard {
   public static func approval(_ id: ApprovalID, _ source: any FactorySource) -> ScreenController {
-    ScreenController(changes: source.changes) { () throws(SourceProblem) in try await source.approval(id) }
+    let screen = ScreenController(changes: source.changes) { () throws(SourceProblem) in try await source.approval(id) }
+    screen.boardReads = source.boardReads
+    source.boardReads.cards.add(screen)
+    return screen
   }
 }

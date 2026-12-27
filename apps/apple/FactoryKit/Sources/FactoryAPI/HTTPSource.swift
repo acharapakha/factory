@@ -249,6 +249,19 @@ public actor HTTPSource: FactorySource {
     return try TicketQueue(queue)
   }
 
+  public func text(of ticket: TicketKey) async throws(SourceProblem) -> TicketAnswer {
+    let read = Wire.getTicket(projectId: project, id: ticket.rawValue)
+    // The factory asks the tracker for it, as for the queue.
+    let said = try await transport.ask(read, by: .now + .seconds(25))
+    try same(said.projectId)
+    guard said.key == ticket.rawValue else { throw .noAnswer }
+    switch said.answer {
+    case .ticket(let text): return .text(TicketText(text))
+    case .refusal(let refusal): return .refused(reason: refusal.reason)
+    case .other: throw .versionsDiffer
+    }
+  }
+
   public nonisolated func changes() -> AsyncStream<Void> {
     let (stream, continuation) = AsyncStream.makeStream(of: Void.self, bufferingPolicy: .bufferingNewest(1))
     let ticking = Task { [every] in

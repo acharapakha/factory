@@ -35,8 +35,15 @@ public final class ApprovalController {
   public let digest: Digest
   public let card: ScreenController<ApprovalCard>
   public let command: CommandController
-  /// As it was listed. Nil when only an approval from before is known.
-  public let listed: ApprovalSummary?
+  /// As it was listed. Nil when only an approval from before is known, and as soon as this login may not read the request
+  /// or the project: what was kept before a loss of access is never shown again.
+  public var listed: ApprovalSummary? {
+    if [.gone, .signedOut].contains(card.state.problem) { return nil }
+    if openedAt == source.boardReads.losses { return original }
+    return board.state.value?.approvals.first { $0.id == id && $0.digest == digest }
+  }
+  private let original: ApprovalSummary?
+  private let openedAt: Int
 
   @ObservationIgnored let board: ScreenController<Board>
   @ObservationIgnored private let source: any FactorySource
@@ -49,7 +56,8 @@ public final class ApprovalController {
     _ id: ApprovalID, digest: Digest, listed: ApprovalSummary? = nil, board: ScreenController<Board>,
     _ source: any FactorySource
   ) {
-    self.listed = listed
+    original = listed
+    openedAt = source.boardReads.losses
     self.id = id
     self.digest = digest
     self.board = board
@@ -110,9 +118,17 @@ public final class ApprovalController {
   }
   private var canDecide: Bool { standing == .open && command.state == .ready }
   public var canReject: Bool { canDecide && source.takes(.reject) }
-  /// Nobody approves a change that can't be read.
+  /// Nobody approves a change that can't be read, or of which the viewer says that it doesn't show all.
   public var canApprove: Bool {
-    if canDecide, source.takes(.approve), case .shown = card.state.value?.change { true } else { false }
+    guard canDecide, source.takes(.approve), case .shown(let change) = card.state.value?.change else { return false }
+    return change.isComplete
+  }
+
+  /// Why the change can't be approved here although it is shown, and the way that is left.
+  public var incompleteChange: String? {
+    guard case .shown(let change) = card.state.value?.change, !change.isComplete else { return nil }
+    return "This app can't show the whole change, so it can't be approved here. "
+      + "Read it and decide in the terminal: node apps/cli/src/main.ts approve \(id) --full"
   }
 
   /// Whether the approval of exactly this digest can still be taken back, once the owner has
