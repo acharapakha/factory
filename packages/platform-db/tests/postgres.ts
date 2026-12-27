@@ -5288,6 +5288,15 @@ test("both token callers lose the binding on a fence bump or expiry", async (t) 
     "unbound",
     "another project's hash",
   );
+  // A sandbox start that was held up asks with a token nobody bound. After the run's end it must not go on.
+  const [stored] = (await owner.query("select run_state from public.run_fences where run_id=$1", [base.fence.runId]))
+    .rows;
+  const become = (state: unknown) =>
+    owner.query("update public.run_fences set run_state=$2 where run_id=$1", [base.fence.runId, JSON.stringify(state)]);
+  await become({ tag: "completed", runId: base.fence.runId });
+  assert.equal(await session.checkRunTokenBinding(ctx, { ...token, tokenHash: digest("other") }), "attempt_superseded");
+  assert.equal(await session.checkRunTokenBinding(ctx, token), "bound");
+  await become(stored?.run_state);
   const fence = await bump("again");
   assert.equal(await db.lookupRunToken(tokenHash), undefined);
   assert.equal(await session.checkRunTokenBinding(ctx, token), "attempt_superseded");
