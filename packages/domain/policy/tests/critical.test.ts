@@ -105,9 +105,11 @@ test("a workflow is critical when a job that can act outside changes in any way"
   const path = ".github/workflows/a.yml";
   const hit = [["outside_effect", path]];
   for (const power of [
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: The workflow parser reads this expression.
     "env:\n  KEY: ${{ secrets.KEY }}",
     "permissions:\n  contents: write",
     "permissions: write-all",
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: The workflow parser reads this expression.
     "permissions: ${{ inputs.rights }}",
     "permissions:\n  id-token: write",
     "environment: npm",
@@ -125,6 +127,7 @@ test("a workflow is critical when a job that can act outside changes in any way"
   }
   for (const [from, to] of [
     ["ubuntu-latest", "self-hosted"],
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: The workflow parser reads this expression.
     ["ubuntu-latest", "${{ inputs.runner }}"],
     ["ubuntu-latest", "[self-hosted, linux]"],
     ["pull_request", "pull_request_target"],
@@ -134,7 +137,9 @@ test("a workflow is critical when a job that can act outside changes in any way"
     ["runs-on: ubuntu-latest", "uses: ./.github/workflows/b.yml"],
     ["runs-on: ubuntu-latest", "uses: org/repo/.github/workflows/b.yml@v1"],
     // Any space between two words counts, also one that JSON writes as letters.
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: The workflow parser reads this expression.
     ["if: true", 'if: "${{\\fsecrets.KEY }}"'],
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: The workflow parser reads this expression.
     ["if: true", 'if: "${{\\vsecrets.KEY }}"'],
     ["if: true", 'env:\n      "\\fsecrets": a'],
   ] as const)
@@ -162,6 +167,7 @@ test("only the labels that GitHub documents name a hosted runner", () => {
     "[ubuntu-latest, mine]",
     "{ group: ubuntu-latest }",
     "{ labels: ubuntu-latest }",
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: The workflow parser reads this expression.
     "ubuntu-${{ inputs.version }}",
   ])
     assert.deepEqual(on(runsOn), [["outside_effect", path]], runsOn);

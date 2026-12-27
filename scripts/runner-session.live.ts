@@ -30,6 +30,7 @@ import { StorageRefusal } from "../packages/platform-db/src/index.ts";
 
 const docker = (...args: string[]) => execFileSync("docker", args, { encoding: "utf8" }).trim();
 const socket =
+  // biome-ignore lint/suspicious/noUndeclaredEnvVars: This live proof uses the Docker endpoint of its caller.
   process.env.DOCKER_HOST?.replace(/^unix:\/\//, "") ??
   (process.platform === "darwin" ? join(homedir(), ".orbstack/run/docker.sock") : "/var/run/docker.sock");
 const secondAccount = "other@example.invalid";

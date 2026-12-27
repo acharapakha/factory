@@ -36,7 +36,7 @@ export default async function* isolationReport(source: AsyncIterable<TestEvent>)
     return `Isolation proof: ${outcome} — ${name}`;
   });
   lines.push(...unverified.map((name) => `Isolation proof: UNVERIFIED — ${name}`));
-  // biome-ignore lint/suspicious/noUndeclaredEnvVars: The CI shell runs this reporter outside Turbo.
+  // biome-ignore lint/suspicious/noUndeclaredEnvVars: GitHub Actions sets this for the live proofs.
   const summary = process.env.GITHUB_STEP_SUMMARY;
   if (summary) {
     appendFileSync(summary, lines.map((line) => `- ${line}\n`).join(""));

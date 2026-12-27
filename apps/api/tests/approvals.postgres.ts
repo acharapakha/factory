@@ -219,6 +219,11 @@ async function open(
   });
   t.after(() => db.close());
 
+  await admin.query("insert into public.projects values ($1,1,2,1),($2,2,2,1),($3,3,2,1) on conflict do nothing", [
+    p1,
+    p2,
+    INSTANCE,
+  ]);
   const enrol = async (actor: { instanceId: string; actorId: string; kind: string }, projects: string[]) => {
     const { instanceId, kind, actorId } = actor;
     const key = digest({ instanceId, kind, actorId }).slice(7);

@@ -65,11 +65,13 @@
   align-items: center;
   gap: calc(2 * var(--reach));
 }
+/* biome-ignore lint/style/noDescendingSpecificity: It sets nothing that the rule for lists in details sets. */
 .waits > ul {
   display: flex;
   flex-direction: column;
   gap: var(--space);
 }
+/* biome-ignore lint/style/noDescendingSpecificity: It sets nothing that the rule for the focus sets. */
 .waits > .card {
   gap: var(--spacing-1);
   padding-block: 14px;
