@@ -360,3 +360,7 @@ ${harmless.join("\n")}
 }
 `;
 }
+
+if (import.meta.main) {
+  console.log(JSON.stringify({ swift: wordsSwift(), cases: wordCases() }));
+}

@@ -1505,6 +1505,18 @@ test("a missing board leaves the API and workers running without a board login o
   assert.match(run("board").stderr, /No board is installed/);
 });
 
+// The board's address is missing then, so the owner has to read why.
+test("a start that gets no board login runs the rest and says that the board is off", async (t) => {
+  const { put, root, start } = recoveryHome(t);
+  const api = "apps/api/src/main.ts";
+  const usual = readFileSync(join(root, api), "utf8");
+  put(api, `if (process.argv.slice(3, 5).join(" ") === "create factory-board") process.exit(1);\n${usual}`);
+  const { text } = await start("up");
+  assert.match(text, /Starting API.*Starting worker.*Starting runner/s);
+  assert.match(text, /The factory could not make a board login, so the board is off\./);
+  assert.doesNotMatch(text, /Starting board|Board: http/);
+});
+
 test("an incompatible board is skipped even when the checkout has a board", async (t) => {
   const { root, env, start, put, putJson, run } = recoveryHome(t);
   Object.assign(env, { FACTORY_BOARD_APP: join(root, "built") });
