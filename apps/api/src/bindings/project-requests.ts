@@ -335,8 +335,6 @@ export function readRequest(file: string): ProjectRequest | undefined {
   return request;
 }
 
-const stateLimit = 64 * 1024;
-
 export function encodeState(state: ProjectRequestState): string | undefined {
   const text = JSON.stringify(state);
   return Buffer.byteLength(text) <= stateLimit && isState(JSON.parse(text)) ? text : undefined;
