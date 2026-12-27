@@ -90,18 +90,16 @@ export async function openItems(
     ...stepBindings(db, servingBuild),
     ...commandBindings(approving),
     ...ticketBindings(db, source),
-    ...(owner
-      ? instanceProjects({
-          owner,
-          readiness,
-          folder: requests,
-          async ownsInstance(who) {
-            const instance = await opened.resolveScope(who, "_instance");
-            return instance.ok && isOwner(instance.value);
-          },
-          listProjects: (caller) => db.listProjects(caller),
-        })
-      : []),
+    ...instanceProjects({
+      owner: logins.owner,
+      readiness,
+      folder: requests,
+      async ownsInstance(who) {
+        const instance = await opened.resolveScope(who, "_instance");
+        return instance.ok && isOwner(instance.value);
+      },
+      listProjects: (caller) => db.listProjects(caller),
+    }),
     // Before the first login there is nobody who could approve.
     ...(owner
       ? approvalBindings({

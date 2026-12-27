@@ -1417,6 +1417,8 @@ test("a chat reads with a login that was made after the service started", async 
       const [, read] = items.bindings.find(([name]) => name === "GetAdmission");
       assert.equal((await read(login.value, {}, { projectId }))?.projectId, projectId);
       assert.deepEqual((await items.visibleProjects(login.value)).map((project) => project.projectId), [projectId]);
+      const [, list] = items.bindings.find(([name]) => name === "ListInstanceProjects");
+      assert.equal((await list(login.value))?.acceptsProjects, false);
     } finally {
       await items.close();
     }

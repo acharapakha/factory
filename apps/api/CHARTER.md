@@ -120,11 +120,11 @@ If a command crashes, first confirm that no login command is running. Then remov
 
 The API creates no project. It checks the request, scans it for secrets and stores it in the private folder `FACTORY_PROJECT_REQUESTS`, an absolute path. The launcher carries it out. The answer comes after the request is on disk.
 
-- A repeat with the same `requestId` and content gives the current state, also while requests are closed. Other content gives `IDEMPOTENCY_CONFLICT`. Two callers never share a `requestId`.
+- A repeat with the same `requestId` and content gives the current state, also while requests are closed, but not to a login withdrawn meanwhile. Other content gives `IDEMPOTENCY_CONFLICT`. Two callers never share a `requestId`.
 - `POLICY_STORE_UNAVAILABLE` means that nothing was stored: requests are closed, ten are unfinished, or the folder can't be used. The list names the reason if requests are closed.
 - Requests are closed with `launcher_gone` without the folder, without a supervisor or once the parent process has ended; with `maintenance` while `hold.json` lies in the folder or the launcher says so; and with `restart_needed` if the launcher says so or doesn't publish `additions`.
 
-The list names a served project only to a caller who can open it. A chat sees its own requests. The owner sees those of every chat, but a `requestId` only of their own. Each request shows the repository and team that were asked for. A stored state that the contract doesn't allow counts as unreadable, because clients refuse the whole list for one bad row. The state of a served project comes from the readiness file and only the progress of an addition from its request. A request whose state file can't be read is `checking`, without details.
+The list names a served project only to a caller who can open it, also when it came from their own request. A chat sees its own requests. The owner sees those of every chat, but a `requestId` only of their own. Each request shows the repository and team that were asked for. A stored state that the contract doesn't allow counts as unreadable, because clients refuse the whole list for one bad row. The state of a served project comes from the readiness file and only the progress of an addition from its request. A request whose state file can't be read is `checking`, without details, and so is one whose project ID a newer request holds. If the folder can't be used, the list answers `POLICY_STORE_UNAVAILABLE`.
 
 The readiness file may also hold `"names":{"<project uuid>":"<name>"}` and `"additions":{"open":true}` or `{"open":false,"because":"maintenance"}`. A wrong value there counts as absent and never keeps a project from being served.
 
