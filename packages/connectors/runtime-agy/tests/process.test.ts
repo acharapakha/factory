@@ -247,6 +247,10 @@ describe("a success that is none", () => {
       [step(10, "agent_response", "DONE"), step(11, "error_message", "DONE")],
     ],
     ["a call that the host isn't told of", [step(10, "unknown", "DONE")]],
+    [
+      "it was asked again after two answers",
+      [step(10, "agent_response", "DONE", { text_delta: "More." }), step(11, "error_message", "DONE")],
+    ],
   ] as const)
     test(`only the last answer is told when ${what}`, async () => {
       const second = step(12, "agent_response", "DONE", { text_delta: '{"verdict":"yes"}' });

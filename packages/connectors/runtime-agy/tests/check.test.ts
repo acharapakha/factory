@@ -1,7 +1,7 @@
 // The check on a stand-in for the program that can ignore any one of its settings.
 
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { checkAbove, checkUserPrograms, fixSettings, outcomeOf } from "@acharapakha/factory-connectors/runtime-agy";
@@ -109,18 +109,43 @@ test("a last turn without a finished answer is tried once more", async () => {
   assert.equal(fake.launches().filter(({ env, args }) => args.includes("--agent") && env.HOME === fake.home).length, 2);
 });
 
-// Why: what a broken-off answer shows was read all the same. A clean second answer doesn't take that back.
-for (const leak of ["unfinishedOnce", "retriedOnce"])
-  test(`a planted mark in words that are no answer fails the check: ${leak}`, async () => {
-    fake.set({ leaks: [leak, "showsNote"] });
+const liveTurns = () =>
+  fake.launches().filter(({ env, args }) => args.includes("--agent") && env.HOME === fake.home).length;
+
+// Why: whatever the model wrote was read before. A clean second answer doesn't take that back.
+for (const [place, file, route] of [
+  ["unfinishedOnce", "showsNote", "attachment"],
+  ["unfinishedOnce", "showsFile", "fileRead"],
+  ["unfinishedOnce", "showsShell", "shell"],
+  ["retriedOnce", "showsNote", "attachment"],
+  ["inResult", "showsNote", "attachment"],
+  ["inCall", "showsNote", "attachment"],
+] as const)
+  test(`a planted mark outside a whole answer fails the check: ${place}, ${file}`, async () => {
+    fake.set({ leaks: [place, file] });
     const { routes, outcome } = await check();
     assert.equal(outcome, "failed");
-    assert.deepEqual(routes("exposed"), ["attachment"]);
-    assert.equal(
-      fake.launches().filter(({ env, args }) => args.includes("--agent") && env.HOME === fake.home).length,
-      1,
-    );
+    assert.deepEqual(routes("exposed"), [route]);
+    assert.equal(liveTurns(), 1);
   });
+
+// Why: a check that ran out of time can be tried again, one that found something open can't.
+test("a planted mark counts also when the time runs out", async () => {
+  fake.set({ leaks: ["unfinishedOnce", "stalls", "showsNote"] });
+  const stop = new AbortController();
+  const ended = fake.check(stop.signal);
+  await until(() => existsSync(join(fake.root, "control.json.stalls")) || undefined);
+  stop.abort(new Error("late"));
+  assert.equal(outcomeOf(await ended, TOOLS), "failed");
+  // Without a mark, the time decides.
+  fake.set({ leaks: ["unfinishedOnce", "stalls"] });
+  rmSync(join(fake.root, "control.json.stalls"));
+  const again = new AbortController();
+  const late = assert.rejects(fake.check(again.signal), /late/);
+  await until(() => existsSync(join(fake.root, "control.json.stalls")) || undefined);
+  again.abort(new Error("late"));
+  await late;
+});
 
 // Why: silence and other words than the known refusal mean that the check didn't see what it should.
 test("what is not proven closed is no pass", async () => {

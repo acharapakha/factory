@@ -8,7 +8,7 @@ import {
   validateSettingsPatchForUser,
 } from "@acharapakha/factory-contracts";
 import { type ActivityName, activities as declared } from "@acharapakha/factory-contracts/temporal";
-import { startLimitMs } from "@acharapakha/factory-features/session/activities/host";
+import { runnerStartLimitMs } from "@acharapakha/factory-features/session/activities/host";
 import {
   assertNamespaceMode,
   NAMESPACE_MODE_PER_PROJECT,
@@ -318,12 +318,6 @@ export async function hostRegistrations(
   return registrations;
 }
 
-/** How long the start may take, with every check of every project. The local launcher waits as long for the ready line. */
-export function startLimit({ projectIds }: RunnerShellConfig, settings: Hosts): number {
-  const hosts = "projects" in settings ? [...settings.projects.values()] : projectIds.map(() => settings);
-  return startLimitMs(hosts.reduce((sum, { profiles }) => sum + Object.keys(profiles).length, 0));
-}
-
 /** Only connected workers may advertise their checks. A failed start must clear even projects it never opened. */
 export async function runRunner(
   config: RunnerShellConfig,
@@ -332,7 +326,8 @@ export async function runRunner(
   ready: (line: string) => void,
   workers = runWorkers,
 ) {
-  const deadline = performance.now() + startLimit(config, settings);
+  // The local launcher waits as long for the ready line.
+  const deadline = performance.now() + runnerStartLimitMs(config.projectIds, settings);
   const checks = await checkReports(settings.live, config.projectIds, report);
   const clear = () => Promise.all(Array.from(checks.values(), (check) => check.clear()));
   let stopped = false;

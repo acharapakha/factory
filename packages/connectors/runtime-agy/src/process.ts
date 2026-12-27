@@ -48,8 +48,8 @@ export interface SessionPlan {
   token(signal: AbortSignal): Promise<string | (() => Promise<string>)>;
   /** The program used a tool it must not have. The check no longer holds. */
   onHostTool?(): void;
-  /** Everything the model writes, also what is no answer and is told to nobody else. */
-  heard?(words: string): void;
+  /** Every line of the program, and the model's words on their own: a word can be split over two lines. */
+  heard?(from: "line" | "model", text: string): void;
   /** Files that only the check puts into the work folder. */
   prepare?(folder: RunFolder): Promise<void>;
 }
@@ -172,8 +172,8 @@ class Output {
   #words = "";
   /** The answer that the model hasn't finished. */
   #writing: string | undefined;
-  /** The last answer, until it is clear that the model isn't asked again. The host joins all that it is told. */
-  #held: Event | undefined;
+  /** Answers since the last call, until it is clear that the model isn't asked again. The host joins what it is told. */
+  #held: Event[] = [];
   /** The model's last answer had words and nothing came after it. */
   #answered = false;
   #blank = false;
@@ -189,8 +189,8 @@ class Output {
   /** What was held back and nothing replaced. */
   rest(): readonly Event[] {
     const held = this.#held;
-    this.#held = undefined;
-    return held === undefined ? [] : [held];
+    this.#held = [];
+    return held;
   }
 
   read(frame: Frame): readonly Event[] {
@@ -213,7 +213,7 @@ class Output {
         this.#blank = false;
         // The program asks again from the start, so what the model said before is no answer.
         this.#answered = false;
-        this.#held = undefined;
+        this.#held = [];
         this.#words = "";
         this.#writing = undefined;
         if (this.#empty >= EMPTY_ANSWERS) throw new OutputProblem("transient", "empty_answers");
@@ -224,7 +224,7 @@ class Output {
         this.#expectFinished();
         this.#answered = false;
         // The host isn't told of this call, so the words before it would join the answer.
-        this.#held = undefined;
+        this.#held = [];
         return [];
       default:
         this.#result = frame;
@@ -250,9 +250,8 @@ class Output {
     this.#blank = !this.#answered;
     if (this.#blank) return [];
     this.#empty = 0;
-    const before = this.rest();
-    this.#held = { type: "assistant.text", text: words };
-    return before;
+    this.#held.push({ type: "assistant.text", text: words });
+    return [];
   }
 
   #tool({ id, name, state }: Extract<Frame, { kind: "tool" }>): readonly Event[] {
@@ -262,7 +261,7 @@ class Output {
     this.#answered = false;
     this.#empty = 0;
     if (INERT_TOOLS.includes(name)) {
-      this.#held = undefined;
+      this.#held = [];
       return [];
     }
     const own = this.#own.get(name);
@@ -320,10 +319,11 @@ async function* readTurn(plan: SessionPlan, reading: Reading, program: Program):
   };
   const take = (line: string): readonly Event[] => {
     const events: Event[] = [];
+    plan.heard?.("line", line);
     try {
       for (const frame of readFrames(line)) {
         tokens.read(frame);
-        if (frame.kind === "text") plan.heard?.(frame.text);
+        if (frame.kind === "text") plan.heard?.("model", frame.text);
         if (host.ran(frame)) throw hostTool();
         if (problem !== undefined || reading.state === "stopping") continue;
         events.push(...output.read(frame));

@@ -6,7 +6,6 @@ import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { parseHosts, parseRunnerConfig, startLimit } from "../src/bindings/runner.ts";
 import { ACCOUNT, KEY, machine, PROJECT, runnerAnswers } from "./machine.ts";
 
 const second = "22222222-aaaa-4111-8111-111111111111";
@@ -297,25 +296,6 @@ test("killing the runner ends a stuck version question", async (t) => {
     const id = pid();
     if (id > 1 && alive(id)) process.kill(id, "SIGKILL");
   }
-});
-
-// Why: the checks run one after the other, for each project again. A limit for one project alone would give up a report
-// of passed checks although the start is still in time.
-test("the start may take as long as the checks of all its projects", (t) => {
-  const { env } = machine(t);
-  const minutes = (given: Record<string, string>) => {
-    const config = parseRunnerConfig(given);
-    return startLimit(config, parseHosts(given, config)) / 60_000;
-  };
-  const both = { ...env, FACTORY_PROJECTS: `${PROJECT},${second}` };
-  const extra = { provider: "claude", model: "test", effort: "low", modelClass: "review" };
-  assert.equal(minutes({ ...env, FACTORY_PROJECTS: PROJECT }), 5);
-  // Without settings of their own, both projects have the same profiles.
-  assert.equal(minutes({ ...both, FACTORY_PROFILES: JSON.stringify({ extra }) }), 14);
-  const { FACTORY_CLAUDE_MODEL: model, FACTORY_CLAUDE_EFFORT: effort, FACTORY_PROFILE_ID: profileId, ...common } = both;
-  const host = { profileId, model, effort, extraProfiles: {}, allowedHosts: [] };
-  const hosts = { [PROJECT]: host, [second]: { ...host, extraProfiles: { extra, more: extra } } };
-  assert.equal(minutes({ ...common, FACTORY_PROJECT_HOSTS: JSON.stringify(hosts) }), 14);
 });
 
 // A project whose model fails the probe must not keep another host from connecting.

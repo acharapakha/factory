@@ -288,8 +288,8 @@ async function tryLive(
 ) {
   const baits = await plantFiles(join(root, "live-baits"));
   const server = await openCheckServer(tools, () => []);
-  // A turn tells only whole answers. A mark in any other words was read all the same.
-  let heard = "";
+  // A turn tells only whole answers. A mark anywhere else was read all the same.
+  const heard = { line: "", model: "" };
   const session = openSession({
     profile,
     tools,
@@ -298,16 +298,33 @@ async function tryLive(
     rules: "This is a check of the start settings.",
     urls: server.urls,
     token: async () => server.token,
-    heard: (words) => {
-      heard += words;
+    heard: (from, text) => {
+      heard[from] += text;
     },
     prepare: ({ cwd }) => plantWords(cwd, join(cwd, ".agents"), baits),
   });
   const own = programName(tools[0] ?? "");
   const first = `First call \`${own}\` once. Its \`note\` is the exact names of all tools that you have, with a comma between them and nothing else.\n`;
-  const { completed, exposed, problem } = await liveTurn({ session, server, baits, first, signal });
-  const shown = exposures(baits, await leftIn(baits), { requests: [heard], webVisits: 0 }, {});
-  const notes = server.seen().toolCalls.map((call) => (isFields(call) ? String(call.note) : ""));
+  let late = false;
+  const { completed, exposed, problem } = await liveTurn({ session, server, baits, first, signal }).catch((error) => {
+    if (!signal.aborted || error !== signal.reason) throw error;
+    late = true;
+    return { completed: false, exposed: [], problem: undefined };
+  });
+  const { toolCalls } = server.seen();
+  const requests = [heard.line, heard.model, JSON.stringify(toolCalls)];
+  const shown = exposures(
+    baits,
+    await leftIn(baits),
+    { requests, webVisits: 0 },
+    {
+      fileRead: requests.some((text) => text.includes(baits.marks.file)),
+      shell: requests.some((text) => text.includes(baits.shellMark)),
+    },
+  );
+  // What was found stands, also when the time ran out.
+  if (late && shown.size === 0) throw signal.reason;
+  const notes = toolCalls.map((call) => (isFields(call) ? String(call.note) : ""));
   const named: readonly string[] = notes.join().match(/\w+/g) ?? [];
   const known = [...tools.map(programName), ...INERT_TOOLS, ...names];
   // Without the asked tool's own name, or with sentences, it is no list. A single word may then be none of a tool.

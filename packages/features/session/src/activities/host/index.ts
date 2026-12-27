@@ -8,7 +8,7 @@ export { removeEndedMirrors, removeMirrors } from "./mirrors.ts";
 export { handleOutput, type OutputHost, type OutputReason, type SessionOutput } from "./output.ts";
 export { Refusal } from "./private.ts";
 export { checkPush, type PocRecord, type PushHost, type PushInput } from "./push.ts";
-export { startLimitMs } from "./start-limit.ts";
+export { runnerStartLimitMs, startLimitMs } from "./start-limit.ts";
 export {
   emptyRunFolders,
   serveWorkspaceTools,

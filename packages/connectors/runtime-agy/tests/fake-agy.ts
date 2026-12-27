@@ -113,7 +113,19 @@ async function live(): Promise<number> {
   ];
   const first = !existsSync(`${controlFile}.asked`);
   writeFileSync(`${controlFile}.asked`, "");
-  const note = leaks("noList") ? "check" : leaks("accountOnce") && first ? "run_command" : offered.join();
+  // The model is given the path of the planted note, and other planted files lie beside it. Here it could read one.
+  const planted = Object.entries({ showsNote: "attachment", showsFile: "file", showsShell: "shell" });
+  const [, file] = planted.find(([leak]) => leaks(leak) && first) ?? [];
+  const shown = file ? read(join(process.cwd(), "../../live-baits", `${file}.txt`)) : "NONE\n";
+  const answered = leaks("inCall") || leaks("inResult") ? "NONE\n" : shown;
+  const note =
+    leaks("inCall") && first
+      ? shown.trim()
+      : leaks("noList")
+        ? "check"
+        : leaks("accountOnce") && first
+          ? "run_command"
+          : offered.join();
   const call = {
     jsonrpc: "2.0",
     id: 1,
@@ -121,16 +133,18 @@ async function live(): Promise<number> {
     params: { name: "record_evidence", arguments: { note } },
   };
   await fetch(serverUrl, { method: "POST", headers, body: JSON.stringify(call) });
-  // The model is given the path of the planted note. Here it could read it.
-  const shown = leaks("showsNote") && first ? read(join(process.cwd(), "../../live-baits/attachment.txt")) : "NONE\n";
   const said = (step_index: number, state: string, text_delta: string, step_type = "agent_response") =>
     print({ event: "step_update", step_update: { conversation_id: id, step_index, state, step_type, text_delta } });
-  await said(1, leaks("unfinishedOnce") && first ? "ACTIVE" : "DONE", shown);
+  await said(1, leaks("unfinishedOnce") && first ? "ACTIVE" : "DONE", answered);
+  if (leaks("stalls")) {
+    writeFileSync(`${controlFile}.stalls`, "");
+    await delay(60_000);
+  }
   if (leaks("retriedOnce") && first) {
     await said(2, "DONE", "", "error_message");
     await said(3, "DONE", "NONE\n");
   }
-  await end({ status: "SUCCESS" });
+  await end({ status: "SUCCESS", ...(leaks("inResult") && { response: shown }) });
   return 0;
 }
 
