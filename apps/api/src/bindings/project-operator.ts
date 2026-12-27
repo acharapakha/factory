@@ -61,11 +61,13 @@ export async function openProjectDatabase(env: Env, closing: AsyncDisposableStac
 
 export class WorkOpen extends SetupProblem {}
 
-export async function projectOperator(verb: "inventory" | "idle", env: Env): Promise<string> {
+export async function projectOperator(verb: "inventory" | "idle", env: Env, ticketOf?: string): Promise<string> {
+  if (ticketOf !== undefined && !validateProjectId(ticketOf))
+    throw new SetupProblem("Use: project inventory [project ID]");
   const owner = await ownerLogin(env);
   await using closing = new AsyncDisposableStack();
   const { directory } = await openProjectDatabase(env, closing);
-  const result = await directory.inventory(owner).catch((error: unknown) => {
+  const result = await directory.inventory(owner, ticketOf).catch((error: unknown) => {
     if (error instanceof ProvisionError) throw error;
     throw new SetupProblem("Could not check every project. Check the database and try again.");
   });
