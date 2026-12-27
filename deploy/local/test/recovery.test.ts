@@ -635,7 +635,10 @@ for (const [program, action, kind] of [
     assert.ok(copy && helper);
     const left = new Set([copy, helper]);
     t.after(() => {
-      for (const pid of left) process.kill(pid, "SIGKILL");
+      for (const pid of left)
+        try {
+          process.kill(pid, "SIGKILL");
+        } catch {}
     });
     const named = `The command of an earlier ${kind} still runs (process ${copy}). Wait until it has ended`;
     const refused = (hint: string) => {
