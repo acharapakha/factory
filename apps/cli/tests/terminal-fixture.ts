@@ -8,6 +8,7 @@ import type { TestContext } from "node:test";
 
 interface Observed {
   readonly costReads: number;
+  readonly stepReads: number;
   readonly writes: readonly {
     readonly operationName: string;
     readonly payload: unknown;
@@ -60,6 +61,14 @@ export async function terminalServer(t: TestContext, scenario = "pending", repor
         };
       }
     }
+    let stepReads = 0;
+    if (scenario === "received") bindings.push(
+      ["ListHumanSteps", () => { stepReads++; return { projectId: "proj-1", items: [] }; }],
+      ["GetHumanStepDetails", () => undefined],
+    );
+    if (scenario === "mark-expired") {
+      bindings.find(([name]) => name === "GetApprovalMark")[1] = () => { throw new OperationProblem("unauthenticated"); };
+    }
     let costReads = 0;
     if (process.env.REPORT) bindings.push(["GetProjectSpend", () => {
       costReads++;
@@ -71,7 +80,7 @@ export async function terminalServer(t: TestContext, scenario = "pending", repor
     if (scenario === "disconnect") server.prependListener("request", (request) => {
       if (request.url.includes("item-1")) request.destroy();
     });
-    process.on("message", () => process.send({ ...observed(), costReads }));
+    process.on("message", () => process.send({ ...observed(), costReads, stepReads }));
     process.send("http://127.0.0.1:" + server.address().port);
   `,
     ],

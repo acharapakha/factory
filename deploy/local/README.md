@@ -263,22 +263,9 @@ node apps/cli/src/main.ts --project <projectId> start <ticket>
 
 ## Let an agent use the factory
 
-An agent in any chat can use the factory with a login of its own. Never give it yours: your login can approve. Make its login once, in the repository's folder. The file is the only place where it stands.
+The factory tool requires a separate chat login. The server must allow the chat to read and start tickets while reserving decisions for the owner. Wait until your server supports this login before connecting a chat. Never use an owner's login or a program login made with `--via` for a chat.
 
-```sh
-(umask 077; FACTORY_LOGIN_ROOT="$HOME/.factory/logins" node apps/api/src/main.ts login create my-agent --via my-agent > "$HOME/.factory/my-agent.login")
-```
-
-**Today this login can't start a ticket.** It can't read the queue, tickets or status, or send a remark either. In a project with `passthrough: true` it reads what waits for approval and the exact change (see "Critical changes"). It can then also approve a change that no rule calls critical, with the command but not with the tools below. In every other project it is refused. It ends after 30 days: run the same command again.
-
-For Claude Code and Codex, in the repository's folder:
-
-```sh
-claude mcp add --scope user factory -e FACTORY_API_URL=http://127.0.0.1:8090 -e FACTORY_TOKEN_FILE="$HOME/.factory/my-agent.login" -- node "$PWD/apps/cli/src/mcp.ts"
-codex mcp add factory --env FACTORY_API_URL=http://127.0.0.1:8090 --env FACTORY_TOKEN_FILE="$HOME/.factory/my-agent.login" -- node "$PWD/apps/cli/src/mcp.ts"
-```
-
-`node` must be version 26. An agent with a shell needs no tools: set the same two variables for it and tell it to run `node apps/cli/src/main.ts guide` in this folder.
+Run `node apps/cli/src/main.ts guide` from the repository root for the workflow. The MCP server (`apps/cli/src/mcp.ts`) uses Node 26, `FACTORY_API_URL` for the server address and `FACTORY_TOKEN_FILE` for the chat login. Only the file's owner may read or write it.
 
 ## Add a protected path
 

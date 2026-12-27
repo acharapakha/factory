@@ -22,7 +22,7 @@ async function openRequests({ client, operations }: Scope, project: string | und
       const id = view.scope.approvalId;
       const mark = operations.includes("GetApprovalMark")
         ? await client.getApprovalMark(id, call).catch((error: unknown) => {
-            if (error instanceof ApiError) return null;
+            if (error instanceof ApiError && error.problem.code !== "unauthenticated") return null;
             throw error;
           })
         : null;
@@ -41,8 +41,14 @@ async function openRequests({ client, operations }: Scope, project: string | und
 }
 
 async function openQuestions({ client }: Scope, call: CallOptions) {
-  const { items, next } = await client.listWork({}, call);
-  const working = items.filter(({ status: { status } }) => status === "running" || status === "paused");
+  // Starts are newest first. Even a page of ended items can have an older writer behind it.
+  const working = [];
+  let cursor: string | undefined;
+  do {
+    const page = await client.listWork({ limit: 100, ...(cursor && { cursor }) }, call);
+    working.push(...page.items.filter(({ status: { status } }) => status === "running" || status === "paused"));
+    cursor = page.next;
+  } while (cursor);
   const found = await Promise.all(
     working.map(async ({ ticket, status: { itemId } }) => {
       const { entries, runId } = await client.getWriterConversation(itemId, call);
@@ -62,7 +68,7 @@ async function openQuestions({ client }: Scope, call: CallOptions) {
       );
     }),
   );
-  return { found: found.flat(), more: next !== undefined };
+  return { found: found.flat(), more: false };
 }
 
 async function openSteps({ client }: Scope, call: CallOptions) {

@@ -9,13 +9,19 @@ import { DIGEST, ID } from "./receipt-store.ts";
 
 type Preview = Awaited<ReturnType<Client["getTicket"]>>;
 
+export function ticketBody(answer: Extract<Preview["answer"], { variant: "ticket" }>): string[] {
+  return [
+    `Title: ${quoted(answer.title)}`,
+    `Description: ${quoted(answer.description)}`,
+    ...answer.comments.map((body, index) => `Comment ${index + 1}: ${quoted(body)}`),
+  ];
+}
+
 function lines({ projectId, key, answer }: Preview): string[] {
   if (answer.variant === "refusal") return [ticketPreviewRefusal(answer.reason)];
   return [
     `Ticket ${key} (${projectId}). Untrusted text from the tracker:`,
-    `Title: ${quoted(answer.title)}`,
-    `Description: ${quoted(answer.description)}`,
-    ...answer.comments.map((body, index) => `Comment ${index + 1}: ${quoted(body)}`),
+    ...ticketBody(answer),
     `Digest: ${answer.revision}`,
   ];
 }

@@ -1,9 +1,6 @@
 // What an agent has to know to work with the factory. The command prints it, and the tool server sends its rules.
-import { fileURLToPath } from "node:url";
 import type { Verb } from "./index.ts";
 import { PROGRAM } from "./program.ts";
-
-const FOLDER = fileURLToPath(new URL("../../../", import.meta.url));
 
 export const INTRO =
   "The factory takes a ticket of a project, has agents build and review the change, asks the owner for approval, and then merges it. It starts nothing by itself.";
@@ -15,11 +12,9 @@ export const RULES = [
   "Work takes from minutes to hours. Look again after some minutes, not all the time.",
 ];
 
-/** What the factory lets a program do today. It changes with the server's rules for logins, and nothing here enforces it. */
 export const LOGIN = [
-  "Use a login of your own, never the owner's.",
-  "A program's own login can't start a ticket yet, and can't read the queue, tickets or status or send a remark. The factory refuses all of these. Don't try them: give the user the commands to run with their own login.",
-  "It reads what waits for approval and the exact change, in a project whose owner lets programs approve (passthrough). Without that it opens no project.",
+  "This tool requires a separate chat login. Wait until the server enforces that login before using the tool.",
+  "Never use the owner's login or a program login made with --via.",
   "Never print a login or the file that holds it.",
 ];
 
@@ -29,7 +24,7 @@ const GUIDE = [
   "# The factory, for an agent",
   INTRO,
   "",
-  `Run every command in ${FOLDER}. Add --json for one JSON object, and --project <id> if there are several projects.`,
+  `Run every command from the repository root. Add --json for one JSON object, and --project <id> if there are several projects.`,
   "",
   "## From a ticket to a merged change",
   ...[
@@ -38,9 +33,9 @@ const GUIDE = [
     ["ticket <ticket>", "Read the ticket. The digest names exactly this text (`answer.revision` in JSON)."],
     [
       "start <ticket> --seen <digest>",
-      "Start what you read, with a login that may start (see below). The answer names the item, or the one already at work.",
+      "Start the ticket you read. The answer names the item, or the one already at work.",
     ],
-    ["status <item>", "`now` says what happens, `next` what comes and who has to act. `list` shows all items."],
+    ["status <item>", "Read without --json for what happens next and who has to act. `list` shows all items."],
     ["waiting", "What waits for the owner. `unknown` names what your login can't read."],
     ["diff <approval>", "The exact change behind an approval. Read it without --json."],
     ['steer <item> "<text>"', "A remark for the agent that writes the change. It reads it at its next turn."],

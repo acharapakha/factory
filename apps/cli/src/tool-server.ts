@@ -2,10 +2,14 @@
 import { PassThrough, Readable } from "node:stream";
 import { text } from "node:stream/consumers";
 import { type CallToolResult, fromJsonSchema, McpServer } from "@modelcontextprotocol/server";
+import { changeText } from "./change-text.ts";
 import { INTRO, LOGIN, RULES } from "./guide.ts";
-import type { createRegistry } from "./index.ts";
+import { agentBinding } from "./index.ts";
+import { ticketBody } from "./intake.ts";
+import { DIGEST } from "./receipt-store.ts";
+import { type Progress, type Reason, summary, type Work } from "./status-text.ts";
+import { factoryRegistry } from "./verbs.ts";
 
-type Registry = ReturnType<typeof createRegistry>;
 type Input = Readonly<Record<string, string | number | undefined>>;
 type Json = Readonly<Record<string, unknown>>;
 
@@ -57,12 +61,27 @@ const items = ({ items, next }: Json): Json => ({
   after: next,
 });
 
-const item = (data: Json): Json =>
-  pick(
-    data,
-    ...["itemId", "status", "now", "next", "lastTransitionAt", "endReason"],
-    ...["waitingApprovals", "openQuestionId", "pullRequest", "review"],
-  );
+function item(data: Json): Json {
+  const work = data as Json & Work & Partial<Reason & Progress>;
+  const openApprovals = Array.isArray(data.waitingApprovals) ? data.waitingApprovals.length : null;
+  const openQuestion = data.openQuestionId === null ? null : Boolean(data.openQuestionId);
+  const { now, next } = summary({ work, reason: work, progress: work, openApprovals, openQuestion }, Date.now());
+  return {
+    ...pick(
+      data,
+      "itemId",
+      "status",
+      "lastTransitionAt",
+      "endReason",
+      "waitingApprovals",
+      "openQuestionId",
+      "pullRequest",
+      "review",
+    ),
+    now,
+    next,
+  };
+}
 
 /** JSON again after the shortening. Signs that nobody sees stay written out, as the registry writes them. */
 const visible = (json: string) =>
@@ -70,57 +89,80 @@ const visible = (json: string) =>
     sign.replace(/./gs, (unit) => `\\u${unit.charCodeAt(0).toString(16).padStart(4, "0")}`),
   );
 
-const same = (data: Json) => data;
+interface Command {
+  readonly words: readonly string[];
+  readonly options?: readonly string[];
+  readonly shape?: (data: Json) => Json;
+}
 
-export function toolServer(registry: Registry): McpServer {
-  const server = new McpServer({ name: "factory", version: "1.0.0" }, { instructions: INSTRUCTIONS });
+const answer = (said: string, isError = false): CallToolResult => ({
+  content: [{ type: "text", text: visible(said) }],
+  isError,
+});
 
-  /** Everything given stands behind `--`, so that no text can pass for an option. */
-  async function run(project: Input[string], options: readonly string[], words: readonly string[]) {
-    const [out, err] = [new PassThrough(), new PassThrough()];
-    const [verb = "", ...given] = words;
-    const argv = [...(project ? [`--project=${project}`] : []), verb, ...options, "--", ...given];
-    const code = await registry.run(argv, { input: Readable.from([]), out, err });
-    out.end();
-    err.end();
-    return { failed: code === 1 || code === 2, out: await text(out), err: await text(err) };
-  }
+function page(input: Input, body: string, metadata: Json, digest?: string) {
+  const start = Number(input.from ?? 0);
+  let end = start + PAGE;
+  if (end < body.length && !body.slice(start, end).isWellFormed()) end -= 1;
+  const next = end < body.length ? end : undefined;
+  return answer(
+    JSON.stringify({
+      ...metadata,
+      untrustedText: body.slice(start, end),
+      length: body.length,
+      next,
+      digest: next ? undefined : digest,
+    }),
+  );
+}
 
-  const answer = (said: string, isError = false): CallToolResult => ({
-    content: [{ type: "text", text: said }],
-    isError,
-  });
-  /** Lines before the last one show how something reads now, which a tool of its own does here. */
-  const failure = (err: string) => answer(err.trim().split("\n").at(-1) ?? "", true);
-
-  async function json(input: Input, options: readonly string[], words: readonly string[], shape = same) {
-    const { failed, out, err } = await run(input.project, ["--json", ...options], words);
-    if (failed || !out) return failure(err);
-    const short = (_name: string, value: unknown) =>
-      typeof value === "string" && value.length > STRING
-        ? `${value.slice(0, STRING)} [cut: ${STRING} of ${value.length} characters]`
-        : value;
-    return answer(visible(JSON.stringify(shape(JSON.parse(out) as Json), short)));
-  }
-
-  async function page(input: Input, words: readonly string[]) {
-    const { failed, out } = await run(input.project, [], words);
-    // Asked again as JSON for the code of the refusal.
-    if (failed) return json(input, [], words);
-    const start = Number(input.from ?? 0);
-    const end = start + PAGE;
-    if (end >= out.length) return answer(out.slice(start));
+function ticketPage(input: Input, data: Json) {
+  const ticket = data.answer as Parameters<typeof ticketBody>[0];
+  const { revision } = ticket;
+  if ((input.from || input.revision) && input.revision !== revision)
     return answer(
-      `${out.slice(start, end)}\n[Not the end: ${end} of ${out.length} characters. Go on with from: ${end}]`,
+      JSON.stringify({ code: "stale_revision", message: "Read the ticket again from the beginning." }),
+      true,
     );
+  const body = ticketBody(ticket).join("\n");
+  return page(input, body, { ...pick(data, "key", "projectId"), revision }, revision);
+}
+
+/** Everything given stands behind `--`, so that no text can pass for an option. */
+async function run(input: Input, { words, options = [], shape }: Command, signal: AbortSignal) {
+  const registry = factoryRegistry(agentBinding, signal);
+  const [out, err] = [new PassThrough(), new PassThrough()];
+  const [verb = "", ...given] = words;
+  const argv = [...(input.project ? [`--project=${input.project}`] : []), verb, "--json", ...options, "--", ...given];
+  const code = await registry.run(argv, { input: Readable.from([]), out, err });
+  out.end();
+  err.end();
+  const result = await text(out);
+  // Only the last line is the refusal. Earlier lines can show the current ticket.
+  if (code === 1 || code === 2 || !result) return answer((await text(err)).trim().split("\n").at(-1) ?? "", true);
+  const data = JSON.parse(result) as Json;
+  if (verb === "ticket") return ticketPage(input, data);
+  if (verb === "diff") {
+    const { bytes, ...metadata } = data;
+    const { lines, writtenOut, binaryFiles } = changeText(Buffer.from(String(bytes), "base64"));
+    return page(input, lines.join("\n"), { ...metadata, writtenOut, binaryFiles });
   }
+  const short = (_name: string, value: unknown) =>
+    typeof value === "string" && value.length > STRING
+      ? `${value.slice(0, STRING)} [cut: ${STRING} of ${value.length} characters]`
+      : value;
+  return answer(JSON.stringify(shape ? shape(data) : data, short));
+}
+
+export function toolServer(): McpServer {
+  const server = new McpServer({ name: "factory", version: "1.0.0" }, { instructions: INSTRUCTIONS });
 
   function tool(
     name: string,
     description: string,
     properties: Readonly<Record<string, object>>,
     required: readonly string[],
-    call: (input: Input) => Promise<CallToolResult>,
+    command: (input: Input) => Command,
     writes = false,
   ) {
     const project = id("Needed only when there are several projects.");
@@ -132,42 +174,51 @@ export function toolServer(registry: Registry): McpServer {
         inputSchema: fromJsonSchema<Input>({ ...schema, additionalProperties: false }),
         annotations: { readOnlyHint: !writes, destructiveHint: false, openWorldHint: false },
       },
-      call,
+      (input, ctx) => {
+        const signal = AbortSignal.any([ctx.mcpReq.signal, AbortSignal.timeout(30_000)]);
+        return run(input, command(input), signal);
+      },
     );
   }
   const named = (name: string, value: Input[string]) => (value === undefined ? [] : [`--${name}=${value}`]);
   const word = (value: Input[string]) => String(value ?? "");
 
-  tool("projects", "The projects that this login opens.", {}, [], (input) => json(input, [], ["project", "list"]));
+  tool("projects", "The projects that this login opens.", {}, [], () => ({ words: ["project", "list"] }));
   tool(
     "queue",
     "The project's tickets to do, by priority: the ready ones, and what the others wait for.",
     {},
     [],
-    (input) => json(input, [], ["queue"], queue),
+    () => ({ words: ["queue"], shape: queue }),
   );
   tool(
     "ticket",
-    "Read a ticket as the factory would start it. Its last line is the digest that factory_start needs.",
-    { ticket: id("The ticket's key."), from },
+    "Read a ticket as the factory would start it. Continue with next as from and the first revision. The last page gives the digest for factory_start.",
+    {
+      ticket: id("The ticket's key."),
+      from,
+      revision: {
+        type: "string",
+        pattern: DIGEST.source,
+        description: "Required with from. Copy revision from the first page.",
+      },
+    },
     ["ticket"],
-    (input) => page(input, ["ticket", word(input.ticket)]),
+    (input) => ({ words: ["ticket", word(input.ticket)] }),
   );
   tool(
     "start",
-    "Start the work on a ticket that the user asked for. A program's own login can't do this yet: then don't call it, and ask the owner to start the ticket. Refused if its text changed since you read it.",
+    "Start the work on a ticket that the user asked for. Refused if its text changed since you read it.",
     {
       ticket: id("The ticket's key."),
-      digest: { type: "string", pattern: "^sha256:[a-f0-9]{64}$", description: "The digest from factory_ticket." },
+      digest: { type: "string", pattern: DIGEST.source, description: "The digest from factory_ticket." },
       commandId,
     },
     ["ticket", "digest"],
-    (input) =>
-      json(
-        input,
-        [...named("seen", input.digest), ...named("command-id", input.commandId)],
-        ["start", word(input.ticket)],
-      ),
+    (input) => ({
+      options: [...named("seen", input.digest), ...named("command-id", input.commandId)],
+      words: ["start", word(input.ticket)],
+    }),
     true,
   );
   tool(
@@ -180,9 +231,9 @@ export function toolServer(registry: Registry): McpServer {
     },
     [],
     (input) => {
-      if (input.commandId) return json(input, [], ["command", word(input.commandId)]);
-      if (input.item) return json(input, [], ["status", word(input.item)], item);
-      return json(input, named("after", input.after), ["list"], items);
+      if (input.commandId) return { words: ["command", word(input.commandId)] };
+      if (input.item) return { words: ["status", word(input.item)], shape: item };
+      return { options: named("after", input.after), words: ["list"], shape: items };
     },
   );
   tool(
@@ -190,21 +241,24 @@ export function toolServer(registry: Registry): McpServer {
     "What waits for the owner: approvals with the commands that decide them, questions and steps. Only the owner decides.",
     {},
     [],
-    (input) => json(input, [], ["waiting"]),
+    () => ({ words: ["waiting"] }),
   );
   tool(
     "change",
-    "Read the exact change behind an approval. The last line says that it ends.",
+    "Read the exact change behind an approval. Continue with next as from until next is absent.",
     { approval: id("The approval's ID."), from },
     ["approval"],
-    (input) => page(input, ["diff", word(input.approval)]),
+    (input) => ({ words: ["diff", word(input.approval)] }),
   );
   tool(
     "remark",
     "Give the agent that writes an item's change a remark. It reads it at its next turn.",
     { item: id("The item's ID."), text: { type: "string", minLength: 1, maxLength: 65_536 }, commandId },
     ["item", "text"],
-    (input) => json(input, named("command-id", input.commandId), ["steer", word(input.item), word(input.text)]),
+    (input) => ({
+      options: named("command-id", input.commandId),
+      words: ["steer", word(input.item), word(input.text)],
+    }),
     true,
   );
   return server;

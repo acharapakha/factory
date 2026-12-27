@@ -5,7 +5,7 @@ import type { Returns } from "./send-back.ts";
 import { isMerged, minute, type Progress, type Reason, statusSentence, type Work } from "./status-sentence.ts";
 import { span, usageLines } from "./usage-text.ts";
 
-export { type Progress, type Reason, statusSentence, type Work };
+export type { Progress, Reason, Work };
 export type Usage = Awaited<ReturnType<Client["getSpend"]>>;
 /** An approval that an item waits for, and since when. */
 export interface OpenApproval {
@@ -19,6 +19,7 @@ export interface OpenApproval {
 interface Facts {
   readonly step?: string | undefined;
   readonly openQuestion?: boolean | null | undefined;
+  readonly summaryOnly?: boolean;
   readonly work: Work;
   readonly reason: Partial<Reason>;
   /** Empty for a server from before this read. */
@@ -102,10 +103,25 @@ export function endWord({ status }: Work): string | undefined {
   }
 }
 
+/** A list doesn't read conversations or steps. Never promise that nobody needs to act without checking. */
+export function summary(facts: Parameters<typeof statusSentence>[0], clock: number) {
+  const { status } = facts.work;
+  const missing =
+    status === "received"
+      ? "Steps for the owner"
+      : facts.openQuestion === undefined && (status === "running" || status === "paused")
+        ? "Writer questions"
+        : undefined;
+  if (!missing) return statusSentence(facts, clock);
+  const sentence = statusSentence({ ...facts, openQuestion: null }, clock);
+  return { ...sentence, next: `${sentence.next} ${missing} were not checked.` };
+}
+
 /** What the owner reads. The first line says what happens now, and the second what comes next or who has to act. */
 export function workText(facts: Facts, clock = Date.now()): string {
   const { work, progress, review } = facts;
-  const { now, next, action } = statusSentence(
+  const describe = facts.summaryOnly ? summary : statusSentence;
+  const { now, next, action } = describe(
     {
       work,
       progress,

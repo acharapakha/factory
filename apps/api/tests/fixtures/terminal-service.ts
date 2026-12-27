@@ -243,6 +243,7 @@ export function terminalFixture(scenario: string) {
     "unknown",
   ];
   let reads = 0;
+  let ticketReads = 0;
   let reviewRead = false;
   let reasons = 0;
   const bindings: Binding[] = [
@@ -486,6 +487,17 @@ export function terminalFixture(scenario: string) {
         const { projectId, items } = page.value;
         const [open, failed] = items;
         if (!open || !failed) throw new Error("The list fixture has too few items");
+        if (scenario === "asks") {
+          const next = Buffer.from(failed.status.itemId).toString("base64url");
+          if ((input as { cursor?: string }).cursor !== next) return { projectId, items: [failed], next };
+          const stage = { stageId: "implement", traversalSeq: 1, state: "unknown" };
+          const tasks = {
+            variant: "known",
+            omitted: 0,
+            items: [{ assignmentId: "task-1", state: "running", run: { runId: "run-1", phase: "idle" } }],
+          };
+          return { projectId, items: [{ ...open, status: { ...open.status, stage, tasks } }] };
+        }
         if (scenario === "nothing-started") return { projectId, items: [] };
         // The newest is over here, so the terminal has to put the open one first.
         const over = { ...failed, status: { ...failed.status, lastTransitionAt: "2026-01-02T03:04:05.000Z" } };
@@ -619,21 +631,26 @@ export function terminalFixture(scenario: string) {
     write("SubmitDirection"),
     [
       "GetTicket",
-      (_principal, _input, { id }) => ({
-        projectId: "proj-1",
-        key: id,
-        answer:
-          scenario === "tracker-down"
-            ? { variant: "refusal", reason: "timeout" }
-            : {
-                variant: "ticket",
-                title: "Fix\u202e",
-                description: "Body\nNext",
-                comments: ["First\u034f", "Last"],
-                labels: { untrusted: true, sensitive: false, uSources: ["issue"], sSources: [] },
-                revision: `sha256:${(scenario === "changed-ticket" && writes.length === 0 ? "a" : "b").repeat(64)}`,
-              },
-      }),
+      (_principal, _input, { id }) => {
+        ticketReads += 1;
+        const ticket = { projectId: "proj-1", key: id };
+        if (scenario === "tracker-down" || (scenario === "transient-ticket" && ticketReads === 1))
+          return { ...ticket, answer: { variant: "refusal", reason: "timeout" } };
+        const paged = scenario === "paged-ticket";
+        const changed = paged && ticketReads > 2;
+        const revision = changed || (scenario === "changed-ticket" && writes.length === 0) ? "a" : "b";
+        return {
+          ...ticket,
+          answer: {
+            variant: "ticket",
+            title: "Fix\u202e",
+            description: paged ? "x".repeat(18_000) + (changed ? "changed" : "original") : "Body\nNext",
+            comments: ["First\u034f", "Last"],
+            labels: { untrusted: true, sensitive: false, uSources: ["issue"], sSources: [] },
+            revision: `sha256:${revision.repeat(64)}`,
+          },
+        };
+      },
     ],
     ...(scenario === "no-mark"
       ? []

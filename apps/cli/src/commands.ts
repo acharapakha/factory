@@ -132,7 +132,16 @@ export function receiptOutcome(
   }
 }
 
-export function createCommands(binding: () => Binding, { requestMs = 30_000, dispositionMs = 2_000 } = {}) {
+interface Options {
+  readonly requestMs?: number;
+  readonly dispositionMs?: number;
+  readonly signal?: AbortSignal | undefined;
+}
+
+export function createCommands(
+  binding: () => Binding,
+  { requestMs = 30_000, dispositionMs = 2_000, signal }: Options = {},
+) {
   const request = { timeoutMs: requestMs };
   const wait = { timeoutMs: dispositionMs };
   // Counts the commands about to be sent, so that a read can tell whether one went out during it.
@@ -150,6 +159,7 @@ export function createCommands(binding: () => Binding, { requestMs = 30_000, dis
     const client = (projectId?: string, beforeSend?: () => Promise<void>) =>
       createClient({
         baseUrl: base,
+        ...(signal && { signal }),
         token,
         ...(projectId === undefined ? {} : { projectId }),
         ...(beforeSend === undefined ? {} : { beforeSend }),
