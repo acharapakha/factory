@@ -1643,6 +1643,149 @@ function fencesOf(f: Fixture) {
 const giveUp = (f: Fixture) =>
   lab.handle(f).signal("session.runCommand.v1", { kind: "cancel", projectId, causeRef: "stage_time_over" });
 
+// A stop can arrive after the write was sent. Let it fence while the same activity is still retrying.
+test("a stop overtakes a live quota write without losing its retry", async () => {
+  const f = fixture();
+  const fences = fencesOf(f);
+  const seen: string[][] = [];
+  f.fakes["usage.recordQuotaTurn.v1"] = async (turn) => {
+    seen.push([...fences]);
+    if (f.reports.push(turn) === 1) {
+      await command(f, "stop");
+      throw ApplicationFailure.create({ message: "no answer", nextRetryDelay: "30s" });
+    }
+    return { variant: "duplicate", currentRevision: 1 };
+  };
+  f.hooks.transition = async ({ toState }) => {
+    if (toState === "stopped") await giveUp(f);
+  };
+  assert.equal((await lab.run(f)).result.variant, "cancelled");
+  assert.deepEqual(seen, [["new_attempt"], ["new_attempt", "stop"]]);
+  assert.deepEqual(f.reports[0], f.reports[1]);
+});
+
+// The last read needs the live attempt. Its quota writes can take longer than the time left for the fence.
+test("a slow quota write for an unread stopped turn cannot exhaust the closing fence", async () => {
+  const f = fixture();
+  pollable(f);
+  const fences = fencesOf(f);
+  endTurnByStop(f, () => command(f, "stop"), "provider_unavailable");
+  f.hooks.transition = async ({ toState }) => {
+    if (toState === "stopped") await command(f, "resume");
+  };
+  const read = f.fakes["session.readJournal.v1"];
+  assert.ok(read);
+  let reads = 0;
+  f.fakes["session.readJournal.v1"] = async (input) => {
+    const journal = await read(input);
+    if (++reads === 1) {
+      const { projectId, runId, logicalTurn } = input;
+      return { variant: "missing", projectId, runId, logicalTurn };
+    }
+    if (reads === 2) {
+      // A cancellation before teardown means that even a completed run must prove its fence.
+      await giveUp(f);
+      throw ApplicationFailure.create({ message: "slow journal", nextRetryDelay: "105s" });
+    }
+    return journal;
+  };
+  const delayed = () => ApplicationFailure.create({ message: "answer lost", nextRetryDelay: "45s" });
+  const attempts: string[][] = [];
+  f.fakes["usage.recordQuotaTurn.v1"] = async (turn) => {
+    if (turn.outcome === "outage") {
+      attempts.push([...fences]);
+      if (f.reports.push(turn) === 1) throw delayed();
+    }
+    return { variant: "accepted", revision: 1 };
+  };
+  let observations = 0;
+  f.fakes["usage.observe.v1"] = async () => {
+    if (++observations === 1) throw delayed();
+    return { variant: "accepted", revision: 2 };
+  };
+  const { result, histories } = await lab.run({ ...f, replayEachTask: true });
+  assert.equal(result.variant, "completed");
+  const closed = ["new_attempt", "stop", "new_attempt", "stop"];
+  assert.deepEqual(attempts, [closed, closed]);
+  assert.equal(observations, 2);
+  assert.deepEqual(f.reports[0]?.fence, f.executions[0]?.fence);
+  assert.deepEqual(f.reports[0], f.reports[1]);
+  assert.equal(
+    histories[0]?.events?.filter(
+      (e) => e.activityTaskScheduledEventAttributes?.activityType?.name === "usage.recordQuotaTurn.v1",
+    ).length,
+    2, // The resumed turn succeeded. The stopped turn had one outage, even after replay and redelivery.
+  );
+});
+
+for (const [kind, write] of [
+  ["stop", "usage.recordQuotaTurn.v1"],
+  ["cancel", "usage.observe.v1"],
+] as const)
+  test(`a ${kind} fences before a permanent quota refusal from ${write}`, async () => {
+    const f = fixture();
+    pollable(f);
+    const fences = fencesOf(f);
+    endTurnByStop(f, () => command(f, kind), "provider_unavailable");
+    f.hooks.transition = async ({ toState }) => {
+      if (toState === "stopped") await giveUp(f);
+    };
+    const seen: string[][] = [];
+    f.fakes[write] = async () => {
+      seen.push([...fences]);
+      throw ApplicationFailure.nonRetryable("refused", "invalid_request");
+    };
+    assert.equal((await lab.run(f)).result.variant, "cancelled");
+    assert.deepEqual(seen, [["new_attempt", "stop"]]);
+    assert.equal(f.abandonments[0]?.event, "stop_or_cancel");
+    assert.equal(states(f).includes("stopped"), kind === "stop");
+  });
+
+for (const outcome of ["limit", "success"] as const)
+  test(`a terminal abandonment records ${outcome} after the closing fence`, async () => {
+    const f = fixture();
+    if (outcome === "success") winner(f);
+    const fences = fencesOf(f);
+    f.fakes["session.runTurn.v1"] = async () => {
+      throw ApplicationFailure.nonRetryable("lost", "turn_lost", {
+        kind: "protocol_mismatch",
+        errorClass: "adapter_incompatible",
+        submissionPhase: "unknown",
+        reason: "unknown_frame",
+      });
+    };
+    f.fakes["session.readJournal.v1"] = async ({ projectId, runId, logicalTurn, fence }) => {
+      const { journalRef: journalId, journalDigest: digest } = completion({ logicalTurn, fence });
+      const quotaObservation = {
+        variant: "unavailable",
+        provider: selected.provider,
+        providerAccountRef: "account",
+        observedAt: at,
+      } as const;
+      const turn = { projectId, runId, logicalTurn, fence, batchId: "batch", journalId, digest };
+      if (outcome === "success")
+        return { variant: "found", ...turn, phase: "completed", result: completion(turn, "continue") };
+      const result = { variant: "limit_hit", kind: "quota", logicalTurn, fence, quotaObservation } as const;
+      return { variant: "found", ...turn, phase: "limit_hit", result };
+    };
+    let readings = 0;
+    f.fakes["usage.observe.v1"] = async () => {
+      if (++readings === 1) throw ApplicationFailure.create({ message: "no connection", nextRetryDelay: "1 hour" });
+      return { variant: "accepted", revision: 1 };
+    };
+    const seen: string[][] = [];
+    f.fakes["usage.recordQuotaTurn.v1"] = async (turn) => {
+      seen.push([...fences]);
+      return { variant: "accepted", revision: f.reports.push(turn) };
+    };
+    await assert.rejects(lab.run(f), endedWith("unknown_frame", /not known/));
+    assert.deepEqual(seen, [["new_attempt", "stop"]]);
+    assert.equal(f.reports[0]?.outcome, outcome);
+    assert.equal(readings, outcome === "limit" ? 1 : 0);
+    const { startTime, closeTime } = await lab.handle(f).describe();
+    assert.ok(closeTime && closeTime.getTime() - startTime.getTime() < 2 * 60_000);
+  });
+
 // Why: work may go on without a cancelled run. A value that its agent met would then be passed over in silence, so the
 // run returns its outcome only after it read a journal that names none, and stored its fence.
 for (const [journal, safe] of [

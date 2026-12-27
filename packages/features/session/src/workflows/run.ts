@@ -170,7 +170,6 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
   const count = () => ++effectSeq;
   const pending = initial(start, carried?.pending);
   const io = declaredCalls(count);
-  const quota = quotaActivities(io, projectId);
   const boundaryIO = boundary(start, pending, io, count);
   let settings = carried?.settings;
   let session = carried?.session;
@@ -222,6 +221,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
   CancellationScope.current().cancelRequested.catch(() => enqueue({ projectId, kind: "cancel", causeRef: runId }));
   const interrupted = () =>
     pending.commands.some((c) => !("successorRunId" in c) && (!("kind" in c) || c.kind !== "resume"));
+  const quota = quotaActivities(io, projectId, interrupted);
   const wake = () => pending.commands.length > 0 || pending.dirty;
   async function snapshot(applyPoint: "next_session" | "next_turn") {
     pending.dirty = false;
@@ -313,7 +313,8 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       committed = await read({ logicalTurn, checkpointId: disposition.checkpointId });
       if (patched(ACCOUNT_QUOTA) && reportedTurn !== logicalTurn.logicalTurnSeq) {
         requireValid(session);
-        await report(session.hostId, { logicalTurn, fence }, "success");
+        const closing = state.tag === "failed" || state.tag === "superseded";
+        await report(session.hostId, { logicalTurn, fence }, "success", undefined, closing);
       }
     } else {
       requireValid(
@@ -351,6 +352,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     if (fenceState && (event.type === "stop_authorized" || event.type === "run_cancelled"))
       await bump({ type: "fence_stop" });
     if (fenceState && event.type === "successor_started") await bump({ type: "successor_created" });
+    if (fenced && quota.pending()) await quota.afterFence();
     // A run that is stopped or ends gives its slot back on its own, where that has a limit and stops nothing else.
     const leaves =
       state.tag === "stopped" ||
@@ -703,29 +705,35 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     { logicalTurn, fence }: Pick<wire.TurnExecution, "logicalTurn" | "fence">,
     outcome: wire.QuotaTurn["outcome"],
     resetsAt?: string,
+    defer = false,
   ) {
     requireValid(chosen);
     if (logicalTurn.logicalTurnSeq === turn?.state.turn.logicalTurnSeq) reportedTurn = logicalTurn.logicalTurnSeq;
-    await quota.record(hostId, pollable, {
-      account: accountOf(chosen),
-      logicalTurn,
-      fence,
-      outcome,
-      ...(resetsAt && { resetsAt }),
-    });
+    await quota.record(
+      hostId,
+      pollable,
+      {
+        account: accountOf(chosen),
+        logicalTurn,
+        fence,
+        outcome,
+        ...(resetsAt && { resetsAt }),
+      },
+      defer,
+    );
   }
 
-  async function observed(hostId: string, result: wire.TurnExecutionResult) {
+  async function observed(hostId: string, result: wire.TurnExecutionResult, defer = false) {
     requireValid(chosen);
-    if (result.quotaObservation) await quota.observe(chosen, result.quotaObservation);
-    if (result.variant === "limit_hit") await report(hostId, result, "limit", result.resetsAt);
+    if (result.quotaObservation) await quota.observe(chosen, result.quotaObservation, defer);
+    if (result.variant === "limit_hit") await report(hostId, result, "limit", result.resetsAt, defer);
   }
 
-  async function journalQuota(lost: UnreadTurn, journal: wire.JournalRef | undefined) {
+  async function journalQuota(lost: UnreadTurn, journal: wire.JournalRef | undefined, defer = false) {
     if (journal?.variant !== "found" || !patched(ACCOUNT_QUOTA)) return;
-    if (journal.result) await observed(lost.hostId, journal.result);
+    if (journal.result) await observed(lost.hostId, journal.result, defer);
     else if (!lost.outageReported && journal.loss?.reason === "provider_unavailable")
-      await report(lost.hostId, journal, "outage");
+      await report(lost.hostId, journal, "outage", undefined, defer);
   }
 
   /** The turn is finished work. A waiting command comes after its commit, or a later turn would do it again. */
@@ -873,7 +881,8 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
         const { logicalTurn, attemptId: originalAttemptId, hostId } = turn;
         const journal = await lastJournal(hostId, { ...base, logicalTurn, originalAttemptId, fence });
         judge(turn, journal);
-        await journalQuota(turn, journal);
+        // An abandonment can reach here before close starts. Only the fence releases these writes.
+        await journalQuota(turn, journal, true);
       }),
     );
   }
@@ -1394,6 +1403,8 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
    */
   async function close(outcome?: wire.RunOutcome) {
     if (!fenced) await within(FENCE_MS, () => bump({ type: "fence_stop" }));
+    if (fenced) await quota.afterFence();
+    else if (quota.pending()) log.warn("Quota could not be stored because the attempt was not fenced", { runId });
     let safe = fenced && !handed && !unknown && !unread.length && told?.type !== PROTECTED_VALUE;
     // Nobody saw a turn to its end that was stopped. One that was lost was recovered, and the result is what followed.
     const whole = !handed && !unknown && !unread.some(({ stopped }) => stopped);
