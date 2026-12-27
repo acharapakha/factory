@@ -383,11 +383,21 @@ function bundle(): Promise<WorkflowBundleWithSourceMap> {
 export class Lab {
   readonly env: TestWorkflowEnvironment;
   readonly #bundle: WorkflowBundleWithSourceMap;
+  readonly #replay: { code: string };
   #count = 0;
 
   private constructor(env: TestWorkflowEnvironment, bundle: WorkflowBundleWithSourceMap) {
     this.env = env;
     this.#bundle = bundle;
+    // The replay thread keeps parsed source maps across histories and eventually exhausts the parser.
+    // As in the session tests, keep the full map on live workers and only the code on replay.
+    const at = bundle.code.lastIndexOf("\n//# sourceMappingURL=");
+    assert.ok(at > 0, "the bundle has no inline source map");
+    const map = { version: 3, file: "replay.js", sources: [], names: [], mappings: "" };
+    const inline = Buffer.from(JSON.stringify(map)).toString("base64");
+    this.#replay = {
+      code: `${bundle.code.slice(0, at)}\n//# sourceMappingURL=data:application/json;charset=utf-8;base64,${inline}`,
+    };
   }
 
   static async open(): Promise<Lab> {
@@ -447,7 +457,7 @@ export class Lab {
       });
       const item = new Item(this.env, itemId, calls, handle.signaledRunId, answers);
       await script(item);
-      await checkHistories(this.env.client.workflow, this.#bundle, handle.workflowId, handle.signaledRunId);
+      await checkHistories(this.env.client.workflow, this.#replay, handle.workflowId, handle.signaledRunId);
     });
   }
 }

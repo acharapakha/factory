@@ -1,6 +1,7 @@
 // One pass of the item through one stage: select the runtime, run the tasks, resolve the gates, route.
 
 import type {
+  DelegationNext,
   Id,
   ResolutionScope,
   Scope,
@@ -11,7 +12,7 @@ import type {
 import type { AssignmentId, RunId } from "@acharapakha/factory-contracts/kernel";
 import { reconcileBackoffMs } from "@acharapakha/factory-domain/effects";
 import type { StageState, ValidWorkType } from "@acharapakha/factory-domain/work";
-import { ApplicationFailure, CancellationScope, ParentClosePolicy, sleep, uuid4 } from "@temporalio/workflow";
+import { ApplicationFailure, CancellationScope, ParentClosePolicy, patched, sleep, uuid4 } from "@temporalio/workflow";
 import { type GateExit, type NextStage, nextStage, ships, startable, taskMove } from "./decisions.ts";
 import { startChild } from "./generated/calls.ts";
 import { failureOf, orNull, RUNTIME_REVOKED } from "./io.ts";
@@ -19,6 +20,9 @@ import { type ItemRun, newCommandId, RuntimeRevoked } from "./item-run.ts";
 import { reported } from "./reasons.ts";
 import { recordedNo, ship } from "./ship-stage.ts";
 import type { StagePlan, TaskPlan } from "./types.ts";
+
+/** Shared by the original writer, every helper and the closing runs. An explicit stage limit wins. */
+const IMPLEMENT_LIMIT_MS = 4 * 60 * 60_000;
 
 export async function traverse(run: ItemRun, def: ValidWorkType): Promise<NextStage> {
   const { state } = run;
@@ -58,7 +62,7 @@ export async function traverse(run: ItemRun, def: ValidWorkType): Promise<NextSt
     try {
       // After a revocation: its runs have to be gone, and what they left unfinished starts again.
       await run.joinRuns();
-      const { runtime, tag } = await selectRuntime(run, scope, trigger);
+      const { runtime, tag, helpersEnabled } = await selectRuntime(run, scope, trigger);
       if (tag === "planning") {
         await run.stage({ type: "plan_accepted", taskIds: plan.tasks.map(({ taskId }) => taskId) });
       }
@@ -66,6 +70,7 @@ export async function traverse(run: ItemRun, def: ValidWorkType): Promise<NextSt
         await takeTurn(run, claim);
         claim = null;
         if (plan.timeLimitMs !== undefined) limit.until = Date.now() + plan.timeLimitMs;
+        else if (stageId === "implement" && helpersEnabled) limit.until = Date.now() + IMPLEMENT_LIMIT_MS;
       }
       for (const { tag, assignmentId } of run.taskStates()) {
         // Even a finished review belongs to the revoked runtime.
@@ -76,6 +81,13 @@ export async function traverse(run: ItemRun, def: ValidWorkType): Promise<NextSt
     } catch (error) {
       state.awaitedEvidence = null;
       if (!(error instanceof RuntimeRevoked)) throw error;
+      // A replacement runtime cannot safely adopt a partially executed plan.
+      if (limit.split) {
+        await run.joinRuns();
+        await endUnfinishable(run);
+        await run.running();
+        return run.stop("runtime_revoked");
+      }
       trigger = error.trigger;
     }
   }
@@ -182,7 +194,7 @@ async function selectRuntime(
   run: ItemRun,
   scope: Scope & { readonly itemId: StageRuntime["itemId"]; readonly traversalId: Id },
   cause: ResolutionScope["trigger"],
-): Promise<{ readonly runtime: StageRuntime; readonly tag: StageState["tag"] }> {
+): Promise<{ readonly runtime: StageRuntime; readonly tag: StageState["tag"]; readonly helpersEnabled: boolean }> {
   const { state } = run;
   const { itemManifestRef } = state;
   if (itemManifestRef === null) throw ApplicationFailure.nonRetryable("the item has no manifest", "invalid_request");
@@ -244,13 +256,18 @@ async function selectRuntime(
       settingsSnapshotRef: settings.snapshotRef.id,
       compatibilityEvidenceRef,
     };
-    return { runtime, tag };
+    const values = settings.values;
+    const delegation = "project.delegation" in values ? values["project.delegation"] : undefined;
+    const helpersEnabled =
+      !!delegation && typeof delegation === "object" && "enabled" in delegation && delegation.enabled === true;
+    return { runtime, tag, helpersEnabled };
   }
 }
 
 /** The grant starts the clock. A revocation doesn't move it. */
 interface Limit {
   until?: number;
+  split?: true;
   /** The stage was given up, and has begun to tell its runs. */
   told?: true;
 }
@@ -306,6 +323,15 @@ async function runTasks(run: ItemRun, plan: StagePlan, runtime: StageRuntime, li
       case "done":
         await run.joinRuns();
         await endUnfinishable(run);
+        if (
+          state.nextStageId === "implement" &&
+          limit.until !== undefined &&
+          plan.tasks.length === 1 &&
+          plan.tasks[0] &&
+          patched("ordered-helpers")
+        ) {
+          if (!(await delegated(run, plan.tasks[0], runtime, limit, limit.until))) return false;
+        }
         await run.stage({ type: "all_tasks_done" });
         return true;
       case "start":
@@ -321,6 +347,94 @@ async function runTasks(run: ItemRun, plan: StagePlan, runtime: StageRuntime, li
             move() !== "wait" || state.item.tag !== "running" || state.unfinishable !== null || run.givenUp !== null,
           left(),
         );
+    }
+  }
+}
+
+/** A single writer can hand back a plan instead of finishing the stage. Each new child starts
+ * only after its predecessor has closed, its leases are released and its result is recorded. */
+async function delegated(
+  run: ItemRun,
+  writer: TaskPlan,
+  runtime: StageRuntime,
+  limit: Limit,
+  until: number,
+): Promise<boolean> {
+  const { state } = run;
+  const { projectId, itemId, traversalId } = runtime;
+  const { taskId: assignmentId, roleMode } = writer;
+  if (!run.lastRunId) throw ApplicationFailure.nonRetryable("Missing writer", "invalid_transition");
+  let writerRunId: RunId = run.lastRunId;
+  let round = 0;
+  let alone = false;
+  let profileId = writer.profileId;
+  for (;;) {
+    const next: DelegationNext = await run.during(
+      run.call.advanceDelegation({
+        projectId,
+        itemId,
+        traversalId,
+        assignmentId,
+        writerRunId,
+        round,
+        alone,
+        helpers: state.helpers ?? 0,
+        remainingMs: Math.max(0, until - Date.now()),
+        ...(profileId && { profileId }),
+        ...(run.helper && { part: run.helper }),
+      }),
+    );
+    const afterWriter = !run.helper;
+    delete run.helper;
+    if (next.variant === "done") return true;
+    limit.split = true;
+    if (alone || (next.variant === "helper" && next.index >= next.count))
+      throw ApplicationFailure.nonRetryable("Unexpected delegation step", "invalid_transition");
+    if (afterWriter) {
+      round++;
+      if (next.variant === "helper") state.helpers = (state.helpers ?? 0) + next.count;
+    }
+    await run.waitUntil(() => state.item.tag === "running", until - Date.now());
+    if (Date.now() >= until) return fail(run, "stage_time_over", assignmentId);
+
+    profileId = next.profileId;
+    const taskId = next.variant === "helper" ? (`helper-${writerRunId}-${next.index}` as AssignmentId) : assignmentId;
+    state.tasks[taskId] = { tag: "pending", assignmentId: taskId };
+    await startTask(run, { taskId, roleMode, provider: next.provider, profileId }, runtime);
+    const runId: RunId | undefined = run.lastRunId;
+    if (!runId || runId === writerRunId)
+      throw ApplicationFailure.nonRetryable("Missing next run", "invalid_transition");
+    const helper = next.variant === "helper";
+    if (helper) run.helper = { index: next.index, runId, outcome: "failed" };
+    const deadline = helper ? Math.min(until, Date.now() + next.timeLimitMs) : until;
+    // The same backstop as the stage alarm if a job holds up the inbox.
+    const alarm = new CancellationScope();
+    if (helper)
+      alarm
+        .run(async () => {
+          await sleep(Math.max(1, deadline + LATE_MS - Date.now()));
+          if (run.helper?.runId !== runId || !state.runs[runId]) return;
+          if (run.helper.outcome === "failed") run.helper.outcome = "time_up";
+          await run.commandRun(runId, "cancel", { causeRef: "helper_time_over" });
+        })
+        .catch(() => {});
+    try {
+      await run.waitUntil(() => !state.runs[runId] || run.givenUp !== null, deadline - Date.now());
+    } finally {
+      alarm.cancel();
+    }
+    if (state.runs[runId]) {
+      if (run.helper && run.helper.outcome === "failed") run.helper.outcome = "time_up";
+      await run.commandRun(runId, "cancel", {
+        causeRef: run.givenUp ?? (helper ? "helper_time_over" : "stage_time_over"),
+      });
+    }
+    await run.joinRuns();
+    await endUnfinishable(run);
+    if (!helper) {
+      if (state.tasks[assignmentId]?.tag !== "done") return fail(run, "unfinishable", assignmentId);
+      writerRunId = runId;
+      alone = next.variant === "alone";
     }
   }
 }

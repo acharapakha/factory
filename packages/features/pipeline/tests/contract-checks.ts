@@ -11,7 +11,7 @@ import {
 } from "@acharapakha/factory-contracts";
 import { type ActivityName, signalNames } from "@acharapakha/factory-contracts/temporal";
 import type { TestWorkflowEnvironment } from "@temporalio/testing";
-import { Worker, type WorkflowBundleWithSourceMap } from "@temporalio/worker";
+import { Worker, type WorkflowBundle } from "@temporalio/worker";
 import { ApplicationFailure } from "@temporalio/workflow";
 
 export type Fakes = { readonly [N in ActivityName]?: ActivityHandler<N> };
@@ -94,7 +94,7 @@ export function childStarts(history: History, type: string): unknown[] {
 /** Checks children and signals of every run in the chain that ends at `workflowId`, and replays each run. */
 export async function checkHistories(
   client: TestWorkflowEnvironment["client"]["workflow"],
-  bundle: WorkflowBundleWithSourceMap,
+  bundle: WorkflowBundle,
   workflowId: string,
   firstRunId: string,
 ): Promise<void> {

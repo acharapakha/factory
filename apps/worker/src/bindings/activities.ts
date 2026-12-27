@@ -41,6 +41,7 @@ import { settingsActivities, takeSnapshot } from "@acharapakha/factory-features/
 import {
   acceptedLookup,
   type GateHost,
+  joinLabels,
   shipActivities,
   shipStore,
 } from "@acharapakha/factory-features/ship/activities";
@@ -188,6 +189,7 @@ export function controlActivities(options: ControlOptions): readonly Implemented
     ...listed(intakeActivities({ context, producer: service, files, updateSource: options.updateSource })),
     ...listed(
       pipelineActivities({
+        joinLabels,
         context,
         hostId: machineId,
         producer: service,
@@ -264,6 +266,7 @@ export const calledActivities: readonly ActivityName[] = [
   "messaging.redirect.v1",
   "messaging.resolveWait.v1",
   "messaging.scanMailbox.v1",
+  "pipeline.advanceDelegation.v1",
   "pipeline.assessStage.v1",
   "pipeline.recordTransition.v1",
   "pipeline.takeTurn.v1",

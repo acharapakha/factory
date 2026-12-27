@@ -1,0 +1,149 @@
+import assert from "node:assert/strict";
+import { after, before, test } from "node:test";
+import type { DelegationNext, DelegationProgress } from "@acharapakha/factory-contracts";
+import { ANOTHER_RUNTIME, AT, DIGEST, type Item, Lab, PROJECT, stage, task } from "./harness.ts";
+
+let lab: Lab;
+before(async () => {
+  lab = await Lab.open();
+});
+after(() => lab.env.teardown());
+
+const given = {
+  stagePlans: { implement: { ...stage(task("writer")), timeLimitMs: 60 * 60_000 }, review: stage(task("review")) },
+};
+const advance = "pipeline.advanceDelegation.v1";
+const exact = { provider: "codex", profileId: "default" };
+const helper = (profileId: string, index = 0, count = 1): DelegationNext => ({
+  variant: "helper",
+  provider: "codex",
+  profileId,
+  index,
+  count,
+  timeLimitMs: 60_000,
+});
+const closing = { variant: "closing", ...exact } as const;
+const done = { variant: "done" } as const;
+const calls = (item: Item) => item.inputs(advance) as DelegationProgress[];
+
+// A failed part skips its dependent. The next independent part and the next round still belong to this pass.
+test("parts run in order, and a refusal leaves one last writer before review", async () => {
+  const steps = [
+    helper("gives_up", 0, 3),
+    helper("default", 2, 3),
+    closing,
+    helper("moves"),
+    closing,
+    { variant: "alone", ...exact },
+    done,
+  ] as const;
+  let index = 0;
+  await lab.item(given, { [advance]: async () => steps[index++] ?? done }, async (item) => {
+    assert.equal((await item.result()).item.tag, "closed");
+    const runs = await item.runStarts();
+    assert.deepEqual(
+      runs.map((r) => r.assignmentId),
+      [
+        "writer",
+        `helper-${runs[0]?.runId}-0`,
+        `helper-${runs[0]?.runId}-2`,
+        "writer",
+        `helper-${runs[3]?.runId}-0`,
+        "writer",
+        "writer",
+        "review",
+      ],
+    );
+    assert.ok(runs.every((r) => !r.role && !r.predecessor && r.provider === "codex"));
+    assert.deepEqual(
+      calls(item).map(({ round, helpers, part, alone }) => [round, helpers, part?.outcome, alone]),
+      [
+        [0, 0, undefined, false],
+        [1, 3, "failed", false],
+        [1, 3, "done", false],
+        [1, 3, undefined, false],
+        [2, 4, "failed", false],
+        [2, 4, undefined, false],
+        [3, 4, undefined, true],
+      ],
+    );
+    assert.equal(calls(item).at(-1)?.writerRunId, runs[6]?.runId);
+    assert.equal(item.inputs("pipeline.assessStage.v1").length, 2);
+  });
+});
+
+const one = (profile: string) => ({
+  [advance]: async ({ round, part }: DelegationProgress) => (part ? closing : round ? done : helper(profile)),
+});
+
+for (const outcome of ["cancelled", "time_up"]) {
+  test(`the writer continues after a helper ends with ${outcome}`, async () => {
+    await lab.item(given, one("held"), async (item) => {
+      const state = await item.until("helper runs", (s) =>
+        Object.values(s.runs).some((id) => id.startsWith("helper-")),
+      );
+      const [runId] = Object.keys(state.runs) as DelegationProgress["writerRunId"][];
+      assert.ok(runId);
+      if (outcome === "cancelled") await item.command({ variant: "cancel", runId });
+      else {
+        await item.command({ variant: "pause" });
+        await item.sleep("2 minutes");
+        await item.until("released", (s) => !s.runs[runId]);
+        assert.equal((await item.runStarts()).length, 2);
+        await item.command({ variant: "resume" });
+      }
+      assert.equal((await item.result()).item.tag, "closed");
+      assert.deepEqual(calls(item)[1]?.part, { index: 0, runId, outcome });
+      assert.equal((await item.runStarts()).length, 4);
+    });
+  });
+}
+
+for (const [profile, reasonRef] of [
+  ["shows", "protected_value_shown"],
+  ["spend_limit", "spend_limit"],
+  ["unproven_out_of_scope", "run_end_unproven"],
+  ["unproven_gives_up", "run_end_unproven"],
+] as const) {
+  test(`a helper ending with ${profile} stops before closing and review with ${reasonRef}`, async () => {
+    await lab.item(given, one(profile), async (item) => {
+      assert.partialDeepStrictEqual((await item.result()).item, { tag: "failed", reasonRef });
+      assert.equal((await item.runStarts()).length, 2);
+      assert.equal(calls(item).length, 1);
+    });
+  });
+}
+
+test("a proven scope failure is reported without abandoning the pass", async () => {
+  await lab.item(given, one("out_of_scope"), async (item) => {
+    assert.equal((await item.result()).item.tag, "closed");
+    assert.equal(calls(item)[1]?.part?.outcome, "out_of_scope");
+  });
+});
+
+test("the shared implementation deadline leaves no time for another writer", async () => {
+  const implement = { ...given.stagePlans.implement, timeLimitMs: 30_000 };
+  await lab.item({ stagePlans: { ...given.stagePlans, implement } }, one("held"), async (item) => {
+    assert.equal((await item.result()).item.tag, "failed");
+    assert.equal((await item.runStarts()).length, 2);
+    assert.equal(calls(item)[1]?.remainingMs, 0);
+    assert.equal(item.inputs("pipeline.assessStage.v1").length, 0);
+  });
+});
+
+// A fresh runtime cannot safely adopt a partial round, even if another release is available.
+test("revocation drains the helper and never restarts its round", async () => {
+  await lab.item(given, { ...one("held"), ...ANOTHER_RUNTIME }, async (item) => {
+    await item.until("helper runs", (s) => Object.values(s.runs).some((id) => id.startsWith("helper-")));
+    await item.signal("pipeline.runtimeRevoked.v1", {
+      revocationId: "revoked",
+      componentDigest: DIGEST,
+      scope: { projectId: PROJECT },
+      effectiveAt: AT,
+      affectedManifestRefs: ["rt-1"],
+    });
+    assert.partialDeepStrictEqual((await item.result()).item, { tag: "failed", reasonRef: "runtime_revoked" });
+    assert.equal((await item.runStarts()).length, 2);
+    assert.equal(item.inputs("releases.resolveRuntime.v1").length, 1);
+  });
+});

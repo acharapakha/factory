@@ -5,6 +5,7 @@ import type {
   BoundIntakeSignal,
   CheckInGateSignal,
   CheckInOccurrence,
+  DelegationProgress,
   HumanStepClosedSignal,
   HumanStepRefusal,
   HumanStepRequest,
@@ -390,6 +391,10 @@ export class ItemRun {
 
   // Runs
 
+  /** Only a single-writer stage uses the last child's identity. */
+  lastRunId?: RunId;
+  helper?: NonNullable<DelegationProgress["part"]>;
+
   /** Ends every task that has not ended, and through it its run, leases and human step. Each is tried; then failures throw. */
   async cancelTasks(causeRef: Id): Promise<void> {
     const failed: string[] = [];
@@ -445,6 +450,7 @@ export class ItemRun {
 
   /** Follows a started child to its end; whatever that is, the run is closed once. */
   follow(runId: RunId, result: Promise<unknown>, byRole: boolean): void {
+    this.lastRunId = runId;
     this.#closed.push(
       result.catch((error: unknown) => {
         // Noted at once: an item whose workflow fails runs no job any more, and still has to say it.
@@ -503,6 +509,19 @@ export class ItemRun {
     ] as const)
       if (endedBy(error, reason)) return this.#endsWith(reason);
     if (endedBy(error, "journal_unread")) return this.#endsWith("journal_unread");
+    if (this.helper?.runId === runId) {
+      for (const reason of SPEND) if (endedBy(error, reason)) return this.#endsWith(reason);
+      if (!saysSafe(returned, error, true) || (returned && returned.runId !== runId))
+        return this.#endsWith("run_end_unproven");
+      if (this.helper.outcome === "failed") {
+        if (returned?.variant === "completed") this.helper.outcome = "done";
+        else if (returned?.variant === "cancelled") this.helper.outcome = "cancelled";
+        else if (endedBy(error, "out_of_scope")) this.helper.outcome = "out_of_scope";
+      }
+      if (own?.tag === "running") await this.task(assignmentId, runEnded(returned));
+      else if (own) await this.task(assignmentId, { type: "task_cancelled" }, { causeRef: "unfinishable" });
+      return;
+    }
     if (own && !this.#mayFail()) {
       for (const reason of SPEND) if (endedBy(error, reason)) return this.#endsWith(reason);
       // The run cannot switch, or the item has used its last replacement.
@@ -598,6 +617,7 @@ export class ItemRun {
   async refuseSuccessor(runId: RunId, assignmentId: AssignmentId): Promise<void> {
     const { runs } = this.state;
     if (runs[runId] !== assignmentId) return;
+    if (this.helper?.runId === runId) return this.commandRun(runId, "cancel", { causeRef: "unfinishable" });
     if (this.#mayFail()) this.givenUp ??= "unfinishable";
     else this.#endsWith("run_needs_another_provider");
   }
@@ -819,6 +839,7 @@ export class ItemRun {
     const reason = "reasonRef" in command ? command.reasonRef : undefined;
     const cause: Cause = { commandKey: command.commandKey, ...(reason === undefined ? {} : { reason }) };
     if ("runId" in command && command.runId !== undefined) {
+      if (command.variant === "cancel" && this.helper?.runId === command.runId) this.helper.outcome = "cancelled";
       this.#notStopped(command.runId);
       const waiting = !state.runs[command.runId];
       if (command.variant === "stop") {
@@ -887,10 +908,11 @@ const SPEND = ["spend_limit", "spend_unknown"] as const;
  * Whether the run itself says that work may go on without it: nothing of it can write any more, and no turn of it may
  * have shown a protected value. Every end that doesn't say so, whatever it is, counts as one that nobody may pass over.
  */
-function saysSafe(returned: RunOutcome | null, error: unknown): boolean {
+function saysSafe(returned: RunOutcome | null, error: unknown, helper = false): boolean {
   // A run returns its outcome only then, or when it completed before anybody cancelled it. Otherwise it fails.
   if (returned !== null) return true;
   return [
+    ...(helper ? ["out_of_scope"] : []),
     ...MISFITS,
     ...NOT_RESUMED,
     ...SPEND,

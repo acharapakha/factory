@@ -148,6 +148,8 @@ export interface WorkItemState extends ItemConfig {
   joins: number;
   /** Automatic replacements started across all tasks and passes of this item. */
   replacements: number;
+  /** Admitted parts across traversals, including skipped parts. */
+  helpers?: number;
   /** A push may have left the factory, even if a probe later proved it absent. */
   pushTried: boolean;
   /** While the merge waits for CI: when that wait ends for good. */

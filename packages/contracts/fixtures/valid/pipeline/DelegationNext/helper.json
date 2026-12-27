@@ -1,0 +1,10 @@
+{
+  "value": {
+    "variant": "helper",
+    "provider": "claude",
+    "profileId": "writer",
+    "index": 1,
+    "count": 2,
+    "timeLimitMs": 30000
+  }
+}
