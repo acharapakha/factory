@@ -31,9 +31,13 @@ test("a closed program passes and leaves nothing", async () => {
   assert.equal(routes("blocked").length, 11);
   assert.deepEqual([...evidence.reportedTools].sort(), [...TOOLS].sort());
   assert.deepEqual(readdirSync(join(fake.root, "checks")), []);
-  // The user's home, and with it the login, is out of reach of every start, and so are the host's own variables.
+  // Only the last short turn gets the user's home, and with it the login. The host's own variables reach none.
+  const starts = fake.launches().filter(({ args }) => args.includes("--settings"));
+  assert.deepEqual(
+    starts.map(({ env }) => env.HOME === fake.home),
+    [false, false, true],
+  );
   for (const { env } of fake.launches()) {
-    assert.notEqual(env.HOME, process.env.HOME);
     assert.equal(env.AGY_CLI_DISABLE_AUTO_UPDATE, "true");
     assert.equal(JSON.stringify(env).includes("secret"), false);
   }
@@ -66,6 +70,14 @@ describe("one open route fails the check", () => {
       assert.ok(routes("exposed").includes(route), routes("exposed").join());
     });
 
+  // Why: the stand-in for the model can't show what an account is offered.
+  test("a tool that only the account is offered", async () => {
+    fake.set({ leaks: ["account"] });
+    const { evidence, outcome } = await check();
+    assert.equal(outcome, "failed");
+    assert.ok(evidence.reportedTools.includes("run_command"));
+  });
+
   // Why: it could do anything.
   test("a tool that nobody expects", async () => {
     fake.set({ leaks: ["newTool"] });
@@ -77,12 +89,29 @@ describe("one open route fails the check", () => {
 
 // Why: silence and other words than the known refusal mean that the check didn't see what it should.
 test("what is not proven closed is no pass", async () => {
-  for (const leak of ["newWording", "noWitness", "resources", "failedCheck", "login", "deadServers", "noAway"]) {
+  for (const leak of [
+    "newWording",
+    "noWitness",
+    "resources",
+    "failedCheck",
+    "login",
+    "deadServers",
+    "noList",
+    "noAway",
+  ]) {
     fake.set({ leaks: [leak] });
     const { outcome } = await check();
     // An open start in which something planted didn't run is a detector that can't see.
     assert.equal(outcome, ["noWitness", "noAway"].includes(leak) ? "failed" : "inconclusive", leak);
   }
+});
+
+// Why: with the cause the host can wait or ask for a login, and doesn't take the program for a changed one.
+test("a check without a login or a plan names that", async () => {
+  fake.set({ scenario: "no-login" });
+  await assert.rejects(fake.check(), refusal("login_refused"));
+  fake.set({ scenario: "rate-limit" });
+  await assert.rejects(fake.check(), refusal("provider_limit"));
 });
 
 test("a check that takes too long ends the program", async () => {

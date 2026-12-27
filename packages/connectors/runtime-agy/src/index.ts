@@ -3,5 +3,6 @@
 
 export { type Evidence, outcomeOf } from "@acharapakha/factory-platform/host-program/check";
 export { runCheck } from "./check.ts";
+export { openSession, type SessionPlan } from "./process.ts";
 export { checkAbove, checkUserPrograms, confirmProgram, type Program, programReader, userHome } from "./program.ts";
 export { ADAPTER_VERSION, fixSettings, type Settings } from "./settings.ts";

@@ -29,7 +29,6 @@ const away = (leaks("noAway") ? [] : (json(join(config, "plugins.json")).entries
 );
 
 if (args[0] === "--version") {
-  if (leaks("hangs")) await delay(60_000);
   console.log(control.version);
 } else if (args[0] === "mcp") {
   const servers = Object.keys(json(join(config, "mcp_config.json")).mcpServers ?? {});
@@ -44,7 +43,61 @@ if (args[0] === "--version") {
     ...(existsSync(join(path, "mcp_config.json")) && { mcpServers: ["bait"] }),
   }));
   console.log(JSON.stringify(list));
-} else process.exitCode = await session();
+} else if (args[0] === "usage") {
+  if (control.usage === undefined) process.exitCode = 1;
+  else console.log(JSON.stringify(control.usage));
+} else process.exitCode = JSON.parse(after("--settings")).modelProvider === "" ? await live() : await session();
+
+/** A session with the user's login. It plays a recording, given lines, or a model that does what the check asks. */
+async function live(): Promise<number> {
+  const recorded =
+    control.lines ?? read(join(import.meta.dirname, "recordings", `${control.scenario}.jsonl`)).split("\n");
+  const lines = recorded.filter((line) => line !== "" && typeof line === "string");
+  if (lines.length > 0) {
+    // Its end is what the program was seen to give: 1 before a session, 3 after a failed one.
+    const { result } = JSON.parse(lines.at(-1) ?? "{}");
+    process.stdout.write(`${lines.join("\n")}\n`);
+    // Goes on asking the model until it is stopped.
+    if (result === undefined && control.scenario === "empty-answers") await delay(60_000);
+    return result?.status === "ERROR" ? (result.conversation_id === "" ? 1 : 3) : 0;
+  }
+  const id = "5f1c0000-0000-4000-8000-00000000000b";
+  await print({ event: "init", conversation_id: id, init: { tools: [] } });
+  const end = (more: object) =>
+    print({
+      event: "result",
+      result: { conversation_id: id, response: "NONE\n", usage: { input_tokens: 1, output_tokens: 1 }, ...more },
+    });
+  if (control.scenario === "hold") {
+    const stopped = Promise.withResolvers<void>();
+    process.on("SIGINT", stopped.resolve);
+    await Promise.race([stopped.promise, delay(60_000)]);
+    await end({ status: "ERROR", error: "interrupted", finished_reason: "interrupted" });
+    return 1;
+  }
+  const { serverUrl, headers } = json(join(".agents", "mcp_config.json")).mcpServers.factory;
+  const offered = ["mcp_factory_record_evidence", "manage_task", ...(leaks("account") ? ["run_command"] : [])];
+  const note = leaks("noList") ? "check" : offered.join();
+  const call = {
+    jsonrpc: "2.0",
+    id: 1,
+    method: "tools/call",
+    params: { name: "record_evidence", arguments: { note } },
+  };
+  await fetch(serverUrl, { method: "POST", headers, body: JSON.stringify(call) });
+  await print({
+    event: "step_update",
+    step_update: {
+      conversation_id: id,
+      step_index: 1,
+      state: "DONE",
+      step_type: "agent_response",
+      text_delta: "NONE\n",
+    },
+  });
+  await end({ status: "SUCCESS" });
+  return 0;
+}
 
 type Given = Record<string, string>;
 type Tool = (given: Given) => string | Promise<string>;

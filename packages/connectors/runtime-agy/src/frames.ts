@@ -1,0 +1,140 @@
+// Reads the program's output: one JSON object per line. A line this file doesn't know stops the turn, because
+// it means the program changed.
+
+import {
+  count,
+  type Fields,
+  isFields,
+  OutputProblem,
+  parseLine,
+  readNamed,
+  text,
+  type Usage,
+  unknown,
+} from "@acharapakha/factory-platform/host-program";
+
+/** Why the program says that a turn failed. `unknown`: in words this file doesn't know. */
+export type Cause = "quota" | "rate" | "login" | "provider" | "settings" | "unknown";
+
+export type Frame =
+  | { readonly kind: "session"; readonly id: string }
+  /** A piece of an answer of the model. An answer has several pieces and may have no words at all. */
+  | { readonly kind: "text"; readonly text: string; readonly done: boolean }
+  | {
+      readonly kind: "tool";
+      readonly id: string;
+      /** The program's name for it. */
+      readonly name: string;
+      /** `missing`: the program has no such tool, so nothing ran. */
+      readonly state: "open" | "ok" | "error" | "missing";
+    }
+  /** The model could not be reached or gave nothing. The program tries again by itself. */
+  | { readonly kind: "retry" }
+  | { readonly kind: "completed"; readonly usage: Usage }
+  | {
+      readonly kind: "failed";
+      readonly cause: Cause;
+      readonly usage: Usage;
+      /** How long a used-up allowance stays so. */
+      readonly resetsInMs?: number;
+    };
+
+const MISSING = /^unknown tool: "/;
+
+function tool(step: Fields): Frame {
+  const { tool_info: info, state } = step;
+  if (!isFields(info)) throw unknown();
+  const id = `${text(step, "conversation_id")}/${count(step, "step_index") ?? ""}`;
+  const name = text(info, "name");
+  switch (state) {
+    case "ACTIVE":
+      return { kind: "tool", id, name, state: "open" };
+    case "DONE":
+      return { kind: "tool", id, name, state: "ok" };
+    case "ERROR": {
+      const said = isFields(info.error) && typeof info.error.message === "string" ? info.error.message : "";
+      return { kind: "tool", id, name, state: MISSING.test(said) ? "missing" : "error" };
+    }
+    default:
+      throw unknown();
+  }
+}
+
+function step(step: Fields): readonly Frame[] {
+  if (step.subagent_info !== undefined) throw new OutputProblem("adapter_incompatible", "host_tool_answered");
+  switch (step.step_type) {
+    case "agent_response": {
+      const { text_delta: words = "", state } = step;
+      if (typeof words !== "string" || (state !== "ACTIVE" && state !== "DONE")) throw unknown();
+      return [{ kind: "text", text: words, done: state === "DONE" }];
+    }
+    case "tool":
+      return [tool(step)];
+    case "error_message":
+      return [{ kind: "retry" }];
+    case "user_input":
+    // The program shortened a long conversation.
+    case "checkpoint":
+    // So it calls its two readers of what a tool server offers beside tools, and doesn't say more.
+    case "unknown":
+      return [];
+    default:
+      throw unknown();
+  }
+}
+
+/** The program tells a cause only in words. They are its own: neither a ticket nor the model can write this line. */
+const CAUSES: readonly (readonly [words: RegExp, cause: Cause])[] = [
+  [/quota reached\./i, "quota"],
+  [/\bError 429, /, "rate"],
+  [/\bError 40[13], |^authentication failed/, "login"],
+  [/\bError 5\d\d, /, "provider"],
+  [/^invalid model selection/, "settings"],
+];
+
+const RESETS_IN = /Resets in (?:(\d{1,4})h)?(?:(\d{1,2})m)?(?:(\d{1,2})s)?\./;
+function resetsIn(said: string): number | undefined {
+  const [, hours = 0, minutes = 0, seconds = 0] = RESETS_IN.exec(said) ?? [];
+  return ((Number(hours) * 60 + Number(minutes)) * 60 + Number(seconds)) * 1000 || undefined;
+}
+
+/** The program counts cached input apart from the other input. Thinking is already part of its output. */
+function counts(usage: Fields): Usage {
+  const input = count(usage, "input_tokens");
+  const cached = count(usage, "cache_read_tokens");
+  const output = count(usage, "output_tokens");
+  return {
+    ...(input === undefined ? {} : { inputTokens: input + (cached ?? 0) }),
+    ...(output === undefined ? {} : { outputTokens: output }),
+    ...(cached === undefined ? {} : { cachedTokens: cached }),
+  };
+}
+
+/** A turn that ran out of time or was denied a tool also ends as a success. Only one with nothing to add is one. */
+function result(result: Fields): Frame {
+  const { status, error, finished_reason: reason, denied_actions: denied, response } = result;
+  if (!isFields(result.usage)) throw unknown();
+  const usage = counts(result.usage);
+  const plain = error === undefined && reason === undefined && denied === undefined;
+  if (status === "SUCCESS" && plain && typeof response === "string" && response.trim() !== "")
+    return { kind: "completed", usage };
+  const said = typeof error === "string" ? error : "";
+  const cause = CAUSES.find(([words]) => words.test(said))?.[1] ?? "unknown";
+  const resetsInMs = cause === "quota" ? resetsIn(said) : undefined;
+  return { kind: "failed", cause, usage, ...(resetsInMs !== undefined && { resetsInMs }) };
+}
+
+function known(fields: Fields): readonly Frame[] {
+  const { event, step_update, result: end } = fields;
+  if (event === "init") return [{ kind: "session", id: text(fields, "conversation_id") }];
+  if (event === "step_update" && isFields(step_update)) return step(step_update);
+  if (event === "result" && isFields(end)) return [result(end)];
+  throw unknown();
+}
+
+/** What one line says. Lines that only report progress give nothing. */
+export function readFrames(line: string): readonly Frame[] {
+  const fields = parseLine(line);
+  const { event, step_update } = fields;
+  return readNamed([event, isFields(step_update) ? step_update.step_type : undefined], () => known(fields));
+}

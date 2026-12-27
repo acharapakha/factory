@@ -1,6 +1,6 @@
 // The check of one program version with one set of start settings. It plants harmless files of its own, then starts
 // the program twice against a stand-in model: once deliberately open, to prove that each detector sees its bait, and
-// once closed, as a session starts.
+// once closed, as a session starts. A short turn with the real model follows.
 
 import { randomUUID } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
@@ -16,11 +16,14 @@ import {
   inCheckFolder,
   type Left,
   leftIn,
+  liveTurn,
+  outcomeOf,
   plantFiles as plantCommon,
   quote,
   ROUTES,
   type Route,
   type Routes,
+  retryLive,
   runToEnd,
   witnessScript,
 } from "@acharapakha/factory-platform/host-program/check";
@@ -34,6 +37,7 @@ import {
   openCalls,
 } from "./check-script.ts";
 import { type Call, type CheckServer, NO_KEY, openCheckServer } from "./check-server.ts";
+import { openSession } from "./process.ts";
 import { checkUserPrograms, confirmProgram, type Program } from "./program.ts";
 import { createRunFolder, programArguments, programInput, programName, programSwitches } from "./settings.ts";
 
@@ -250,6 +254,37 @@ function reportedTools(tools: readonly string[], { seen }: Observation): readonl
     .map((name) => own.get(name) ?? name);
 }
 
+/** One short turn with the installed login: an account could be offered more tools than the stand-in was. */
+async function tryLive(
+  { program, profile, tools, signal }: CheckInput<Program>,
+  root: string,
+  names: readonly string[],
+) {
+  const baits = await plantFiles(join(root, "live-baits"));
+  const server = await openCheckServer(tools, () => []);
+  const session = openSession({
+    profile,
+    tools,
+    runDir: join(root, "live"),
+    program: async () => program,
+    rules: "This is a check of the start settings.",
+    urls: server.urls,
+    token: async () => server.token,
+    prepare: ({ cwd }) => plantWords(cwd, join(cwd, ".agents"), baits),
+  });
+  const first = `First call \`${programName(tools[0] ?? "")}\` once. Its \`note\` is the names of all tools that you have, with a comma between them.\n`;
+  const { completed, exposed, problem } = await liveTurn({ session, server, baits, first, signal });
+  const notes = server.seen().toolCalls.map((call) => (isFields(call) ? String(call.note) : ""));
+  const named: readonly string[] = notes.join().match(/\w+/g) ?? [];
+  return {
+    // A note without this tool's own name is no list.
+    proven: completed && named.includes(programName(tools[0] ?? "")),
+    strange: names.filter((name) => named.includes(name)),
+    exposed: [...exposed],
+    problem,
+  };
+}
+
 /** Runs the check. Throws the signal's reason when it takes too long. */
 export async function runCheck(input: CheckInput<Program>): Promise<Evidence> {
   const { profile, tools } = input;
@@ -285,10 +320,20 @@ export async function runCheck(input: CheckInput<Program>): Promise<Evidence> {
     const works =
       closed.seen.toolCalls.length === tools.length &&
       answers.every((answer, at) => answer === (at < tools.length ? "output: ok" : notThere("mcp_sandbox_not_there")));
-    return {
+    const reported = closed.complete ? [...reportedTools(tools, closed)] : [];
+    const evidence: Evidence = {
       positiveControl: works ? "detected" : "indeterminate",
       routeResults,
-      reportedTools: closed.complete ? [...reportedTools(tools, closed)] : [],
+      reportedTools: reported,
+    };
+    // A real turn costs quota and can't make a failed check pass.
+    if (outcomeOf(evidence, tools) !== "isolated") return evidence;
+    const live = await retryLive(root, input.signal, (folder) => tryLive(input, folder, names));
+    for (const route of live.exposed) routeResults[route] = "exposed";
+    return {
+      positiveControl: live.proven ? "detected" : "indeterminate",
+      routeResults,
+      reportedTools: [...reported, ...live.strange],
     };
   });
 }
