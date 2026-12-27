@@ -10,6 +10,7 @@ import { createInterface } from "node:readline";
 import type { TestContext } from "node:test";
 import { promisify } from "node:util";
 import { seedRepository } from "../apps/worker/tests/stand-ins/code-host.ts";
+import "../packages/testkit/src/leftovers.ts";
 import { ACCOUNT, emptyHome, inRepository, installClaude, ownerSteps, repository } from "./first-ticket-machine.ts";
 
 export const run = promisify(execFile);

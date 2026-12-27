@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as pause } from "node:timers/promises";
+import "../src/leftovers.ts";
 
 function alive(pid: number) {
   try {
@@ -35,15 +36,19 @@ for (const killed of ["the test's process", "only the runner", "the launcher, th
       runner.kill("SIGKILL");
       for (const pid of pids.filter(alive)) process.kill(pid, "SIGKILL");
     });
-    const read = () => (existsSync(file) ? readFileSync(file, "utf8").split(" ").map(Number) : []);
-    assert.ok(await until(() => read().length === 3));
-    pids = read();
-    assert.ok(pids.every(alive));
-    const [own = 0, launcher = 0] = pids;
+    assert.ok(await until(() => existsSync(file) && readFileSync(file, "utf8").endsWith("]")));
+    const started: number[] = JSON.parse(readFileSync(file, "utf8"));
+    // Zero would be this test's own group.
+    assert.ok(started.length === 4 && started.every((pid) => pid > 1 && alive(pid)));
+    pids = started;
+    const [own, launcher, helper] = pids;
+    assert.ok(own && launcher);
     if (killed === "only the runner") runner.kill("SIGKILL");
     else {
       if (killed.startsWith("the launcher")) process.kill(launcher, "SIGKILL");
       process.kill(own, "SIGKILL");
     }
-    assert.ok(await until(() => !pids.some(alive)), `left: ${pids.filter(alive)}`);
+    // The test saw this launcher end, so its group is no longer the test's to stop.
+    const ends = pids.filter((pid) => pid !== helper || !killed.startsWith("the launcher"));
+    assert.ok(await until(() => !ends.some(alive)), `left: ${ends.filter(alive)}`);
   });

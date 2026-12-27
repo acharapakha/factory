@@ -187,7 +187,7 @@ async function factory(t: TestContext) {
     const crash = `if test -f crash-${effect} && grep -q '"open":true' "$HOME/.factory/readiness.json" 2>/dev/null && ls "$HOME"/.factory/${evidence} >/dev/null 2>&1; then
   rm crash-${effect}; kill -9 $PPID; exit 1
 fi`;
-    const slow = `while test -f slow-record && ls "$HOME"/.factory/projects/*.yaml >/dev/null 2>&1; do
+    const slow = `while kill -0 ${process.pid} 2>/dev/null && test -f slow-record && ls "$HOME"/.factory/projects/*.yaml >/dev/null 2>&1; do
   : > recording; sleep 0.05
 done`;
     const more = `${crash}\n${slow.replaceAll("slow-record", `slow-${name}`)}`;

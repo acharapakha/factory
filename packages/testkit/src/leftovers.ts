@@ -4,37 +4,49 @@ import { subscribe } from "node:diagnostics_channel";
 
 /**
  * Outlives the test process and reads "+ <pid>" and "- <pid>" from it. Its input closes when that process is gone, even
- * after SIGKILL. What is left then gets a chance to stop in order, with its process group if it leads one.
+ * after SIGKILL. What is left then stops in order, with its process group if it leads one. A process ID counts only with
+ * its start time, because the system uses IDs again. The launcher gives its programs 20 seconds, so this waits for 30.
  */
 const GUARD = `
 trap '' TERM INT HUP
 left=' '
 while read -r what pid; do
   case $what in
-    +) left="$left$pid " ;;
+    +) left="$left$pid "; eval "since_$pid=\\$(ps -o lstart= -p $pid)" ;;
     -) case $left in *" $pid "*) left="\${left%% $pid *} \${left#* $pid }" ;; esac ;;
   esac
 done
-send() { kill "-$1" -- "-$2" || kill "-$1" "$2"; }
-for pid in $left; do send TERM "$pid"; done
-for turn in 1 2 3 4 5 6 7 8 9 10; do
-  alive=' '
-  for pid in $left; do kill -0 "$pid" && alive="$alive$pid "; done
-  [ "$alive" = ' ' ] && exit
-  sleep 0.5
+targets=''
+for pid in $left; do
+  eval "since=\\$since_$pid"
+  [ -n "$since" ] && [ "$(ps -o lstart= -p "$pid")" = "$since" ] || continue
+  [ "$(ps -o pgid= -p "$pid" | tr -d ' ')" = "$pid" ] && pid="-$pid"
+  kill -s TERM -- "$pid" && targets="$targets $pid"
 done
-for pid in $alive; do send KILL "$pid"; done
+turn=0
+while [ "$turn" -lt 60 ]; do
+  alive=''
+  for target in $targets; do kill -s 0 -- "$target" && alive="$alive $target"; done
+  targets=$alive
+  [ -z "$targets" ] && exit
+  sleep 0.5
+  turn=$((turn + 1))
+done
+for target in $targets; do kill -s KILL -- "$target"; done
 `;
 
 let guard: ChildProcess | undefined;
 function tell(line: string) {
   if (!guard) {
-    guard = spawn("/bin/sh", ["-c", GUARD], { detached: true, stdio: ["pipe", "ignore", "ignore"] });
+    // Only what the guard needs: the environment of a test can hold passwords.
+    const env = { PATH: "/usr/bin:/bin" };
+    guard = spawn("/bin/sh", ["-c", GUARD], { cwd: "/", env, detached: true, stdio: ["pipe", "ignore", "ignore"] });
     guard.unref();
     if (guard.stdin && "unref" in guard.stdin && typeof guard.stdin.unref === "function") guard.stdin.unref();
-    // Without a guard the tests still run. They only lose this protection.
-    guard.on("error", () => {});
-    guard.stdin?.on("error", () => {});
+    // An error of the guard or of its input has no listener either, so the tests fail instead of losing it unnoticed.
+    guard.once("exit", () => {
+      throw new Error("The guard of what these tests start has ended");
+    });
   }
   guard.stdin?.write(`${line}\n`);
 }
