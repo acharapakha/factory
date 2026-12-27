@@ -85,9 +85,8 @@ jobs:
           # What installs and starts every job. A path that ends in / stands for all files below it.
           toolchain='\.github/actions/setup/|\.github/workflows/ci\.yml$|\.gitignore$|\.nvmrc$|package\.json$|pnpm-lock\.yaml$|pnpm-workspace\.yaml$|tsconfig\.base\.json$'
           job() {
-            # The third part, if there is one, stands in the place of the toolchain.
             # grep ends with 1 when nothing matches, and with 2 when it failed. That must not skip a job.
-            count=$(grep -czE "^($2|${3-$toolchain})" "$RUNNER_TEMP/changed") || [ $? -eq 1 ]
+            count=$(grep -czE "^($2|$toolchain)" "$RUNNER_TEMP/changed") || [ $? -eq 1 ]
             if [ "$count" -gt 0 ]; then echo "$1=true"; else echo "$1=false"; fi | tee -a "$GITHUB_OUTPUT"
           }
           job local-stack 'deploy/local/|apps/migrate/|apps/api/src/bindings/project-requests\.ts$|packages/platform-db/|\.github/dependabot\.yml$'
