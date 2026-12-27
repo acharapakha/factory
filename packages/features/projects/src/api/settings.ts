@@ -54,7 +54,7 @@ type Query = { verb: "history" } | { verb: "explain"; defaults: Defaults | undef
 
 type Repositories = Pick<ReturnType<typeof openRepositories>, "resolveScope">;
 
-async function ownerScopes(repositories: Repositories, owner: ClientPrincipal, projectId: string) {
+export async function ownerScopes(repositories: Repositories, owner: ClientPrincipal, projectId: string) {
   if (!owner.verifiedOwnerChannel) throw new ProvisionError("not_owner");
   const instance = await repositories.resolveScope(owner, "_instance");
   const project = await repositories.resolveScope(owner, projectId);
@@ -166,6 +166,7 @@ type Current = Parameters<CheckProjectChange>[0];
 type Proof = Extract<StepUpState, { tag: "verified" }>;
 
 function addition({ principal, projectId, projectVersion, request, stored, layer }: Omit<Current, "now">) {
+  if (request.operationName !== "add_protected_path") throw new StorageRefusal("invalid_input");
   const { snapshotRef, layerRevisionRefs, values } = stored.snapshot;
   return {
     principal,

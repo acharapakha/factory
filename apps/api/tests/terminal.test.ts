@@ -4,8 +4,9 @@ import { once } from "node:events";
 import { readFileSync } from "node:fs";
 import { type IncomingMessage, request } from "node:http";
 import { type TestContext, test } from "node:test";
+import { validateCommandId } from "@acharapakha/factory-contracts";
 import { operations } from "@acharapakha/factory-contracts/operations";
-import { createClient } from "@acharapakha/factory-contracts/sdk";
+import { ApiError, createClient } from "@acharapakha/factory-contracts/sdk";
 
 async function open(t: TestContext, routes: string) {
   const child = spawn(
@@ -20,7 +21,7 @@ async function open(t: TestContext, routes: string) {
     const proofs = [];
     const capture = (_principal, _input, _params, stepUp) => { proofs.push(stepUp ?? null); return {}; };
     const server = await startHttp({
-      host: "127.0.0.1", port: 0, clientAuth,
+      host: "127.0.0.1", port: 0, clientAuth, archived: new Set(["history"]),
       visibleProjects: ({ principalScopeId }) =>
         principalScopeId === "alice" ? [{ projectId: "proj-1", name: "one" }] : [],
     }, [${routes}]);
@@ -81,6 +82,23 @@ test("capabilities describe registration and hide inaccessible projects", async 
   }
   assert.equal(problems[0]?.code, "access_denied");
   for (const problem of problems.slice(1)) assert.deepEqual(problem, problems[0]);
+});
+
+// A caller can bypass discovery and post directly. Refuse before reaching the write handler.
+test("an archived admission gate answers a direct command with access denied", async (t) => {
+  const { baseUrl, proofs } = await open(t, '["DrainAdmission", capture]');
+  const client = createClient({ baseUrl, token: "synthetic-alice", projectId: "history" });
+  const commandId = "drain";
+  assert.ok(validateCommandId(commandId));
+  await assert.rejects(
+    client.drainAdmission({
+      commandId,
+      schemaId: "urn:factory:intake:DrainAdmission:1",
+      payload: { draining: true },
+    }),
+    (error) => error instanceof ApiError && error.problem.code === "access_denied",
+  );
+  assert.deepEqual(await proofs(), []);
 });
 
 // Use raw header lines so Node cannot coalesce duplicates before the request reaches the server.

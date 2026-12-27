@@ -22,7 +22,7 @@ import { readApprovalCode } from "../../../apps/api/src/bindings/step-up.ts";
 import { machineDefaults } from "../../../packages/features/projects/src/api/index.ts";
 import { loadPacks } from "../../../packages/platform/packs/src/index.ts";
 import { makeSecrets, places, plan, prepare, readProject, writePrivate } from "../factory.ts";
-import { ProjectConflict, projectFileProblem, readProjects } from "../projects.ts";
+import { checkConflicts, ProjectConflict, projectFileProblem, readProjects } from "../projects.ts";
 
 const { common, presets } = await loadPacks();
 const defaults = machineDefaults({ image: "none", dataRoot: "/" }, { common, presets });
@@ -269,7 +269,7 @@ for (const [description, field, second] of [
     write("project.yaml", file(1).replace("workType: ticket_without_validation", "workType: ticket_with_review"));
     write("projects/second.yaml", second);
     assert.throws(
-      () => readProjects(home, defaults),
+      () => checkConflicts(readProjects(home, defaults).projects),
       (error) =>
         error instanceof Error && ["second.yaml", "project.yaml", field].every((part) => error.message.includes(part)),
     );
@@ -304,7 +304,7 @@ test("project discovery requires private real folders and files", (t) => {
   assert.throws(() => readProjects(home, defaults), /projects must be a real folder.*0700/);
 });
 
-// An archived or unserved project still has a file and would block the next start.
+// These checks read only the files, so the file of an archived project still counts.
 test("a draft checks the full set in its final position without installing a file", (t) => {
   const { home, folder, write } = installation(t);
   const legacy = write("project.yaml", file(1));
@@ -370,7 +370,7 @@ test("find answers what a chat asked for and leaves a readable refusal", async (
   t.mock.property(process, "env", { FACTORY_LOGIN_ROOT: home });
   const { logins } = await import("../../../apps/api/src/bindings/logins.ts");
   const { projectCommand } = await import("../../../apps/api/src/bindings/projects.ts");
-  const env = { FACTORY_TOKEN: (await logins.create("desk"))() };
+  const env = { FACTORY_LOGIN_ROOT: home, FACTORY_TOKEN: (await logins.create("desk"))() };
   const owner = await logins.owner();
   assert.ok(owner);
   // The launcher works with the owner's login, and the request names the chat that made it.

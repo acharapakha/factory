@@ -102,7 +102,7 @@ export function inspect(steps: Steps, rows: readonly Row[]) {
   return rows.length === steps.length ? "ready" : "expand";
 }
 
-type Inspection = "candidate" | ((client: Client) => Promise<void>);
+type Inspection = { candidate?: boolean; inspect?: (client: Client) => Promise<void> };
 
 async function checkInstalled(client: Client, steps: Steps, role: Role, database: string, read?: Inspection) {
   // Take the lock before the transaction so the snapshot includes any migration we waited for.
@@ -114,11 +114,11 @@ async function checkInstalled(client: Client, steps: Steps, role: Role, database
   const { rows } = await client.query(history);
   const action = inspect(steps, rows);
   if (read && action === "RECOVERY_PLAN_REQUIRED") return action;
-  if (action === "expand" && typeof read === "function") return action;
-  if (action !== "ready" && !(read === "candidate" && action === "expand")) throw new Error("Incompatible history");
+  if (action === "expand" && read && !read.candidate) return action;
+  if (action !== "ready" && !(read?.candidate && action === "expand")) throw new Error("Incompatible history");
   // A candidate can have steps that the installed build has never run.
   if (read) await checkCatalog(client, steps.slice(0, rows.length));
-  if (typeof read === "function") await read(client);
+  await read?.inspect?.(client);
   await client.query("commit");
   await client.query("select pg_advisory_unlock_shared(761478833)");
   return action;
