@@ -216,6 +216,8 @@ export function parseHosts(env: NodeJS.ProcessEnv, { projectIds }: RunnerShellCo
     "FACTORY_CLAUDE_EFFORT",
     "FACTORY_PROFILES",
     "FACTORY_ALLOWED_HOSTS",
+    // One switch for all would give some projects other tools than their release names.
+    "FACTORY_HELPERS",
   ];
   if (shared.some((name) => env[name] !== undefined)) throw invalid;
   let input: unknown;

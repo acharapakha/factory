@@ -70,7 +70,9 @@ test("projects keep the tool digest they had before delegation", () => {
 test("helpers are a launch switch, not a setting", () => {
   assert.deepEqual(servedTools(true), ["delegate", ...SERVED_TOOLS]);
   assert.deepEqual(servedTools(false), SERVED_TOOLS);
-  assert.equal(parseProjectFile(`${file}\n  project.delegation: { enabled: true }`, defaults).ok, false);
+  // Complete values, so that only the missing key can refuse them.
+  const setting = "{ enabled: true, maxDepth: 1, maxHelpers: 4, maxRounds: 2, helperTimeMs: 1800000 }";
+  assert.equal(parseProjectFile(`${file}\n  project.delegation: ${setting}`, defaults).ok, false);
   assert.deepEqual(parseProjectFile(`${file}\nhelpers: 1`, defaults), {
     ok: false,
     error: { code: "invalid_helpers", line: 19 },
