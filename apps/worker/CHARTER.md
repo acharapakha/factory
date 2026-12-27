@@ -74,6 +74,8 @@ Owns the process of the control worker: its settings, its connections, and the b
 
 ## When something is gone
 
+The worker starts only for an active project. An archived one still opens for reading, so the worker checks this before it polls or publishes its build.
+
 Open tickets can only go on with the build they started on. For another build the worker ends with exit code 75, and a supervisor may let the rest run without it. A changed sandbox image is no reason to stop: the runner refuses turns that need the earlier one.
 
 A lost database is tried again. After a minute the worker ends with that reason. After any failure the cleanup gets five seconds, because a database that hangs would hold the reason back. Delivery of stored requests pauses meanwhile.

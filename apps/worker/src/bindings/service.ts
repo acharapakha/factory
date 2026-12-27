@@ -15,6 +15,7 @@ import { loadPacks } from "@acharapakha/factory-platform/packs";
 import { openScanner } from "@acharapakha/factory-platform/scan";
 import { connectProject, outboxSink, runWorkers } from "@acharapakha/factory-platform/temporal";
 import {
+  isProjectActive,
   type ProjectContext,
   readCapacityPools,
   readProjectSetup,
@@ -59,6 +60,8 @@ export function stepReader(place: Place, repoId: string, stored: Pick<StoredSetu
 
 /** The project as it was set up, or why this worker can't serve it. */
 async function readSetup(context: ProjectContext, { projectId, hostId, buildId }: WorkerConfig) {
+  // An archived project still opens for reading, but nothing may work on it or publish a build.
+  if (!(await isProjectActive(context))) throw new Error(`Project ${projectId} is not active`);
   const [stored, release] = await Promise.all([readProjectSetup(context), readRuntimeRelease(context)]);
   if (!stored || !release) throw new Error(`Project ${projectId} is not set up`);
   const { configuration } = stored.setup;

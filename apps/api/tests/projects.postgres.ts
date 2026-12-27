@@ -2313,6 +2313,22 @@ echo '{"services":{"postgres":{"environment":{"POSTGRES_DB":"factory"},"ports":[
   assert.ok(replay.ok, replay.output);
   assert.deepEqual(JSON.parse(replay.output), receipt);
   assert.match(await refused(), /archived/);
+  // Its services can still open it for its history. A worker left behind must not publish its build again.
+  const worker = spawnSync(process.execPath, ["../worker/src/main.ts"], {
+    cwd: new URL("../", import.meta.url),
+    encoding: "utf8",
+    timeout: 30_000,
+    env: {
+      ...environment(),
+      ...credentials,
+      PGDATABASE: "factory",
+      FACTORY_PROJECTS: projectId,
+      FACTORY_SCANNER: "/unused",
+      FACTORY_APPROVAL_CODE: "false",
+    },
+  });
+  assert.equal(worker.status, 1);
+  assert.match(worker.stderr, /is not active/);
 
   mkdirSync(join(secrets, "runner"), { mode: 0o700 });
   writeFileSync(join(secrets, "runner/key"), "synthetic-runner-key", { mode: 0o600 });
