@@ -1,0 +1,12 @@
+{
+  "value": {
+    "sequence": 3,
+    "elapsedMs": 3200,
+    "phase": "tool",
+    "tool": "read_file",
+    "status": "finished",
+    "callCount": 1,
+    "call": null
+  },
+  "rejectedBy": "activity-row"
+}

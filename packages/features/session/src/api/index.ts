@@ -12,32 +12,41 @@ import {
   readPresentation,
   readRunEvidence,
   readRunSettings,
+  readRunState,
   readSettingsLayer,
   readTurnOrigin,
+  recordTurnTiming,
   recordTurnUsage,
   StorageRefusal,
 } from "@acharapakha/factory-platform-db";
 import { ask, HOST_KEY, HOST_PATH, type HostQuestions, MAX_BYTES, readJson } from "../questions.ts";
+import { type activityBuffer, isCurrent } from "./activity.ts";
 
 export { type HostQuestions, profileCheck, type StoredPolicy } from "../questions.ts";
+export { activityBuffer, readRunActivity } from "./activity.ts";
 export { projectSpend } from "./spend.ts";
 
 export interface HostStoreOptions {
   readonly db: Pick<ReturnType<typeof openRepositories>, "resolveScope">;
+  readonly activity?: ReturnType<typeof activityBuffer>;
+  readonly observations?: HostStoreOptions["db"];
   /** The service identity that opens a project. */
   readonly principal: ActorRef;
   /** The runner's project. A question about another one is refused. */
   readonly projectId: string;
 }
 
-/**
- * Answers the session host's questions from PostgreSQL. Each answer about a turn first checks that the attempt that
- * asks is still the live one, and nothing is remembered between two. Only `used` writes.
- */
-export function hostStore({ db, principal, projectId: served }: HostStoreOptions): HostQuestions {
-  async function scopeOf(projectId: string) {
+/** Observation traffic can use its own pool so a slow write cannot queue ahead of a live check. */
+export function hostStore({
+  db,
+  principal,
+  projectId: served,
+  activity,
+  observations = db,
+}: HostStoreOptions): HostQuestions {
+  async function scopeOf(projectId: string, store = db) {
     if (projectId !== served) throw new StorageRefusal("scope_mismatch");
-    const scope = await db.resolveScope(principal, projectId);
+    const scope = await store.resolveScope(principal, projectId);
     if (!scope.ok) throw new StorageRefusal("scope_mismatch");
     return scope.value;
   }
@@ -72,6 +81,20 @@ export function hostStore({ db, principal, projectId: served }: HostStoreOptions
     },
     ended: async ({ projectId, runIds }) => readEndedRuns(await scopeOf(projectId), runIds),
     open: async ({ projectId }) => hasOpenItems(await scopeOf(projectId)),
+    ...(activity && {
+      async activity(update) {
+        const received = performance.now();
+        const scope = await scopeOf(update.logicalTurn.projectId, observations);
+        if (!isCurrent(await readRunState(scope, update.fence.runId), update))
+          throw new StorageRefusal("attempt_superseded");
+        activity.publish(update, received);
+        return true;
+      },
+    }),
+    async timing(sample) {
+      await recordTurnTiming(await scopeOf(sample.logicalTurn.projectId, observations), sample);
+      return true;
+    },
     async used(usage) {
       await recordTurnUsage(await scopeOf(served), usage);
       return true;

@@ -143,9 +143,10 @@ test("a stored start runs on a Temporal server, and a cancel ends it, also when 
       (name) => bound.find((entry) => entry.name === name) ?? implementActivity(name, async () => world.refuse(name)),
     );
   const workflowBundle = await bundleWorkflows(fileURLToPath(new URL("../src/bindings/workflows.ts", import.meta.url)));
+  const sinks = { timing: { run: { fn() {} } } };
   const workers = await createWorkers({
     connection: nativeConnection,
-    registrations: [{ role: "control", projectId, workflowBundle, activities: registered }],
+    registrations: [{ role: "control", projectId, workflowBundle, activities: registered, sinks }],
   });
   const running = workers.run();
   stop = async () => {

@@ -1,0 +1,11 @@
+{
+  "value": {
+    "sequence": 1,
+    "elapsedMs": 0,
+    "phase": "turn",
+    "tool": null,
+    "status": "working",
+    "callCount": 0,
+    "call": null
+  }
+}

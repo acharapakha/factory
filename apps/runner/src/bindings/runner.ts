@@ -283,6 +283,7 @@ export async function hostRegistrations(
   settings: Hosts,
   report: (line: string) => void,
   checks?: CheckReports,
+  lifetime?: AsyncDisposableStack,
 ) {
   const registrations = [];
   let failure: string | undefined;
@@ -291,7 +292,7 @@ export async function hostRegistrations(
     try {
       const host = "projects" in settings ? settings.projects.get(projectId) : settings;
       if (!host) throw new Error("Missing project host settings");
-      const activities = await openSessionHost(host, projectId, config.hostId, report, checks);
+      const activities = await openSessionHost(host, projectId, config.hostId, report, checks, lifetime);
       registrations.push({
         role: "host",
         projectId,
@@ -325,12 +326,13 @@ export async function runRunner(
 ) {
   // Allow each additional host three more minutes to check its programs.
   const deadline = performance.now() + 300_000 + 180_000 * (config.projectIds.length - 1);
+  await using lifetime = new AsyncDisposableStack();
   const checks = await checkReports(settings.live, config.projectIds, report);
   const clear = () => Promise.all(Array.from(checks.values(), (check) => check.clear()));
   let stopped = false;
   try {
     await clear();
-    const registrations = await hostRegistrations(config, settings, report, checks);
+    const registrations = await hostRegistrations(config, settings, report, checks, lifetime);
     const served = registrations.map(({ projectId }) => projectId);
     await workers(config.temporalAddress, { namespaceMode: config.namespaceMode, registrations }, async () => {
       await Promise.all(served.map((id) => checks.get(id)?.publish(deadline)));

@@ -18,13 +18,14 @@ import {
   recordAdmission,
   recordReproduction,
   recordRunTransition,
+  recordWorkInterval,
   relayOnce,
   submitDirection,
   submitIntake,
 } from "@acharapakha/factory-platform-db";
 import { clean, openProject, sealResearch, startRun } from "@acharapakha/factory-platform-db/live-run";
 import { aFence, testRunRules } from "@acharapakha/factory-testkit";
-import { type PipelineOptions, pipelineActivities, readInterruption } from "../src/activities/index.ts";
+import { type PipelineOptions, pipelineActivities, readInterruption, workflowTiming } from "../src/activities/index.ts";
 import { Lab, stage, task } from "./harness.ts";
 
 async function setup(t: TestContext, options: Partial<PipelineOptions> = {}) {
@@ -62,6 +63,47 @@ async function setup(t: TestContext, options: Partial<PipelineOptions> = {}) {
 }
 const root = { variant: "root", correlationId: "corr-1" } as const;
 const final = (type: string) => ({ type, nonRetryable: true });
+
+// Why: a task can run its sink and then fail. A different end on retry makes the dispatch uncertain for good.
+test("a repeated workflow task records one dispatch and a conflict stays incomplete", async (t) => {
+  const project = await openProject(t);
+  const { projectId, context, asOwner } = project;
+  const { itemId, assembly, fence, logicalTurn } = await startRun(project, "timed");
+  const namespace = `proj-${projectId}`;
+  const source = {
+    namespace,
+    workflowType: "session.RunWorkflow.v1",
+    workflowId: `run/${fence.runId}`,
+    parent: { namespace, workflowId: `wi/${itemId}` },
+  };
+  const dispatch = {
+    projectId,
+    itemId,
+    traversalId: assembly.traversalId,
+    fence,
+    kind: "run_turn",
+    logicalTurnSeq: logicalTurn.logicalTurnSeq,
+    startMs: 10,
+    endMs: 20,
+  } as const;
+  const writes = Array.from({ length: 4 }, () => Promise.withResolvers<void>());
+  let next = 0;
+  const { fn } = workflowTiming(context, namespace, (ctx, interval) => {
+    const write = recordWorkInterval(ctx, interval);
+    writes[next++]?.resolve(write);
+    return write;
+  }).timing.run;
+  const rows = () =>
+    asOwner("select incomplete from public.work_intervals where project_id=$1 and kind='run_turn'", [projectId]);
+  fn(source, dispatch);
+  fn(source, dispatch);
+  await Promise.all(writes.slice(0, 2).map((w) => w.promise));
+  assert.deepEqual(await rows(), [{ incomplete: false }]);
+  fn(source, { ...dispatch, endMs: 21 });
+  fn(source, dispatch);
+  await Promise.all(writes.map((w) => w.promise));
+  assert.deepEqual(await rows(), [{ incomplete: true }]);
+});
 
 // Why: the workflow repeats a record whose answer was lost. A second row would give it a wrong revision.
 test("a transition is stored once and its number is the answer", async (t) => {

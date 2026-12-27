@@ -125,7 +125,7 @@ if (process.send) {
     assert.deepEqual(await exited, [null, "SIGKILL"]);
     assert.equal(message.result, "provision_failed");
     assert.deepEqual(message.errors, ["container_remove_failed", "container_remove_failed"]);
-    assert.deepEqual(message.steps, ["sandbox", "view"]);
+    assert.deepEqual(message.steps, ["sandbox"]);
     assert.equal(typeof message.operationId, "string");
     leftBehind(f, message.operationId);
     const host = await f.open();
@@ -349,10 +349,11 @@ if (process.send) {
         sending.resolve();
         return reply.promise;
       };
-      const stop = f.options.view.stop;
-      f.options.view.stop = async (view) => {
-        await stop(view);
+      const remove = f.options.workspace.remove;
+      f.options.workspace.remove = async (scope) => {
+        const removed = await remove(scope);
         cleaning.resolve();
+        return removed;
       };
       f.state.turn = async function* () {
         yield { type: "session.started", nativeSessionId: "native", cliVersion: f.pins.cliVersion };
