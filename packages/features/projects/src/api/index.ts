@@ -20,6 +20,7 @@ import { profilesKey, readProfiles } from "../profiles.ts";
 import { mapping, readProjectYaml } from "../project-yaml.ts";
 import { fileIdentity, gatedChanges } from "../store.ts";
 import { criticalPathsOf, isAllowedHost, passthroughOf } from "../switches.ts";
+import { changeFile, type ProjectFileChange } from "./change.ts";
 
 export type { ProjectChange } from "@acharapakha/factory-domain/policy";
 export {
@@ -46,6 +47,7 @@ export {
   setUpProject,
 } from "../store.ts";
 
+export type { ProjectFileChange } from "./change.ts";
 export { checkedProjectChange, confirmProjectChange } from "./proof.ts";
 export { addProtectedPath, readProjectSetting } from "./settings.ts";
 
@@ -274,6 +276,14 @@ export function parseProjectFileWithLaunch(text: string, defaults: ResolutionInp
     },
   });
 }
+
+/** The next version of a project's file. A profile name that another project has too, one of `taken`, stays as it is. */
+export const changeProjectFile = (
+  text: string,
+  change: ProjectFileChange,
+  taken: readonly string[],
+  defaults: ResolutionInputs,
+) => changeFile(parseProjectFileWithLaunch, text, change, taken, defaults);
 
 /** Inherit file choices only from the setup in force. A terminal addition changes the snapshot, not the file digest. */
 export function draftProjectFile(
