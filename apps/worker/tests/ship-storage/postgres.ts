@@ -654,6 +654,7 @@ async function factory(t: TestContext, itemId: string, lateMerge?: string, looku
       answer: (answer: "accept" | "by-hand", commit: string, ctx = desk) =>
         answerFoundPush({ ...probes, context: ctx }, operationId, { answer, commit }),
       found: async () => (await readRecovery(desk, operationId)).found,
+      observations: async () => (await readRecovery(desk, operationId)).observations,
       desk,
       dispatch,
       gate,
@@ -1193,7 +1194,9 @@ test("the owner can accept the approved push that landed after it was given up",
   assert.equal(await f.blocks(), false);
   assert.equal(await f.answer("by-hand", head), "nothing_to_answer");
   f.shows(head);
+  const before = await f.observations();
   assert.equal(await f.recover(f.desk), "needs_owner");
+  assert.equal(await f.observations(), before + 1);
   assert.equal(await f.blocks(), true);
   assert.deepEqual(await f.found(), {
     repository: "org/repo",
@@ -1278,6 +1281,11 @@ test("a found push whose branch is gone or can't be read is never accepted", asy
   // The answer is about the commit that was shown, so another one has to be shown first.
   f.shows(foreign);
   assert.equal(await f.answer("by-hand", head), "changed");
+  f.shows(head);
+  assert.equal(await f.recover(f.desk), "needs_owner");
+  f.host.probeRef = f.absent;
+  assert.equal(await f.answer("accept", head), "changed");
+  assert.partialDeepStrictEqual(await f.step(), { answer: null });
   f.shows(head);
   assert.equal(await f.recover(f.desk), "needs_owner");
   f.host.probeRef = f.absent;

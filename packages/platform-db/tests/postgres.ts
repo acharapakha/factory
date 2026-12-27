@@ -7978,6 +7978,9 @@ test("archive distinguishes verified effects from uncertain calls, reservations 
     ]);
     assert.deepEqual(await inspect(), left);
   }
+  await state("complete");
+  assert.deepEqual(await inspect(), blockedOperation);
+  await state("abandoned");
   await raw.query("update public.operations set body=body-'pushAnswer'");
   await observe({ variant: "absent", authoritative: true });
   await receipt("denied", "not_applied");

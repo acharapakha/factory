@@ -50,7 +50,9 @@ export function isOperation(body: unknown): body is BrokerOperation {
         (a.answer === "accept" || a.answer === "by-hand") &&
         text(a.commit) &&
         validateActorRef(a.owner) &&
-        validateInstant(a.at),
+        validateInstant(a.at) &&
+        validateId(a.decisionRef) &&
+        validateId(a.evidenceRef),
     ) &&
     optional(failedChecks, (checks) =>
       all(checks, ({ name, kind, appId, times }) => text(name) && text(kind) && optional(appId, count) && count(times)),

@@ -17,7 +17,7 @@ export interface FoundPush {
   readonly branch: string;
   readonly commit: string;
   readonly planned: string;
-  /** Whether it is the approved commit and its approval was never taken back. */
+  /** Whether it is the approved commit, its approval still stands and no rule refused it. */
   readonly acceptable: boolean;
 }
 
@@ -50,20 +50,22 @@ const isApproved = async (
   { stepId, commit }: NonNullable<ReturnType<typeof waiting>>,
 ) => commit === op.source.headRevision && (await pushStands(tx, op, stepId));
 
-/** Where the operation of an ended item stands, and the found push that waits for its owner, if one does. */
+/** Where the operation of an ended item stands, how often it was looked at, and the found push that waits for its owner. */
 export function readRecovery(
   context: ProjectContext,
   operationId: string,
-): Promise<{ state: string; found: FoundPush | null }> {
+): Promise<{ state: string; observations: number; found: FoundPush | null }> {
   return recoveryStore(context).transaction(operationId, async (tx) => {
     const op = required(tx.operation, "unknown_operation");
     const state = [op.plan.tag, ...op.plan.steps.map((s) => s.receipt.tag)].join(" ");
+    const observations = op.observations.length;
     const push = waiting(op);
-    if (!push) return { state, found: null };
+    if (!push) return { state, observations, found: null };
     const { repo, branch, headRevision: planned } = op.source;
     const { commit } = push;
     const acceptable = await isApproved(tx, op, push);
-    return { state, found: { repository: `${repo.owner}/${repo.name}`, branch, commit, planned, acceptable } };
+    const repository = `${repo.owner}/${repo.name}`;
+    return { state, observations, found: { repository, branch, commit, planned, acceptable } };
   });
 }
 

@@ -342,14 +342,14 @@ The first line of the answer says whether the command settled the operation, rec
 
 ### Answer a push that was found late
 
-A push can land after the factory had given it up, or another commit can be on the ticket's branch. The command then shows the repository, the branch, the commit that was found and the planned one. Answer with the commit that it showed:
+A push can land after the factory had given it up, or the ticket's branch can show another commit than the planned one. The command then shows the repository, the branch, the commit that was found and the planned one. Answer with the commit that it showed:
 
 ```sh
 node deploy/local/factory.ts project recheck PROJECT OPERATION accept COMMIT
 node deploy/local/factory.ts project recheck PROJECT OPERATION by-hand COMMIT
 ```
 
-- `accept` records the push as this ticket's push. It needs exactly the approved commit, and an approval that was never taken back. The command says if it isn't possible.
+- `accept` records the push as this ticket's push. It isn't possible if the commit isn't the approved one, its approval no longer stands or a rule refused it. The command says so.
 - `by-hand` records that you dealt with the push yourself. It also works once the branch is gone.
 
 GitHub is read again before the answer is stored. If the branch shows something else by then, nothing is stored. Either way the ticket keeps its status, the factory opens no pull request for it, and nothing changes on GitHub. The answer is stored with your name and the time, and it is final. The operation then no longer blocks an archive.

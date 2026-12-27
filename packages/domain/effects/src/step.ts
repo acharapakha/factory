@@ -97,12 +97,10 @@ export type StepEvent =
   | { readonly type: "found_after_release" }
   | { readonly type: "owner_adopt"; readonly decisionRef: Id }
   | { readonly type: "owner_retry"; readonly decisionRef: Id }
-  | {
-      readonly type: "owner_abandon";
-      readonly decisionRef: Id;
-      readonly absenceProved?: true;
-      readonly handled?: "by_hand";
-    };
+  | ({ readonly type: "owner_abandon"; readonly decisionRef: Id } & (
+      | { readonly absenceProved?: true; readonly handled?: never }
+      | { readonly absenceProved?: never; readonly handled: "by_hand" }
+    ));
 
 const core = ({ stepKey, attempts, applied, lastDispatchAt }: Core): Core => ({
   stepKey,
@@ -263,7 +261,7 @@ const build: Builders<StepState, StepEvent, EffectsEffect, EffectStepTransitionI
     effects: [{ type: "request_authorization", stepKey: s.stepKey, prior: s.invocation }],
   }),
   "needs_owner.owner_abandon.abandoned": (s, e) => {
-    const proved = e.absenceProved && s.invocation === "reserved";
+    const proved = !e.handled && e.absenceProved && s.invocation === "reserved";
     return {
       state: {
         tag: "abandoned",
