@@ -63,8 +63,14 @@ test("project reads require a current direct owner login", (t) => {
   const { env, token, login } = loggedIn(t);
   const delegated = login("create", "bot", "--via", "bridge");
   login("revoke", "laptop");
-  for (const verb of ["inventory", "idle"]) {
-    const read = (FACTORY_TOKEN: string) => command([verb], { ...env, FACTORY_TOKEN });
+  const stored = [crypto.randomUUID(), "policy.protected_paths"];
+  for (const args of [
+    ["inventory"],
+    ["idle"],
+    ["settings", "explain", ...stored],
+    ["settings", "history", ...stored],
+  ]) {
+    const read = (FACTORY_TOKEN: string) => command(args, { ...env, FACTORY_TOKEN });
     assert.match(read(delegated), /not a delegated one/);
     assert.match(read(token), /no valid login/);
   }

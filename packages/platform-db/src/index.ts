@@ -122,6 +122,7 @@ export {
   reserveTurn,
 } from "./repositories/runs.ts";
 export {
+  readSettingsHistory,
   readSettingsLayer,
   recordSettingsLayer,
   recordSnapshot,

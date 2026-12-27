@@ -684,6 +684,13 @@ const installed = (env: NodeJS.ProcessEnv, name: string) =>
 
 type Found = { readonly machine: Machine; readonly commit: string } | { readonly missing: string[] };
 
+async function sandboxImage(env: NodeJS.ProcessEnv, docker: boolean) {
+  const inspect = ["image", "inspect", "sandbox-base:local", "--format", "{{range .RepoDigests}}{{println .}}{{end}}"];
+  const built = docker && !env.FACTORY_SANDBOX_IMAGE ? await ask("docker", inspect, forDocker(env)) : undefined;
+  const image = env.FACTORY_SANDBOX_IMAGE ?? built?.split("\n").find((line) => line.startsWith("sandbox-base@"));
+  return { image, built };
+}
+
 /** What this machine has for the project, and in words that say what to do, everything that is missing. */
 async function lookAtMachine(at: Places, env: NodeJS.ProcessEnv, docker: boolean): Promise<Found> {
   const missing = OWNER_STEPS.flatMap(({ file, how }) => (existsSync(file(at)) ? [] : [how(at)]));
@@ -700,9 +707,7 @@ async function lookAtMachine(at: Places, env: NodeJS.ProcessEnv, docker: boolean
     missing.push(...(await checkProject(project, env)));
   }
 
-  const inspect = ["image", "inspect", "sandbox-base:local", "--format", "{{range .RepoDigests}}{{println .}}{{end}}"];
-  const built = docker && !env.FACTORY_SANDBOX_IMAGE ? await ask("docker", inspect, forDocker(env)) : undefined;
-  const image = env.FACTORY_SANDBOX_IMAGE ?? built?.split("\n").find((line) => line.startsWith("sandbox-base@"));
+  const { image, built } = await sandboxImage(env, docker);
   if (docker && !image)
     missing.push(
       built === undefined
@@ -930,8 +935,11 @@ export async function runProject(
   env: NodeJS.ProcessEnv,
   program = join(import.meta.dirname, "../../apps/api/src/main.ts"),
 ) {
-  if (args.length !== 1 || (args[0] !== "inventory" && args[0] !== "idle"))
-    throw new Error("Use: factory.ts project inventory or factory.ts project idle");
+  const settings = args[0] === "settings" && (args[1] === "explain" || args[1] === "history") && args.length === 4;
+  if (!settings && (args.length !== 1 || (args[0] !== "inventory" && args[0] !== "idle")))
+    throw new Error(
+      "Use factory.ts project inventory, idle or settings explain|history <project UUID> <settings key>.",
+    );
   const problem = folderProblem(at.home);
   if (problem) throw new Error(problem);
   const { FACTORY_TOKEN, ...stackEnv } = env;
@@ -939,11 +947,16 @@ export async function runProject(
   const config = await compose(stackEnv, "config", "--format", "json");
   if (!config) throw new Error("Could not read the local stack's settings.");
   const stack = readStack(config);
+  const defaults =
+    args[1] === "explain"
+      ? { FACTORY_DATA_ROOT: at.data, FACTORY_SANDBOX_IMAGE: (await sandboxImage(stackEnv, true)).image }
+      : {};
   const result = spawnSync(process.execPath, [program, "project", ...args], {
     stdio: "inherit",
     env: {
       ...pick(env, PLAIN),
       ...databaseEnv(at, stack),
+      ...defaults,
       FACTORY_LOGIN_ROOT: at.logins,
       FACTORY_TOKEN,
     },
