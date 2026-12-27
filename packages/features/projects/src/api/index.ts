@@ -250,8 +250,9 @@ export function draftProjectFile(
   stored: { digest: string; values: SettingsValues },
   target: { projectId: string; allowedTeamIds: string[]; configuration: ProjectConfiguration },
 ) {
-  const { fileDigest } = fileIdentity(project);
-  if (fileDigest(project.settings) !== stored.digest) return;
+  const { fileDigest, earlier } = fileIdentity(project);
+  // A setup of an earlier version stays in force while a ticket is open.
+  if (stored.digest !== fileDigest(project.settings) && stored.digest !== earlier) return;
   const base = resolve(defaults);
   if (!base.ok) return;
   const skipped = new Set<string>();

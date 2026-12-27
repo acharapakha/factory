@@ -104,10 +104,15 @@ function joined(
   return [...served.map((id) => ({ id, entry: holders.get(id) })), ...others];
 }
 
-const problemOf = ({ matches, ...problem }: ProjectRequestProblem): NonNullable<Row["problem"]> => ({
-  ...problem,
-  ...(matches && { matches: [...matches] }),
-});
+/** A refusal names another project only to a login that can open it. The name asked for is the caller's own word. */
+function problemOf(
+  { matches, subject, subjectId, ...problem }: ProjectRequestProblem,
+  name: string,
+  visible: readonly ProjectId[],
+): NonNullable<Row["problem"]> {
+  const named = problem.code === "name_in_use" ? name : subjectId && visible.includes(subjectId) ? subject : undefined;
+  return { ...problem, ...(named !== undefined && { subject: named }), ...(matches && { matches: [...matches] }) };
+}
 
 export function instanceProjects({
   owner,
@@ -196,7 +201,7 @@ export function instanceProjects({
     });
   };
 
-  function rowOf(caller: ClientPrincipal, entry: Entry, publication: Publication): Row {
+  function rowOf(caller: ClientPrincipal, entry: Entry, publication: Publication, visible: readonly ProjectId[]): Row {
     const { request, state } = entry;
     const current = stateOf(entry, publication);
     const { found, problem } = state ?? {};
@@ -209,8 +214,9 @@ export function instanceProjects({
       ...(state && current !== "refused" && { projectId: state.projectId }),
       state: current,
       ...(state?.state === current && { since: state.since }),
-      ...(found && { found: { ...found, allowedHosts: [], skippedPaths: [...found.skippedPaths] } }),
-      ...(problem && state?.state === current && { problem: problemOf(problem) }),
+      // It holds the first project's protections, profile and account. A chat needs none of that to go on.
+      ...(found && !isChat(caller) && { found: { ...found, allowedHosts: [], skippedPaths: [...found.skippedPaths] } }),
+      ...(problem && state?.state === current && { problem: problemOf(problem, request.name, visible) }),
     };
   }
 
@@ -229,7 +235,7 @@ export function instanceProjects({
     // The chats act for the owner, who therefore sees what each of them asked for. A chat sees only its own requests.
     const shown = ({ request }: Entry) => !isChat(caller) || request.principalScopeId === caller.principalScopeId;
     const projects = joined(entries, current.served).flatMap(({ id, entry }): Row[] => {
-      const asked = entry && shown(entry) ? rowOf(caller, entry, current) : undefined;
+      const asked = entry && shown(entry) ? rowOf(caller, entry, current, visible) : undefined;
       if (id === undefined) return asked ? [asked] : [];
       if (!visible.includes(id)) return [];
       const state = entry ? stateOf(entry, current) : current.ready.includes(id) ? "ready" : "down";
