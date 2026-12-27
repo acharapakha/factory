@@ -7,8 +7,12 @@ const docs = { key: "DOC", name: "Team Docs" };
 const team = { id: TEAM, ...docs };
 const row = { ...team, url: "https://linear.app/example/team/DOC/overview" };
 const failed = { ok: false, code: "linear_login" };
-const offsetOf = (args: Json) =>
-  typeof args === "object" && args !== null && "offset" in args ? args.offset : undefined;
+// Linear refuses a list call with an unknown argument, so only `skip` can ask for a later page.
+const offsetOf = (args: Json) => {
+  assert.ok(typeof args === "object" && args !== null && !Array.isArray(args));
+  for (const name of Object.keys(args)) assert.ok(["query", "limit", "skip", "select"].includes(name), name);
+  return "skip" in args ? args.skip : undefined;
+};
 
 function search(answer: Json) {
   const fake = new FakeLinear();
@@ -73,6 +77,9 @@ test("malformed or foreign answers never identify a team or disclose upstream te
     { extra: "private" },
   ])
     assert.deepEqual(await search({ page, teams: [{ ...row, ...change }] }), failed);
+  // A key names one team, so the owner could not choose between these.
+  const twice = [row, { ...row, id: "other", name: "Other" }];
+  assert.deepEqual(await search({ page: { ...page, count: 2 }, teams: twice }), failed);
   const fake = new FakeLinear();
   fake.tamper = () => ({
     answer: { user: { id: "id", role: "admin", organization: { ...ORG, slug: "bad/address" } } },
@@ -104,7 +111,7 @@ test("team search reads later pages before deciding there is one exact match", a
   );
 });
 
-test("a team search still incomplete at the page cap is ambiguous", async () => {
+test("a team search still incomplete at the page cap is ambiguous and offers every team it saw, exact ones first", async () => {
   const fake = new FakeLinear();
   fake.tamper = ({ tool, calledArgs }) => {
     if (tool !== "ListTeams") return {};
@@ -116,18 +123,49 @@ test("a team search still incomplete at the page cap is ambiguous", async () => 
           {
             ...row,
             id: `team-${offset}`,
-            ...(offset ? { key: `DOC${offset}`, url: `https://linear.app/example/team/DOC${offset}` } : {}),
+            ...(offset === 2 ? {} : { key: `DOC${offset}`, url: `https://linear.app/example/team/DOC${offset}` }),
           },
         ],
       },
     };
   };
+  const others = ["DOC0", "DOC1", "DOC3", "DOC4"].map((key) => ({ ...docs, key }));
   assert.deepEqual(await findLinearTeam("doc", agentOptions(fake)), {
     ok: false,
     code: "team_ambiguous",
-    matches: [docs],
+    matches: [docs, ...others],
   });
-  assert.equal(fake.admitted.length, 6);
+  assert.equal(fake.admitted.length, 7);
+});
+
+test("the exact key finds its team even when the search is cut off, unless a team seen has that name", async () => {
+  const found = { ...row, type: "Team", entityName: "Team" };
+  const many = (first: object, entities: Json[] = [found]) => {
+    const fake = new FakeLinear();
+    fake.tamper = ({ tool, calledArgs }) => {
+      if (tool === "RetrieveEntities") return { answer: { entities } };
+      if (tool !== "ListTeams") return {};
+      const offset = Number(offsetOf(calledArgs) ?? 0);
+      const key = `DOC${offset}`;
+      const team = { ...row, id: key, key, url: `https://linear.app/example/team/${key}`, ...(offset === 0 && first) };
+      return { answer: { page: { offset, count: 1, hasMore: true }, teams: [team] } };
+    };
+    return fake;
+  };
+  const fake = many({});
+  assert.deepEqual(await findLinearTeam("doc", agentOptions(fake)), { ok: true, organization: ORG, team });
+  assert.deepEqual(fake.admitted.at(-1), {
+    tool: "RetrieveEntities",
+    args: { entities: [{ type: "Team", id: "doc" }], selectByType: { Team: { name: true, key: true, url: true } } },
+  });
+  // The answer must be one team, the one asked for, and the same as in the list.
+  const other = { ...found, id: "other", key: "WEB", url: "https://linear.app/example/team/WEB" };
+  for (const entities of [[found, other], [other], [{ ...found, id: "DOC0" }]])
+    assert.deepEqual(await findLinearTeam("doc", agentOptions(many({}, entities))), failed);
+  const both = await findLinearTeam("doc", agentOptions(many({ name: "Doc" })));
+  assert.ok(!both.ok && "matches" in both);
+  assert.equal(both.code, "team_ambiguous");
+  assert.deepEqual(both.matches.slice(0, 2), [{ key: "DOC0", name: "Doc" }, docs]);
 });
 
 test("team lookup compares canonically equivalent names", async () => {
