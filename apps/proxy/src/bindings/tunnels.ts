@@ -1,7 +1,8 @@
 import { lookup } from "node:dns/promises";
-import { readFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, opendirSync, openSync, readSync } from "node:fs";
 import { createServer, STATUS_CODES } from "node:http";
 import { connect, type Socket } from "node:net";
+import { join } from "node:path";
 import type { Duplex } from "node:stream";
 import { isPublic } from "./addresses.ts";
 import { greetingReader } from "./greeting.ts";
@@ -21,10 +22,11 @@ type Ending = Refusal | "done" | "wrong_greeting" | "unreachable" | "timed_out" 
 
 export type Entry =
   | { readonly host: string | null; readonly sent: number; readonly received: number; readonly answer: Ending }
-  | { readonly settings: "applied" | "refused"; readonly runs: number; readonly closed: number };
+  | { readonly settings: "applied" | "refused"; readonly runs: number; readonly closed: number; readonly ready?: true };
 
 export interface ProxyOptions {
-  readonly settingsFile: string | readonly string[];
+  /** Absolute path of a settings folder or a single settings file. */
+  readonly settingsFile: string;
   readonly host: string;
   readonly port: number;
   readonly log: (entry: Entry) => void;
@@ -41,6 +43,7 @@ export interface ProxyOptions {
 type Phase = "checking" | "greeting" | "connecting" | "open" | "closed";
 
 interface Tunnel {
+  readonly file: string;
   readonly digest: Buffer;
   readonly localAddress: string;
   readonly host: string;
@@ -49,43 +52,128 @@ interface Tunnel {
 
 const maxPerRun = 256;
 const maxConnections = 2048;
+const maxSettingsBytes = 1024 * 1024;
+const maxFiles = 64;
 const idleMs = 300_000;
 const pollMs = 500;
+const utf8 = new TextDecoder("utf-8", { fatal: true });
+
+/** Only the default file and `<uuid>.json` project files are read from a settings folder. */
+const isProjectFile = (name: string) =>
+  name === "settings.json" || /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.json$/.test(name);
+
+type Document = { stamp: string; text: string };
+type Snapshot = ReadonlyMap<string, Document | undefined> | undefined;
+
+/** Reads one regular file without following links or blocking on pipes. Anything else fails closed. */
+function readRegularFile(path: string, budget: { left: number }, previous?: Document): Document | undefined {
+  let fd: number;
+  try {
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  } catch {
+    return undefined;
+  }
+  try {
+    const info = fstatSync(fd, { bigint: true });
+    const size = Number(info.size);
+    if (!info.isFile() || size > maxSettingsBytes) return undefined;
+    budget.left -= size;
+    if (budget.left < 0) return undefined;
+    // Open even unchanged files to check access. A rename changes the inode, an edit changes the timestamps.
+    const stamp = `${info.dev}/${info.ino}/${info.ctimeNs}/${info.mtimeNs}/${size}`;
+    if (previous?.stamp === stamp) return previous;
+    const bytes = Buffer.alloc(size + 1);
+    if (readSync(fd, bytes) !== size) return undefined;
+    return { stamp, text: utf8.decode(bytes.subarray(0, size)) };
+  } catch {
+    return undefined;
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function isFolder(path: string) {
+  try {
+    return lstatSync(path).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/** A partial scan could miss a conflicting grant. Leave room for one pending rename per project. */
+function readSnapshot(path: string, folder: boolean, previous: Snapshot | null): Snapshot {
+  const budget = { left: 4 * maxSettingsBytes };
+  if (!folder) return new Map([[path, readRegularFile(path, budget, previous?.get(path))]]);
+  if (!isFolder(path)) return undefined;
+  try {
+    const dir = opendirSync(path);
+    const files = new Map<string, Document | undefined>();
+    try {
+      let count = 0;
+      for (let entry = dir.readSync(); entry; entry = dir.readSync()) {
+        if (++count > 2 * maxFiles) return undefined;
+        const { name } = entry;
+        if (!isProjectFile(name)) continue;
+        if (files.size === maxFiles) return undefined;
+        files.set(name, readRegularFile(join(path, name), budget, previous?.get(name)));
+        if (budget.left < 0) return undefined;
+      }
+    } finally {
+      dir.closeSync();
+    }
+    return files;
+  } catch {
+    return undefined;
+  }
+}
+
+function sameSnapshot(a: Snapshot | null, b: Snapshot): boolean {
+  if (!a || !b) return a === b;
+  return a.size === b.size && [...a].every(([name, file]) => b.has(name) && b.get(name) === file);
+}
 
 const publicDns = async (host: string) => (await lookup(host, { all: true, family: 4 })).map(({ address }) => address);
 const dialTls = (address: string) => connect({ host: address, port: 443 });
 
 export async function startProxy(options: ProxyOptions) {
   const { settingsFile, log, resolve = publicDns, dial = dialTls, openingMs = 15_000 } = options;
+  const folder = isFolder(settingsFile);
   const tunnels = new Set<Tunnel>();
-  const files = typeof settingsFile === "string" ? [settingsFile] : settingsFile;
-  let previous: readonly (string | undefined)[] = [];
+  let previous: Snapshot | null = null;
   let runs: readonly Run[] = [];
 
   /** Takes over changed settings and closes what they no longer allow. Unreadable settings allow nothing. */
   function refresh() {
-    const next = files.map((file) => {
-      try {
-        return readFileSync(file, "utf8");
-      } catch {
-        return undefined;
-      }
-    });
-    if (next.length === previous.length && next.every((text, i) => text === previous[i])) return;
+    const initial = previous === null;
+    const next = readSnapshot(settingsFile, folder, previous);
+    if (sameSnapshot(previous, next)) return;
     previous = next;
-    let settings: "applied" | "refused" = "applied";
-    runs = next.flatMap((text) => {
+    let settings: "applied" | "refused" = next === undefined ? "refused" : "applied";
+    const grants = new Map<string, Run | undefined>();
+    for (const [file, document] of next ?? []) {
       try {
-        return readSettings(text ?? "");
+        for (const run of readSettings(document?.text ?? "", file)) {
+          const key = `${run.proxyAddress}/${run.tokenSha256.toString("hex")}`;
+          if (grants.has(key)) {
+            settings = "refused";
+            grants.set(key, undefined);
+          } else grants.set(key, run);
+        }
       } catch {
         settings = "refused";
-        return [];
       }
+    }
+    runs = [...grants.values()].filter((run) => run !== undefined);
+    const removed = [...tunnels].filter(({ file, digest, localAddress, host }) => {
+      const run = grants.get(`${localAddress}/${digest.toString("hex")}`);
+      return run?.file !== file || !run.hosts.has(host);
     });
-    const removed = [...tunnels].filter(
-      ({ digest, localAddress, host }) => !findRun(runs, digest, localAddress)?.hosts.has(host),
-    );
-    const entry = { settings, runs: runs.length, closed: removed.length };
+    const entry = {
+      settings,
+      runs: runs.length,
+      closed: removed.length,
+      ...(initial && settings === "applied" && { ready: true as const }),
+    };
     // Logged only when every one of them is closed, so the line proves it.
     void Promise.all(removed.map((tunnel) => tunnel.close("host_removed"))).then(() => log(entry));
   }
@@ -101,7 +189,7 @@ export async function startProxy(options: ProxyOptions) {
     log({ host, sent: 0, received: 0, answer });
   }
 
-  async function open(client: Socket, head: Buffer, id: Pick<Tunnel, "digest" | "localAddress" | "host">) {
+  async function open(client: Socket, head: Buffer, id: Omit<Tunnel, "close">) {
     const { host } = id;
     let phase: Phase = "checking";
     let upstream: Socket | undefined;
@@ -198,7 +286,6 @@ export async function startProxy(options: ProxyOptions) {
     const client = request.socket;
     client.setTimeout(0);
     const { localAddress } = client;
-    refresh();
     const [, name = "", port] = /^([^:]+):(\d+)$/.exec(request.url?.toLowerCase() ?? "") ?? [];
     const host = isHostName(name) ? name : null;
     const digest = tokenDigest(request.headers["proxy-authorization"]);
@@ -206,20 +293,15 @@ export async function startProxy(options: ProxyOptions) {
     const run = findRun(runs, digest, localAddress);
     if (!run) return refuse(client, host, "no_run");
     if (host === null || port !== "443" || !run.hosts.has(host)) return refuse(client, host, "host_not_listed");
-    void open(client, head, { digest, localAddress, host });
+    void open(client, head, { file: run.file, digest, localAddress, host });
   });
 
-  refresh();
-  const poll = setInterval(refresh, pollMs);
   const listening = Promise.withResolvers<void>();
   server.once("error", listening.reject);
   server.listen(options.port, options.host, listening.resolve);
-  try {
-    await listening.promise;
-  } catch (error) {
-    clearInterval(poll);
-    throw error;
-  }
+  await listening.promise;
+  refresh();
+  const poll = setInterval(refresh, pollMs);
   return {
     address: () => server.address(),
     async stop() {
