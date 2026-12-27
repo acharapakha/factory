@@ -111,7 +111,7 @@ export async function serve(config: WorkerConfig, report: (line: string) => void
         return err(kind);
       },
     });
-    const registrations = await controlRegistrations(config, activities, calledActivities);
+    const registrations = await controlRegistrations(config, context, activities, calledActivities);
     const { client, serveBuild, close: disconnect } = await connectProject(temporalAddress, projectId);
     closing.push(disconnect);
     await runWorkers(temporalAddress, { namespaceMode, registrations }, async () => {
