@@ -20,6 +20,7 @@ import { readApprovalCode } from "./step-up.ts";
 import { stepBindings } from "./steps.ts";
 import { talkBindings } from "./talk.ts";
 import { ticketBindings } from "./tickets.ts";
+import { trackerDelivery } from "./tracker-updates.ts";
 import { workBindings } from "./work.ts";
 
 const servingBuild = "api";
@@ -66,10 +67,12 @@ export async function openItems(
   };
   const { db: database, close } = await openDatabase(login, 8);
   const db = servedProjects(database, served);
-  const source = await projectSource(tracker, db, env).catch(async (error: unknown) => {
-    await close();
-    throw error;
-  });
+  const { source, delivery } = await projectSource(tracker, db, env)
+    .then((source) => ({ source, delivery: trackerDelivery(env, db, source) }))
+    .catch(async (error: unknown) => {
+      await close();
+      throw error;
+    });
   // Only approvals and a program's own receipts go through this.
   const approving = programReach(db, owner, passthrough, ready);
   const files = data === undefined ? undefined : fsArtifactStore({ root: join(data, "artifacts") });
@@ -104,5 +107,5 @@ export async function openItems(
   // Clients choose among these. A project has no stored name, so its ID stands in for one.
   const visibleProjects: VisibleProjects = async (caller) =>
     (await approving.listProjects(caller)).map((projectId) => ({ projectId, name: `project-${projectId}` }));
-  return { bindings, checks, checked, visibleProjects, close };
+  return { bindings, checks, checked, visibleProjects, delivery, close };
 }

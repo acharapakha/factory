@@ -36,6 +36,8 @@ export interface Program {
   readonly undo?: readonly [file: string, ...args: string[]];
   /** How long it may take to be ready, or done. Default: a minute. */
   readonly withinMs?: number;
+  /** Grace period for a lasting program that must finish an external write. */
+  readonly stopWithinMs?: number;
 }
 
 export interface StartupProgress {
@@ -145,7 +147,7 @@ function timer(ms: number): { readonly done: Promise<"late">; clear(): void } {
  */
 export async function supervise(options: Supervision): Promise<void> {
   const { programs, signal, report, againAfterMs = [5_000, 30_000, 120_000] } = options;
-  const { stopWithinMs = 20_000, undoWithinMs = 120_000 } = options;
+  const { undoWithinMs = 120_000 } = options;
   // A program leaves active when teardown takes charge of it, but stays in the PID record until it exits.
   const active = new Set<Running>();
   const inventory = new Map<ChildProcess, { name: string; pid: number }>();
@@ -223,9 +225,10 @@ export async function supervise(options: Supervision): Promise<void> {
       return;
     }
     send(child, "SIGTERM");
-    const limit = timer(stopWithinMs);
+    const grace = options.stopWithinMs ?? program.stopWithinMs ?? 20_000;
+    const limit = timer(grace);
     if ((await Promise.race([ended, limit.done])) === "late") {
-      report(`${program.name} did not stop in ${stopWithinMs / 1000} s and is killed`);
+      report(`${program.name} did not stop in ${grace / 1000} s and is killed`);
       send(child, "SIGKILL");
       await ended;
     }

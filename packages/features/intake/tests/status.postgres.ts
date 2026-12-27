@@ -81,10 +81,12 @@ async function setup(t: TestContext) {
 }
 
 test("an end overtakes an unsent start, and a new try supersedes the old end", async (t) => {
-  const { context, start, admit, projectItem, next } = await setup(t);
+  const { context, projectId, start, admit, projectItem, next, asOwner } = await setup(t);
   await start("first");
   assert.deepEqual(await trackerUpdates(context), []);
   await admit("first");
+  assert.deepEqual(await trackerUpdates(context, (source) => source.teamId === "other"), []);
+  assert.deepEqual(await asOwner("select item_id from public.tracker_updates where project_id=$1", [projectId]), []);
   const pending = await next();
   assert.equal(pending.desired, "started");
   await projectItem();

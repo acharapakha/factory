@@ -293,6 +293,39 @@ describe("how an answer is judged", () => {
 });
 
 describe("how a write is confirmed", () => {
+  test("a lost status reply still gets one read-back before the next claim sees the ticket", async () => {
+    const { fake, source, issue } = open();
+    fake.fault = "post_commit_ambiguous";
+    const before = issue.stateId;
+    const seen: string[] = [];
+    const sync = () =>
+      source.syncIssueStatus(issue.id, async ({ stateId }) => {
+        seen.push(stateId);
+        return stateId === before ? STARTED : undefined;
+      });
+    const [first, second] = await Promise.all([sync(), sync()]);
+    assert.deepEqual(value(first), { issueId: issue.id, teamId: TEAM, stateId: STARTED, archived: false });
+    assert.equal(value(second), undefined);
+    assert.deepEqual(seen, [before, STARTED]);
+    assert.equal(fake.mutations, 1);
+    const calls = fake.commands.map((command) => command.input.split("\n")[1] ?? "");
+    assert.equal(calls.length, 4);
+    assert.deepEqual(JSON.parse(calls[1] ?? ""), { issue: { id: issue.id }, state: { id: STARTED } });
+    assert.doesNotMatch(calls[0] ?? "", /"comments"/);
+  });
+
+  test("a person's status edit during the write is returned even after a successful reply", async () => {
+    const { fake, source, issue } = open();
+    const changed = `${TEAM.slice(-2)}-canceled`;
+    fake.tamper = ({ tool }) => {
+      if (tool === "UpdateIssue") issue.stateId = changed;
+      return {};
+    };
+    const result = await source.syncIssueStatus(issue.id, async () => STARTED);
+    assert.equal(value(result)?.stateId, changed);
+    assert.equal(fake.mutations, 1);
+  });
+
   const onWrite = (change: Tamper) => (exchange: Exchange) =>
     WRITE_TOOLS.includes(exchange.tool) ? change(exchange) : {};
   const onLaterRead = (fake: FakeLinear, change: Tamper) => (exchange: Exchange) =>

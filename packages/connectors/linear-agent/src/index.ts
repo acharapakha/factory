@@ -6,6 +6,7 @@ import type {
   WorkSourceCapabilities,
   WorkSourceEffectClass,
   WorkSourceEffectDeclaration,
+  WorkSourceResult,
 } from "@acharapakha/factory-ports/work-source";
 import { type AgentSettings, type Arguments, linearAgent, type linearAgentCalls } from "./agent.ts";
 import {
@@ -27,7 +28,14 @@ import { type AgentProcess, runAgentProcess } from "./process.ts";
 import { listQueue } from "./queue.ts";
 import { approved, render } from "./render.ts";
 import { id, type Scope, ticketReader } from "./tickets.ts";
-import { ticketWriter } from "./write.ts";
+import { type IssueStatus, ticketWriter } from "./write.ts";
+
+export interface StatusSync {
+  syncIssueStatus(
+    issueId: string,
+    claim: (current: IssueStatus) => Promise<string | undefined>,
+  ): Promise<WorkSourceResult<IssueStatus | undefined>>;
+}
 
 export { type AgentQuota, type AgentSettings, linearAgentCalls } from "./agent.ts";
 export type { AgentCommand, AgentProcess, AgentReply } from "./process.ts";
@@ -82,7 +90,7 @@ const DECLARATIONS: readonly WorkSourceEffectDeclaration[] = [
 /** Creates a work source bound to one workspace and its allowed teams. */
 export function linearAgentWorkSource(
   given: LinearAgentOptions,
-): WorkSource & QueueReader & { dispose(): Promise<void> } {
+): WorkSource & QueueReader & StatusSync & { dispose(): Promise<void> } {
   // Everything a caller hands in is copied once at the entry, so changing it later changes nothing here.
   const { now = Date.now, run = runAgentProcess, calls, ...settings } = given;
   const options = structuredClone(settings);
@@ -236,6 +244,7 @@ export function linearAgentWorkSource(
       attempt(async () => writer.createIssue(approved(rendered, "create_issue"), clientIssueId)),
     updateIssue: ({ rendered }) => attempt(async () => writer.updateIssue(approved(rendered, "update_issue"))),
     updateIssueStatus: ({ issueId, stateId }) => attempt(() => writer.updateIssueStatus(issueId, stateId)),
+    syncIssueStatus: (issueId, claim) => attempt(() => writer.syncIssueStatus(issueId, claim)),
     createComment: ({ rendered }) => attempt(async () => writer.createComment(approved(rendered, "comment"))),
     createBlockingRelation: ({ issueId, relatedIssueId, clientRelationId }) =>
       attempt(() => writer.createRelation(issueId, relatedIssueId, clientRelationId)),

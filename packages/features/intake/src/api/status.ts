@@ -24,13 +24,17 @@ function desired({
   return "started";
 }
 
-export const trackerUpdates = (context: ProjectContext) => reconcileTrackerUpdates(context, desired);
+export const trackerUpdates = (
+  context: ProjectContext,
+  include?: (source: Pick<TrackerUpdate, "connectorInstanceId" | "teamId">) => boolean,
+) => reconcileTrackerUpdates(context, desired, include);
 
 export interface TrackerObservation {
   readonly connectorInstanceId: string;
   readonly teamId: string;
   readonly issueId: string;
   readonly stateId: string;
+  readonly archived?: boolean;
   readonly states: readonly WorkflowStateInfo[];
   /** Explicit permission for these transitions on this team. */
   readonly authorized: boolean;
@@ -50,9 +54,14 @@ function mapping({ teamId, states }: TrackerObservation) {
   if (new Set(ids.values()).size === ids.size) return ids;
 }
 
-/** Supply a fresh read, or null after a send whose outcome isn't known. Never sends a request. */
-export function observeTrackerUpdate(context: ProjectContext, update: TrackerUpdate, read: TrackerObservation | null) {
+/** Only an explicit miss for this issue settles its disappearance. A lost answer is null. */
+export function observeTrackerUpdate(
+  context: ProjectContext,
+  update: TrackerUpdate,
+  read: TrackerObservation | "not_found" | null,
+) {
   return advanceTrackerUpdate(context, update, desired, (current) => {
+    if (read === "not_found") return { state: "needs_owner", reason: "issue_changed" };
     if (!read) return current.state === "sending" ? { state: "verifying" } : undefined;
     if (read.connectorInstanceId !== current.connectorInstanceId || read.issueId !== current.issueId) {
       // A different issue says nothing about a write that might still have landed.
@@ -60,7 +69,7 @@ export function observeTrackerUpdate(context: ProjectContext, update: TrackerUpd
       if (current.state === "verifying") return;
       return { state: "needs_owner", reason: "issue_changed" };
     }
-    if (read.teamId !== current.teamId) return { state: "needs_owner", reason: "issue_changed" };
+    if (read.archived || read.teamId !== current.teamId) return { state: "needs_owner", reason: "issue_changed" };
     const targetStateId = mapping(read)?.get(current.desired);
     if (!targetStateId || (current.targetStateId && current.targetStateId !== targetStateId))
       return { state: "needs_owner", reason: "state_mapping" };

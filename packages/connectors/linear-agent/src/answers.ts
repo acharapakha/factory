@@ -247,6 +247,12 @@ export const decodeFacts = entities("Issue", {
   relations: ISSUE.relations,
 });
 export const decodeIssues = entities("Issue", ISSUE);
+export const STATUS_FIELDS = { ...SCOPE_FIELDS, archivedAt: true, stateHistory: true };
+export const decodeStatus = entities("Issue", {
+  ...SCOPE,
+  archivedAt: ISSUE.archivedAt,
+  stateHistory: ISSUE.stateHistory,
+});
 export const decodeIssuePage = page(ISSUE);
 export const decodeComments = entities("Issue", { ...SCOPE, comments: COMMENTS });
 export const decodeCommentTimes = page(COMMENT_TIMES);

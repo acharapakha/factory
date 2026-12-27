@@ -41,11 +41,16 @@ export function readTrackerVersion(ctx: ProjectContext) {
   });
 }
 
-export function reconcileTrackerUpdates(ctx: ProjectContext, decide: Desired) {
+export function reconcileTrackerUpdates(
+  ctx: ProjectContext,
+  decide: Desired,
+  include?: (source: Facts["source"]) => boolean,
+) {
   return repository(ctx).run(async (tx) => {
     await tx.query(sql.lockStarts, ctx.projectId);
     const updates: sql.TrackerUpdate[] = [];
     for (const facts of await tx.query(sql.trackerFacts, null)) {
+      if (include && !include(facts.source)) continue;
       const update = await reconcile(tx, ctx.projectId, facts, decide);
       if (update) updates.push(update);
     }
