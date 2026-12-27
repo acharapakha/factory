@@ -74,7 +74,7 @@ A unit is a folder with a charter. It is a folder of the package that holds its 
     - `app-not-to-domain` and `app-ports-type-only` apply to server apps.
     - `client-contracts-only` applies to client apps (an app whose charter has `bin`). A client app imports only these:
       - its own files;
-      - the contracts `./sdk` entry;
+      - the contracts `./sdk` and `./words` entries;
       - installed packages;
       - Node built-ins.
     - `connector-own-port-only`: a connector imports only the ports entries of its `implements_port`.

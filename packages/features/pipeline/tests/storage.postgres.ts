@@ -23,7 +23,7 @@ import {
   submitDirection,
   submitIntake,
 } from "@acharapakha/factory-platform-db";
-import { clean, openProject, sealResearch, startRun } from "@acharapakha/factory-platform-db/live-run";
+import { clean, openOwner, openProject, sealResearch, startRun } from "@acharapakha/factory-platform-db/live-run";
 import { aFence, testRunRules } from "@acharapakha/factory-testkit";
 import { type PipelineOptions, pipelineActivities, readInterruption, workflowTiming } from "../src/activities/index.ts";
 import { Lab, stage, task } from "./harness.ts";
@@ -550,7 +550,8 @@ async function writtenResults(t: TestContext, workType: "research" | "bug") {
       ...(untrustedReproduction && { untrustedReproduction }),
       requestId: crypto.randomUUID(),
     });
-  return { files, seal, judge, owner, context, itemId, record, sourceRevision, asOwner, projectId };
+  const { context: verified } = await openOwner(project);
+  return { files, seal, judge, owner: verified, context, itemId, record, sourceRevision, asOwner, projectId };
 }
 
 // Why: an owner checkpoint and both readable artifacts on the same route must survive separate activity calls.

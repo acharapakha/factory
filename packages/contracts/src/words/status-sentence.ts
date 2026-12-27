@@ -1,12 +1,8 @@
-// Edit this file in apps/cli/src and run node scripts/apple-generate.ts to update the board.
-import type { createClient } from "@acharapakha/factory-contracts/sdk";
-import words from "./generated/en.json" with { type: "json" };
+import type { WorkProgress as Progress, WorkReason as Reason, WorkStatus as Work } from "../../generated/index.ts";
+import words from "./en.json" with { type: "json" };
 import { reasonText } from "./reason-text.ts";
 
-type Client = ReturnType<typeof createClient>;
-export type Work = Awaited<ReturnType<Client["getWorkStatus"]>>;
-export type Reason = Awaited<ReturnType<Client["getWorkReason"]>>;
-export type Progress = Awaited<ReturnType<Client["getWorkProgress"]>>;
+export type { Progress, Reason, Work };
 
 interface Facts {
   readonly work: Work;
@@ -29,6 +25,7 @@ interface Sentence {
 }
 
 const { now, next, stages, checks } = words.status;
+export const stoppedNext = next.stopped;
 export const minute = (instant: string) => `${new Date(instant).toISOString().slice(0, 16).replace("T", " ")} UTC`;
 export const isMerged = ({ pullRequest }: Partial<Progress>) =>
   pullRequest?.variant === "known" && pullRequest.mergeRevision !== undefined;
@@ -133,7 +130,7 @@ function agent(item: Work, stage: string, nobody: string): Sentence {
     case "stopping":
       return { now: fill(now.runStopping, { work }), next: next.runStopping };
     case "stopped":
-      return { now: fill(now.stopped, { work }), next: next.stopped, action: "resume" };
+      return { now: fill(now.stopped, { work }), next: stoppedNext, action: "resume" };
     case "cancelled":
     case "failed":
     case "superseded":
