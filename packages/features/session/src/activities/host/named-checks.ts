@@ -83,10 +83,14 @@ export async function runNamedChecks(
     (await clean()) &&
     (await git("read-tree", "--reset", "-u", baseRevision)) !== undefined &&
     (await git("--literal-pathspecs", "checkout", "--quiet", revision, "--", ...tests)) !== undefined;
-  async function run(command: string, prepared: boolean): Promise<End> {
+  async function run(command: string, prepare: () => Promise<boolean>): Promise<End> {
+    const late = { variant: "not_finished", reason: "time_limit" } as const;
+    const over = () => signal.aborted || Date.now() >= until;
+    if (over()) return late;
+    const prepared = await prepare();
+    if (over()) return late;
     if (!prepared) return { variant: "not_finished", reason: "sandbox_failed" };
     const left = until - Date.now();
-    if (left <= 0) return { variant: "not_finished", reason: "time_limit" };
     return endOf(await exec(["bash", "-c", 'exec 2>&1; exec bash -c -- "$1"', "bash", command], left));
   }
 
@@ -98,9 +102,9 @@ export async function runNamedChecks(
 
   const checks: NamedChecks = [];
   for (const command of commands) {
-    const end = await run(command, await clean());
+    const end = await run(command, clean);
     const names = tests.some((path) => command.includes(path));
-    checks.push({ command, end, ...(names && { oldCode: await run(command, await onOldCode(tests)) }) });
+    checks.push({ command, end, ...(names && { oldCode: await run(command, () => onOldCode(tests)) }) });
   }
   await clean();
   return checks;

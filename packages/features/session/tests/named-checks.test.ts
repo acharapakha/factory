@@ -7,6 +7,7 @@ import { type TestContext, test } from "node:test";
 import type { ChangeSummary } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import { err, ok } from "@acharapakha/factory-contracts/kernel";
+import { MockActivityEnvironment } from "@temporalio/testing";
 import { execution, fixtureHost } from "./host-fixture.ts";
 
 const PASSES = "node --test tests/new.test.mjs";
@@ -112,10 +113,11 @@ function writer(t: TestContext, ticket: string) {
     ran,
     state,
     used,
-    async finish() {
+    async finish(limitMs = 60 * 60_000) {
       const host = await f.open();
       await host.ready();
-      const result = await host.run({ ...execution, turnContentDigest: digest(content) });
+      const activity = new MockActivityEnvironment({ startToCloseTimeoutMs: limitMs });
+      const result = await activity.run(host.run, { ...execution, turnContentDigest: digest(content) });
       assert.ok(result.variant === "completed");
       await host.end();
       assert.ok(summary);
@@ -215,6 +217,20 @@ test("the first commit is kept when the second go doesn't come to an end", async
     const { checks, head } = await w.finish();
     assert.deepEqual([goes, head, checks], [2, first, [{ command: FAILS, end: failed }]]);
   }
+});
+
+// Why: a second go near the turn's time limit must leave the time to seal what is finished.
+test("the first commit is kept when the second go takes until the turn's time is over", async (t) => {
+  const w = writer(t, objective(`- [ ] \`${FAILS}\``));
+  const stopped = Promise.withResolvers<void>();
+  w.f.state.interrupted = stopped.resolve;
+  let goes = 0;
+  w.f.state.turn = async function* () {
+    yield { type: "session.started", nativeSessionId: "native", cliVersion: w.f.pins.cliVersion };
+    if (++goes === 2) await stopped.promise;
+    yield { type: "turn.completed", stopReason: "end" };
+  };
+  assert.equal((await w.finish(5 * 60_000 + 5000)).head, w.f.state.head);
 });
 
 test("a ticket that names no command leaves no checks", async (t) => {

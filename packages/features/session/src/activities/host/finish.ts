@@ -267,7 +267,8 @@ export async function finish(
   journalId: string,
   first: Events,
   objective: string,
-  signal: AbortSignal,
+  /** Ends the checks and the second go early enough to seal the first commit. */
+  extra: AbortSignal,
   /** Gives the turn to the writer once more, with this added to its objective. Nothing comes back if that failed. */
   again: (note: string) => Promise<Events | undefined>,
 ) {
@@ -278,14 +279,15 @@ export async function finish(
   // The agent's program and its calls have ended, so nothing changes the workspace meanwhile.
   const check = async ({ final, isHelper, delegating, wipCommit: revision }: typeof now) =>
     final && revision && content.workspace && !isHelper && !delegating
-      ? await runNamedChecks(box, objective, { baseRevision: content.workspace.baseRevision, revision }, signal)
+      ? await runNamedChecks(box, objective, { baseRevision: content.workspace.baseRevision, revision }, extra)
       : undefined;
   let checks = await check(now);
   const note = checks && failedChecks(checks);
   if (note) {
     const second = await again(note);
     quota = second?.quota ?? quota;
-    const next = second && (await standing(host, p, request, second.end));
+    // After a limit or an error the sandbox may be gone, and the first commit counts anyway.
+    const next = second?.end.type === "turn.completed" ? await standing(host, p, request, second.end) : undefined;
     if (second && next?.final && (next.wipCommit || next.delegating)) {
       if (next.wipCommit !== now.wipCommit || next.delegating) checks = await check(next);
       ({ lastMessage } = second);

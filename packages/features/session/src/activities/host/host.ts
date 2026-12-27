@@ -27,6 +27,11 @@ import { hash, privateParent, Refusal, read, replace, requireHost } from "./priv
 import { checks } from "./probe.ts";
 import { attemptUsage, recoverUsage } from "./used.ts";
 
+/** What a turn may take when no activity limits it. */
+const TURN_MS = 2 * 60 * 60_000;
+/** Kept free at the end of a turn to seal what the writer has finished. */
+const SEAL_MS = 5 * 60_000;
+
 /** One host slot. A teardown can interrupt a running turn even while the worker is awaiting it. */
 export async function createSessionHost(options: SessionHostOptions) {
   const host = { ...options };
@@ -116,6 +121,8 @@ export async function createSessionHost(options: SessionHostOptions) {
     record: ReturnType<typeof journal>,
     usage: ReturnType<typeof attemptUsage>,
     activitySignal: AbortSignal | undefined,
+    /** When the checks of a finished commit and the writer's second go have to end. */
+    extraUntil: number,
   ) {
     const p = active;
     const end = Promise.withResolvers<void>();
@@ -173,15 +180,16 @@ export async function createSessionHost(options: SessionHostOptions) {
       // A call can outlive the program that made it, and what its output shows decides about the turn.
       await p.tools.endCalls();
       interrupted(signal);
+      const extra = AbortSignal.any([signal, AbortSignal.timeout(Math.max(1, extraUntil - Date.now()))]);
       async function again(note: string) {
         requireHost(p && text, "turn_lost");
         const objective = `${text.objective}\n\n${note}`;
         try {
           const input = { ...request, possiblySeen: true };
-          return await execute(host, p, input, { ...text, objective }, signal, usage, observe, () => {});
+          return await execute(host, p, input, { ...text, objective }, extra, usage, observe, () => {});
         } catch (error) {
           // The work is finished without it. Only what forbids any result still ends the turn.
-          if (!(error instanceof RuntimeLoss)) throw error;
+          if (!(error instanceof RuntimeLoss) && !extra.aborted) throw error;
           host.report("second_go_failed");
           return undefined;
         } finally {
@@ -193,7 +201,7 @@ export async function createSessionHost(options: SessionHostOptions) {
         result,
         sealed: files,
         final,
-      } = await finish(host, p, request, record.journalId, first, text.objective, signal, again);
+      } = await finish(host, p, request, record.journalId, first, text.objective, extra, again);
       interrupted(signal);
       if (files.summaryDigest) await keepMirror(root, record.journalId);
       await record.write(result.variant, { result, ...resumable(p) }, files);
@@ -283,19 +291,21 @@ export async function createSessionHost(options: SessionHostOptions) {
       const record = journal(root, request);
       const usage = attemptUsage(host, request, record.journalId, send);
       let activitySignal: AbortSignal | undefined;
+      let limitMs = TURN_MS;
       let heartbeat: NodeJS.Timeout | undefined;
       try {
         return await serial(() => {
           const context = asyncLocalStorage.getStore();
           if (context) {
             context.heartbeat();
+            limitMs = context.info.startToCloseTimeoutMs;
             heartbeat = setInterval(() => context.heartbeat(), 5_000);
             activitySignal = AbortSignal.any([
               context.cancellationSignal,
               AbortSignal.timeout(Math.max(1, context.info.startToCloseTimeoutMs - 15000)),
             ]);
           }
-          return runTurn(request, record, usage, activitySignal);
+          return runTurn(request, record, usage, activitySignal, Date.now() + limitMs - SEAL_MS);
         });
       } finally {
         // The journal and cleanup have their own outcome, and teardown can proceed while the send settles.
