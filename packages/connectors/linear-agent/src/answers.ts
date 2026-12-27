@@ -257,9 +257,11 @@ export const decodeTeams = entities("Team", { id: text, url: text, private: flag
 export const decodeTeamStates = entities("Team", { id: text, url: text, issueStates: whole(STATE) });
 export function decodeTeamSearch(value: unknown) {
   const team = object({ id: ticketId, key: text, name: text, url: text });
-  const { page, teams } = object({ page: PAGE, teams: array(team) })(value, "result");
-  checkPage(page, teams, "result");
-  return { page, teams };
+  // Linear puts the total beside the page here, unlike in its other lists.
+  const found = object({ totalCount: optional(count), page: PAGE, teams: array(team) })(value, "result");
+  const page = { ...found.page, totalCount: found.totalCount ?? found.page.totalCount };
+  checkPage(page, found.teams, "result");
+  return { page, teams: found.teams };
 }
 export const decodeMembers = (value: unknown) => {
   const shape = {

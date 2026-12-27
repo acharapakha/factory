@@ -100,7 +100,7 @@ test("team search reads later pages before deciding there is one exact match", a
   assert.deepEqual(await findLinearTeam("doc", agentOptions(fake)), { ok: true, organization: ORG, team });
   assert.deepEqual(
     fake.admitted.slice(1).map(({ args }) => offsetOf(args)),
-    [0, 1],
+    [undefined, 1],
   );
 });
 
@@ -194,6 +194,6 @@ test("the real gate admits only the requested ListTeams query, exactly once", as
       : [given];
   assert.deepEqual(await findLinearTeam("DOC", agentOptions(fake)), failed);
   assert.deepEqual(fake.admitted.slice(1), [
-    { tool: "ListTeams", args: { query: "DOC", limit: 50, offset: 0, select: { name: true, key: true, url: true } } },
+    { tool: "ListTeams", args: { query: "DOC", select: { name: true, key: true, url: true } } },
   ]);
 });
