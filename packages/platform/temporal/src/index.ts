@@ -37,6 +37,8 @@ export {
   type CreateWorkersConfig,
   createActivityGuardInterceptor,
   createWorkers,
+  type InjectedSinkFunction,
+  type InjectedSinks,
   type ManagedWorker,
   runWorkers,
   type WorkerCreateParams,
@@ -44,4 +46,5 @@ export {
   type WorkerFactory,
   type WorkerGroup,
   type WorkerRegistration,
+  type WorkerSinks,
 } from "./workers.ts";

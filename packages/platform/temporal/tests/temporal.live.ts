@@ -10,7 +10,7 @@ import { implementActivity, type ProjectId, validateProjectId } from "@acharapak
 import { hostQueue } from "@acharapakha/factory-contracts/temporal";
 import { Context } from "@temporalio/activity";
 import { Connection, WorkflowExecutionAlreadyStartedError } from "@temporalio/client";
-import { NativeConnection } from "@temporalio/worker";
+import { NativeConnection, Worker } from "@temporalio/worker";
 import {
   buildRoute,
   bundleWorkflows,
@@ -18,11 +18,13 @@ import {
   createWorkers,
   DEPLOYMENT_NAME,
   ensureProjectNamespace,
+  type InjectedSinks,
   outboxSink,
   runWorkers,
   type WorkerRegistration,
 } from "../src/index.ts";
 import { intake } from "./relay-fixture.ts";
+import type { ObservationSinks } from "./sink-workflows.ts";
 
 const address = process.env.TEMPORAL_ADDRESS ?? "127.0.0.1:7233";
 const WAIT_MS = 30_000;
@@ -41,6 +43,7 @@ async function within<T>(what: string, work: Promise<T>): Promise<T> {
 }
 
 const workflowBundle = await bundleWorkflows(fileURLToPath(new URL("./live-workflows.ts", import.meta.url)));
+const sinkWorkflowBundle = await bundleWorkflows(fileURLToPath(new URL("./sink-workflows.ts", import.meta.url)));
 const unused = implementActivity("pipeline.recordTransition.v1", async () => {
   throw new Error("not called");
 });
@@ -250,4 +253,117 @@ test("a lost intake acknowledgement survives a client restart and neither start 
     execution: { workflowId: route.workflowId },
   });
   assert.equal(history?.events?.filter((e) => e.workflowExecutionSignaledEventAttributes).length, 1);
+});
+
+// Why: an open workflow started before sinks existed must replay on a control worker with sinks and emit only new live observations.
+test("an already-running workflow replays on a control worker with sinks and emits live observations", {
+  timeout: 120_000,
+}, async (t) => {
+  const projectId = randomUUID() as ProjectId;
+  const hostId = `host-${randomUUID().slice(0, 8)}`;
+  const client = await within("connect", Connection.connect({ address }));
+  t.after(async () => {
+    await within("close client", client.close());
+  });
+  await within("namespace", ensureProjectNamespace(client, projectId));
+
+  const startWorkers = async (registrations: readonly WorkerRegistration[]) => {
+    const connection = await within("connect worker", NativeConnection.connect({ address }));
+    const group = await within("create workers", createWorkers({ connection, registrations }));
+    const running = group.run();
+    running.catch(() => {});
+    return {
+      async stop() {
+        try {
+          group.shutdown();
+          await within("stop workers", running);
+        } finally {
+          await within("close worker connection", connection.close());
+        }
+      },
+    };
+  };
+
+  let active = await startWorkers([{ role: "control", projectId, workflowBundle, activities: [unused] }]);
+  t.after(async () => {
+    await active.stop();
+  });
+
+  const projectClient = clientFor(client, projectId);
+  const route = buildRoute({ kind: "run", projectId, runId: "r1" });
+  const request = {
+    projectId,
+    runId: "r1",
+    assignmentId: "t1",
+    fence: { runId: "r1", attemptId: "a1", generation: 1 },
+    sessionId: "x1",
+  };
+  await within(
+    "start",
+    projectClient.start(route, "session.RunWorkflow.v1", {
+      projectId,
+      runId: "r1",
+      stageRuntime: { projectId },
+      queue: hostQueue(hostId),
+      request,
+    }),
+  );
+
+  const deadline = Date.now() + WAIT_MS;
+  for (;;) {
+    const { history } = await within(
+      "history",
+      client.workflowService.getWorkflowExecutionHistory({
+        namespace: projectClient.namespace,
+        execution: { workflowId: route.workflowId },
+      }),
+    );
+    if (history?.events?.some((event) => event.activityTaskScheduledEventAttributes)) break;
+    if (Date.now() > deadline) throw new Error("activity was not scheduled");
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+
+  await active.stop();
+  const seen: { namespace: string; workflowId: string; workflowType: string; step: string }[] = [];
+  const sinks: InjectedSinks<ObservationSinks> = {
+    observations: {
+      record: {
+        fn(info, step) {
+          seen.push({
+            namespace: info.namespace,
+            workflowId: info.workflowId,
+            workflowType: info.workflowType,
+            step,
+          });
+        },
+      },
+    },
+  };
+  const teardown = implementActivity("session.teardown.v1", async ({ sessionId }) => ({
+    sessionId,
+    disposition: "removed",
+  }));
+  active = await startWorkers([
+    { role: "control", projectId, workflowBundle: sinkWorkflowBundle, activities: [unused], sinks },
+    { role: "host", projectId, hostId, activities: [teardown] },
+  ]);
+
+  assert.deepEqual(await within("result", projectClient.result(route)), { sessionId: "x1", disposition: "removed" });
+  assert.deepEqual(seen, [
+    {
+      namespace: projectClient.namespace,
+      workflowId: route.workflowId,
+      workflowType: "session.RunWorkflow.v1",
+      step: "after",
+    },
+  ]);
+
+  const { history } = await within(
+    "completed history",
+    client.workflowService.getWorkflowExecutionHistory({
+      namespace: projectClient.namespace,
+      execution: { workflowId: route.workflowId },
+    }),
+  );
+  await within("replay", Worker.runReplayHistory({ workflowBundle: sinkWorkflowBundle }, history, route.workflowId));
 });

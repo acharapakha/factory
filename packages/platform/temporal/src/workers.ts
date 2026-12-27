@@ -16,6 +16,8 @@ import {
   type ActivityExecuteInput,
   type ActivityInboundCallsInterceptor,
   bundleWorkflowCode,
+  type InjectedSinkFunction,
+  type InjectedSinks,
   NativeConnection,
   type Next,
   Worker,
@@ -122,17 +124,22 @@ interface RegisteredActivities {
   readonly calls?: readonly ActivityName[];
 }
 
+export type { InjectedSinkFunction, InjectedSinks };
+export type WorkerSinks = NonNullable<WorkerOptions["sinks"]>;
+
 export type WorkerRegistration =
   | (RegisteredActivities & {
       readonly role: "control";
       readonly projectId: ProjectId;
       readonly workflowBundle: WorkflowBundleOption;
       readonly buildId?: string;
+      readonly sinks?: WorkerSinks | undefined;
     })
   | (RegisteredActivities & {
       readonly role: "host";
       readonly projectId: ProjectId;
       readonly hostId: string;
+      readonly sinks?: never;
     });
 
 export interface ManagedWorker {
@@ -148,6 +155,7 @@ export interface WorkerCreateParams {
   readonly activities: Readonly<Record<string, (...args: never[]) => unknown>>;
   readonly buildId?: string | undefined;
   readonly interceptors: WorkerOptions["interceptors"];
+  readonly sinks?: WorkerSinks | undefined;
 }
 
 export type WorkerFactory = (params: WorkerCreateParams) => Promise<ManagedWorker>;
@@ -160,6 +168,7 @@ const defaultWorkerFactory: WorkerFactory = async (params) => {
     ...(params.workflowBundle !== undefined ? { workflowBundle: params.workflowBundle } : {}),
     activities: params.activities,
     ...(params.interceptors !== undefined ? { interceptors: params.interceptors } : {}),
+    ...(params.sinks !== undefined ? { sinks: params.sinks } : {}),
     ...(params.buildId !== undefined
       ? {
           workerDeploymentOptions: {
@@ -201,6 +210,9 @@ function planWorker(reg: WorkerRegistration): WorkerDescriptor & Omit<WorkerCrea
   const { role, projectId } = reg;
   const namespace = projectNamespace(projectId);
   const taskQueue = role === "control" ? CONTROL_QUEUE : hostQueue(assertSegment("hostId", reg.hostId));
+  if (role !== "control" && reg.sinks !== undefined) {
+    throw new RouteMismatchError(`host worker on queue "${taskQueue}" cannot register workflow sinks`);
+  }
   const registered = new Set<string>(reg.activities.map(({ name }) => name));
   const missing = (reg.calls ?? []).filter((name) => !registered.has(name));
   if (missing.length > 0) {
@@ -224,7 +236,13 @@ function planWorker(reg: WorkerRegistration): WorkerDescriptor & Omit<WorkerCrea
     taskQueue,
     activities: registerActivities(reg.activities) as unknown as WorkerCreateParams["activities"],
     interceptors: { activity: [() => ({ inbound: createActivityGuardInterceptor(binding) })] },
-    ...(role === "control" ? { workflowBundle: reg.workflowBundle, buildId: reg.buildId } : {}),
+    ...(role === "control"
+      ? {
+          workflowBundle: reg.workflowBundle,
+          buildId: reg.buildId,
+          ...(reg.sinks !== undefined ? { sinks: reg.sinks } : {}),
+        }
+      : {}),
   };
 }
 
@@ -286,8 +304,8 @@ function groupOf(workers: readonly ManagedWorker[], descriptors: readonly Worker
 
 /**
  * Creates verified Temporal workers for control (`control`) and host (`run.<hostId>`) queues.
- * Refuses `shared` namespace mode, duplicate queues, activities of the other role, empty registrations and missing
- * activities that `calls` names.
+ * Refuses `shared` namespace mode, duplicate queues, activities of the other role, workflow sinks on host workers,
+ * empty registrations and missing activities that `calls` names.
  * When one worker fails, the group stops the others and `run` rejects with the first error, after `STOP_WITHIN_MS` at the
  * latest. A worker may still run then, so the caller ends the process. A normal stop has no limit.
  */
