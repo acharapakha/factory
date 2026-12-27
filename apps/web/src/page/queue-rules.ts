@@ -136,7 +136,7 @@ export function queueOf({ tickets, complete, backlog }: List, source: string, cu
   return {
     current,
     complete,
-    empty: complete && tickets.length === 0,
+    empty: complete && cards.length === 0 && startedIssues.length === 0,
     countSuffix: complete ? "" : "+",
     backlogText: backlog.complete ? String(backlog.count || "none") : `${backlog.count} or more`,
     ready: cards.filter(({ state }) => state === "ready" || state === "was_ready"),

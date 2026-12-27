@@ -452,6 +452,23 @@ func refusalInvalidatesBothScreens(_ refused: String) async throws {
   #expect(board.state.isFresh && queue.state.isFresh)
 }
 
+/// Closing the last window that reads tickets must not leave the work screen waiting for a retry forever.
+@MainActor @Test func boardRecoversAfterRefusedQueueCloses() async throws {
+  var world = try World()
+  world.others["\(project)/tickets"] = .init(
+    status: 403, type: "application/problem+json", body: Data(#"{"code":"access_denied"}"#.utf8))
+  let (server, source) = try await world.serve()
+  defer { server.stop() }
+  let board = ScreenController.board(source)
+  var queue: ScreenController? = ScreenController.queue(source)
+  await queue?.refresh()
+  #expect(board.state == .failed(.gone))
+  queue = nil
+  #expect(board.state == .failed(.gone))
+  await board.refresh()
+  #expect(board.state.isFresh)
+}
+
 /// A server with a new ticket state must never offer a start for it.
 @Test func unknownTicketStateIsRejected() async throws {
   let body = Data("""

@@ -30,6 +30,7 @@ export interface QueueState {
   readonly refreshFrom?: string | undefined;
   /** The board's own server, or the factory behind it, gave no answer to the last question. */
   readonly failed: boolean;
+  readonly loginRefused?: boolean;
   /** Somebody pressed the button, and its answer is on its way. */
   readonly refreshing: boolean;
 }
@@ -140,7 +141,11 @@ export function createBoardController(source: FactorySource, clock: Clock = real
 
   function notify() {
     snapshot = {
-      connection,
+      // Each read can renew only its own answer.
+      connection:
+        queueState.loginRefused && connection.state === "shown"
+          ? { ...connection, problem: "login_refused" }
+          : connection,
       now,
       itemId,
       approvals: approvalsMap,
@@ -275,7 +280,12 @@ export function createBoardController(source: FactorySource, clock: Clock = real
             failed: false,
             refreshing: false,
           }
-        : { ...queueState, failed: true, refreshing: false };
+        : {
+            ...queueState,
+            failed: true,
+            loginRefused: queueState.loginRefused || result.problem === "login_refused",
+            refreshing: false,
+          };
       if (queuePending && visible) {
         queuePending = false;
         pollQueue(false);

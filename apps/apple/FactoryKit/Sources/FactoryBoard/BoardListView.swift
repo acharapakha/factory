@@ -80,6 +80,10 @@ public struct BoardListView: View {
           if !card.summary.isEmpty {
             Text(card.summary).factoryFont(.detail).foregroundStyle(theme.textSecondary).fixedSize(horizontal: false, vertical: true)
           }
+          if let note = card.ticketNote {
+            Text(note).factoryFont(.detailStrong).foregroundStyle(theme.textStrong)
+            if let priority = card.priorityText { Text(priority).factoryFont(.caption).foregroundStyle(theme.textMuted) }
+          }
           if let circle = card.circleSentence {
             Text(circle).factoryFont(.detail).foregroundStyle(theme.text(.attention)).fixedSize(horizontal: false, vertical: true)
           }
@@ -104,7 +108,7 @@ public struct BoardListView: View {
       .accessibilityFocused($accessibleSelection, equals: card.id)
 
       if let url = card.url {
-        Link("Open \(card.id.rawValue) in \(projection.trackerName)", destination: url)
+        Link(card.linkLabel(in: projection.trackerName), destination: url)
           .factoryFont(.captionStrong).foregroundStyle(theme.link).padding(.leading, FactorySpacing.sm)
       }
     }
@@ -115,7 +119,7 @@ public struct BoardListView: View {
       Text(verbatim: card.id.rawValue).factoryFont(.codeSmall).foregroundStyle(theme.textSecondary)
       FactoryStateChip(card.stateWord, tone: card.tone)
       if horizontal { Spacer(minLength: 0) }
-      if let priority = card.priorityText { Text(priority).factoryFont(.caption).foregroundStyle(theme.textMuted) }
+      if card.ticketNote == nil, let priority = card.priorityText { Text(priority).factoryFont(.caption).foregroundStyle(theme.textMuted) }
     }
     .fixedSize(horizontal: horizontal, vertical: !horizontal)
   }

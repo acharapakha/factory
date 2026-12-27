@@ -38,6 +38,7 @@ public enum BoardCardKind: Hashable, Sendable {
 public struct BoardCard: Identifiable, Hashable, Sendable {
   public let id: TicketKey
   public let title, stateWord, summary: String
+  public let ticketNote: String?
   public let priority: Open<TicketQueue.Ticket.Priority>?
   public let createdAt: Date?
   public let url: URL?
@@ -52,21 +53,26 @@ public struct BoardCard: Identifiable, Hashable, Sendable {
     id: TicketKey, title: String, priority: Open<TicketQueue.Ticket.Priority>? = nil, createdAt: Date? = nil,
     url: URL? = nil, column: BoardColumn, kind: BoardCardKind, stateWord: String, tone: FactoryTone,
     summary: String, blockers: [BoardBlocker] = [], circle: [TicketKey] = [], doneDependencies: Int = 0,
-    holdsUp: [TicketKey] = []
+    holdsUp: [TicketKey] = [], ticketNote: String? = nil
   ) {
     self.id = id; self.title = title; self.priority = priority; self.createdAt = createdAt; self.url = url
     self.column = column; self.kind = kind; self.stateWord = stateWord; self.tone = tone; self.summary = summary
+    self.ticketNote = ticketNote
     self.blockers = blockers; self.circle = circle; self.doneDependencies = doneDependencies; self.holdsUp = holdsUp
   }
 
+  func linkLabel(in tracker: String) -> String {
+    ticketNote == nil ? "Open \(id.rawValue) in \(tracker)" : "Open the ticket with this key in \(tracker) (\(id.rawValue))"
+  }
   public var priorityText: String? { priority.map { $0 == .known(.none) ? "No priority" : "Priority: \($0.word)" } }
   public var circleSentence: String? {
     circle.isEmpty ? nil : "These tickets wait for each other: \(circle.map(\.rawValue).joined(separator: ", ")). Somebody has to remove one link."
   }
   public var accessibilityDescription: String {
     var parts = ["\(id.rawValue), \(title)", stateWord]
-    if let priorityText { parts.append(priorityText) }
     if !summary.isEmpty { parts.append(summary) }
+    if let ticketNote { parts.append(ticketNote) }
+    if let priorityText { parts.append(priorityText) }
     if let circleSentence { parts.append(circleSentence) }
     if !blockers.isEmpty { parts.append("Waits for: \(blockers.map { "\($0.key.rawValue), \($0.says)" }.joined(separator: "; "))") }
     if doneDependencies > 0 { parts.append("\(doneDependencies) more \(doneDependencies == 1 ? "is" : "are") done") }
@@ -232,34 +238,36 @@ public struct BoardProjection: Equatable, Sendable {
 
     var needsYouWork: [(rank: Int, seq: Int, card: BoardCard)] = []
     var inProgressWork = [BoardCard]()
-    var matched = Set<TicketKey>()
     let endedIDs = Set((board?.ended ?? []).map(\.id))
     let work = (board?.items ?? []).filter { !endedIDs.contains($0.id) }
     let byKey = Dictionary(grouping: work, by: \.ticket)
     for (seq, item) in work.enumerated() {
       let status = item.status(in: boardState)
-      // A renamed ticket's old key can already belong to another started ticket.
-      let unique = byKey[item.ticket]?.count == 1
+      // The key locates tracker facts on the board. Even identical titles cannot prove identity.
       let index = indexByKey[item.ticket]
-      let idx = index.flatMap { unique && tickets[$0].isStarted && tickets[$0].title == item.title ? $0 : nil }
-      if idx != nil { matched.insert(item.ticket) }
-      let separate = !unique || (index != nil && idx == nil)
+      let first = byKey[item.ticket]?.first?.id == item.id
+      let idx = index.flatMap { first && tickets[$0].isStarted ? $0 : nil }
+      let separate = !first || (index != nil && idx == nil)
       let cardID = separate ? TicketKey("\(item.ticket) (\(item.id))") : item.ticket
       let (qt, deps) = (idx.map { tickets[$0] }, idx.map { ticketDeps[$0] })
       let hasApprovals = !item.approvals.isEmpty
-      let look = deps?.needsLook == true
+      let ticketNote = qt.map { ticket in
+        if let title = item.title, title != ticket.title { return "The ticket with this key has a different title." }
+        if deps?.needsLook == true { return "The ticket with this key needs attention." }
+        return "The ticket with this key is in progress."
+      }
       let needsPerson = hasApprovals || [.stuck, .needsYou, .unknown].contains(status.attention)
       let tone: FactoryTone = status.attention == .stuck ? .danger
         : ((hasApprovals || status.attention == .needsYou) ? .attention
           : (status.attention == .working ? .active : (status.attention == .waiting ? .info : .neutral)))
       let card = BoardCard(
-        id: cardID, title: item.title ?? qt?.title ?? "Untitled", priority: qt?.priority,
-        createdAt: qt?.createdAt ?? item.startedAt, url: validatedURL(qt?.url, source: effectiveSource),
+        id: cardID, title: item.title ?? "Untitled", priority: qt?.priority,
+        createdAt: item.startedAt, url: validatedURL(qt?.url, source: effectiveSource),
         column: needsPerson ? .needsYou : .inProgress,
         kind: .work(itemID: item.id, attention: status.attention, next: status.next),
-        stateWord: look ? BoardQueueState.look.word : status.attention.word, tone: look ? .attention : tone, summary: status.now,
+        stateWord: status.attention.word, tone: tone, summary: status.now,
         blockers: deps?.blockers ?? [], circle: deps?.circle ?? [], doneDependencies: deps?.done ?? 0,
-        holdsUp: idx == nil ? [] : holdsUpByKey[cardID] ?? []
+        holdsUp: idx == nil ? [] : holdsUpByKey[cardID] ?? [], ticketNote: ticketNote
       )
       if needsPerson {
         let rank = status.attention == .stuck ? 0 : (status.attention == .needsYou ? 2 : 3)
@@ -282,7 +290,7 @@ public struct BoardProjection: Equatable, Sendable {
     }
     columns[BoardColumn.needsYou.rawValue] = needsYouWork.sorted { ($0.rank, $0.seq) < ($1.rank, $1.seq) }.map(\.card)
     columns[BoardColumn.inProgress.rawValue] = inProgressWork + started.compactMap { i, t in
-      guard !matched.contains(t.key) else { return nil }
+      guard byKey[t.key] == nil else { return nil }
       let deps = ticketDeps[i]
       return BoardCard(
         id: t.key, title: t.title, priority: t.priority, createdAt: t.createdAt,

@@ -445,6 +445,48 @@ test("a fresh board cannot renew the queue after two minutes out of sight", asyn
   assert.equal(page()?.ready[0]?.state, "ready");
 });
 
+test("a late board answer cannot clear a refused queue login", async (t) => {
+  const held = Promise.withResolvers<ReadResult<"board">>();
+  const board = sampleBoard();
+  const queue = sampleQueue();
+  let hold = false;
+  const source = scenarioSource({
+    initial: { board, queue },
+    intercept: async ({ kind }) => (hold && kind === "board" ? held.promise : undefined),
+  });
+  const controller = createBoardController(source, fakeClock());
+  t.after(() => controller.stop());
+  controller.start();
+  await flush();
+  hold = true;
+  source.update({ queue: { ok: false, problem: "login_refused" } });
+  await flush();
+  function checkRefusal() {
+    const snapshot = controller.getSnapshot();
+    assert.deepEqual(snapshot.connection, { state: "shown", board, problem: "login_refused" });
+    assert.equal(snapshot.queue.queue, queue);
+    assert.equal(snapshot.queue.failed, true);
+  }
+  checkRefusal();
+  held.resolve({ ok: true, value: board, at: board.asOf });
+  await flush();
+  checkRefusal();
+  source.update({ queue }, "queue");
+  await flush();
+  assert.deepEqual(controller.getSnapshot().connection, { state: "shown", board });
+  assert.equal(controller.getSnapshot().queue.failed, false);
+});
+
+test("a complete list with only healthy started tickets has no tickets left to do", () => {
+  const { answer } = sampleQueue();
+  assert.ok(answer);
+  const tickets = answer.list.tickets.map((ticket) => ({ ...ticket, state: "started" as const }));
+  const view = queueOf({ ...answer.list, tickets }, "linear", true);
+  assert.equal(view.empty, true);
+  assert.equal(view.inProgress, 2);
+  assert.equal(queueOf({ ...answer.list, tickets, complete: false }, "linear", true).empty, false);
+});
+
 test("started tickets with unresolved dependencies need attention and cannot be started again", () => {
   const { answer } = sampleQueue();
   assert.ok(answer);

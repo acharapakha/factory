@@ -3,7 +3,7 @@ import Observation
 
 /// Losing access on either read invalidates both, including questions still in flight.
 @MainActor @Observable public final class BoardReads {
-  // A new answer from the other endpoint cannot lift a refusal.
+  // A live screen must renew its own refused read.
   fileprivate var refused: [ObjectIdentifier: SourceProblem] = [:]
   fileprivate var problem: SourceProblem? {
     refused.values.contains(.signedOut) ? .signedOut : refused.values.first
@@ -11,6 +11,13 @@ import Observation
   fileprivate let boards = NSHashTable<ScreenController<Board>>.weakObjects()
   fileprivate let queues = NSHashTable<ScreenController<TicketQueue>>.weakObjects()
   public nonisolated init() {}
+
+  fileprivate func answered(_ read: ObjectIdentifier) {
+    guard !refused.isEmpty else { return }
+    refused.removeValue(forKey: read)
+    if boards.allObjects.isEmpty { refused.removeValue(forKey: ObjectIdentifier(Board.self)) }
+    if queues.allObjects.isEmpty { refused.removeValue(forKey: ObjectIdentifier(TicketQueue.self)) }
+  }
 
   fileprivate func refuse(_ read: ObjectIdentifier, _ problem: SourceProblem) {
     refused[read] = problem
@@ -78,7 +85,7 @@ public final class ScreenController<Value: Sendable> {
         let value = try await read()
         guard !Task.isCancelled else { return }
         answer.apply(.answered(value, at: at))
-        boardReads?.refused.removeValue(forKey: ObjectIdentifier(Value.self))
+        boardReads?.answered(ObjectIdentifier(Value.self))
         // An answer can take so long that it is old when it comes.
         look()
       } catch {

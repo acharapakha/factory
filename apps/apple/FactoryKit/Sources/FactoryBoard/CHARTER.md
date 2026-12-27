@@ -16,6 +16,8 @@ A host app runs `ScreenController.board(source)` and `ScreenController.queue(sou
 - **iPhone**: Drive `boardModel.update(board: board.state, queue: queue.state, now: now)` in `.task(id: BoardModel.key(board: board.state, queue: queue.state, now: now))` (and `boardModel.clearOnAccessRefusal` on state changes) and mount `BoardListView(projection: boardModel.projection, selection: $boardModel.selection)`.
 - **Navigation and sign-out**: Read `boardModel.selectedCard?.kind` (`.work`, `.approval`, `.trackerInProgress`, `.queue`) for detail navigation. Either `.signedOut` or `.gone` clears `projection`, `scene`, `walkTrail`, and `selection` at once.
 
+In each app, check scrolling and VoiceOver focus by hand or with a UI test. At an accessibility text size, open the list with a selected card far enough down to be offscreen. Verify that the list scrolls to the card and VoiceOver focuses it without further input.
+
 ## Interface
 
 - `BoardProjection.make(board:queue:source:now:)` — single project projection producing phase, clock-derived notices, five columns, column-derived counts, backlog summary, and visible edges.

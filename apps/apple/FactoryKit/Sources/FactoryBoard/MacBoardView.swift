@@ -116,16 +116,24 @@ public struct MacBoardView: View {
           Spacer(minLength: 4)
           Text(card.stateWord).factoryFont(.captionStrong).foregroundStyle(theme.text(card.tone)).lineLimit(1)
         }
-        Text(verbatim: card.title).factoryFont(.detailStrong).foregroundStyle(theme.textStrong).lineLimit(2)
-        Spacer(minLength: 0)
-        if let footer = cardFooter(card) {
-          Text(verbatim: footer).factoryFont(.caption)
-            .foregroundStyle(card.circle.isEmpty ? theme.textSecondary : theme.text(.attention)).lineLimit(1)
+        VStack(alignment: .leading, spacing: card.ticketNote == nil ? FactorySpacing.xs : 0) {
+          Text(verbatim: card.title).factoryFont(.detailStrong).foregroundStyle(theme.textStrong).lineLimit(card.ticketNote == nil ? 2 : 1)
+          if let note = card.ticketNote {
+            Text(note).factoryFont(.caption).foregroundStyle(theme.textSecondary).lineLimit(2)
+          }
+          Spacer(minLength: 0)
+          if let footer = cardFooter(card) {
+            Text(verbatim: footer).factoryFont(.caption)
+              .foregroundStyle(card.circle.isEmpty ? theme.textSecondary : theme.text(.attention)).lineLimit(1)
+          }
         }
       }
       .frame(width: geometry.columnWidth, height: geometry.cardHeight)
     }
     .buttonStyle(.plain)
+    .contextMenu {
+      if let url = card.url { Link(card.linkLabel(in: model.projection.trackerName), destination: url) }
+    }
     .accessibilityElement(children: .ignore)
     .accessibilityLabel(card.accessibilityDescription)
     .accessibilityAddTraits(isSelected ? .isSelected : [])
@@ -135,7 +143,7 @@ public struct MacBoardView: View {
     if !card.circle.isEmpty { return "Circle: \(card.circle.map(\.rawValue).joined(separator: ", "))" }
     if !card.blockers.isEmpty { return "Waits for \(card.blockers.map(\.key.rawValue).joined(separator: ", "))" }
     if !card.holdsUp.isEmpty { return "Holds up \(card.holdsUp.count)" }
-    return card.summary.isEmpty ? nil : card.summary
+    return card.ticketNote != nil || card.summary.isEmpty ? nil : card.summary
   }
 
   private func walk(_ direction: BoardWalkDirection, proxy: ScrollViewProxy) -> KeyPress.Result {

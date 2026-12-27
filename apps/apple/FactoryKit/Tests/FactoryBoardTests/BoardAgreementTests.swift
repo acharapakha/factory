@@ -81,13 +81,13 @@ struct BoardAgreementTests {
       #expect(projection.inProgressCount == shared.expected.inProgress, "\(shared.name): inProgress")
       for ticket in shared.tickets where ticket.state == .known(.started) {
         let card = try #require(projection.cardsByID[TicketKey(ticket.key)])
-        if let record = records.first(where: { $0.ticket.rawValue == ticket.key && $0.title == ticket.title }) {
+        if let record = records.first(where: { $0.ticket.rawValue == ticket.key }) {
           guard case .work(let id, _, _) = card.kind else { Issue.record("Missing work for \(ticket.key)"); continue }
-          #expect(id == record.id)
+          #expect(id == record.id && card.title == (record.title ?? "Untitled"))
         } else {
-          #expect(card.kind == .trackerInProgress)
+          #expect(card.kind == .trackerInProgress && card.title == ticket.title)
         }
-        #expect(card.url?.absoluteString == ticket.url && card.title == ticket.title)
+        #expect(card.url?.absoluteString == ticket.url)
       }
       for record in records where record.facts.state == .known(.running) {
         let work = try #require(projection.cardsByID.values.first {
@@ -184,9 +184,9 @@ struct BoardAgreementTests {
     #expect(BoardWalker.step(.ahead, from: "TK-1", in: scene, trail: [])?.target == "TK-2")
   }
 
-  /// A started replacement must not lend its link or dependency lines to the original work.
-  @Test(arguments: ["Original", nil] as [String?])
-  func startedReplacementKeepsItsOwnIdentity(_ title: String?) throws {
+  /// Neither equal nor different titles prove that work belongs to the ticket now using its key.
+  @Test(arguments: ["Replacement", "Original", nil] as [String?])
+  func startedTicketIsDescribedByKey(_ title: String?) throws {
     let now = Self.refNow
     let rec = ItemRecord(id: "item-1", ticket: "OLD-1", title: title, startedAt: now, facts: ItemFacts(state: .known(.running)))
     let link = URL(string: "https://linear.app/example/issue/OLD-1")
@@ -197,9 +197,13 @@ struct BoardAgreementTests {
             isReady: false, dependsOn: [.init(key: "NEW-1", state: .known(.open))]),
     ])
     let p = BoardProjection.make(board: .fresh(Self.board(records: [rec]), readAt: now), queue: .fresh(q, readAt: now), now: now)
-    let work = try #require(p.cardsByID.values.first { if case .work = $0.kind { true } else { false } })
-    #expect(work.url == nil && work.blockers.isEmpty && work.holdsUp.isEmpty)
-    #expect(p.cardsByID["OLD-1"]?.kind == .trackerInProgress && p.cardsByID["OLD-1"]?.url == link)
+    let work = try #require(p.cardsByID["OLD-1"])
+    guard case .work(let id, _, _) = work.kind else { Issue.record("Expected work at the shared key"); return }
+    #expect(id == rec.id && work.title == (title ?? "Untitled"))
+    #expect(p.cardsByID.count == 2 && p.readyCount == 0 && p.phase == .content)
+    #expect(work.url == link && work.blockers.map(\.key) == ["NEW-1"])
+    #expect(work.accessibilityDescription.contains("The ticket with this key"))
+    #expect(work.accessibilityDescription.contains("different title") == (title == "Original"))
     #expect(p.edges == [BoardEdge(from: "NEW-1", to: "OLD-1", isTrouble: false)])
   }
 
@@ -231,9 +235,13 @@ struct BoardAgreementTests {
       .init(key: "TK-3", title: "Three", url: nil, isStarted: true, priority: .known(.high), createdAt: now,
             isReady: false, dependsOn: [.init(key: "TK-4", state: .known(state))]),
     ])
-    let p = BoardProjection.make(board: .fresh(Self.board(records: [rec]), readAt: now), queue: .fresh(q, readAt: now), now: now)
+    let board = Self.board(records: [rec])
+    let p = BoardProjection.make(board: .fresh(board, readAt: now), queue: .fresh(q, readAt: now), now: now)
     #expect(p.phase == .content && p.readyCount == 0 && p.inProgressCount == 3)
-    #expect(p.cardsByID.count == 3 && p.cardsByID.values.allSatisfy { $0.stateWord == "Somebody should look" })
+    #expect(p.cardsByID.count == 3 && p.cardsByID["TK-1"]?.stateWord == board.items.first?.status.attention.word)
+    #expect(p.cardsByID["TK-1"]?.ticketNote == "The ticket with this key needs attention.")
+    #expect(p.cardsByID["TK-1"]?.accessibilityDescription.contains("These tickets wait for each other") == true)
+    #expect(p.cardsByID["TK-2"]?.stateWord == "Somebody should look" && p.cardsByID["TK-3"]?.stateWord == "Somebody should look")
   }
 
   /// Why: advancing the clock past 60s on unchanged .fresh states must degrade readiness, item promises, and notices.
