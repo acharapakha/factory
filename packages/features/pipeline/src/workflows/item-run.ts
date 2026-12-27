@@ -599,7 +599,9 @@ export class ItemRun {
     if (runs[runId] === undefined) return;
     if (kind === "cancel" && this.#helper?.runId === runId) {
       if ("commandKey" in cause) this.#helper.stop ??= "cancelled";
-      else this.#helper.stop ??= cause.causeRef === "helper_time_over" ? "time_up" : "failed";
+      else
+        this.#helper.stop ??=
+          cause.causeRef === "helper_time_over" || cause.causeRef === "stage_time_over" ? "time_up" : "failed";
     }
     const command: RunCommandSignal = { projectId, kind, ...cause };
     await this.#signal(() => signalExternal("session.runCommand.v1", `run/${runId}`, command));

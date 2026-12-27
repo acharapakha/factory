@@ -34,6 +34,7 @@ interface Request {
   head: Head;
   plan: C.DelegateInput;
   completed: boolean;
+  replaced: boolean;
 }
 
 export const published = declare<[string], Request>(
@@ -41,6 +42,10 @@ export const published = declare<[string], Request>(
   `select r.run_id,r.item_id,r.traversal_id,s.request,t.checkpoint->'delegationHead' as head,
     t.checkpoint->'disposition'->'labels' as labels,f.run_state->>'tag' as phase,
     a.assembly->>'profileId' as profile_id,
+    exists(select from public.stage_runtime_pins p
+      where (p.project_id,p.item_id,p.traversal_id)=(r.project_id,r.item_id,r.traversal_id)
+      and (p.runtime->'selectionRevision',p.runtime->'runtimeManifestRef') <>
+          (ar.request->'selectionRevision',ar.request->'runtimeManifestRef')) as replaced,
     public.published_delegation(s.assignment_id,s.logical_turn_seq,s.publication_slot) as plan
    from public.runs r join public.run_fences f using(project_id,run_id)
    join public.turns t using(project_id,run_id,assignment_id)
@@ -58,6 +63,7 @@ export const published = declare<[string], Request>(
     head,
     labels,
     phase,
+    replaced,
     plan,
   }) => {
     if (
@@ -81,6 +87,7 @@ export const published = declare<[string], Request>(
       labels,
       plan,
       completed: phase === "completed",
+      replaced: replaced === true,
     };
   },
 );

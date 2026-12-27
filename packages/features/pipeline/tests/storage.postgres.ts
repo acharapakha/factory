@@ -489,8 +489,7 @@ test("a stage passes only when the last run of each assignment ended with a stor
   assert.equal((await ask()).variant, "passed");
 });
 
-// A planner's single commit could pass by itself. After a report-only helper, the old rule rejected the whole pass.
-test("only the chosen result passes a split implementation and only with a review stage", async (t) => {
+async function split(t: TestContext) {
   const { entry } = shippedType("ticket-with-review");
   const project = await setup(t, {
     workTypes: [entry, shippedType("ticket-first").entry],
@@ -509,7 +508,11 @@ test("only the chosen result passes a split implementation and only with a revie
       JSON.stringify([stage]),
     ]);
   const ask = (requestId: string) => assess({ ...stage, itemId, projectId, requestId });
-  const complete = async ({ logicalTurn, fence, runId, content }: typeof planner, headRevision?: string) => {
+  const complete = async (
+    { logicalTurn, fence, runId, content }: typeof planner,
+    headRevision?: string,
+    delegate = false,
+  ) => {
     const input = { logicalTurn, fence };
     const batchId = `batch-${runId}`;
     const journalId = `journal-${digest(runId).slice(7)}`;
@@ -536,10 +539,9 @@ test("only the chosen result passes a split implementation and only with a revie
         { objective: "Read the docs", paths: ["docs"] },
       ],
     };
-    const stagedRequests =
-      runId === planner.runId
-        ? [(await stageDelegation(context, input, { plan, admissionRef: "yes" }, testChannelRules)).requestIdentity]
-        : [];
+    const stagedRequests = delegate
+      ? [(await stageDelegation(context, input, { plan, admissionRef: "yes" }, testChannelRules)).requestIdentity]
+      : [];
     await commitTurn(
       context,
       aTurnCommit({
@@ -588,7 +590,66 @@ test("only the chosen result passes a split implementation and only with a revie
     );
     return journalId;
   };
-  await complete(planner, "b".repeat(40));
+  return { project, entry, scope, planner, itemId, stage, visit, ask, complete };
+}
+
+// Revocation can win the race with a completed writer's result, leaving its plan posted without a decision.
+for (const delegates of [false, true])
+  test(`a replacement writer finishes ${delegates ? "with" : "without"} its own delegation`, async (t) => {
+    const { project, entry, scope, planner, itemId, stage, visit, ask, complete } = await split(t);
+    const { asOwner, context, projectId } = project;
+    await complete(planner, undefined, true);
+    // Today's release store refuses replacement. Model the new pin on the same traversal.
+    await asOwner(
+      "update public.assembly_results set request=jsonb_set(request,'{selectionRevision}','0') where run_id=$1",
+      [planner.runId],
+    );
+    await asOwner("insert into public.runtime_releases values ($1,'r','m','{}','proof',now())", [projectId]);
+    await asOwner("insert into public.item_manifests values ($1,$2,'manifest','a',sha256('a'),'r','{}')", [
+      projectId,
+      itemId,
+    ]);
+    await asOwner("insert into public.stage_runtime_pins values ($1,$2,$3,'pin',$4,now())", [
+      projectId,
+      itemId,
+      stage.traversalId,
+      JSON.stringify({ selectionRevision: 1, runtimeManifestRef: "runtime" }),
+    ]);
+    const successor = (name: string) => startRun(project, name, { ...scope, assignment: "planner" });
+    const writer = await successor("replacement");
+    await complete(writer, "b".repeat(40), delegates);
+    await visit(entry.definition.typeId);
+    if (delegates) {
+      assert.equal((await ask("pending")).variant, "finding");
+      const request = await readTogether(context, (read) => read.delegation(writer.runId));
+      assert.ok(request);
+      await recordDelegationDecision(context, request, { reason: "disabled" });
+      const alone = await successor("solo");
+      await complete(alone, "c".repeat(40));
+      await visit(entry.definition.typeId);
+      assert.deepEqual(
+        await project.advance({
+          projectId,
+          itemId,
+          traversalId: stage.traversalId,
+          assignmentId: writer.assignmentId,
+          writerRunId: alone.runId,
+          round: 1,
+          helpers: 0,
+          remainingMs: 1200,
+          alone: true,
+        }),
+        { variant: "done" },
+      );
+    }
+    assert.equal((await ask("replacement")).variant, "passed");
+  });
+
+// A planner's single commit could pass by itself. After a report-only helper, the old rule rejected the whole pass.
+test("only the chosen result passes a split implementation and only with a review stage", async (t) => {
+  const { project, entry, scope, planner, itemId, stage, visit, ask, complete } = await split(t);
+  const { context, projectId, asOwner } = project;
+  await complete(planner, "b".repeat(40), true);
   await visit(entry.definition.typeId);
   const request = await readTogether(context, (read) => read.delegation(planner.runId));
   assert.ok(request);

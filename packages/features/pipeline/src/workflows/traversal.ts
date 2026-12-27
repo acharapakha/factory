@@ -291,9 +291,10 @@ async function runTasksInTime(run: ItemRun, plan: StagePlan, runtime: StageRunti
     .run(async () => {
       await sleep(late);
       // A stage that was given up for another reason may hang on that job, too, before it tells them.
-      if (!limit.told) await run.tellRuns(run.givenUp ?? "stage_time_over");
+      if (limit.told || !run.openRuns().length) return;
+      limit.told = true;
+      await run.tellRuns(run.givenUp ?? "stage_time_over");
     })
-    // The stage tells them again once it can.
     .catch(() => {});
   try {
     return await runTasks(run, plan, runtime, limit);
@@ -416,11 +417,12 @@ async function delegated(
     const deadline = helper ? Math.min(until, Date.now() + next.timeLimitMs) : until;
     // The same backstop as the stage alarm if a job holds up the inbox.
     const alarm = new CancellationScope();
-    if (helper)
+    if (helper && deadline < until)
       alarm
         .run(async () => {
           await sleep(Math.max(1, deadline + LATE_MS - Date.now()));
-          if (!state.runs[runId]) return;
+          if (!state.runs[runId] || limit.told) return;
+          limit.told = true;
           await run.commandRun(runId, "cancel", { causeRef: "helper_time_over" });
         })
         .catch(() => {});
@@ -433,7 +435,7 @@ async function delegated(
       alarm.cancel();
     }
     await endUnfinishable(run);
-    if (state.runs[runId]) {
+    if (state.runs[runId] && !limit.told) {
       // Even an earlier helper timeout may still be draining when the stage alarm fires.
       limit.told = true;
       await run.commandRun(runId, "cancel", {

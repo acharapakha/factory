@@ -96,9 +96,9 @@ export async function advanceDelegation(
       // A closing run cannot turn an incomplete round, or an ordinary pass, into a stage final.
       let decisions = 0;
       for (const prior of work.runs) {
-        if (prior.assignmentId !== assignmentId || prior.runId === runId) continue;
+        if (prior.assignmentId !== assignmentId || prior.runId === runId || prior.phase !== "completed") continue;
         const published = await read.delegation(prior.runId);
-        if (!published) continue;
+        if (!published || published.replaced) continue;
         const { decision, plan, ends } = published;
         if (!decision || (decision.reason === "accepted" && ends.length !== plan.parts.length)) return invalid();
         decisions++;
@@ -123,7 +123,7 @@ export async function advanceDelegation(
     }
     return { variant: "done" };
   }
-  if (!request.completed || !workType || progress.alone) return invalid();
+  if (!request.completed || request.replaced || !workType || progress.alone) return invalid();
   const { provider } = writer;
   const { identity, plan, head, profileId } = request;
   if (!profileId) throw ApplicationFailure.nonRetryable("Missing writer assembly profile", "invalid_request");

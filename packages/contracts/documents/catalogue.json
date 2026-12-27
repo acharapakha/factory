@@ -1295,7 +1295,7 @@
       "family": "pipeline",
       "name": "DelegationProgress",
       "major": 1,
-      "digest": "sha256:a9c8cac34a4abd85bc7f3c9aeffb3be4bf8eab8bc123165f20290c301e4be17a"
+      "digest": "sha256:7979ca9e4c9690e6724d6d87f47838f9eacab3abd36453bf22f3c0b032d5f269"
     },
     "urn:factory:pipeline:DirectionReceived:1": {
       "family": "pipeline",
@@ -4096,7 +4096,7 @@
       "callers": ["pipeline.WorkItemWorkflow"],
       "receivers": [],
       "input": "urn:factory:pipeline:DelegationProgress:1",
-      "inputDigest": "sha256:a9c8cac34a4abd85bc7f3c9aeffb3be4bf8eab8bc123165f20290c301e4be17a",
+      "inputDigest": "sha256:7979ca9e4c9690e6724d6d87f47838f9eacab3abd36453bf22f3c0b032d5f269",
       "output": ["urn:factory:pipeline:DelegationNext:1"],
       "outputDigests": {
         "urn:factory:pipeline:DelegationNext:1": "sha256:bc63e7fdb03b3fcbee285f3bb95b4ee46437ba91a2fd1de84d9500ece6c0d323"

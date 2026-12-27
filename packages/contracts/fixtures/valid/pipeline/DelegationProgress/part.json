@@ -5,7 +5,6 @@
     "traversalId": "trv-1",
     "assignmentId": "writer",
     "writerRunId": "run-1",
-    "profileId": "writer",
     "round": 1,
     "helpers": 2,
     "remainingMs": 60000,

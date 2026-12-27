@@ -13,7 +13,6 @@ export interface DelegationProgress {
   traversalId: Id;
   assignmentId: AssignmentId;
   writerRunId: RunId;
-  profileId?: Id;
   round: number;
   helpers: number;
   remainingMs: number;

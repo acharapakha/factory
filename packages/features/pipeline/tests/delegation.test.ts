@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import type { DelegationNext, DelegationProgress } from "@acharapakha/factory-contracts";
 import { aFence } from "@acharapakha/factory-testkit";
+import { ApplicationFailure } from "@temporalio/workflow";
 import { readHelperResult } from "../src/activities/index.ts";
+import type { Fakes } from "./contract-checks.ts";
 import { ANOTHER_RUNTIME, AT, DIGEST, type Item, Lab, PROJECT, SETTINGS, stage, task, withHelpers } from "./harness.ts";
 
 let lab: Lab;
@@ -313,6 +315,34 @@ test("a second revocation while draining still ends the split as revoked", async
     assert.partialDeepStrictEqual((await item.result()).item, { tag: "failed", reasonRef: "runtime_revoked" });
   });
 });
+
+for (const timeLimitMs of [30000, 90000])
+  test(`one timeout reaches the helper while storage blocks a pause past the ${timeLimitMs} ms stage limit`, async () => {
+    const implement = { ...given.stagePlans.implement, timeLimitMs };
+    const blocked = Promise.withResolvers<void>();
+    let pauses = 0;
+    const away: Fakes = {
+      ...one("held"),
+      "pipeline.recordTransition.v1": async ({ itemId, toState, expectedRevision = 0 }) => {
+        if (toState === "paused" && ++pauses === 1) {
+          blocked.resolve();
+          throw ApplicationFailure.create({ message: "no connection", nextRetryDelay: "4 minutes" });
+        }
+        return { itemId, revision: expectedRevision + 1, recordedAt: AT };
+      },
+    };
+    await lab.item({ ...given, stagePlans: { implement } }, away, async (item) => {
+      const { runId } = await current(item, true);
+      const paused = item.command({ variant: "pause" });
+      await blocked.promise;
+      await item.sleep("10 minutes");
+      await paused;
+      await item.command({ variant: "resume" });
+      await item.result();
+      const commands = (await item.sent()).filter((s) => s.to === `run/${runId}` && s.name === "session.runCommand.v1");
+      assert.deepEqual([commands.length, calls(item)[1]?.part?.outcome], [1, "time_up"]);
+    });
+  });
 
 for (const timeLimitMs of [30000, 90000])
   test(`the stage alarm at ${timeLimitMs} ms does not cancel a helper twice during slow teardown`, async () => {
