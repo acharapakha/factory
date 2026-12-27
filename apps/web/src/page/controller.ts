@@ -7,7 +7,7 @@ import { itemOf } from "./view.ts";
 
 export type Connection =
   | { readonly state: "loading" }
-  | { readonly state: "signed_out" }
+  | { readonly state: "signed_out"; readonly ended?: true }
   | { readonly state: "failed"; readonly problem: Problem }
   /** With a problem, the board is the last one that arrived. */
   | { readonly state: "shown"; readonly board: Board; readonly problem?: Problem };
@@ -56,6 +56,7 @@ export interface BoardController {
   start(): void;
   stop(): void;
   signIn(code: string): Promise<SignInResult>;
+  signOut(): Promise<boolean>;
   refreshQueue(): void;
   setItemId(itemId: string | undefined): void;
   setVisible(visible: boolean): void;
@@ -101,7 +102,7 @@ const EMPTY_QUEUE: QueueState = { failed: false, refreshing: false };
 export function createBoardController(source: FactorySource, clock: Clock = realClock): BoardController {
   let started = false;
   let visible = true;
-  let cancelSignIn: Cancel | undefined;
+  let cancelSession: Cancel | undefined;
 
   let connection: Connection = { state: "loading" };
   let now = clock.now();
@@ -138,19 +139,14 @@ export function createBoardController(source: FactorySource, clock: Clock = real
     queue: queueState,
   };
 
-  /**
-   * The factory refused the queue to this login. It stands apart from the queue's own state, which goes with its page:
-   * only a queue that arrives or a new session proves that the login may read again.
-   */
-  let queueRefused = false;
+  // Keep the refused question across navigation. Only its own answer can reopen the board.
+  let refused: ReadQuery | undefined;
 
   function notify() {
     snapshot = {
-      // Each read can renew only its own answer.
-      connection:
-        queueRefused && connection.state === "shown" ? { ...connection, problem: "login_refused" } : connection,
+      connection,
       now,
-      itemId,
+      itemId: refused ? undefined : itemId,
       approvals: approvalsMap,
       usage: usageState,
       queue: queueState,
@@ -191,7 +187,14 @@ export function createBoardController(source: FactorySource, clock: Clock = real
       if (cancelled) return;
       if (answer.ok) receive(answer);
       else if (answer.problem === "signed_out") reset("signed_out");
-      else receive({ ok: false, problem: answer.problem });
+      else if (answer.problem === "login_refused" || refused) {
+        clearBoardPoll();
+        refused = query.kind === "queue" ? { kind: "queue", askNow: false } : query;
+        connection = { state: "failed", problem: "login_refused" };
+        syncEffects();
+        boardTimer = clock.setTimeout(pollBoard, BOARD_EVERY_MS);
+        notify();
+      } else receive({ ok: false, problem: answer.problem });
     });
     return () => {
       cancelled = true;
@@ -228,17 +231,18 @@ export function createBoardController(source: FactorySource, clock: Clock = real
 
   // Drop both published data and pending work before another session or project can be shown.
   function clearData() {
-    cancelSignIn?.();
-    cancelSignIn = undefined;
+    cancelSession?.();
+    cancelSession = undefined;
     clearBoardPoll();
     connection = { state: "loading" };
-    queueRefused = false;
     syncEffects();
   }
 
   function reset(state: "loading" | "signed_out") {
+    const ended = state === "signed_out" && (connection.state === "shown" || refused !== undefined);
+    if (state === "signed_out") refused = undefined;
     clearData();
-    connection = { state };
+    connection = ended ? { state: "signed_out", ended: true } : { state };
     now = clock.now();
     notify();
   }
@@ -276,8 +280,6 @@ export function createBoardController(source: FactorySource, clock: Clock = real
     const readAt = clock.now();
     cancelQueue = read({ kind: "queue", askNow }, (result) => {
       cancelQueue = undefined;
-      if (result.ok) queueRefused = false;
-      else if (result.problem === "login_refused") queueRefused = true;
       queueState = result.ok
         ? {
             queue: result.value,
@@ -383,9 +385,19 @@ export function createBoardController(source: FactorySource, clock: Clock = real
     if (cancelBoard) return;
     if (boardTimer !== undefined) clock.clearTimeout(boardTimer);
     boardTimer = undefined;
+    if (refused && refused.kind !== "board") {
+      // Check access even if the owner has since opened another page. Read that page afresh afterwards.
+      cancelBoard = read(refused, () => {
+        cancelBoard = undefined;
+        refused = { kind: "board" };
+        pollBoard();
+      });
+      return;
+    }
     cancelBoard = read({ kind: "board" }, (result) => {
       cancelBoard = undefined;
       if (result.ok) {
+        refused = undefined;
         if (connection.state === "shown" && connection.board.projectId !== result.value.projectId) {
           clearData();
         }
@@ -423,7 +435,7 @@ export function createBoardController(source: FactorySource, clock: Clock = real
     if (!started) return;
     if (hint === "signed_out") return reset("signed_out");
     if (!visible) return;
-    if ((hint === "board" || hint === "all") && connection.state !== "signed_out") {
+    if ((hint !== "queue" || refused?.kind === "queue") && connection.state !== "signed_out") {
       if (cancelBoard) boardPending = true;
       else pollBoard();
     }
@@ -445,6 +457,7 @@ export function createBoardController(source: FactorySource, clock: Clock = real
       if (started) return;
       started = true;
       now = clock.now();
+      if (refused) connection = { state: "failed", problem: "login_refused" };
       unsubscribeChanges = source.changes(onHint);
       scheduleTick();
       notify();
@@ -462,17 +475,28 @@ export function createBoardController(source: FactorySource, clock: Clock = real
       reset("loading");
     },
     async signIn(code) {
-      cancelSignIn?.();
+      cancelSession?.();
       const pending = request((signal) => source.signIn(code, signal), READ_WITHIN_MS);
-      cancelSignIn = pending.cancel;
+      cancelSession = pending.cancel;
       const result = await pending.result;
-      if (cancelSignIn !== pending.cancel) return OFFLINE;
-      cancelSignIn = undefined;
+      if (cancelSession !== pending.cancel) return OFFLINE;
+      cancelSession = undefined;
       if (result.ok) {
         reset("loading");
         pollBoard();
       }
       return result;
+    },
+    async signOut() {
+      if ((connection.state !== "shown" && !refused) || cancelSession) return false;
+      const pending = request((signal) => source.endSession(signal), READ_WITHIN_MS);
+      cancelSession = pending.cancel;
+      const result = await pending.result;
+      if (cancelSession !== pending.cancel) return false;
+      cancelSession = undefined;
+      if (result !== true) return false;
+      reset("signed_out");
+      return true;
     },
     refreshQueue() {
       if (started && queueActive) pollQueue(true);

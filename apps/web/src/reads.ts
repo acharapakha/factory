@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { ApiError, createClient } from "@acharapakha/factory-contracts/sdk";
 import { changeText } from "./change-text.ts";
+import { queueRead } from "./queue-read.ts";
 
 type Client = ReturnType<typeof createClient>;
 type Inline = Extract<
@@ -134,31 +135,75 @@ function shorten(text: string): string {
   return signs.length > TITLE_LIMIT ? `${signs.slice(0, TITLE_LIMIT).join("")}…` : text;
 }
 
+// Missing details can leave the rest of the answer useful. A refused login invalidates all of it.
+function optional(error: unknown) {
+  if (error instanceof ReadFailed) throw error;
+  return undefined;
+}
+
 /** Asks the factory for what the board shows, and for nothing else. Every tab gets the same answer for a short while. */
 export function boardReads(
   { baseUrl, token, projectId }: { readonly baseUrl: string; readonly token: string; readonly projectId: string },
   keepMs: number,
 ) {
   const client = createClient({ baseUrl, token, projectId });
+  let active = new AbortController();
+  const deadline = () => AbortSignal.any([active.signal, AbortSignal.timeout(WITHIN_MS)]);
   /** The mark of an approval belongs to its exact content, so an answer stays true. */
   let marks = new Map<string, Critical>();
+  let retry: ((signal: AbortSignal) => Promise<unknown>) | undefined;
+  let last: { readonly answer: Promise<Board>; readonly at: number; over: boolean } | undefined;
+
+  // All tabs use one factory login. Even a reload must first prove access to the exact read that failed.
+  async function read<T>(signal: AbortSignal, send: (signal: AbortSignal) => Promise<T>, check = send): Promise<T> {
+    if (retry) {
+      try {
+        await retry(signal);
+        signal.throwIfAborted();
+        retry = undefined;
+      } catch {
+        throw new ReadFailed("login_refused");
+      }
+    }
+    try {
+      return await send(signal);
+    } catch (error) {
+      signal.throwIfAborted();
+      if (!(error instanceof ApiError && ["unauthenticated", "access_denied"].includes(error.problem.code)))
+        throw error;
+      tell(error);
+      retry = check;
+      last = undefined;
+      marks.clear();
+      const failure = new ReadFailed("login_refused");
+      active.abort(failure);
+      active = new AbortController();
+      throw failure;
+    }
+  }
 
   /** Not critical is only what the approval's own evidence says, too. Any answer that doesn't fit is `unknown`. */
   async function criticalOf({ scope, bundle }: ApprovalView, signal: AbortSignal): Promise<Critical> {
     const known = marks.get(`${scope.approvalId} ${scope.scopeDigest}`);
     if (known) return known;
-    const read = await client.getApprovalMark(scope.approvalId, { signal }).catch(() => undefined);
-    const hits = read?.scopeDigest === scope.scopeDigest ? read.mark?.hits : undefined;
-    if (read?.state === "critical" && hits?.length) return { state: "critical", hits };
+    const { approvalId } = scope;
+    const answer = await read(signal, (signal) => client.getApprovalMark(approvalId, { signal })).catch(optional);
+    const hits = answer?.scopeDigest === scope.scopeDigest ? answer.mark?.hits : undefined;
+    if (answer?.state === "critical" && hits?.length) return { state: "critical", hits };
     const named = bundle.items.filter(({ ref }) => ref.kind === "critical_mark");
-    return read?.state === "not_critical" && hits?.length === 0 && named.length === 1 && named[0]?.digest === EMPTY_MARK
+    return answer?.state === "not_critical" &&
+      hits?.length === 0 &&
+      named.length === 1 &&
+      named[0]?.digest === EMPTY_MARK
       ? { state: "not_critical" }
       : { state: "unknown" };
   }
 
-  /** The items are worth showing without the inbox, so whatever goes wrong here only leaves the approvals unknown. */
+  /** The items are worth showing even if the inbox doesn't answer. */
   async function approvals(signal: AbortSignal): Promise<Pick<Board, "approvals" | "allApprovals">> {
-    const inbox = await client.getInbox({ state: "open", limit: 100 }, { signal }).catch(() => undefined);
+    const inbox = await read(signal, (signal) => client.getInbox({ state: "open", limit: 100 }, { signal })).catch(
+      optional,
+    );
     if (!inbox) return { approvals: null, allApprovals: false };
     const seen = new Map<string, Critical>();
     const open: OpenApproval[] = [];
@@ -179,21 +224,19 @@ export function boardReads(
         decidable: decidable(view),
       });
     }
-    marks = seen;
+    if (!signal.aborted) marks = seen;
     return { approvals: open, allApprovals: inbox.next === undefined };
   }
 
   async function ask(): Promise<Board> {
     const asOf = new Date().toISOString();
-    const signal = AbortSignal.timeout(WITHIN_MS);
+    const signal = deadline();
     try {
       // The items come first: an approval that is asked for in between then shows up, and none is hidden.
-      const { items, next } = await client.listWork({}, { signal });
+      const { items, next } = await read(signal, (signal) => client.listWork({}, { signal }));
       return { projectId, asOf, items, older: next !== undefined, ...(await approvals(signal)) };
     } catch (error) {
-      tell(error);
-      const refused = error instanceof ApiError && ["unauthenticated", "access_denied"].includes(error.problem.code);
-      throw new ReadFailed(refused ? "login_refused" : "no_answer");
+      return failed(error);
     }
   }
 
@@ -205,12 +248,20 @@ export function boardReads(
     told = reason;
   }
 
+  function failed(error: unknown): never {
+    if (error instanceof ReadFailed) throw error;
+    tell(error);
+    throw new ReadFailed("no_answer");
+  }
+
   /** The change is shown only when its bytes are the ones that the approval's evidence names. */
   async function changeOf({ scope, bundle }: ApprovalView, signal: AbortSignal): Promise<Change> {
     const [diff, ...others] = bundle.items.filter(({ variant }) => variant === "diff");
     const [commit, ...further] = new Set(scope.steps.map(({ artifactRevision }) => artifactRevision));
     if (!diff || others.length > 0 || !commit || further.length > 0) return { state: "none" };
-    const sent = await client.getEntryEvidence(scope.approvalId, diff.ref.id, { signal }).catch(() => undefined);
+    const { approvalId } = scope;
+    const { id } = diff.ref;
+    const sent = await read(signal, (signal) => client.getEntryEvidence(approvalId, id, { signal })).catch(optional);
     if (!sent) return { state: "unreadable" };
     const bytes = Buffer.from(sent.bytes, "base64");
     return digestOf(bytes) === diff.digest && bytes.length === sent.byteCount
@@ -219,9 +270,9 @@ export function boardReads(
   }
 
   async function approval(id: string): Promise<ApprovalDetail> {
-    const signal = AbortSignal.timeout(WITHIN_MS);
+    const signal = deadline();
     try {
-      const view = await client.getApproval(id, { signal });
+      const view = await read(signal, (signal) => client.getApproval(id, { signal }));
       const [critical, change] = await Promise.all([criticalOf(view, signal), changeOf(view, signal)]);
       const { scope, bundle } = view;
       return {
@@ -245,25 +296,22 @@ export function boardReads(
         change,
       };
     } catch (error) {
-      tell(error);
-      throw new ReadFailed("no_answer");
+      return failed(error);
     }
   }
 
   async function usage(itemId: string): Promise<ItemUsage> {
     try {
-      const { quantitiesByUnit } = await client.getSpend(itemId, "own", { signal: AbortSignal.timeout(WITHIN_MS) });
+      const { quantitiesByUnit } = await read(deadline(), (signal) => client.getSpend(itemId, "own", { signal }));
       return { quantitiesByUnit: quantitiesByUnit.map(({ unit, quantity }) => ({ unit, quantity })) };
     } catch (error) {
-      tell(error);
-      throw new ReadFailed("no_answer");
+      return failed(error);
     }
   }
 
-  let last: { readonly answer: Promise<Board>; readonly at: number; over: boolean } | undefined;
   const board = (): Promise<Board> => {
     // However long the factory takes, all tabs together ask it one question at a time.
-    if (last && (!last.over || performance.now() - last.at <= keepMs)) return last.answer;
+    if (last && (!last.over || (!retry && performance.now() - last.at <= keepMs))) return last.answer;
     const asked = { answer: ask(), at: performance.now(), over: false };
     const end = () => {
       asked.over = true;
@@ -272,5 +320,15 @@ export function boardReads(
     last = asked;
     return asked.answer;
   };
-  return { board, approval, usage };
+  return {
+    board,
+    approval,
+    usage,
+    queue: (askNow: boolean) =>
+      read(
+        active.signal,
+        (signal) => queueRead(client, askNow, signal),
+        (signal) => queueRead(client, false, signal),
+      ).catch(failed),
+  };
 }

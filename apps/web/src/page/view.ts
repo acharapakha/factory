@@ -262,13 +262,16 @@ export function viewOf(board: Board, now: number): View {
     .toSorted(byNeed);
   const rest = cards.filter(({ itemId }) => !open.some((approval) => approval.itemId === itemId));
   const of = (...states: State[]) => rest.filter(({ state }) => states.includes(state));
+  const failedToday = (card: Card) => card.state === "failed" && card.at !== undefined && sameDay(card.at, now);
   return {
     approvals: open,
-    look: of("stuck", "needs_you"),
+    look: [...of("stuck", "needs_you"), ...rest.filter(failedToday)],
     underWay: of("working", "waiting"),
     unknown: of("unknown"),
     // The one that ended last comes first. One without a time is last.
-    ended: of("delivered", "failed", "cancelled").toSorted((a, b) => (b.at ?? "").localeCompare(a.at ?? "")),
+    ended: of("delivered", "failed", "cancelled")
+      .filter((card) => !failedToday(card))
+      .toSorted((a, b) => (b.at ?? "").localeCompare(a.at ?? "")),
   };
 }
 

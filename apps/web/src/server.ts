@@ -32,7 +32,7 @@ const HEADERS = {
   "Referrer-Policy": "no-referrer",
   "X-Content-Type-Options": "nosniff",
 };
-const LOGIN_BYTES = 1024;
+const SESSION_BYTES = 1024;
 /** Any program that serves another port of the same name gets the cookie. This value it never sees. */
 const KEY_HEADER = "x-board-key";
 /** The reads about one thing. The end has the shape of an ID in the factory's contracts. */
@@ -50,17 +50,17 @@ const written = (body: object): string =>
       : value,
   );
 
-async function codeIn(request: IncomingMessage): Promise<string | undefined> {
+async function sessionBody(request: IncomingMessage): Promise<Record<string, unknown> | undefined> {
   const parts: Buffer[] = [];
   let size = 0;
   for await (const part of request) {
     size += part.length;
-    if (size > LOGIN_BYTES) return undefined;
+    if (size > SESSION_BYTES) return undefined;
     parts.push(part);
   }
   try {
-    const { code } = JSON.parse(Buffer.concat(parts).toString("utf8"));
-    return typeof code === "string" ? code : undefined;
+    const body = JSON.parse(Buffer.concat(parts).toString("utf8"));
+    return body && typeof body === "object" && !Array.isArray(body) ? body : undefined;
   } catch {
     return undefined;
   }
@@ -91,12 +91,20 @@ function answer({ port, files, sessions, reads }: BoardServer) {
     if (headers.host !== `${HOST}:${port}`) return say(421, { problem: "other_host" });
     const ownPage = headers["sec-fetch-site"] === "same-origin";
 
-    if (path === "/login") {
+    const header = headers[KEY_HEADER];
+    const key = typeof header === "string" ? header : undefined;
+    if (path === "/login" || path === "/logout") {
       if (method !== "POST") return say(405, { problem: "method" }, { Allow: "POST" });
       if (!ownPage || headers.origin !== addressOf(port) || headers["content-type"] !== "application/json")
         return say(403, { problem: "other_page" });
-      const code = await codeIn(request);
-      if (code === undefined) return say(400, { problem: "wrong_code" }, { Connection: "close" });
+      const body = await sessionBody(request);
+      if (path === "/logout") {
+        if (!body || Object.keys(body).length) return say(400, { problem: "bad_request" }, { Connection: "close" });
+        if (!sessions.leave(sessionOf(request), key)) return say(401, { problem: "signed_out" });
+        return say(200, {}, { "Set-Cookie": `${cookie}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0` });
+      }
+      const code = body?.code;
+      if (typeof code !== "string") return say(400, { problem: "wrong_code" }, { Connection: "close" });
       const entry = sessions.enter(code);
       if (!entry.ok) return say(403, { problem: entry.problem });
       const age = SESSION_MS / 1000;
@@ -112,9 +120,7 @@ function answer({ port, files, sessions, reads }: BoardServer) {
       id === undefined ? paths.get(path ?? "") : () => (kind === "usage" ? reads.usage(id) : reads.approval(id));
     if (read) {
       if (!ownPage) return say(403, { problem: "other_page" });
-      const key = headers[KEY_HEADER];
-      if (!sessions.knows(sessionOf(request), typeof key === "string" ? key : undefined))
-        return say(401, { problem: "signed_out" });
+      if (!sessions.knows(sessionOf(request), key)) return say(401, { problem: "signed_out" });
       try {
         return say(200, await read());
       } catch (error) {

@@ -1,6 +1,6 @@
 import { Banner } from "@astryxdesign/core/Banner";
 import { Button } from "@astryxdesign/core/Button";
-import { type ReactNode, useEffect, useRef, useSyncExternalStore } from "react";
+import { type ReactNode, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { Board } from "../reads.ts";
 import { commandFor, isId } from "./commands.ts";
 import type { Asked, BoardController, QueueState, Used } from "./controller.ts";
@@ -86,7 +86,7 @@ function Group({ title, none, cards, now }: GroupProps) {
       ) : (
         <ul className="cards">
           {cards.map((card) => (
-            <ItemCard key={card.itemId} card={card} now={now} />
+            <ItemCard key={card.itemId} card={card} ended={card.state === "failed"} now={now} />
           ))}
         </ul>
       )}
@@ -95,23 +95,24 @@ function Group({ title, none, cards, now }: GroupProps) {
 }
 
 /** What ended today. It is said only when the end of each is known. */
-function today(cards: readonly Card[], now: number): string | undefined {
+function today(cards: readonly Card[], now: number, failed: number): string | undefined {
   if (cards.some(({ at }) => at === undefined)) return undefined;
   const count = (state: Card["state"]) =>
     cards.filter((card) => card.state === state && card.at !== undefined && sameDay(card.at, now)).length;
   const cancelled = count("cancelled");
-  return `Today: ${count("delivered")} delivered, ${count("failed")} failed${cancelled > 0 ? `, ${cancelled} cancelled` : ""}`;
+  return `Today: ${count("delivered")} delivered, ${failed} failed${cancelled > 0 ? `, ${cancelled} cancelled` : ""}`;
 }
 
 interface EndedProps {
   readonly cards: readonly Card[];
+  readonly failedToday: number;
   /** How many tickets were looked at, when there are more. */
   readonly among: number | undefined;
   readonly now: number;
 }
-function Ended({ cards, among, now }: EndedProps) {
+function Ended({ cards, failedToday, among, now }: EndedProps) {
   if (cards.length === 0) return null;
-  const said = today(cards, now);
+  const said = today(cards, now, failedToday);
   return (
     <details>
       <summary>
@@ -216,7 +217,12 @@ function BoardPage({
       )}
       {unknown.length > 0 && <Group title="State unknown" none="" cards={unknown} now={now} />}
       <Queue board={board} queue={queue} onRefresh={onRefreshQueue} fresh={fresh} now={now} />
-      <Ended cards={ended} among={board.older ? board.items.length : undefined} now={now} />
+      <Ended
+        cards={ended}
+        failedToday={look.filter((card) => card.state === "failed").length}
+        among={board.older ? board.items.length : undefined}
+        now={now}
+      />
       {board.older && (
         <section>
           <p className="quiet">
@@ -230,7 +236,22 @@ function BoardPage({
   );
 }
 
+/** Reserve the actual height of the sticky notice for keyboard focus and links into the page. */
+function measureNotice(notice: HTMLDivElement | null) {
+  if (!notice) return;
+  const root = document.documentElement.style;
+  const measure = () => root.setProperty("--notice-height", `${notice.getBoundingClientRect().height}px`);
+  measure();
+  const observer = new ResizeObserver(measure);
+  observer.observe(notice, { box: "border-box" });
+  return () => {
+    observer.disconnect();
+    root.removeProperty("--notice-height");
+  };
+}
+
 interface ShownProps {
+  readonly signOut: BoardController["signOut"];
   readonly board: Board;
   readonly problem: Problem | undefined;
   readonly itemId: string | undefined;
@@ -240,7 +261,21 @@ interface ShownProps {
   readonly onRefreshQueue: () => void;
   readonly now: number;
 }
-function Shown({ board, problem, itemId, approvals, usage, queue, onRefreshQueue, now }: ShownProps) {
+function SignOut({ signOut }: { readonly signOut: BoardController["signOut"] }) {
+  const [leaving, setLeaving] = useState<"idle" | "sending" | "failed">("idle");
+  async function leave() {
+    setLeaving("sending");
+    if (!(await signOut())) setLeaving("failed");
+  }
+  return (
+    <>
+      <Button label="Sign out" onClick={leave} isLoading={leaving === "sending"} />
+      {leaving === "failed" && <p role="alert">Couldn’t confirm sign-out. Try again.</p>}
+    </>
+  );
+}
+
+function Shown({ board, problem, itemId, approvals, usage, queue, onRefreshQueue, now, signOut }: ShownProps) {
   const fresh = problem === undefined && now - Date.parse(board.asOf) < FRESH_MS;
   const open = waiting(board).length;
   // Whoever comes back to the board goes on where they left it.
@@ -267,10 +302,12 @@ function Shown({ board, problem, itemId, approvals, usage, queue, onRefreshQueue
           As of <time dateTime={board.asOf}>{clock(board.asOf)}</time>
         </p>
         <ThemeSwitch />
+        <SignOut signOut={signOut} />
       </header>
       <main>
         {!fresh && (
           <Banner
+            ref={measureNotice}
             className="old"
             status="warning"
             title={`${problem === undefined ? "" : (STOPPED[problem] ?? "")}This is how it was at ${clock(board.asOf)}.`}
@@ -323,7 +360,7 @@ export function App({ controller }: { readonly controller: BoardController }) {
         </Alone>
       );
     case "signed_out":
-      return <SignIn signIn={controller.signIn} />;
+      return <SignIn signIn={controller.signIn} ended={connection.ended === true} />;
     case "failed":
       return (
         <Alone>
@@ -332,13 +369,18 @@ export function App({ controller }: { readonly controller: BoardController }) {
             title="The state of the factory is unknown"
             description={PROBLEMS[connection.problem]}
           />
-          <Button label="Load the page again" onClick={() => location.reload()} />
+          {connection.problem === "login_refused" ? (
+            <SignOut signOut={controller.signOut} />
+          ) : (
+            <Button label="Load the page again" onClick={() => location.reload()} />
+          )}
         </Alone>
       );
     case "shown":
       return (
         <Shown
           key={connection.board.projectId}
+          signOut={controller.signOut}
           board={connection.board}
           problem={connection.problem}
           itemId={itemId}

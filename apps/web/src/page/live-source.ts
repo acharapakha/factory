@@ -39,7 +39,7 @@ export function liveSource(): FactorySource {
     const response = await fetch(path, { headers: { "X-Board-Key": sessionKey() }, signal });
     if (response.status === 401) return { ok: false, problem: "signed_out" };
     if (response.ok) return { ok: true, value: await response.json(), at: new Date().toISOString() };
-    if ((query.kind === "board" || query.kind === "queue") && (await response.json()).problem === "login_refused") {
+    if ((await response.json()).problem === "login_refused") {
       return { ok: false, problem: "login_refused" };
     }
     return { ok: false, problem: "no_answer" };
@@ -72,5 +72,24 @@ export function liveSource(): FactorySource {
     }
   }
 
-  return { read, signIn, changes: () => () => {} };
+  async function endSession(signal: AbortSignal) {
+    const key = sessionKey();
+    const response = await fetch("/logout", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Board-Key": key },
+      body: "{}",
+      signal,
+    });
+    if (!response.ok && response.status !== 401) return false;
+    lastKey = "";
+    temporary = false;
+    try {
+      if (localStorage.getItem(KEY) === key) localStorage.removeItem(KEY);
+    } catch {
+      // The server no longer accepts the pair, even if storage is blocked.
+    }
+    return true;
+  }
+
+  return { read, signIn, endSession, changes: () => () => {} };
 }
