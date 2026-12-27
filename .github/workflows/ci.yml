@@ -426,11 +426,21 @@ jobs:
           retention-days: 1
 
   ios-ui-tests:
-    # Taps through the app as a person does. The simulator needs minutes to start, and a test up to one and a half.
+    # Taps through the app as a person does. The approval with a code takes as long as all other tests together, so it
+    # has a machine of its own. A new test runs with the others.
+    name: ios-ui-tests (${{ matrix.screens }})
     needs: [prepare, ios-build]
     if: needs.prepare.outputs.apple == 'true'
     runs-on: xcode-27
     timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - screens: approval with a code
+            tests: -only-testing
+          - screens: all others
+            tests: -skip-testing
     steps:
       - name: Start a simulator
         run: |
@@ -447,8 +457,9 @@ jobs:
       # Parallel tests would run on a copy of the simulator, which has to start as well.
       - name: Tap through the app
         run: >-
-          xcodebuild test-without-building -quiet -xctestrun Products/*.xctestrun
+          xcodebuild test-without-building -xctestrun Products/*.xctestrun
           -destination "id=$PHONE" -parallel-testing-enabled NO
+          ${{ matrix.tests }}:PhoneUITests/PhoneUITests/testCodeConfirmsTheDisplayedMergeAndBothMenusLeadBackToIt
         timeout-minutes: 15
 
   ios-behavior-tests:

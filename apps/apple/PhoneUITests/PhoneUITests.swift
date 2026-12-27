@@ -25,7 +25,10 @@ nonisolated final class PhoneUITests: XCTestCase {
     let more = app.buttons["Read on"]
     tap(more)
     // It goes a moment after the last page has come to rest, so it must not be looked for and tapped in between.
-    for _ in 0..<30 where !more.waitForNonExistence(timeout: 1) { more.tap() }
+    for _ in 0..<30 {
+      if more.waitForNonExistence(timeout: 1) { break }
+      more.tap()
+    }
     XCTAssertFalse(more.exists)
   }
 
