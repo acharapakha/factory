@@ -7,6 +7,6 @@ Install the `factory-client-<version>.tgz` asset from a `client-v<version>` GitH
 - `cases/words.json` and `cases/board.json` are the shared wording and board cases.
 - `examples/<family>/<Name>/` contains valid HTTP fixtures. Each file retains its `value` envelope and optional `projectId`.
 
-The package major follows the HTTP major. Additions to the HTTP document or the words use a minor version. Other wording and new examples use a patch. Removing a word or a placeholder requires a new major. CI compares each change with the last released package, so changes between two releases share one version.
+The package major follows the HTTP major. A change to the HTTP document, except its explanations, and a new word use a minor version. Other wording and new examples use a patch. Removing a word or a placeholder requires a new major. CI compares each change with the last released package, so changes between two releases share one version.
 
 To build from the engine checkout, run `pnpm --filter @acharapakha/factory-contracts client-package build <output-folder>`. To prepare a new version, describe it in `client/CHANGES.md` and set it in `client-release.json`, both in the contracts package. To release it, start the workflow "release client" on `main`.

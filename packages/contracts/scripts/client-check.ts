@@ -3,11 +3,10 @@ import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 
-const REPOSITORY = "acharapakha/factory";
+const REPOSITORY = process.env.GITHUB_REPOSITORY ?? "acharapakha/factory";
 const RAISE = "Raise the version in packages/contracts/client-release.json";
 const VERSION = /^(?:0|[1-9]\d{0,8})(?:\.(?:0|[1-9]\d{0,8})){2}$/;
 type Vocabulary = typeof import("../src/words/en.json");
-type Fields = Record<string, unknown>;
 
 export function versionParts(version: string): [number, number, number] {
   if (!VERSION.test(version)) throw new Error(`Invalid client version: ${version}`);
@@ -30,10 +29,15 @@ export async function lastReleased(folder: string): Promise<string | undefined> 
     return response;
   };
   const token = process.env.GH_TOKEN;
-  const tags = `https://api.github.com/repos/${REPOSITORY}/git/matching-refs/tags/client-v`;
-  const refs = (await (await get(tags, token ? { authorization: `Bearer ${token}` } : {})).json()) as { ref: string }[];
-  const version = refs
-    .map(({ ref }) => ref.slice("refs/tags/client-v".length))
+  const headers: Record<string, string> = token ? { authorization: `Bearer ${token}` } : {};
+  const releases: { tag_name: string; draft: boolean }[] = [];
+  for (let page = 1; releases.length === (page - 1) * 100; page++) {
+    const list = await get(`https://api.github.com/repos/${REPOSITORY}/releases?per_page=100&page=${page}`, headers);
+    releases.push(...((await list.json()) as typeof releases));
+  }
+  const version = releases
+    .filter(({ tag_name, draft }) => !draft && tag_name.startsWith("client-v"))
+    .map(({ tag_name }) => tag_name.slice("client-v".length))
     .filter((name) => VERSION.test(name))
     .sort(compareVersions)
     .at(-1);
@@ -45,41 +49,37 @@ export async function lastReleased(folder: string): Promise<string | undefined> 
   return join(folder, "package");
 }
 
-function lostWords(old: unknown, now: unknown, path = "words"): string | undefined {
-  if (typeof old === "string" && typeof now === "string") {
-    const placeholders = (text: string): readonly string[] => text.match(/\{[a-zA-Z][a-zA-Z0-9_]*\}/g) ?? [];
-    const lost = placeholders(old).find((name) => !placeholders(now).includes(name));
-    return lost && `${path} lost ${lost}`;
-  }
-  if (typeof old !== "object" || typeof now !== "object" || !old || !now)
-    return typeof old === typeof now ? undefined : `${path} changed its type`;
-  for (const [key, value] of Object.entries(old)) {
-    const lost = Object.hasOwn(now, key)
-      ? lostWords(value, (now as Fields)[key], `${path}.${key}`)
-      : `${path} lost ${key}`;
-    if (lost) return lost;
-  }
-  return undefined;
+/** Every text by its path, such as reasons.timeout. */
+function texts(value: unknown, path: string, found = new Map<string, string>()): Map<string, string> {
+  if (typeof value === "object" && value !== null)
+    for (const [key, inner] of Object.entries(value)) texts(inner, `${path}.${key}`, found);
+  else found.set(path, String(value));
+  return found;
 }
 
-/** The first key or listed value that `old` doesn't have. */
-function addition(old: unknown, now: unknown, path: string): string | undefined {
-  if (typeof old !== "object" || typeof now !== "object" || !old || !now) return undefined;
-  for (const [key, value] of Object.entries(now)) {
-    if (Array.isArray(old) && typeof value !== "object") {
-      if (!old.includes(value)) return `${path}: ${value}`;
-    } else if (!Object.hasOwn(old, key)) return `${path}.${key}`;
-    const inner = addition((old as Fields)[key], value, `${path}.${key}`);
-    if (inner) return inner;
-  }
-  return undefined;
+const placeholders = (text: string): readonly string[] => text.match(/\{\w+\}/g) ?? [];
+
+/** The HTTP document without its explanations. The order of a list says nothing. */
+function httpShape(node: unknown): unknown {
+  if (Array.isArray(node)) return node.map((item) => JSON.stringify(httpShape(item))).sort();
+  if (typeof node !== "object" || node === null) return node;
+  // A field that has one of these names holds a schema, not a text or a list.
+  const explains = ([key, value]: [string, unknown]) =>
+    (/^(title|summary|description|\$comment)$/.test(key) && typeof value === "string") ||
+    (key === "examples" && Array.isArray(value));
+  return Object.fromEntries(
+    Object.entries(node)
+      .filter((entry) => !explains(entry))
+      .map(([key, value]) => [key, httpShape(value)]),
+  );
 }
 
 const read = (folder: string, path: string) => JSON.parse(readFileSync(join(folder, path), "utf8"));
 
 function readWords(folder: string) {
   const words: Vocabulary = read(folder, "words/words.json");
-  return { ...words, prefixes: Object.fromEntries(words.prefixes.map(({ start, text }) => [start, text])) };
+  const prefixes = Object.fromEntries(words.prefixes.map(({ start, text }) => [start, text]));
+  return texts({ ...words, prefixes }, "words");
 }
 
 function contents(folder: string) {
@@ -104,11 +104,15 @@ export function checkVersion(released: string, built: string): void {
   if (major !== oldMajor) return;
   const words = readWords(built);
   const oldWords = readWords(released);
-  const lost = lostWords(oldWords, words);
-  if (lost) throw new Error(`${lost} since the release ${before}. That needs a new major.`);
+  for (const [path, old] of oldWords) {
+    const now = words.get(path);
+    const lost = now === undefined ? path : placeholders(old).find((name) => !placeholders(now).includes(name));
+    if (lost) throw new Error(`${path}: ${lost} is lost since the release ${before}. That needs a new major.`);
+  }
+  if (minor !== oldMinor) return;
   const http = "http/openapi.public.v1.json";
   const added =
-    addition(oldWords, words, "words") ?? addition(read(released, http), read(built, http), "the HTTP document");
-  if (added && minor === oldMinor)
-    throw new Error(`New since the release ${before}: ${added}. ${RAISE} to ${major}.${minor + 1}.0.`);
+    [...words.keys()].find((path) => !oldWords.has(path)) ??
+    (isDeepStrictEqual(httpShape(read(released, http)), httpShape(read(built, http))) ? undefined : http);
+  if (added) throw new Error(`New since the release ${before}: ${added}. ${RAISE} to ${major}.${minor + 1}.0.`);
 }

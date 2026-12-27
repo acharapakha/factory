@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -14,6 +14,24 @@ test("the tarball installs with working HTTP and words entries, types, and Apple
   const clean = mkdtempSync(join(tmpdir(), "factory-client-test-"));
   t.after(() => rmSync(clean, { recursive: true, force: true }));
   execFileSync(process.execPath, [CLI, "build", clean], { stdio: "pipe" });
+
+  // The command itself, with this package as the last release and then with a release that differs from it.
+  const check = (tarball: string) => {
+    const releases = JSON.stringify([{ tag_name: `client-v${release.version}`, draft: false }]);
+    const answers = `import { readFileSync } from "node:fs";
+      globalThis.fetch = async (url) => new Response(url.includes("api.github.com") ? ${JSON.stringify(releases)} : readFileSync(${JSON.stringify(tarball)}));`;
+    const stand = `data:text/javascript,${encodeURIComponent(answers)}`;
+    return spawnSync(process.execPath, ["--import", stand, CLI, "check"], { encoding: "utf8" });
+  };
+  const built = join(clean, `factory-client-${release.version}.tgz`);
+  assert.equal(check(built).status, 0);
+  execFileSync("tar", ["-xzf", built, "-C", clean]);
+  writeFileSync(join(clean, "package/cases/board.json"), "{}");
+  execFileSync("tar", ["-czf", join(clean, "other.tgz"), "-C", clean, "package"]);
+  const refused = check(join(clean, "other.tgz"));
+  assert.equal(refused.status, 1);
+  assert.match(refused.stderr, /changed since its release/);
+
   writeFileSync(join(clean, "package.json"), '{"type":"module","private":true}\n');
   execFileSync(
     "npm",
@@ -103,7 +121,12 @@ test("the version has to fit what changed since the last release", (t) => {
   const root = mkdtempSync(join(tmpdir(), "factory-client-versions-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const words = { prefixes: [{ start: "a", text: "A" }], status: { done: "Done in {time}" } };
-  const http = { paths: { "/v1/work": {} }, components: { State: { enum: ["open"] } } };
+  const state = { type: "string", enum: ["open", "shut"] };
+  const http = {
+    paths: { "/v1/work": {} },
+    components: { State: state, One: { oneOf: [{ $ref: "A" }, { $ref: "B" }] } },
+  };
+  const components = (changes: object) => ({ http: { components: { ...http.components, ...changes } } });
   const make = (name: string, version: string, changes: { words?: object; http?: object; example?: string } = {}) => {
     const folder = join(root, name);
     const put = (path: string, value: unknown) => {
@@ -126,18 +149,28 @@ test("the version has to fit what changed since the last release", (t) => {
   check("1.9.1", { example: "two" })();
   check("1.9.1", { words: { status: { done: "Ready in {time}" } } })();
 
+  // Explanations and the order of a list change nothing for a client.
+  const explained = { ...state, description: "The state", $comment: "Draft", examples: ["open"] };
+  check("1.9.1", components({ State: explained }))();
+  check("1.9.1", components({ One: { oneOf: [{ $ref: "B" }, { $ref: "A" }] } }))();
+
   const additions = [
     { words: { status: { ...words.status, open: "Open" } } },
     { words: { prefixes: [...words.prefixes, { start: "b", text: "B" }] } },
     { http: { paths: { ...http.paths, "/v1/new": {} } } },
-    { http: { components: { State: { enum: ["closed", "open"] } } } },
+    components({ State: { ...state, enum: ["open", "shut", "new"] } }),
+    components({ State: { ...state, enum: [null, "open"] } }),
+    components({ State: { ...state, type: ["string", "null"] } }),
+    components({ One: { oneOf: [{ $ref: "A" }, { $ref: "C" }] } }),
+    // A field with the name of an explanation is a field.
+    components({ State: { ...state, properties: { description: { type: "string" } } } }),
   ];
   for (const change of additions) {
     assert.throws(check("1.9.1", change), /New since the release 1\.9\.0: .*1\.10\.0/);
     check("1.10.0", change)();
   }
-  for (const status of [{}, { done: "Done" }]) {
-    assert.throws(check("1.10.0", { words: { status } }), /words\.status.* lost .*new major/);
+  for (const status of [{}, null, { done: "Done" }]) {
+    assert.throws(check("1.10.0", { words: { status } }), /words\.status.* is lost .*new major/);
     check("2.0.0", { words: { status } })();
   }
 });
@@ -155,7 +188,7 @@ test("the newest release is the one to compare with", async (t) => {
       asked.push(url);
       if (url.startsWith("https://api.github.com/"))
         return Response.json(
-          tags.map((tag) => ({ ref: `refs/tags/${tag}` })),
+          tags.map((tag_name) => ({ tag_name, draft: tag_name === "client-v2.0.0" })),
           { status },
         );
       return new Response(tarball);
@@ -166,7 +199,7 @@ test("the newest release is the one to compare with", async (t) => {
   assert.equal(await lastReleased(folder), undefined);
   answer([], 403);
   await assert.rejects(lastReleased(folder), /HTTP 403/);
-  answer(["client-v1.10.0", "client-v1.9.0", "client-vnext"]);
+  answer(["client-v2.0.0", "client-v1.10.0", "client-v1.9.0", "client-vnext", "other-v3.0.0"]);
   assert.equal(await lastReleased(folder), join(folder, "package"));
   assert.ok(existsSync(join(folder, "package/package.json")));
   assert.match(asked.at(-1) ?? "", /client-v1\.10\.0\/factory-client-1\.10\.0\.tgz$/);
