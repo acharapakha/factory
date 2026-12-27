@@ -159,7 +159,7 @@ In the file, a GitHub repository has the `codeHostInstanceId` `github:gh:<hostna
 
 A `work-source` connector has the `connectorInstanceId` `linear:agent:<organization ID>:<organization name>`. Before a project opens, its login is asked for the organization and every team. An active project isn't asked again.
 
-`project check <file>` says whether the file is well formed and names a work type that can run. It needs no login, no database and no network.
+`project check <file>` says whether the file is well formed and names a work type that can run. It needs no login, no database and no network. Both commands refuse additional profiles and nonempty role chains at the line that declares them, before checking the primary Claude profile with the runtime.
 
 While tickets are open, a project keeps the release they started with, also when Claude, the image or the factory changed, or when Claude tells no version. The command then succeeds, writes nothing and says what is different, what still works and how to go back.
 
