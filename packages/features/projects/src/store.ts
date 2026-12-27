@@ -310,8 +310,10 @@ async function planRelease(input: SetupInput, host: SetupHost, ctx: ProjectConte
   const open = active !== undefined && (await hasOpenItems(ctx));
   const needed = open ? await readRuntimeRelease(ctx) : undefined;
   if (open && !needed) throw new Error("The active release is missing");
-  const { profileId, bindings, explicit } = input.project;
+  const { profileId, bindings, explicit, workType } = input.project;
   const required = new Set(Object.values(bindings).flatMap(({ chain }) => chain));
+  // A review that was added at the start of a ticket runs on the primary profile.
+  const selected = explicit && workType !== "ticket_without_validation" ? required : new Set([...required, profileId]);
   const storedProfiles = { ...input.project.storedProfiles };
   const pinned = needed && new Set(needed.manifest.profiles.map((profile) => profile.profileId));
   for (const [id, profile] of Object.entries(storedProfiles)) {
@@ -325,7 +327,7 @@ async function planRelease(input: SetupInput, host: SetupHost, ctx: ProjectConte
   const current = active?.releaseId === manifest.manifestId;
   const kept =
     needed && (!current || needed.manifest.profiles.some((p) => !facts.pins[p.profileId]))
-      ? releaseChanges(needed.manifest, manifest, facts, explicit ? required : new Set([profileId]))
+      ? releaseChanges(needed.manifest, manifest, facts, selected)
       : undefined;
   return { manifest, current, revision: active?.revision ?? 0, kept };
 }

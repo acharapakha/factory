@@ -76,14 +76,12 @@ export async function checkReports(
     let pending = Promise.resolve();
     async function send(deadline: number) {
       for (let attempt = 1; attempt <= 2; attempt++) {
-        const timeoutMs = Math.min(1_000, Math.floor(deadline - performance.now()));
-        if (timeoutMs <= 0) break;
         try {
-          const answers = liveAnswers({ url: live.url, key, projectId, timeoutMs });
+          const answers = liveAnswers({ url: live.url, key, projectId, timeoutMs: 1_000 });
           await answers.checked({ projectId, passed: [...passed.values()] });
           return;
         } catch {
-          if (attempt === 2 || performance.now() + 100 >= deadline) break;
+          if (attempt === 2 || performance.now() + 1_100 >= deadline) break;
           await pause(100);
         }
       }
