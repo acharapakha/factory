@@ -81,7 +81,9 @@ describe("the suite catches a runtime that lacks a check", () => {
   ];
   for (const [fault, caseName] of guards)
     test(`${fault} fails the case on ${caseName}`, async () => {
-      const found = workerRuntimeCases(open("lines", fault)).find((candidate) => candidate.name.includes(caseName));
+      const found = workerRuntimeCases(open("lines", fault), 2_000).find((candidate) =>
+        candidate.name.includes(caseName),
+      );
       assert.ok(found, `no case is named after ${caseName}`);
       await assert.rejects(found.run());
     });
@@ -93,7 +95,7 @@ describe("the suite catches a runtime that lacks a check", () => {
   ];
   for (const [fault, caseName] of slow)
     test(`${fault}, starting slowly, fails the case on ${caseName}`, async () => {
-      const cases = workerRuntimeCases(open("lines", "starts_slowly", fault));
+      const cases = workerRuntimeCases(open("lines", "starts_slowly", fault), 2_000);
       const found = cases.find((candidate) => candidate.name.includes(caseName));
       assert.ok(found, `no case is named after ${caseName}`);
       await assert.rejects(found.run());
