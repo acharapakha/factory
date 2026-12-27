@@ -201,11 +201,11 @@ test("the gate reports each missing schema and only ready operations are publish
   assert.deepEqual(ids(read("catalogue.json")), ids(pub + instance));
 });
 
-test("instance project requests use a draft plain JSON contract and the list is a draft read", () => {
+test("the project list and the request for a project are published in plain JSON", () => {
   const projectRequests = instanceApi.paths["/v1/instance/project-requests"].post;
   const projects = instanceApi.paths["/v1/instance/projects"];
   for (const operation of [projectRequests, projects.get]) {
-    assert.equal(operation["x-factory-lifecycle"], "draft");
+    assert.equal(Object.hasOwn(operation, "x-factory-lifecycle"), false);
     assert.equal(operation["x-factory-scope"], "instance");
     assert.deepEqual(operation["x-factory-actors"], ["human_owner", "chat"]);
   }
@@ -227,18 +227,15 @@ test("instance project requests use a draft plain JSON contract and the list is 
   });
 });
 
-test("a new baseline leaves project drafts and their exclusive components out", () => {
+test("a new baseline leaves draft calls and their exclusive components out", () => {
   const dir = mkdtempSync(join(tmpdir(), "contracts-draft-http-"));
   try {
     for (const part of ["schemas", "settings", "documents"]) symlinkSync(join(PACKAGE, part), join(dir, part), "dir");
     const r = spawnSync(process.execPath, [CLI, "baseline", "--root", dir], { encoding: "utf8" });
     assert.equal(r.status, 0, r.stdout + r.stderr);
     const baseline = readFileSync(join(dir, "published/http/v1/openapi.instance.v1.json"), "utf8");
-    assert.match(baseline, /"operationId": "CreateProject"/);
-    assert.doesNotMatch(
-      baseline,
-      /"(?:operationId": "(?:RequestProject|ListInstanceProjects)|RequestProjectInput_v1|InstanceProjects_v1)"/,
-    );
+    assert.match(baseline, /"operationId": "ListInstanceProjects"/);
+    assert.doesNotMatch(baseline, /"(?:operationId": "GetInstanceSettingsChallenge|InstanceSettingsChallenge_v1)"/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -257,8 +254,20 @@ test("plain JSON writes require status 202 and a result carrying the request ID"
       "outputSchemaId: urn:factory:projects:RequestProjectResult:1",
       "outputSchemaId: urn:factory:projects:InstanceProjects:1",
     ),
-    ["plain-json"],
+    // The result that no call answers with any more is left open for nobody.
+    ["plain-json", "open-object"],
   );
+});
+
+// Why: an open object lets a misspelt field of a command pass unseen, and old clients refuse an answer that grew.
+test("an open object is refused in what a client sends and in every answer that is not named", () => {
+  const input = "inputSchemaId: urn:factory:projects:RequestProjectInput:1";
+  assert.deepEqual(check(input, "inputSchemaId: urn:factory:projects:RequestProjectResult:1"), [
+    "open-object",
+    "input-authority",
+  ]);
+  const answer = "outputSchemaId: urn:factory:projects:Capabilities:1";
+  assert.deepEqual(check(answer, "outputSchemaId: urn:factory:projects:InstanceProjects:1"), ["open-object"]);
 });
 
 // Why: a parameter reference into the wrong result would silently publish a dangling JSON pointer.

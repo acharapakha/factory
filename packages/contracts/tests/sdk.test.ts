@@ -982,45 +982,74 @@ test("the SDK validates and sends a plain project request and binds the accepted
   }
 });
 
-test("the SDK lists ready projects and requests with closed states and reason codes", async (t) => {
-  const refused = {
-    name: "docs",
-    requestId: "2f7b755a-3ca4-4a46-92c7-8fd5d76ff6fc",
-    repository: "acme/docs",
-    linearTeam: "Docs",
-    state: "refused",
-    problem: {
-      step: "checking",
-      code: "team_ambiguous",
-      matches: [
-        { key: "DOC", name: "Docs" },
-        { key: "DOC2", name: "More Docs" },
-      ],
-    },
-  };
+test("the SDK lists projects and requests", async (t) => {
   const view = fixture("projects/InstanceProjects/projects-and-requests");
   const paused = {
     ...view,
     projects: [{ name: "docs", projectId: "51c046a4-4d4a-4a46-92c7-8fd5d76ff6fc", state: "paused", revision: "7" }],
   };
 
-  const requests = replies(
-    t,
-    Response.json(view),
-    Response.json(paused),
-    Response.json({ ...view, projects: [{ ...refused, state: "unknown" }] }),
-    Response.json({ ...view, projects: [{ ...refused, problem: { ...refused.problem, code: "unknown" } }] }),
-  );
+  const requests = replies(t, Response.json(view), Response.json(paused));
   const client = sdk.createClient(options);
   assert.deepEqual(await client.listInstanceProjects(), view);
   assert.deepEqual(await client.listInstanceProjects(), paused);
-  await assert.rejects(client.listInstanceProjects(), /Invalid API response/);
-  await assert.rejects(client.listInstanceProjects(), /Invalid API response/);
   for (const request of requests) {
     assert.equal(request.url, `${baseUrl}/v1/instance/projects`);
     assert.equal(request.method, "GET");
     assert.equal(request.body, null);
   }
+});
+
+// Why: one row that an older client can't read must not take all other projects from its user.
+test("the SDK reads the list and the answer to a request of a newer factory", async (t) => {
+  const projectId = "a2fd46a4-4d4a-4a46-92c7-8fd5d76ff6fc";
+  const view = fixture("projects/InstanceProjects/projects-and-requests");
+  assert.ok("projects" in view && Array.isArray(view.projects));
+  const added = view.projects.find(({ found }) => found);
+  const { found } = added;
+  const problem = { step: "checking", code: "ticket_open", ticket: "DOC-12" };
+  const down = { ...added, state: "down", problem: { step: "capacity", code: "setup_failed" } };
+  const rows = {
+    added: { ...added, problem: { step: "checking", code: "team_in_use" } },
+    down,
+    changed: { name: "docs", projectId, changeOf: projectId, state: "setting_up", problem },
+    refused: { name: "docs", changeOf: projectId, state: "refused", problem },
+    archived: { name: "docs", projectId, state: "archived", problem },
+  };
+  const matches = [{ key: "DOC", name: "Docs", added: 1 }];
+  const grown = { ...found, team: { ...found.team, added: 1 }, added: 1 };
+  const answers: object[] = Object.values(rows).flatMap(({ problem, ...row }) => [
+    { ...view, added: 1, projects: [{ ...row, problem: { ...problem, code: "added", matches, added: 1 }, added: 1 }] },
+    { ...view, projects: [{ ...row, problem, state: "added" }] },
+    // Without an ID, as a request that is still being checked.
+    {
+      ...view,
+      projects: [{ ...row, projectId: undefined, state: "added", problem: { step: "added", code: "added" } }],
+    },
+  ]);
+  answers.push({ ...view, closedBecause: "added", projects: [{ ...added, found: grown }] });
+  // A new field may name projects too. No rule about the fields known today is meant for it.
+  const others = [projectId, "51c046a4-4d4a-4a46-92c7-8fd5d76ff6fc"].map((id) => ({ projectId: id }));
+  const newer = others.map((latest, i) => ({ name: `docs-${i}`, ...latest, state: "ready", latest }));
+  answers.push({ ...view, projects: newer });
+  const expected: unknown[] = JSON.parse(JSON.stringify(answers));
+  replies(t, ...answers.map((answer) => Response.json(answer)));
+  const client = sdk.createClient(options);
+  for (const answer of expected) assert.deepEqual(await client.listInstanceProjects(), answer);
+
+  const body = fixture("projects/RequestProjectInput/docs");
+  const result = { ...fixture("projects/RequestProjectResult/checking"), state: "added", added: others };
+  replies(t, Response.json(result, { status: 202 }));
+  assert.deepEqual(await client.requestProject(body as Parameters<typeof client.requestProject>[0]), result);
+});
+
+// Why: only what is new may pass. A known field keeps its form.
+test("the SDK refuses a project list whose known field has a wrong form", async (t) => {
+  const row = { name: "docs", projectId: "a2fd46a4-4d4a-4a46-92c7-8fd5d76ff6fc", state: "ready", added: 1 };
+  const bad = [{ state: 1 }, { name: undefined }, { revision: 3 }, { problem: { step: "checking" } }, { found: {} }];
+  replies(t, ...bad.map((fields) => Response.json({ acceptsProjects: true, projects: [{ ...row, ...fields }] })));
+  const client = sdk.createClient(options);
+  for (const _ of bad) await assert.rejects(client.listInstanceProjects(), /Invalid API response/);
 });
 
 // Why: the SDK must send the credential once, with bounded bytes and authorization confined to headers.

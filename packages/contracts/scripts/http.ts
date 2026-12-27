@@ -13,7 +13,7 @@ import { closure } from "./events.ts";
 import { bundle, expand, lintedSchemas } from "./generate.ts";
 import { contentFreeMachine } from "./machine.ts";
 import { isTemplate } from "./profile.ts";
-import { type Authored, isJson, isObject, type Json, type JsonObject, parseId } from "./schemas.ts";
+import { type Authored, isJson, isObject, type Json, type JsonObject, parseId, subschemas } from "./schemas.ts";
 import { envelope, jsonRequestId, pathParameterNames, queryOf, readFields, renderSdk, targetField } from "./sdk.ts";
 
 const FILE = "http/operations.yaml";
@@ -26,6 +26,8 @@ const PROBLEM = "urn:factory:common:Problem:1";
 const CORE = "urn:factory:bootstrap:BootstrapProblem:1";
 const SDK = `${DOCUMENTS}/sdk.ts`;
 const OPERATIONS = `${DOCUMENTS}/operations.ts`;
+/** The only calls whose answer may get new fields later (CHARTER.md says why). A further one is a decision. */
+const MAY_GROW: ReadonlySet<string> = new Set(["ListInstanceProjects", "RequestProject"]);
 
 // Mirrors operations.schema.json. A command's input is the payload without its envelope.
 export interface Operation {
@@ -137,12 +139,22 @@ function validPath(o: Operation): boolean {
   return /^\/[a-z][a-z-]*(?:\/\{(?:id|machineId|layer)\})?(?:\/[a-z][a-z-]*)*$/.test(path);
 }
 
+function hasOpenObject(node: JsonObject): boolean {
+  if (node["x-factory-open"] === true && node.type === "object") return true;
+  return subschemas(node, "").some(([, child]) => hasOpenObject(child));
+}
+
 function lint(rows: Operation[], schemas: readonly Authored[], report: (line: string) => void): Finding[] {
   const out: Finding[] = [];
   const ids = new Set<string>();
   const routes = new Set<string>();
   const authored = new Map(schemas.map((s) => [String(s.schema.$id), s.schema]));
-  const published = new Map(expand(schemas).map((s) => [String(s.schema.$id), s.schema]));
+  const expanded = expand(schemas);
+  const published = new Map(expanded.map((s) => [String(s.schema.$id), s.schema]));
+  const open = new Set(expanded.filter(({ schema }) => hasOpenObject(schema)).map((s) => String(s.schema.$id)));
+  const openIn = (id: string) =>
+    published.has(id) ? closure(expanded, [id]).filter((s) => open.has(String(s.schema.$id))) : [];
+  const mayGrow = new Set<string>();
   for (const o of rows) {
     const { operationId: id, method, path, scope, inputSchemaId: input, outputSchemaId: output, resultSchemaId } = o;
     const route = `${method} ${path.replace(/\{\w+\}/g, "{}")}`;
@@ -224,6 +236,15 @@ function lint(rows: Operation[], schemas: readonly Authored[], report: (line: st
         `names missing ${missing.join(" and ")}`,
         'Name authored schemas or mark the operation "pending: true"',
       );
+    const answers = openIn(output).map((s) => String(s.schema.$id));
+    if (MAY_GROW.has(id)) for (const answer of answers) mayGrow.add(answer);
+    const others = [input, resultSchemaId].flatMap((id) => (id ? openIn(id) : []));
+    if (others.length || (answers.length && !MAY_GROW.has(id)))
+      fail(
+        "open-object",
+        "carries an object marked x-factory-open",
+        "Close it. Only the answers in MAY_GROW may be open",
+      );
     if (input && authored.has(input)) {
       const fields = authorityFields(published, input);
       if (fields.length)
@@ -241,6 +262,8 @@ function lint(rows: Operation[], schemas: readonly Authored[], report: (line: st
       }
     }
   }
+  for (const id of open)
+    if (!mayGrow.has(id)) out.push(finding("open-object", `${id} is open outside an answer that may grow`, "Close it"));
   for (const [id, path, output] of [
     ["GetVersions", "/versions", VERSIONS],
     ["GetCommand", PROJECT + LOOKUP, receipt("project")],

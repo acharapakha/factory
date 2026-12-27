@@ -20,4 +20,5 @@ export type ProjectRequestProblemCode =
   | "database_unavailable"
   | "ticket_open"
   | "project_stopped"
-  | "custom_profiles";
+  | "custom_profiles"
+  | (string & {});
