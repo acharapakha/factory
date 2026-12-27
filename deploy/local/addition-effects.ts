@@ -20,7 +20,7 @@ import {
   requestPaths,
 } from "../../apps/api/src/bindings/project-requests.ts";
 import { digestBytes } from "../../packages/contracts/src/digest.ts";
-import type { AdditionEffects } from "./additions.ts";
+import { type AdditionEffects, repository } from "./additions.ts";
 import { folderProblem, type LocalProject, type Programs } from "./factory.ts";
 import { compatible, inventory, type launch } from "./launch.ts";
 import { ProjectConflict, projectFileProblem } from "./projects.ts";
@@ -136,6 +136,17 @@ export function additionEffects({
       if (!(await unchanged())) return { problem: checking("factory_outdated") };
       rmSync(paths.found, { force: true });
       return (await step(projectId, jobs.find(first, paths.request, projectId))) ?? answered(paths.found);
+    },
+
+    async filed(projectId, request) {
+      try {
+        // The files of now, not those of this start. A project whose file is gone can be taken up.
+        const project = (await read()).find((p) => p.projectId === projectId);
+        return !!project?.repositories.some((name) => repository(name) === repository(request.repository));
+      } catch {
+        // The check of the set says what is wrong with the files. Until then no second ID may work on the repository.
+        return false;
+      }
     },
 
     async checkSet({ projectId, request: { name }, draft, destination }) {

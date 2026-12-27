@@ -23,7 +23,7 @@ import { dirname, isAbsolute, join, relative } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { deviceLogins } from "../../packages/connectors/client-auth-file/src/index.ts";
 import { fileSecretStore } from "../../packages/connectors/secrets-file/src/index.ts";
-import { machineDefaults } from "../../packages/features/projects/src/api/index.ts";
+import { githubRepository, machineDefaults } from "../../packages/features/projects/src/api/index.ts";
 import { readProfiles, type WorkerProfiles } from "../../packages/features/projects/src/profiles.ts";
 import { mapping, readProjectYaml } from "../../packages/features/projects/src/project-yaml.ts";
 import { criticalPathsOf, passthroughOf } from "../../packages/features/projects/src/switches.ts";
@@ -826,6 +826,8 @@ const installed = (env: NodeJS.ProcessEnv, name: string) =>
 
 export interface LocalProject extends Project {
   readonly label: string;
+  /** On GitHub, as owner/name. */
+  readonly repositories: readonly string[];
   readonly allowedHosts: readonly string[];
   checkFile(): void;
 }
@@ -859,7 +861,11 @@ async function readLocal(at: Places, env: NodeJS.ProcessEnv, draft?: { file: str
         model,
         profiles: { [profileId]: _, ...extraProfiles },
       } = project;
-      return { ...launch, projectId, profileId, ...model, extraProfiles };
+      const repositories = project.configuration.repos.flatMap((entry) => {
+        const { repo } = githubRepository(entry) ?? {};
+        return repo ? [`${repo.owner}/${repo.name}`] : [];
+      });
+      return { ...launch, projectId, profileId, ...model, extraProfiles, repositories };
     }),
   };
 }

@@ -316,6 +316,10 @@ suite("projects that are asked for later", { concurrency: 4 }, () => {
         ["docs", projectId, "ready"],
       ],
     );
+    const again = await (await ask("again")).to("refused", up.text);
+    assert.deepEqual(again.problem, { step: "checking", code: "repository_in_use", subject: "docs" });
+    assert.notEqual(again.projectId, projectId);
+    assert.deepEqual(readiness().ready, [PROJECT, projectId]);
     await up.stop();
     assert.deepEqual(readiness().ready, []);
     assert.deepEqual(readiness().additions, { open: false, because: "maintenance" });

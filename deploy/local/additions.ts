@@ -43,6 +43,8 @@ export type AdditionEffects = {
     work: Work,
     signal: AbortSignal,
   ): Promise<{ found: ProjectRequestFound } | { problem: ProjectRequestProblem } | "stopped">;
+  /** A project file has this ID and still names the requested repository. */
+  filed(projectId: ProjectId, request: ProjectRequest): Promise<boolean>;
   checkSet(work: Prepared, signal: AbortSignal): Promise<ProjectRequestProblem | undefined>;
   setup(work: Prepared, signal: AbortSignal): Promise<undefined | "stopped">;
   /** Undefined means a successful inventory with no row. Reject if inventory is unavailable. */
@@ -108,7 +110,7 @@ function readDraft(file: string): Digest {
 
 // The draft or its place was refused. No setup step is to blame.
 const checkFailed: ProjectRequestProblem = { code: "setup_failed", step: "checking" };
-const repository = (name: string) =>
+export const repository = (name: string) =>
   name
     .replace(/^https:\/\/github\.com\//, "")
     .replace(/(?:\.git)?\/?$/i, "")
@@ -238,7 +240,9 @@ export function additions({
       if (signal.aborted) return;
       // An active one keeps its repository and team even without a file. A second project would work on both.
       if (row?.lifecycle === "provisioning_failed" || row?.lifecycle === "active") {
-        projectId = prior.projectId;
+        // One with its file is served, not free to take. Under an ID of its own, the request learns who has the repository.
+        if (!(await effects.filed(prior.projectId, entry.request))) projectId = prior.projectId;
+        if (signal.aborted) return;
         break;
       }
     }
