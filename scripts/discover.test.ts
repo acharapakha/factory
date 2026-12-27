@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 
 const action = readFileSync(new URL("../.github/actions/discover/action.yml", import.meta.url), "utf8");
-const run = action.match(/^      run: \|\n((?: {8}[^\n]*\n|\n)+)/m)?.[1];
+const run = action.match(/^ {6}run: \|\n((?: {8}[^\n]*\n|\n)+)/m)?.[1];
 assert.ok(run);
 
 test("discover expands the test shard count and defaults to one test job", (t) => {

@@ -15,6 +15,7 @@ name: ci
 #              run the port's conformance suite and the sandbox protections on this runner's Docker Engine and AppArmor
 #   prepare ── live-path (programs, packages, stack or images changed): the whole factory, with stand-ins for the
 #              model, the code host and the tracker
+#   prepare ── apple (only when apps/apple, the HTTP contract or this file changed): the apps for Mac and iPhone
 #   on main only: ci-ok ── release / <each publishable package> (publishes the tarball this
 #   run built and smoke-tested, when its version is not on npm yet)
 #                                          all of them ── ci-ok (the one required check)
@@ -46,6 +47,7 @@ jobs:
       images: ${{ steps.changes.outputs.images }}
       container-runtime: ${{ steps.changes.outputs.container-runtime }}
       live-path: ${{ steps.changes.outputs.live-path }}
+      apple: ${{ steps.changes.outputs.apple }}
       isolation: ${{ steps.isolation.outputs.required }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -83,15 +85,20 @@ jobs:
           # What installs and starts every job. A path that ends in / stands for all files below it.
           toolchain='\.github/actions/setup/|\.github/workflows/ci\.yml$|\.gitignore$|\.nvmrc$|package\.json$|pnpm-lock\.yaml$|pnpm-workspace\.yaml$|tsconfig\.base\.json$'
           job() {
+            # The third part, if there is one, stands in the place of the toolchain.
             # grep ends with 1 when nothing matches, and with 2 when it failed. That must not skip a job.
-            count=$(grep -czE "^($2|$toolchain)" "$RUNNER_TEMP/changed") || [ $? -eq 1 ]
+            count=$(grep -czE "^($2|${3-$toolchain})" "$RUNNER_TEMP/changed") || [ $? -eq 1 ]
             if [ "$count" -gt 0 ]; then echo "$1=true"; else echo "$1=false"; fi | tee -a "$GITHUB_OUTPUT"
           }
           job local-stack 'deploy/local/|apps/migrate/|packages/platform-db/|\.github/dependabot\.yml$'
           # One of its tests installs this repository in a sandbox and runs all tests of the ports.
           job images 'images/|apps/proxy/|packages/ports/|packages/connectors/(container-docker|runtime-claude|workspace-clone)/|packages/features/session/(src/activities/host/|tests/host-fixture\.ts$)|scripts/session-host\.live\.ts$'
           job container-runtime 'images/|packages/ports/(src/container-runtime/|package\.json$)|packages/connectors/(container-docker/|package\.json$)'
-          job live-path 'apps/|deploy/local/|images/|packages/|scripts/(factory-up|first-ticket|runner-session)'
+          # All apps but those for Mac and iPhone, which are no part of the running factory.
+          job live-path 'apps/(ap[^p]|a[^p]|[^a])|deploy/local/|images/|packages/|scripts/(factory-up|first-ticket|runner-session)'
+          # What the apps take from the TypeScript code is held up to date by a test in the lint job.
+          # The fixtures are those that the Swift tests read. scripts/apple-generate.test.ts holds the two together.
+          job apple 'apps/apple/|packages/contracts/(published/http|fixtures/valid/(human-desk/(ApprovalMark|ApprovalView|DeskBody|DeskEvidence|DeskPage)|intake/TicketQueue|usage/SpendRollup|work/(WorkList|WorkReview)))/' '\.github/workflows/ci\.yml$'
 
   audit:
     runs-on: ubuntu-latest
@@ -289,6 +296,27 @@ jobs:
       - run: images/build.sh
       - run: node --test scripts/${{ matrix.test }}.live.ts
 
+  apple:
+    # The Swift package and both apps. Nothing is signed, and no login is used.
+    needs: prepare
+    if: needs.prepare.outputs.apple == 'true'
+    runs-on: xcode-27
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: apps/apple
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: xcodebuild -version
+      - run: swift test --package-path FactoryKit
+      - run: xcodebuild build -quiet -project Factory.xcodeproj -scheme FactoryMac -destination platform=macOS
+      # Builds the app for iPhone and runs the same tests there.
+      - run: |
+          phone=$(xcrun simctl create ci "iPhone 17")
+          xcodebuild test -quiet -project Factory.xcodeproj -scheme FactoryPhone -destination "id=$phone"
+
   package:
     needs: prepare
     if: needs.prepare.outputs.packages != '[]'
@@ -317,6 +345,7 @@ jobs:
         images,
         container-runtime,
         live-path,
+        apple,
         package,
       ]
     runs-on: ubuntu-latest
@@ -336,7 +365,7 @@ jobs:
           node scripts/isolation.ts gate "$ISOLATION_REQUIRED" "$ISOLATION_RESULT"
           # A job that depends on the changed files ran if prepare said "true", and was skipped only if it said "false".
           echo "$NEEDS" | jq -e '. as $needs
-            | {"local-stack": "local-stack", "trace-storage": "local-stack", images: "images", "container-runtime": "container-runtime", "live-path": "live-path"}
+            | {"local-stack": "local-stack", "trace-storage": "local-stack", images: "images", "container-runtime": "container-runtime", "live-path": "live-path", apple: "apple"}
             | to_entries
             | map(select($needs[.key].result != {"true": "success", "false": "skipped"}[$needs.prepare.outputs[.value] // ""]) | .key)
             | if . == [] then true else error("not run as prepare asked: \(join(", "))") end' > /dev/null
