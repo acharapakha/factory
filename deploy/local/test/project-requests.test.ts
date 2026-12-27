@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import {
+import fs, {
   chmodSync,
   linkSync,
   mkdtempSync,
@@ -10,6 +10,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { type TestContext, test } from "node:test";
@@ -34,6 +35,17 @@ const request: ProjectRequest = {
   since: "2026-01-02T03:04:05.000Z",
 };
 const projectId = "00000000-0000-4000-8000-000000000002";
+const found = {
+  repository: request.repository,
+  account: "octo-dev",
+  baseBranch: "release/docs",
+  team: { key: "_DOC", name: request.linearTeam },
+  profile: "main",
+  model: "model-1",
+  workType: "ticket",
+  allowedHosts: [],
+  skippedPaths: ["tools/release/**"],
+};
 
 function directory(t: TestContext) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "project-requests-")));
@@ -73,6 +85,42 @@ test("racing writers agree on the winner, and retries keep the original timestam
     status: "existing",
     request: winner.request,
   });
+});
+
+test("the launcher can read a published request before the writer cleans up", async (t) => {
+  const folder = directory(t);
+  const publish = linkSync;
+  let observed: ProjectRequest | undefined;
+  t.mock.method(fs, "linkSync", (from: string, to: string) => {
+    publish(from, to);
+    observed = readRequest(to);
+  });
+  syncBuiltinESMExports();
+  t.after(() => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  });
+  assert.deepEqual(await store(folder, request), { status: "stored", request });
+  assert.deepEqual(observed, request);
+});
+
+test("a reader or retry finishes an interrupted publication and leaves competing writers alone", async (t) => {
+  const folder = directory(t);
+  const key = requestKey(request);
+  const file = requestPaths(folder, key).request;
+  const temporary = join(folder, `.${key}.${request.requestId}.new`);
+  const competitor = `.${key}.${projectId}.new`;
+  record(join(folder, competitor), request);
+  record(file, request);
+  linkSync(file, temporary);
+  assert.deepEqual(readRequest(file), request);
+  linkSync(file, temporary);
+  assert.deepEqual(await store(folder, request), { status: "existing", request });
+  assert.deepEqual(readdirSync(folder).sort(), [competitor, basename(file)]);
+
+  const otherKey = requestKey({ ...request, requestId: projectId });
+  linkSync(file, join(folder, `.${otherKey}.${request.requestId}.new`));
+  assert.throws(() => readRequest(file), /Linked/);
 });
 
 for (const [kind, prepare] of [
@@ -128,6 +176,15 @@ test("the reader refuses a pipe without waiting for a writer", (t) => {
   assert.equal(checked.status, 0, checked.stderr);
 });
 
+test("readers reject malformed paths even when the file is absent", (t) => {
+  const folder = directory(t);
+  const paths = requestPaths(folder, requestKey(request));
+  assert.throws(() => readRequest(paths.state), /file name/);
+  assert.throws(() => readRequest(`${paths.request}/`), /file name/);
+  assert.throws(() => readState(`${paths.state}/`), /file name/);
+  assert.throws(() => readHold(join(folder, "hold.json/")), /file name/);
+});
+
 test("request records validate discovery inputs independently of the API", (t) => {
   const folder = directory(t);
   const file = requestPaths(folder, requestKey(request)).request;
@@ -135,6 +192,11 @@ test("request records validate discovery inputs independently of the API", (t) =
   for (const change of [
     { repository: "https://example.com/octo/docs" },
     { repository: "octo/.." },
+    { repository: "octo/.git" },
+    { repository: "octo/docs.git.git" },
+    { repository: "octo/docs//" },
+    { repository: "octo-/docs" },
+    { repository: "octo--cat/docs" },
     { linearTeam: "Docs\nOther" },
     { linearTeam: "🛠".repeat(101) },
     { name: "../docs" },
@@ -151,6 +213,49 @@ test("request records validate discovery inputs independently of the API", (t) =
   assert.throws(() => requestPaths(folder, "../docs"), /Invalid project request key/);
 });
 
+test("discovery survives setup, startup and changes in readiness", (t) => {
+  const file = requestPaths(directory(t), requestKey(request)).state;
+  for (const state of ["setting_up", "starting", "ready", "down"]) {
+    const value = { state, projectId, since: request.since, draftDigest: `sha256:${"f".repeat(64)}`, found };
+    record(file, value);
+    assert.deepEqual(readState(file), value);
+  }
+});
+
+test("refusals preserve existing project labels, filenames, IDs and team matches", (t) => {
+  const file = requestPaths(directory(t), requestKey(request)).state;
+  const subjects = ["MyProject", "api_v2", "2026-docs", "project.yaml", projectId];
+  for (const reason of [
+    ...subjects.map((subject) => ({ code: "project_files_invalid", subject })),
+    { code: "team_ambiguous", matches: [found.team] },
+  ]) {
+    const value = { state: "refused", projectId, since: request.since, problem: { step: "checking", ...reason } };
+    record(file, value);
+    assert.deepEqual(readState(file), value);
+  }
+});
+
+test("discovery rejects blank values, unsafe branches and invalid identifiers", (t) => {
+  const file = requestPaths(directory(t), requestKey(request)).state;
+  const checking = { state: "checking", projectId, since: request.since };
+  const discovery = { ...found, team: { ...found.team, key: "DOC" } };
+  for (const change of [
+    { baseBranch: "   " },
+    { baseBranch: "../HEAD" },
+    { baseBranch: "refs/heads/main" },
+    { model: "   " },
+    { model: "two words" },
+    { skippedPaths: ["   "] },
+    { account: "octo.dev" },
+    { team: { ...found.team, key: "DOC.S" } },
+  ]) {
+    record(file, { ...checking, found: { ...discovery, ...change } });
+    assert.throws(() => readState(file), JSON.stringify(change));
+  }
+  record(file, { ...checking, problem: { step: "Not.A.Step", code: "setup_failed" } });
+  assert.throws(() => readState(file));
+});
+
 test("state and hold records require the expected recovery fields", (t) => {
   const folder = directory(t);
   const stateFile = requestPaths(folder, requestKey(request)).state;
@@ -160,7 +265,8 @@ test("state and hold records require the expected recovery fields", (t) => {
   const checking = { state: "checking", projectId, since: request.since };
   const settingUp = { ...checking, state: "setting_up", draftDigest: `sha256:${"f".repeat(64)}` };
   const hold = { kind: "update", since: request.since };
-  for (const state of [checking, settingUp]) {
+  const retrying = { ...settingUp, problem: { code: "setup_failed", step: "inventory" } };
+  for (const state of [checking, settingUp, retrying]) {
     record(stateFile, state);
     assert.deepEqual(readState(stateFile), state);
   }
@@ -169,6 +275,7 @@ test("state and hold records require the expected recovery fields", (t) => {
     { ...checking, state: "setting_up" },
     { ...settingUp, draftDigest: "unknown" },
     { ...checking, problem: { step: "checking", code: "unknown" } },
+    { ...checking, problem: { step: "checking", code: "project_files_invalid", subject: "../other" } },
     { ...checking, found: { repository: "octo/docs", draft: "/tmp/draft.yaml" } },
   ]) {
     record(stateFile, state);
@@ -193,4 +300,17 @@ test("the derived project name comes from the repository and fits the project na
   assert.equal(nameOf("octo/123docs"), "docs");
   assert.equal(nameOf("octo/1._-"), undefined);
   assert.equal(nameOf(`octo/${"a".repeat(63)}.b`), "a".repeat(63));
+});
+
+test("GitHub clone and browser addresses give the same project name", (t) => {
+  const file = requestPaths(directory(t), requestKey(request)).request;
+  for (const suffix of ["/", ".git", ".git/", ".GIT/"]) {
+    const repository = `https://github.com/octo-cat/docs${suffix}`;
+    assert.equal(nameOf(repository), "docs");
+    const input = { ...request, repository };
+    record(file, input);
+    assert.deepEqual(readRequest(file), input);
+  }
+  assert.equal(nameOf(`octo/${"a".repeat(100)}.git/`), "a".repeat(64));
+  assert.equal(nameOf(`octo/${"a".repeat(101)}.git/`), undefined);
 });
