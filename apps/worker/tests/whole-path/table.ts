@@ -78,7 +78,7 @@ export const TABLE: readonly Line[] = [
   offThePath("messaging.resolveWait.v1"),
   offThePath("recovery.ingestJournal.v1"),
   offThePath("usage.observe.v1"),
-  offThePath("usage.recordQuotaTurn.v1"),
+  standIn("usage.recordQuotaTurn.v1", () => async () => ({ variant: "accepted", revision: 1 })),
 
   // Called by the run, on the queue of its host.
   standIn("session.provision.v1", run.provision),
@@ -86,5 +86,5 @@ export const TABLE: readonly Line[] = [
   standIn("session.readJournal.v1", run.readJournal),
   standIn("session.teardown.v1", run.teardown),
   offThePath("session.pollQuota.v1"),
-  offThePath("session.workerStatus.v1"),
+  standIn("session.workerStatus.v1", () => async (input) => ({ ...input, profiles: [] })),
 ];

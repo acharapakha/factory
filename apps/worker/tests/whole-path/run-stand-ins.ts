@@ -33,7 +33,7 @@ function settingsOf(projectId: World["projectId"]): SettingsSnapshotResult {
     ...value,
     layerRevisionRefs: layerRevisionRefs.map((ref) => ({ ...ref, projectId })),
     snapshotRef: { ...snapshotRef, projectId },
-    effectiveScope: { ...effectiveScope, projectId },
+    effectiveScope: { ...effectiveScope, projectId, machineId: HOST },
   };
 }
 

@@ -19,8 +19,10 @@ import {
 import { boundary, handlers, initial, type LegacyPending, type Pending } from "./boundary.ts";
 import { continueAsNew, signalExternal } from "./generated/calls.ts";
 import { closed, declaredCalls, failure, id, requireValid } from "./io.ts";
+import { accountOf, quotaActivities, sameAccount } from "./quota.ts";
 import { type Completion, Turn } from "./turn.ts";
 
+const ACCOUNT_QUOTA = "account-quota";
 const REPORTED_QUOTA_RESET = "reported-quota-reset";
 const MAX_QUOTA_RETRIES = 3;
 const PROFILE_WAITS = "finite-profile-waits";
@@ -33,11 +35,22 @@ type HandedTurn = { logicalTurn: wire.LogicalTurn; attemptId: wire.AttemptId; ho
  * `stopped`: a stop, a cancel or a fence ended the turn, so the host told of nothing that it saw, and only its journal
  * can. A turn that was lost before any of them came isn't stopped.
  */
-type UnreadTurn = HandedTurn & { stopped: boolean };
-type Session = { hostId: string; receipt: wire.AssemblyReceipt; native: boolean; fence: wire.Fence; profile: Selected };
+type UnreadTurn = HandedTurn & { stopped: boolean; outageReported?: boolean };
+type Session = {
+  hostId: string;
+  receipt: wire.AssemblyReceipt;
+  native: boolean;
+  pollable?: boolean;
+  fence: wire.Fence;
+  profile: Selected;
+};
 type Blocked =
   | Extract<wire.ProfileChoice, { variant: "binding_exhausted" }>
-  | (Extract<wire.SlotDisposition, { variant: "binding_exhausted" }> & { provider: string; reportedReset?: boolean });
+  | (Extract<wire.SlotDisposition, { variant: "binding_exhausted" }> & {
+      provider: string;
+      reportedReset?: boolean;
+      pollable?: boolean;
+    });
 interface ProfileWait {
   blocked: Blocked;
   retryAt: number;
@@ -157,11 +170,15 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
   const count = () => ++effectSeq;
   const pending = initial(start, carried?.pending);
   const io = declaredCalls(count);
+  const quota = quotaActivities(io, projectId);
   const boundaryIO = boundary(start, pending, io, count);
   let settings = carried?.settings;
   let session = carried?.session;
   // A stop tears down the session. A resume must still ask for its exact profile.
   let chosen = session?.profile;
+  let pollable = session?.pollable ?? false;
+  // A turn can be reported by the host, read back from its journal and settled by a stored checkpoint.
+  let reportedTurn: number | undefined;
   let fenceState: runs.RunFenceState | undefined =
     carried?.fenceState ?? (session && { tag: "live", fence: session.fence });
   let slot: wire.SlotRelease | undefined;
@@ -292,9 +309,13 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     const { turn: logicalTurn, fence } = turn.state;
     const disposition = await io.abandonTurn({ logicalTurn, fence, event });
     let committed: wire.CommittedTurn | undefined;
-    if (disposition.variant === "already_committed")
+    if (disposition.variant === "already_committed") {
       committed = await read({ logicalTurn, checkpointId: disposition.checkpointId });
-    else {
+      if (patched(ACCOUNT_QUOTA) && reportedTurn !== logicalTurn.logicalTurnSeq) {
+        requireValid(session);
+        await report(session.hostId, { logicalTurn, fence }, "success");
+      }
+    } else {
       requireValid(
         disposition.event === event &&
           runs.logicalTurnTransition({ tag: "reserved", turn: logicalTurn, fence }, { type: event }).ok,
@@ -403,18 +424,33 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     if (resolution.variant !== "resolved") return { resolution };
     let binding: { role: string; workerStatus: wire.WorkerStatus } | { provider: string; profileId: string };
     const exact = start.role === undefined ? start : chosen;
+    const hostId = session?.hostId ?? settings?.effectiveScope.machineId;
+    let status: wire.WorkerStatus | undefined;
+    if (!exact || (patched(ACCOUNT_QUOTA) && hostId)) {
+      requireValid(id(hostId));
+      status = await io.workerStatus(hostId)({ projectId, hostId });
+      requireValid(status.projectId === projectId && status.hostId === hostId);
+    }
+    let chain: readonly string[];
     if (exact) {
       const { provider, profileId } = exact;
       requireValid(provider && profileId);
       binding = { provider, profileId };
+      chain = [profileId];
     } else {
-      requireValid(start.role);
-      const hostId = settings?.effectiveScope.machineId;
-      requireValid(id(hostId));
-      const workerStatus = await io.workerStatus(hostId)({ projectId, hostId });
-      requireValid(workerStatus.projectId === projectId && workerStatus.hostId === hostId);
-      binding = { role: start.role, workerStatus };
+      requireValid(start.role && status && settings);
+      binding = { role: start.role, workerStatus: status };
+      chain = settings.values["project.bindings.{role}"][start.role]?.chain ?? [];
     }
+    const polled = wait?.blocked;
+    const refreshed =
+      status && patched(ACCOUNT_QUOTA)
+        ? await quota.beforeChoice(
+            status,
+            chain,
+            polled && "pollable" in polled && polled.pollable ? polled : undefined,
+          )
+        : [];
     const choice = await io.chooseProfile({
       ...scope,
       fence: current,
@@ -423,6 +459,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       ...binding,
     });
     if (choice.variant === "selected") {
+      pollable = refreshed.some((account) => sameAccount(account, choice));
       if ("workerStatus" in binding) {
         requireValid(
           binding.workerStatus.profiles.some(
@@ -444,8 +481,15 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
   /** A host on grant, null at the deadline, undefined on interruption or quota wait. */
   async function admit(current: wire.Fence, profile: Selected, checkedHostId?: string) {
     const { provider, providerAccountRef, profileId } = profile;
-    const quota = await io.quotaState({ provider, providerAccountRef });
-    requireValid(quota.provider === provider && quota.providerAccountRef === providerAccountRef);
+    const balance = await io.quotaState({ provider, providerAccountRef });
+    requireValid(sameAccount(balance, profile));
+    if (
+      (commits || carried?.session) &&
+      session?.pollable &&
+      balance.freshness !== "fresh" &&
+      runs.isCurrent(session.fence, current)
+    )
+      await quota.poll(session.hostId, accountOf(profile));
     // A stop may not have been able to give the slot back. The run would wait for itself.
     await release("interrupted");
     const requestId = uuid4();
@@ -464,7 +508,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
         return answer.hostId;
       }
       if (answer.variant === "binding_exhausted") {
-        polling = { ...answer, provider };
+        polling = { ...answer, provider, ...(pollable && { pollable }) };
         await release("limit");
         return;
       }
@@ -542,7 +586,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     if (interrupted()) return;
     await teardown();
     if (interrupted()) return;
-    session = { hostId, receipt, profile, fence: current, native: false };
+    session = { hostId, receipt, profile, fence: current, native: false, ...(pollable && { pollable }) };
     let result: wire.ProvisionDisposition;
     try {
       result = await io.provision(hostId)(receipt);
@@ -653,6 +697,37 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     });
   }
 
+  // Journal adoption changes the committing attempt. Account for the attempt that actually ran the program.
+  async function report(
+    hostId: string,
+    { logicalTurn, fence }: Pick<wire.TurnExecution, "logicalTurn" | "fence">,
+    outcome: wire.QuotaTurn["outcome"],
+    resetsAt?: string,
+  ) {
+    requireValid(chosen);
+    if (logicalTurn.logicalTurnSeq === turn?.state.turn.logicalTurnSeq) reportedTurn = logicalTurn.logicalTurnSeq;
+    await quota.record(hostId, pollable, {
+      account: accountOf(chosen),
+      logicalTurn,
+      fence,
+      outcome,
+      ...(resetsAt && { resetsAt }),
+    });
+  }
+
+  async function observed(hostId: string, result: wire.TurnExecutionResult) {
+    requireValid(chosen);
+    if (result.quotaObservation) await quota.observe(chosen, result.quotaObservation);
+    if (result.variant === "limit_hit") await report(hostId, result, "limit", result.resetsAt);
+  }
+
+  async function journalQuota(lost: UnreadTurn, journal: wire.JournalRef | undefined) {
+    if (journal?.variant !== "found" || !patched(ACCOUNT_QUOTA)) return;
+    if (journal.result) await observed(lost.hostId, journal.result);
+    else if (!lost.outageReported && journal.loss?.reason === "provider_unavailable")
+      await report(lost.hostId, journal, "outage");
+  }
+
   /** The turn is finished work. A waiting command comes after its commit, or a later turn would do it again. */
   async function commit(result: Completion) {
     requireValid(turn?.batchId && fenceState?.tag === "live");
@@ -683,6 +758,10 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       { type: "commit", fence: stored.committedFence, current: fenceState, digest: journalDigest },
     );
     requireValid(logical.ok && logical.value.state.tag === "committed");
+    if (patched(ACCOUNT_QUOTA)) {
+      requireValid(session);
+      await report(session.hostId, result, "success");
+    }
     const outcome = result.turnOutcome;
     turn.step({ type: "turn_committed", outcome });
     await move({ type: "turn_committed", outcome }, { causeRef: stored.checkpointId });
@@ -792,7 +871,9 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     await Promise.all(
       asked.map(async (turn) => {
         const { logicalTurn, attemptId: originalAttemptId, hostId } = turn;
-        judge(turn, await lastJournal(hostId, { ...base, logicalTurn, originalAttemptId, fence }));
+        const journal = await lastJournal(hostId, { ...base, logicalTurn, originalAttemptId, fence });
+        judge(turn, journal);
+        await journalQuota(turn, journal);
       }),
     );
   }
@@ -858,11 +939,13 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       originalAttemptId: priorFence.attemptId,
       fence: current,
     });
-    handed = undefined;
-    judge(
-      { logicalTurn, attemptId: priorFence.attemptId, hostId, stopped: false },
-      journal?.variant === "host_unreachable" ? undefined : journal,
-    );
+    const lost = handed ?? { logicalTurn, attemptId: priorFence.attemptId, hostId, stopped: false };
+    const found = journal?.variant === "host_unreachable" ? undefined : journal;
+    judge(lost, found);
+    if (found?.variant === "found" && patched(ACCOUNT_QUOTA)) {
+      requireValid(runs.isCurrent(priorFence, found.fence) && found.batchId === turn.batchId);
+      await journalQuota(lost, found);
+    }
     if (!journal) {
       if (interrupted()) return;
       log.warn("The turn journal could not be read before recovery expired", { runId, logicalTurn, hostId });
@@ -1016,6 +1099,10 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       // Noted before anything is stored: a stop that comes while that waits didn't end this turn.
       if (handed && !interrupted()) handed = { ...handed, stopped: false };
       const loss = turn.lose(error);
+      if (loss.reason === "provider_unavailable" && patched(ACCOUNT_QUOTA)) {
+        if (handed) handed.outageReported = true;
+        await report(session.hostId, invocation, "outage");
+      }
       const refusal = withheld(loss.reason);
       if (refusal) {
         // Noted first: whatever fails from here on, this stays the reason.
@@ -1039,6 +1126,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     } finally {
       execution = undefined;
     }
+    if (patched(ACCOUNT_QUOTA)) await observed(session.hostId, result);
     if (interrupted() && !(result.variant === "completed" && patched("finished-turn-first"))) return;
     turn.step({ type: "adapter_turn_started" });
     if (result.quotaObservation && !patched(REPORTED_QUOTA_RESET)) await io.observe(result.quotaObservation);
@@ -1082,15 +1170,19 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
         "quota_reset_too_far",
       );
     if (delay > 0 && (await condition(commanded, delay))) return;
-    if (polling.reportedReset) {
+    if (polling.reportedReset || (!wait && retrySelection && patched(ACCOUNT_QUOTA))) {
       quotaRetries++;
+      return move({ type: "quota_reset" });
+    }
+    if (wait && patched(ACCOUNT_QUOTA)) {
+      if (polling.pollable) await quota.poll(hostId, { provider, providerAccountRef });
       return move({ type: "quota_reset" });
     }
     delete polling.resetsAt;
     const reading = await io.pollQuota(hostId)({ projectId, provider, providerAccountRef });
     if (!patched(REPORTED_QUOTA_RESET)) await io.observe(reading);
-    const quota = await io.quotaState({ provider, providerAccountRef });
-    requireValid(quota.provider === provider && quota.providerAccountRef === providerAccountRef);
+    const balance = await io.quotaState({ provider, providerAccountRef });
+    requireValid(sameAccount(balance, polling));
     if (retrySelection) {
       // A stream-only account can tell us more only after another selection and capacity check.
       if (!wait) quotaRetries++;
@@ -1099,13 +1191,13 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     }
     if (
       reading.variant === "unavailable" &&
-      (quota.freshness === "unknown" || (quota.freshness === "stale" && patched("end-stale-quota-wait")))
+      (balance.freshness === "unknown" || (balance.freshness === "stale" && patched("end-stale-quota-wait")))
     )
       throw ApplicationFailure.nonRetryable(
         `The run hit a plan limit of ${provider}, and nothing here can read when the limit ends`,
         "quota_unreadable",
       );
-    if (quota.freshness !== "fresh" || quota.availability !== "available") {
+    if (balance.freshness !== "fresh" || balance.availability !== "available") {
       misses++;
       return;
     }

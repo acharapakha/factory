@@ -67,25 +67,30 @@ test("runs on the granted host and returns the committed result", async () => {
   assert.equal(f.commits[0]?.journalRef, "journal");
 });
 
+function readyProfile(profileId: string = selected.profileId, providerAccountRef = "account", pollQuota = true) {
+  return {
+    variant: "ready",
+    profileId,
+    provider: selected.provider,
+    providerAccountRef,
+    adapterVersion: "v1",
+    cliVersion: "v1",
+    pollQuota,
+    cliDigest: turnContentDigest,
+    configDigest: turnContentDigest,
+  } as const;
+}
+
+function pollable(f: Fixture) {
+  f.fakes["session.workerStatus.v1"] = async (input) => ({ ...input, profiles: [readyProfile()] });
+}
+
 function roleRun(f: Fixture) {
   const { provider, profileId, ...base } = f.start;
-  f.snapshot.effectiveScope.machineId = "host";
   let checks = 0;
   f.fakes["session.workerStatus.v1"] = async (input) => ({
     ...input,
-    profiles: [
-      {
-        variant: "ready",
-        profileId,
-        provider,
-        providerAccountRef: "account",
-        adapterVersion: "v1",
-        cliVersion: `v${++checks}`,
-        pollQuota: false,
-        cliDigest: turnContentDigest,
-        configDigest: turnContentDigest,
-      },
-    ],
+    profiles: [{ ...readyProfile(profileId, "account", false), cliVersion: `v${++checks}` }],
   });
   return { start: { ...base, role: "lead" }, fakes: f.fakes };
 }
@@ -162,6 +167,70 @@ test("asks the snapshot machine again when the role binding can retry", async ()
   );
   assert.ok(status.every((a) => Number(a.scheduleToCloseTimeout?.seconds) === 60));
   assert.ok(Number(times[1]) >= Number(times[0]) + 90_000);
+});
+
+// Two profiles share an account. A missed poll on the other one must not delay the next choice.
+test("refreshes the binding once per stale account before each choice at the earliest retry", async () => {
+  const f = fixture();
+  const run = roleRun(f);
+  f.snapshot.values["project.bindings.{role}"].lead = {
+    chain: ["profile", "alias", "second", "fresh", "stream", "failed"],
+  };
+  f.fakes["session.workerStatus.v1"] = async (input) => ({
+    ...input,
+    profiles: [
+      readyProfile(),
+      readyProfile("alias"),
+      readyProfile("second", "other"),
+      readyProfile("fresh", "fresh"),
+      readyProfile("stream", "stream", false),
+      readyProfile("outside", "outside"),
+      { variant: "refused", profileId: "failed", reason: "check_missing" },
+    ],
+  });
+  const quota = f.fakes["usage.quotaState.v1"];
+  const poll = f.fakes["session.pollQuota.v1"];
+  assert.ok(quota && poll);
+  f.fakes["usage.quotaState.v1"] = async (account) => ({
+    ...(await quota(account)),
+    ...account,
+    freshness:
+      account.providerAccountRef === "fresh" ? "fresh" : account.providerAccountRef === "other" ? "unknown" : "stale",
+  });
+  const reads: string[] = [];
+  f.fakes["session.pollQuota.v1"] = async (input) => {
+    reads.push(input.providerAccountRef);
+    if (input.providerAccountRef === "other") throw ApplicationFailure.nonRetryable("offline");
+    return poll(input);
+  };
+  const observations: string[] = [];
+  f.fakes["usage.observe.v1"] = async (input) => ({
+    variant: "accepted",
+    revision: observations.push(`${input.providerAccountRef}/${input.variant}`),
+  });
+  const choices: number[] = [];
+  const writes: string[][] = [];
+  f.fakes["scheduling.chooseProfile.v1"] = async () => {
+    const now = await lab.env.currentTimeMs();
+    choices.push(now);
+    writes.push(observations.splice(0).sort());
+    if (choices.length === 1)
+      return {
+        variant: "binding_exhausted",
+        retryAt: new Date(now + 90_000).toISOString(),
+        skipped: [
+          { profileId: "profile", reason: "rate_limited" },
+          { profileId: "second", reason: "provider_down" },
+        ],
+      };
+    return { ...selected, skipped: [] };
+  };
+  assert.equal((await lab.run(run)).result.variant, "completed");
+  const elapsed = Number(choices[1]) - Number(choices[0]);
+  assert.ok(elapsed >= 90_000 && elapsed < 120_000);
+  assert.deepEqual(reads.sort(), ["account", "account", "other", "other"]);
+  const both = ["account/observed", "other/unavailable"];
+  assert.deepEqual(writes, [both, both]);
 });
 
 test("refuses a role choice without a current check", async () => {
@@ -241,6 +310,7 @@ test("waits without a slot and checks the ask again on mailbox wake", async () =
 // Why: a binding can become available independently while the run waits for capacity.
 test("polls and reads quota while suspended before provisioning", async () => {
   const f = fixture();
+  pollable(f);
   let polled = false;
   const poll = f.fakes["session.pollQuota.v1"];
   assert.ok(poll);
@@ -338,9 +408,95 @@ for (const sealed of [true, false]) {
       assert.equal(again?.possiblySeen, sealed ? undefined : true);
       assert.equal(f.commits[0]?.logicalTurn.logicalTurnSeq, sealed ? 1 : 2);
       assert.notEqual(f.commits[0]?.fence.attemptId, lost?.fence.attemptId);
+      assert.deepEqual(
+        f.reports.map((r) => [r.outcome, r.fence]),
+        [["success", (sealed ? lost : again)?.fence]],
+      );
     },
   );
 }
+
+// A live failure and its journal can both say the provider refused this attempt.
+for (const live of [true, false])
+  test(`records a provider outage once from ${live ? "the turn and its journal" : "the journal alone"}`, async () => {
+    const f = fixture();
+    pollable(f);
+    loseTurn(f, false);
+    const loss = {
+      kind: "runtime_error",
+      errorClass: "transient",
+      submissionPhase: "unknown",
+      reason: "provider_unavailable",
+    } as const;
+    const run = f.fakes["session.runTurn.v1"];
+    const read = f.fakes["session.readJournal.v1"];
+    assert.ok(run && read);
+    if (live)
+      f.fakes["session.runTurn.v1"] = async (input) =>
+        run(input).catch(() => {
+          throw ApplicationFailure.nonRetryable("lost", "turn_lost", loss);
+        });
+    let reportsAtRead = 0;
+    f.fakes["session.readJournal.v1"] = async (input) => {
+      reportsAtRead = f.reports.length;
+      const found = await read(input);
+      assert.ok(found.variant === "found");
+      return { ...found, phase: "lost", loss };
+    };
+    const polls: string[] = [];
+    f.fakes["usage.observe.v1"] = async (reading) => ({
+      variant: "accepted",
+      revision: polls.push(reading.providerAccountRef),
+    });
+    assert.equal((await lab.run(f)).result.variant, "completed");
+    assert.equal(reportsAtRead, live ? 1 : 0);
+    assert.deepEqual(polls, ["account"]);
+    assert.deepEqual(
+      f.reports.map((r) => [r.outcome, r.fence]),
+      [
+        ["outage", f.executions[0]?.fence],
+        ["success", f.executions[1]?.fence],
+      ],
+    );
+  });
+
+test("records stream evidence and retries a committed success with the same observation time", async () => {
+  const f = fixture();
+  const reading = {
+    provider: selected.provider,
+    providerAccountRef: "account",
+    variant: "observed",
+    origin: "stream",
+    observedAt: at,
+    evidenceRef: "warning",
+    measurementQuality: "reported",
+    windows: [{ kind: "week", unit: "percent", remaining: 5, limitReached: false }],
+  } as const;
+  const seen: unknown[] = [];
+  f.fakes["session.runTurn.v1"] = async (input) => ({
+    ...completion(input),
+    quotaObservation: { ...reading, windows: [...reading.windows] },
+  });
+  f.fakes["usage.observe.v1"] = async (value) => ({ variant: "accepted", revision: seen.push(value) });
+  const committed: number[] = [];
+  f.fakes["usage.recordQuotaTurn.v1"] = async (turn) => {
+    committed.push(f.commits.length);
+    if (f.reports.push(turn) === 1) throw ApplicationFailure.retryable("answer lost");
+    return { variant: "duplicate", currentRevision: 1 };
+  };
+  const { histories } = await lab.run(f);
+  assert.deepEqual(seen, [reading]);
+  assert.deepEqual(committed, [1, 1]);
+  assert.deepEqual(f.reports[0], f.reports[1]);
+  assert.equal(f.reports[0]?.outcome, "success");
+  assert.deepEqual(f.reports[0]?.account, { provider: selected.provider, providerAccountRef: "account" });
+  assert.equal(
+    histories[0]?.events?.filter(
+      (e) => e.activityTaskScheduledEventAttributes?.activityType?.name === "usage.recordQuotaTurn.v1",
+    ).length,
+    1,
+  );
+});
 
 // Why: storage can take its time to note a lost turn, and the owner may stop the run meanwhile. The stop didn't end that
 // turn, so the resumed run counts like any other that recovered. Otherwise each crash before a stop would end the ticket.
@@ -606,6 +762,10 @@ for (const journal of [false, true])
     }
     assert.equal((await lab.run(f)).result.variant, "completed");
     assert.deepEqual(grantedAtProvision, [1, 3]);
+    assert.deepEqual(
+      f.reports.map(({ outcome, logicalTurn, fence }) => [outcome, logicalTurn, fence]),
+      f.executions.map(({ logicalTurn, fence }, index) => [index ? "success" : "limit", logicalTurn, fence]),
+    );
     assert.equal(f.releases[1]?.reason, "limit");
     assert.deepEqual(
       f.abandonments.map((a) => [a.logicalTurn.logicalTurnSeq, a.event]),
@@ -1133,6 +1293,13 @@ for (const lost of [true, false])
     } else denyFirst(f);
     winner(f);
     assert.equal((await lab.run(f)).result.variant, "completed");
+    assert.deepEqual(
+      f.reports.map((r) => [r.outcome, r.logicalTurn.logicalTurnSeq]),
+      [
+        ["success", 1],
+        ["success", 2],
+      ],
+    );
     assert.equal(f.commits[0]?.logicalTurn.logicalTurnSeq, 2);
     if (lost) assert.equal(f.commits[0]?.fence.generation, 2);
   });
@@ -1153,6 +1320,7 @@ test("commits sealed work before attempting another assembly", async () => {
 // Why: the quota reader has no authority to host the run.
 test("returns to the granted host after polling another host", async () => {
   const f = fixture();
+  pollable(f);
   limitTurn(f);
   const grant = f.fakes["scheduling.admit.v1"];
   assert.ok(grant);
@@ -1174,6 +1342,7 @@ test("returns to the granted host after polling another host", async () => {
 // Why: an elapsed reset is a single hint, not a permanent replacement for backoff.
 test("backs off after polling a stale reset", async () => {
   const f = fixture();
+  pollable(f);
   limitTurn(f);
   const quota = f.fakes["usage.quotaState.v1"];
   assert.ok(quota);
@@ -2399,7 +2568,11 @@ for (const freshness of ["unknown", "stale"] as const)
     const { result } = await lab.run(f);
     assert.equal(result.variant, "completed");
     assert.equal(f.executions.length, 2);
-    assert.equal(polls, 1);
+    assert.equal(polls, 0);
+    assert.deepEqual(
+      f.reports.map((r) => r.outcome),
+      ["limit", "success"],
+    );
   });
 
 for (const repeat of [false, true])
@@ -2457,7 +2630,8 @@ for (const repeat of [false, true])
       );
     }
     assert.equal(polls, 0);
-    assert.equal(writes, 0);
+    assert.equal(writes, repeat ? 4 : 1);
+    assert.equal(f.reports.findLast((r) => r.outcome === "limit")?.resetsAt, new Date(reset).toISOString());
   });
 
 test("ends non-retryably when a reported reset would take more than eight days", async () => {

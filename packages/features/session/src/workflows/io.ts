@@ -104,7 +104,18 @@ export function declaredCalls(count: () => void) {
         ),
       ),
     pollQuota: (hostId: string) =>
-      activity("session.pollQuota.v1", (i) => callActivity("session.pollQuota.v1", host(hostId), i)),
+      activity("session.pollQuota.v1", (i) =>
+        callActivity(
+          "session.pollQuota.v1",
+          {
+            ...host(hostId),
+            startToCloseTimeout: "40s",
+            scheduleToCloseTimeout: "1m",
+            retry: { maximumAttempts: 1 },
+          },
+          i,
+        ),
+      ),
     prepareCommit: activity("session.prepareCommit.v1", (i) => callActivity("session.prepareCommit.v1", write, i)),
     provision: (hostId: string) =>
       activity("session.provision.v1", (i) => callActivity("session.provision.v1", host(hostId), i)),
@@ -128,6 +139,7 @@ export function declaredCalls(count: () => void) {
       activity("session.teardown.v1", (i) => callActivity("session.teardown.v1", host(hostId), i)),
     snapshot: activity("settings.snapshot.v1", (i) => callActivity("settings.snapshot.v1", control, i)),
     observe: activity("usage.observe.v1", (i) => callActivity("usage.observe.v1", control, i)),
+    recordQuotaTurn: activity("usage.recordQuotaTurn.v1", (i) => callActivity("usage.recordQuotaTurn.v1", write, i)),
     quotaState: activity("usage.quotaState.v1", (i) => callActivity("usage.quotaState.v1", control, i)),
   };
 }
