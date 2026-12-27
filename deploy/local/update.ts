@@ -12,7 +12,6 @@ import {
   ADMISSION_WARNING,
   addresses,
   databaseEnv,
-  localProjects,
   onlyStart,
   type Places,
   places,
@@ -22,14 +21,17 @@ import {
   type Stack,
 } from "./factory.ts";
 import {
-  beginAdditionHold,
+  checkLauncher,
   clearAdditionHold,
+  freezeUpdate,
   offline,
+  onlyMaintenance,
+  projectFiles,
   requireClear,
   selected,
-  stoppedProjectFiles,
+  waitForAdditions,
 } from "./maintenance.ts";
-import { failedWithoutWork, verifiedStorage } from "./recovery.ts";
+import { failedWithoutWork, finishAddition, verifiedStorage } from "./recovery.ts";
 
 const run = promisify(execFile);
 const hour = 3_600_000;
@@ -109,7 +111,7 @@ export async function blockers(at: Places, stack: Stack, served: readonly string
   for (const project of projects) {
     const { projectId } = project;
     if (!validateProjectId(projectId)) throw new Refused("Invalid project in the inventory.");
-    if (project.lifecycle === "provisioning") found.push(`${projectId} provisioning`);
+    if (project.lifecycle === "provisioning") throw new Refused(`${projectId} provisioning. ${finishAddition}`);
     for (const name of outstanding) {
       const rows = project[name];
       if (!Array.isArray(rows)) throw new Refused("The installed inventory is incomplete.");
@@ -147,17 +149,12 @@ export async function waitForUpdate(
   inspect: () => Promise<string[]>,
   withinMs = hour,
   home?: Places,
-  checkHold?: () => void,
 ) {
   const end = Date.now() + withinMs;
-  const check = () => {
-    if (home) requireClear(home);
-    checkHold?.();
-  };
-  check();
+  if (home) requireClear(home);
   let gates = owner ? await change(owner, projects, true) : [];
   for (;;) {
-    check();
+    if (home) requireClear(home);
     const active = gates.flatMap((gate) => gate.activeItemIds);
     let pending = active.length ? active : await inspect();
     if (!pending.length && owner) {
@@ -171,7 +168,7 @@ export async function waitForUpdate(
       pending = gates.flatMap((gate) => gate.activeItemIds);
     }
     if (!pending.length) {
-      check();
+      if (home) requireClear(home);
       return;
     }
     const remaining = end - Date.now();
@@ -183,8 +180,7 @@ export async function waitForUpdate(
 }
 
 /** The installed API can serve fewer projects than have files. Name them in FACTORY_PROJECTS then. */
-export async function servedProjects(at: Places, env: NodeJS.ProcessEnv, files?: readonly string[]) {
-  const local = files ?? (await localProjects(at, env)).map(({ projectId }) => projectId);
+export function servedProjects(env: NodeJS.ProcessEnv, local: readonly string[]) {
   const projects = env.FACTORY_PROJECTS?.split(",").map((id) => id.trim()) ?? local;
   if (
     !projects.some((id) => local.includes(id)) ||
@@ -201,22 +197,13 @@ async function main(env: NodeJS.ProcessEnv) {
     throw new Refused("Usage: update.ts drain|legacy|stopped [COMMAND [ARG...]]|abort");
   const home = places();
   if (command.length) return offline(home, env, command, "update");
+  using _command = onlyMaintenance(home);
   using _held = action === "stopped" ? onlyStart(home) : undefined;
   const until = Date.now() + hour;
   if (action === "drain") requireClear(home);
-  const hold = action === "drain" ? beginAdditionHold(home, "update") : undefined;
-  let draining = false;
-  using _release = {
-    [Symbol.dispose]: () => {
-      if (!draining) hold?.[Symbol.dispose]();
-    },
-  };
-  await hold?.wait(until);
-  const files =
-    action === "stopped"
-      ? await stoppedProjectFiles(home, env)
-      : hold && (await localProjects(home, env)).map(({ projectId }) => projectId);
-  const projects = await servedProjects(home, env, files);
+  const launcher = action === "drain" ? await waitForAdditions(home, "update", until) : undefined;
+  const files = await projectFiles(home, env, action === "stopped");
+  const projects = servedProjects(env, files);
   let owner: Owner | undefined;
   if (action === "abort" || action === "drain") {
     requireClear(home);
@@ -232,7 +219,7 @@ async function main(env: NodeJS.ProcessEnv) {
       requireClear(home);
       await reopen(owner, projects);
       requireClear(home);
-      clearAdditionHold(home, "update");
+      clearAdditionHold(home);
       console.log("Admission is open.");
       return;
     }
@@ -253,8 +240,7 @@ async function main(env: NodeJS.ProcessEnv) {
       })
     ).stdout;
   const stack = readStack(config);
-  if (hold && files) hold.freeze(files);
-  draining = true;
+  if (action === "drain") freezeUpdate(home, files);
   await waitForUpdate(
     owner,
     projects,
@@ -264,8 +250,8 @@ async function main(env: NodeJS.ProcessEnv) {
     },
     action === "stopped" ? 0 : Math.max(0, until - Date.now()),
     home,
-    hold?.check,
   );
+  if (launcher) await checkLauncher(home, launcher);
 }
 
 if (import.meta.main) {

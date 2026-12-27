@@ -32,6 +32,7 @@ import {
   acceptPause,
   cancelResume,
   clearAdditionHold,
+  onlyMaintenance,
   requireClear,
   restartRequested,
   selected,
@@ -1068,7 +1069,6 @@ export async function up(
   // Without a private home there is nothing to hold, and this start ends before it changes anything.
   const homeProblem = folderProblem(at.home);
   using _held = homeProblem === undefined ? onlyStart(at) : undefined;
-  if (_held) clearAdditionHold(at, "backup");
   const choice = selected(at, env);
   at = choice.at;
   env = choice.env;
@@ -1172,6 +1172,10 @@ export async function up(
         boot.clear();
       },
       onReady: (without, off) => {
+        if (existsSync(join(at.home, "project-requests", "hold.json"))) {
+          using _command = onlyMaintenance(at);
+          clearAdditionHold(at);
+        }
         if (maintenance) cancelResume(at);
         if (maintenance && !off.includes("recovery check")) {
           unwatch = acceptPause(at, maintenance, stop);
