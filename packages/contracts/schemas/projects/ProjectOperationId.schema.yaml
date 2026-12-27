@@ -37,6 +37,7 @@ enum:
   - GetProjectSpend
   - GetResearchResult
   - GetResult
+  - GetRunActivity
   - GetSettingsChallenge
   - GetSpend
   - GetTicket
@@ -48,6 +49,7 @@ enum:
   - GetWorkStatus
   - GetWriterConversation
   - GetWriterTalk
+  - GetWorkTiming
   - HumanReport
   - IssueApprovalChallenge
   - IssueSettingsChallenge

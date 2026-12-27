@@ -24,6 +24,7 @@ import {
 import { ApplicationFailure } from "@temporalio/activity";
 
 export { readInterruption } from "./interruption.ts";
+export { workflowTiming } from "./timing.ts";
 
 export interface PipelineOptions {
   /** The one project this worker serves. */

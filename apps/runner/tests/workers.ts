@@ -5,6 +5,7 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { mock } from "node:test";
 import { setImmediate as flush } from "node:timers/promises";
+import type { Worker } from "node:worker_threads";
 import { type ActivityHandler, registerActivities } from "@acharapakha/factory-contracts";
 import type { HostQuestions } from "@acharapakha/factory-features/session/api";
 import * as temporal from "@acharapakha/factory-platform/temporal";
@@ -13,6 +14,8 @@ type CheckReport = Parameters<NonNullable<HostQuestions["checked"]>>[0];
 const read = (request: RequestInit): CheckReport => JSON.parse(String(request.body));
 const scenario = process.argv[2];
 const reports: number[] = [];
+const observers: Worker[] = [];
+process.on("worker", (worker) => observers.push(worker));
 if (scenario === "initial-withdrawal") {
   mock.method(globalThis, "fetch", async (url: string, request: RequestInit) => {
     if (!url.endsWith("/checked")) return Response.json({ answer: [] });
@@ -157,6 +160,13 @@ const runWorkers: typeof temporal.runWorkers = async (_, { registrations }, conn
     });
     await withdrawn.promise;
     return;
+  }
+  if (scenario === "skipped") {
+    // The host that could not recover must not leave its observer behind. The other one ends with the runner.
+    const [skipped, serving] = observers;
+    assert.equal(skipped?.threadId, -1);
+    assert.ok(serving && serving.threadId !== -1);
+    process.once("exit", () => assert.equal(serving.threadId, -1));
   }
   void connected();
   if (scenario === "poll") {
