@@ -14,17 +14,23 @@ export async function joinedOf(
   read: Pick<Reads, "shipRecords">,
   itemId: string | undefined,
   headRevision: string,
-): Promise<Joined | null | "unreadable"> {
+  traversalId: string | undefined,
+): Promise<Joined | null | "unreadable" | "stale"> {
   if (itemId === undefined) return null;
+  let latest: { number: number; head: unknown; joined: unknown } | undefined;
   for (const body of await read.shipRecords("joined", itemId)) {
-    if (!isNode(body) || !isNode(body.result)) return "unreadable";
-    if (body.result.variant !== "joined" || body.result.headRevision !== headRevision) continue;
-    const { previousBase, baseRevision } = isNode(body.joined) ? body.joined : {};
-    return typeof previousBase === "string" && typeof baseRevision === "string"
-      ? { previousBase, baseRevision }
-      : "unreadable";
+    if (!isNode(body) || !isNode(body.result) || !isNode(body.request)) return "unreadable";
+    if (body.result.variant !== "joined" || body.request.traversalId !== traversalId) continue;
+    const { number } = body.request;
+    if (typeof number !== "number") return "unreadable";
+    if (!latest || number > latest.number) latest = { number, head: body.result.headRevision, joined: body.joined };
   }
-  return null;
+  if (!latest) return null;
+  if (latest.head !== headRevision) return "stale";
+  const { previousBase, baseRevision } = isNode(latest.joined) ? latest.joined : {};
+  return typeof previousBase === "string" && typeof baseRevision === "string"
+    ? { previousBase, baseRevision }
+    : "unreadable";
 }
 
 export const joinLines = (

@@ -5,7 +5,7 @@ import type { ChangeSummary, StepScopeFacts } from "@acharapakha/factory-contrac
 import { type ProjectContext, type Reads, readTogether } from "@acharapakha/factory-platform-db";
 import { jobLines } from "./jobs.ts";
 import { type Joined, joinedOf, joinLines } from "./joined.ts";
-import { hitLines, type Mark, markOf } from "./mark.ts";
+import { agentReview, hitLines, type Mark, markOf } from "./mark.ts";
 
 export type StoredApproval = NonNullable<Awaited<ReturnType<Reads["approval"]>>>;
 export type Card = { readonly shown: true; readonly title: string; readonly text: string } | Unshown;
@@ -139,6 +139,13 @@ const OTHER_MARKS = {
   unknown: "Critical or not: unknown, because the factory has no judgment that belongs to this approval.",
 } as const;
 
+const REVIEW = {
+  none: "No second agent checked this change. Only you and the repository's checks stand before the merge.",
+  missing: "No valid review of this change is available. Only you can approve it.",
+  ask_owner: "The reviewer raised an objection. Read it in the item's status before approving.",
+  approve: "A second agent reviewed this change and raised no objection. That does not approve it.",
+} as const;
+
 /** As the wire counts them. */
 const lengthOf = (text: string) => {
   let count = 0;
@@ -158,6 +165,7 @@ function describe(
   summary: ChangeSummary,
   checks: StepScopeFacts["checks"],
   mark: Mark,
+  review: string,
   wasSentBack: boolean,
   joined: Joined | null,
   messageLimit: number,
@@ -222,8 +230,7 @@ function describe(
     // The check before the push gets no list for any of these yet, so it can't find them.
     "Not checked: changes to files that were hidden from the agent, changes to contract tests that nobody agreed to, and code taken over from an experiment.",
     ...(mark.state === "critical" ? [] : [OTHER_MARKS[mark.state]]),
-    // No work type with a validating agent can reach this gate yet.
-    "No second agent checked this change. Only you and the repository's checks stand before the merge.",
+    review,
   ].join("\n");
   const room = MAX_TEXT - lengthOf(before) - lengthOf(after) - 1;
   return [before, ...jobLines(op.steps, quoted, room), after].join("\n");
@@ -269,15 +276,31 @@ async function build(read: Reads, { state, waiter, bindingDigest, bundle }: Stor
     !bundle?.items.some(({ variant, digest }) => variant === "diff" && digest === summary.diffDigest)
   )
     return unshown("the list of changed files cannot be read.");
-  // A long message must not keep the owner from deciding. It is shortened, and the card says how long it is.
-  const mark = await markOf(read, { state, bundle, waiter });
-  const wasSentBack = (await read.sentBack(waiter.itemId)).length > 0;
-  const joined = await joinedOf(read, effect.proposal.scope.itemId, operation.headRevision);
+  const answer = await agentReview(read, { state, bundle, waiter }, item);
+  const mark = await markOf(read, { state, bundle, waiter }, answer);
+  const joined = await joinedOf(
+    read,
+    effect.proposal.scope.itemId,
+    operation.headRevision,
+    effect.proposal.scope.traversalId,
+  );
+  if (joined === "stale") return unshown("the change has since been joined with the target branch.");
   if (joined === "unreadable") return unshown("the join with the target branch cannot be read.");
+  const objection = mark.mark?.hits.some((hit) => hit.rule === "review_objection");
+  const review = joined && answer === "missing" && objection ? "ask_owner" : answer;
+  if (
+    review === "stale" ||
+    (review !== "none" && item.route.at(-1)?.traversalId !== effect.proposal.scope.traversalId) ||
+    (review === "missing" && !mark.mark?.hits.some((hit) => hit.rule === "missing_review")) ||
+    (review === "ask_owner" && !objection)
+  )
+    return unshown("the review does not match this approval.");
+  const wasSentBack = (await read.sentBack(waiter.itemId)).length > 0;
   const checks = effect.steps[2]?.checks;
   const title = operation.ticketNamed.length > 0 ? `[Names its ticket] ${operation.title}` : operation.title;
+  // A long message must not keep the owner from deciding. It is shortened, and the card says how long it is.
   for (const limit of MESSAGE_LIMITS) {
-    const text = describe(operation, summary, checks, mark, wasSentBack, joined, limit);
+    const text = describe(operation, summary, checks, mark, REVIEW[review], wasSentBack, joined, limit);
     if (lengthOf(text) <= MAX_TEXT) return { shown: true, title, text };
   }
   return unshown("the change is too large to show in full.");
