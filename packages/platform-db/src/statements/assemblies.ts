@@ -71,6 +71,26 @@ export const launchOf = declare<Execution, C.LaunchContent>(
     return content;
   },
 );
+/** The earlier-pass start commit pinned on a run's launch, if any. */
+export const runStart = declare<[string], { headRevision: string; journalId: string } | null>(
+  "callback",
+  `select v.launch_content->'workspace'->'start' as start from public.session_assemblies a
+ join public.visible_launch_content v using(project_id,session_id)
+ where a.run_id=$1 order by a.generation desc limit 1`,
+  ({ start }) => {
+    if (start === null) return null;
+    if (
+      !start ||
+      typeof start !== "object" ||
+      !("headRevision" in start) ||
+      !("journalId" in start) ||
+      !C.validateId(start.headRevision) ||
+      !C.validateId(start.journalId)
+    )
+      throw new Error("Invalid launch start");
+    return { headRevision: start.headRevision, journalId: start.journalId };
+  },
+);
 /** Choose the newest run before checking its state or turns. A replacement must hide its predecessor immediately. */
 export const researchResult = declare<
   [string, string | null],

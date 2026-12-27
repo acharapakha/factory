@@ -55,6 +55,37 @@ properties:
       baseRevision: { type: string, pattern: "^([0-9a-f]{40}|[0-9a-f]{64})$" }
       diffDigest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: bytes }
       journalId: { type: string, pattern: "^journal-[0-9a-f]{64}$" }
+  delegation:
+    description: >-
+      Present when this run belongs to a published delegation in this traversal.
+      A helper checks every commit since its start head against allowedPaths at seal and returns a report.
+    type: object
+    discriminator: { propertyName: variant }
+    oneOf:
+      - type: object
+        additionalProperties: false
+        required: [variant, parentRunId, partIndex, allowedPaths]
+        properties:
+          variant: { const: helper }
+          parentRunId: { $ref: "urn:factory:common:RunId:1" }
+          partIndex: { type: integer, minimum: 0, maximum: 63 }
+          allowedPaths:
+            type: array
+            minItems: 1
+            maxItems: 64
+            items: { type: string, minLength: 1, maxLength: 1024, pattern: "\\S" }
+      - type: object
+        additionalProperties: false
+        required: [variant, parentRunId]
+        properties:
+          variant: { const: closing }
+          parentRunId: { $ref: "urn:factory:common:RunId:1" }
+      - type: object
+        additionalProperties: false
+        required: [variant, parentRunId]
+        properties:
+          variant: { const: alone }
+          parentRunId: { $ref: "urn:factory:common:RunId:1" }
   model: { type: string, minLength: 1 }
   effort: { $ref: "urn:factory:common:Id:1" }
   sandboxImageDigest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: bytes }

@@ -24,14 +24,21 @@ interface SealedFiles {
   readonly summaryDigest?: Digest | undefined;
   readonly resultDigest?: Digest | undefined;
   readonly answerDigest?: Digest | undefined;
+  readonly reportDigest?: Digest | undefined;
 }
-function seal(record: Found, execution: TurnExecution, { summaryDigest, answerDigest, resultDigest }: SealedFiles) {
+function seal(
+  record: Found,
+  execution: TurnExecution,
+  { summaryDigest, answerDigest, resultDigest, reportDigest }: SealedFiles,
+) {
   // Both digest fields name this same seal. Normalize their slots before hashing.
   const copy = structuredClone(record);
   copy.digest = blank;
   if (copy.result?.variant === "completed") copy.result.journalDigest = blank;
   return hash(
-    canonicalJson(JSON.parse(JSON.stringify({ execution, record: copy, summaryDigest, answerDigest, resultDigest }))),
+    canonicalJson(
+      JSON.parse(JSON.stringify({ execution, record: copy, summaryDigest, answerDigest, resultDigest, reportDigest })),
+    ),
   );
 }
 /** One file for each turn of one attempt. Its name follows from them alone. */
@@ -80,20 +87,31 @@ async function open(root: string, journalId: string) {
   const summaryDigest = "summaryDigest" in data ? data.summaryDigest : undefined;
   const answerDigest = "answerDigest" in data ? data.answerDigest : undefined;
   const resultDigest = "resultDigest" in data ? data.resultDigest : undefined;
+  const reportDigest = "reportDigest" in data ? data.reportDigest : undefined;
   requireHost(
     resultDigest === undefined ||
       (isDigest(resultDigest) &&
         !answerDigest &&
         !summaryDigest &&
+        !reportDigest &&
         record.result?.variant === "completed" &&
         record.result.turnOutcome === "result" &&
         !record.result.wipCommit),
     "journal_invalid",
   );
+  requireHost(
+    reportDigest === undefined ||
+      (isDigest(reportDigest) &&
+        !answerDigest &&
+        !resultDigest &&
+        record.result?.variant === "completed" &&
+        record.result.turnOutcome === "result"),
+    "journal_invalid",
+  );
   requireHost(summaryDigest === undefined || isDigest(summaryDigest), "journal_invalid");
   requireHost(answerDigest === undefined || isDigest(answerDigest), "journal_invalid");
   requireHost(
-    seal(record, execution, { summaryDigest, answerDigest, resultDigest }) === record.digest,
+    seal(record, execution, { summaryDigest, answerDigest, resultDigest, reportDigest }) === record.digest,
     "journal_invalid",
   );
   return { execution, record };

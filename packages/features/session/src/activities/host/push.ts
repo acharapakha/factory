@@ -1,7 +1,14 @@
 import { isUtf8 } from "node:buffer";
 import { mkdir, rm } from "node:fs/promises";
 import { isAbsolute, posix, win32 } from "node:path";
-import { type ChangeSummary, type Digest, type Labels, validateContract } from "@acharapakha/factory-contracts";
+import {
+  type ChangeSummary,
+  type Digest,
+  foldLiteralRoot,
+  foldPlainPath,
+  type Labels,
+  validateContract,
+} from "@acharapakha/factory-contracts";
 import { digest, digestBytes } from "@acharapakha/factory-contracts/digest";
 import { err, ok, type Result } from "@acharapakha/factory-contracts/kernel";
 import { matchProtected } from "@acharapakha/factory-domain/policy";
@@ -40,6 +47,11 @@ export interface PushInput {
   /** Exact test paths with recorded amendments for this item and revision. */
   readonly amendedTests: readonly string[];
   readonly poc: readonly PocRecord[];
+  /** Optional helper scope: startHead must be an ancestor of headRevision, and all commits since then stay inside allowedPaths. */
+  readonly scope?: {
+    readonly startHead: string;
+    readonly allowedPaths: readonly string[];
+  };
 }
 
 type Verdict = { readonly headRevision: string; readonly digest: Digest };
@@ -56,6 +68,7 @@ type PushError = {
     | "untrusted_fetch"
     | "masked_path"
     | "protected_path"
+    | "out_of_scope"
     | "contract_unamended"
     | "poc_branch"
     | "poc_workflow_change"
@@ -92,7 +105,12 @@ function valid(input: PushInput) {
         record.patchIds.length === record.commits.length &&
         record.patchIds.every(patch) &&
         patch(record.branchPatchId),
-    )
+    ) &&
+    (input.scope === undefined ||
+      (sha(input.scope.startHead) &&
+        Array.isArray(input.scope.allowedPaths) &&
+        input.scope.allowedPaths.length > 0 &&
+        input.scope.allowedPaths.every((rule) => typeof rule === "string" && foldLiteralRoot(rule) !== undefined)))
   );
 }
 
@@ -121,9 +139,11 @@ async function collect(input: PushInput, add: (bytes: Buffer) => void) {
   const links = [...combined.symlinks];
   const patches: Buffer[] = [];
   const names = new Set<string>();
+  const commitChanges = new Map<string, Awaited<ReturnType<typeof git.changes>>>();
   add(combined.patch);
   for (const { id, parent } of commits) {
     const change = parent === baseRevision && id === headRevision ? combined : await git.changes(parent, id);
+    commitChanges.set(`${parent}:${id}`, change);
     patches.push(change.patch);
     if (change !== combined) {
       add(change.patch);
@@ -141,17 +161,52 @@ async function collect(input: PushInput, add: (bytes: Buffer) => void) {
   const changed = [...paths];
   add(Buffer.from(changed.filter((path) => !names.has(path)).join("\n")));
   const targets = new Set<string>();
+  const blobBytes = new Map<string, Buffer>();
   const byBlob = Map.groupBy(links, (link) => link.blob);
   let unsafeLink = false;
   for (const blob of blobs) {
     const bytes = await git.read("blob", blob);
+    blobBytes.set(blob, bytes);
     add(bytes);
     const uses = byBlob.get(blob);
     if (uses && unsafeTarget(bytes, uses)) unsafeLink = true;
     for (const { path } of uses ?? []) targets.add(posix.join(posix.dirname(path), bytes.toString("utf8")));
   }
+  let scopeResult: { ancestry: boolean; changed: string[]; targets: string[]; unsafeLink: boolean } | undefined;
+  if (input.scope) {
+    const { startHead } = input.scope;
+    const ancestry = startHead === baseRevision ? true : await git.isAncestor(startHead, headRevision);
+    if (!ancestry) {
+      scopeResult = { ancestry: false, changed: [], targets: [], unsafeLink: false };
+    } else {
+      const scopeCommits = startHead === baseRevision ? commits : await git.commitsBetween(startHead, headRevision);
+      const scopeCombined = startHead === baseRevision ? combined : await git.changes(startHead, headRevision);
+      const scopePaths = new Set(scopeCombined.files.map((file) => file.path));
+      const scopeLinks = [...scopeCombined.symlinks];
+      for (const { id, parents } of scopeCommits) {
+        for (const p of parents) {
+          const change = commitChanges.get(`${p}:${id}`) ?? (await git.changes(p, id));
+          for (const { path } of change.files) scopePaths.add(path);
+          for (const link of change.symlinks) scopeLinks.push(link);
+        }
+      }
+      const scopeTargets = new Set<string>();
+      let scopeUnsafeLink = false;
+      for (const link of scopeLinks) {
+        const bytes = blobBytes.get(link.blob) ?? (await git.read("blob", link.blob));
+        if (unsafeTarget(bytes, [link])) scopeUnsafeLink = true;
+        else scopeTargets.add(posix.join(posix.dirname(link.path), bytes.toString("utf8")));
+      }
+      scopeResult = {
+        ancestry: true,
+        changed: [...scopePaths],
+        targets: [...scopeTargets],
+        unsafeLink: scopeUnsafeLink,
+      };
+    }
+  }
   const symlinks = [...new Set(links.map((link) => link.path))];
-  return { git, commits, combined, patches, changed, symlinks, targets: [...targets], unsafeLink };
+  return { git, commits, combined, patches, changed, symlinks, targets: [...targets], unsafeLink, scopeResult };
 }
 
 type Collected = Awaited<ReturnType<typeof collect>>;
@@ -174,6 +229,20 @@ async function scanPush(host: Inspector, parts: Buffer[], bytes: Buffer): Promis
     return "scan_failed";
   }
   return host.exact(bytes);
+}
+
+function checkScope(scope: NonNullable<PushInput["scope"]>, { scopeResult }: Collected): Result<void, PushError> {
+  if (!scopeResult?.ancestry || scopeResult.unsafeLink) return err({ kind: "out_of_scope" });
+  const roots = scope.allowedPaths.map(foldLiteralRoot);
+  if (roots.some((root) => root === undefined)) return err({ kind: "out_of_scope" });
+  const allowed = (path: string) => {
+    const folded = foldPlainPath(path);
+    if (folded === undefined) return false;
+    return roots.some((root) => root !== undefined && (folded === root || folded.startsWith(`${root}/`)));
+  };
+  if (scopeResult.changed.some((path) => !allowed(path)) || scopeResult.targets.some((target) => !allowed(target)))
+    return err({ kind: "out_of_scope" });
+  return ok(undefined);
 }
 
 function checkPaths(
@@ -243,6 +312,8 @@ async function checkPoc(
 
 async function inspect(host: Inspector, input: PushInput): Promise<Result<CheckedPush, PushError>> {
   const { baseRevision, headRevision, repository, branch, sourceBranch, labels, diffRef } = input;
+  if (input.scope && headRevision === baseRevision && input.scope.startHead !== baseRevision)
+    return err({ kind: "out_of_scope" });
   const parts: Buffer[] = [];
   let size = 0;
   let collected: Collected | undefined;
@@ -281,6 +352,10 @@ async function inspect(host: Inspector, input: PushInput): Promise<Result<Checke
 
   const failure = await scanPush(host, parts, bytes);
   if (failure) return host.refuse(bytes, failure);
+  if (input.scope) {
+    const scoped = checkScope(input.scope, collected);
+    if (!scoped.ok) return scoped;
+  }
   const paths = checkPaths(input, collected);
   if (!paths.ok) return paths;
   const poc = await checkPoc(input, collected);

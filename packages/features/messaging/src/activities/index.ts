@@ -1,4 +1,10 @@
-import { type BatchRequest, implementActivity, type Labels, registerActivities } from "@acharapakha/factory-contracts";
+import {
+  type BatchRequest,
+  implementActivity,
+  type Labels,
+  registerActivities,
+  validateDigest,
+} from "@acharapakha/factory-contracts";
 import { digestBytes, readResearchResult, readStageResult } from "@acharapakha/factory-contracts/digest";
 import { deliveryTransition, stagedMessageTransition } from "@acharapakha/factory-domain/channel";
 import { presentationCheck } from "@acharapakha/factory-domain/policy";
@@ -16,7 +22,13 @@ import {
 } from "@acharapakha/factory-platform-db";
 import type { ArtifactStore } from "@acharapakha/factory-ports/artifact-store";
 import { ApplicationFailure } from "@temporalio/activity";
-import { objectiveContent, objectiveDerivation, ownersWords, returnReason } from "../objective.ts";
+import {
+  type DelegationObjective,
+  objectiveContent,
+  objectiveDerivation,
+  ownersWords,
+  returnReason,
+} from "../objective.ts";
 
 export interface MessagingOptions {
   /** The one project this worker serves. */
@@ -136,6 +148,59 @@ export function messagingActivities({ context, files }: MessagingOptions) {
     if (!work.trim() || (reason !== undefined && !reason.trim()))
       refuse("invalid_request", "The stored ticket text or finding is empty");
     const received: Labels[] = [];
+    let delegationObjective: DelegationObjective | undefined;
+    if (found.delegation) {
+      const { delegation } = found;
+      const parent = await readTogether(context, (read) => read.delegation(delegation.parentRunId));
+      const traversalId = item.route.at(-1)?.traversalId;
+      if (!parent?.completed || parent.itemId !== run.itemId || parent.traversalId !== traversalId)
+        refuse("invalid_request", "Missing parent delegation");
+      received.push(
+        parent.labels.untrusted ? parent.labels : { ...parent.labels, untrusted: true, uSources: [parent.runId] },
+      );
+      if (delegation.variant === "helper") {
+        const part = parent.plan.parts[delegation.partIndex];
+        if (parent.decision?.reason !== "accepted" || !part) refuse("invalid_request", "Invalid helper delegation");
+        delegationObjective = {
+          variant: "helper",
+          partIndex: delegation.partIndex,
+          objective: part.objective,
+          paths: part.paths,
+        };
+      } else if (delegation.variant === "alone") {
+        if (!parent.decision || parent.decision.reason === "accepted")
+          refuse("invalid_request", "Invalid refused delegation");
+        delegationObjective = { variant: "alone", refusal: parent.decision, plan: parent.plan };
+      } else {
+        if (parent.decision?.reason !== "accepted" || parent.ends.length !== parent.plan.parts.length)
+          refuse("invalid_request", "Incomplete delegation for closing run");
+        let headRevision = parent.head.headRevision;
+        const parts: Extract<DelegationObjective, { variant: "closing" }>["parts"][number][] = [];
+        for (const [partIndex, part] of parent.plan.parts.entries()) {
+          const end = parent.ends[partIndex];
+          if (!end) refuse("invalid_request", "Missing delegation part end");
+          if (end.outcome === "done" && end.head) headRevision = end.head.headRevision;
+          let report: string | undefined;
+          if ("reportRef" in end && end.reportRef !== undefined) {
+            if (!validateDigest(end.reportRef)) refuse("invalid_request", "Invalid helper report reference");
+            report = await text(end.reportRef);
+            const source = artifacts.find((a) => a.mediaKind === "helper_report" && a.digest === end.reportRef);
+            if (source) used.push(source);
+            else received.push({ untrusted: true, sensitive: false, uSources: [end.reportRef], sSources: [] });
+          }
+          parts.push({
+            partIndex,
+            objective: part.objective,
+            paths: part.paths,
+            ...(part.dependsOn && { dependsOn: part.dependsOn }),
+            outcome: end.outcome,
+            ...("head" in end && end.head ? { headRevision: end.head.headRevision } : {}),
+            ...(report !== undefined ? { report } : {}),
+          });
+        }
+        delegationObjective = { variant: "closing", headRevision, parts };
+      }
+    }
     const remarks = found.remarks.map((row) => {
       if (!("selection" in row)) return row.citation.text;
       const { question, label: selected, labels } = row.selection;
@@ -166,6 +231,7 @@ export function messagingActivities({ context, files }: MessagingOptions) {
       returned,
       remarks,
       messages,
+      delegationObjective,
     );
     return recordTurnObjective(
       context,

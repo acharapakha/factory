@@ -8,6 +8,7 @@ import type { UsageEntry } from "../generated/types/usage/UsageEntry.ts";
 import { validateAttachViewResponse } from "../generated/validators/attach.js";
 import { buildAttachCommand } from "./attach.ts";
 import { uuid } from "./formats.ts";
+import { foldLiteralRoot } from "./policy/paths.ts";
 import { HTTP_STATUS, problemType } from "./problems.ts";
 import { DESK_RULES, deskRules } from "./rules-desk.ts";
 import { checkSessionProbeResult, PROBE_RULES, probeRules } from "./rules-probe.ts";
@@ -105,6 +106,8 @@ export const RULES = [
   "run-transition-source",
   "review-workspace",
   "research-workspace",
+  "delegation-workspace",
+  "delegation-run-bound",
   "run-start-bound",
   "profile-binding",
   "successor-run-bound",
@@ -3047,6 +3050,24 @@ function sessionRules(node: Readonly<Record<string, unknown>>, schemaId: string 
             ];
         }
       }
+      if (isRecord(node.delegation)) {
+        if (node.delegation.parentRunId === node.runId)
+          return [
+            { rule: "delegation-run-bound", path: "/delegation/parentRunId", what: "run cannot delegate to itself" },
+          ];
+        if (node.purpose !== "standard")
+          return [{ rule: "delegation-run-bound", path: "/purpose", what: "delegated runs require standard purpose" }];
+      }
+      break;
+    case "urn:factory:session:AssemblyRequest:1":
+      if (isRecord(node.delegation)) {
+        if (isRecord(node.fence) && node.delegation.parentRunId === node.fence.runId)
+          return [
+            { rule: "delegation-run-bound", path: "/delegation/parentRunId", what: "run cannot delegate to itself" },
+          ];
+        if (node.purpose !== "standard")
+          return [{ rule: "delegation-run-bound", path: "/purpose", what: "delegated runs require standard purpose" }];
+      }
       break;
     case "urn:factory:session:LaunchContent:1":
       if (
@@ -3058,6 +3079,33 @@ function sessionRules(node: Readonly<Record<string, unknown>>, schemaId: string 
         ];
       if (node.review !== undefined && node.workspace === undefined)
         return [{ rule: "review-workspace", path: "/workspace", what: "a review requires the commit under review" }];
+      if (isRecord(node.delegation)) {
+        if (
+          node.writer !== true ||
+          !isRecord(node.workspace) ||
+          node.review !== undefined ||
+          node.research !== undefined
+        )
+          return [
+            {
+              rule: "delegation-workspace",
+              path: "/delegation",
+              what: "delegated launch requires a writer workspace without review or research",
+            },
+          ];
+        if (
+          node.delegation.variant === "helper" &&
+          Array.isArray(node.delegation.allowedPaths) &&
+          node.delegation.allowedPaths.some((p) => typeof p !== "string" || foldLiteralRoot(p) === undefined)
+        )
+          return [
+            {
+              rule: "delegation-workspace",
+              path: "/delegation/allowedPaths",
+              what: "helper allowedPaths must be valid literal roots",
+            },
+          ];
+      }
       break;
     case "urn:factory:scheduling:SlotRelease:1":
       if ((node.reservationIds === undefined) !== (node.generation === undefined))

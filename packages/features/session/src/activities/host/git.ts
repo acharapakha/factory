@@ -126,6 +126,26 @@ export function mirror(cwd: string, length: number) {
     return size;
   }
 
+  async function commitsBetween(base: string, head: string) {
+    const lines = text(await git(["rev-list", "--parents", `${base}..${head}`, "--"])).trim();
+    requireValid(lines);
+    return lines.split("\n").map((line) => {
+      const [id, parent, ...rest] = line.split(" ");
+      requireValid(objectId(id, length) && objectId(parent, length) && rest.every((p) => objectId(p, length)));
+      return { id, parent, parents: [parent, ...rest] };
+    });
+  }
+
+  async function isAncestor(ancestor: string, descendant: string) {
+    try {
+      if (text(await git(["cat-file", "-t", ancestor])) !== "commit\n") return false;
+      await git(["merge-base", "--is-ancestor", ancestor, descendant]);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   async function fetch(runPath: string, base: string, head: string) {
     requireValid((await lstat(runPath)).isDirectory());
     await init();
@@ -133,13 +153,7 @@ export function mirror(cwd: string, length: number) {
     await git(["fsck", "--strict", "--full", "--no-dangling", head]);
     for (const revision of [base, head]) requireValid(text(await git(["cat-file", "-t", revision])) === "commit\n");
     await git(["merge-base", "--is-ancestor", base, head]);
-    const lines = text(await git(["rev-list", "--parents", `${base}..${head}`, "--"])).trim();
-    requireValid(lines);
-    return lines.split("\n").map((line) => {
-      const [id, parent, ...rest] = line.split(" ");
-      requireValid(objectId(id, length) && objectId(parent, length) && rest.every((p) => objectId(p, length)));
-      return { id, parent };
-    });
+    return commitsBetween(base, head);
   }
 
   // A diff omits empty subtrees. Ask Git for the empty tree ID in this mirror's object format.
@@ -267,6 +281,8 @@ export function mirror(cwd: string, length: number) {
     treeOf,
     commitOn,
     fetch,
+    commitsBetween,
+    isAncestor,
     treeNames,
     changes,
     patchId,

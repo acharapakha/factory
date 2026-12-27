@@ -24,6 +24,8 @@ import {
   readTurn,
   recordActivity,
   recordAdmission,
+  recordDelegationDecision,
+  recordDelegationEnd,
   recordItemText,
   recordReproduction,
   recordRunTransition,
@@ -1558,3 +1560,117 @@ for (const role of ["review", "research"] as const)
     assert.equal(result.turnOutcome, "result");
     assert.ok(result.resultRef);
   });
+
+// Why: messaging must read the published delegation and helper reports from PostgreSQL and the file store,
+// quoting them as untrusted data and propagating their provenance labels.
+test("delegation objectives for helper, closing and refused runs carry quoted data and untrusted labels", async (t) => {
+  const s = await setup(t);
+  const { context, projectId, store, asOwner } = s;
+  const plan = { parts: [{ objective: "Check parser", paths: ["packages/a/**"] }] };
+  const publishPlan = async (name: string, label: string, jId: string) => {
+    const run = await startRun(s, name, { item: "split", assignment: name, traversal: "pass1", writing: baseRevision });
+    if (name === "planner") {
+      await s.save("ticket_objective", run, "Split this ticket", untrusted("tracker"));
+      await asOwner("update public.items_projection set route=$2 where project_id=$1 and item_id=$3", [
+        projectId,
+        JSON.stringify([{ stageId: "implement", traversalId: "traversal-pass1" }]),
+        run.itemId,
+      ]);
+    }
+    const exec = (await present(s, run)).execution;
+    const staged = await stageDelegation(
+      context,
+      { logicalTurn: run.logicalTurn, fence: run.fence },
+      { plan, admissionRef: "admitted" },
+      testChannelRules,
+    );
+    await commitTurn(
+      context,
+      aTurnCommit({
+        logicalTurn: run.logicalTurn,
+        fence: run.fence,
+        batchId: exec.batchId,
+        checkpointId: `cp-${name}`,
+        journalRef: jId,
+        stagedRequestIds: [staged.requestIdentity],
+      }),
+      {
+        labels: untrusted(label),
+        resultRef: jId,
+        completion: {
+          logicalTurn: run.logicalTurn,
+          fence: run.fence,
+          variant: "completed",
+          journalRef: jId,
+          journalDigest: digest(`cp-${name}`),
+          usageRef: "usage",
+          consumedDeliveryIds: [],
+          stagedRequests: [staged.requestIdentity],
+          turnOutcome: "result",
+          failureObservations: [],
+          stopReason: "end",
+        },
+      },
+      testChannelRules,
+    );
+    await asOwner(
+      `update public.run_fences set run_state='{"tag":"completed"}'::jsonb || jsonb_build_object('runId',run_id),terminal=true where run_id=$1`,
+      [run.runId],
+    );
+    const saved = await readTogether(context, (r) => r.delegation(run.runId));
+    assert.ok(saved);
+    return { run, saved };
+  };
+
+  const { run: writer, saved: published } = await publishPlan("planner", "writer-plan", journalId);
+  await recordDelegationDecision(context, published, {
+    reason: "accepted",
+    provider: "claude",
+    reviewer: null,
+    timeLimitMs: 60_000,
+  });
+
+  const startDelegated = async (name: string, delegation: object) => {
+    const r = await startRun(s, name, { item: "split", assignment: name, traversal: "pass1", writing: baseRevision });
+    await asOwner("update public.session_assemblies set launch_content=$2 where run_id=$1", [
+      r.runId,
+      JSON.stringify({ ...r.content, delegation }),
+    ]);
+    return r;
+  };
+
+  const helper = await startDelegated("helper", {
+    variant: "helper",
+    parentRunId: writer.runId,
+    partIndex: 0,
+    allowedPaths: ["packages/a/**"],
+  });
+  const helperObj = (await present(s, helper)).content.objective;
+  assert.deepEqual(JSON.parse(helperObj.split("\n").at(-1) ?? ""), {
+    partIndex: 0,
+    objective: "Check parser",
+    paths: ["packages/a/**"],
+  });
+  assert.ok((await s.received(helper.runId)).includes("writer-plan"));
+
+  const reportText = "Parser looks clean";
+  const reportDigest = digestBytes(Buffer.from(reportText));
+  await store.put(projectId, Buffer.from(reportText), reportDigest);
+  await recordDelegationEnd(context, published, 0, { outcome: "done", reportRef: reportDigest });
+  const closing = await startDelegated("closing", { variant: "closing", parentRunId: writer.runId });
+  const closingObj = (await present(s, closing)).content.objective;
+  assert.deepEqual(JSON.parse(closingObj.split("\n").at(-1) ?? ""), {
+    headRevision: baseRevision,
+    parts: [{ partIndex: 0, objective: "Check parser", paths: ["packages/a/**"], outcome: "done", report: reportText }],
+  });
+  const closingSources = await s.received(closing.runId);
+  assert.ok(closingSources.includes("writer-plan") && closingSources.includes(reportDigest));
+
+  const { run: refused, saved: pubRefused } = await publishPlan("refused", "refused-plan", `journal-${"2".repeat(64)}`);
+  const refusalDecision = { reason: "helper_limit", limit: 4 } as const;
+  await recordDelegationDecision(context, pubRefused, refusalDecision);
+  const alone = await startDelegated("alone", { variant: "alone", parentRunId: refused.runId });
+  const aloneObj = (await present(s, alone)).content.objective;
+  assert.match(aloneObj, /delegation request was refused/);
+  assert.deepEqual(JSON.parse(aloneObj.split("\n").at(-1) ?? ""), { refusal: refusalDecision, plan });
+});
