@@ -109,6 +109,12 @@ const lasting = (name: string, log: string, more = ""): Program => ({
      setInterval(() => {}, 1000); say("start ${name}"); ${more}; console.log("ready");`,
   ],
 });
+/** It fails once `file` is there. Before that, its last line could overtake the one that says it is ready. */
+const failsOnce = (file: string) => `setInterval(() => {
+  if (!require("node:fs").existsSync(${JSON.stringify(file)})) return;
+  console.error('lost');
+  process.exit(4);
+}, 5)`;
 const step = (name: string, code: string, undo?: string): Program => ({
   name,
   cwd: tmpdir(),
@@ -260,15 +266,29 @@ test("exit 75 after readiness fails supervision even if the readiness line comes
 
 // Why: the exit code during teardown cannot turn a readiness deadline into an opt-out.
 test("a timeout still fails startup when the stopped worker exits 75", async (t) => {
-  const { result, noted } = await run(t, (log) => [
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { result, noted } = await run(
+    t,
+    (log) => [
+      {
+        ...lasting(
+          "worker",
+          log,
+          'process.removeAllListeners("SIGTERM"); process.on("SIGTERM", () => process.exit(75))',
+        ),
+        maySitOut: "continue",
+        ready: /^never$/,
+        withinMs: 300,
+      },
+      lasting("runner", log),
+    ],
     {
-      ...lasting("worker", log, 'process.removeAllListeners("SIGTERM"); process.on("SIGTERM", () => process.exit(75))'),
-      maySitOut: "continue",
-      ready: /^never$/,
-      withinMs: 300,
+      // Not before the worker could write its note, however slow the computer is.
+      report: (line) => {
+        if (line === "[worker] ready") t.mock.timers.tick(300);
+      },
     },
-    lasting("runner", log),
-  ]);
+  );
   assert.equal(result, "worker was not ready in 0.3 s");
   assert.deepEqual(noted, ["start worker"]);
 });
@@ -723,6 +743,7 @@ test("a project added while the factory runs fails alone and starts again once i
 
 // Why: whatever goes wrong with a new project, those that work must not notice it, and the caller has to hear why.
 test("a project that can't start is taken back with the reason, and the others go on", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   let unwritable = false;
   const { result, noted } = await serving(
     t,
@@ -743,6 +764,10 @@ test("a project that can't start is taken back with the reason, and the others g
     },
     {
       onProjectFailure: () => assert.fail("asked about a project that never served"),
+      // Not before the runner could write its note, however slow the computer is.
+      report: (line) => {
+        if (line === "[slow runner] ready") t.mock.timers.tick(300);
+      },
       running: (all) => {
         if (unwritable && all.some(({ name }) => name === "runner-b")) throw new Error("could not save the ID");
       },
@@ -880,14 +905,10 @@ test("a program that fails or ends by itself stops the others and is named", asy
   assert.equal(broken.result, "migration ended with exit code 3");
   assert.deepEqual(broken.noted, ["start api", "stop api"]);
 
-  const lost = await run(
-    t,
-    (log) => [
-      lasting("api", log),
-      lasting("worker", log, "setImmediate(() => { console.error('lost'); process.exit(4); })"),
-    ],
-    { onReady: () => {} },
-  );
+  const started = join(home(t), "started");
+  const lost = await run(t, (log) => [lasting("api", log), lasting("worker", log, failsOnce(started))], {
+    onReady: () => writeFileSync(started, ""),
+  });
   assert.equal(lost.result, "worker ended with exit code 4: lost");
   assert.deepEqual(lost.noted, ["start api", "start worker", "stop api"]);
 
@@ -904,11 +925,7 @@ test("a program that the others don't need can fail or end, and the others go on
   const aside = (log: string, more: string): Program => ({ ...lasting("board", log, more), aside: back });
   // It waits until all have started, however slow the computer is.
   const started = join(home(t), "started");
-  const dies = `setInterval(() => {
-    if (!require("node:fs").existsSync(${JSON.stringify(started)})) return;
-    console.error('lost');
-    process.exit(4);
-  }, 5)`;
+  const dies = failsOnce(started);
   /** Stops everything as soon as this was reported. */
   const until = (last: RegExp) => {
     const stop = new AbortController();
@@ -1063,8 +1080,7 @@ test("a program that does not stop is killed, with what it started", async (t) =
   const child = Number(/child (\d+)/.exec(reported.join("\n"))?.[1]);
   assert.ok(child > 0);
   // The killed child is gone once its new parent has collected it.
-  for (let tries = 0; alive(child) && tries < 1000; tries += 1) await new Promise((next) => setImmediate(next));
-  assert.equal(alive(child), false);
+  await waitForExit(child);
 });
 
 const config = execFileSync("docker", ["compose", "-f", "deploy/local/compose.yaml", "config", "--format", "json"], {
