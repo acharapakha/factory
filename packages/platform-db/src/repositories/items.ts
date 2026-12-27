@@ -12,6 +12,7 @@ import {
 import { canonicalJson, digest, type JsonValue } from "@acharapakha/factory-contracts/digest";
 import type { Result } from "@acharapakha/factory-contracts/kernel";
 import type { ProjectContext } from "../bindings.ts";
+import { openOfItem } from "../statements/approvals.ts";
 import * as steps from "../statements/human-steps.ts";
 import { dismissObserved } from "../statements/intakes.ts";
 import * as sql from "../statements/items.ts";
@@ -72,6 +73,7 @@ export async function takeStageTurn(
       stale("STALE_TRAVERSAL");
     if (turn.claimId !== null) return turn.claimId === claimId ? "granted" : "waiting";
     if (turn.status !== "running") return "waiting";
+    if (turn.kind === "delivery" && (await tx.query(sql.blockedDelivery))[0]) return "waiting";
     if (!(await tx.query(sql.claimStageTurn, itemId, traversalId, claimId))[0]) stale("STALE_TRAVERSAL");
     return "granted";
   });
@@ -223,7 +225,15 @@ export const itemArea = (tx: Tx, project: string) => ({
       request.ciWaitUntil ?? null,
     );
     if (enter || isOutcome(toState) || toState === "closed") {
-      const [previous] = active ? await tx.query(sql.releaseStageTurn, itemId, active.traversalId) : [];
+      // An end can be recorded before cleanup or proof of a dispatched step. Leave the claim for inspection.
+      const retain =
+        active &&
+        !enter &&
+        (endReason?.split(":")[0] === "workflow_end_unproven" ||
+          endReason === "run_end_unproven" ||
+          (await tx.query(openOfItem, itemId)).length ||
+          (await tx.query(sql.pendingShipment, itemId)).length);
+      const [previous] = active && !retain ? await tx.query(sql.releaseStageTurn, itemId, active.traversalId) : [];
       if (enter && turnKind) {
         // Both owner and automatic returns cross the same boundary, regardless of the stage names.
         const returned = previous === "delivery" && turnKind === "agent";

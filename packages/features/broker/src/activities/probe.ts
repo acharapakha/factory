@@ -1,14 +1,25 @@
 import { randomUUID } from "node:crypto";
 import type { ProbeFailure, ProbeResult, StepProbeRequest, StepReconciliation } from "@acharapakha/factory-contracts";
-import { absenceSettlesAt, classifyProbe, judgedProbe, type StepState } from "@acharapakha/factory-domain/effects";
+import {
+  absenceSettlesAt,
+  classifyProbe,
+  judgedProbe,
+  operationTransition,
+  partialState,
+  type StepState,
+} from "@acharapakha/factory-domain/effects";
+import type { ProjectContext } from "@acharapakha/factory-platform-db";
 import type { CodeHostProbeObservation, CodeHostProbeOutcome } from "@acharapakha/factory-ports/code-host";
 import { ApplicationFailure } from "@temporalio/activity";
 import { settleInvocation } from "./authority.ts";
 import { listed } from "./facts.ts";
 import { answered, disposition, move, operation, Refusal, receipt, required, step } from "./records.ts";
+import { recoveryStore } from "./store.ts";
 import type { BrokerDependencies, BrokerOperation, BrokerTransaction, Observation } from "./types.ts";
 
-function observe(deps: BrokerDependencies, op: BrokerOperation, stepId: string): Promise<CodeHostProbeOutcome> {
+type Probes = Pick<BrokerDependencies, "clock" | "repositories" | "host" | "connectorInstanceId">;
+
+function observe(deps: Probes, op: BrokerOperation, stepId: string): Promise<CodeHostProbeOutcome> {
   const snapshot = step(op, stepId);
   const { repo, branch, headRevision, baseBranch, baseRevision, mergeMethod, openPr } = op.source;
   if (!listed(deps, op.source) || snapshot.destination.connectorInstanceId !== deps.connectorInstanceId)
@@ -139,8 +150,12 @@ async function settle(tx: BrokerTransaction, op: BrokerOperation, stepId: string
  * nothing, however long ago it was. A push can land after its worker died. That is harmless only on the item's own branch,
  * so on any other branch its absence proves nothing either.
  */
-function settleTime(deps: BrokerDependencies, op: BrokerOperation, stepId: string, state: StepState) {
-  if (state.tag !== "reconciling" || state.invocation !== "reserved" || answered(op, stepId))
+function settleTime(deps: Probes, op: BrokerOperation, stepId: string, state: StepState) {
+  if (
+    (state.tag !== "reconciling" && state.tag !== "needs_owner") ||
+    state.invocation !== "reserved" ||
+    answered(op, stepId)
+  )
     return { absenceAuthoritativeAfter: "never" };
   const { action } = step(op, stepId);
   const { itemId } = op.proposal.scope;
@@ -178,57 +193,75 @@ export async function probe(deps: BrokerDependencies, input: StepProbeRequest): 
   });
 }
 
+async function readProbe(
+  deps: Probes,
+  op: BrokerOperation,
+  stepId: string,
+  current: Extract<StepState, { tag: "observed" | "reconciling" | "needs_owner" }>,
+) {
+  // The whole read has to come after the settle time. What appears while it runs may be missing from it.
+  const at = deps.clock.now();
+  const lastDispatchAt = required(current.lastDispatchAt, "missing_dispatch_time");
+  const declaration = settleTime(deps, op, stepId, current);
+  const settlesAt = absenceSettlesAt(declaration, lastDispatchAt);
+  const outcome = await observe(deps, op, stepId).catch(() => null);
+  const ref = randomUUID();
+  const found = outcome
+    ? wire(op, stepId, ref, outcome, settlesAt !== null)
+    : { code: "probe_unavailable", retryable: true, observationRef: ref };
+  const type = classifyProbe(found, declaration, { lastDispatchAt, observedAt: at });
+  // The workflow is told the judgment, not what the connector claims.
+  const result =
+    "variant" in found && found.variant === "absent"
+      ? { ...found, authoritative: type === "probe_absent_authoritative" }
+      : found;
+  const observation: Observation = { stepId, ref, result, ...(outcome?.ok ? { observation: outcome.result } : {}) };
+  op.observations.push(observation);
+  return { observation, at, type, settlesAt };
+}
+
 function look(deps: BrokerDependencies, input: StepProbeRequest) {
-  const { operationId, stepId } = input;
-  type Look = { result: ProbeResult | ProbeFailure; retryInMs?: number };
-  return deps.store.transaction(operationId, async (tx): Promise<Look> => {
-    const op = operation(tx, input);
-    const previous = op.observations.findLast((o) => o.stepId === stepId);
-    const state = receipt(op, stepId);
-    if (state.tag === "verified" || state.tag === "needs_owner")
-      return { result: required(previous, "no_probe").result };
-    // The step was released, but the reply that said so got lost.
-    if (state.tag === "proposed" && previous && judgedProbe(previous.result) === "probe_absent_authoritative")
-      return { result: previous.result };
-    if (previous && "variant" in previous.result && previous.result.variant === "present_matching") {
-      if (input.from === "observed") await verify(tx, op, previous);
-      return { result: previous.result };
-    }
-    // The writer may have died before recording either success or ambiguity.
-    if (state.tag === "dispatching") move(op, stepId, { type: "call_ambiguous" });
-    if (receipt(op, stepId).tag === "uncertain") move(op, stepId, { type: "reconcile_started" });
-    const current = receipt(op, stepId);
-    if (current.tag !== "observed" && current.tag !== "reconciling") throw new Refusal("step_not_dispatched");
-    // The whole read has to come after the settle time. What appears while it runs may be missing from it.
-    const at = deps.clock.now();
-    const { lastDispatchAt } = current;
-    const declaration = settleTime(deps, op, stepId, current);
-    const settlesAt = absenceSettlesAt(declaration, lastDispatchAt);
-    const outcome = await observe(deps, op, stepId).catch(() => null);
-    const ref = randomUUID();
-    const found = outcome
-      ? wire(op, stepId, ref, outcome, settlesAt !== null)
-      : { code: "probe_unavailable", retryable: true, observationRef: ref };
-    const type = classifyProbe(found, declaration, { lastDispatchAt, observedAt: at });
-    // The workflow is told the judgment, not what the connector claims.
-    const result =
-      "variant" in found && found.variant === "absent"
-        ? { ...found, authoritative: type === "probe_absent_authoritative" }
-        : found;
-    const observation: Observation = { stepId, ref, result, ...(outcome?.ok ? { observation: outcome.result } : {}) };
-    op.observations.push(observation);
-    if (type === "probe_present_matching") {
-      // An observed dispatch can also be a lost reply. Prove and consume it in the same transaction.
-      if (input.from === "observed") await verify(tx, op, observation);
-    } else if (type === "probe_present_conflicting") move(op, stepId, { type });
-    else {
-      if (type === "probe_absent_authoritative") await settle(tx, op, stepId, false);
-      const next = move(op, stepId, { type, at }).find((effect) => effect.type === "schedule_probe");
-      if (next && settlesAt !== null && at < settlesAt && settlesAt < next.at)
-        return { result, retryInMs: Math.max(1, settlesAt - deps.clock.now()) };
-    }
-    return { result };
-  });
+  return deps.store.transaction(input.operationId, (tx) => checkStep(deps, input, tx));
+}
+
+async function checkStep(
+  deps: Probes,
+  input: StepProbeRequest,
+  tx: BrokerTransaction,
+): Promise<{
+  result: ProbeResult | ProbeFailure;
+  retryInMs?: number;
+}> {
+  const { stepId } = input;
+  const op = operation(tx, input);
+  const previous = op.observations.findLast((o) => o.stepId === stepId);
+  const state = receipt(op, stepId);
+  if (state.tag === "verified" || state.tag === "needs_owner") return { result: required(previous, "no_probe").result };
+  // The step was released, but the reply that said so got lost.
+  if (state.tag === "proposed" && previous && judgedProbe(previous.result) === "probe_absent_authoritative")
+    return { result: previous.result };
+  if (previous && "variant" in previous.result && previous.result.variant === "present_matching") {
+    if (input.from === "observed") await verify(tx, op, previous);
+    return { result: previous.result };
+  }
+  // The writer may have died before recording either success or ambiguity.
+  if (state.tag === "dispatching") move(op, stepId, { type: "call_ambiguous" });
+  if (receipt(op, stepId).tag === "uncertain") move(op, stepId, { type: "reconcile_started" });
+  const current = receipt(op, stepId);
+  if (current.tag !== "observed" && current.tag !== "reconciling") throw new Refusal("step_not_dispatched");
+  const { observation, at, type, settlesAt } = await readProbe(deps, op, stepId, current);
+  const { result } = observation;
+  if (type === "probe_present_matching") {
+    // An observed dispatch can also be a lost reply. Prove and consume it in the same transaction.
+    if (input.from === "observed") await verify(tx, op, observation);
+  } else if (type === "probe_present_conflicting") move(op, stepId, { type });
+  else {
+    if (type === "probe_absent_authoritative") await settle(tx, op, stepId, false);
+    const next = move(op, stepId, { type, at }).find((effect) => effect.type === "schedule_probe");
+    if (next && settlesAt !== null && at < settlesAt && settlesAt < next.at)
+      return { result, retryInMs: Math.max(1, settlesAt - deps.clock.now()) };
+  }
+  return { result };
 }
 
 export function reconcile(deps: BrokerDependencies, input: StepReconciliation) {
@@ -246,5 +279,56 @@ export function reconcile(deps: BrokerDependencies, input: StepReconciliation) {
       throw new Refusal("probe_evidence_mismatch");
     await verify(tx, op, proof);
     return disposition(op, stepId);
+  });
+}
+
+/** Only for ended items. Never send or retry a write. The operator binding verifies the owner. */
+export async function recoverShipment(deps: Probes & { context: ProjectContext }, operationId: string) {
+  return recoveryStore(deps.context).transaction(operationId, async (tx) => {
+    const op = required(tx.operation, "unknown_operation");
+    const pending = op.plan.steps.find(({ receipt: r }) =>
+      ["dispatching", "observed", "uncertain", "reconciling"].includes(r.tag),
+    );
+    // As for a lost reply, verify and settle a matching probe under the same lock.
+    if (pending) {
+      await checkStep(deps, { operationId, stepId: pending.stepKey, scope: op.proposal.scope, from: "observed" }, tx);
+      if (receipt(op, pending.stepKey).tag === "needs_owner") return "needs_owner";
+    }
+    const owner = tx.verifiedOwner;
+    const decisionRef = randomUUID();
+    for (const { stepKey, receipt: state } of op.plan.steps) {
+      if (state.tag !== "needs_owner") continue;
+      if (!owner) return "needs_owner";
+      if (state.applied === "not_applied" && state.invocation === "released") {
+        move(op, stepKey, { type: "owner_abandon", decisionRef });
+        op.resolution = { owner, decisionRef };
+        continue;
+      }
+      const { type, observation } = await readProbe(deps, op, stepKey, state);
+      if (type !== "probe_present_matching" && type !== "probe_absent_authoritative") return "needs_owner";
+      const matched = type === "probe_present_matching";
+      if (state.invocation === "reserved") await settle(tx, op, stepKey, matched);
+      move(
+        op,
+        stepKey,
+        matched ? { type: "owner_adopt", decisionRef } : { type: "owner_abandon", decisionRef, absenceProved: true },
+      );
+      op.resolution = { owner, decisionRef, evidenceRef: observation.ref };
+    }
+    if (partialState(op.plan.steps).unresolved.length) return "pending";
+    // A verified push can leave a partial operation when the item ends before the merge.
+    if (op.plan.tag === "in_progress") {
+      const stopped = operationTransition(op.plan, { type: "item_cancelled" });
+      if (!stopped.ok) throw new Refusal("invalid_transition");
+      op.plan = stopped.value.state;
+    }
+    if (op.plan.tag === "needs_owner") {
+      if (!owner) return "needs_owner";
+      const end = operationTransition(op.plan, { type: "owner_resolved", decision: "abandon", decisionRef });
+      if (!end.ok) throw new Refusal("invalid_transition");
+      op.plan = end.value.state;
+      op.resolution ??= { owner, decisionRef };
+    }
+    return "settled";
   });
 }

@@ -74,6 +74,7 @@ test("reconciliation stops at two hours after the last dispatch", () => {
     stepKey: "push",
     attempts: 1,
     cause: "reconcile_budget_spent",
+    lastDispatchAt: T0,
     invocation: "reserved",
     applied: "unknown",
   });

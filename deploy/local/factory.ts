@@ -1040,8 +1040,9 @@ export async function runProject(
   env: NodeJS.ProcessEnv,
   program = join(import.meta.dirname, "../../apps/api/src/main.ts"),
 ) {
-  if (args.length !== 1 || (args[0] !== "inventory" && args[0] !== "idle"))
-    throw new Error("Use: factory.ts project inventory or factory.ts project idle");
+  const recheck = args[0] === "recheck" && args.length === 3;
+  if (!recheck && (args.length !== 1 || (args[0] !== "inventory" && args[0] !== "idle")))
+    throw new Error("Use: factory.ts project inventory|idle|recheck PROJECT OPERATION");
   const problem = folderProblem(at.home);
   if (problem) throw new Error(problem);
   const { FACTORY_TOKEN, ...stackEnv } = env;
@@ -1049,7 +1050,9 @@ export async function runProject(
   const config = await compose(selected(at, stackEnv).env, "config", "--format", "json");
   if (!config) throw new Error("Could not read the local stack's settings.");
   const stack = readStack(config);
-  const result = spawnSync(process.execPath, [program, "project", ...args], {
+  if (recheck) requireClear(at);
+  const command = recheck ? [join(import.meta.dirname, "recheck.ts"), ...args.slice(1)] : [program, "project", ...args];
+  const result = spawnSync(process.execPath, command, {
     stdio: "inherit",
     env: {
       ...pick(env, PLAIN),

@@ -31,6 +31,7 @@ import {
   brokerStore,
   readFailedMerge,
   readShipment,
+  recoverShipment,
 } from "@acharapakha/factory-features/broker/activities";
 import {
   type AutomaticFinding,
@@ -54,11 +55,14 @@ import {
 import {
   acceptCommand,
   keepShipRecord,
+  listStageTurns,
   openRepositories,
   readApproval,
   readTogether,
   recordApproval,
   recordSnapshot,
+  recoverStageTurns,
+  takeStageTurn,
 } from "@acharapakha/factory-platform-db";
 import { approvalPolicy, resolveTestSettings } from "@acharapakha/factory-testkit";
 import { operatorClient } from "@acharapakha/factory-testkit/postgres";
@@ -367,6 +371,10 @@ before(async () => {
       "ci-private",
       "pushed",
       "lost-merge",
+      "recheck-merge",
+      "absent-merge",
+      "recover-merge",
+      "waiting-merge",
     ])
       await asOperator(
         `insert into public.${table} select (jsonb_populate_record(t, jsonb_build_object('item_id', $1::text))).* from public.${table} t where item_id='shipped'`,
@@ -502,7 +510,7 @@ async function factory(t: TestContext, itemId: string, lateMerge?: string, looku
       return answer;
     },
   };
-  const broker = brokerActivities({
+  const probes = {
     store,
     host,
     connectorInstanceId: "host",
@@ -514,6 +522,9 @@ async function factory(t: TestContext, itemId: string, lateMerge?: string, looku
         return time;
       },
     },
+  };
+  const broker = brokerActivities({
+    ...probes,
     audience: () => "project",
     runner: () => ({ listedRunner: true, probeCurrent: false, destinationsInside: true }),
   });
@@ -609,6 +620,7 @@ async function factory(t: TestContext, itemId: string, lateMerge?: string, looku
       atDesk,
       broker,
       brokerStore: stored,
+      recover: (ctx = service) => recoverShipment({ ...probes, context: ctx }, operationId),
       desk,
       dispatch,
       gate,
@@ -758,6 +770,7 @@ async function cancel(
   });
   const { state } = (await readApproval(service, approvalId)) ?? {};
   assert.ok(state?.tag === "voided" && state.cause === cause);
+  return { pipeline, commandKey, itemId };
 }
 
 async function shipToMerge(f: Awaited<ReturnType<typeof factory>>) {
@@ -853,6 +866,91 @@ test("a merge is not sent after the end that is stored with its item", async (t)
   assert.equal(f.sent.length, sent);
   await wait(2, new Date(Date.now() + 3_600_000).toISOString());
   assert.equal((await f.dispatch("merge")).receiptState, "observed");
+});
+
+// A worker may take over proof for an ended ticket, but it cannot decide for the owner or dispatch another merge.
+test("an abandoned merge needs matching evidence or authoritative absence", async (t) => {
+  for (const item of ["recover-merge", "recheck-merge", "absent-merge"]) {
+    const f = await factory(t, item, merged);
+    const queue = (id: string) =>
+      asOperator(
+        `insert into public.stage_turns
+      select $1,$2,'pass','delivery',coalesce(max(sequence),0)+1,false,true,now(),null,null,null from public.stage_turns`,
+        [projectId, id],
+      );
+    const claim = (itemId: string) => takeStageTurn(f.service, { itemId, traversalId: "pass", claimId: "ship" });
+    await queue(item);
+    assert.equal(await claim(item), "granted");
+    await shipToMerge(f);
+    assert.equal((await f.dispatch("merge")).receiptState, "uncertain");
+    await assert.rejects(f.recover(), /item_not_ended/);
+    if (item === "recover-merge") {
+      await queue("waiting-merge");
+      assert.equal(await claim("waiting-merge"), "waiting");
+    }
+    const { pipeline, commandKey, itemId } = await cancel(f, item);
+    await pipeline["pipeline.recordTransition.v1"]({
+      projectId: f.service.projectId,
+      itemId,
+      workflowId: `wi/${item}`,
+      effectSeq: 2,
+      fromState: "stopping",
+      toState: "cancelled",
+      expectedRevision: 2,
+      commandKey,
+    });
+    const sweep = () =>
+      recoverStageTurns(f.service, {
+        signal: new AbortController().signal,
+        inspect: async (w) =>
+          w.kind === "work_item" && w.itemId === "waiting-merge" ? { state: "open" } : { state: "closed", runs: [] },
+        report: (line) => assert.fail(line),
+        clean: async () => true,
+        probe: async (id) => {
+          assert.equal(id, f.operationId);
+          await f.recover();
+        },
+      });
+    const held = async () => (await listStageTurns(f.service, "delivery")).some((t) => t.itemId === item && t.held);
+    assert.ok(await held());
+    const match = f.host.probeMerge;
+    if (item !== "recover-merge") {
+      f.host.probeMerge = async () => {
+        throw new Error("offline");
+      };
+      await sweep();
+      assert.ok(await held());
+      f.after.waited = 2 * 60 * 60_000;
+      assert.equal(await f.recover(), "needs_owner");
+      assert.equal(await f.recover(f.desk), "needs_owner");
+      f.host.probeMerge =
+        item === "absent-merge"
+          ? async () => ({
+              ok: true,
+              result: {
+                variant: "absent",
+                authoritative: true,
+                observedAt: at,
+                evidence: { probe: "pr_merged_at_sha", observedAtMs: at },
+              },
+            })
+          : match;
+      assert.equal(await f.recover(), "needs_owner");
+      assert.equal(await f.recover(f.desk), "settled");
+    }
+    if (item === "recover-merge") assert.equal(await claim("waiting-merge"), "waiting");
+    await sweep();
+    assert.equal(await held(), false);
+    if (item === "recover-merge") assert.equal(await claim("waiting-merge"), "granted");
+    assert.equal(await f.recover(), "settled");
+    assert.equal((await f.operation()).state, item === "absent-merge" ? "abandoned" : "complete");
+    const uses = await asOperator(
+      "select state from public.step_invocations where operation_id=$1 and step_id='merge'",
+      [f.operationId],
+    );
+    assert.deepEqual(uses, [{ state: item === "absent-merge" ? "released" : "consumed" }]);
+    assert.deepEqual(f.sent, ["push", "pr", "merge"]);
+  }
 });
 
 test("after a push, only a merge that may have landed keeps a failed ticket out of To Do", async (t) => {

@@ -267,6 +267,14 @@ Both commands name the kinds of work still open. These can be intakes, items, ru
 
 `idle` exits with 0 for idle, 2 for open work and 1 if it could not complete the check. **Neither command closes admission.** Close admission before checking for an update. A new ticket can otherwise start as soon as its project has been checked.
 
+An ended item with a retained stage turn still counts as work. If its workflow disappeared before recording the end, cancel the item first. The worker checks outstanding operations once a minute. If it reports that an operation needs the owner, check the change on the code host. To accept a matching result or abandon the remaining unsent steps after proof, use your owner login and the IDs from the recovery report.
+
+```sh
+node deploy/local/factory.ts project recheck PROJECT OPERATION
+```
+
+This checks the stored target for an ended item. It sends no writes to the code host. A missing reply or conflicting result leaves the turn held. Only a matching result or authoritative absence can settle an uncertain call. After `settled`, the worker checks workflow closure and host cleanup before releasing the turn.
+
 ## See the board
 
 Open `http://factory.localhost:8093`. It shows what waits for your approval, what needs you for something else, what is under way and what has ended. It asks again every five seconds while you look at it, and says so when it doesn't know. Open a card to see the exact change, and the agent time and tokens so far. It only shows: you approve in the terminal, with the command that stands below the change.

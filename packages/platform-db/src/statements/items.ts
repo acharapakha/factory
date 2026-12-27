@@ -13,6 +13,7 @@ import {
 } from "@acharapakha/factory-contracts";
 import { counter } from "./core.ts";
 import { declare } from "./declare.ts";
+import { effects } from "./projects.ts";
 
 export interface Traversal {
   stageId: string;
@@ -179,6 +180,34 @@ export const usedTraversal = declare<[string, string], boolean>(
 );
 
 export type TurnKind = "agent" | "delivery";
+export const activeTurns = declare<[], { itemId: string; traversalId: string; status: ItemState; revision: number }>(
+  "callback",
+  `select item_id,traversal_id,status,revision from public.stage_turns join public.items_projection using(project_id,item_id)
+   where active order by sequence`,
+  ({ item_id: itemId, traversal_id: traversalId, status, revision }) => {
+    if (!validateId(itemId) || !validateId(traversalId) || !validateItemState(status))
+      throw new Error("Invalid stage turn");
+    return { itemId, traversalId, status, revision: counter(revision) };
+  },
+);
+
+// Use the same evidence for release as for an update. A voided approval cannot recall a sent request.
+export const pendingShipment = declare<[string], string>(
+  "callback",
+  `select operation_id from (${effects}) e where item_id=$1 and (state<>'planned' or cardinality(tags)>0)`,
+  ({ operation_id: id }) => {
+    if (!validateId(id)) throw new Error("Invalid operation");
+    return id;
+  },
+);
+export const blockedDelivery = declare<[], boolean>(
+  "callback",
+  `select from public.stage_turns join public.items_projection using(project_id,item_id)
+   where active and kind='delivery' and status in ('closed','failed','cancelled','delivered')
+   union all select from (${effects}) e join public.stage_turns using(item_id)
+   where active and kind='delivery' and cardinality(tags)>0 limit 1`,
+  () => true,
+);
 export const releaseStageTurn = declare<[string, string], TurnKind>(
   "callback",
   `update public.stage_turns set active=false,released_at=clock_timestamp()
@@ -195,14 +224,18 @@ export const queueStageTurn = declare<[string, string, string, TurnKind, boolean
    from public.stage_turns where project_id=$1`,
   () => {},
 );
-export const stageTurn = declare<[string, string], { claimId: string | null; status: ItemState }>(
+export const stageTurn = declare<[string, string], { claimId: string | null; status: ItemState; kind: TurnKind }>(
   "callback",
-  `select t.claim_id,i.status from public.stage_turns t join public.items_projection i using(project_id,item_id)
+  `select t.claim_id,t.kind,i.status from public.stage_turns t join public.items_projection i using(project_id,item_id)
    where t.item_id=$1 and t.traversal_id=$2 and t.active and i.route -> -1 ->> 'traversalId'=t.traversal_id`,
-  ({ claim_id: claimId, status }) => {
-    if ((claimId !== null && !validateId(claimId)) || !validateItemState(status))
+  ({ claim_id: claimId, status, kind }) => {
+    if (
+      (kind !== "delivery" && kind !== "agent") ||
+      (claimId !== null && !validateId(claimId)) ||
+      !validateItemState(status)
+    )
       throw new Error("Invalid stage claim");
-    return { claimId, status };
+    return { claimId, status, kind };
   },
 );
 export const claimStageTurn = declare<[string, string, string], boolean>(

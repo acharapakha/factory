@@ -22,6 +22,7 @@ import {
   type TransitionRecordRequest,
   validateItemId,
   validateProjectId,
+  validateRunId,
 } from "@acharapakha/factory-contracts";
 import { digest, digestBytes } from "@acharapakha/factory-contracts/digest";
 import {
@@ -522,6 +523,19 @@ async function inventoryProof(t: TestContext) {
   const complete = inventory();
   assert.equal(complete.status, 0);
   assert.deepEqual(JSON.parse(complete.stdout), report);
+
+  // Even an ended item can retain a turn. Check the installed inventory used after the API stops.
+  await owner.query(
+    "insert into public.stage_turns values ($1,'ticket','ship','delivery',1,false,true,now(),'claim',now(),null)",
+    [b],
+  );
+  const retained = await installed.inventory(config);
+  assert.ok(typeof retained === "object" && retained.state === "complete");
+  assert.deepEqual(retained.projects[1]?.items, [
+    ...suspended.items,
+    { itemId: "ticket", status: "closed", revision: 8 },
+  ]);
+  await owner.query("update public.stage_turns set active=false,released_at=now()");
 
   // The owner's summary must also name work found only in the evaluation project.
   const client = proofChannels("inventory");
@@ -6510,6 +6524,60 @@ test("stage turns stay held through stopping and release once on cancellation", 
   assert.deepEqual(await cancel(), await cancel());
   assert.deepEqual(await listStageTurns(project.ctx, "delivery"), []);
   await assert.rejects(a.take("last", "one"), /stale_revision/);
+});
+
+// A closed parent is insufficient. Neither an unrelated fence nor an owner decision can stand in for its children.
+test("an abandoned stage turn needs a recorded end, closed children and a clean host", async (t) => {
+  const project = await freshProjects(t, "sweep");
+  const { ctx, owner } = project;
+  await owner.query(`set app.project_id='${ctx.projectId}'`);
+  const item = stageItem(project, "ticket");
+  await item.enter(1, "last", "agent");
+  await item.take("last", "holder");
+  await item.move(2, "running", "paused");
+  const reports: string[] = [];
+  const closed = { state: "closed", runs: [] } as const;
+  const sweep = async (inspect: Parameters<typeof session.recoverStageTurns>[1]["inspect"], clean = true) => {
+    await session.recoverStageTurns(ctx, {
+      inspect,
+      signal: new AbortController().signal,
+      clean: async () => clean,
+      probe: async () => assert.fail("no shipment"),
+      report: (line) => reports.push(line),
+    });
+    return (await listStageTurns(ctx, "agent")).length;
+  };
+  assert.equal(await sweep(async () => closed), 1);
+  assert.match(reports.pop() ?? "", /owner.*cancel/);
+  assert.equal(await item.take("last", "holder"), "granted");
+  await item.move(3, "paused", "running");
+  await recordApproval(ctx, { ...identity("sweep"), operation: "approval", input: 1 }, approvalPolicy, async (ops) => {
+    await ops.area.open({ scope: gateScope("sweep"), waiter: itemWait, bindingDigest });
+    return { result: true };
+  });
+  await item.move(4, "running", "stopping");
+  await item.move(5, "stopping", "cancelled");
+  assert.equal(await sweep(async () => ({ state: "open" })), 1);
+  assert.deepEqual(await session.listOpenApprovals(ctx, "ticket"), ["sweep"]);
+  for (const state of ["open", "missing", "incomplete"] as const)
+    assert.equal(await sweep(async () => ({ state, runs: [] })), 1);
+  const runId = "child";
+  assert.ok(validateRunId(runId));
+  const child = { state: "closed", runs: [runId] } as const;
+  assert.equal(await sweep(async (w) => (w.kind === "run" ? { state: "open" } : child)), 1);
+  assert.equal(await sweep(async (w) => (w.kind === "run" ? { state: "missing" } : child)), 1);
+  assert.equal(await sweep(async () => closed, false), 1);
+  await owner.query(
+    `insert into public.run_fences values
+    ($1,'child',0,null,'none','new_attempt',false,'{"tag":"requested","runId":"child"}',0)`,
+    [ctx.projectId],
+  );
+  assert.equal(await sweep(async () => closed), 1);
+  assert.equal((await session.readRunState(ctx, runId))?.state.tag, "requested");
+  assert.equal(await sweep(async (w) => (w.kind === "run" ? closed : child)), 0);
+  assert.equal((await session.readRunState(ctx, runId))?.state.tag, "cancelled");
+  assert.deepEqual(await session.listOpenApprovals(ctx, "ticket"), []);
+  assert.equal(await sweep(async () => closed), 0);
 });
 
 const subscription = { provider: "provider", providerAccountRef: "shared" };

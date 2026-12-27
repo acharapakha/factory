@@ -47,7 +47,8 @@ waits for, after a failed check also until when. It reads the broker's own calls
   approved lease and head are the same can succeed by reading that exact branch and commit without writing.
 - `effect.probe.v1` checks the recorded target. A matching observation verifies a reported success.
 - `effect.reconcile.v1` verifies an uncertain call using the broker's own matching probe evidence.
-  Owner decisions and effects outside the code host are unsupported.
+  The workflow cannot make an owner decision.
+- For an ended item, `recoverShipment` checks the stored target without sending another write. It returns `pending`, `needs_owner` or `settled`. A verified owner can adopt a matching result or abandon the rest of the operation once no step is uncertain. Only authoritative absence can release a reserved use. The operation records the owner and decision with the new evidence reference when a fresh check was needed.
 
 ## State
 

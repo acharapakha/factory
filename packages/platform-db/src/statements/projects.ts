@@ -128,10 +128,15 @@ export const effects = `select operation_id,proposal->'scope'->>'itemId' as item
     ) pending using(operation_id)
     where state not in ('complete','refused','compensated','superseded_by_route','abandoned') or tags is not null`;
 
+// Only the installed build checks stage claims. A candidate may be looking at a schema without this table.
+export const inventoryWork = `${OPEN_WORK}
+ union all select item_id,status,revision,null from public.items_projection join public.stage_turns using(project_id,item_id)
+ where active and status in ('failed','closed','cancelled')`;
+
 // A send-back can leave a plan with no pending step or invocation. Such a plan holds no claim.
 export const openKinds = declare<[], string>(
   "private",
-  `with tickets as (${OPEN_WORK})
+  `with tickets as (${inventoryWork})
    select 'intakes' as kind where exists(select from tickets where intake_id is not null)
    union all select 'items' where exists(select from tickets where intake_id is null)
    union all select 'runs' where exists(${runs})

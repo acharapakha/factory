@@ -1325,6 +1325,7 @@ test("a cancel of an item whose workflow is gone frees the project once its run 
   const run = await readRunState(context, fence.runId);
   // A late turn of the attempt finds the run stopped.
   assert.deepEqual([run?.state.tag, run?.reason, run?.active], ["cancelled", "stop", false]);
+  assert.equal(run?.turn, null);
   const tokens = await asOwner("select from public.run_tokens where run_id=$1 and revoked_at is null", [fence.runId]);
   assert.equal(tokens.length, 0);
   assert.equal((await start("four", "EX-5")).resultingRef?.kind, "item");
@@ -1373,12 +1374,15 @@ test("a missing run needs its own proof even when the item workflow closed", asy
     projectId,
   ]);
   const missingRun: RelayTargets["inspect"] = async ({ kind }) =>
-    kind === "work_item" ? { state: "closed", runs: [] } : { state: "missing" };
+    kind === "work_item" ? { state: "closed", runs: [runId] } : { state: "missing" };
   await cancel("ordinary", acceptMissing("another-item"));
   assert.equal((await relay(missingRun))?.outcome, "workflow_missing");
   assert.equal((await owner.getWorkStatus(id)).status, "received");
   assert.equal((await readRunState(context, runId))?.active, true);
   await cancel("accept", acceptMissing(id));
+  // Even the owner's exception cannot assign a different item's unassembled run to this cancel.
+  assert.equal((await relay(async () => ({ state: "closed", runs: [] })))?.state, "pending");
+  assert.equal((await readRunState(context, runId))?.active, true);
   assert.equal((await relay(missingRun))?.state, "delivered");
   assert.equal((await owner.getWorkReason(id)).endReason, "workflow_end_unproven");
   assert.equal((await readRunState(context, runId))?.state.tag, "cancelled");

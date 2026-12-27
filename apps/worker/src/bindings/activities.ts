@@ -70,7 +70,7 @@ export interface ControlOptions extends Omit<ShippingOptions, "workTypes" | "wri
 }
 
 const isInstant = (value: number): value is Instant => Number.isSafeInteger(value) && value >= 0;
-const clock: Clock = {
+export const clock: Clock = {
   now() {
     const time = Date.now();
     if (!isInstant(time)) throw new Error("Invalid clock");

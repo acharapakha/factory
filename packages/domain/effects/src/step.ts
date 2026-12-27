@@ -40,7 +40,12 @@ export type StepState =
     } & Dispatched)
   | ({ readonly tag: "verified"; readonly how: "probe" } & Core)
   | ({ readonly tag: "verified"; readonly how: "owner_adopted"; readonly decisionRef: Id } & Core)
-  | ({ readonly tag: "needs_owner"; readonly cause: OwnerCause; readonly invocation: Invocation } & Core)
+  | ({
+      readonly tag: "needs_owner";
+      readonly lastDispatchAt?: Instant;
+      readonly cause: OwnerCause;
+      readonly invocation: Invocation;
+    } & Core)
   | ({
       readonly tag: "denied";
       /** `condition_unmet` keeps the approval; the other two do not. */
@@ -82,7 +87,7 @@ export type StepEvent =
   | { readonly type: "probe_absent_nonauth_or_unavailable"; readonly at: Instant }
   | { readonly type: "owner_adopt"; readonly decisionRef: Id }
   | { readonly type: "owner_retry"; readonly decisionRef: Id }
-  | { readonly type: "owner_abandon"; readonly decisionRef: Id };
+  | { readonly type: "owner_abandon"; readonly decisionRef: Id; readonly absenceProved?: true };
 
 const core = ({ stepKey, attempts, applied }: Core): Core => ({ stepKey, attempts, applied });
 const dispatched = ({ stepKey, attempts, applied, lastDispatchAt }: Dispatched): Dispatched => ({
@@ -199,15 +204,15 @@ const build: Builders<StepState, StepEvent, EffectsEffect, EffectStepTransitionI
     effects: [{ type: "schedule_probe", stepKey: s.stepKey, at: later(e.at, reconcileBackoffMs(s.missedProbes)) }],
   }),
   "reconciling.probe_absent_nonauth_or_unavailable.needs_owner": (s) => ({
-    state: { tag: "needs_owner", cause: "reconcile_budget_spent", invocation: s.invocation, ...core(s) },
+    state: { tag: "needs_owner", cause: "reconcile_budget_spent", invocation: s.invocation, ...dispatched(s) },
     effects: none,
   }),
   "reconciling.probe_present_conflicting.needs_owner": (s) => ({
-    state: { tag: "needs_owner", cause: "present_conflicting", invocation: s.invocation, ...core(s) },
+    state: { tag: "needs_owner", cause: "present_conflicting", invocation: s.invocation, ...dispatched(s) },
     effects: none,
   }),
   "observed.probe_present_conflicting.needs_owner": (s) => ({
-    state: { tag: "needs_owner", cause: "present_conflicting", invocation: "consumed", ...core(s) },
+    state: { tag: "needs_owner", cause: "present_conflicting", invocation: "consumed", ...dispatched(s) },
     effects: none,
   }),
   // The call reported success but the probe does not see it yet: reconcile, never assume.
@@ -230,10 +235,20 @@ const build: Builders<StepState, StepEvent, EffectsEffect, EffectStepTransitionI
     state: { tag: "proposed", ...core(s) },
     effects: [{ type: "request_authorization", stepKey: s.stepKey, prior: s.invocation }],
   }),
-  "needs_owner.owner_abandon.abandoned": (s, e) => ({
-    state: { tag: "abandoned", decisionRef: e.decisionRef, cause: s.cause, invocation: s.invocation, ...core(s) },
-    effects: none,
-  }),
+  "needs_owner.owner_abandon.abandoned": (s, e) => {
+    const proved = e.absenceProved && s.invocation === "reserved";
+    return {
+      state: {
+        tag: "abandoned",
+        decisionRef: e.decisionRef,
+        ...core(s),
+        cause: proved ? "absent_past_budget" : s.cause,
+        invocation: proved ? "released" : s.invocation,
+        applied: proved ? "not_applied" : s.applied,
+      },
+      effects: proved ? [{ type: "release_authority", stepKey: s.stepKey }] : none,
+    };
+  },
 };
 
 /** The effect_step machine. An event the state does not accept is `invalid_transition`. */

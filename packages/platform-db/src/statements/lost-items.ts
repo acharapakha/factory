@@ -17,23 +17,27 @@ export const missingWorkflows = declare<[readonly string[]], string>(
 
 /**
  * The runs of the item, and those that its workflow names. A run is linked to its item only once its first session is
- * assembled, so an unfinished one without an item counts for this one.
+ * assembled, so an unfinished one without an item needs proof from the history.
  */
-export const itemRuns = declare<[string, readonly string[]], { runId: RunId; unfinished: boolean }>(
+export const itemRuns = declare<
+  [string, readonly string[]],
+  { runId: RunId; unfinished: boolean; unidentified: boolean }
+>(
   "callback",
   `with stored as (
   select f.run_id,r.item_id,f.run_state->>'tag' not in ('completed','failed','superseded','cancelled') as unfinished
   from public.run_fences f left join public.runs r using(project_id,run_id)
  ), wanted as (
-  select run_id,unfinished from stored
+  select run_id,unfinished, (item_id is distinct from $1::varchar and
+      (item_id is not null or not (run_id=any($2::varchar[])))) as unidentified from stored
    where item_id=$1::varchar or (item_id is null and unfinished) or run_id=any($2::varchar[])
   union all
-  select n.run_id,false from unnest($2::varchar[]) n(run_id) where not exists(select from stored s where s.run_id=n.run_id)
+  select n.run_id,false,false from unnest($2::varchar[]) n(run_id) where not exists(select from stored s where s.run_id=n.run_id)
  )
- select run_id,unfinished from wanted order by run_id collate "C"`,
-  ({ run_id: runId, unfinished }) => {
+ select run_id,unfinished,unidentified from wanted order by run_id collate "C"`,
+  ({ run_id: runId, unfinished, unidentified }) => {
     if (!validateRunId(runId)) throw new Error("Invalid stored run");
-    return { runId, unfinished: unfinished === true };
+    return { runId, unfinished: unfinished === true, unidentified: unidentified === true };
   },
 );
 /** An approval that opens for the item holds its row for share, so none can open after this. Never waits for a lock. */
@@ -54,4 +58,11 @@ export const sentOperation = declare<[string], string>(
     if (!validateId(unsettled)) throw new Error("Invalid stored effect");
     return unsettled;
   },
+);
+
+// A terminated child may have left its last logical turn reserved. The caller holds its fence.
+export const abandonReserved = declare<[string], void>(
+  "callback",
+  "update public.turns set reserved=false,abandon_reason='stop_or_cancel' where run_id=$1 and reserved",
+  () => {},
 );
