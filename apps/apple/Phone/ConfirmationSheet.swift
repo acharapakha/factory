@@ -12,6 +12,9 @@ struct ConfirmationSheet: View {
   @State private var words = ""
   /// The button stands beside the facts and not below them, so somebody could approve without having seen the end.
   @State private var reading = FactoryReading()
+  @State private var goesToCode = false
+  /// It stays true: the bar can grow when its button changes, and would else go back and forth.
+  @State private var wasCodeInSight = false
 
   static let cancelWarning =
     "Ending this work item stops its remaining work for good. It cannot undo commits, pull requests or merges that were already published."
@@ -49,6 +52,11 @@ struct ConfirmationSheet: View {
             if !active.isRead {
               Button("Read on") { withAnimation { reading.readOn(scroll) } }.buttonStyle(PhoneButtonStyle(.primary))
             }
+            // The field comes below all that was read, so under this bar. The page never goes there by itself: a short
+            // request is read as soon as it is there, and its title would be gone before anybody has seen it.
+            if asksForCode(active), words.isEmpty, !goesToCode, !wasCodeInSight {
+              Button("Go to the code") { goesToCode = true }.buttonStyle(PhoneButtonStyle(.primary))
+            } else
             // In the largest text both would leave no room to read.
             if active.isRead || !dynamicTypeSize.isAccessibilitySize {
               Button(action.title) {
@@ -59,6 +67,8 @@ struct ConfirmationSheet: View {
             Button("Ask again") { desk.confirm(active.what, about: active.subject) }.buttonStyle(PhoneButtonStyle(.secondary))
           }
         }
+        // Only now the bar has its last height.
+        .onChange(of: goesToCode) { withAnimation { scroll.scrollTo(PhoneField.place, anchor: .bottom) } }
       }
       .onChange(of: reading.isWhole, initial: true) { if reading.isWhole { desk.hasShownAll(id) } }
       .onChange(of: words) { if active.readiness == .ready(needsCode: true) { words = Self.code(words) } }
@@ -68,6 +78,8 @@ struct ConfirmationSheet: View {
     }
   }
 
+  /// The keyboard would cover what has to be read first.
+  private func asksForCode(_ active: Confirmation) -> Bool { active.isRead && active.readiness == .ready(needsCode: true) }
   private var isChecking: Bool { desk.confirmationStatus == .checking }
   private func isAsking(_ active: Confirmation) -> Bool {
     if case .approval(let id) = active.subject, desk.approval(id)?.card.isAsking == true { return true }
@@ -128,7 +140,8 @@ struct ConfirmationSheet: View {
         Text("If the agent had not finished this step, it starts again from the beginning and its work so far is lost.").factoryFont(.body)
       }
     case .request(let digest, let lines):
-      OutsideTitleView(desk.outsideTitle(of: active.subject), .h2, isHeading: true, otherwise: desk.name(of: active.subject))
+      let title = OutsideTitleView(desk.outsideTitle(of: active.subject), .h2, isHeading: true, otherwise: desk.name(of: active.subject))
+      if active.what != .command(.approve) { title }
       switch active.what {
       case .command(.reject):
         FactoryBanner(tone: .danger, title: "Cannot be undone", message: ApprovalPresentation.rejectConsequence)
@@ -136,10 +149,13 @@ struct ConfirmationSheet: View {
       case .command(.withdraw):
         FactoryBanner(tone: .attention, title: "Only before shipping begins", message: ApprovalPresentation.withdrawConsequence)
       default:
-        approvalFacts(lines, canTakeBack: desk.command(active.subject)?.offers(.withdraw) ?? false)
-        // The keyboard would cover what has to be read first.
-        if active.isRead, active.readiness == .ready(needsCode: true) {
-          PhoneField(label: "One-time authenticator code", prompt: "6-digit code", text: $words, isSecure: true)
+        VStack(alignment: .leading, spacing: FactorySpacing.lg) {
+          title
+          approvalFacts(lines, canTakeBack: desk.command(active.subject)?.offers(.withdraw) ?? false)
+        }
+        .factoryRead(reading)
+        if asksForCode(active) {
+          PhoneField(label: "One-time authenticator code", prompt: "6-digit code", text: $words, isSecure: true) { wasCodeInSight = true }
         }
       }
       FactoryKeyValueRow("Request digest", value: digest.rawValue, monospacedValue: true)
@@ -159,7 +175,6 @@ struct ConfirmationSheet: View {
       Text(ApprovalPresentation.approvalIsFinal(canTakeBack: canTakeBack)).factoryFont(.bodyStrong).foregroundStyle(theme.heading)
         .fixedSize(horizontal: false, vertical: true)
     }
-    .factoryRead(reading)
   }
 }
 

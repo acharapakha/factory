@@ -78,6 +78,7 @@ enum PhoneLaunchOptions {
       switch raw.lowercased() {
       case "accessibility5", "ax5": .accessibility5
       case "accessibility3", "ax3": .accessibility3
+      case "xxlarge", "xxl": .xxLarge
       case "large", "default": .large
       default: nil
       }
