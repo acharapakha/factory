@@ -1,7 +1,7 @@
-// Writes the Swift types of the answers that the apps for Mac and iPhone read, from the published HTTP contract.
+// Writes the Swift types of what the apps for Mac and iPhone read and send, from the published HTTP contract.
 // It knows only the forms that this contract uses and stops at any other, so no part of an answer is lost unseen.
 // Swift OpenAPI Generator (1.14.4) refuses this document, because a property schema that is just `false` is no mapping to
-// it. It would also bring packages into the apps that they don't need for a few reads.
+// it. It would also bring packages into the apps that they don't need for a few calls.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -9,12 +9,27 @@ import { join } from "node:path";
 const READS = [
   "GetApproval",
   "GetApprovalMark",
+  "GetApprovalQuestion",
+  "GetCapabilities",
+  "GetCommand",
   "GetEntryEvidence",
   "GetInbox",
+  "GetProjectCapabilities",
   "GetSpend",
+  "GetTicket",
   "GetTicketQueue",
   "GetWorkReview",
+  "GetWorkStatus",
   "ListWork",
+];
+/** The commands they send. All of them answer with a receipt. */
+const WRITES = [
+  "CancelWork",
+  "IssueApprovalChallenge",
+  "ResumeWork",
+  "SubmitApprovalDecision",
+  "SubmitIntake",
+  "WithdrawApproval",
 ];
 const DOCUMENT = "packages/contracts/published/http/v1/openapi.public.v1.json";
 
@@ -31,15 +46,17 @@ interface Schema {
   readonly required?: readonly string[];
   readonly patternProperties?: Readonly<Record<string, Schema>>;
 }
+interface Content {
+  readonly content?: { readonly "application/json"?: { readonly schema: Schema } };
+}
 interface Operation {
   readonly operationId: string;
   readonly parameters?: readonly { readonly name: string; readonly in: string; readonly required: boolean }[];
-  readonly responses: Readonly<
-    Record<string, { readonly content?: { readonly "application/json"?: { readonly schema: Schema } } }>
-  >;
+  readonly requestBody?: Content;
+  readonly responses: Readonly<Record<string, Content>>;
 }
 interface Document {
-  readonly paths: Readonly<Record<string, { readonly get?: Operation }>>;
+  readonly paths: Readonly<Record<string, { readonly get?: Operation; readonly post?: Operation }>>;
   readonly components: { readonly schemas: Readonly<Record<string, Schema>> };
 }
 
@@ -63,11 +80,17 @@ export function wireSwift(root: string): string {
   const document: Document = JSON.parse(readFileSync(join(root, DOCUMENT), "utf8"));
   const { schemas } = document.components;
   const wanted: string[] = [];
+  /** What is sent, with all its parts. */
+  const sent = new Set<string>();
+  /** The schema that is being written. */
+  let current = "";
+  const form = () => (sent.has(current) ? "Codable" : "Decodable");
 
   function reference(ref: string): string {
     const [, schema] = /^#\/components\/schemas\/(\w+)_v1$/.exec(ref) ?? [];
     if (schema === undefined) throw new Error(`Not a schema of version 1: ${ref}`);
     if (!wanted.includes(schema)) wanted.push(schema);
+    if (sent.has(current)) sent.add(schema);
     return schema;
   }
 
@@ -118,7 +141,7 @@ export function wireSwift(root: string): string {
         `  let ${key === name(key).replaceAll("`", "") ? name(key) : key}: ${written.type}${required.includes(key) ? "" : "?"}`,
       ];
     });
-    return [`struct ${called}: Decodable, Sendable {`, ...fields, ...inner, "}"];
+    return [`struct ${called}: ${form()}, Sendable {`, ...fields, ...inner, "}"];
   }
 
   /** A newer server may send a variant that this app doesn't know. It is kept as \`other\`, never dropped. */
@@ -127,6 +150,7 @@ export function wireSwift(root: string): string {
     if (key === undefined) throw new Error(`No discriminator: ${called}`);
     const cases: string[] = [];
     const decodes: string[] = [];
+    const encodes: string[] = [];
     const inner: string[] = [];
     for (const option of options) {
       const value = option.properties?.[key]?.const;
@@ -136,10 +160,15 @@ export function wireSwift(root: string): string {
       const fields = Object.keys(option.properties ?? {}).filter((each) => each !== key);
       cases.push(fields.length ? `  case ${label}(${type})` : `  case ${label}`);
       decodes.push(`    case "${value}": self = .${label}${fields.length ? `(try ${type}(from: decoder))` : ""}`);
+      encodes.push(
+        fields.length
+          ? `    case .${label}(let value):\n      try encoder.variant("${key}", "${value}")\n      try value.encode(to: encoder)`
+          : `    case .${label}: try encoder.variant("${key}", "${value}")`,
+      );
       if (fields.length) inner.push(...indent(object(option, type, key)));
     }
     return [
-      `enum ${called}: Decodable, Sendable {`,
+      `enum ${called}: ${form()}, Sendable {`,
       ...cases,
       "  case other(String)",
       "  init(from decoder: any Decoder) throws {",
@@ -148,6 +177,16 @@ export function wireSwift(root: string): string {
       "    case let value: self = .other(value)",
       "    }",
       "  }",
+      ...(sent.has(current)
+        ? [
+            "  func encode(to encoder: any Encoder) throws {",
+            "    switch self {",
+            ...encodes,
+            `    case .other(let value): try encoder.variant("${key}", value)`,
+            "    }",
+            "  }",
+          ]
+        : []),
       ...inner,
       "}",
     ];
@@ -172,9 +211,33 @@ export function wireSwift(root: string): string {
     ];
   });
 
+  const writes = Object.entries(document.paths)
+    .flatMap(([path, { post }]) => (post && WRITES.includes(post.operationId) ? [{ path, post }] : []))
+    .toSorted((a, b) => a.post.operationId.localeCompare(b.post.operationId));
+  if (writes.length !== WRITES.length) throw new Error("The contract lacks a command that the apps send.");
+  const sends = writes.map(({ path, post }) => {
+    const body = post.requestBody?.content?.["application/json"]?.schema;
+    const command = schemas[/\w+$/.exec(body?.$ref ?? "")?.[0] ?? ""];
+    const { schemaId, payload } = command?.properties ?? {};
+    const receipt = post.responses["202"]?.content?.["application/json"]?.schema.$ref;
+    if (!payload?.$ref || typeof schemaId?.const !== "string" || !receipt?.endsWith("/CommandReceipt_v1"))
+      throw new Error(`Not a command: ${post.operationId}`);
+    const type = reference(payload.$ref);
+    sent.add(type);
+    const optional = body?.required?.includes("expectedRevision") ? "" : "? = nil";
+    const parameters = (post.parameters ?? []).map(({ name }) => `${name}: String`);
+    const filled = path.replace(/\{(\w+)\}/g, (_, key: string) => `\\(segment(${key}))`);
+    return [
+      `  static func ${name(post.operationId)}(${parameters.join(", ")}, command: UUID, expectedRevision: String${optional}, payload: ${type}) -> Write<${type}> {`,
+      `    Write(operation: "${post.operationId}", path: "${filled}", body: .init(command, "${schemaId.const}", expectedRevision, payload))`,
+      "  }",
+    ];
+  });
+
   const types: string[] = [];
   for (let next = 0; next < wanted.length; next += 1) {
     const called = wanted[next] ?? "";
+    current = called;
     const schema = schemas[`${called}_v1`];
     if (!schema) throw new Error(`No schema: ${called}`);
     if (called === "Instant") types.push("typealias Instant = Date");
@@ -196,7 +259,7 @@ ${indent([...types])
 }
 
 extension Wire {
-${functions.flat().join("\n")}
+${[...functions, ...sends].flat().join("\n")}
 }
 `;
 }

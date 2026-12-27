@@ -27,6 +27,8 @@ A client of the factory. It shows and changes nothing. Of the workspace it impor
 
 What isn't known is said to be unknown. An answer older than a minute, or one that the last question didn't renew, is shown as old, and then nothing says that nobody is needed.
 
+If the factory refuses the board's login on a read, the board drops the project's data and cancels outstanding reads. Only the notice and sign-out remain until the refused read succeeds and the board is read afresh.
+
 A request for an approval is shown only while the board's last answer has it with the same digest. The command that decides it stands there only when, in addition, that answer is fresh, both answers say that a decision is possible, and the change could be read.
 
 Every command on a page is made in `src/page/commands.ts`. It takes nothing but IDs of the contracts' form, whether they come from an answer or from the page's address, and gives no command otherwise. A file's name never gets into an address: links to files hold numbers.
@@ -43,9 +45,10 @@ Every command on a page is made in `src/page/commands.ts`. It takes nothing but 
 - `factory-web code` prints a new one-time code. It works once, for five minutes and five tries.
 - `GET /` and the files of the page need no login. They hold nothing of the project.
 - `POST /login` with `{"code"}` opens a session of 30 days. It needs two values: a cookie that no script can read, and a key that the page keeps for its own origin and sends along. A browser gives the cookie to every port of `factory.localhost`, so the cookie alone opens nothing. Only the page itself may send this request.
+- `POST /logout` with `{}` ends only the session named by the cookie and key and clears the cookie. It has the same request checks as `/login`.
 - `GET /data/board` gives the newest items, the open approvals and whether each is critical. It needs a session. All tabs share an answer for 4 seconds, and one question at a time.
 - `GET /data/approvals/<id>` gives one approval with its exact change, under the same rules. The change is sent only when its bytes have the digest that the approval names. At most 5,000 lines are sent, with the number of the others.
-- `GET /data/usage/<id>` gives the agent time and the tokens of one item, under the same rules. The page of an item asks when it opens and at each new step of the item, never for the list. If it fails, only that line of the page says so.
+- `GET /data/usage/<id>` gives the agent time and the tokens of one item, under the same rules. The page of an item asks when it opens and at each new step of the item, never for the list. If it gets no answer, only that line of the page says so.
 - `GET /data/queue` gives the tracker's tickets as the factory last read them, under the same rules, and `GET /data/queue/now` asks for a new answer. The factory alone decides when the tracker is asked: at most every ten minutes, or once a minute for `now`, for all tabs and programs together. A page out of sight asks nothing.
 - Every text in an answer has its control, direction and invisible characters written out, line ends too.
 - Nothing else is served. Another `Host` is refused, so a foreign name that points at this machine reaches nothing.

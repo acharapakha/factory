@@ -11,8 +11,20 @@ extension ItemRecord {
   init(_ item: Wire.WorkList.Item) {
     self.init(
       id: ItemID(item.status.itemId), ticket: TicketKey(item.ticket.key), title: item.ticket.title.map(written),
-      startedAt: item.startedAt, facts: ItemFacts(item))
-    revision = item.status.revision
+      startedAt: item.startedAt, facts: ItemFacts(item), version: ItemVersion(item.status))
+  }
+}
+
+extension ItemVersion {
+  /// Nil while the factory doesn't know the item's state.
+  init?(_ work: Wire.WorkStatus) {
+    guard let revision = work.revision else { return nil }
+    // A run that is still being stopped takes a resume right after that.
+    let runs =
+      if case .known(let known) = work.tasks {
+        known.items.compactMap(\.run).filter { ["stopping", "stopped"].contains($0.phase.word) }.map(\.runId)
+      } else { [String]() }
+    self.init(revision: revision, stoppedRuns: runs)
   }
 }
 
@@ -82,7 +94,11 @@ extension Usage {
 }
 
 extension TicketQueue {
-  init(_ wire: Wire.TicketQueue) {
+  init(_ wire: Wire.TicketQueue) throws(SourceProblem) {
+    guard wire.answer?.list.tickets.allSatisfy({ $0.state == .known(.unstarted) || $0.state == .known(.started) }) != false
+    else { throw .noAnswer }
+    // Every list and every start goes by the key. With one key for two tickets nobody can say which is meant.
+    if let tickets = wire.answer?.list.tickets, Set(tickets.map(\.key)).count != tickets.count { throw .noAnswer }
     let answer = wire.answer.map { answer in
       Answer(
         at: answer.at,
@@ -93,10 +109,19 @@ extension TicketQueue {
             createdAt: ticket.createdAt, isReady: ticket.ready,
             dependsOn: ticket.dependsOn.map { .init(key: TicketKey($0.key), state: Open($0.state.word)) })
         },
-        isComplete: answer.list.complete)
+        isComplete: answer.list.complete, backlogCount: answer.list.backlog.count,
+        isBacklogComplete: answer.list.backlog.complete)
     }
     self.init(
       answer: answer, failure: wire.failure.map { .init(at: $0.at, reason: $0.reason) }, isAsking: wire.asking,
-      canRefreshFrom: wire.refreshFrom)
+      canRefreshFrom: wire.refreshFrom, source: wire.source)
+  }
+}
+
+extension TicketText {
+  init(_ wire: Wire.TicketText.Answer.Ticket) {
+    self.init(
+      title: written(wire.title), description: writtenLines(wire.description), comments: wire.comments.map(writtenLines),
+      revision: wire.revision)
   }
 }

@@ -28,6 +28,9 @@ public struct Digest: Name {
   public init(rawValue: String) { self.rawValue = rawValue }
 }
 
+/// The one shape of all IDs in the factory's contracts. No sign in it means anything to a shell.
+func isID(_ text: String) -> Bool { text.wholeMatch(of: /[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}/) != nil }
+
 /// A word of the factory that a newer server may have more of than this app knows.
 public enum Open<Known: RawRepresentable & Hashable & Sendable>: Hashable, Sendable where Known.RawValue == String {
   case known(Known)
