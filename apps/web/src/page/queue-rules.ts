@@ -166,14 +166,3 @@ export function evaluateQueue(
   const current = boardFresh && fresh && !failed && queue.failure === undefined && !isAnswerOld(queue.answer.at, now);
   return queueOf(queue.answer.list, queue.source, current);
 }
-
-export const FAILURES: Readonly<Record<string, string>> = {
-  timeout: "It took too long.",
-  unavailable: "It could not be reached.",
-  rate_limited: "The limit of the plan or of the tracker is reached for now.",
-  unauthenticated: "The login to it no longer works. Sign in to it again.",
-  forbidden: "The login may not read these tickets.",
-  malformed_payload: "Its answer contradicted itself or had an unknown form, so nothing of it was used.",
-  unsupported: "The factory can't list the tickets of this tracker.",
-};
-export const failureText = (reason: string) => FAILURES[reason] ?? `Reason: ${reason}.`;

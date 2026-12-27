@@ -1,8 +1,7 @@
-// Edit scripts/client-words/en.json and run node scripts/apple-generate.ts to update all clients.
-import words from "./generated/en.json" with { type: "json" };
+import words from "./en.json" with { type: "json" };
 
 /** What a stored reason means for the owner. The code itself is always shown with it. */
-export const REASONS = new Map(Object.entries(words.reasons));
+export const REASONS: ReadonlyMap<string, string> = new Map(Object.entries(words.reasons));
 
 /** When only the beginning of a code is known, the first matching prefix wins. */
 export const FAMILIES = words.prefixes.map(({ start, text }) => [start, text] as const);

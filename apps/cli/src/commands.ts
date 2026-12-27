@@ -1,9 +1,9 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { ApiError, type CallOptions, createClient } from "@acharapakha/factory-contracts/sdk";
+import { commandLine } from "@acharapakha/factory-contracts/words";
 import type { Outcome, Verb } from "./index.ts";
 import { InputCancelled, NoTerminal } from "./input-errors.ts";
-import { commandLine } from "./program.ts";
 import {
   digest,
   ID,
