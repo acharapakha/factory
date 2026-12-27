@@ -24,7 +24,6 @@ export {
   SERVED_TOOLS,
 } from "../release.ts";
 export {
-  checkRunner,
   checkWorkType,
   type SetupHost,
   type SetupInput,
@@ -121,7 +120,6 @@ export function parseProjectFile(text: string, defaults: ResolutionInputs) {
   const legacy = !extraIds.length && declared.every(([, entry]) => entry?.chain.length === 0);
   const explicit = !legacy && declared.length > 0;
   const bindings: RoleBindingMap = {};
-  let unsupportedRoleLine: number | undefined;
   if (explicit) {
     if (!work) return err({ code: "unknown_work_type", line: line("workType"), workType });
     for (const [role, binding] of declared) {
@@ -133,14 +131,13 @@ export function parseProjectFile(text: string, defaults: ResolutionInputs) {
       if (binding.distinct_provider_from && !roles.has(binding.distinct_provider_from))
         return fail("inactive_role", ...path);
       bindings[role] = binding;
-      if (id !== (role === "validator" ? reviewId : profileId)) unsupportedRoleLine ??= line(...path);
     }
   } else {
     bindings.lead = { chain: [profileId] };
     if (review) bindings.validator = { chain: [reviewId] };
   }
-  // Old files, including empty chains, keep exactly the patch that named their stored setup.
-  if (!legacy) patch[bindingsKey] = bindings;
+  // Check generated defaults, but store only the owner's choices. Unused profiles do not select a reviewer.
+  if (explicit) patch[bindingsKey] = bindings;
   const prior = defaults.layers?.user;
   const values = { ...prior?.values, [profilesKey]: { ...prior?.values[profilesKey], ...profiles } };
   const user = { revision: 1, ...prior, values };
@@ -181,8 +178,8 @@ export function parseProjectFile(text: string, defaults: ResolutionInputs) {
     model: { model: primary.model, effort: primary.effort },
     profiles,
     profileLines,
-    unsupportedRoleLine,
     legacy,
+    explicit,
     storedProfiles: legacy ? { [profileId]: primary } : profiles,
     profileRevision: after.value.provenance[profilesKey][profileId]?.revision,
     bindings,
