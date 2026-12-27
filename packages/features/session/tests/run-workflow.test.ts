@@ -2248,6 +2248,42 @@ for (const mode of ["failed", "slow", "stalled"] as const)
     assert.equal(calls, mode === "slow" ? 2 : 1);
   });
 
+// Why: a completed run can return without a stored fence if nobody cancelled it before teardown ended.
+for (const mode of ["returns", "stalls"] as const)
+  test(`a cancel during a summary that ${mode} cannot undo completion after a refused fence`, async () => {
+    const f = fixture();
+    const fence = f.fakes["session.fenceAttempt.v1"];
+    assert.ok(fence);
+    let refused = false;
+    f.fakes["session.fenceAttempt.v1"] = async (i) => {
+      if (i.variant !== "stop") return fence(i);
+      refused = true;
+      throw ApplicationFailure.nonRetryable("refused", "invalid_request");
+    };
+    let calls = 0;
+    f.fakes["context.recordSummary.v1"] = async () => {
+      if (++calls === 1) await giveUp(f);
+      // The test server skips time between attempts. Only the first retry fits before the deadline.
+      if (mode === "stalls") throw ApplicationFailure.create({ message: "stalled", nextRetryDelay: "50s" });
+      return { summaryId: "summary" };
+    };
+    const { result, histories } = await lab.run(f);
+    assert.deepEqual(result, { variant: "completed", runId: f.start.runId, resultRef: "result" });
+    assert.ok(refused);
+    assert.equal(calls, mode === "stalls" ? 2 : 1);
+    const events = histories[0]?.events ?? [];
+    const summary = summarySchedules({ events })[0]?.eventId;
+    const cancel = events.find(
+      (e) => e.workflowExecutionSignaledEventAttributes?.signalName === "session.runCommand.v1",
+    )?.eventId;
+    assert.ok(summary && cancel);
+    const end = events.find((e) => {
+      const task = mode === "returns" ? e.activityTaskCompletedEventAttributes : e.activityTaskFailedEventAttributes;
+      return task?.scheduledEventId?.equals(summary);
+    });
+    assert.ok(cancel.greaterThan(summary) && end?.eventId?.greaterThan(cancel));
+  });
+
 test("an unproven end leaves no summary", async () => {
   const f = fixture();
   cutOff(f, "missing", () => giveUp(f));
