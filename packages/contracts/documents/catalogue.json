@@ -2717,7 +2717,13 @@
       "family": "ship",
       "name": "ChangeSummary",
       "major": 1,
-      "digest": "sha256:49f43ad6ff5f4fee1ab869095e44349dcee46f3812fbc4bb0c3521c922951941"
+      "digest": "sha256:80ad110f640080e546cc88e76446ca0a25414a42aa9df13859d61ec35d1707e8"
+    },
+    "urn:factory:ship:CheckEnd:1": {
+      "family": "ship",
+      "name": "CheckEnd",
+      "major": 1,
+      "digest": "sha256:daad2837b27447eec850a53f648928c372118a07191375b53bc6ff68366b57f0"
     },
     "urn:factory:ship:CriticalMark:1": {
       "family": "ship",

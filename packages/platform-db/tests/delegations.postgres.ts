@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { RequestIdentity } from "@acharapakha/factory-contracts";
+import type { Labels, RequestIdentity } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import * as db from "@acharapakha/factory-platform-db";
 import {
@@ -25,6 +25,13 @@ const plan = {
 const accepted = { reason: "accepted", provider: "local", reviewer: null, timeLimitMs: 1200 } as const;
 const refused = { reason: "helper_limit", limit: 1 } as const;
 
+interface Change {
+  readonly fail?: boolean;
+  readonly labels?: Labels;
+  readonly turnLabels?: Labels;
+  readonly diff?: string;
+  readonly exitCode?: number;
+}
 async function writer(project: LiveProject, name: string, head = headRevision, traversal = "first") {
   const { context: ctx, asOwner } = project;
   const { logicalTurn, fence, runId, itemId } = await startRun(project, name, {
@@ -55,7 +62,7 @@ async function writer(project: LiveProject, name: string, head = headRevision, t
   const commit = (
     stagedRequests: RequestIdentity[],
     change = false,
-    { fail = false, labels = clean, turnLabels = clean, diff = "diff" } = {},
+    { fail = false, labels = clean, turnLabels = clean, diff = "diff", exitCode }: Change = {},
   ) => {
     const command = aTurnCommit({
       ...input,
@@ -94,6 +101,9 @@ async function writer(project: LiveProject, name: string, head = headRevision, t
             diffDigest: digest(diff),
             commitCount: 1,
             labels,
+            ...(exitCode !== undefined && {
+              checks: [{ command: "node --test tests/new.test.ts", end: { variant: "exited", exitCode } }],
+            }),
           },
         }),
         ...(fail && { intents: [{ kind: "wake", topic: "", eventId: "" }] }),
@@ -258,10 +268,11 @@ test("a closing writer can keep the helper's head with joined labels and exact t
   const project = await openProject(t);
   const { context: ctx } = project;
   const helper = await writer(project, "helper");
-  const first = { labels: untrusted("helper") };
+  const first = { labels: untrusted("helper"), exitCode: 0 };
   const original = await helper.commit([], true, first);
   const closing = await writer(project, "closing");
-  const last = { labels: { ...untrusted("writer"), sensitive: true, sSources: ["report"] } };
+  // The same command can end differently in another sandbox. That must not cost the finished work.
+  const last = { labels: { ...untrusted("writer"), sensitive: true, sSources: ["report"] }, exitCode: 1 };
   await assert.rejects(closing.commit([], true, { ...last, diff: "changed" }), /IDEMPOTENCY_CONFLICT/);
   const saved = await closing.commit([], true, last);
   const { itemId, runId, journalId } = closing.final;
@@ -276,7 +287,8 @@ test("a closing writer can keep the helper's head with joined labels and exact t
     ]),
     [{ raised: false }],
   );
-  assert.deepEqual((await db.readChangeSummary(ctx, itemId, headRevision))?.labels, labels);
+  const stored = await db.readChangeSummary(ctx, itemId, headRevision);
+  assert.deepEqual([stored?.labels, stored?.checks?.[0]?.end], [labels, { variant: "exited", exitCode: 0 }]);
   assert.deepEqual(await helper.commit([], true, first), original);
   await helper.complete();
   assert.deepEqual(await closing.commit([], true, last), saved);

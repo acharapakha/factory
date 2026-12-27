@@ -16,7 +16,7 @@ import { asyncLocalStorage, CancelledFailure } from "@temporalio/activity";
 import type { SessionHostOptions } from "./bindings.ts";
 import { reportCause } from "./check-cause.ts";
 import { attemptPath, type Resources, recover } from "./cleanup.ts";
-import { execute, interrupted, WORKSPACE_TOOLS } from "./execute.ts";
+import { execute, interrupted, RuntimeLoss, WORKSPACE_TOOLS } from "./execute.ts";
 import { failed, failure, lossOf } from "./failures.ts";
 import { finish, keepMirror } from "./finish.ts";
 import { journal, readJournal } from "./journal.ts";
@@ -167,13 +167,33 @@ export async function createSessionHost(options: SessionHostOptions) {
       endTrace = p.resources.trace((tracing) =>
         tracing.start({ logicalTurn: { ...logicalTurn }, fence: { ...fence } }, p.receipt.provider, p.content.model),
       );
-      const events = await execute(host, p, request, text, signal, usage, observe, () => {
+      const first = await execute(host, p, request, text, signal, usage, observe, () => {
         unsent = true;
       });
       // A call can outlive the program that made it, and what its output shows decides about the turn.
       await p.tools.endCalls();
       interrupted(signal);
-      const { result, sealed: files, final } = await finish(host, p, request, record.journalId, events);
+      async function again(note: string) {
+        requireHost(p && text, "turn_lost");
+        const objective = `${text.objective}\n\n${note}`;
+        try {
+          const input = { ...request, possiblySeen: true };
+          return await execute(host, p, input, { ...text, objective }, signal, usage, observe, () => {});
+        } catch (error) {
+          // The work is finished without it. Only what forbids any result still ends the turn.
+          if (!(error instanceof RuntimeLoss)) throw error;
+          host.report("second_go_failed");
+          return undefined;
+        } finally {
+          await p.tools.endCalls();
+          interrupted(signal);
+        }
+      }
+      const {
+        result,
+        sealed: files,
+        final,
+      } = await finish(host, p, request, record.journalId, first, text.objective, signal, again);
       interrupted(signal);
       if (files.summaryDigest) await keepMirror(root, record.journalId);
       await record.write(result.variant, { result, ...resumable(p) }, files);
@@ -208,6 +228,8 @@ export async function createSessionHost(options: SessionHostOptions) {
       }
       throw failure("turn_lost", loss, errors);
     } finally {
+      // Storage keeps the first count of a turn, so it gets only the whole one.
+      usage.publish();
       executing = undefined;
       end.resolve();
       recorded = undefined;
