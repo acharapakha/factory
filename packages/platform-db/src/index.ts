@@ -113,9 +113,9 @@ export { readQuotaAccount, recordQuotaActivity } from "./repositories/quota.ts";
 export { type Reads, readApproval, readEffect, readTogether } from "./repositories/reads.ts";
 export {
   acceptCommand,
+  acceptCommandAfter,
   type CommandRequest,
   declineCommand,
-  disposeCommand,
   readDeliveredCommand,
   readReceipt,
   replayCommand,
