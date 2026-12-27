@@ -5,6 +5,7 @@ import {
   type SettingsSnapshotResult,
   validateClientPrincipal,
   validateDigest,
+  validateId,
   validateProjectId,
   validateSettingsSnapshotResult,
 } from "@acharapakha/factory-contracts";
@@ -14,9 +15,10 @@ import { grantKind, instanceProject, lifecycle } from "../directory.ts";
 import { ProvisionError, StorageRefusal } from "../errors.ts";
 import { claimSetup } from "../runner.ts";
 import { blockers } from "../statements/archive.ts";
-import { projectActive } from "../statements/project-active.ts";
+import { lockStarts } from "../statements/intakes.ts";
+import { projectActive, projectStatus } from "../statements/project-active.ts";
 import * as sql from "../statements/projects.ts";
-import { active, hasOpenItem } from "../statements/releases.ts";
+import { active, hasOpenItem, openItemId } from "../statements/releases.ts";
 import { connect, type Options, principalKey, type Tx } from "../transaction.ts";
 import { rejectNul, repository } from "./activity.ts";
 import { openTicket } from "./intakes.ts";
@@ -26,6 +28,11 @@ import {
   type ProjectChangeProof,
   type ProjectChangeRequest,
 } from "./project-change.ts";
+import { type CommandRequest, disposeWithin } from "./receipts.ts";
+
+export function readProjectStatus(ctx: ProjectContext) {
+  return repository(ctx).run(async (tx) => (await tx.query(projectStatus))[0]);
+}
 
 export type { OwnerLayer, ProjectSetup, StoredSetup } from "../statements/projects.ts";
 
@@ -155,6 +162,67 @@ export function openDirectory(options: Options) {
   return {
     close,
 
+    /** Lock in intake order. Its authority holds the same project row for share before taking lockStarts. */
+    async control(
+      ctx: ProjectContext,
+      request: CommandRequest & {
+        preconditions: { expectedRevision: string };
+        payload: { variant: "suspend" | "resume" };
+      },
+      next: (from: "active" | "suspended") => "active" | "suspended" | undefined,
+    ) {
+      const { projectId } = ctx;
+      const { owner, client } = repository(ctx);
+      if (!owner || !client?.verifiedOwnerChannel || projectId === instanceProject)
+        throw new ProvisionError("not_owner");
+      const key = principalKey(client.actor);
+      const input = structuredClone(request);
+      if (!key || input.operationName !== "ControlProjectLifecycle" || input.target !== projectId)
+        throw new ProvisionError("invalid");
+      return scoped(projectId, async (run) => {
+        await run(sql.lockSetup);
+        await run(sql.lockDirectory);
+        await verify(run, projectId, key, []);
+        const [row] = await run(sql.projectRow, projectId);
+        if (!row?.standard || (row.tag !== "active" && row.tag !== "suspended"))
+          throw new ProvisionError("not_available");
+        const from = row.tag;
+        await run(lockStarts, projectId);
+        return disposeWithin({ query: run }, ctx, input, async () => {
+          if (input.preconditions.expectedRevision !== String(row.version))
+            return { variant: "declined", decline: { code: "stale_revision", recovery: { variant: "none" } } };
+          const to = next(from);
+          if (to === from || to !== (input.payload.variant === "resume" ? "active" : "suspended"))
+            return { variant: "declined", decline: { code: "invalid_request", recovery: { variant: "none" } } };
+          // Only a stop waits for work. What came in while the project was stopped needs the start to be delivered.
+          const [item] = to === "suspended" ? await run(openItemId) : [];
+          if (item) {
+            const ticket = `open_item:${(await openTicket(run))?.ticket.identifier ?? item}`;
+            return {
+              variant: "declined",
+              decline: {
+                code: "unroutable",
+                recovery: { variant: "ref", recoveryRef: validateId(ticket) ? ticket : item },
+              },
+            };
+          }
+          await run(sql.moveProject, projectId, lifecycle[to]);
+          return {
+            variant: "applied",
+            resultingRef: {
+              projectId,
+              kind: "project",
+              id: projectId,
+              revision: String(row.version + 1),
+              schemaId: "urn:factory:common:ProjectId:1",
+              labels: { untrusted: false, sensitive: false, uSources: [], sSources: [] },
+              provenanceRef: input.commandId,
+            },
+          };
+        });
+      });
+    },
+
     /** Recheck both grants even on replay. The project row excludes starts through receipt settlement. */
     async commitChange(
       ctx: ProjectContext,
@@ -256,8 +324,9 @@ export function openDirectory(options: Options) {
       return locked(projectId, async (run) => {
         await verify(run, projectId, ownerKey, []);
         const [row] = await run(sql.projectRow, projectId);
-        if (!row?.standard || row.tag !== "active") throw new ProvisionError("not_available");
-        return { version: row.version, blockers: await run(blockers) };
+        if (!row?.standard || (row.tag !== "active" && row.tag !== "suspended"))
+          throw new ProvisionError("not_available");
+        return { tag: row.tag, version: row.version, blockers: await run(blockers) };
       });
     },
 

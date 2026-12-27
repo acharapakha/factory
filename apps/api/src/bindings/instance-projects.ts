@@ -1,6 +1,7 @@
 // The projects of the installation, and the owner's way to ask for one more. The launcher carries a request out.
-import { readdirSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
+import { setTimeout as pause } from "node:timers/promises";
 import {
   type ActorRef,
   type ClientPrincipal,
@@ -8,9 +9,12 @@ import {
   type ProjectId,
   type RequestProjectInput,
   type RequestProjectResult,
+  validateProjectLifecycleCommand,
   validateRequestProjectInput,
 } from "@acharapakha/factory-contracts";
+import { readProjectStatus, replayCommand } from "@acharapakha/factory-platform-db";
 import { isChat } from "./chat-login.ts";
+import { commandRequest, open, openForOwner, type Repositories, readCommand, storeCommand } from "./commands.ts";
 import { type Binding, type CheckCommand, OperationProblem } from "./http.ts";
 import {
   nameOf,
@@ -25,6 +29,7 @@ import {
   requestPaths,
   stateFor,
   store,
+  storeControl,
 } from "./project-requests.ts";
 import type { ProjectReadiness, Publication } from "./readiness.ts";
 
@@ -121,7 +126,11 @@ export function instanceProjects({
   folder,
   ownsInstance,
   listProjects,
+  db,
+  bootId,
 }: {
+  readonly db?: Repositories;
+  readonly bootId?: string | undefined;
   /** Asked each time, because the first login can come after the start. */
   readonly owner: () => Promise<ActorRef | undefined>;
   readonly readiness: Pick<ProjectReadiness, "publication" | "launcherGone">;
@@ -152,6 +161,54 @@ export function instanceProjects({
     const additions = publication?.additions ?? { open: false, because: "restart_needed" };
     return additions.open ? undefined : additions.because;
   }
+
+  const control: Binding[1] = async (caller, input, params, _stepUp, check, _clean, checkLogin) => {
+    if (!db || isChat(caller) || !caller.verifiedOwnerChannel || !(await ownsInstance(caller))) return;
+    const context = await openForOwner(db, caller, params.projectId);
+    if (!context) return;
+    const { projectId } = context;
+    const command = readCommand(input);
+    const { payload, commandId, expectedRevision } = command;
+    if (
+      !expectedRevision ||
+      !validateProjectLifecycleCommand(payload) ||
+      (payload.variant !== "suspend" && payload.variant !== "resume")
+    )
+      throw new OperationProblem("invalid_request");
+    await check?.();
+    const { variant } = payload;
+    const request = commandRequest("ControlProjectLifecycle", projectId, command, { variant }, "api");
+    const receipt = () => storeCommand(replayCommand(context, request).then((value) => value ?? null));
+    const prior = await receipt();
+    await checkLogin?.();
+    if (prior) return prior;
+    if (!folder || !bootId || closedBecause(readiness.publication())) throw unavailable();
+    const file = await storeControl(folder, {
+      projectId,
+      bootId,
+      instanceId: caller.actor.instanceId,
+      channel: caller.channel,
+      commandId,
+      expectedRevision,
+      variant,
+    }).catch(() => undefined);
+    if (!file) throw unavailable();
+    if (file === "conflict") throw new OperationProblem("IDEMPOTENCY_CONFLICT");
+    // A long addition may still own the queue. Never claim a refusal when the outcome is unknown.
+    const until = Date.now() + 20_000;
+    // The launcher keeps the file until the programs run, but the answer is stored long before.
+    let result: Awaited<ReturnType<typeof receipt>>;
+    for (;;) {
+      const last = !existsSync(file) || Date.now() >= until || readiness.launcherGone();
+      result = await receipt();
+      if (result || last) break;
+      await pause(200);
+    }
+    await checkLogin?.();
+    if (result) return result;
+    if (existsSync(file)) throw new Error("Lifecycle command has no answer yet");
+    throw unavailable();
+  };
 
   function answer(entry: Entry): RequestProjectResult {
     const { requestId, name, since } = entry.request;
@@ -242,6 +299,19 @@ export function instanceProjects({
       const state = entry ? stateOf(entry, current) : current.ready.includes(id) ? "ready" : "down";
       return [{ ...asked, name: current.names[id] ?? `project-${id}`, projectId: id, state }];
     });
+    if (db)
+      for (const project of projects) {
+        if (!project.projectId || !current.served.includes(project.projectId)) continue;
+        const context = await open(db, caller, project.projectId);
+        const status = context && (await readProjectStatus(context));
+        if (!status) throw unavailable();
+        project.revision = status.revision;
+        if (status.suspended) {
+          project.state = "paused";
+          delete project.problem;
+          delete project.since;
+        }
+      }
     return {
       acceptsProjects: because === undefined,
       ...(because && { closedBecause: because }),
@@ -250,6 +320,7 @@ export function instanceProjects({
   };
 
   return [
+    ["ControlProjectLifecycle", control],
     ["RequestProject", request],
     ["ListInstanceProjects", list],
   ];

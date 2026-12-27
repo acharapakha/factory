@@ -14,6 +14,7 @@ import {
   StorageRefusal,
   submitIntake,
 } from "../src/index.ts";
+import { openDirectory } from "../src/provision.ts";
 import { clean, openOwner, openProject, untrusted } from "./live-run.ts";
 
 const account = { provider: "claude", providerAccountRef: "host-login" };
@@ -128,7 +129,7 @@ async function setup(t: TestContext) {
       await gate.query("commit");
     }
   }
-  return { ...project, owner, automatic, auto, manual, enable, drain, race, gate, waiting };
+  return { ...project, owner, command, automatic, auto, manual, enable, drain, race, gate, waiting };
 }
 
 test("only a service outside a client connection can start automatically", async (t) => {
@@ -201,11 +202,21 @@ test("a drain that wins the start lock excludes a waiting automatic caller", asy
 });
 
 test("a project stop ahead of an automatic caller closes the project before admission", async (t) => {
-  const { enable, race, auto, context, projectId, asOwner } = await setup(t);
+  const { enable, race, auto, context, projectId, options, owner, command, gate } = await setup(t);
   await enable();
-  // As a stop does: the project's row is held until the new state, 3 for suspended, is stored.
-  const stop = () => asOwner("update public.projects set lifecycle=3 where id=$1", [projectId]);
-  const [, result] = await race(stop, auto, "select id from public.projects where id=$1 for update");
+  const password = process.env.FACTORY_MIGRATOR_PASSWORD;
+  assert.ok(password);
+  const directory = openDirectory({ ...options, password: { revealText: () => password } });
+  t.after(() => directory.close());
+  const [row] = (await gate.query("select version from public.projects where id=$1", [projectId])).rows;
+  const request = {
+    ...command("ControlProjectLifecycle"),
+    preconditions: { expectedRevision: String(row?.version) },
+    payload: { variant: "suspend" as const },
+  };
+  const stop = () => directory.control(owner.context, request, () => "suspended");
+  const [stopped, result] = await race(stop, auto, "select id from public.projects where id=$1 for update");
+  assert.equal(stopped.disposition, "applied");
   assert.deepEqual(result, refused("project_suspended"));
   assert.deepEqual((await readAdmission(context)).activeItemIds, []);
 });

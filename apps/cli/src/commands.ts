@@ -257,6 +257,51 @@ export function createCommands(
   }
 
   return {
+    async controlProject(action: "stop" | "start", name: string, selected: string | undefined): Promise<Outcome> {
+      try {
+        const { client } = await context();
+        const { operations } = await instance(client);
+        if (!operations.includes("ListInstanceProjects")) throw new Refusal("operation_unavailable");
+        const list = await client().listInstanceProjects(request);
+        const matches = list.projects.filter((row) => row.revision && (row.name === name || row.projectId === name));
+        const [project] = matches;
+        if (
+          matches.length !== 1 ||
+          !project?.projectId ||
+          !project.revision ||
+          (selected && project.projectId !== selected)
+        )
+          throw new Refusal("access_denied");
+        if (list.closedBecause)
+          return { status: "refused", code: "projects_closed", sentence: CLOSED[list.closedBecause] };
+        const variant = action === "stop" ? ("suspend" as const) : ("resume" as const);
+        const result = await this.submit({
+          project: project.projectId,
+          commandId: randomUUID(),
+          operation: "ControlProjectLifecycle",
+          input: { expectedRevision: project.revision, payload: { variant } },
+          send: (api, commandId, input, call) =>
+            api.controlProjectLifecycle(
+              {
+                ...input,
+                commandId,
+                schemaId: "urn:factory:projects:ProjectLifecycleCommand:1",
+              },
+              call,
+            ),
+        });
+        if (result.status !== "applied") return result;
+        return {
+          ...result,
+          note:
+            action === "stop"
+              ? "Project suspended. Its programs are stopping."
+              : "Project active. Check readiness with project list.",
+        };
+      } catch (error) {
+        return knownFailure(error) ?? unreachable(error) ?? { status: "refused", code: "request_failed" };
+      }
+    },
     /** The projects that this login opens. */
     async projects(): Promise<Outcome> {
       try {
