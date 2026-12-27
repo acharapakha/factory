@@ -1664,6 +1664,12 @@ test("the owner sees the writer's choices while idle and the selected option in 
     /Question ask\. Answered\.\nYou {2}"Keep it".*\nYou chose option 2 for question ask\./,
   );
   assert.doesNotMatch(cli("status", itemId), /talk item-writer/);
+  // Fill the wire text limit. The answer cites an option without repeating its text.
+  const remaining = 65536 - Buffer.byteLength(options.join("") + "Keep it");
+  await asOwner("update public.messages set body=jsonb_set(body,'{body,value,data,text}',to_jsonb(repeat('x',$1)))", [
+    remaining,
+  ]);
+  assert.equal((await read()).entries.length, 3);
   await asOwner("update public.asks set respondent_id='another'");
   await assert.rejects(read(), problem("access_denied"));
 });

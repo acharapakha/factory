@@ -8,11 +8,11 @@ export async function writerConversation(context: ProjectContext, itemId: ItemId
   let bytes = 0;
   const entries = thread.entries.map((entry): WriterConversation["entries"][number] => {
     const { id, runId, sequence, text } = entry;
-    bytes += Buffer.byteLength(text);
     const common = { id, runId, sequence };
-    if (entry.kind === "remark") return { ...common, variant: entry.kind, text, state: entry.state };
     if (entry.kind === "answer")
       return { ...common, variant: entry.kind, askId: entry.askId, optionId: entry.optionId, state: entry.state };
+    bytes += Buffer.byteLength(text);
+    if (entry.kind === "remark") return { ...common, variant: entry.kind, text, state: entry.state };
     const { options, revision, openedAt, waitUntil, state, answerId } = entry;
     for (const label of options) bytes += Buffer.byteLength(label);
     return {

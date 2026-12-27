@@ -20,7 +20,7 @@ export interface OpenApproval {
 }
 interface Facts {
   readonly work: Work;
-  readonly openQuestion?: boolean;
+  readonly openQuestion?: boolean | null;
   readonly reason: Partial<Reason>;
   /** Empty for a server from before this read. */
   readonly progress: Partial<Progress>;
@@ -247,8 +247,7 @@ function beginning({ work }: Facts, nobody: string): Told {
 }
 
 function openTold(facts: Facts): Told {
-  // Said only when the inbox was read in full and holds nothing for this item.
-  const nobody = facts.approvals?.length === 0 ? " Nobody has to do anything now." : "";
+  const nobody = facts.openQuestion !== null && facts.approvals?.length === 0 ? " Nobody has to do anything now." : "";
   const { status } = facts.work;
   if (facts.openQuestion) {
     const stopped = facts.progress.waitsFor?.kind === "resume";
@@ -376,6 +375,7 @@ export function workText(facts: Facts): string {
       ? [missingWorkflowCommand(work.projectId, work.itemId, work.revision)]
       : []),
     ...(offer && cancel ? [`  ${offer}: ${cancel}`] : []),
+    ...(facts.openQuestion === null ? ["Writer's question: Unknown. The conversation can't be read."] : []),
     ...(end ? [] : approvalLines(facts)),
     ...reviewLines(review),
     ...(at === undefined ? [] : [`${end ? "Ended" : "Last change"}: ${minute(at)}, ${age(at)} ago`]),

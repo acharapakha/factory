@@ -23,11 +23,18 @@ export async function terminalServer(t: TestContext, scenario = "pending") {
       "--input-type=module",
       "--eval",
       `
-    import { startHttp } from "./src/bindings/http.ts";
+    import { OperationProblem, startHttp } from "./src/bindings/http.ts";
     import { terminalFixture } from "./tests/fixtures/terminal-service.ts";
-    const { options, bindings, observed } = terminalFixture(process.env.SCENARIO);
+    const scenario = process.env.SCENARIO;
+    const talk = scenario.startsWith("talk-");
+    const { options, bindings, observed } = terminalFixture(talk ? "agent-at-work" : scenario);
+    if (talk) bindings.push(["GetWriterConversation", () => {
+      if (scenario === "talk-denied") return undefined;
+      if (scenario === "talk-lost") throw new Error("Lost connection");
+      throw new OperationProblem("POLICY_STORE_UNAVAILABLE");
+    }]);
     const server = await startHttp(options, bindings);
-    if (process.env.SCENARIO === "disconnect") server.prependListener("request", (request) => {
+    if (scenario === "disconnect") server.prependListener("request", (request) => {
       if (request.url.includes("item-1")) request.destroy();
     });
     process.on("message", () => process.send(observed()));
