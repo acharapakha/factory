@@ -7,6 +7,7 @@ import {
   type StageBinding,
   validateDelegateInput,
   validateDelegationSettings,
+  type WorkDefinition,
 } from "@acharapakha/factory-contracts";
 import {
   type Builders,
@@ -43,12 +44,28 @@ export type DelegationRefusal =
         | "no_independent_reviewer";
     };
 
+type DelegationWorkType = {
+  readonly definition: DeepReadonly<Pick<WorkDefinition, "edges">>;
+  readonly stageBindings: readonly Readonly<Pick<StageBinding, "stageId" | "primaryRole">>[];
+};
+
+/** The ship gate and approval desk only mark a missing validator answer on a stage named review. */
+export function delegationReviewStage(workType: DelegationWorkType | undefined) {
+  if (!workType) return undefined;
+  const [passed, other] = workType.definition.edges.filter(
+    (edge) => edge.from === "implement" && edge.onOutcome === "passed",
+  );
+  if (other || passed?.to.variant !== "stage") return undefined;
+  const { stageId } = passed.to;
+  const binding = workType.stageBindings.find((stage) => stage.stageId === stageId);
+  return binding?.primaryRole === "validator" && stageId === "review" ? stageId : undefined;
+}
+
 /** Trusted facts at publication. Providers are eligible choices, writers include earlier contributions. */
 interface Admission {
   readonly settings?: Readonly<DelegationSettings>;
   readonly stageId: Id;
-  /** Stage bindings in traversal order. */
-  readonly stages: readonly Readonly<Pick<StageBinding, "stageId" | "primaryRole">>[];
+  readonly workType: DelegationWorkType;
   readonly role: "writer" | "helper";
   readonly depth: number;
   readonly remainingMs: number;
@@ -75,9 +92,7 @@ function decide({ settings = delegationDefaults, ...facts }: Admission, plan: Pl
   if (!validCount(facts.depth) || facts.depth >= settings.maxDepth)
     return { reason: "depth_exceeded", limit: settings.maxDepth };
   if (facts.role !== "writer" || facts.stageId !== "implement") return { reason: "writer_only" };
-  const implement = facts.stages.findIndex((s) => s.stageId === "implement");
-  if (implement < 0 || !facts.stages.some((s, i) => i > implement && s.primaryRole === "validator"))
-    return { reason: "delegation_needs_review" };
+  if (!delegationReviewStage(facts.workType)) return { reason: "delegation_needs_review" };
   if (!validCount(counts.helpers) || counts.helpers + plan.parts.length > settings.maxHelpers)
     return { reason: "helper_limit", limit: settings.maxHelpers };
   if (!validCount(counts.round) || counts.round >= settings.maxRounds)

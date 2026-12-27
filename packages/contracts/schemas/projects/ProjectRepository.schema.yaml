@@ -1,0 +1,11 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:projects:ProjectRepository:1
+title: ProjectRepository
+$comment: "lifecycle: draft."
+description: >-
+  A GitHub owner and repository, optionally prefixed by https://github.com/ and followed by a .git suffix
+  and a trailing slash. The repository name alone is 1 to 100 characters.
+type: string
+maxLength: 164
+# After removing a single suffix, reject empty names, dot segments and another .git suffix.
+pattern: '^(?:https://github\.com/)?[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}/(?!\.{0,2}(?:\.[gG][iI][tT])?/?$)(?!.{0,100}(?:\.[gG][iI][tT]){2}/?$)[A-Za-z0-9._-]{1,100}(?:\.[gG][iI][tT])?/?$'

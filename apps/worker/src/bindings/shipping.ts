@@ -130,7 +130,8 @@ export function shipping({
       read,
     );
     // The gate binds a missing review to the review pass immediately before shipping.
-    if (change?.delegated && item.route[at]?.stageId !== "review" && before[0]?.stageId !== "review") return null;
+    const review = change?.reviewStage;
+    if (review && item.route[at]?.stageId !== review && before[0]?.stageId !== review) return null;
     return change;
   }
   /** The change of the first of these passes that had a run. */
@@ -162,7 +163,7 @@ export function shipping({
         ticket: named,
         ownSources,
         summary,
-        delegated: change?.delegated ?? false,
+        reviewStage: change?.reviewStage,
         providers: completed.map((r) => r.provider),
         headRevision,
         baseRevision,
@@ -178,7 +179,7 @@ export function shipping({
   async function writersOf(change: Change, read: Reads) {
     const { itemId, item, assignmentId } = change;
     const providers = new Set(change.providers);
-    let delegated = change.delegated;
+    let delegated = change.reviewStage !== undefined;
     if ((await read.returns(itemId)).length) {
       const type = workTypes.find(({ definition }) => definition.typeId === item.workType);
       const attempts = await read.itemAttemptUsage(itemId);
@@ -187,7 +188,7 @@ export function shipping({
         if (!runs.some((r) => r.assignmentId === assignmentId)) continue;
         const prior = await stageChange(read, itemId, pass, runs, type);
         if (prior === null) return undefined;
-        if (prior?.delegated) delegated = true;
+        if (prior?.reviewStage) delegated = true;
         for (const run of runs) if (run.phase === "completed" && run.headRevision) providers.add(run.provider);
       }
     }

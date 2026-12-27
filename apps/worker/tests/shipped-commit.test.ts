@@ -138,6 +138,10 @@ test("one stored result selects the review, ship and return and excludes every c
     assert.equal((await reviewed(itemId, "t1", refused)).writers.delegated, false);
     const skipped = { ...read, item: async () => ({ workType, route: [stages[0], stages[2]] }) };
     assert.equal(await source(ship, skipped), null);
+    // A second passed edge could route the same implementation straight to ship.
+    const { edges } = workTypes.find(type => type.definition.typeId === workType).definition;
+    edges.push({ edgeId: "bypass", from: "implement", onOutcome: "passed", to: { variant: "stage", stageId: "ship" } });
+    assert.equal(await source(ship, read), null);
   `;
   const stages = ["implement", "review", "ship"].map((stageId, i) => ({ stageId, traversalId: `t${i}` }));
   execFileSync(process.execPath, ["--input-type=module", "--eval", script], {

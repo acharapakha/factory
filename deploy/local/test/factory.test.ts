@@ -1,13 +1,16 @@
 // The factory's start and stop, with small programs in place of the real ones and private folders in a temporary home.
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { once } from "node:events";
 import {
   chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
+  readlinkSync,
   realpathSync,
   rmSync,
   statSync,
@@ -21,9 +24,11 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { type TestContext, test } from "node:test";
 import { setTimeout as pause } from "node:timers/promises";
+import { gzipSync } from "node:zlib";
 import { parseHostSettings, parseRunnerConfig } from "../../../apps/runner/src/bindings/runner.ts";
 import { machineDefaults, parseProjectFile } from "../../../packages/features/projects/src/api/index.ts";
 import { loadPacks } from "../../../packages/platform/packs/src/index.ts";
+import { findBoard, installBoard } from "../board.ts";
 import {
   accountProblem,
   type Machine,
@@ -1075,6 +1080,11 @@ test("the runner gets no secret, every address is loopback and no port is used t
     programs.map(({ name }) => name),
     ["local stack", "database migration", "project setup", "API", "board", "proxy", "worker", "runner"],
   );
+  const ready = programs.find(({ name }) => name === "proxy")?.ready;
+  assert.ok(ready);
+  assert.ok(!ready.test('{"settings":"refused","runs":0,"closed":0}'));
+  assert.ok(!ready.test('{"settings":"applied","runs":0,"closed":0}'));
+  assert.ok(ready.test('{"settings":"applied","runs":0,"closed":0,"ready":true}'));
   // Only the board may be gone while the others go on.
   assert.deepEqual(
     programs.flatMap(({ name, aside }) => (aside === undefined ? [] : [name])),
@@ -1886,6 +1896,115 @@ test("a start goes on when another program uses the board's port, and only then"
   assert.doesNotMatch(without, /Another program uses port/);
   await once(api.listen(18_790, "127.0.0.1"), "listening");
   assert.match(problems(), /Another program uses port 18790/);
+});
+
+function releases(t: TestContext, home: string) {
+  const web = join(home, "clients/web");
+  const current = () => readlinkSync(join(web, "current"));
+  const app = join(home, "app");
+  mkdirSync(join(app, "page"), { recursive: true });
+  writeFileSync(join(app, "page/index.html"), "board");
+  const archive = (version: string, changes = {}) => {
+    const manifest = { client: "web", version, start: 1, contract: "1.0.0", program: "main.js", ...changes };
+    writeFileSync(join(app, "factory-client.json"), JSON.stringify(manifest));
+    writeFileSync(join(app, "main.js"), `console.log("${version}")`);
+    return execFileSync("tar", ["--format=ustar", "-cf", "-", "-C", app, "main.js", "factory-client.json", "page"]);
+  };
+  const publish = (version: string, tar: Buffer, correct = true) => {
+    const bytes = gzipSync(tar);
+    const digest = `sha256:${createHash("sha256")
+      .update(correct ? bytes : "other")
+      .digest("hex")}`;
+    const name = `factory-web-${version}.tgz`;
+    const tag = `v${version}`;
+    t.mock.method(globalThis, "fetch", async (url: string) => {
+      if (url === `https://api.github.com/repos/acharapakha/factory-web/releases/tags/${tag}`)
+        return Response.json({ tag_name: tag, assets: [{ name, digest }] });
+      assert.equal(url, `https://github.com/acharapakha/factory-web/releases/download/${tag}/${name}`);
+      return new Response(bytes);
+    });
+    return installBoard(home, version);
+  };
+  return { web, app, archive, current, publish };
+}
+
+// A failed update must leave the working version selected and no partial install to pick up later.
+test("a broken download or incompatible release keeps the previous board", async (t) => {
+  const folder = home(t);
+  const { web, archive, current, publish } = releases(t, folder);
+  const old = archive("1.0.0");
+  await publish("1.0.0", old);
+  const next = archive("1.1.0");
+  await assert.rejects(publish("1.1.0", next, false), /checksum/);
+  await assert.rejects(publish("1.1.0", archive("1.1.0", { contract: "2.0.0" })), /contract 2\.0\.0/);
+  await assert.rejects(publish("1.1.0", old), /does not match/);
+  assert.deepEqual(readdirSync(web).sort(), ["1.0.0", "current"]);
+  assert.deepEqual(findBoard(folder, {}), { program: join(web, "1.0.0/main.js") });
+  await publish("1.1.0", next);
+  assert.equal(current(), "1.1.0");
+  await publish("1.0.0", old);
+  assert.equal(current(), "1.0.0");
+  await assert.rejects(publish("1.1.0", archive("1.1.0", { extra: true })), /differs/);
+  assert.equal(current(), "1.0.0");
+});
+
+// A damaged board tells the owner to install it again, so that has to work for the same version.
+test("installing again repairs a damaged board", async (t) => {
+  const folder = home(t);
+  const { web, archive, publish } = releases(t, folder);
+  const release = archive("1.0.0");
+  await publish("1.0.0", release);
+  const installed = join(web, "1.0.0");
+  const damage = [
+    () => rmSync(join(installed, ".checked")),
+    () => writeFileSync(join(installed, "main.js"), "changed"),
+    () => writeFileSync(join(installed, "factory-client.json"), "{"),
+    // Changed after the installation, so its own words about what it needs count for nothing.
+    () =>
+      writeFileSync(
+        join(installed, "factory-client.json"),
+        JSON.stringify({ client: "web", version: "1.0.0", start: 1, contract: "2.0.0", program: "main.js" }),
+      ),
+  ];
+  for (const change of damage) {
+    change();
+    assert.match(JSON.stringify(findBoard(folder, {})), /cannot check the installed board, so run/);
+    await publish("1.0.0", release);
+    assert.deepEqual(findBoard(folder, {}), { program: join(installed, "main.js") });
+    assert.deepEqual(readdirSync(web).sort(), ["1.0.0", "current"]);
+  }
+});
+
+test("a board for an earlier factory asks for a newer one, and an odd answer from GitHub is said plainly", async (t) => {
+  const folder = home(t);
+  const { archive, publish } = releases(t, folder);
+  await assert.rejects(
+    publish("1.0.0", archive("1.0.0", { contract: "0.9.0" })),
+    /so run pnpm factory:board install\.$/,
+  );
+  await assert.rejects(publish("1.0.0", archive("1.0.0", { contract: "2.0.0" })), /with an earlier version\.$/);
+  for (const answer of [null, {}, { tag_name: "v1.0.0" }]) {
+    t.mock.method(globalThis, "fetch", async () => Response.json(answer));
+    await assert.rejects(installBoard(folder), /names no board release/);
+  }
+});
+
+// Even a release matching GitHub's checksum must not write through links or outside its folder.
+test("the installer refuses links and paths outside the release", async (t) => {
+  const { archive, publish, app, web } = releases(t, home(t));
+  const version = "1.0.0";
+  const tar = archive(version);
+  symlinkSync("../main.js", join(app, "page/link"));
+  await assert.rejects(publish(version, archive(version)), /unsafe/);
+  // Change the last file name, keeping the header checksum valid.
+  const at = tar.indexOf("page/index.html");
+  assert.ok(at > 0 && at % 512 === 0);
+  tar.write("../outside.html", at);
+  tar.fill(32, at + 148, at + 156);
+  const sum = tar.subarray(at, at + 512).reduce((n, byte) => n + byte, 0);
+  tar.write(`${sum.toString(8).padStart(6, "0")}\0 `, at + 148);
+  await assert.rejects(publish(version, tar), /unsafe/);
+  assert.deepEqual(readdirSync(web), []);
 });
 
 // Why: a code opens the board. Entered while another program holds the board's address, it is given away.

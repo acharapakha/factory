@@ -10,6 +10,7 @@ import { type DelegationEvent, type DelegationState, delegationDefaults, delegat
 import { assignmentId, projectId, turnSeq } from "./ids.ts";
 import { readPack } from "./pack.ts";
 
+const reviewed = readPack("pack-ticket/work-types/ticket-with-review.yaml");
 const initial = { tag: "writing", helpers: 0, round: 0 } as const;
 const settings = { ...delegationDefaults, enabled: true };
 const head = { headRevision: "parent", journalId: "mirror" };
@@ -34,10 +35,7 @@ function request(parts = [part("src")], facts: Partial<Request["facts"]> = {}, r
       role: "writer",
       depth: 0,
       stageId: "implement",
-      stages: [
-        { stageId: "implement", primaryRole: "lead" },
-        { stageId: "review", primaryRole: "validator" },
-      ],
+      workType: reviewed,
       remainingMs: 3600000,
       spend: "available",
       providers: ["a", "b"],
@@ -84,17 +82,28 @@ test("the delegation tool has a closed input and the project setting stays off a
   assert.equal(admit(request(undefined, { settings: delegationDefaults })).decision.reason, "disabled");
 });
 
-test("a validator must follow implement, whatever the stage is called", () => {
-  const decision = (stages: Request["facts"]["stages"]) => admit(request(undefined, { stages })).decision.reason;
-  for (const name of ["ticket", "ticket-with-review", "ticket-first"]) {
-    const { stageBindings } = readPack(`pack-ticket/work-types/${name}.yaml`);
-    assert.equal(decision(stageBindings), name === "ticket-first" ? "delegation_needs_review" : "accepted", name);
-  }
-  const implement = { stageId: "implement", primaryRole: "lead" } as const;
-  const review = { stageId: "review", primaryRole: "validator" } as const;
-  assert.equal(decision([review, implement]), "delegation_needs_review");
-  assert.equal(decision([implement, { ...review, primaryRole: "lead" }]), "delegation_needs_review");
-  assert.equal(decision([review]), "delegation_needs_review");
+test("delegation requires the validator pass that the ship gate checks", () => {
+  const decision = (workType: Request["facts"]["workType"]) => admit(request(undefined, { workType })).decision.reason;
+  assert.equal(decision(reviewed), "accepted");
+  for (const name of ["ticket", "ticket-first"])
+    assert.equal(decision(readPack(`pack-ticket/work-types/${name}.yaml`)), "delegation_needs_review", name);
+  const { definition, stageBindings } = reviewed;
+  assert.equal(decision({ definition, stageBindings: stageBindings.toReversed() }), "accepted");
+  assert.equal(
+    decision({ definition, stageBindings: stageBindings.map((s) => ({ ...s, primaryRole: "lead" })) }),
+    "delegation_needs_review",
+  );
+  const bypass = {
+    edgeId: "bypass",
+    from: "implement",
+    onOutcome: "passed",
+    to: { variant: "stage", stageId: "ship" },
+  } as const;
+  assert.equal(decision({ definition: { edges: [bypass] }, stageBindings }), "delegation_needs_review");
+  assert.equal(
+    decision({ definition: { edges: [...definition.edges, bypass] }, stageBindings }),
+    "delegation_needs_review",
+  );
 });
 
 test("only a writer with review, time and known spend can reserve a helper", () => {

@@ -16,6 +16,7 @@ export {
   type DelegationRefusal,
   type DelegationState,
   delegationDefaults,
+  delegationReviewStage,
   delegationTransition,
 } from "./delegation.ts";
 export type {

@@ -1,4 +1,5 @@
 import type { WorkTypePackEntry } from "@acharapakha/factory-contracts";
+import { delegationReviewStage } from "@acharapakha/factory-domain/work";
 import type { Reads } from "@acharapakha/factory-platform-db";
 
 type Runs = Awaited<ReturnType<Reads["traversalRuns"]>>;
@@ -20,14 +21,8 @@ export async function stageChange(
     if (request.decision.reason === "accepted") delegated = true;
   }
   if (!final) return undefined;
-  if (delegated) {
-    const review = workType?.stageBindings.find((stage) => stage.stageId === "review");
-    const next = workType?.definition.edges.find(
-      (edge) => edge.from === "implement" && edge.onOutcome === "passed",
-    )?.to;
-    if (review?.primaryRole !== "validator" || next?.variant !== "stage" || next.stageId !== review.stageId)
-      return null;
-  }
+  const reviewStage = delegated ? delegationReviewStage(workType) : undefined;
+  if (delegated && !reviewStage) return null;
   const run = runs.find((r) => r.runId === final.runId);
   if (
     run?.phase !== "completed" ||
@@ -35,5 +30,5 @@ export async function stageChange(
     (await read.runResult(run.runId)) !== final.journalId
   )
     return null;
-  return { run, delegated, journalId: final.journalId };
+  return { run, reviewStage, journalId: final.journalId };
 }

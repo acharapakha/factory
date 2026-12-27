@@ -10,6 +10,7 @@ export type Usage = Awaited<ReturnType<Client["getSpend"]>>;
 /** An approval that an item waits for, and since when. */
 export interface OpenApproval {
   readonly approvalId: string;
+  readonly scopeDigest?: string;
   readonly createdAt: string;
   /** Unset for an approval that is about no commit. */
   readonly commit: string | undefined;
@@ -25,6 +26,7 @@ interface Facts {
   readonly progress: Partial<Progress>;
   /** Empty for a server from before this read, and in a list. */
   readonly review: Partial<Review>;
+  readonly reviewReason?: string | undefined;
   /** Null when it can't be said for sure whether one is open. */
   readonly approvals: readonly OpenApproval[] | null;
   /** Null when the server can't say it or this login may not see it. */
@@ -149,7 +151,9 @@ export function workText(facts: Facts, clock = Date.now()): string {
     ...(offer && cancel ? [`  ${offer}: ${cancel}`] : []),
     ...(facts.openQuestion === null ? ["Writer's question: Unknown. The conversation can't be read."] : []),
     ...(end ? [] : approvalLines(facts, clock)),
-    ...reviewLines(review),
+    ...(review.review?.variant === "none" && work.workTypeId === "ticket_with_review" && work.stage?.stageId === "ship"
+      ? ["The reviewer could not start. No review is available for this change."]
+      : reviewLines(review, facts.reviewReason)),
     ...(at === undefined ? [] : [`${end ? "Ended" : "Last change"}: ${minute(at)}, ${age(at, clock)} ago`]),
     ...(facts.usage ? usageLines(facts.usage) : []),
     ...pullRequestLines(progress, end),

@@ -311,7 +311,7 @@ export async function startHttp(
     const result: unknown =
       researchRead || route.operationId === "SubmitDirection"
         ? await route.handler(principal, input.value, params, undefined, check, cleanResult)
-        : checks && route.input?.kind === "command"
+        : checks && (route.input?.kind === "command" || route.input?.kind === "json")
           ? await route.handler(principal, input.value, params, security.stepUp, check)
           : security.stepUp
             ? await route.handler(principal, input.value, params, security.stepUp)
