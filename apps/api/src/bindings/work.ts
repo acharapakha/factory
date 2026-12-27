@@ -199,6 +199,9 @@ const reviewOf = (context: ProjectContext, itemId: WorkReview["itemId"]): Promis
     const item = await read.item(itemId);
     if (!item && !(await read.intake(itemId))) return undefined;
     const found = await read.review(itemId);
+    const previous = item?.route.at(-2);
+    if (previous?.stageId === "review" && found?.traversalId !== previous.traversalId)
+      return { projectId: context.projectId, itemId, review: { variant: "none" } };
     const answerOf = (review: NonNullable<typeof found>): WorkReview["review"] => {
       const { runId, headRevision, phase, answer } = review;
       const wentOn = !!item && item.route.at(-1)?.traversalId !== review.traversalId;

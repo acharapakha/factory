@@ -15,7 +15,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import type { TestContext } from "node:test";
+import { after, type TestContext } from "node:test";
 import { places } from "../factory.ts";
 
 const repository = realpathSync(join(import.meta.dirname, "../../.."));
@@ -30,6 +30,10 @@ export const config = execFileSync(
     encoding: "utf8",
   },
 );
+
+// Each test starts Node many times with the same modules. Without a cache they are compiled anew each time.
+const compiled = mkdtempSync(join(tmpdir(), "factory-recovery-compiled-"));
+after(() => rmSync(compiled, { recursive: true, force: true }));
 
 // A disposable checkout runs the real launcher and supervisor. Only the programs they call are stand-ins.
 export function recoveryHome(t: TestContext) {
@@ -212,6 +216,7 @@ esac
   const env = {
     PATH: `${root}/bin:/bin:/usr/bin`,
     HOME: user,
+    NODE_COMPILE_CACHE: compiled,
     FACTORY_SANDBOX_IMAGE: IMAGE,
     FACTORY_LINEAR_PLUGIN: "/plugin",
     FACTORY_PORT: "29560",

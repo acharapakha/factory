@@ -32,6 +32,7 @@ import {
   type RelayTargets,
   readItemIntake,
   readRunState,
+  readTogether,
   recordAdmission,
   recordCapacityPool,
   recordItemManifest,
@@ -1103,6 +1104,56 @@ test("only the verified owner can read a matching research artifact on the activ
   assert.deepEqual(await read(), { variant: "none" });
 });
 
+// Why: runtime selection can be the only trace of a review that failed before assembly.
+test("status reports no review when selection never led to a session", async (t) => {
+  const project = await slotProject(t);
+  const { projectId, context, release, asOwner, owner, slotOf } = project;
+  const writer = await startRun(project, "writer");
+  const { itemId } = writer;
+  await manifestOf(project, release, itemId, "writer");
+  const { runId, assignmentId } = await slotOf("review", 1);
+  await recordStageRuntime(
+    context,
+    {
+      projectId,
+      itemId,
+      traversalId: "reading",
+      itemManifestRef: "manifest-writer",
+      workflowId: `run/${runId}`,
+      effectSeq: 1,
+      trigger: { variant: "provision_session", assignmentId, sessionId: "review" },
+    },
+    { stageRuntimeRef: "stage-review", settingsSnapshotRef: "settings", pinnedAt: now },
+  );
+  const headRevision = "a".repeat(40);
+  await asOwner("update public.runs set head_revision=$3 where project_id=$1 and run_id=$2", [
+    projectId,
+    writer.runId,
+    headRevision,
+  ]);
+  await asOwner(`update public.run_fences set run_state='{"tag":"completed"}' where project_id=$1 and run_id=$2`, [
+    projectId,
+    writer.runId,
+  ]);
+  await asOwner("insert into public.change_summaries values ($1,$2,$3,$4,'{}')", [
+    projectId,
+    itemId,
+    headRevision,
+    Buffer.alloc(32),
+  ]);
+  const route = [
+    { stageId: "implement", traversalId: "traversal-writer" },
+    { stageId: "review", traversalId: "reading" },
+    { stageId: "ship", traversalId: "shipping" },
+  ];
+  await asOwner("update public.items_projection set route=$3 where project_id=$1 and item_id=$2", [
+    projectId,
+    itemId,
+    JSON.stringify(route),
+  ]);
+  assert.deepEqual((await owner.getWorkReview(itemId)).review, { variant: "none" });
+});
+
 // Why: a reviewer that broke keeps its last state. The owner would wait for an answer that never comes.
 test("a review is under way only while its item is in that stage", async (t) => {
   const { owner, member, stranger, ...project } = await setup(t);
@@ -1181,11 +1232,97 @@ test("an answer is shown only if its run completed and the item went on from the
   await shows({ variant: "answered", runId, ...said });
   // The change was sent back. The next review ended before its session was put together, so no run of it is stored here.
   await goes(["implement", "two"], ["review", "again"], ["ship", "traversal-ship"]);
-  await shows(unanswered);
+  await shows({ variant: "none" });
   await goes(...first, ["ship", "traversal-ship"]);
   await ends("cancelled");
   await shows(unanswered);
 });
+
+// A reviewer may finish just before revocation. A failed replacement in the same pass must hide its vote.
+for (const revoked of [true, false])
+  test(`an unassembled replacement hides a completed review (revoked: ${revoked})`, async (t) => {
+    const project = await slotProject(t);
+    const { projectId, context, release, asOwner, slotOf } = project;
+    const headRevision = "a".repeat(40);
+    const { itemId, runId } = await startRun(project, "old", { reviews: headRevision });
+    await manifestOf(project, release, itemId, "old");
+    const traversalId = "traversal-old";
+    const review = {
+      schemaVersion: 1,
+      headRevision,
+      diffDigest: digest("diff"),
+      answer: "approve",
+      summary: "Read.",
+      reasons: [],
+      lookedAt: [],
+    };
+    await asOwner(
+      `update public.turns set reserved=false,checkpoint_id='done',command_digest=$3,checkpoint=$4
+    where project_id=$1 and run_id=$2`,
+      [projectId, runId, Buffer.alloc(32), { review }],
+    );
+    await asOwner(`update public.run_fences set run_state='{"tag":"completed"}' where project_id=$1 and run_id=$2`, [
+      projectId,
+      runId,
+    ]);
+    await asOwner(
+      `update public.session_assemblies set assembly=assembly || jsonb_build_object('runtimeManifestRef',$3::text)
+    where project_id=$1 and run_id=$2`,
+      [projectId, runId, release.manifest.manifestId],
+    );
+    const stored = () => readTogether(context, (read) => read.review(itemId));
+    assert.deepEqual((await stored())?.answer, review);
+    const replacement = await slotOf("new", 1);
+    for (const id of [runId, replacement.runId])
+      await recordStageRuntime(
+        context,
+        {
+          projectId,
+          itemId,
+          traversalId,
+          itemManifestRef: "manifest-old",
+          workflowId: `run/${id}`,
+          effectSeq: 1,
+          trigger: { variant: "provision_session", assignmentId: replacement.assignmentId, sessionId: id },
+        },
+        { stageRuntimeRef: "stage-review", settingsSnapshotRef: "settings", pinnedAt: now },
+      );
+    if (revoked) {
+      await revokeRuntimeRelease(
+        context,
+        { workflowId: "revoke", effectSeq: 0 },
+        { releaseId: release.releaseId, reason: "unsafe", revokedAt: now },
+      );
+      assert.equal(await stored(), null);
+    } else assert.equal(await readTogether(context, (read) => read.selectedRun(itemId, traversalId)), runId);
+    // Only the replacement recorded its first transition. An older selection with no position sorts last.
+    const causation = { variant: "root", correlationId: "root" } as const;
+    const id = replacement.runId;
+    await recordRunTransition(
+      context,
+      {
+        projectId,
+        runId: id,
+        workflowId: `run/${id}`,
+        effectSeq: 2,
+        causation,
+        fromState: "requested",
+        toState: "cancelled",
+      },
+      () => ({ event: { type: "run_cancelled" } as const }),
+      testRunRules,
+      {
+        eventId: "ends",
+        contexts: [{ kind: "run", id }],
+        labels: clean,
+        provenance: project.provenance("ends", clean),
+        causation,
+        servingBuild: "test",
+      },
+    );
+    assert.equal(await readTogether(context, (read) => read.selectedRun(itemId, traversalId)), id);
+    assert.equal(await stored(), null);
+  });
 
 // Why: a run that was killed keeps its request. The next item must not seem to wait because of it.
 test("a run that an ended item left behind doesn't count for the next item", async (t) => {
