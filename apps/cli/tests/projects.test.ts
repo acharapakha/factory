@@ -279,6 +279,27 @@ test("a refused request fails and says what to change", async (t) => {
   assert.equal(refused.json.code, "team_ambiguous");
 });
 
+// Why: a newer factory can have a problem that this program doesn't know. It must not call that a success.
+test("a ready project with an unknown problem is no success, for a request and for a change", async (t) => {
+  const problem = { step: "checking", code: "added" } as const;
+  const steps = [{ state: "ready", projectId, problem }] as const;
+  const listed = [{ projectId, state: "ready", revision: "4" }] as const;
+  for (const command of [add, ["project", "change", "docs", "--effort", "low"]]) {
+    const { status, stdout, stderr } = await (await api(t, steps, { listed })).run(...command);
+    assert.deepEqual([status, stdout], [1, ""]);
+    assert.match(stderr, /added.*reason that this app doesn't know/);
+  }
+});
+
+// Why: a newer factory's step is any text, and it must not write lines of its own into the list.
+test("an unknown step stays on its project's line", async (t) => {
+  const problem = { step: "copy\n\u001b[2Jdocs  The project is ready", code: "setup_failed" } as const;
+  const { run } = await api(t, [], { listed: [{ state: "refused", problem }] });
+  const { stdout } = await run("project", "list");
+  assert.equal(stdout.trimEnd().split("\n").length, 1, stdout);
+  assert.ok(!stdout.includes("\u001b"));
+});
+
 // Why: a second request with another ID would be refused as a duplicate of the first, which the caller never heard of.
 test("a lost answer is asked for again under the same ID", async (t) => {
   const { run, sent } = await api(t, [{ state: "ready", projectId }], { lose: 1 });

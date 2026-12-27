@@ -61,7 +61,7 @@ function problemText(
     case "custom_profiles":
       return "The project's roles use several models or another program, so one new model or effort doesn't fit. The owner has to edit its file.";
     case "setup_failed":
-      return `Setup failed at the step "${step}". The factory's log says why.${changeOf !== undefined ? " The earlier settings stay." : ""}`;
+      return `Setup failed at the step ${JSON.stringify(step)}. The factory's log says why.${changeOf !== undefined ? " The earlier settings stay." : ""}`;
     default:
       return UNKNOWN_REFUSAL;
   }

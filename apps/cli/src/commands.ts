@@ -279,7 +279,8 @@ export function createCommands(
     }
     const project = shownProject(row, rows);
     const { state, problem } = row;
-    const stopped = state === "refused" || state === "down";
+    // A project that is ready has no problem that this version knows. Whatever a newer one means, it isn't success.
+    const stopped = state === "refused" || state === "down" || (over() && problem !== undefined);
     return { state, project, stopped: stopped && { code: problem?.code ?? `project_${state}`, sentence: project.now } };
   }
 
