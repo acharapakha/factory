@@ -103,8 +103,9 @@ export async function findProject(
     const matches = [...linear.matches];
     while (Buffer.byteLength(JSON.stringify({ ...linear, matches })) > lookupLimit) matches.pop();
     const { ok, code } = linear;
-    const shown = isProjectRequestProblem({ step: "checking", code, matches });
-    return answer(shown ? { ok, code, matches } : { ok, code: "linear_login" });
+    if (isProjectRequestProblem({ step: "checking", code, matches })) return answer({ ok, code, matches });
+    // A missing team stays true without the list. An ambiguous one says nothing without it.
+    return answer({ ok, code: isProjectRequestProblem({ step: "checking", code }) ? code : "linear_login" });
   }
 
   // Read after discovery so additions to the first project's protections during the lookups are included.
