@@ -5,7 +5,7 @@ import type { HostSettings } from "./runner.ts";
 
 type Tracing = NonNullable<SessionHostOptions["tracing"]>;
 export type TraceMessage =
-  | { kind: "open"; build: string; url: string; scanner: string; values: string[] }
+  | { kind: "open"; build: string; url: string; scanner: string; key: string; accounts: readonly string[] }
   | { kind: "protect"; id: number; values: string[] }
   | { kind: "release"; id: number }
   | { kind: "start"; id: number; attrs: GenAiSpanAttrs }
@@ -49,7 +49,7 @@ function connect(lifetime: AsyncDisposableStack, options: Extract<TraceMessage, 
   lifetime.defer(async () => {
     send({ kind: "close" });
     closed = true;
-    const timer = setTimeout(() => void worker.terminate().catch(() => {}), 2_000);
+    const timer = setTimeout(() => void worker.terminate().catch(() => {}), 10_000);
     await exited;
     clearTimeout(timer);
   });
@@ -87,15 +87,15 @@ function connect(lifetime: AsyncDisposableStack, options: Extract<TraceMessage, 
 export function runnerTracing(settings: HostSettings, lifetime?: AsyncDisposableStack) {
   const config = settings.traces;
   let tracing: Tracing | undefined;
-  let registered: string[] | undefined;
+  let registered: { key: string; accounts: readonly string[] } | undefined;
   return (key: string, accounts: readonly string[]): Pick<SessionHostOptions, "tracing"> => {
     if (!config || !lifetime) return {};
     try {
-      const values = [key, ...accounts];
       // The files can change between opening two hosts. Only trace hosts covered by the original registrations.
-      if (registered && values.some((value) => !registered?.includes(value))) return {};
-      tracing ??= connect(lifetime, { kind: "open", ...config, scanner: settings.scanner, values });
-      registered ??= values;
+      if (registered && (key !== registered.key || accounts.some((value) => !registered?.accounts.includes(value))))
+        return {};
+      tracing ??= connect(lifetime, { kind: "open", ...config, scanner: settings.scanner, key, accounts });
+      registered ??= { key, accounts: [...accounts] };
       return { tracing };
     } catch {
       return {};
