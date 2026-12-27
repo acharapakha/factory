@@ -6,7 +6,7 @@
   "type": "module",
   "description": "The authoritative wire schemas and Temporal declarations, with generated types, validators and the client SDK.",
   "ci": {
-    "testShards": 2
+    "testShards": 3
   },
   "exports": {
     ".": "./src/index.ts",
