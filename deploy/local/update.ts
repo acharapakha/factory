@@ -223,17 +223,15 @@ async function main(env: NodeJS.ProcessEnv) {
       } else if (!projects.includes(projectId)) throw mismatch();
     }
   }
+  const writable = projects.filter((id) => !history.includes(id));
   const abort = async (owner: Owner) => {
     requireClear(home);
-    await reopen(
-      owner,
-      projects.filter((id) => !history.includes(id)),
-    );
+    if (writable.length) await reopen(owner, writable);
     requireClear(home);
     clearAdditionHold(home);
-    console.log("Admission is open.");
+    console.log(writable.length ? "Admission is open." : "Every project is archived. There was nothing to reopen.");
   };
-  if (action === "abort" && owner && !history.length) return abort(owner);
+  if (action === "abort" && owner && projects.length && !history.length) return abort(owner);
   const { at, env: chosen, config: managed } = selected(home, env, "deploy/local");
   if (action === "stopped") {
     const found = await previousStart(at, env, "stopped");
@@ -250,17 +248,25 @@ async function main(env: NodeJS.ProcessEnv) {
       })
     ).stdout;
   const stack = readStack(config);
-  if (action === "abort" && owner) {
+  if (owner && (action === "abort" || !writable.length)) {
     if (managed) verifiedStorage(at, managed, settings, "running");
     const states = await directory(databaseEnv(at, stack));
-    if (history.some((id) => states.get(id) !== "archived"))
+    if (history.some((id) => states.get(id)?.lifecycle !== "archived"))
       throw new Refused("A project served only for history is not archived.");
-    return abort(owner);
+    const others = [...states].flatMap(([id, { lifecycle }]) =>
+      lifecycle === "archived" ? [] : [`${id} ${lifecycle}`],
+    );
+    if (!writable.length && (!states.size || others.length))
+      throw new Refused(
+        `This login sees no project whose admission can change. Not archived: ${others.join(", ") || "unknown"}. ` +
+          "Use the login of an owner who sees all, and put the project files back.",
+      );
+    if (action === "abort") return abort(owner);
   }
   if (action === "drain") freezeUpdate(home, files);
   await waitForUpdate(
     owner,
-    projects.filter((id) => !history.includes(id)),
+    writable,
     () => {
       if (managed) verifiedStorage(at, managed, settings, "running");
       return blockers(at, stack, projects, history);

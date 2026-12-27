@@ -33,6 +33,7 @@ import { operatorError } from "./logins.ts";
 import { addPath } from "./project-add.ts";
 import { type Discovery, findProject, findUsage } from "./project-find.ts";
 import {
+  abandonProject,
   type Env,
   openProjectDatabase,
   ownerLogin,
@@ -302,6 +303,8 @@ async function setUp(file: string, env: Env, { namespace, copy, mergeRule, track
 }
 
 const fileProblems: Record<string, string> = {
+  expected_positive_usd: "Set the spending limit to an amount in USD greater than zero.",
+  expected_positive_fraction: "Set each spending warning to a number greater than zero.",
   project_secrets:
     "configuration.connectors names a secret-store. The agent's container can't get project secrets yet, so remove it.",
   invalid_profile: "Check the profile name, provider, model, effort and model class.",
@@ -341,7 +344,14 @@ const provisions: Record<
   incomplete: "A result of an earlier step is missing.",
 };
 function provisionMessage({ code, subject }: ProvisionError): string {
-  if (code === "archive_blocked") return `Cannot archive while these remain unresolved: ${subject}.`;
+  if (code === "archive_blocked")
+    return (
+      `Cannot archive while these remain unresolved: ${subject}.` +
+      (/\b(operation|turn|tracker_update) /.test(subject ?? "")
+        ? " An operation, turn or tracker_update that stays here after its ticket has ended can't be settled yet. " +
+          "The project then can't be archived. Nothing is lost."
+        : "")
+    );
   if (code === "ticket_open")
     return (
       `The project file changed, and ${subject ? `ticket ${subject}` : "a ticket"} is still open. It goes on with the ` +
@@ -459,6 +469,7 @@ export async function projectCommand(
   if (verb === "find") return findProject(args.slice(1), env, readProjectFile, outside);
   if (verb === "settings") return (file === "add" ? addPath : projectSettings)(args.slice(1), env);
   if ((verb === "inventory" || verb === "idle") && args.length === 1) return projectOperator(verb, env);
+  if (verb === "abandon" && file && args.length === 2) return abandonProject(file, env);
   if (verb === "archive")
     throw new SetupProblem("Use node deploy/local/factory.ts project archive <project UUID> with the factory stopped.");
   if (verb === "delete") throw new SetupProblem("Deleting a project isn't supported.");

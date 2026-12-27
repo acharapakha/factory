@@ -839,6 +839,14 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     identity: "none",
   },
   {
+    id: "session.meterTurn.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["session.RunWorkflow"],
+    authority: "activeAttempt",
+    identity: "logicalTurnAndFence",
+  },
+  {
     id: "session.pollQuota.v1",
     kind: "activity",
     execution: "host",

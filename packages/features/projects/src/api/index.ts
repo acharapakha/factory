@@ -23,6 +23,7 @@ import { criticalPathsOf, isAllowedHost, passthroughOf } from "../switches.ts";
 
 export type { ProjectChange } from "@acharapakha/factory-domain/policy";
 export {
+  claimsOf,
   githubRepository,
   machineDefaults,
   type Packs,
@@ -33,6 +34,7 @@ export {
   SERVED_TOOLS,
 } from "../release.ts";
 export {
+  abandonSetup,
   checkWorkType,
   type SetupHost,
   type SetupInput,
@@ -215,6 +217,15 @@ export function parseProjectFileWithLaunch(text: string, defaults: ResolutionInp
       ...(reason && "key" in reason ? location(reason.key) : ["settings"]),
     );
   }
+  const cap = after.value.values["spend.hard_cap"];
+  // Amounts are decimal strings. Tiny positive amounts must not round to zero.
+  if (
+    cap.variant === "money" &&
+    (cap.limit.currency !== "USD" || !/[1-9]/.test(cap.limit.amount) || cap.limit.amount.startsWith("-"))
+  )
+    return fail("expected_positive_usd", "settings", "spend.hard_cap");
+  if (after.value.values["spend.warn_thresholds"].some((fraction) => fraction <= 0))
+    return fail("expected_positive_fraction", "settings", "spend.warn_thresholds");
   const ownerProof = gatedChanges(before.value, after.value).map(({ path, gate }) => {
     const source = "member" in path ? ["settings", path.key, path.member] : location(path.key);
     return { ...path, gate, line: line(...source) };
@@ -251,8 +262,9 @@ export function draftProjectFile(
   stored: { digest: string; values: SettingsValues },
   target: { projectId: string; allowedTeamIds: string[]; configuration: ProjectConfiguration },
 ) {
-  const { fileDigest } = fileIdentity(project);
-  if (fileDigest(project.settings) !== stored.digest) return;
+  const { fileDigest, earlier } = fileIdentity(project);
+  // A setup of an earlier version stays in force while a ticket is open.
+  if (stored.digest !== fileDigest(project.settings) && stored.digest !== earlier) return;
   const base = resolve(defaults);
   if (!base.ok) return;
   const skipped = new Set<string>();

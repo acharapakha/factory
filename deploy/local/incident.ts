@@ -89,8 +89,8 @@ async function run(at: Places, args: string[]) {
   if (!FACTORY_TOKEN) throw new Error();
   const projects = await localProjects(at, settings);
   await incidentStack(at, settings, (stack, states) => {
-    const current = projects.filter((p) => states.get(p.projectId) !== "archived");
-    if (!current.length && (!states.size || [...states.values()].some((state) => state !== "archived")))
+    const current = projects.filter((p) => states.get(p.projectId)?.lifecycle !== "archived");
+    if (!current.length && (!states.size || [...states.values()].some(({ lifecycle }) => lifecycle !== "archived")))
       throw new Error();
     return spawn(process.execPath, ["apps/api/src/main.ts", "incident", ...args], {
       stdio: "inherit",

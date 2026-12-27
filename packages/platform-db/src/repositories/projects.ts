@@ -85,6 +85,10 @@ interface InventoryProject {
   readonly version: number;
   readonly openWork: boolean;
   readonly openKinds: readonly string[];
+  /** What the last claim asked for, whether its setup finished or not. */
+  readonly setup?: sql.ProjectSetup;
+  /** Its setup failed, it was never active and it has no work, so it stands in nobody's way. */
+  readonly unused?: true;
 }
 
 /** The parts of a setup that finished tickets still point to, and the run slot that belongs to the profile. */
@@ -200,13 +204,16 @@ export function openDirectory(options: Options) {
       const projects: InventoryProject[] = [];
       const kinds = new Set<string>();
       for (const projectId of before) {
-        const { standard, tag, version, step, openKinds } = await scoped(projectId, async (run) => {
+        const { standard, tag, version, stored, opened, openKinds } = await scoped(projectId, async (run) => {
           await verify(run, projectId, ownerKey, []);
           const [row] = await run(sql.projectRow, projectId);
           if (!row) throw new ProvisionError("not_available");
-          const step = row.tag === "provisioning_failed" ? (await run(sql.storedSetup))[0]?.failedStep : undefined;
-          return { ...row, step, openKinds: row.tag === "archived" ? [] : await run(sql.openKinds) };
+          const [stored] = await run(sql.storedSetup);
+          const opened = (await run(sql.everActive, projectId)).length > 0;
+          return { ...row, stored, opened, openKinds: row.tag === "archived" ? [] : await run(sql.openKinds) };
         });
+        const failed = tag === "provisioning_failed";
+        const step = failed ? stored?.failedStep : undefined;
         if (standard)
           projects.push({
             projectId,
@@ -215,6 +222,8 @@ export function openDirectory(options: Options) {
             openWork: openKinds.length > 0,
             openKinds,
             ...(step && { step }),
+            ...(stored && { setup: stored.setup }),
+            ...(failed && !opened && !openKinds.length && { unused: true }),
           });
         for (const kind of openKinds) kinds.add(kind);
       }

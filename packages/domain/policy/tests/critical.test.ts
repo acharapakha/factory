@@ -294,6 +294,7 @@ test("in the larger files only the code that decides who approves needs the owne
     ["apps/worker/src/bindings/worker.ts", 3],
     ["deploy/local/factory.ts", 9],
     ["deploy/local/launch.ts", 8],
+    ["deploy/local/addition-effects.ts", 11],
     ["deploy/local/projects.ts", 3],
   ] as const) {
     const text = source(file);
@@ -329,6 +330,10 @@ test("a decision that is commented out, overruled or answered in advance needs t
     ["apps/api/src/bindings/items.ts", "!served().some((id) => id === ref)", "false"],
     ["deploy/local/launch.ts", "served = selected.map((p) => p.projectId)", "served = []"],
     ["deploy/local/launch.ts", "FACTORY_BOOT_ID: bootId", "FACTORY_BOOT_ID: undefined"],
+    ["deploy/local/addition-effects.ts", "compatible(next);", ""],
+    ["deploy/local/addition-effects.ts", "if (confirmed && added.admit(", "if (added.admit("],
+    ["deploy/local/addition-effects.ts", "if (id === projectId || unused ||", "if (id === projectId ||"],
+    ["deploy/local/addition-effects.ts", "    await sameBuild();\n    return inventory", "    return inventory"],
     ["deploy/local/projects.ts", "...launch, allowedHosts", "...launch, approvalCode: false, allowedHosts"],
     ["packages/platform-db/src/directory.ts", "active: 2", "active: 3"],
     ["packages/platform-db/src/repositories/projects.ts", "(await tx.query(projectActive))[0] === true", "true"],
@@ -446,6 +451,12 @@ const facts: CriticalGateFacts = {
   sentBack: false,
   answered: [],
 };
+
+// A missing price can stop only the reviewer. The owner sees that cause on the approval, not a terminal failure.
+test("a review skipped for unknown spending explains which limits work without prices", () => {
+  const [hit] = criticalFindings({ ...facts, findings: [finding("O9", "abstention", "spend_unknown")] });
+  assert.match(hit?.reason ?? "", /Claude.*token limit/);
+});
 
 // Why: these findings stand on every change today, so counting them would make every change critical.
 test("the usual findings of the gate are not critical, and every other open one is", () => {

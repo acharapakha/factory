@@ -253,6 +253,15 @@ export function installation(
   };
 }
 
+/** The projects that the last start set up. An archived one is not among them. */
+export function lastProjects(home: string): readonly string[] | undefined {
+  try {
+    return readRecord(join(home, "installation.json")).projectId.split(",");
+  } catch {
+    return undefined;
+  }
+}
+
 type Inventory = Extract<Awaited<ReturnType<ReturnType<typeof migrationPlan>["inventory"]>>, { state: string }>;
 type Project = Inventory["projects"][number];
 

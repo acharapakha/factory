@@ -1,10 +1,25 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
+import type { ProjectAdditions } from "../../apps/api/src/bindings/project-requests.ts";
 import { uuid } from "../../packages/contracts/src/formats.ts";
-import type { LocalProject, Programs } from "./factory.ts";
+import type { Claims, LocalProject, Programs } from "./factory.ts";
 import { type installation, resumeChecks } from "./recovery.ts";
 import type { Program, ProgramStage, StartupProgress } from "./supervisor.ts";
+
+/** The API must have confirmed the checks of a project added later by then. */
+const CONFIRM_MS = 30_000;
+
+const lifecycles = ["active", "archived", "provisioning", "provisioning_failed", "suspended"] as const;
+type Stored = {
+  readonly lifecycle: (typeof lifecycles)[number];
+  readonly step?: string;
+  readonly claims?: Partial<Claims>;
+  /** Its setup failed, and it was never active and has no work. */
+  readonly unused?: boolean;
+};
+
+const stopped = (state: Stored["lifecycle"] | undefined) => state === "archived" || state === "suspended";
 
 export function directory(env: Program["env"]) {
   return inventory({
@@ -15,21 +30,25 @@ export function directory(env: Program["env"]) {
   });
 }
 
-function inventory({ command: [file, ...args], cwd, env }: Program): Promise<Map<string, string>> {
+/** The operator checks owner access to every project and never returns a partial list. */
+export function inventory(
+  { command: [file, ...args], cwd, env }: Program,
+  signal?: AbortSignal,
+): Promise<Map<string, Stored>> {
   return new Promise((resolve, reject) => {
-    execFile(file, args, { cwd, env, timeout: 30_000 }, (error, out, stderr) => {
+    execFile(file, args, { cwd, env, timeout: 30_000, ...(signal && { signal }) }, (error, out, stderr) => {
       if (error) return reject(new Error(stderr.trim() || "Could not check the project inventory."));
       try {
-        const { projects }: { projects: { projectId: string; lifecycle: string }[] } = JSON.parse(out);
-        const states = new Map<string, string>();
-        for (const { projectId, lifecycle } of projects) {
-          if (
-            !uuid(projectId) ||
-            !["active", "archived", "provisioning", "provisioning_failed", "suspended"].includes(lifecycle) ||
-            states.has(projectId)
-          )
-            throw new Error();
-          states.set(projectId, lifecycle);
+        const { projects }: { projects: (Stored & { projectId: string })[] } = JSON.parse(out);
+        const states = new Map<string, Stored>();
+        for (const { projectId, lifecycle, step, claims, unused } of projects) {
+          if (!uuid(projectId) || !lifecycles.includes(lifecycle) || states.has(projectId)) throw new Error();
+          states.set(projectId, {
+            lifecycle,
+            ...(typeof step === "string" && { step }),
+            ...(claims && { claims }),
+            unused: unused === true,
+          });
         }
         resolve(states);
       } catch {
@@ -39,18 +58,19 @@ function inventory({ command: [file, ...args], cwd, env }: Program): Promise<Map
   });
 }
 
+/** What a line of the runner says about its program checks of this project. New tickets need them confirmed. */
+export function checkReport(line: string, projectId: string): "confirmed" | "closed" | "waiting" | undefined {
+  if (line.startsWith(`API confirmed program checks for ${projectId}: `)) return "confirmed";
+  if (line.startsWith(`No program checks remain for ${projectId}.`)) return "closed";
+  if (line.startsWith(`Waiting for the API to confirm program checks for ${projectId}.`)) return "waiting";
+  return undefined;
+}
+
 export function compatible(projects: readonly LocalProject[]) {
   if (projects.some((p) => p.approvalCode !== projects[0]?.approvalCode))
     throw new Error("Set the same approvalCode in every project that will run.");
   if (projects.length > 1 && projects.some((p) => p.passthrough))
     throw new Error("Set passthrough: false in every project when starting several projects.");
-}
-
-/** What a line of the runner says about the program checks of a project. New tickets need confirmed ones. */
-export function checkReport(line: string, projectId: string): "confirmed" | "closed" | "waiting" | undefined {
-  if (line.startsWith(`API confirmed program checks for ${projectId}: `)) return "confirmed";
-  if (line.startsWith(`No program checks remain for ${projectId}.`)) return "closed";
-  if (line.startsWith(`Waiting for the API to confirm program checks for ${projectId}.`)) return "waiting";
 }
 
 /** Plan each stage from what actually started. The API can still answer the owner when no agent can work. */
@@ -64,39 +84,63 @@ export function launch(
   write: (path: string, text: string) => void,
   say: (line: string) => void,
   check: (projects: readonly LocalProject[]) => void,
+  /** Holds additions until admission is open again, and names the projects of the update. */
+  updateSet: () => readonly string[],
   { afterUpdate, managed }: { readonly afterUpdate: boolean; readonly managed: boolean },
 ) {
   const bootId = randomUUID();
   const file = join(home, "readiness.json");
   let served: string[] = [];
-  const publish = (ready: string[]) => write(file, JSON.stringify({ bootId, served, ready }));
-  const clear = () => publish([]);
-  clear();
+  /** Every project this start knows, with those that were added later. */
+  const known = [...projects];
+  /** Archived or suspended. The next start leaves them out too. */
+  const idle = new Set<string>();
+  let additions: ProjectAdditions = { open: false, because: restored ? "restart_needed" : "maintenance" };
+  let cleared = false;
+  const publish = (ready: string[]) => {
+    if (cleared) return;
+    const names = Object.fromEntries(
+      known.flatMap(({ projectId, label }) => (served.includes(projectId) ? [[projectId, label]] : [])),
+    );
+    write(file, JSON.stringify({ bootId, served, ready, names, additions }));
+  };
+  /** The last word of this start. Whoever publishes late changes nothing any more. */
+  const clear = () => {
+    additions = { open: false, because: "maintenance" };
+    publish([]);
+    cleared = true;
+  };
+  publish([]);
   const several = projects.length > 1;
   const name = (job: string, p: LocalProject) => (several ? `${job} ${p.projectId}` : job);
   let selected = restored ?? projects;
   let archived: string[] = [];
   /** Projects that should serve after this start. Admission stays closed unless every one of them can. */
   let expected = selected.length;
+  /** Projects of the update without a project file. */
+  let lost: readonly string[] = [];
+  let states = new Map<string, Stored>();
   let reopened = false;
-  const select = (states: Map<string, string>) => {
-    for (const [id, state] of states)
-      if (state === "active" && !projects.some((p) => p.projectId === id))
+  const findArchived = () => {
+    archived = [...states].flatMap(([id, { lifecycle }]) => (lifecycle === "archived" ? [id] : []));
+  };
+  const setup: ProgramStage = async () => {
+    states = await inventory(rehearse(jobs.inventory));
+    findArchived();
+    for (const [id, { lifecycle }] of states)
+      if (lifecycle === "active" && !projects.some((p) => p.projectId === id))
         say(`Project ${id} has no project file. It cannot start tickets.`);
-    archived = [...states].flatMap(([id, state]) => (state === "archived" ? [id] : []));
-    selected = selected.filter((p) => {
-      if (several && !restored) say(`${p.label}: ${p.projectId}`);
-      const state = states.get(p.projectId);
-      if (state !== "archived" && state !== "suspended") return true;
+    selected = projects.filter((p) => {
+      if (several) say(`${p.label}: ${p.projectId}`);
+      const state = states.get(p.projectId)?.lifecycle;
+      if (!stopped(state)) return true;
+      idle.add(p.projectId);
       say(`Project ${p.projectId} is ${state}. Skipping setup.`);
       return false;
     });
     expected = selected.length;
     compatible(selected);
     check(selected);
-  };
-  const setup: ProgramStage = async () => {
-    select(await inventory(rehearse(jobs.inventory)));
     for (const project of selected) project.checkFile();
     return selected.map(
       (p): Program => ({
@@ -108,19 +152,36 @@ export function launch(
   };
 
   const services: ProgramStage = async ({ satOut }) => {
+    const recoveryOnly = satOut.includes("recovery check");
     if (!restored) {
       const completed = selected.filter((p) => !satOut.includes(name("project setup", p)));
       if (selected.length && !completed.length) throw new Error("No project completed setup.");
       selected = completed;
       await binding.save(selected);
-    } else select(await directory(jobs.migration.env));
+    } else {
+      try {
+        states = await directory(jobs.migration.env);
+      } catch (error) {
+        // The recovery check already found the database unreadable, and the API still answers the owner.
+        if (!recoveryOnly) throw error;
+        say("Cannot check which projects are archived.");
+      }
+      findArchived();
+      selected = selected.filter((p) => !archived.includes(p.projectId));
+      expected = selected.length;
+    }
     for (const project of selected) project.checkFile();
-    const recoveryOnly = satOut.includes("recovery check");
     // A project stays readable even if its worker or runner subsequently stops.
     served = selected.map((p) => p.projectId);
     publish([]);
     const api = jobs.api(selected, recoveryOnly);
-    const start = afterUpdate && selected.length ? [rehearse(jobs.close(selected))] : [];
+    const start: Program[] = [];
+    if (afterUpdate && selected.length) {
+      lost = updateSet().filter(
+        (id) => !projects.some((p) => p.projectId === id) && !stopped(states.get(id)?.lifecycle),
+      );
+      start.push(rehearse(jobs.close(selected)));
+    }
     const history = archived.length ? { FACTORY_ARCHIVED_PROJECTS: archived.join(",") } : {};
     start.push(
       rehearse({ ...api, env: { ...api.env, ...history, FACTORY_BOOT_ID: bootId, FACTORY_READINESS_FILE: file } }),
@@ -143,6 +204,17 @@ export function launch(
   const confirmed = new Set<string>();
   const reported = new Set<string>();
   let reportsChanged: (() => void) | undefined;
+  /** Projects added later that wait for their first confirmation. */
+  const waits = new Map<string, (confirmed: boolean) => void>();
+  const listen = (id: string) => (line: string) => {
+    const report = checkReport(line, id);
+    if (!report) return;
+    if (report === "confirmed") confirmed.add(id);
+    if (report === "closed") confirmed.delete(id);
+    if (report !== "waiting") waits.get(id)?.(report === "confirmed");
+    reported.add(id);
+    reportsChanged?.();
+  };
   const runnerFirst = restored && !several;
   const start =
     (role: "worker" | "runner"): ProgramStage =>
@@ -154,33 +226,22 @@ export function launch(
           rehearse({
             ...jobs[role](p),
             name: name(role, p),
-            ...(role === "runner" && {
-              onLine(line: string) {
-                const said = checkReport(line, p.projectId);
-                if (!said) return;
-                if (said === "confirmed") confirmed.add(p.projectId);
-                else if (said === "closed") confirmed.delete(p.projectId);
-                reported.add(p.projectId);
-                reportsChanged?.();
-              },
-            }),
-            ...(several && { project: p.projectId }),
+            ...(role === "runner" && { onLine: listen(p.projectId) }),
+            project: p.projectId,
             maySitOut: several || (role === "runner" && restored) ? "continue" : true,
           }),
       );
     };
   const workers = start("worker");
   const runner = start("runner");
+  const isReady = (line: string | undefined, p: LocalProject) =>
+    line === `Runner ready for ${p.projectId} on host ${jobs.hostId}`;
   let ready: string[] = [];
   // Start the deadline when readiness is published. Only the startup message waits for it.
   let firstReports = Promise.resolve();
   const admit: ProgramStage = (progress) => {
     ready = withWorker(progress)
-      .filter((p) =>
-        progress.ready.some(
-          (r) => r.name === name("runner", p) && r.line === `Runner ready for ${p.projectId} on host ${jobs.hostId}`,
-        ),
-      )
+      .filter((p) => progress.ready.some((r) => r.name === name("runner", p) && isReady(r.line, p)))
       .map((p) => p.projectId);
     publish(ready);
     const allReported = () => ready.every((id) => reported.has(id));
@@ -201,7 +262,8 @@ export function launch(
   };
   // One gate covers the installation. If a project cannot serve yet, the owner reopens admission after the repair.
   const reopen: ProgramStage = () => {
-    if (!expected || ready.length !== expected) return [];
+    if (lost.length) say(`Projects of the update without a project file: ${lost.join(", ")}.`);
+    if (!expected || ready.length !== expected || lost.length) return [];
     reopened = true;
     return [rehearse(jobs.reopen(selected))];
   };
@@ -215,6 +277,7 @@ export function launch(
     ready = ready.filter((other) => other !== id);
     publish(ready);
     reportsChanged?.();
+    waits.get(id)?.(false);
     // Exit 75 leaves a project selected for recovery, even when it cannot admit new work.
     return selected.length > 0;
   };
@@ -246,5 +309,78 @@ export function launch(
       return [];
     },
   ];
-  return { programs, clear, onProjectFailure, status, apiOnly: () => !selected.length, reopened: () => reopened };
+  /** What an addition may do to a running factory. Repeating a call changes nothing. */
+  const added = {
+    known: (): readonly LocalProject[] => known,
+    idle: (id: string) => idle.has(id),
+    served: () => known.filter((p) => served.includes(p.projectId)),
+    ready: (id: string) => ready.includes(id),
+    /** Projects that should run and don't, except those that their owner stopped. */
+    missing: () => known.filter((p) => !idle.has(p.projectId) && !ready.includes(p.projectId)),
+    publish: () => publish(ready),
+    /** Its runner asks the API before it is ready, so the project is served first. */
+    serve(project: LocalProject) {
+      if (!known.some((p) => p.projectId === project.projectId)) known.push(project);
+      if (!served.includes(project.projectId)) served = [...served, project.projectId];
+      publish(ready);
+    },
+    pair(p: LocalProject): Program[] {
+      confirmed.delete(p.projectId);
+      return (["worker", "runner"] as const).map((role) => ({
+        ...rehearse(jobs[role](p)),
+        name: `${role} ${p.projectId}`,
+        ...(role === "runner" && { onLine: listen(p.projectId) }),
+      }));
+    },
+    /** Whether the API takes tickets for it. False if its runner has no checks, ends or says nothing in time. */
+    async confirmed(id: string, signal: AbortSignal) {
+      if (confirmed.has(id)) return true;
+      const { promise, resolve } = Promise.withResolvers<boolean>();
+      const no = () => resolve(false);
+      waits.set(id, resolve);
+      const limit = setTimeout(no, CONFIRM_MS);
+      signal.addEventListener("abort", no, { once: true });
+      if (signal.aborted) no();
+      try {
+        return await promise;
+      } finally {
+        clearTimeout(limit);
+        signal.removeEventListener("abort", no);
+        waits.delete(id);
+      }
+    },
+    /** Takes back that it is ready. Its programs end next. */
+    withdraw(id: string) {
+      selected = selected.filter((p) => p.projectId !== id);
+      ready = ready.filter((other) => other !== id);
+      publish(ready);
+    },
+    /** False if its runner said something else than that it serves this project on this machine. */
+    admit(project: LocalProject, { ready: lines }: Pick<StartupProgress, "ready">) {
+      if (!isReady(lines.at(-1)?.line, project)) return false;
+      selected = [...selected, project];
+      ready = [...ready, project.projectId];
+      return true;
+    },
+    show(next: ProjectAdditions) {
+      if (JSON.stringify(next) === JSON.stringify(additions)) return;
+      const before = additions;
+      additions = next;
+      try {
+        publish(ready);
+      } catch (error) {
+        additions = before;
+        throw error;
+      }
+    },
+  };
+  return {
+    programs,
+    clear,
+    onProjectFailure,
+    status,
+    apiOnly: () => !selected.length,
+    reopened: () => reopened,
+    added,
+  };
 }

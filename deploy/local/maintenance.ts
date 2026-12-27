@@ -94,9 +94,10 @@ export async function waitForAdditions(at: Places, kind: ProjectRequestHold["kin
     if (first && additions === undefined && Array.isArray(ready)) return launcher; // A launcher from before project additions.
     first = false;
     if (!isProjectAdditions(additions)) throw new Refused("Invalid project additions in launcher readiness.");
-    if (!additions.open && (additions.because === "restart_needed" || additions.holdSince === since)) {
-      if (!additions.busy) return launcher;
-      if (kind === "backup") throw new Refused("Backup deferred: a project addition is running.");
+    // Anything else can be from before this command, and the queue may have taken a request since.
+    if (!additions.open && additions.because === "maintenance" && additions.holdSince === since) {
+      if (additions.busy === false) return launcher;
+      if (additions.busy && kind === "backup") throw new Refused("Backup deferred: a project addition is running.");
     }
     const remaining = until - Date.now();
     if (remaining <= 0) throw new Refused("Timed out waiting for the project additions queue.");
@@ -109,6 +110,14 @@ export function freezeUpdate(at: Places, projects: readonly string[]) {
   mkdirSync(dirname(file), { mode: 0o700, recursive: true });
   readHold(file); // Check the private folder before replacing a previous drain.
   writePrivate(file, JSON.stringify({ kind: "update", since: new Date().toISOString(), projects }));
+}
+
+/** The set of the update under way. Without a drain, the start that closes admission freezes its own. */
+export function updateSet(at: Places, projects: readonly string[]) {
+  const set = frozen(holdFile(at))?.projects;
+  if (set) return set;
+  freezeUpdate(at, projects);
+  return projects;
 }
 
 export function clearAdditionHold(at: Places) {
@@ -498,7 +507,7 @@ async function inspectOffline(
 export async function incidentStack(
   home: Places,
   settings: NodeJS.ProcessEnv,
-  confirm?: (stack: ReturnType<typeof readStack>, states: Map<string, string>) => ChildProcess,
+  confirm?: (stack: ReturnType<typeof readStack>, states: Awaited<ReturnType<typeof projectDirectory>>) => ChildProcess,
 ) {
   const { at, env, config: managed } = selection(home, settings, "deploy/local", confirm ? "confirm" : "stop");
   const config = managed ?? docker(env, "compose", "config", "--format", "json");
