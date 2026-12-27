@@ -34,6 +34,16 @@ export interface SentBack {
   readonly number: number;
 }
 
+/** The part of a stored automatic return that the next turn is checked against. The finding is an artifact. */
+export interface AutomaticReturnRecord {
+  readonly approvalId: string;
+  readonly itemId: string;
+  readonly assignmentId: string;
+  readonly number: number;
+  readonly artifactId: string;
+  readonly digest: string;
+}
+
 function returnFields(body: unknown) {
   if (typeof body !== "object" || body === null) throw new Error("Invalid stored return");
   const fields: Partial<Record<string, unknown>> = body;

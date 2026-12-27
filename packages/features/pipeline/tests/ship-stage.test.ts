@@ -349,16 +349,21 @@ describe("the ship stage", () => {
     // the assessment would tell nothing about either.
     const nothing = { variant: "failed", assessmentRef: "assess-2", reasonCode: "inputs_unbound" } as const;
     const refused = () => Promise.reject(ApplicationFailure.nonRetryable("refused", "invalid_request"));
+    const laterRed = async () => ({ ...nothing, reasonCode: "ci_failed" }) as const;
     for (const [reason, end, again] of [
       ["access_withdrawn", "access_withdrawn", async () => nothing],
       ["policy_changed", "policy_changed", async () => nothing],
+      ["ci_dispatch_exhausted", "ci_dispatch_exhausted", async () => nothing],
+      // A failure that appeared after a refusal cannot explain it.
+      [undefined, "merge_refused", laterRed],
+      ["approval_outdated", "approval_outdated", laterRed],
       ["approval_outdated", "approval_outdated", async () => nothing],
       ["approval_outdated", "approval_outdated", refused],
       ["approval_outdated", "head_moved", async () => ({ ...nothing, reasonCode: "head_moved" }) as const],
       [undefined, "merge_refused", async () => nothing],
       [undefined, "gate_not_assessed", refused],
     ] as const) {
-      const gate = again === refused ? "no assessment" : "an assessment";
+      const gate = again === refused ? "no assessment" : again === laterRed ? "a later failure" : "an assessment";
       test(`a merge denied with ${reason ?? "no reason"} and ${gate} ends it as ${end}`, async () => {
         const { host, fakes } = codeHost(["green"]);
         const { "effect.dispatch.v1": dispatch, "gate.assess.v1": assess } = fakes;
@@ -376,6 +381,7 @@ describe("the ship stage", () => {
         await lab.item(given, denying, async (item) => {
           await approve(item, "appr-1");
           await endsWith(item, end);
+          if (reason === "ci_dispatch_exhausted") assert.equal(item.inputs("gate.assess.v1").length, 1);
           assert.deepEqual(host.sent, PREPARED);
         });
       });
@@ -417,24 +423,29 @@ describe("the ship stage", () => {
 
     // The same before the approval, and when the gate is asked why a merge was denied.
     for (const [name, ci] of [
+      ["gate.planShip.v1", "green"],
       ["effect.propose.v1", "green"],
       ["gate.assess.v1", "green"],
-      ["gate.assess.v1", "red"],
+      ["gate.assess.v1", "refused"],
     ] as const) {
       for (const back of [true, false]) {
-        const when = `during ${name}${ci === "red" ? " after a denial" : ""}`;
+        const when = `during ${name}${ci === "refused" ? " after a denial" : ""}`;
         test(`a host that can't be read ${when} ${back ? "only delays it" : "ends it with that reason"}`, async () => {
           const { host, fakes } = codeHost([ci]);
           let late = 0;
           const hiccup = () => {
-            if ((ci === "red" && host.sent.length === 0) || (back && late >= 7)) return;
+            if ((ci === "refused" && host.sent.length === 0) || (back && late >= 7)) return;
             late += 1;
             throw ApplicationFailure.nonRetryable("not now", "host_unreadable");
           };
-          const { "gate.assess.v1": assess } = fakes;
-          assert.ok(assess);
+          const { "gate.planShip.v1": plan, "gate.assess.v1": assess } = fakes;
+          assert.ok(plan && assess);
           const busy: Fakes = {
             ...fakes,
+            "gate.planShip.v1": async (request) => {
+              if (name === "gate.planShip.v1") hiccup();
+              return plan(request);
+            },
             "effect.propose.v1": async () => {
               if (name === "effect.propose.v1") hiccup();
               return { proposalId: "prop-1", operationId: "opn-1", disposition: "allowed", permittedNextSteps: [] };
@@ -447,12 +458,17 @@ describe("the ship stage", () => {
           await lab.item(given, busy, async (item) => {
             // Seven hiccups take seven minutes before the approval is even asked for.
             if (back && ci === "green") await item.sleep("10 minutes");
-            if (back || ci === "red") await approve(item, "appr-1");
+            if (back || ci === "refused") await approve(item, "appr-1");
             if (!back) await endsWith(item, "host_unreadable");
-            else if (ci === "red") await endsWith(item, "ci_failed");
+            else if (ci === "refused") await endsWith(item, "merge_refused");
             else assert.equal((await item.result()).item.tag, "closed");
-            assert.equal(item.inputs("approval.request.v1").length, back || ci === "red" ? 1 : 0);
+            assert.equal(item.inputs("approval.request.v1").length, back || ci === "refused" ? 1 : 0);
             if (back) assert.equal(late, 7);
+            if (name === "gate.planShip.v1") {
+              const plans = item.inputs(name);
+              assert.equal(plans.length, back ? 8 : 121);
+              for (const request of plans) assert.deepEqual(request, plans[0]);
+            }
           });
         });
       }
@@ -524,6 +540,23 @@ describe("the ship stage", () => {
           await endsWith(item, "base_moved");
           assert.equal(host.sent.length, before);
           assert.equal(item.inputs("approval.request.v1").length, 1);
+        });
+      });
+    }
+
+    // Both planning and proposal read the commit range. Only the proposal checks the pull request itself.
+    for (const [name, reason] of [
+      ["gate.planShip.v1", "non_fast_forward"],
+      ["effect.propose.v1", "non_fast_forward"],
+      ["effect.propose.v1", "pr_representation_changed"],
+      ["effect.propose.v1", "unknown_pr"],
+    ] as const) {
+      test(`${name} ends a returned change with ${reason} before approval`, async () => {
+        const refused = () => Promise.reject(ApplicationFailure.nonRetryable("refused", "invalid_request", reason));
+        await lab.item(given, { [name]: refused }, async (item) => {
+          await endsWith(item, reason);
+          assert.equal(item.inputs(name).length, 1);
+          assert.equal(item.inputs("approval.request.v1").length, 0);
         });
       });
     }

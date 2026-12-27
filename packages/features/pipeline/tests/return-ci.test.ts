@@ -8,7 +8,7 @@ import { bundle } from "./harness.ts";
 import { requestReturn } from "./test-workflows.ts";
 
 // Why: a lost answer may hide a committed return. Retry the same request within one bounded call.
-test("the CI return gets two attempts of 90 seconds within three minutes", async (t) => {
+test("the CI return gets two attempts of 90 seconds within five minutes", async (t) => {
   const request = {
     projectId: "proj-1",
     itemId: "item-1",
@@ -41,7 +41,7 @@ test("the CI return gets two attempts of 90 seconds within three minutes", async
       workflowId: "wi/item-1",
       taskQueue,
       args: [request],
-      workflowRunTimeout: "5m",
+      workflowRunTimeout: "10m",
     });
     assert.deepEqual(await handle.result(), { answer: { variant: "returned", ref: "return-1", number: 1 }, count: 1 });
     assert.deepEqual(attempts, [request, request]);
@@ -50,7 +50,7 @@ test("the CI return gets two attempts of 90 seconds within three minutes", async
       (event) => event.activityTaskScheduledEventAttributes,
     )?.activityTaskScheduledEventAttributes;
     assert.equal(Number(scheduled?.startToCloseTimeout?.seconds), 90);
-    assert.equal(Number(scheduled?.scheduleToCloseTimeout?.seconds), 180);
+    assert.equal(Number(scheduled?.scheduleToCloseTimeout?.seconds), 300);
     assert.equal(scheduled?.retryPolicy?.maximumAttempts, 2);
   });
 });

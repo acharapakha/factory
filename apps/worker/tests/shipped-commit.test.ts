@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
+import { digest } from "@acharapakha/factory-contracts/digest";
 
 const commit = (digit: string) => digit.repeat(40);
 const [base, replaced, built, read] = [commit("a"), commit("b"), commit("c"), commit("d")];
@@ -22,6 +26,7 @@ const SCRIPT = `
     }),
     traversalRuns: async (_item, id) => stages[Number(id.slice(1))].runs.map((run, i) => ({ runId: id + "-" + i, ...run })),
     changeSummary: async (_item, head) => ({ baseRevision: head === joined?.headRevision ? joined.baseRevision : base }),
+    returns: async () => [],
     // The last pass is the one that ships.
     shipRecords: async () =>
       joined ? [{ request: { traversalId: ship.traversalId, number: 1 }, result: { variant: "joined" }, joined }] : [],
@@ -111,3 +116,128 @@ test("a change that was joined with its target branch ships joined, and its revi
   const join = { from: built, previousBase: base, baseRevision: moved, headRevision: joined, mirror: "copy" };
   assert.deepEqual(asked(stages, join), { ships: joined, reviewed: built });
 });
+
+// A return chooses the exact journal to resume. A later owner return changes that start but keeps the last push as
+// the lease. Only the history of the sealed mirror can distinguish an amended commit from a correction.
+test("a returned writer resumes the sealed change and ships the whole correction on the same pull request", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "returned-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const journal = `journal-${"1".repeat(64)}`;
+  const mirror = join(root, "project", "host", `${journal}.git`);
+  mkdirSync(mirror, { recursive: true });
+  const git = (...args: string[]) =>
+    execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.org", ...args], {
+      cwd: mirror,
+      env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" },
+      encoding: "utf8",
+      input: "",
+    }).trim();
+  git("init", "--bare", "--template=", "-q");
+  const tree = git("mktree");
+  const make = (subject: string, parent?: string) =>
+    git("commit-tree", tree, "-m", subject, ...(parent ? ["-p", parent] : []));
+  const base = make("Base");
+  const pushed = make("Original", base);
+  const revised = make("Corrected", pushed);
+  const final = make("Reviewed", revised);
+  const amended = make("Rewritten", base);
+  const proof = {
+    projectId: "project",
+    itemId: "item",
+    assignmentId: "writer",
+    approvalId: "yes",
+    number: 1,
+    repo: { owner: "org", name: "repo" },
+    branch: "factory/item",
+    baseBranch: "main",
+    baseRevision: base,
+    headRevision: pushed,
+    prNumber: 7,
+    representationDigest: digest("previous"),
+    traversalId: "red",
+  };
+  execFileSync(process.execPath, ["--input-type=module", "--eval", CORRECTION], {
+    cwd: new URL("../", import.meta.url),
+    input: JSON.stringify({ root, journal, base, pushed, revised, final, amended, proof }),
+  });
+});
+
+const CORRECTION = `
+  import assert from "node:assert/strict";
+  import { readFileSync } from "node:fs";
+  import { digest } from "@acharapakha/factory-contracts/digest";
+  import { shipping } from "./src/bindings/shipping.ts";
+  const { root, journal, base, pushed, revised, final, amended, proof } = JSON.parse(readFileSync(0, "utf8"));
+  const { repo } = proof;
+  const resolver = shipping({
+    projectId: "project", dataRoot: root, writes: () => true,
+    repository: { repoId: "repo", baseRef: "main", connectorInstanceId: "host", place: { repo } },
+  });
+  const scope = { itemId: "item", traversalId: "ship" };
+  const writer = { itemId: "item", assignmentId: "writer", traversalId: "work" };
+  const history = [{ kind: "automatic_return", approvalId: "yes", number: 1, recordId: digest(["automatic_return", "item", "red"]) }];
+  const records = new Map([[history[0].recordId, proof]]);
+  let start = pushed;
+  let head = revised;
+  const read = {
+    item: async () => ({ route: [writer, scope] }),
+    intake: async () => ({
+      repository: "repo", baseRevision: base, record: { sourceObject: { sourceObjectId: "id" } },
+      ticket: { identifier: "example", objective: { labels: { uSources: [] } } },
+    }),
+    earlierPass: async () => "previous",
+    traversalRuns: async (_, id) => [
+      { runId: id, phase: "completed", assignmentId: "writer", headRevision: id === "previous" ? start : head },
+    ],
+    changeSummary: async (_, headRevision) => ({ repository: "repo", baseRevision: base, headRevision }),
+    runResult: async id => id === "previous" ? "journal-" + "2".repeat(64) : journal,
+    returns: async () => history,
+    shipRecord: async (kind, id) => kind === "automatic_return" ? { body: records.get(id) } : null,
+    shipRecords: async () => [],
+  };
+  const resume = (overrides = {}) => resolver.earlier(writer, { ...read, ...overrides });
+  const ships = () => resolver.source(scope, read);
+  const resolves = () => resolver.resolve({ scope }, read);
+  const check = async () => {
+    const input = await resolves();
+    for (const answer of [await ships(), input]) {
+      assert.equal(answer.expectedOldRevision, pushed);
+      assert.equal(answer.openPr, 7);
+      assert.equal(answer.baseRevision, base);
+      assert.equal(answer.headRevision, head);
+    }
+    assert.equal(input.expectedPreviousRepresentationDigest, proof.representationDigest);
+    return input.published.commits.map(c => c.id);
+  };
+  assert.deepEqual(await resume(), { headRevision: pushed, journalId: "journal-" + "2".repeat(64) });
+  await assert.rejects(resume({ earlierPass: async () => null }));
+  await assert.rejects(resume({ runResult: async () => null }));
+  start = amended;
+  await assert.rejects(resume());
+  assert.deepEqual(await check(), [pushed, revised]);
+  for (const bad of [{ repo: { ...repo, owner: "other" } }, { branch: "other" }, { baseBranch: "other" },
+    { baseRevision: amended }, { assignmentId: "other" }, { representationDigest: null }, { prNumber: 0 }]) {
+    const saved = { ...proof };
+    Object.assign(proof, bad);
+    await assert.rejects(ships());
+    await assert.rejects(resolves());
+    Object.assign(proof, saved);
+  }
+  for (head of [amended, pushed]) {
+    if (head === pushed) assert.equal(await ships(), null);
+    else await assert.rejects(ships(), /non_fast_forward/);
+    await assert.rejects(resolves(), /non_fast_forward/);
+  }
+  history.push({ kind: "sent_back", number: 2, recordId: "owner" });
+  start = revised;
+  head = final;
+  assert.equal((await resume()).headRevision, revised);
+  assert.deepEqual(await check(), [pushed, revised, final]);
+  const second = { ...proof, number: 2, traversalId: "again", approvalId: "next", headRevision: revised,
+    representationDigest: digest("updated") };
+  const recordId = digest(["automatic_return", "item", "again"]);
+  records.set(recordId, second);
+  history[1] = { kind: "automatic_return", number: 2, approvalId: "next", recordId };
+  assert.equal((await ships()).expectedOldRevision, revised);
+  assert.equal((await resolves()).expectedPreviousRepresentationDigest, second.representationDigest);
+`;

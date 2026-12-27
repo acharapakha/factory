@@ -10,6 +10,10 @@ const NOT_AS_CHECKED =
 export const REASONS = new Map<string, string>([
   // Why an item ended.
   ["ci_wait_exhausted", "The time for the checks and the merge was over. Nothing was merged."],
+  [
+    "ci_dispatch_exhausted",
+    "The factory used its last merge attempt. Nothing was merged. Check the pull request and the repository's merge rules.",
+  ],
   ["ci_never_started", "No check ever appeared for this commit. Nothing was merged. Does the repository run CI?"],
   [
     "ci_check_missing",
@@ -40,6 +44,10 @@ export const REASONS = new Map<string, string>([
   [
     "base_moved",
     "The target branch has moved since the work began, so the change no longer fits it. Nothing was merged. Start the ticket again.",
+  ],
+  [
+    "base_moved_after_push",
+    "The target branch moved after the first push. The factory left the pull request unchanged. Review it before starting the ticket again.",
   ],
   [
     "base_clash",
@@ -78,6 +86,18 @@ export const REASONS = new Map<string, string>([
   ["approval_voided_repeatedly", "The approval lost its validity too often."],
   ["approvals_exhausted", "The item asked for too many approvals."],
   ["ship_not_planned", "The change could not be planned for shipping."],
+  [
+    "non_fast_forward",
+    "The correction would replace a commit the factory already pushed. Check the branch history and put the correction on top of the pushed commit.",
+  ],
+  [
+    "pr_representation_changed",
+    "The pull request changed or was closed after the factory pushed it. Review its status, commits and edits before starting the ticket again.",
+  ],
+  [
+    "unknown_pr",
+    "The factory could not find the earlier pull request. Check that it still exists and that the factory can read it before starting the ticket again.",
+  ],
   ["proposal_not_allowed", "The project's rules do not allow this change to ship."],
   ["gate_not_assessed", "The factory's own check of the change gave no answer."],
   ["inputs_unbound", "The facts for the approval were incomplete or did not fit together."],

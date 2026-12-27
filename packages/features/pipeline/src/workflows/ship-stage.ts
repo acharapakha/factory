@@ -4,8 +4,8 @@
 
 import type {
   EffectProposal,
+  GateVerdict,
   Id,
-  ProposalReceipt,
   Scope,
   ShipPlan,
   StepReconciliation,
@@ -20,7 +20,7 @@ import {
   type StepEvent,
 } from "@acharapakha/factory-domain/effects";
 import type { ValidWorkType } from "@acharapakha/factory-domain/work";
-import { ApplicationFailure, uuid4 } from "@temporalio/workflow";
+import { ApplicationFailure, patched, uuid4 } from "@temporalio/workflow";
 import {
   CI_WAIT,
   dispatchEvents,
@@ -87,8 +87,16 @@ export async function ship(run: ItemRun, def: ValidWorkType, scope: StageScope):
     // Planned again at every pass: in one traversal the same head has the same operation key, a new head a new one.
     const request = stageRequest(run, scope);
     const { requestId } = request;
-    const plan = await run.during(orFailure(run.call.planShip(request)));
+    // Older histories ended on the first failed read, without scheduling a timer.
+    const handleReturns = patched("returned-change-refusals");
+    const plan = handleReturns
+      ? await patiently(run, () => run.call.planShip(request))
+      : await run.during(orFailure(run.call.planShip(request)));
     if ("failure" in plan) {
+      if (handleReturns && plan.failure === HOST_UNREADABLE)
+        return leaveUnsent(run, scope, "plan_refused", escalated(HOST_UNREADABLE, requestId));
+      if (handleReturns && plan.detail === "non_fast_forward")
+        return leaveUnsent(run, scope, "plan_refused", escalated(plan.detail, requestId));
       return plan.failure === NOTHING_TO_SHIP
         ? leaveUnsent(run, scope, "nothing_to_ship", {
             result: "finding",
@@ -104,17 +112,22 @@ export async function ship(run: ItemRun, def: ValidWorkType, scope: StageScope):
     if (problem !== null) return leaveUnsent(run, scope, "plan_refused", escalated(problem, operationKey));
     move(run, "ship_planned");
 
-    const proposed: ProposalReceipt | Unread | null = await patiently(run, () => run.call.proposeEffect(proposal));
-    if (proposed === HOST_UNREADABLE)
-      return leaveUnsent(run, scope, "gate_unusable", escalated("host_unreadable", operationKey));
-    const allowed = proposed?.disposition === "allowed" || proposed?.disposition === "approval_pending";
+    const offer = await patiently(run, () => run.call.proposeEffect(proposal));
+    if ("failure" in offer) {
+      if (offer.failure === HOST_UNREADABLE)
+        return leaveUnsent(run, scope, "gate_unusable", escalated(HOST_UNREADABLE, operationKey));
+      const { detail } = offer;
+      const reason =
+        handleReturns &&
+        (detail === "non_fast_forward" || detail === "pr_representation_changed" || detail === "unknown_pr")
+          ? detail
+          : "proposal_not_allowed";
+      return leaveUnsent(run, scope, "gate_unusable", escalated(reason, operationKey));
+    }
+    const proposed = offer.answer;
+    const allowed = proposed.disposition === "allowed" || proposed.disposition === "approval_pending";
     if (!allowed || proposed.operationId === undefined) {
-      return leaveUnsent(
-        run,
-        scope,
-        "gate_unusable",
-        escalated("proposal_not_allowed", proposed?.proposalId ?? operationKey),
-      );
+      return leaveUnsent(run, scope, "gate_unusable", escalated("proposal_not_allowed", proposed.proposalId));
     }
 
     // The newest one, whatever commit it was of: through it an earlier no of the owner still counts.
@@ -346,25 +359,25 @@ async function settledDespiteRevocation(run: ItemRun, scope: StageScope): Promis
   }
 }
 
-type Unread = typeof HOST_UNREADABLE;
-
 /**
- * The call's answer, or null when it failed for good. A busy code host says nothing about the change, so the question
- * is put again every minute, as long as a step would wait for it.
+ * A busy code host says nothing about the change. Ask again every minute, as long as a step would wait for it.
  */
-async function patiently<T>(run: ItemRun, call: () => Promise<T>): Promise<T | Unread | null> {
+async function patiently<T>(run: ItemRun, call: () => Promise<T>) {
   for (const until = now() + CI_WAIT.maxMs; ; ) {
     const asked = await run.during(orFailure(call()));
-    if ("answer" in asked) return asked.answer;
-    if (asked.failure !== HOST_UNREADABLE) return null;
-    if (now() >= until) return HOST_UNREADABLE;
+    if ("answer" in asked || asked.failure !== HOST_UNREADABLE || now() >= until) return asked;
     await run.waitUntil(() => false, CI_WAIT.pollMs);
     await run.running();
   }
 }
 
-const assessGate = (run: ItemRun, scope: Scope, operationKey: Id, previousApprovalId: Id | undefined) =>
-  patiently(run, () =>
+async function assessGate(
+  run: ItemRun,
+  scope: Scope,
+  operationKey: Id,
+  previousApprovalId: Id | undefined,
+): Promise<GateVerdict | typeof HOST_UNREADABLE | null> {
+  const assessed = await patiently(run, () =>
     run.call.assessGate({
       gateKind: "ship",
       scope,
@@ -372,6 +385,9 @@ const assessGate = (run: ItemRun, scope: Scope, operationKey: Id, previousApprov
       ...(previousApprovalId === undefined ? {} : { previousApprovalId }),
     }),
   );
+  if ("answer" in assessed) return assessed.answer;
+  return assessed.failure === HOST_UNREADABLE ? HOST_UNREADABLE : null;
+}
 
 interface Authority {
   readonly operationId: Id;
@@ -491,7 +507,7 @@ async function dispatchAll(
           reason: reported(failed),
         });
       }
-      if (failed === ACCESS_WITHDRAWN || failed === POLICY_CHANGED) {
+      if (failed === ACCESS_WITHDRAWN || failed === POLICY_CHANGED || failed === "ci_dispatch_exhausted") {
         apply(stepId, { type: "final_check_denied" });
         return leave(run, "denial_stands", escalated(failed, approvalId));
       }
@@ -499,15 +515,14 @@ async function dispatchAll(
       const assessed = await assessGate(run, scope, operationKey, approvalId);
       const verdict = assessed === HOST_UNREADABLE ? null : assessed;
       const reason = verdict?.variant === "failed" ? verdict.reasonCode : null;
-      apply(stepId, { type: reason === "ci_failed" ? "final_check_condition_unmet" : "final_check_denied" });
-      if (verdict !== null && (reason === "ci_failed" || reason === "head_moved")) {
+      apply(stepId, { type: "final_check_denied" });
+      if (verdict?.variant === "failed" && reason === "head_moved") {
         const decision = gateDecision(verdict, proposal);
-        if (decision.next === "leave") {
-          return leave(run, reason === "ci_failed" ? "ci_failed" : "target_moved", decision.exit);
-        }
+        if (decision.next === "leave") return leave(run, "target_moved", decision.exit);
       }
-      // The assessment found nothing that explains it. A denial without a reason was the code host's.
-      const unexplained = verdict !== null && (reason === null || reason === "inputs_unbound");
+      // A check that failed since the refusal says nothing about why it was refused.
+      const unexplained =
+        verdict !== null && (reason === null || reason === "inputs_unbound" || reason === "ci_failed");
       const why = assessed === HOST_UNREADABLE ? "host_unreadable" : (reason ?? "gate_not_assessed");
       const known = failed === APPROVAL_OUTDATED && (verdict === null || unexplained) ? APPROVAL_OUTDATED : undefined;
       return leave(run, "denial_stands", escalated(known ?? (unexplained ? "merge_refused" : why), approvalId));

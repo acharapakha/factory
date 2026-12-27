@@ -48,10 +48,10 @@ const CONTROL: ActivityOptions = {
 const ADMISSION: ActivityOptions = { ...CONTROL, startToCloseTimeout: "30m", heartbeatTimeout: "1m" };
 /** The same work and then a merge. A code host that stays away for two hours ends it. */
 const JOIN: ActivityOptions = { ...ADMISSION, scheduleToCloseTimeout: "2h" };
-/** Allow time to read the failed check and one retry to recover a recorded answer. */
+/** Time for two whole attempts and the wait between them. The second one can recover an answer that got lost. */
 const RETURN_CI: ActivityOptions = {
   startToCloseTimeout: "90s",
-  scheduleToCloseTimeout: "3m",
+  scheduleToCloseTimeout: "5m",
   retry: { ...CONTROL.retry, maximumAttempts: 2 },
 };
 /**
@@ -89,12 +89,22 @@ export function failureOf(error: unknown): string | null {
 }
 
 /** The call's answer, or what ended it for good: a declared failure, or `unanswered`. */
-export async function orFailure<T>(call: Promise<T>): Promise<{ readonly answer: T } | { readonly failure: string }> {
+export async function orFailure<T>(
+  call: Promise<T>,
+): Promise<{ readonly answer: T } | { readonly failure: string; readonly detail?: unknown }> {
   try {
     return { answer: await call };
   } catch (error) {
     const failure = failureOf(error);
     if (failure === null) throw error;
+    if (
+      failure === "invalid_request" &&
+      error instanceof ActivityFailure &&
+      error.cause instanceof ApplicationFailure
+    ) {
+      const { details } = error.cause;
+      if (details?.length === 1) return { failure, detail: details[0] };
+    }
     return { failure };
   }
 }

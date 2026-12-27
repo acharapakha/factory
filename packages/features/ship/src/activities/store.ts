@@ -34,9 +34,12 @@ export interface ShipResolver {
   source(input: StageRequest, read: Reads): Promise<ShipSource | null>;
   /**
    * Reads what a join of the finished change with its target branch needs, and gives the work itself, which runs after
-   * the transaction. Null when there is no finished change.
+   * the transaction. Null when there is no finished change. An immediate refusal starts and stores no join.
    */
-  join(input: BaseJoinRequest, read: Reads): Promise<(() => Promise<JoinOutcome>) | null>;
+  join(
+    input: BaseJoinRequest,
+    read: Reads,
+  ): Promise<(() => Promise<JoinOutcome>) | Extract<BaseJoin, { variant: "refused" }> | null>;
   /** The gate's inputs besides the plan, the operation and the change summary. */
   facts(
     input: GateAssessmentInput,
@@ -154,6 +157,7 @@ export function shipStore(context: ProjectContext, resolver: ShipResolver): Ship
       );
       if ("body" in before) return joinedBefore(before.body, input);
       if (!before.work) refuse(activity, "change");
+      if (typeof before.work !== "function") return before.work;
       const outcome = await before.work();
       // Another try can have been faster. Its commit is the one that counts, and this one's copy is not used.
       const stored = await final(

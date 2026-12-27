@@ -6,7 +6,7 @@ import type { ProjectContext } from "../bindings.ts";
 import { type RefusalCode, StorageRefusal, TransactionError } from "../errors.ts";
 import * as sql from "../statements/approvals.ts";
 import * as effects from "../statements/effects.ts";
-import { type SentBack, save } from "../statements/ship.ts";
+import { type AutomaticReturnRecord, type SentBack, save } from "../statements/ship.ts";
 import { clock } from "../statements/step-up.ts";
 import { principalKey, type Tx } from "../transaction.ts";
 import { priorAnswer, recordActivityWith, rejectNul, repository } from "./activity.ts";
@@ -349,14 +349,16 @@ function bind(ctx: ProjectContext, policy: Policy, client?: C.ClientPrincipal) {
         );
         const closed = policy.approval(state, { type: "digest_changed" });
         if (!closed.ok) refuse(closed.error.rejected);
+        const assignmentId = artifact.provenance.sourceObjectId;
+        if (!assignmentId) refuse("invalid_request", "a finding without its assignment");
         const record = {
           ...proof,
           ...request,
           number,
           artifactId: recordId,
           digest: artifact.digest,
-          assignmentId: artifact.provenance.sourceObjectId,
-        };
+          assignmentId,
+        } satisfies AutomaticReturnRecord;
         if (!(await tx.query(save, project, "automatic_return", recordId, itemId, JSON.stringify(record)))[0])
           refuse("IDEMPOTENCY_CONFLICT");
         await saveApproval(tx, project, closed.value.state);

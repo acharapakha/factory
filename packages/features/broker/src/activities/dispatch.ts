@@ -20,6 +20,7 @@ import {
 } from "@acharapakha/factory-ports/code-host";
 import {
   APPROVAL_WITHDRAWN,
+  afterRefusal,
   awaitedChecks,
   CI_PENDING,
   check,
@@ -31,7 +32,6 @@ import {
   reservation,
   settleInvocation,
   targetChanged,
-  waitAfterRefusal,
 } from "./authority.ts";
 import { inspect, sourceProblem, unread } from "./facts.ts";
 import { refShows } from "./probe.ts";
@@ -96,10 +96,11 @@ function prepare(deps: BrokerDependencies, op: BrokerOperation, snapshot: Snapsh
       return () => deps.host.openPr({ ...pr, operationId: op.operationId });
     case "update_pr": {
       const prNumber = required(openPr, "missing_pr");
-      const previous = snapshot.live?.pr_state;
-      if (previous?.status !== "known") throw new Refusal("unknown_pr");
-      return () =>
-        deps.host.updatePr({ ...pr, prNumber, expectedPreviousRepresentationDigest: previous.pr.representationDigest });
+      const expectedPreviousRepresentationDigest = required(
+        op.source.expectedPreviousRepresentationDigest,
+        "unknown_pr",
+      );
+      return () => deps.host.updatePr({ ...pr, prNumber, expectedPreviousRepresentationDigest });
     }
     case "merge": {
       const prNumber = required(op.verifiedPrNumber, "missing_pr_proof");
@@ -309,36 +310,47 @@ async function readAgain(
   deps: BrokerDependencies,
   tx: BrokerTransaction,
   op: BrokerOperation,
-  stepId: string,
+  attempt: Attempt,
   error: CodeHostError,
-): Promise<{ awaited: string | null; failed?: string | undefined; moved?: boolean; landed?: boolean }> {
-  const nothing = { awaited: null };
-  if (error.kind !== "precondition_failed" || error.reason === undefined) return nothing;
-  if (!NOT_SENT.has(error.reason) && error.reason !== HOST_REFUSED_MERGE) return nothing;
+): Promise<{ awaited?: string; failed?: Snapshot; moved?: boolean; landed?: boolean }> {
+  const { stepId } = attempt.request;
+  if (error.kind !== "precondition_failed" || error.reason === undefined) return {};
+  if (!NOT_SENT.has(error.reason) && error.reason !== HOST_REFUSED_MERGE) return {};
+  attempt.refusal = { reason: error.reason };
   const planStep = required(
     op.proposal.steps.find((s) => s.stepId === stepId),
     "unknown_step",
   );
   const resolved = await resolveNow(tx, op);
   if (!resolved) return { awaited: HOST_UNREADABLE };
-  const { mirror } = resolved;
-  if (!mirror) return nothing;
+  const { mirror, ...source } = resolved;
+  if (sourceProblem(deps, resolved) || !isDeepStrictEqual(source, op.source)) return {};
   const prNumber = op.verifiedPrNumber ?? op.source.openPr;
-  const current = await inspect(deps, op.proposal, planStep, { ...op.source, mirror }, prNumber);
+  const current = await inspect(deps, op.proposal, planStep, resolved, prNumber);
+  attempt.refusal.snapshot = current;
   noteFailed(op, current);
   const planned = step(op, stepId);
   // The host refuses a merge that an earlier call did after all.
-  if (receipt(op, stepId).attempts > 1 && hasMerged(op, planned, current)) return { awaited: null, landed: true };
-  const awaited = waitAfterRefusal(op, planned, current, error.reason);
-  if (!targetChanged(op, planned, current)) return { awaited, failed: failedChecks(current) };
-  return { awaited, moved: current.live !== null && baseMoved(current.live, op.source.baseRevision) };
+  if (hasMerged(op, planned, current)) return receipt(op, stepId).attempts > 1 ? { landed: true } : {};
+  if (current.live && baseMoved(current.live, op.source.baseRevision)) return { moved: true };
+  return afterRefusal(op, planned, current, error.reason);
+}
+
+function release(op: BrokerOperation, attempt: Attempt, grant: BrokerApproval) {
+  settleInvocation(grant, attempt, false);
+  const local = attempt.refusal && NOT_SENT.has(attempt.refusal.reason);
+  const { stepId } = attempt.request;
+  move(op, stepId, { type: local ? "call_never_left" : "call_failed_definitely" });
+  if (receipt(op, stepId).tag !== "needs_owner" || step(op, stepId).action !== "merge") return null;
+  attempt.reason = "ci_dispatch_exhausted";
+  attempt.answer = { ...answer(attempt.request, "denied"), recoveryRef: attempt.reason };
+  return attempt.answer;
 }
 
 function rejectWrite(op: BrokerOperation, attempt: Attempt, grant: BrokerApproval, reason: string) {
-  const { stepId } = attempt.request;
+  const exhausted = release(op, attempt, grant);
+  if (exhausted) return exhausted;
   attempt.reason = reason;
-  settleInvocation(grant, attempt, false);
-  move(op, stepId, { type: "call_failed_definitely" });
   // Preserve the receipt proving non-mutation for the release. Stop retries at the operation level.
   if (op.plan.tag === "in_progress") {
     const stopped = operationTransition(op.plan, { type: "step_denied" });
@@ -435,21 +447,28 @@ export async function dispatch(deps: BrokerDependencies, request: StepDispatchRe
       if (reasonOf(result.error) === BASE_SHA_MOVED) return baseIsGone();
       if (result.error.kind === "precondition_failed" && result.error.checks)
         noteFailure(op, result.error.checks, new Date(deps.clock.now()).toISOString());
-      const { awaited, failed, moved, landed } = await readAgain(deps, tx, op, stepId, result.error);
+      const { awaited, failed, moved, landed } = await readAgain(deps, tx, op, attempt, result.error);
       if (moved) return baseIsGone();
       if (landed) return unclear("already_merged");
-      if (awaited === null) {
-        const recoveryRef = failed ?? (outdated(result.error) ? APPROVAL_OUTDATED : undefined);
-        return Object.assign(rejectWrite(op, attempt, grant, kind), recoveryRef === undefined ? {} : { recoveryRef });
+      if (grant.state.tag !== "approved" || grant.bindingDigest !== op.bindingDigest || !covers(op, grant, attempt))
+        return Object.assign(rejectWrite(op, attempt, grant, kind), { recoveryRef: APPROVAL_OUTDATED });
+      if (!awaited && !failed) {
+        const denied = rejectWrite(op, attempt, grant, kind);
+        if (outdated(result.error)) denied.recoveryRef = APPROVAL_OUTDATED;
+        return denied;
       }
-      settleInvocation(grant, attempt, false);
-      const reason = reasonOf(result.error);
-      const sent = reason === undefined || !NOT_SENT.has(reason);
-      move(op, stepId, { type: sent ? "call_failed_definitely" : "call_never_left" });
-      if (receipt(op, stepId).tag === "proposed") return wait(attempt, awaited);
-      // Past the limit of attempts the step is with the owner.
-      attempt.reason = kind;
-      attempt.answer = { ...answer(request, "denied"), ...(failed !== undefined && { recoveryRef: failed }) };
+      const exhausted = release(op, attempt, grant);
+      if (exhausted) return exhausted;
+      if (awaited) return wait(attempt, awaited);
+      // The released use is free again. Recheck authority on the red snapshot without replacing the allowed check.
+      const current = required(failed, "missing_failure");
+      const access = await tx.access(request, current.decision);
+      const recheck: Attempt = { request };
+      const reason = required(check(op, recheck, grant, access, current), "missing_denial");
+      if (recheck.check) required(attempt.refusal, "missing_refusal").check = recheck.check;
+      attempt.reason = reason;
+      const failure = reason === "final_check_condition_unmet" ? failedChecks(current) : undefined;
+      attempt.answer = { ...answer(request, "denied"), recoveryRef: failure ?? denialOf(reason) };
       return attempt.answer;
     }
     return succeed(op, attempt, grant);

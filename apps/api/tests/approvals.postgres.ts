@@ -1801,7 +1801,10 @@ test("an automatic return and an owner return use the same allowance and only th
   const recordId = `traversal-${first.id}`;
   await keepShipRecord(ctx, "automatic_return", recordId, async () => ({
     subjectId: first.itemId,
-    body: { approvalId: first.approvalId, number: 1, artifactRef: "failed-check-finding" },
+    body: {
+      ...{ approvalId: first.approvalId, itemId: first.itemId, assignmentId: "implement", number: 1 },
+      ...{ artifactId: "failed-check-finding", digest: digest("failed check") },
+    },
   }));
   const returns = (approvalId: string) => as("owner").getApprovalReturns(approvalId);
   assert.partialDeepStrictEqual(await returns(first.approvalId), { state: "sent_back", used: 1, limit: 2 });

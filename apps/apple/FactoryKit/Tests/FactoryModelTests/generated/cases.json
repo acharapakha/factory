@@ -2798,6 +2798,10 @@
    "text": "The time for the checks and the merge was over. Nothing was merged. (ci_wait_exhausted)"
   },
   {
+   "code": "ci_dispatch_exhausted",
+   "text": "The factory used its last merge attempt. Nothing was merged. Check the pull request and the repository's merge rules. (ci_dispatch_exhausted)"
+  },
+  {
    "code": "ci_never_started",
    "text": "No check ever appeared for this commit. Nothing was merged. Does the repository run CI? (ci_never_started)"
   },
@@ -2836,6 +2840,10 @@
   {
    "code": "base_moved",
    "text": "The target branch has moved since the work began, so the change no longer fits it. Nothing was merged. Start the ticket again. (base_moved)"
+  },
+  {
+   "code": "base_moved_after_push",
+   "text": "The target branch moved after the first push. The factory left the pull request unchanged. Review it before starting the ticket again. (base_moved_after_push)"
   },
   {
    "code": "base_clash",
@@ -2912,6 +2920,18 @@
   {
    "code": "ship_not_planned",
    "text": "The change could not be planned for shipping. (ship_not_planned)"
+  },
+  {
+   "code": "non_fast_forward",
+   "text": "The correction would replace a commit the factory already pushed. Check the branch history and put the correction on top of the pushed commit. (non_fast_forward)"
+  },
+  {
+   "code": "pr_representation_changed",
+   "text": "The pull request changed or was closed after the factory pushed it. Review its status, commits and edits before starting the ticket again. (pr_representation_changed)"
+  },
+  {
+   "code": "unknown_pr",
+   "text": "The factory could not find the earlier pull request. Check that it still exists and that the factory can read it before starting the ticket again. (unknown_pr)"
   },
   {
    "code": "proposal_not_allowed",

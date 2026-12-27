@@ -27,6 +27,7 @@ import {
   type BrokerStore,
   brokerActivities,
   brokerStore,
+  readFailedMerge,
   readShipment,
 } from "@acharapakha/factory-features/broker/activities";
 import {
@@ -98,11 +99,17 @@ interface Tip {
  * A code host with one branch and one pull request. Opening the pull request works, but its answer gets lost.
  * With `lateMerge` so does the answer to the merge, which makes that commit.
  */
-function fakeHost(branch: string, tip: Tip, lateMerge?: string) {
+function fakeHost(branch: string, tip: Tip, lateMerge?: string, pushed?: string) {
   const mergeCommitSha = lateMerge ?? merged;
   const sent: string[] = [];
-  let ref: string | null = null;
-  let pr: Parameters<BrokerDependencies["host"]["openPr"]>[0] | null = null;
+  let ref: string | null = pushed ?? null;
+  type Text = Pick<
+    Parameters<BrokerDependencies["host"]["openPr"]>[0],
+    "title" | "body" | "expectedRepresentationDigest"
+  >;
+  let pr: Text | null = pushed
+    ? { title: "Original", body: "", expectedRepresentationDigest: digest("original") }
+    : null;
   let landed: ReturnType<typeof digest> | null = null;
   let isMerged = false;
   const checks = { failed: false, at };
@@ -176,7 +183,7 @@ function fakeHost(branch: string, tip: Tip, lateMerge?: string) {
                   merged: isMerged,
                   draft: false,
                   headRef: branch,
-                  headSha: tip.head,
+                  headSha: ref ?? tip.head,
                   baseRef: "main",
                   baseSha: tip.base,
                   title: pr.title,
@@ -203,7 +210,13 @@ function fakeHost(branch: string, tip: Tip, lateMerge?: string) {
       pr = input;
       throw new Error("connection reset");
     },
-    updatePr: async () => assert.fail("no pull request was open"),
+    updatePr: async (input) => {
+      if (input.prNumber === 7 && input.expectedPreviousRepresentationDigest === pr?.expectedRepresentationDigest) {
+        sent.push("update");
+        pr = input;
+      }
+      throw new Error("connection reset");
+    },
     mergePr: async ({ expectedPrRepresentationDigest: representationDigest }) => {
       sent.push("merge");
       isMerged = true;
@@ -240,7 +253,7 @@ function fakeHost(branch: string, tip: Tip, lateMerge?: string) {
             result: {
               variant: "present_matching",
               targetId: "org/repo#7",
-              evidence: { probe: "pr_exists_matching", ...evidence() },
+              evidence: { probe: pushed ? "pr_matches_digest" : "pr_exists_matching", ...evidence() },
             },
           },
     probeMerge: async () =>
@@ -314,6 +327,8 @@ async function asOperator(text: string, values: readonly unknown[]) {
 before(async () => {
   for (const table of ["items_projection", "change_summaries"])
     for (const itemId of [
+      "red",
+      "returned",
       "joined",
       "joined-late",
       "joined-back",
@@ -354,6 +369,7 @@ type Asked = Pick<Extract<Verdict, { variant: "owner_required" }>, "approvalScop
 /** What the gate and the broker are told of a change, and its commits. Without one the commits say it all. */
 interface Lookup {
   readonly tip: Tip;
+  readonly pushed?: string;
   look(): { source: ShipSource; input: Awaited<ReturnType<Parameters<typeof brokerStore>[1]["resolve"]>> };
 }
 
@@ -361,7 +377,7 @@ async function factory(t: TestContext, itemId: string, lateMerge?: string, looku
   const branch = `factory/${itemId}`;
   const tip: Tip = lookup ? { ...lookup.tip } : { head, base };
   /** What a join of the change makes, and how often one was made. */
-  const joins = { made: 0, outcome: (): JoinOutcome | Promise<JoinOutcome> => ({ variant: "unmoved" }) };
+  const joins = { made: 0, refusal: "", outcome: (): JoinOutcome | Promise<JoinOutcome> => ({ variant: "unmoved" }) };
   const password = process.env.FACTORY_APP_PASSWORD;
   assert.ok(password);
   const ready = { open: true };
@@ -387,16 +403,19 @@ async function factory(t: TestContext, itemId: string, lateMerge?: string, looku
     { scope: { projectId: service.projectId }, applyPoint: "next_session" },
     resolveTestSettings,
   );
-  const { host, sent, land, landPush, checks } = fakeHost(branch, tip, lateMerge);
+  const { host, sent, land, landPush, checks } = fakeHost(branch, tip, lateMerge, lookup?.pushed);
   // Runs after a commit of the broker, where a crash or another writer can come in between.
   // `body` stands in for an operation record that no longer decodes.
   // `waited` moves the clock of the broker on.
   const after: { commit?: () => Promise<unknown>; body?: object; waited: number } = { waited: 0 };
   const gateStore = shipStore(service, {
     source: async () => lookup?.look().source ?? shipSource(branch, tip),
-    join: async () => async () => {
-      joins.made += 1;
-      return joins.outcome();
+    join: async () => {
+      if (joins.refusal) return { variant: "refused", reason: joins.refusal };
+      return async () => {
+        joins.made += 1;
+        return joins.outcome();
+      };
     },
     async facts(_input, source, read) {
       const settings = await read.settingsSnapshot(machineId);
@@ -575,7 +594,7 @@ async function factory(t: TestContext, itemId: string, lateMerge?: string, looku
       gate,
       gateStore,
     },
-    ...{ joins, tip, checks },
+    ...{ host, joins, tip, checks },
     ...{ mergeStepId, operation, operationId, probe, proposal, ready, request, sent, service, verdict },
   };
 }
@@ -740,6 +759,51 @@ async function settle(f: Awaited<ReturnType<typeof factory>>, stepId: string) {
   });
   assert.equal(settled.receiptState, "verified");
 }
+
+// Storage releases the use against the original allowed check, even though a later read ends the operation.
+test("a late failed check and the released merge use are stored together", async (t) => {
+  const f = await factory(t, "red");
+  await shipToMerge(f);
+  const { liveFacts } = f.host;
+  let red = true;
+  f.host.liveFacts = async (target) => {
+    const read = await liveFacts(target);
+    if (!read.ok || !red) return read;
+    const checks = {
+      headSha: head,
+      overall: "failed",
+      entries: [{ name: "test", kind: "check_run", status: "completed", conclusion: "failure", checkRunId: 42 }],
+    } as const;
+    return {
+      ok: true,
+      value: { ...read.value, checkedAtMs: at + f.after.waited, checks_on_head: { status: "known", checks } },
+    };
+  };
+  assert.equal((await f.dispatch("merge")).receiptState, "proposed");
+  red = false;
+  f.after.waited = 31 * 60_000;
+  f.host.mergePr = async () => {
+    red = true;
+    return {
+      ok: false,
+      error: { kind: "precondition_failed", reason: "host_refused_merge", expected: "green", actual: "failed" },
+    };
+  };
+  const denied = await f.dispatch("merge");
+  assert.equal(denied.receiptState, "denied");
+  assert.ok(denied.authStateRef);
+  const key = {
+    ...f.request,
+    operationId: f.operationId,
+    approvalId: f.approvalId,
+    dispatchAttemptId: denied.authStateRef,
+  };
+  await f.brokerStore.transaction(f.operationId, async (tx) => {
+    const grant = await tx.lockApproval(f.approvalId);
+    assert.deepEqual(grant?.rows.map((row) => row.state).sort(), ["consumed", "consumed", "released"]);
+    assert.equal(readFailedMerge(tx.operation, key)?.checks.entries[0]?.checkRunId, 42);
+  });
+});
 
 // Why: the workflow stores the end of its wait with the item, and only the broker can hold a late ask to it.
 test("a merge is not sent after the end that is stored with its item", async (t) => {
@@ -1087,7 +1151,7 @@ const LOOKUP = `
         repository: "repo", baseRevision: finished.base, record: { sourceObject: { sourceObjectId: "id" } },
         ticket: { identifier: "EX-1", objective: { labels: { uSources: [] } } },
       }),
-      traversalRuns: async () => [{ runId: "run", phase: "completed", headRevision: finished.head }],
+      traversalRuns: async () => [{ runId: "run", assignmentId: "writer", phase: "completed", headRevision: finished.head }],
       runResult: async () => "finished",
     };
     return { source: await resolver.source(at, read), input: await resolver.resolve({ scope: at }, read) };
@@ -1128,20 +1192,18 @@ function repositories(t: TestContext) {
   git("switch", "-q", "change");
   git("merge", "-q", "--no-edit", "main");
   const joined = git("rev-parse", "HEAD");
+  git("switch", "-qc", "correction", finished);
+  const corrected = commit("correction");
   const mirror = "joined.copy";
   for (const copy of [join("host", "finished.git"), join("joined", mirror)]) {
     const path = join(root, projectId, copy);
     mkdirSync(join(path, ".."), { recursive: true });
     cpSync(join(work, ".git"), path, { recursive: true });
   }
-  return { root, mirror, finished: { head: finished, base: began }, joined: { head: joined, base: moved } };
+  return { root, mirror, corrected, finished: { head: finished, base: began }, joined: { head: joined, base: moved } };
 }
 
-// Why: a worker that stopped looking for the stored join would plan the agent's own commit again, and an approval that the
-// owner gave for it would send it. The host here still takes that commit, so only the lookup can stop it.
-test("after a join only the joined commit ships, and an approval of the commit before it sends nothing", async (t) => {
-  const itemId = "joined-late";
-  const { root, mirror, finished, joined } = repositories(t);
+async function lookup(itemId: string, root: string, finished: Tip): Promise<Lookup> {
   await summaryOn(itemId, finished);
   await asOperator("update public.items_projection set route=$2 where item_id=$1", [
     itemId,
@@ -1151,7 +1213,7 @@ test("after a join only the joined commit ships, and an approval of the commit b
     ]),
   ]);
   const given = { port: Number(process.env.POSTGRES_PORT), projectId, itemId, service: control };
-  const f = await factory(t, itemId, undefined, {
+  return {
     tip: finished,
     look: () =>
       JSON.parse(
@@ -1165,7 +1227,62 @@ test("after a join only the joined commit ships, and an approval of the commit b
           encoding: "utf8",
         }),
       ),
+  };
+}
+
+// The push survives an intervening owner return. A lost update must settle against that same numbered pull request.
+test("a fresh approval updates the returned pull request under its proved lease and text", async (t) => {
+  const itemId = "returned";
+  const { root, finished, corrected } = repositories(t);
+  const proof = {
+    projectId,
+    itemId,
+    traversalId: "red",
+    assignmentId: "writer",
+    number: 1,
+    approvalId: "first",
+    repo: { owner: repo.owner, name: repo.name },
+    branch: "factory/returned",
+    baseBranch: "main",
+    baseRevision: finished.base,
+    headRevision: finished.head,
+    prNumber: 7,
+    representationDigest: digest("original"),
+  };
+  await asOperator(
+    `insert into public.ship_records values ($1,'automatic_return',$2,$3,$4), ($1,'sent_back','owner-return',$3,$5)`,
+    [
+      projectId,
+      digest(["automatic_return", itemId, "red"]),
+      itemId,
+      proof,
+      { approvalId: "second", number: 2, citationRef: "note" },
+    ],
+  );
+  const change = await lookup(itemId, root, { head: corrected, base: finished.base });
+  const f = await factory(t, itemId, undefined, { ...change, pushed: finished.head });
+  const [push, pr] = f.verdict.approvalScope.steps;
+  assert.equal(push?.targetRef.revision, finished.head);
+  assert.equal(pr?.action, "update_pr");
+  assert.equal(pr.targetRef.object, "org/repo#7");
+  assert.equal(pr.artifactRevision, corrected);
+  // The worker can refuse before Git starts. The refusal must leave no join record for a later pass.
+  f.joins.refusal = "base_moved_after_push";
+  assert.deepEqual(await f.gate["gate.joinBase.v1"]({ ...f.request, requestId: "after-push", number: 1 }), {
+    variant: "refused",
+    reason: f.joins.refusal,
   });
+  assert.deepEqual(await readTogether(f.service, (read) => read.shipRecords("joined", itemId)), []);
+  await shipToMerge(f);
+  assert.deepEqual(f.sent, ["push", "update"]);
+});
+
+// Why: a worker that stopped looking for the stored join would plan the agent's own commit again, and an approval that the
+// owner gave for it would send it. The host here still takes that commit, so only the lookup can stop it.
+test("after a join only the joined commit ships, and an approval of the commit before it sends nothing", async (t) => {
+  const itemId = "joined-late";
+  const { root, mirror, finished, joined } = repositories(t);
+  const f = await factory(t, itemId, undefined, await lookup(itemId, root, finished));
   await f.approve();
 
   const summary = await readTogether(f.service, (read) => read.changeSummary(itemId, finished.head));

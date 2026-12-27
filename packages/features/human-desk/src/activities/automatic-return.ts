@@ -1,10 +1,9 @@
 import {
   type AssignmentId,
+  type AutomaticReturnRequest,
   type Digest,
   type Provenance,
-  type StageRequest,
-  validateId,
-  validateStageRequest,
+  validateAutomaticReturnRequest,
 } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import { MAX_RETURNS } from "@acharapakha/factory-domain/policy";
@@ -16,12 +15,6 @@ import {
   StorageRefusal,
 } from "@acharapakha/factory-platform-db";
 import { approvalPolicy } from "../approval-record.ts";
-
-export type AutomaticReturnRequest = StageRequest & {
-  approvalId: string;
-  operationId: string;
-  dispatchAttemptId: string;
-};
 
 type Execution = {
   workflowId: number;
@@ -61,15 +54,9 @@ type Verify = (
 } | null>;
 
 function identity(ctx: ProjectContext, request: AutomaticReturnRequest) {
-  const { approvalId, operationId, dispatchAttemptId, ...stage } = request;
-  if (
-    !validateStageRequest(stage) ||
-    stage.projectId !== ctx.projectId ||
-    stage.acceptedRevisionRef !== undefined ||
-    ![approvalId, operationId, dispatchAttemptId].every(validateId)
-  )
+  if (!validateAutomaticReturnRequest(request) || request.projectId !== ctx.projectId)
     throw new StorageRefusal("invalid_request", "automatic return");
-  const ref = digest(["automatic_return", stage.itemId, stage.traversalId]);
+  const ref = digest(["automatic_return", request.itemId, request.traversalId]);
   const activity = {
     workflowId: `automatic-return/${ref}`,
     effectSeq: 0,
