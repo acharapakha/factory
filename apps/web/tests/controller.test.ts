@@ -60,12 +60,32 @@ test("controller handles sign-in, wrong codes, and discards a late read after si
   await flush();
   await clock.tick(10_000);
   for (const snapshot of snapshots) {
-    assert.deepEqual(snapshot.connection, { state: "signed_out" });
+    assert.deepEqual(snapshot.connection, { state: "signed_out", ended: true });
     assert.equal(snapshot.queue.queue, undefined);
   }
 
   controller.stop();
   assert.equal(clock.pendingCount, 0);
+});
+
+test("sign-out waits for confirmation and clears the project without losing the item address", async (t) => {
+  const source = scenarioSource({ initial: { board: sampleBoard() } });
+  const controller = createBoardController(source, fakeClock());
+  t.after(() => controller.stop());
+  controller.setItemId("item-1");
+  controller.start();
+  await flush();
+  const failure = t.mock.method(source, "endSession", async () => false);
+  assert.equal(await controller.signOut(), false);
+  assert.equal(controller.getSnapshot().connection.state, "shown");
+  failure.mock.restore();
+  assert.equal(await controller.signOut(), true);
+  assert.deepEqual(controller.getSnapshot().connection, { state: "signed_out", ended: true });
+  assert.equal(controller.getSnapshot().itemId, "item-1");
+  assert.deepEqual(await source.read({ kind: "board" }, new AbortController().signal), {
+    ok: false,
+    problem: "signed_out",
+  });
 });
 
 // A rejected detail read must invalidate the whole session, including another read already in flight.

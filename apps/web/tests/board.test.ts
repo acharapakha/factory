@@ -195,6 +195,27 @@ test("only the page itself, opened with a one-time code, gets the project's data
   assert.deepEqual(await closed, [0, null]);
   await board.start();
   assert.equal((await read(signedIn)).status, 200);
+
+  // Sign-out revokes one pair on the server, even if the caller ignores the cookie deletion.
+  const second = await enter(newCode());
+  const other = {
+    ...own,
+    Cookie: second.headers["set-cookie"]?.[0]?.split(";")[0] ?? "",
+    "X-Board-Key": JSON.parse(second.body).key,
+  };
+  const logout = (headers: Record<string, string> = {}) =>
+    send(port, "POST", "/logout", { ...login, ...signedIn, ...headers }, "{}");
+  assert.equal((await send(port, "GET", "/logout", { ...login, ...signedIn })).status, 405);
+  assert.equal((await logout({ Origin: "http://factory.localhost:1" })).status, 403);
+  assert.equal((await logout({ "Sec-Fetch-Site": "same-site" })).status, 403);
+  assert.equal((await logout({ "Content-Type": "text/plain" })).status, 403);
+  assert.equal((await logout({ "X-Board-Key": other["X-Board-Key"] })).status, 401);
+  assert.equal((await read(signedIn)).status, 200);
+  const left = await logout();
+  assert.equal(left.status, 200);
+  assert.match(String(left.headers["set-cookie"]), new RegExp(`^board-${port}=; .*Path=/; Max-Age=0$`));
+  assert.equal((await read(signedIn)).status, 401);
+  assert.equal((await read(other)).status, 200);
 });
 
 // Why: a slow factory would get slower with every open tab, if each of them started a question of its own.
@@ -254,8 +275,8 @@ const answered = (page: Page): Promise<Answered> =>
   });
 
 /** The board in the installed browser, signed in: a download of one would cost more than all the rest. */
-async function opened(t: TestContext) {
-  const board = await setup(t);
+async function opened(t: TestContext, withQueue = false) {
+  const board = await setup(t, withQueue);
   await board.start();
   const browser: Browser = await chromium.launch({ channel: "chrome" });
   t.after(() => browser.close());
@@ -270,6 +291,102 @@ async function opened(t: TestContext) {
   };
   return { board, browser, context, page, clean };
 }
+
+async function checkBackwardFocus(page: Page, label: string) {
+  const stops = page.locator("main a:visible, main button:enabled:visible, main summary:visible");
+  await stops.last().focus();
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+  for (let i = await stops.count(); i > 1; i--) {
+    await page.keyboard.press("Shift+Tab");
+    const gap = await page.locator("main :focus").evaluate((el) => {
+      const banner = document.querySelector(".old");
+      if (!banner) throw new Error("Missing notice");
+      const style = getComputedStyle(el);
+      return (
+        el.getBoundingClientRect().top -
+        banner.getBoundingClientRect().bottom -
+        parseFloat(style.outlineOffset) -
+        parseFloat(style.outlineWidth)
+      );
+    });
+    assert.ok(gap >= 0, `${label}, stop ${i}, gap ${gap}`);
+  }
+}
+
+async function checkDecisionText(page: Page, label: string) {
+  const body = await page.locator("body").evaluate((el) => getComputedStyle(el).fontSize);
+  const sizes = await page.evaluate(() => {
+    const style = (selector: string) => {
+      const el = document.querySelector(selector);
+      if (!el) throw new Error(selector);
+      return getComputedStyle(el);
+    };
+    return {
+      prose: style(".lines.prose").fontSize,
+      diff: style(".lines:not(.prose) [data-file]").fontSize,
+      paragraph: parseFloat(style("main p:not(.since)").maxWidth),
+      warnings: parseFloat(style(".points").maxWidth),
+      lists: [style(".points li").listStyleType, style(".subjects li").listStyleType],
+      title: style("h1").fontSize,
+      key: style("h1 code").fontSize,
+    };
+  });
+  assert.equal(sizes.prose, body, label);
+  assert.ok(parseFloat(sizes.diff) < parseFloat(body), label);
+  assert.equal(sizes.key, sizes.title, label);
+  // About 70 ordinary letters at half an em each.
+  assert.ok(sizes.paragraph <= 35 * parseFloat(body), label);
+  assert.equal(sizes.warnings, sizes.paragraph, label);
+  assert.deepEqual(sizes.lists, ["disc", "disc"], label);
+}
+
+// The notice wraps differently with the window width and the reason the board stopped answering.
+test("the stale notice leaves keyboard focus and file destinations in view", async (t) => {
+  const { board, page } = await opened(t, true);
+  await page.goto(board.address);
+  await page.getByLabel("One-time code").fill(board.newCode());
+  await page.keyboard.press("Enter");
+  await page.getByRole("button", { name: "Ask Linear now" }).waitFor();
+  await page.route("**/data/board", (route) => route.abort());
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  const notice = page.getByText(/^The board doesn't answer/);
+  await notice.waitFor();
+
+  for (const item of [false, true]) {
+    if (item) {
+      await page.getByRole("link", { name: "EX-2 Drop the old audit columns" }).click();
+      await page.getByText(/^End of the change: /).waitFor();
+    }
+    for (const theme of ["Solarized Dark", "Paper"]) {
+      await page.getByRole("radio", { name: theme }).click();
+      for (const width of [400, 1440]) {
+        await page.setViewportSize({ width, height: 800 });
+        const label = `${theme} ${width} ${item ? "item" : "board"}`;
+        const body = await page.locator("body").evaluate((el) => getComputedStyle(el).fontSize);
+        assert.equal(await notice.evaluate((el) => getComputedStyle(el).fontSize), body, label);
+        for (const radio of await page.getByRole("radio").all())
+          assert.ok(
+            (await radio.evaluate((el) => el.getBoundingClientRect().height)) >= tokens.sizePx.controlMin,
+            label,
+          );
+
+        await checkBackwardFocus(page, label);
+        if (item) {
+          await page.locator(".files a").first().press("Enter");
+          const target = await page.locator(":target").evaluate((el) => el.getBoundingClientRect().top);
+          const bottom = await page.locator(".old").evaluate((el) => el.getBoundingClientRect().bottom);
+          assert.ok(target >= bottom && target < 800, `${label}, file at ${target}, notice ends at ${bottom}`);
+        } else {
+          const mark = await page
+            .locator("summary")
+            .first()
+            .evaluate((el) => getComputedStyle(el, "::before").fontSize);
+          assert.ok(parseFloat(mark) > parseFloat(body), label);
+        }
+      }
+    }
+  }
+});
 
 // Why: the server may have restarted with new page assets.
 test("Load the page again requests a new document", async (t) => {
@@ -303,8 +420,31 @@ test("a 401 from the board, usage, approval or queue returns the page to sign-in
       else location.hash = path === "/data/queue" ? "#/" : "#/items/item-2";
     }, path);
     await page.getByLabel("One-time code").waitFor({ timeout: 3_000 });
+    assert.ok(await page.getByText("Your session has ended.").isVisible());
     assert.equal(await page.getByText("proj-1", { exact: true }).count(), 0);
     assert.equal(await page.title(), "Factory board");
+  }
+});
+
+test("the header signs out from the board and an item, keeping the address", async (t) => {
+  const { board, page, context } = await opened(t);
+  await page.goto(board.address);
+  const code = page.getByLabel("One-time code");
+  await code.waitFor();
+  assert.equal(await page.getByText("Your session has ended.").count(), 0);
+  for (const hash of ["", "#/items/item-2"]) {
+    await page.goto(`${board.address}/${hash}`);
+    await code.fill(board.newCode());
+    await page.keyboard.press("Enter");
+    await page.getByText("proj-1", { exact: true }).waitFor();
+    const leave = page.locator("header").getByRole("button", { name: "Sign out" });
+    assert.ok(await leave.isVisible());
+    await leave.click();
+    await code.waitFor();
+    assert.equal(page.url(), `${board.address}/${hash}`);
+    assert.equal(await page.getByText("proj-1", { exact: true }).count(), 0);
+    assert.equal(await page.evaluate(() => localStorage.getItem("board-key")), null);
+    assert.equal((await context.cookies()).length, 0);
   }
 });
 
@@ -433,8 +573,9 @@ test("an item shows the exact change its approval is about, and no command once 
   await page.goto(board.address);
   await page.getByLabel("One-time code").fill(board.newCode());
   await page.keyboard.press("Enter");
-  // By keyboard alone, past the theme switch to the first card and into it.
+  // By keyboard alone, past the theme switch and sign-out to the first card and into it.
   await page.getByRole("link", { name: "EX-2 Drop the old audit columns" }).waitFor();
+  await page.keyboard.press("Tab");
   await page.keyboard.press("Tab");
   await page.keyboard.press("Tab");
   await page.keyboard.press("Enter");
@@ -1051,9 +1192,11 @@ test("the theme switch changes between Solarized dark and Paper, survives a relo
   await page.setViewportSize({ width: 1280, height: 900 });
   await page.getByRole("link", { name: "EX-2 Drop the old audit columns" }).click();
   await page.getByText(/^End of the change: /).waitFor();
+  await checkDecisionText(page, "item solarized-dark 1280");
   await checkA11yAndContrast("item solarized-dark 1280");
   await page.setViewportSize({ width: 400, height: 800 });
   assert.equal(await sidewaysScroll(page), 0);
+  await checkDecisionText(page, "item solarized-dark 400");
   await checkA11yAndContrast("item solarized-dark 400");
 
   // Switch to Paper from the header on the item page, check both widths, then return to the board.
@@ -1067,9 +1210,11 @@ test("the theme switch changes between Solarized dark and Paper, survives a relo
     themeColor: "#ffffff",
     background: "rgb(255, 255, 255)",
   });
+  await checkDecisionText(page, "item paper 1280");
   await checkA11yAndContrast("item paper 1280");
   await page.setViewportSize({ width: 400, height: 800 });
   assert.equal(await sidewaysScroll(page), 0);
+  await checkDecisionText(page, "item paper 400");
   await checkA11yAndContrast("item paper 400");
 
   await page.setViewportSize({ width: 1280, height: 900 });

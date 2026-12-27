@@ -7,7 +7,7 @@ import { itemOf } from "./view.ts";
 
 export type Connection =
   | { readonly state: "loading" }
-  | { readonly state: "signed_out" }
+  | { readonly state: "signed_out"; readonly ended?: true }
   | { readonly state: "failed"; readonly problem: Problem }
   /** With a problem, the board is the last one that arrived. */
   | { readonly state: "shown"; readonly board: Board; readonly problem?: Problem };
@@ -56,6 +56,7 @@ export interface BoardController {
   start(): void;
   stop(): void;
   signIn(code: string): Promise<SignInResult>;
+  signOut(): Promise<boolean>;
   refreshQueue(): void;
   setItemId(itemId: string | undefined): void;
   setVisible(visible: boolean): void;
@@ -101,7 +102,7 @@ const EMPTY_QUEUE: QueueState = { failed: false, refreshing: false };
 export function createBoardController(source: FactorySource, clock: Clock = realClock): BoardController {
   let started = false;
   let visible = true;
-  let cancelSignIn: Cancel | undefined;
+  let cancelSession: Cancel | undefined;
 
   let connection: Connection = { state: "loading" };
   let now = clock.now();
@@ -228,8 +229,8 @@ export function createBoardController(source: FactorySource, clock: Clock = real
 
   // Drop both published data and pending work before another session or project can be shown.
   function clearData() {
-    cancelSignIn?.();
-    cancelSignIn = undefined;
+    cancelSession?.();
+    cancelSession = undefined;
     clearBoardPoll();
     connection = { state: "loading" };
     queueRefused = false;
@@ -237,8 +238,9 @@ export function createBoardController(source: FactorySource, clock: Clock = real
   }
 
   function reset(state: "loading" | "signed_out") {
+    const ended = state === "signed_out" && connection.state === "shown";
     clearData();
-    connection = { state };
+    connection = ended ? { state: "signed_out", ended: true } : { state };
     now = clock.now();
     notify();
   }
@@ -462,17 +464,28 @@ export function createBoardController(source: FactorySource, clock: Clock = real
       reset("loading");
     },
     async signIn(code) {
-      cancelSignIn?.();
+      cancelSession?.();
       const pending = request((signal) => source.signIn(code, signal), READ_WITHIN_MS);
-      cancelSignIn = pending.cancel;
+      cancelSession = pending.cancel;
       const result = await pending.result;
-      if (cancelSignIn !== pending.cancel) return OFFLINE;
-      cancelSignIn = undefined;
+      if (cancelSession !== pending.cancel) return OFFLINE;
+      cancelSession = undefined;
       if (result.ok) {
         reset("loading");
         pollBoard();
       }
       return result;
+    },
+    async signOut() {
+      if (connection.state !== "shown" || cancelSession) return false;
+      const pending = request((signal) => source.endSession(signal), READ_WITHIN_MS);
+      cancelSession = pending.cancel;
+      const result = await pending.result;
+      if (cancelSession !== pending.cancel) return false;
+      cancelSession = undefined;
+      if (result !== true) return false;
+      reset("signed_out");
+      return true;
     },
     refreshQueue() {
       if (started && queueActive) pollQueue(true);

@@ -127,6 +127,21 @@ test("a cancelled card says why, as far as a reason is stored", () => {
   }
 });
 
+test("only today's failures stand with tickets that need the owner, until local midnight", () => {
+  const board = sampleBoard({ approvals: [] });
+  const [row] = board.items;
+  assert.ok(row);
+  const at = new Date(2030, 0, 1, 23, 59, 59);
+  const status = { ...row.status, status: "failed" as const, lastTransitionAt: at.toISOString() };
+  const failed = { ...board, items: [{ ...row, status }] };
+  const today = viewOf(failed, at.getTime());
+  assert.equal(today.look[0]?.state, "failed");
+  assert.equal(today.ended.length, 0);
+  const tomorrow = viewOf(failed, at.getTime() + 1000);
+  assert.equal(tomorrow.look.length, 0);
+  assert.equal(tomorrow.ended[0]?.state, "failed");
+});
+
 test("a failed card says why, or that the reason is unknown", () => {
   assert.equal(endedCard("failed", "ci_failed")?.says, "CI failed. Nothing was merged. (ci_failed)");
   assert.equal(endedCard("failed")?.says, "The reason is unknown.");
