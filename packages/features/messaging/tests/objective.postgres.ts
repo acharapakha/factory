@@ -4,6 +4,7 @@ import { type TestContext, test } from "node:test";
 import {
   type Labels,
   type Message,
+  type RequestIdentity,
   type RunId,
   type TurnExecution,
   validateDigest,
@@ -27,6 +28,7 @@ import {
   recordReproduction,
   recordRunTransition,
   reserveTurn,
+  stageDelegation,
   submitDirection,
   submitIntake,
   writerTalk,
@@ -703,6 +705,7 @@ test("the host gets launch and turn content only when it matches its receipt", a
   assert.deepEqual(await s.readers.readLaunch(receipt), {
     receipt,
     content,
+    factoryTools: ["evidence_read", "get_work_context", "pipeline_read", "record_evidence"],
     profileId: "profile",
     // The host starts no other program than this one.
     adapterVersion: run.assembly.resolvedComponents.find(({ kind }) => kind === "adapter")?.version,
@@ -773,6 +776,7 @@ async function writing(t: TestContext) {
     }: Pick<TurnExecution, "logicalTurn" | "batchId" | "deliveryIds"> & Partial<Pick<TurnExecution, "fence">>,
     turnOutcome: "result" | "continue" = "result",
     result: Pick<Parameters<typeof commitTurn>[2], "review" | "research"> = {},
+    stagedRequests: RequestIdentity[] = [],
   ) {
     const checkpointId = `finish-${logicalTurn.logicalTurnSeq}`;
     const candidate = logicalTurn.logicalTurnSeq === 1 && turnOutcome === "result";
@@ -781,6 +785,7 @@ async function writing(t: TestContext) {
       fence,
       batchId,
       consumedDeliveryIds,
+      stagedRequestIds: stagedRequests,
       checkpointId,
       ...(candidate && { journalRef: journalId }),
     });
@@ -814,7 +819,7 @@ async function writing(t: TestContext) {
             journalDigest: digest(checkpointId),
             ...(candidate && { wipCommit: headRevision }),
             consumedDeliveryIds,
-            stagedRequests: [],
+            stagedRequests,
             failureObservations: [],
             stopReason: "end",
             turnOutcome,
@@ -1239,6 +1244,17 @@ test("only a presented batch reaches the host, in order, and a late delivery wai
   const next = await reserve();
   assert.deepEqual(await scan(next), ["later"]);
   assert.deepEqual((await show(next)).execution.deliveryIds, ["later"]);
+});
+
+test("unconsumed mail restarts the writer without publishing its selected delegation", async (t) => {
+  const { s, run, seed, input, show, finish } = await mailbox(t);
+  await seed(1, "unread");
+  const { execution } = await show();
+  const plan = { parts: [{ objective: "Check the change", paths: ["tests"] }] };
+  const staged = await stageDelegation(s.context, input, { plan, admissionRef: "admitted" }, testChannelRules);
+  const outcome = await finish({ ...execution, deliveryIds: [] }, "result", {}, [staged.requestIdentity]);
+  assert.equal(outcome.restart, true);
+  assert.equal(await readTogether(s.context, (read) => read.delegation(run.runId)), null);
 });
 
 // An abandoned turn cannot acknowledge its input. Only consumed IDs disappear after a checkpoint.

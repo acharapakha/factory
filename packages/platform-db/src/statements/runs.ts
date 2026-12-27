@@ -329,7 +329,12 @@ export interface StoredTurn {
   lineage: C.Fence[];
   sealed: C.Digest | null;
   reason: C.TurnAbandonEvent | null;
-  committed: { digest: C.Digest; disposition: C.TurnDisposition; outcome: C.CommittedTurn } | null;
+  committed: {
+    digest: C.Digest;
+    summaryDigest: C.Digest | null | undefined;
+    disposition: C.TurnDisposition;
+    outcome: C.CommittedTurn;
+  } | null;
 }
 function decodeTurn(r: Readonly<Record<string, unknown>>): StoredTurn {
   const { lineage, abandon_reason: reason, sealed, checkpoint } = r;
@@ -354,8 +359,12 @@ function decodeTurn(r: Readonly<Record<string, unknown>>): StoredTurn {
     "outcome" in checkpoint &&
     C.validateCommittedTurn(checkpoint.outcome) &&
     C.validateDigest(r.hash)
-  )
-    return { ...base, committed: { digest: r.hash, disposition: checkpoint.disposition, outcome: checkpoint.outcome } };
+  ) {
+    const summaryDigest = "summaryDigest" in checkpoint ? checkpoint.summaryDigest : undefined;
+    if (summaryDigest != null && !C.validateDigest(summaryDigest)) throw new Error("Invalid summary digest");
+    const { disposition, outcome } = checkpoint;
+    return { ...base, committed: { digest: r.hash, summaryDigest, disposition, outcome } };
+  }
   throw new Error("Invalid checkpoint");
 }
 const turn = `select *, 'sha256:'||encode(command_digest,'hex') as hash,'sha256:'||encode(sealed_digest,'hex') as sealed

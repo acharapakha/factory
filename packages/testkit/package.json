@@ -9,6 +9,7 @@
     ".": "./src/index.ts",
     "./isolation-manifest": "./src/isolation-manifest.ts",
     "./postgres": "./src/postgres.ts",
+    "./replay": "./src/replay.ts",
     "./temporal-log": "./src/temporal-log.ts"
   },
   "scripts": {

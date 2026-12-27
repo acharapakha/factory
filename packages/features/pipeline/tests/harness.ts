@@ -22,6 +22,7 @@ import {
 import { digest } from "@acharapakha/factory-contracts/digest";
 import type { AssignmentId, CommandId, ItemId, ProjectId } from "@acharapakha/factory-contracts/kernel";
 import type { ActivityName } from "@acharapakha/factory-contracts/temporal";
+import { forReplay } from "@acharapakha/factory-testkit/replay";
 import { temporalLog } from "@acharapakha/factory-testkit/temporal-log";
 import { TestWorkflowEnvironment } from "@temporalio/testing";
 import { bundleWorkflowCode, Worker, type WorkflowBundleWithSourceMap } from "@temporalio/worker";
@@ -383,11 +384,13 @@ function bundle(): Promise<WorkflowBundleWithSourceMap> {
 export class Lab {
   readonly env: TestWorkflowEnvironment;
   readonly #bundle: WorkflowBundleWithSourceMap;
+  readonly #replayed: ReturnType<typeof forReplay>;
   #count = 0;
 
   private constructor(env: TestWorkflowEnvironment, bundle: WorkflowBundleWithSourceMap) {
     this.env = env;
     this.#bundle = bundle;
+    this.#replayed = forReplay(bundle);
   }
 
   static async open(): Promise<Lab> {
@@ -447,7 +450,7 @@ export class Lab {
       });
       const item = new Item(this.env, itemId, calls, handle.signaledRunId, answers);
       await script(item);
-      await checkHistories(this.env.client.workflow, this.#bundle, handle.workflowId, handle.signaledRunId);
+      await checkHistories(this.env.client.workflow, this.#replayed, handle.workflowId, handle.signaledRunId);
     });
   }
 }

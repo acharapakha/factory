@@ -24,6 +24,7 @@
     "compat": "node scripts/cli.ts compat",
     "baseline": "node scripts/cli.ts baseline",
     "generate": "node scripts/cli.ts generate",
+    "client-package": "node scripts/client-package.ts",
     "test": "node --test --test-timeout=600000 --test-force-exit 'tests/**/*.test.ts' 'kernel/tests/**/*.test.ts'"
   },
   "dependencies": {
@@ -39,6 +40,7 @@
     "eventsource": "5.1.7",
     "json-schema-to-typescript": "16.0.0",
     "openapi-fetch": "0.17.0",
+    "rolldown": "1.6.0",
     "yaml": "2.9.1"
   }
 }

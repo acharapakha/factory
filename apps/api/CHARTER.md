@@ -7,6 +7,7 @@ imports:
   - connector-client-auth-file
   - connector-github
   - connector-linear-agent
+  - connector-runtime-agy
   - connector-runtime-claude
   - connector-runtime-codex
   - connector-secrets-file
@@ -198,6 +199,7 @@ node apps/api/src/main.ts project setup project.yaml
 | `FACTORY_ACCOUNT_FILE`                    | One Claude address or one `provider: address` line per provider. Setup refuses a match in files or history.        |
 | `FACTORY_CLAUDE_PROGRAM`                  | The installed Claude program. Setup asks for its version only.                                                     |
 | `FACTORY_CODEX_PROGRAM`                   | Absolute path required for a Codex profile. Setup asks for the version and bundled model list.                     |
+| `FACTORY_AGY_PROGRAM`                     | Absolute path required for an `agy` profile. Setup asks for the version only.                                      |
 | `FACTORY_SANDBOX_IMAGE`                   | `<name>@sha256:<digest>`.                                                                                          |
 | `FACTORY_LINEAR_PLUGIN`                   | The folder of the Claude plugin with Linear. Needed when the file names a `work-source` connector.                 |
 
@@ -217,7 +219,7 @@ A conflicting state, archive, missing ticket or team, or unclear mapping leaves 
 
 The launcher's `project find <request> <first file> <project ID>` runs only while checking a request. It needs the owner's own login, and the request must be of the same installation. Whoever may ask, such as a chat, can have made it. Only an active project can supply the settings. It looks up the repository and team, then writes `<key>.draft.yaml` and a JSON summary `<key>.found.json` with `ok: true` beside the request. A refusal writes `ok: false`, a code and possible team matches. Both exit successfully. The launcher checks the whole set of files before setup.
 
-`project check <file>` says whether the file is well formed and names a work type that can run. It needs no login, no database and no network. It checks the model and effort syntax of every profile with its connector. An optional `profiles` map adds named Claude or Codex profiles with `provider`, `model`, `effort` and `modelClass`. A choice in `settings` under `project.bindings.{role}` needs a nonempty `chain` for each active role.
+`project check <file>` says whether the file is well formed and names a work type that can run. It needs no login, no database and no network. It checks the model and effort syntax of every profile with its connector. An optional `profiles` map adds named Claude, Codex or Antigravity (`agy`) profiles with `provider`, `model`, `effort` and `modelClass`. A choice in `settings` under `project.bindings.{role}` needs a nonempty `chain` for each active role.
 
 Setup requires an account address for each provider. When no ticket is open, setup skips an unreadable profile only if no role uses it. The warning names the profile and how to check the program. Without choices, every stage with an agent uses the primary Claude profile. To choose separately for implementation and review, list each role’s profiles in preference order, with the appropriate model class. For example, with `ticket_with_review`, primary profile `main` and an additional Codex profile `second` of class `review`:
 

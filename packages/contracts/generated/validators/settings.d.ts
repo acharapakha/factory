@@ -1,4 +1,5 @@
 import type { ErrorObject } from "ajv";
+import type { DelegationSettings } from "../types/settings/DelegationSettings.ts";
 import type { EnrollmentCheck } from "../types/settings/EnrollmentCheck.ts";
 import type { EnrollmentControl } from "../types/settings/EnrollmentControl.ts";
 import type { InstanceSettingsChallenge } from "../types/settings/InstanceSettingsChallenge.ts";
@@ -26,6 +27,7 @@ interface Validator<T> {
   errors?: ErrorObject[] | null;
 }
 
+export declare const validateDelegationSettings: Validator<DelegationSettings>;
 export declare const validateEnrollmentCheck: Validator<EnrollmentCheck>;
 export declare const validateEnrollmentControl: Validator<EnrollmentControl>;
 export declare const validateInstanceSettingsChallenge: Validator<InstanceSettingsChallenge>;

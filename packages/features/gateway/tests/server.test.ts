@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  toolCatalogue,
+  validateLogicalTurn,
   validateProblem,
   validateProjectId,
   validateToolOutput,
@@ -50,6 +52,40 @@ test("the MCP client lists and calls every tool with validated, scanned results"
     if (name === "get_work_context") assert.deepEqual(reply.structuredContent, briefing);
   }
   assert.equal(scans.length, 8);
+});
+
+// Disclosure and dispatch both need the pin. A plan must be checked before even an identical retry reaches storage.
+test("delegate scans closed plans, returns a staged receipt and respects a live denial", async (t) => {
+  const hardDeny: string[] = [];
+  const current = run(["delegate"], hardDeny);
+  const logicalTurn = { projectId: current.assembly.projectId, assignmentId: "writer", logicalTurnSeq: 1 };
+  assert.ok(validateLogicalTurn(logicalTurn));
+  const requestIdentity = { logicalTurn, publicationSlot: 1 };
+  const receipt = { disposition: "staged", requestIdentity, next: "End your turn." } as const;
+  const delegate = t.mock.fn(async () => ok(receipt));
+  const client = await connect(t, { ...options(current), catalogue: toolCatalogue, handlers: { delegate } });
+  const { tools } = await client.listTools();
+  assert.deepEqual(
+    tools.map(({ name }) => name),
+    ["delegate"],
+  );
+  assert.match(tools[0]?.description ?? "", /separate run/);
+  const part = { objective: "Check the parser", paths: ["src"] };
+  const call = (extra = {}) => client.callTool({ name: "delegate", arguments: { parts: [{ ...part, ...extra }] } });
+  assert.deepEqual((await call()).structuredContent, receipt);
+  for (const [reply, code] of [
+    [await call({ tools: ["pipeline_ask"] }), "invalid_request"],
+    [await call({ objective: held }), "quarantined"],
+  ] as const) {
+    assert.ok(validateProblem(reply.structuredContent));
+    assert.equal(reply.structuredContent.code, code);
+  }
+  hardDeny.push("tool:delegate");
+  assert.deepEqual((await client.listTools()).tools, []);
+  const denied = await call();
+  assert.ok(validateProblem(denied.structuredContent));
+  assert.equal(denied.structuredContent.code, "access_denied");
+  assert.equal(delegate.mock.callCount(), 1);
 });
 
 // Why: discovery never grants permission to call after a live deny, or to invoke a tool from another assembly.

@@ -754,7 +754,8 @@ test("drain waits for its hold, freezes a just-added project, and abort releases
   writePrivate(readiness, JSON.stringify({ additions: { open: false, because: "restart_needed", busy: false } }));
   discovered = false;
   const waiting = update("drain");
-  const next = await newHold(at.home);
+  // The command takes its lock before it writes its hold, and the one of the earlier drain is still there.
+  const next = await newHold(at.home, since);
   await pause(350);
   assert.equal(discovered, false, "a record from before the hold must not allow enumeration");
   publish(next, false);
@@ -1688,6 +1689,18 @@ test("a missing board leaves the API and workers running without a board login o
   assert.doesNotMatch(text, /Starting board|Board: http/);
   assert.equal(calls.match(/login create/g)?.length, 1);
   assert.match(run("board").stderr, /No board is installed/);
+});
+
+// The board's address is missing then, so the owner has to read why.
+test("a start that gets no board login runs the rest and says that the board is off", async (t) => {
+  const { put, root, start } = recoveryHome(t);
+  const api = "apps/api/src/main.ts";
+  const usual = readFileSync(join(root, api), "utf8");
+  put(api, `if (process.argv.slice(3, 5).join(" ") === "create factory-board") process.exit(1);\n${usual}`);
+  const { text } = await start("up");
+  assert.match(text, /Starting API.*Starting worker.*Starting runner/s);
+  assert.match(text, /The factory could not make a board login, so the board is off\./);
+  assert.doesNotMatch(text, /Starting board|Board: http/);
 });
 
 test("an incompatible board is skipped even when the checkout has a board", async (t) => {

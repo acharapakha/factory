@@ -23,7 +23,7 @@ export function readProfiles(input: Record<string, unknown>, review = input.work
   for (const [id, raw] of Object.entries(extra)) {
     if (id === profileId) return fail("duplicate_profile", "profiles", id);
     if (review && id === reviewId) return fail("reserved_review_profile", "profiles", id);
-    if (mapping(raw) && raw.provider !== "claude" && raw.provider !== "codex")
+    if (mapping(raw) && !(["claude", "codex", "agy"] as unknown[]).includes(raw.provider))
       return fail("unsupported_profile_provider", "profiles", id);
     const patch: unknown = { [profilesKey]: { [id]: raw } };
     if (!validateSettingsPatchForUser(patch)) return fail("invalid_profile", "profiles", id);

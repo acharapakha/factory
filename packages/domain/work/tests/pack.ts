@@ -32,12 +32,17 @@ export function incident() {
   return flow("pack-core/work-types/secret-incident.yaml", "secret_incident");
 }
 
-function flow(path: string, typeId: string) {
+export function readPack(path: string) {
   const text = new TextDecoder("utf-8", { fatal: true }).decode(readFileSync(new URL(path, packs)));
   const doc = parseDocument(text, { stringKeys: true });
   assert.deepEqual([...doc.errors, ...doc.warnings], []);
   const entry: unknown = doc.toJS({ maxAliasCount: 0 });
   assert.ok(validateWorkTypePackEntry(entry), JSON.stringify(validateWorkTypePackEntry.errors));
+  return entry;
+}
+
+function flow(path: string, typeId: string) {
+  const entry = readPack(path);
   const { stageBindings } = entry;
   assert.deepEqual(checkRules(entry.definition), []);
   const result = validateWorkType(entry.definition);
