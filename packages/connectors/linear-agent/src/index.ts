@@ -13,7 +13,6 @@ import type {
 import { type AgentSettings, type Arguments, linearAgent, type linearAgentCalls } from "./agent.ts";
 import {
   category,
-  decodeFoundTeams,
   decodeMembers,
   decodeTeamSearch,
   decodeTeamStates,
@@ -160,28 +159,16 @@ export async function findLinearTeam(
       if (!teams.every(add)) return failed;
     }
     const wanted = query.toLowerCase();
-    // Of more teams than are read here, only an exact key still names one.
-    let byKey = false;
-    if (hasMore && ID.test(query)) {
-      const answer = await agent.read("RetrieveEntities", {
-        entities: [{ type: "Team", id: query }],
-        selectByType: { Team: TEAM_SEARCH_FIELDS },
-      });
-      const [team, ...others] = decodeFoundTeams(answer);
-      if (team) {
-        const seen = candidates.get(team.id);
-        const same = seen ? seen.key === team.key && seen.name === team.name : add(team);
-        if (others.length > 0 || team.key.toLowerCase() !== wanted || !same) return failed;
-        byKey = true;
-      }
-    }
-    const teams = [...candidates.values()];
+    // Whoever asked learns only of teams that hold their own words.
+    const teams = [...candidates.values()].filter(({ key, name }) =>
+      [key, name.normalize("NFC")].some((text) => text.toLowerCase().includes(wanted)),
+    );
     const isMatch = ({ key, name }: (typeof teams)[number]) =>
       key.toLowerCase() === wanted || name.normalize("NFC").toLowerCase() === wanted;
     const matches = teams.filter(isMatch);
     const [team] = matches;
-    if ((!hasMore || byKey) && team && matches.length === 1) return { ok: true, organization, team } as const;
-    // An unfinished search cannot rule out a second match, so it offers every team it saw.
+    if (!hasMore && team && matches.length === 1) return { ok: true, organization, team } as const;
+    // An unfinished search cannot rule out a second match, so it chooses none and offers what it saw.
     const offered = hasMore ? [...matches, ...teams.filter((team) => !isMatch(team))] : team ? matches : teams;
     return {
       ok: false,

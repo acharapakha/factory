@@ -117,7 +117,7 @@ If a command crashes, first confirm that no login command is running. Then remov
 
 ### Projects of the installation
 
-`RequestProject` asks for one more project and `ListInstanceProjects` shows the projects and the requests. Both take the owner in person or a chat of the owner, and in both cases the owner must own the installation (`_instance`). Everybody else gets `access_denied`. `src/bindings/instance-projects.ts` holds these rules.
+`RequestProject` asks for one more project and `ListInstanceProjects` shows the projects and the requests. Both take the owner in person or a chat of the owner, and in both cases the owner must own the installation (`_instance`). Everybody else gets `access_denied`. A refusal because of another project names it only to a login that can open that project. What the lookup found is shown to the owner, not to a chat: it includes the first project's profile and the protected paths that were left out. `src/bindings/instance-projects.ts` holds these rules.
 
 The API creates no project. It checks the request, scans it for secrets and stores it in the private folder `FACTORY_PROJECT_REQUESTS`, an absolute path. The launcher carries it out. The answer comes after the request is on disk.
 
@@ -210,6 +210,8 @@ The API checks each enabled, active, served project at startup and one minute af
 A connection failure, timeout, lost login or quota limit ends the pass and doubles the project delay up to 30 minutes. A failure confined to one ticket or team is logged and the pass continues. The API remembers failures in memory and doubles the delay for each affected ticket or team up to 30 minutes. Fresh work goes first, then retries in order of oldest failure. This lets other tickets through even when a refusal looks like a connection failure.
 
 A conflicting state, archive, missing ticket or team, or unclear mapping leaves the ticket for the owner. The API logs the item, desired status and reason on that transition. Correct the status in Linear. The factory leaves the ticket alone until the desired status changes, even after restart. Shutdown cancels reads, finishes a claim already in progress and waits for the write and read-back before closing storage. After a forced exit, verification resumes when the team is enabled. Until then an unsettled write blocks another try of that ticket.
+
+`project abandon <project ID>` is the launcher's, for an interrupted setup that can't be finished. It marks the project as failed at step `access`, so that it holds up no update or recovery. A project that isn't in provisioning stays as it is.
 
 The launcher's `project find <request> <first file> <project ID>` runs only while checking a request. It needs the owner's own login, and the request must be of the same installation. Whoever may ask, such as a chat, can have made it. Only an active project can supply the settings. It looks up the repository and team, then writes `<key>.draft.yaml` and a JSON summary `<key>.found.json` with `ok: true` beside the request. A refusal writes `ok: false`, a code and possible team matches. Both exit successfully. The launcher checks the whole set of files before setup.
 
