@@ -357,16 +357,16 @@ describe("how a write is confirmed", () => {
     const { fake, source, issue } = open();
     fake.tamper = ({ tool }) =>
       tool === "UpdateIssue" ? { reply: { code: null, stdout: "", stopped: "timeout" } } : {};
-    let failed = false;
+    let failed: string | undefined;
     const result = await source.syncIssueStatus(
       issue.id,
       async () => STARTED,
-      () => {
-        failed = true;
+      (error) => {
+        failed = error.kind;
       },
     );
     assert.equal(value(result)?.stateId, STARTED);
-    assert.ok(failed);
+    assert.equal(failed, "timeout");
   });
 
   test("a person's status edit during the write is returned even after a successful reply", async () => {
@@ -778,6 +778,43 @@ test("queued status calls yield to the owner and a ticket start", async () => {
   assert.equal(fake.admitted[0]?.tool, "ListIssues");
   assert.equal(fake.admitted[1]?.tool, "ListIssues");
   assert.match(JSON.stringify(fake.admitted[2]?.args), /comments/);
+});
+
+test("later owner calls cannot overtake a claimed write or its read-back", async () => {
+  const calls = linearAgentCalls();
+  const fake = new FakeLinear();
+  const issue = fake.addIssue({ teamId: TEAM, title: "Ticket" });
+  const seen: number[] = [];
+  const owners: Promise<unknown>[] = [];
+  const source = linearAgentWorkSource(
+    agentOptions(fake, {
+      calls: {
+        ...calls,
+        schedule(...args) {
+          const task = calls.schedule(...args);
+          owners.push(calls.schedule(Date.now, args[1], async () => seen.push(fake.admitted.length)));
+          return task;
+        },
+      },
+    }),
+  );
+  assert.equal(value(await source.syncIssueStatus(issue.id, async () => STARTED))?.stateId, STARTED);
+  await Promise.all(owners);
+  assert.deepEqual(seen, [0, 2, 3]);
+});
+
+test("a waiting status read yields for one queue refresh even if owner calls keep coming", async () => {
+  const calls = linearAgentCalls();
+  const signal = new AbortController().signal;
+  let reads = 0;
+  const waiting = calls.schedule(Date.now, signal, async () => reads, true);
+  for (let i = 0; i < 9; i++) {
+    await calls.schedule(Date.now, signal, async () => {
+      await nextTurn();
+      reads++;
+    });
+  }
+  assert.equal(await waiting, 6);
 });
 
 // A reader can be replaced while another reader still owns the queue.

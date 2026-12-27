@@ -5,6 +5,7 @@ import {
   type RenderedCreateIssueFields,
   type RenderedUpdateIssueFields,
   UUID_V4,
+  type WorkSourceError,
   type WorkSourceIssue,
 } from "@acharapakha/factory-ports/work-source";
 import type { Arguments, LinearAgent, WriteTool } from "./agent.ts";
@@ -12,6 +13,7 @@ import { decodeWrittenComment, decodeWrittenIssue } from "./answers.ts";
 import { Fault, invalid, notFound, unsupported } from "./fault.ts";
 import { canonical } from "./gate.ts";
 import { hasMarker, sameText } from "./markdown.ts";
+import { unavailable } from "./stream.ts";
 import { id, type TicketReader } from "./tickets.ts";
 
 type Wanted = Partial<Omit<RenderedCreateIssueFields, "kind" | "milestoneId">> & { milestoneId?: string | null };
@@ -208,7 +210,7 @@ export function ticketWriter(agent: LinearAgent, reader: TicketReader) {
     syncIssueStatus: (
       issueId: string,
       claim: (current: IssueStatus) => Promise<string | undefined>,
-      writeFailed?: () => void,
+      writeFailed?: (error: WorkSourceError) => void,
     ) =>
       inTurn([id(issueId, "issueId")], async () => {
         const before = await reader.readStatus(issueId);
@@ -216,7 +218,9 @@ export function ticketWriter(agent: LinearAgent, reader: TicketReader) {
         if (stateId === undefined) return;
         if (before.archived || before.stateId === stateId) return before;
         const args = { issue: { id: issueId }, state: { id: id(stateId, "stateId") } };
-        await agent.write("UpdateIssue", args, "claimed").catch(() => writeFailed?.());
+        await agent.write("UpdateIssue", args, "claimed").catch((error: unknown) => {
+          writeFailed?.(error instanceof Fault ? error.error : unavailable("the status write failed").error);
+        });
         return reader.readStatus(issueId, "claimed");
       }),
 

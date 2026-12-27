@@ -34,7 +34,9 @@ async function events(t: TestContext, mode: string, messages?: string[]) {
       .split("\n")
       .filter((line) => /Tracker status|Cannot check tracker/.test(line));
     assert.deepEqual(
-      lines.map((line) => line.replace(/^.* item /, "")),
+      lines.map((line) =>
+        line.replace(/^.* item /, "").replace(/^Cannot check tracker updates for \S+ team /, "team "),
+      ),
       messages ?? [],
     );
   }
@@ -110,7 +112,7 @@ test("verification with no possible send needs no team lookup", async (t) => {
     "read exhausted",
     "exhausted verifying 3 needs_owner write_not_applied",
     "read stopping",
-    "stopping sending 1 pending",
+    "stopping sending 3 pending",
     "scan",
     "scan",
     "disposed",
@@ -126,8 +128,39 @@ test("quota, login and connection failures end a pass and back off until success
   );
   assert.equal(calls.filter((s) => s === "states team").length, 9);
   assert.ok(calls.includes("uncertain sending 1 verifying"));
-  assert.ok(calls.includes("uncertain sending 1 confirmed"));
-  assert.ok(!calls.includes("read later"));
+  assert.ok(calls.includes("later sending 1 confirmed"));
+  assert.deepEqual(
+    calls.filter((s) => s.startsWith("read ")),
+    [
+      "read uncertain",
+      "read later",
+      "read uncertain",
+      "read later",
+      "read uncertain",
+      "read later",
+      "read edited",
+      "read uncertain",
+    ],
+  );
+});
+
+test("one broken team, ticket or write leaves the rest of the pass running and retries less often", async (t) => {
+  const attempts = [1, 3, 7, 15, 31, 61, 91];
+  const calls = await events(
+    t,
+    "isolated",
+    attempts.flatMap(() => ["team lost (malformed_payload).", "broken (malformed_payload).", "denied (forbidden)."]),
+  );
+  assert.ok(calls.includes("later sending 1 confirmed"));
+  for (const call of ["states lost", "read broken", "write denied working", "denied sending 1 verifying"]) {
+    let pass = 0;
+    const seen: number[] = [];
+    for (const event of calls) {
+      if (event === "scan") pass++;
+      if (event === call) seen.push(pass);
+    }
+    assert.deepEqual(seen, attempts, call);
+  }
 });
 
 for (const mode of ["team", "issue"]) {

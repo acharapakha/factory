@@ -2,7 +2,7 @@ import { setTimeout as pause } from "node:timers/promises";
 import { formats, type ProjectId, validateId, validateProjectId } from "@acharapakha/factory-contracts";
 import { observeTrackerUpdate, trackerUpdates } from "@acharapakha/factory-features/intake/api";
 import { isProjectActive, type ProjectContext, type TrackerUpdate } from "@acharapakha/factory-platform-db";
-import type { WorkflowStateInfo } from "@acharapakha/factory-ports/work-source";
+import type { WorkflowStateInfo, WorkSourceError } from "@acharapakha/factory-ports/work-source";
 import type { Repositories } from "./commands.ts";
 import { gateway, StartError } from "./database.ts";
 import { namesLinear, type TicketReader, type Tracker } from "./project-source.ts";
@@ -43,9 +43,15 @@ type Source = (context: ProjectContext) => Promise<{ reader: TicketReader; proje
 
 type Teams = Map<string, readonly WorkflowStateInfo[] | null>;
 
+type Failure = { key: string; kind: WorkSourceError["kind"] };
+type Retry = { at: number; minutes: number };
+
+const projectFailure = (kind: Failure["kind"]) =>
+  kind === "rate_limited" || kind === "unauthenticated" || kind === "timeout" || kind === "unavailable";
+
 async function deliver(
   context: ProjectContext,
-  update: TrackerUpdate,
+  update: Awaited<ReturnType<typeof trackerUpdates>>[number],
   reader: TicketReader,
   teams: Teams,
   current: () => Promise<boolean>,
@@ -62,6 +68,7 @@ async function deliver(
     );
   };
 
+  let failure: Failure | undefined;
   let states = teams.get(teamId);
   const workflow = async () => {
     if (states === undefined) {
@@ -69,7 +76,10 @@ async function deliver(
       if (result.ok) states = result.value;
       else if (result.error.kind === "not_found" && result.error.resource === "team" && result.error.id === teamId)
         states = null;
-      else throw new Error("Cannot read team states");
+      else {
+        failure = { key: `team ${teamId}`, kind: result.error.kind };
+        return;
+      }
       teams.set(teamId, states);
     }
     if (states === null) await observe(update, "team_not_found");
@@ -77,17 +87,16 @@ async function deliver(
   };
 
   // A read-back can confirm the stored target without planning another write.
-  if ((!update.targetStateId || states === null) && !(await workflow())) return;
+  if ((!update.targetStateId || states === null) && !(await workflow())) return failure;
   if (signal.aborted) return;
   const scope = { connectorInstanceId, authorized: true };
   let sent: TrackerUpdate | undefined;
-  let failed = false;
   const result = await syncIssueStatus(
     issueId,
     async (before) => {
       if (signal.aborted) return;
       if (
-        !update.verifyOnly &&
+        !update.skipWorkflow &&
         !before.archived &&
         before.teamId === teamId &&
         before.stateId === update.expectedStateId &&
@@ -100,8 +109,8 @@ async function deliver(
       sent = { ...update, state: "sending", targetStateId: claim.stateId, claims: update.claims + 1 };
       return claim.stateId;
     },
-    () => {
-      failed = true;
+    (error) => {
+      failure = { key: `item ${itemId}`, kind: error.kind };
     },
   );
   if (
@@ -111,14 +120,17 @@ async function deliver(
     result.error.id === issueId
   ) {
     await observe(sent ?? update, "not_found");
-    if (!failed) return;
-  } else if (sent) {
+    return failure;
+  }
+  if (sent) {
     // An unchanged state permits another claim only on the next poll, after another fresh read.
     const after = result.ok ? result.value : undefined;
     const unchanged = after && !after.archived && after.teamId === teamId && after.stateId === update.expectedStateId;
     await observe(sent, after && !unchanged ? { ...scope, ...after, ...(states && { states }) } : null);
   }
-  if (failed || !result.ok) throw new Error("Cannot sync ticket status");
+  if (!result.ok && (!failure || projectFailure(result.error.kind)))
+    return { key: `item ${itemId}`, kind: result.error.kind };
+  return failure;
 }
 
 /** One pass at a time per project, using the same account queue as intake and the board. */
@@ -129,7 +141,7 @@ export function trackerDelivery(env: NodeJS.ProcessEnv, db: Repositories, source
   const { signal } = controller;
   let active: Promise<void>[] = [];
 
-  async function scan({ projectId, connectorInstanceId, teamIds }: Permission) {
+  async function scan({ projectId, connectorInstanceId, teamIds }: Permission, retries: Map<string, Retry>) {
     const opened = await db.resolveScope(principal, projectId);
     if (!opened.ok || !(await isProjectActive(opened.value))) return;
     const context = opened.value;
@@ -144,18 +156,42 @@ export function trackerDelivery(env: NodeJS.ProcessEnv, db: Repositories, source
       teamIds.includes(source.teamId) &&
       setup.project.allowedTeamIds.includes(source.teamId);
     const teams: Teams = new Map();
-    for (const update of await trackerUpdates(context, enabled)) {
+    const updates = await trackerUpdates(context, enabled);
+    const pending = new Set(updates.flatMap((u) => [`item ${u.itemId}`, `team ${u.teamId}`]));
+    for (const key of retries.keys()) if (!pending.has(key)) retries.delete(key);
+
+    // A tool refusal can look like a lost connection. Even if the project waited long enough
+    // to retry it, let fresh work and older failures go first.
+    const lastFailure = (u: TrackerUpdate) =>
+      Math.max(retries.get(`item ${u.itemId}`)?.at ?? 0, retries.get(`team ${u.teamId}`)?.at ?? 0);
+    const now = Date.now();
+    const waiting = (retry?: Retry) => retry && retry.at + retry.minutes * 60_000 > now;
+    for (const update of updates.sort((a, b) => lastFailure(a) - lastFailure(b))) {
       if (signal.aborted) return;
       if (!enabled(update) || update.state === "needs_owner") continue;
-      await deliver(context, update, setup.reader, teams, current, signal);
+      const item = `item ${update.itemId}`;
+      const team = `team ${update.teamId}`;
+      if (waiting(retries.get(item)) || (!update.skipWorkflow && waiting(retries.get(team)))) continue;
+      const failure = await deliver(context, update, setup.reader, teams, current, signal);
+      if (teams.has(update.teamId)) retries.delete(team);
+      if (!failure) {
+        retries.delete(item);
+        continue;
+      }
+      const { key, kind } = failure;
+      const minutes = Math.min((retries.get(key)?.minutes ?? 1) * 2, 30);
+      retries.set(key, { at: Date.now(), minutes });
+      if (projectFailure(kind)) throw new Error(kind);
+      process.stderr.write(`Cannot check tracker updates for ${projectId} ${key} (${kind}).\n`);
     }
   }
 
   async function run(project: Permission) {
+    const retries = new Map<string, Retry>();
     let minutes = 1;
     while (!signal.aborted) {
       try {
-        await scan(project);
+        await scan(project, retries);
         minutes = 1;
       } catch {
         if (signal.aborted) return;

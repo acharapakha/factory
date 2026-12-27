@@ -7,6 +7,7 @@ import type {
   WorkSourceCapabilities,
   WorkSourceEffectClass,
   WorkSourceEffectDeclaration,
+  WorkSourceError,
   WorkSourceResult,
 } from "@acharapakha/factory-ports/work-source";
 import { type AgentSettings, type Arguments, linearAgent, type linearAgentCalls } from "./agent.ts";
@@ -38,7 +39,7 @@ export interface StatusSync {
   syncIssueStatus(
     issueId: string,
     claim: (current: IssueStatus) => Promise<string | undefined>,
-    writeFailed?: () => void,
+    writeFailed?: (error: WorkSourceError) => void,
   ): Promise<WorkSourceResult<IssueStatus | undefined>>;
 }
 

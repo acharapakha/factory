@@ -80,18 +80,16 @@ export function linearAgentCalls(quota?: AgentQuota) {
 
   return {
     async schedule(now: () => number, signal: AbortSignal, work: () => Promise<unknown>, background = false) {
-      // Join only an idle queue. Give a paged owner read a turn to enqueue its next call.
-      if (background) {
-        let previous: Promise<void>;
-        do {
-          previous = tail;
-          await within(
-            previous.then(() => setImmediate()),
-            signal,
-          ).catch(() => {
-            throw unavailable("the connector is closed");
-          });
-        } while (previous !== tail);
+      // Allow one queue refresh (five pages and the backlog count) to enqueue its next calls.
+      for (let turns = 0; background && turns < 6; turns++) {
+        const previous = tail;
+        await within(
+          previous.then(() => setImmediate()),
+          signal,
+        ).catch(() => {
+          throw unavailable("the connector is closed");
+        });
+        if (previous === tail) break;
       }
       if (signal.aborted) return Promise.reject(unavailable("the connector is closed"));
       const task = ready(tail, signal).then(({ limit, outage }) => {
@@ -210,7 +208,7 @@ export function linearAgent(
         const cwd = await mkdtemp(join(tmpdir(), "linear-agent-"));
         return callIn(cwd, tool, args, signal).finally(() => rm(cwd, { recursive: true, force: true }));
       },
-      mode !== undefined,
+      mode === "status",
     );
     pending.add(task);
     return task.finally(() => pending.delete(task));

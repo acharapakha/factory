@@ -31,7 +31,10 @@ export const trackerUpdates = async (
   include?: (source: Pick<TrackerUpdate, "connectorInstanceId" | "teamId">) => boolean,
 ) => {
   const updates = await reconcileTrackerUpdates(context, desired, include);
-  return updates.map((update) => (update.claims >= MAX_CLAIMS ? { ...update, verifyOnly: true } : update));
+  return updates.map((update) => ({
+    ...update,
+    ...((update.verifyOnly || update.claims >= MAX_CLAIMS) && { skipWorkflow: true }),
+  }));
 };
 
 export interface TrackerObservation {
@@ -85,8 +88,8 @@ export function observeTrackerUpdate(
     if (read.stateId === targetStateId) return { state: "confirmed", targetStateId };
     if (read.authorized !== true) return { state: "needs_owner", reason: "not_authorized" };
     if (read.stateId !== current.expectedStateId) return { state: "needs_owner", reason: "state_conflict" };
-    if (current.claims >= MAX_CLAIMS) return { state: "needs_owner", reason: "write_not_applied" };
     if (current.verifyOnly) return { state: "pending" };
+    if (current.claims >= MAX_CLAIMS) return { state: "needs_owner", reason: "write_not_applied" };
     if (read.states) return { state: "sending", targetStateId };
   });
 }

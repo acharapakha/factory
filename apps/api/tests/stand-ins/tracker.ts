@@ -26,6 +26,7 @@ const update = (issueId: string, fields: Partial<database.TrackerUpdate> = {}): 
 
 const mode = process.env.MODE;
 let pass = 0;
+mock.timers.enable({ apis: ["Date"], now: Date.now() });
 const stopped = Promise.withResolvers<void>();
 const stop = () => process.emit("SIGTERM", "SIGTERM");
 async function waitForStop() {
@@ -45,8 +46,9 @@ mock.module("node:timers/promises", {
     setTimeout: async (ms: number) => {
       if (ms < 60_000) return timers.setTimeout(ms);
       if (cancelled) return;
+      mock.timers.tick(ms);
       if (mode === "retry") record(`wait ${ms / 60_000}`);
-      if (pass >= (mode === "retry" ? 9 : 3)) stop();
+      if (pass >= (mode === "retry" ? 9 : mode === "isolated" ? 92 : 3)) stop();
       await timers.setImmediate();
     },
   },
@@ -94,12 +96,20 @@ mock.module("@acharapakha/factory-platform-db", {
           ? [update("missing"), update("edited"), update("a", { teamId: "lost" }), update("b", { teamId: "lost" })]
           : [owner];
       if (mode === "retry") return pass === 8 ? [update("edited")] : [update("uncertain"), update("later")];
+      if (mode === "isolated")
+        return [
+          update("a", { teamId: "lost" }),
+          update("b", { teamId: "lost" }),
+          update("broken"),
+          update("denied"),
+          ...(pass === 1 ? [update("later")] : []),
+        ];
       if (mode === "verify")
         return pass === 1
           ? [
               update("interrupted", { state: "verifying", claims: 1, targetStateId: "working" }),
               update("exhausted", { state: "verifying", claims: 3, targetStateId: "working" }),
-              update("stopping", { state: "sending", claims: 1, targetStateId: "working", verifyOnly: true }),
+              update("stopping", { state: "sending", claims: 3, targetStateId: "working", verifyOnly: true }),
             ]
           : [];
       if (mode !== "on") return [update("active")];
@@ -149,6 +159,7 @@ Object.assign(process.env, {
 const tracker: linear.StatusSync = {
   async syncIssueStatus(issueId, claim, writeFailed) {
     if (mode !== "on") record(`read ${issueId}`);
+    if (issueId === "broken") return { ok: false, error: { kind: "malformed_payload", reason: "bad answer" } };
     if (mode === "issue") await waitForStop();
     if (mode === "retry" && pass === 2) return { ok: false, error: { kind: "unauthenticated", reason: "login" } };
     const missing = { ok: false, error: { kind: "not_found", resource: "issue", id: issueId } } as const;
@@ -159,8 +170,12 @@ const tracker: linear.StatusSync = {
     if (!target) return { ok: true, value: undefined };
     record(`write ${issueId} ${target}`);
     if (issueId === "removed") return missing;
-    if (mode === "retry" && pass === 3) writeFailed?.();
-    else if (issueId === "uncertain")
+    if (issueId === "denied") {
+      writeFailed?.({ kind: "forbidden", reason: "refused" });
+      return { ok: true, value: before };
+    }
+    if (mode === "retry" && pass === 3) writeFailed?.({ kind: "timeout", operation: "write", timeoutMs: 1000 });
+    else if (mode === "retry")
       return { ok: false, error: { kind: "unavailable", statusCode: null, reason: "no read" } };
     if (issueId === "unchanged") return { ok: true, value: before };
     if (issueId === "active") {
@@ -185,6 +200,8 @@ mock.module("@acharapakha/factory-connectors/linear-agent", {
         record(`states ${id}`);
         if (mode === "team") await waitForStop();
         if (mode === "retry" && pass === 1) return { ok: false, error: { kind: "rate_limited", retryAfterMs: 2000 } };
+        if (mode === "isolated" && id === "lost")
+          return { ok: false, error: { kind: "malformed_payload", reason: "bad answer" } };
         if (id === "lost") return { ok: false, error: { kind: "not_found", resource: "team", id } };
         return {
           ok: true,
