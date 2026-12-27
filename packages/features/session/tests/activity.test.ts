@@ -53,6 +53,22 @@ test("a replay cannot renew activity and a fresh heartbeat can resume it without
   });
 });
 
+test("an early timer still expires unread rows at six seconds", (t) => {
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const buffer = activityBuffer();
+  buffer.publish({ ...target, batch: 1, rows: [row(1)] });
+  now = 5999.5;
+  t.mock.timers.tick(6000);
+  assert.deepEqual(buffer.read(target)?.rows, [row(1)]);
+  now = 6000.5;
+  t.mock.timers.tick(1);
+  // Keep the read itself from expiring the rows, so only the timer could have released them.
+  now = 5999.5;
+  assert.deepEqual(buffer.read(target)?.rows, []);
+});
+
 test("only the latest 200 rows of each of the ten most recent executions remain", () => {
   const buffer = activityBuffer();
   for (let batch = 1; batch <= 7; batch++) {
@@ -109,6 +125,32 @@ test("the publisher drops oldest rows, limits posts and never retries a failed r
   now += 3000;
   t.mock.timers.tick(3000);
   assert.equal(posts.length, 5);
+});
+
+// The previous turn's final update can be lost even when the next turn starts in the same millisecond.
+test("a new logical turn or fence starts its own batch and discards pending rows", async (t) => {
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const posts: unknown[] = [];
+  t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
+    posts.push(JSON.parse(String(init.body)));
+    return Response.json({ answer: true });
+  });
+  const publish = publishTurns({
+    url: "http://127.0.0.1:1",
+    key: randomBytes(32).toString("base64url"),
+    projectId: logicalTurn.projectId,
+  });
+  const next = { ...target, logicalTurn: turn(2) };
+  const replacement = { ...next, fence: { ...fence, generation: 2 } };
+  for (const update of [target, next, replacement]) {
+    publish({ ...update, rows: [row(1)] });
+    publish({ ...update, rows: [row(2)] });
+    await setImmediate();
+    assert.deepEqual(posts.at(-1), { ...update, batch: 1, rows: [row(1)] });
+    now += 250;
+  }
 });
 
 // A mapper regression must be caught before a private field leaves the runner, even if the API would reject it.
