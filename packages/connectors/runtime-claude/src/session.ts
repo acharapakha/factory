@@ -14,6 +14,7 @@ import {
   SERVERS,
   stoppable,
 } from "@acharapakha/factory-platform/host-program";
+import { sameNames } from "@acharapakha/factory-platform/host-program/check";
 import type {
   RuntimeErrorClass,
   RuntimeEvent,
@@ -100,12 +101,6 @@ function limitVerdict(rejected: readonly ActiveLimit[]): Ended {
     }
   }
   return { type: "turn.limit", kind, resetsAt, detail: "provider_limit" };
-}
-
-/** True when both lists hold the same names, in any order, and neither repeats one. */
-export function sameNames(expected: readonly string[], actual: readonly string[]): boolean {
-  const names = new Set(actual);
-  return actual.length === expected.length && names.size === expected.length && expected.every((n) => names.has(n));
 }
 
 /** The session must be the closed one that was asked for. `connected` with the exact tools proves the servers answered. */

@@ -22,13 +22,14 @@ import {
   type ServerUrls,
   sameProgram,
 } from "@acharapakha/factory-platform/host-program";
+import { outcomeOf, sameNames } from "@acharapakha/factory-platform/host-program/check";
 import {
   RuntimeFault,
   type RuntimeValues,
   type SessionProfile,
   type WorkerRuntime,
 } from "@acharapakha/factory-ports/worker-runtime";
-import { outcomeOf, runCheck, sameNames } from "./check.ts";
+import { runCheck } from "./check.ts";
 import { checkUserRules, confirmProgram, type Program, programReader, quotaHome } from "./program.ts";
 import { readQuota } from "./quota.ts";
 import { openSession } from "./session.ts";
@@ -142,7 +143,7 @@ export function codexRuntime(options: CodexRuntimeOptions): CodexRuntime {
         throw new HostProblem("fatal", "check_request_mismatch");
       await checkUserRules();
       const findings = await runCheck({ program, profile, tools, folder: checkFolder, signal });
-      const outcome = outcomeOf(findings, tools);
+      const outcome = outcomeOf(findings.evidence, tools);
       // An update during the check: what ran at its start is then not what is installed now.
       if (outcome === "isolated") {
         await confirmProgram(program, signal);
