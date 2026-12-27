@@ -2,7 +2,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { reasonText } from "../apps/cli/src/reason-text.ts";
+import { reasonText as boardReasonText } from "../apps/web/src/page/reason-text.ts";
 import { END_REASONS } from "../packages/features/pipeline/src/workflows/index.ts";
+import { WORK_TYPE_MISMATCH } from "../packages/platform-db/src/repositories/intakes.ts";
 import {
   GONE_WHILE_SHIPPING,
   WORKFLOW_GONE,
@@ -20,7 +22,7 @@ test("every reason an item can end with has words for the owner", () => {
 // Why: these come from the relay when no workflow is left, so the list above does not hold them.
 test("the end of an item without a workflow has words, and names the operation that was sent", () => {
   assert.notEqual(reasonText(WORKFLOW_GONE), WORKFLOW_GONE);
-  assert.notEqual(reasonText(WORKFLOW_MISSING), WORKFLOW_MISSING);
+  assert.match(reasonText(WORKFLOW_MISSING), /cancel again.*seven days.*last start attempt/);
   assert.match(reasonText(`${GONE_WHILE_SHIPPING}:operation-1`), /may be merged.*operation-1/);
 });
 
@@ -32,4 +34,17 @@ test("a program that doesn't fit gets the advice for what was seen", () => {
     ["host_tool_answered", /Start the factory again/],
   ] as const)
     assert.match(reasonText(`program_mismatch:${detail}`), advice);
+});
+
+// Why: a refused work-type selection must explain why the start was declined and name any open item under another type.
+test("every work-type refusal has words for the owner", () => {
+  for (const code of ["review_weakened", "unsupported_work_type"]) assert.notEqual(reasonText(code), code);
+  assert.match(reasonText(`${WORK_TYPE_MISMATCH}:item-1`), /another work type.*item-1/);
+  const releaseMismatch = reasonText("work_type_release_mismatch");
+  assert.match(
+    releaseMismatch,
+    /open ticket finish or cancel it.*pnpm factory:up again.*activate the installed version/,
+  );
+  assert.doesNotMatch(releaseMismatch, /selected work type/);
+  assert.equal(boardReasonText("work_type_release_mismatch"), releaseMismatch);
 });

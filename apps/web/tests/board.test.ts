@@ -356,7 +356,7 @@ test("the page shows what waits for the owner, and says so when it no longer kno
   ];
   const last = `Run it again at the code host by ${day}${time}, or the item ends without a merge.`;
   await look.getByText(`A check failed: unit_test. ${last}`, { exact: true }).waitFor();
-  await look.getByText("The work has not begun. The terminal in which pnpm factory:up runs says").waitFor();
+  await look.getByText("No progress is recorded. The terminal in which pnpm factory:up runs says").waitFor();
   await region("Under way").getByText("An agent works on the change.").waitFor();
   await region("State unknown").getByText("EX-9").waitFor();
   // A title is text, whatever is in it.
