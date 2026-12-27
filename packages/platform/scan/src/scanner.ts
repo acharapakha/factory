@@ -1,11 +1,8 @@
-// The gitleaks-backed scanner. At open, the binary is read once through a descriptor that
-// refuses links, and its SHA-256 checked against the pin. Each scan writes those verified bytes
-// into a fresh private (0700) folder and runs that copy, so what runs is what was hashed: no
-// later change to the original path can swap it. Scans read a redacted report. Only a separate
-// containment run can hand a single capture to the caller's in-memory consumer.
+// Every open verifies the supplied program. Scans run a private copy checked against the same
+// pin before each use, with a fresh empty working directory and separate report per invocation.
 
 import { createHash } from "node:crypto";
-import { constants } from "node:fs";
+import { chmodSync, constants, lstatSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { chmod, lstat, mkdir, mkdtemp, open, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
@@ -90,7 +87,7 @@ export interface ScannerOptions {
 
 export interface Scanner {
   /** Scans `bytes` with the factory rules. Same bytes, same findings, in the same order. */
-  scan(bytes: Uint8Array): Promise<Result<readonly Finding[], ScanError>>;
+  scan(bytes: Uint8Array, signal?: AbortSignal): Promise<Result<readonly Finding[], ScanError>>;
 }
 
 type WriteResult = { readonly ok: boolean };
@@ -116,12 +113,19 @@ export async function openScanner(options: ScannerOptions): Promise<Result<Trust
     return err({ kind: "unsupported-platform", platform: process.platform, arch: process.arch });
   }
   if (!isAbsolute(options.binaryPath)) return err({ kind: "binary-path-not-absolute" });
-  const binary = await readVerified(options.binaryPath, GITLEAKS.targets[target].binarySha256);
+  const pin = GITLEAKS.targets[target].binarySha256;
+  const binary = await readVerified(options.binaryPath, pin);
   if (!binary.ok) return binary;
+  const program = { bytes: binary.value, pin };
   return ok({
-    scan: (bytes) =>
-      withReport(binary.value, bytes, limits.value, "scan", (report, digest) =>
-        parseReport(report.toString("utf8"), digest),
+    scan: (bytes, signal) =>
+      withReport(
+        program,
+        bytes,
+        limits.value,
+        "scan",
+        (report, digest) => parseReport(report.toString("utf8"), digest),
+        signal,
       ),
     extractSecret: async (bytes, finding, consume) => {
       if (!types.isUint8Array(bytes) || bytes.byteLength === 0 || finding?.kind !== "rule") {
@@ -136,7 +140,7 @@ export async function openScanner(options: ScannerOptions): Promise<Result<Trust
         return err({ kind: "extraction-refused" });
       }
       const template = extractionTemplate({ rule, startLine, startColumn, endLine, endColumn });
-      const match = await withReport(binary.value, bytes, limits.value, { scanDigest, template }, readMatch);
+      const match = await withReport(program, bytes, limits.value, { scanDigest, template }, readMatch);
       if (!match.ok) return match;
       return consumeMatch(match.value, consume);
     },
@@ -158,10 +162,11 @@ function resolveLimits(given: Partial<ScanLimits> | undefined): Result<ScanLimit
 
 async function readVerified(path: string, expectedSha256: string): Promise<Result<Buffer, ScanError>> {
   try {
+    const info = await lstat(path);
     // A link anywhere on the path (the file or a folder above it) is refused.
-    if ((await realpath(path)) !== path) return err({ kind: "binary-is-link" });
-    if ((await lstat(path)).isSymbolicLink()) return err({ kind: "binary-is-link" });
-    const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+    if (info.isSymbolicLink() || (await realpath(path)) !== path) return err({ kind: "binary-is-link" });
+    if (!info.isFile()) return err({ kind: "binary-not-file" });
+    const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     try {
       const stat = await handle.stat();
       if (!stat.isFile()) return err({ kind: "binary-not-file" });
@@ -219,13 +224,54 @@ async function consumeMatch(secret: Uint8Array<ArrayBuffer>, consume: Consume): 
   return secret.buffer.detached ? err({ kind: "consume-failed" }) : ok(undefined);
 }
 
+// Only one binary is pinned on this platform. Create the private copy synchronously so even
+// concurrent first calls share it. No input, report or configuration lives beside it.
+let executableCopy: { path: string; cleanup: () => void } | undefined;
+function executableFor(bytes: Buffer) {
+  if (!executableCopy) {
+    const dir = mkdtempSync(join(realpathSync(tmpdir()), "platform-engine-"));
+    const path = join(dir, "gitleaks");
+    const cleanup = () => {
+      process.off("exit", cleanup);
+      if (lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) chmodSync(dir, 0o700);
+      rmSync(dir, { recursive: true, force: true });
+    };
+    try {
+      writeFileSync(path, bytes, { flag: "wx", mode: 0o500 });
+      chmodSync(dir, 0o500);
+    } catch (error) {
+      cleanup();
+      throw error;
+    }
+    process.once("exit", cleanup);
+    executableCopy = { path, cleanup };
+  }
+  return executableCopy;
+}
+
+async function verifiedExecutable({ bytes, pin }: { bytes: Buffer; pin: string }): Promise<Result<string, ScanError>> {
+  let copy = executableFor(bytes);
+  let verified = await readVerified(copy.path, pin);
+  if (!verified.ok && verified.error.kind === "binary-unreadable" && verified.error.code === "ENOENT") {
+    if (executableCopy === copy) {
+      executableCopy = undefined;
+      copy.cleanup();
+    }
+    copy = executableFor(bytes);
+    verified = await readVerified(copy.path, pin);
+  }
+  return verified.ok ? ok(copy.path) : verified;
+}
+
 async function withReport<T>(
-  binary: Buffer,
+  program: { bytes: Buffer; pin: string },
   bytes: Uint8Array,
   limits: ScanLimits,
   request: "scan" | { readonly scanDigest: string; readonly template: string },
   read: (report: Buffer, digest: string) => Result<T, ScanError>,
+  signal?: AbortSignal,
 ): Promise<Result<T, ScanError>> {
+  if (signal?.aborted) return err({ kind: "aborted" });
   if (bytes.byteLength > limits.maxInputBytes) {
     return err({ kind: "input-too-large", size: bytes.byteLength, limit: limits.maxInputBytes });
   }
@@ -248,18 +294,19 @@ async function withReport<T>(
       }
       // mkdtemp creates the folder 0700: only this user (or the superuser) can touch what is in it.
       root = await mkdtemp(join(tmpdir(), "platform-scan-"));
-      const executable = join(root, "gitleaks");
       // An empty working folder: no .gitleaks.toml or .gitleaksignore can be picked up from it.
       const cwd = join(root, "work");
       await chmod(root, 0o700);
-      await writeFile(executable, binary, { flag: "wx", mode: 0o500 });
       await mkdir(cwd, { mode: 0o700 });
       const template = join(root, "capture.tmpl");
       if (request !== "scan") {
         await writeFile(template, request.template, { flag: "wx", mode: 0o400 });
       }
+      const executable = await verifiedExecutable(program);
+      if (!executable.ok) return executable;
       const report = await runEngine({
-        executable,
+        ...(signal && { signal }),
+        executable: executable.value,
         args: [
           "stdin",
           "--no-banner",

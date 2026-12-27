@@ -126,11 +126,16 @@ function resolved(evidence: RunEvidence, projectId: ProjectId) {
 const join = (first: Labels, others: readonly Labels[]) => others.reduce(joinLabels, first);
 const none: Labels = { untrusted: false, sensitive: false, uSources: [], sSources: [] };
 
-/**
- * The run's labels once it can read the content. No tool served here lets a run choose where content goes, so
- * there is no such capability to take away.
- */
-export function received(context: Labels, content: Labels): Labels {
+/** Check the whole snapshot before a lookup, a replay, or even an omission can reveal anything. */
+export function checkEvidence(snapshot: RunEvidence | null) {
+  if (!snapshot) throw new Refused("access_denied");
+  const { labels, entries, citations, artifacts } = snapshot;
+  const sensitive = (row: { labels: Labels }) => row.labels.sensitive;
+  if (labels.sensitive || entries.some(sensitive) || citations.some(sensitive) || artifacts.some(sensitive))
+    throw new Refused("access_denied");
+}
+
+function received(context: Labels, content: Labels): Labels {
   return presentationCheck({ labels: context, discretionaryEgress: [] }, content, undefined, { sensitive: [] }).after
     .labels;
 }
