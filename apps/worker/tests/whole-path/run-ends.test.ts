@@ -15,8 +15,8 @@ import * as run from "./run-stand-ins.ts";
 import { type Line, standIn, TABLE } from "./table.ts";
 import type { World } from "./world.ts";
 
-/** Real time: the server skips none while a turn runs. The turn of a review begins long before. */
-const LIMIT_MS = 1_000;
+/** Longer than the lab waits in real time, shorter than a turn's heartbeat and a fence's timeout. */
+const LIMIT_MS = 25_000;
 
 /** The item's second run is its review. The first has closed by then. */
 const reviewing = (world: World) => world.runs.size > 1;
@@ -87,11 +87,10 @@ function turn(
         const loss = { kind: "process_killed", errorClass: "transient", submissionPhase: "submitted", reason: "lost" };
         throw ApplicationFailure.nonRetryable("lost", "turn_lost", loss);
       }
-      if (end === "well") {
-        await new Promise((resolve) => setTimeout(resolve, 2 * LIMIT_MS));
-        return works(world)(input);
-      }
-      await Promise.race([asked.promise, new Promise((resolve) => setTimeout(resolve, 4 * LIMIT_MS))]);
+      // A deadline or an owner command makes the run ask. Only a deadline needs the turn to let time skip.
+      world.hold = asked;
+      await (world.skipUntil?.(asked.promise) ?? asked.promise);
+      if (end === "well") return works(world)(input);
       throw new CancelledFailure("stopped");
     }),
     standIn("session.readJournal.v1", (world) => async (input): Promise<JournalRef> => {
@@ -118,7 +117,7 @@ function turn(
 function closesLate(then: "stored" | "refused"): Line {
   return standIn("session.fenceAttempt.v1", (world) => async (input) => {
     if (reviewing(world) && input.variant === "stop") {
-      await new Promise((resolve) => setTimeout(resolve, 2 * LIMIT_MS));
+      await world.known(world.passLimit, "review limit")();
       if (then === "refused") throw ApplicationFailure.nonRetryable("refused", "invalid_request");
     }
     return run.fenceAttempt(world)(input);
@@ -131,21 +130,21 @@ function closesLate(then: "stored" | "refused"): Line {
  */
 function pausedPastTheEnd(): Line[] {
   const paused = Promise.withResolvers<void>();
+  let review: RunId | undefined;
   return [
     standIn("session.runTurn.v1", (world) => async (input) => {
       if (reviewing(world)) {
         world.turnStarted.push(input.fence.runId);
+        review = input.fence.runId;
+        world.hold = paused;
         await paused.promise;
       }
       return works(world)(input);
     }),
     standIn("pipeline.recordTransition.v1", (world) => async (input) => {
       if (input.toState === "paused") {
-        const began = Date.now();
         paused.resolve();
-        // The summary is the last that a run leaves behind.
-        while (world.count("context.recordSummary.v1") < 2 || Date.now() < began + 2 * LIMIT_MS)
-          await new Promise((resolve) => setTimeout(resolve, 10));
+        await world.known(world.passLimit, "review limit")(world.known(review, "review run"));
       }
       return item.recordTransition(world)(input);
     }),
@@ -341,18 +340,20 @@ for (const [title, rows] of [
           async (ticket) => {
             // The merge then waits for nothing: the server skips no time once a turn outlived its workflow.
             ticket.world.ciPending = 0;
+            ticket.world.passLimit = (runId) => ticket.delay(LIMIT_MS, runId);
+            if (steps.length === 0) ticket.world.skipUntil = (event) => ticket.skipping(event);
             await ticket.start();
             let runId: RunId | undefined;
             for (const step of steps) {
               if (step === "turn") runId = await ticket.turnHeld();
-              else if (step === "pause the item") assert.equal(await ticket.command("pause"), null);
+              else if (step === "pause the item") assert.equal(await ticket.skipping(ticket.command("pause")), null);
               else if (step === "resume the item") assert.equal(await ticket.command("resume"), null);
               else assert.equal(await ticket.command(step, runId), null, step);
               // A run that is given up at its stop never comes to that state.
               if (step === "stop" && (end !== SHOWN || steps.includes("resume"))) await ticket.runIs("stopped");
             }
             if (end === IN_TIME || end === WITHOUT) {
-              const approval = await ticket.askedAfterLimits(4 * LIMIT_MS);
+              const approval = await ticket.skipping(ticket.asked());
               assert.equal(ticket.world.answered(ticket.itemId), end === IN_TIME ? "ask_owner" : undefined);
               if (rows === ENDLESS && !name.startsWith("context.recordSummary.v1"))
                 assert.equal(ticket.world.count("context.recordSummary.v1"), 2);

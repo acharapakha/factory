@@ -116,6 +116,9 @@ export class World {
   losses = 0;
   /** Set, the first turn begins and ends without a result once this is resolved. */
   hold: PromiseWithResolvers<void> | null = null;
+  /** In a timed review, let the deadline pass while an activity is still running. */
+  passLimit?: (afterRun?: Fence["runId"]) => Promise<void>;
+  skipUntil?: (event: Promise<void>) => Promise<void>;
   /** The profile's provider can't be used any more once a run was lost. */
   providerGone = false;
   /** Turns that end with a check-in due and no result, before one ends with a result. */
