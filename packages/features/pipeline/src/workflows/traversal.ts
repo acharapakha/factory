@@ -151,7 +151,8 @@ async function assess(
           if (!reproduction || untrustedReproduction || state.nextStageId !== "reproduce")
             return { result: "escalated", findingId: assessment.evidenceRef, reason: "invalid_bug_result" };
           await run.running();
-          untrustedReproduction = (await run.during(orNull(run.call.reproduce(reproduction)))) ?? {
+          // It runs on the host without a run of its own, so the item must not close before it is over.
+          untrustedReproduction = (await run.finish(orNull(run.call.reproduce(reproduction)))) ?? {
             resultDigest: reproduction.resultDigest,
             outcome: { variant: "refused", reason: "unavailable" },
           };
