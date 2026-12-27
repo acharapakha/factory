@@ -1268,7 +1268,8 @@ test("a completed turn keeps its result when the clean-up fails", async (t) => {
 test("a cleanup exception cannot turn a sealed result into a failure before input", async (t) => {
   const f = fixtureHost(t);
   // Connector errors are contained. Fail the host itself as it sets the next cleanup timer.
-  f.options.view.stop = async () => {
+  const { removeNetwork } = f.options.containers;
+  f.options.containers.removeNetwork = async (...args) => {
     t.mock.method(
       globalThis,
       "setTimeout",
@@ -1277,6 +1278,7 @@ test("a cleanup exception cannot turn a sealed result into a failure before inpu
       },
       { times: 1 },
     );
+    return removeNetwork(...args);
   };
   const host = await f.open();
   await host.ready();
