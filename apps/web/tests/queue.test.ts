@@ -205,7 +205,7 @@ test("a command is there only while the page knows how it is now", { timeout: 12
   const commands = queue.locator("pre");
   const usual = async () => {
     await answers("all-read");
-    await commands.first().waitFor();
+    await commands.nth(2).waitFor();
     assert.equal(await commands.count(), 3);
   };
   for (const scenario of ["old", "just-failed", "queue-away", "no-work-list"]) {
