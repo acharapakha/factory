@@ -21,6 +21,7 @@ import { runs } from "./runs.ts";
 import { settings } from "./settings.ts";
 import { ship } from "./ship.ts";
 import { stepUp } from "./step-up.ts";
+import { turnMeter } from "./turn-meter.ts";
 import { turnUsage } from "./turn-usage.ts";
 
 export const migrations: readonly Expansion[] = [
@@ -47,4 +48,5 @@ export const migrations: readonly Expansion[] = [
   factTime,
   turnUsage,
   commandChannels,
+  turnMeter,
 ];

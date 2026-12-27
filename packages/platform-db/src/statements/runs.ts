@@ -178,9 +178,14 @@ export const heldTurn = declare<[string, number, number], boolean>(
   () => true,
 );
 /** The first numbers of an attempt at a turn stay. */
-export const saveUsage = declare<[string, string, number, number, number, number, number], void>(
+export const saveUsage = declare<[string, string, number, number, number, number, number, number | null], void>(
   "callback",
-  "insert into public.turn_usage values ($1,$2,$3,$4,$5,$6,$7) on conflict do nothing",
+  `with added as (
+   insert into public.turn_usage values ($1,$2,$3,$4,$5,$6,$7) on conflict do nothing
+   returning project_id,run_id,generation,logical_turn_seq
+ )
+ insert into public.turn_usage_detail
+ select project_id,run_id,generation,logical_turn_seq,$8,clock_timestamp() from added`,
   () => {},
 );
 export interface TurnUsage {
@@ -189,13 +194,15 @@ export interface TurnUsage {
   generation: number;
   turn: number;
   newInputTokens: number;
+  cacheWriteTokens?: number;
   cachedInputTokens: number;
   outputTokens: number;
 }
-type UsageCounts = Pick<TurnUsage, "newInputTokens" | "cachedInputTokens" | "outputTokens">;
+type UsageCounts = Pick<TurnUsage, "newInputTokens" | "cachedInputTokens" | "outputTokens" | "cacheWriteTokens">;
 function usageCounts(row: Readonly<Record<string, unknown>>): UsageCounts {
   return {
     newInputTokens: counter(row.new_input_tokens),
+    ...(row.cache_write_tokens == null ? {} : { cacheWriteTokens: counter(row.cache_write_tokens) }),
     cachedInputTokens: counter(row.cached_input_tokens),
     outputTokens: counter(row.output_tokens),
   };
@@ -221,13 +228,14 @@ interface AttemptUsage extends Pick<TurnUsage, "runId" | "generation" | "turn"> 
   provider: C.Id;
   model: string;
   counts: UsageCounts | null;
+  receivedAt: Date | null;
 }
 /** Reservations that could execute, including those that never reported counts. */
 export const itemAttemptUsage = declare<[string], AttemptUsage>(
   "callback",
   `select t.run_id,g.generation,t.logical_turn_seq,r.traversal_id,stage.value->>'stageId' as stage_id,
    a.assembly->>'provider' as provider,v.launch_content->>'model' as model,
-   u.new_input_tokens,u.cached_input_tokens,u.output_tokens
+   u.new_input_tokens,u.cached_input_tokens,u.output_tokens,d.cache_write_tokens,d.received_at
  from public.runs r join public.turns t using(project_id,run_id)
  join public.items_projection i using(project_id,item_id)
  cross join lateral jsonb_array_elements(t.lineage) as attempt(fence)
@@ -238,6 +246,8 @@ export const itemAttemptUsage = declare<[string], AttemptUsage>(
  left join lateral jsonb_array_elements(i.route) stage(value) on stage.value->>'traversalId'=r.traversal_id
  left join public.turn_usage u on (u.project_id,u.run_id,u.generation,u.logical_turn_seq)=
    (t.project_id,t.run_id,g.generation,t.logical_turn_seq)
+ left join public.turn_usage_detail d on (d.project_id,d.run_id,d.generation,d.logical_turn_seq)=
+   (u.project_id,u.run_id,u.generation,u.logical_turn_seq)
  where r.item_id=$1 and not exists (
    select from public.turn_reservations res
    where (res.project_id,res.assignment_id,res.logical_turn_seq)=(t.project_id,t.assignment_id,t.logical_turn_seq)
@@ -245,7 +255,9 @@ export const itemAttemptUsage = declare<[string], AttemptUsage>(
  order by t.run_id,t.logical_turn_seq,g.generation`,
   (row) => {
     const { run_id: runId, traversal_id: traversalId, stage_id: stageId, provider, model } = row;
+    const receivedAt = row.received_at;
     if (
+      (receivedAt !== null && !(receivedAt instanceof Date)) ||
       !C.validateRunId(runId) ||
       !C.validateId(traversalId) ||
       (stageId !== null && !C.validateId(stageId)) ||
@@ -261,6 +273,7 @@ export const itemAttemptUsage = declare<[string], AttemptUsage>(
       stageId,
       provider,
       model,
+      receivedAt,
       counts: row.new_input_tokens === null ? null : usageCounts(row),
     };
   },

@@ -39,6 +39,8 @@ export interface TurnUsed {
   readonly generation: number;
   readonly turn: number;
   readonly newInputTokens: number;
+  /** Included in new input. Omitted when the program cannot give the split. */
+  readonly cacheWriteTokens?: number;
   readonly cachedInputTokens: number;
   readonly outputTokens: number;
 }
@@ -108,14 +110,18 @@ const asksForProject = (value: unknown): value is ProjectQuestion =>
 const COUNTS = ["generation", "turn", "newInputTokens", "cachedInputTokens", "outputTokens"];
 export const isUsage = (value: unknown): value is TurnUsed => {
   if (!isObject(value)) return false;
-  const { runId, ...counts } = Object.fromEntries(Object.entries(value));
+  const { runId, cacheWriteTokens, ...counts } = Object.fromEntries(Object.entries(value));
   return (
     validateRunId(runId) &&
     Object.keys(counts).length === COUNTS.length &&
     COUNTS.every(
       (name) =>
         Number.isSafeInteger(counts[name]) && Number(counts[name]) >= 0 && Number(counts[name]) <= MAX_TURN_USAGE_COUNT,
-    )
+    ) &&
+    (cacheWriteTokens === undefined ||
+      (Number.isSafeInteger(cacheWriteTokens) &&
+        Number(cacheWriteTokens) >= 0 &&
+        Number(cacheWriteTokens) <= Number(counts.newInputTokens)))
   );
 };
 
