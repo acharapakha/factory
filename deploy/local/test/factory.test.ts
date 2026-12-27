@@ -18,6 +18,7 @@ import { createServer as httpServer } from "node:http";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { type TestContext, test } from "node:test";
 import { setTimeout as pause } from "node:timers/promises";
 import { parseHostSettings, parseRunnerConfig } from "../../../apps/runner/src/bindings/runner.ts";
@@ -798,6 +799,8 @@ test("an update closes all served projects before the API listens and reopens on
   assert.ok(noted.includes("start worker") && !noted.includes("reopen admission"));
   assert.equal(programs.at(-2)?.name, "runner");
   assert.equal(programs.at(-1)?.name, "reopen admission");
+  // Discovery, reopen and its read, then rollback and its read, with room for process startup.
+  assert.ok((programs.at(-1)?.withinMs ?? 60_000) > 5 * 15_000);
 });
 
 // Why: a command can take effect even when the reply is lost. A read of just the first project misses the second.
@@ -806,13 +809,16 @@ test("an update drains every project, waits for its items and checks again befor
   const projects = [PROJECT, second];
   const closed = new Set<string>();
   const items: string[] = [];
+  let revision = 1;
+  let refuseClose = false;
   const server = httpServer(async (request, response) => {
     const projectId = request.url?.split("/")[3] ?? "";
     if (request.method === "POST") {
       let body = "";
       for await (const chunk of request) body += chunk;
-      if (JSON.parse(body).payload.draining) closed.add(projectId);
-      else if (projectId !== second) closed.delete(projectId);
+      if (JSON.parse(body).payload.draining) {
+        if (!refuseClose) closed.add(projectId);
+      } else if (projectId !== second) closed.delete(projectId);
       response.destroy();
       return;
     }
@@ -822,7 +828,7 @@ test("an update drains every project, waits for its items and checks again befor
         projectId,
         mode: "manual",
         maxOpen: 1,
-        revision: 1,
+        revision: projectId === second ? revision : 1,
         draining: closed.has(projectId),
         activeItemIds: projectId === second ? items : [],
       }),
@@ -843,6 +849,14 @@ test("an update drains every project, waits for its items and checks again befor
   assert.deepEqual(closed, new Set(projects));
   items.pop();
 
+  // An abort and a new drain during inspection can leave a workflow behind with no open item.
+  let inspections = 0;
+  await waitForUpdate(owner, projects, async () => {
+    if (++inspections === 1) revision += 2;
+    return [];
+  });
+  assert.equal(inspections, 2);
+
   // Only the first project accepts the reopen command.
   await assert.rejects(reopen(owner, projects), /remain closed/);
   assert.deepEqual(closed, new Set(projects));
@@ -860,6 +874,92 @@ test("an update drains every project, waits for its items and checks again befor
     ),
     /is not closed/,
   );
+
+  closed.add(second);
+  refuseClose = true;
+  await assert.rejects(
+    reopen(owner, projects),
+    /Admission may be open for some projects.*update.ts drain.*update.ts abort/,
+  );
+  assert.deepEqual(closed, new Set([second]));
+});
+
+function installedUpdate(t: TestContext) {
+  const user = home(t);
+  const at = places(join(user, ".factory"));
+  mkdirSync(at.home, { mode: 0o700 });
+  writeFileSync(join(at.home, "project.yaml"), `projectId: ${PROJECT}\nprofileId: main\nmodel: test\neffort: high\n`);
+  mkdirSync(join(user, "deploy/local"), { recursive: true });
+  const docker = (ps: string) =>
+    writeFileSync(
+      join(user, "docker"),
+      `#!/bin/sh
+if [ "$1" = ps ]; then ${ps}; else cat "$HOME/config"; fi
+`,
+      { mode: 0o755 },
+    );
+  docker("exit 0");
+  const stopped = (port = 18791) => {
+    const { status, stderr } = spawnSync(process.execPath, [join(repository, "deploy/local/update.ts"), "stopped"], {
+      cwd: user,
+      env: { HOME: user, PATH: `${user}:/bin:/usr/bin`, FACTORY_PORT: String(port) },
+      encoding: "utf8",
+      timeout: 10_000,
+    });
+    assert.equal(status, 1, stderr);
+    return stderr;
+  };
+  return { user, at, docker, stopped };
+}
+
+// Why: a launcher can hold its lock before it binds a port, and its children can outlive it.
+test("stopped refuses a held start lock, surviving process, busy port or leftover proxy", async (t) => {
+  const { user, at, docker, stopped } = installedUpdate(t);
+  {
+    using lock = new DatabaseSync(join(at.home, "start.lock"));
+    lock.exec("BEGIN EXCLUSIVE");
+    assert.match(stopped(), /Another start/);
+    const failed = spawnSync(process.execPath, ["deploy/local/factory.ts", "up", "--after-update"], {
+      env: { HOME: user, PATH: user },
+      encoding: "utf8",
+    });
+    assert.match(failed.stderr, /Admission may be open for some projects.*update.ts drain.*update.ts abort/);
+  }
+  writeFileSync(join(user, "ps"), "#!/bin/sh\necho earlier\n", { mode: 0o755 });
+  writeFileSync(at.running, JSON.stringify([{ name: "worker", pid: process.pid, since: "earlier" }]));
+  assert.match(stopped(), /earlier start still runs.*worker/);
+  writeFileSync(join(user, "ps"), "#!/bin/sh\nexit 1\n");
+  assert.match(stopped(), /Cannot identify a process/);
+  writeFileSync(at.running, "[]");
+  const server = createServer();
+  t.after(() => void server.close());
+  await once(server.listen(18791, "127.0.0.1"), "listening");
+  for (const port of [18791, 18790, 18789]) assert.match(stopped(port), /uses port 18791/);
+  docker("echo old");
+  assert.match(stopped(18792), /proxy's container/);
+  docker("exit 1");
+  assert.match(stopped(18792), /cannot check.*proxy/);
+});
+
+// Why: even a project with no work can still be setting up. A large Compose file must reach inventory too.
+test("stopped reports provisioning from the installed inventory with a large stack configuration", (t) => {
+  const { user, stopped } = installedUpdate(t);
+  writeFileSync(join(user, "config"), config + " ".repeat(1 << 20));
+  mkdirSync(join(user, "apps/migrate/src"), { recursive: true });
+  const project = {
+    projectId: PROJECT,
+    lifecycle: "provisioning",
+    intakes: [],
+    items: [],
+    runs: [],
+    deliveries: [],
+    turns: [],
+    approvals: [],
+    effects: [],
+  };
+  const inventory = { state: "complete", projects: [project] };
+  writeFileSync(join(user, "apps/migrate/src/main.ts"), `console.log(JSON.stringify(${JSON.stringify(inventory)}))`);
+  assert.match(stopped(), new RegExp(`${PROJECT} provisioning`));
 });
 
 // Why: even a build without admission can have a pending delivery after its last visible ticket ended.

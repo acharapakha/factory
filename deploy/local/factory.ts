@@ -31,6 +31,12 @@ const REPOSITORY = realpathSync(join(import.meta.dirname, "../.."));
 const LOOPBACK = "127.0.0.1";
 const SELF = "factory:up";
 
+export class Refused extends Error {}
+
+export const ADMISSION_WARNING =
+  "Admission may be open for some projects. With the API running and FACTORY_TOKEN set for the owner, " +
+  "run node deploy/local/update.ts drain to close admission or node deploy/local/update.ts abort to reopen it.";
+
 /**
  * The factory's four ports and the names that go with them. `FACTORY_PORT` is the first of the ports, for a machine
  * where another program has one. Two factories side by side also need names of their own: a runner removes the
@@ -195,6 +201,8 @@ export function plan(
   };
   const reopen: Program = {
     name: "reopen admission",
+    // Discovery, reopen and rollback (each change followed by a read), up to 15 seconds per call.
+    withinMs: 90_000,
     command: [node, "deploy/local/update.ts", "abort"],
     cwd,
     env: { ...gate, ...pick(env, ["FACTORY_PORT"]) },
@@ -631,11 +639,23 @@ const portFree = (port: number, host = LOOPBACK) =>
 const startOf = (pid: number) => ask("ps", ["-o", "lstart=", "-p", String(pid)], pick(process.env, ["PATH"]));
 
 type Started = { readonly name: string; readonly pid: number; readonly since?: string | undefined };
-async function leftOver({ running }: Places): Promise<Started[]> {
+async function leftOver({ running }: Places, problems?: string[]): Promise<Started[]> {
   if (!existsSync(running)) return [];
   const known: Started[] = JSON.parse(readFileSync(running, "utf8"));
   const now = await Promise.all(known.map(({ pid }) => startOf(pid)));
-  return known.filter(({ since }, index) => since !== undefined && now[index] === since);
+  return known.filter(({ pid, since }, index) => {
+    if (!problems || (now[index] && since)) return since !== undefined && now[index] === since;
+    // A failed ps could also mean the process ended. Never suggest killing an unidentified process.
+    if (Number.isSafeInteger(pid) && pid > 0) {
+      try {
+        process.kill(pid, 0);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ESRCH") return false;
+      }
+    }
+    problems.push(`Cannot identify a process of the previous start (PID ${pid} in ${running}).`);
+    return false;
+  });
 }
 
 /** Why the file with the account addresses can't be used. An address that is not exact is never found in an output. */
@@ -765,10 +785,21 @@ async function problems(
   const lock = join(at.logins, ".writer");
   if (existsSync(lock))
     found.push(`Another login command runs, or one was stopped half-way. If none runs, run: rmdir '${lock}'`);
+  return found.concat(await previousStart(at, env, mode, docker));
+}
+
+export async function previousStart(
+  at: Places,
+  env: NodeJS.ProcessEnv,
+  mode: "start" | "update" | "stopped",
+  docker = true,
+) {
+  const found: string[] = [];
   const own = addresses(env);
   // The installed build still owns its ports, processes and proxy during the update check.
   if (mode === "update") return found;
-  const old = await leftOver(at);
+  const strict = mode === "stopped";
+  const old = await leftOver(at, strict ? found : undefined);
   if (old.length > 0) {
     // The first of them stops the others in order, if it still runs.
     const first = old.filter(({ name }) => name === SELF);
@@ -781,7 +812,9 @@ async function problems(
   for (const port of old.length > 0 ? [] : [own.api, own.tools, own.runner])
     if (!(await portFree(port)))
       found.push(`Another program uses port ${port}, which the factory needs. Stop it, or set FACTORY_PORT.`);
-  if (docker && (await ask("docker", ["ps", "-aq", "--filter", `name=^${own.proxy}$`], forDocker(env))))
+  const proxy = docker ? await ask("docker", ["ps", "-aq", "--filter", `name=^${own.proxy}$`], forDocker(env)) : "";
+  if (strict && proxy === undefined) found.push("Docker cannot check for the proxy of an earlier start.");
+  else if (proxy)
     found.push(`The proxy's container of an earlier start is still there. Remove it with: docker rm -f ${own.proxy}`);
   return found;
 }
@@ -790,12 +823,13 @@ async function problems(
  * Holds the home for the life of this process, so two starts can't get past this line together. The system gives the
  * lock back when the process ends, however it ends. A file that is made and removed would stay after a crash.
  */
-function onlyStart({ home }: Places): DatabaseSync {
+export function onlyStart({ home }: Places): DatabaseSync {
   const lock = new DatabaseSync(join(home, "start.lock"), { timeout: 0 });
   try {
     lock.exec("BEGIN EXCLUSIVE");
   } catch {
-    throw new Error(`Another start of the factory runs, or ${join(home, "start.lock")} can't be used`);
+    lock.close();
+    throw new Refused(`Another start of the factory runs, or ${join(home, "start.lock")} can't be used`);
   }
   return lock;
 }
@@ -876,6 +910,7 @@ export async function up(
     const known = await Promise.all(all.map(async (each) => ({ ...each, since: await startOf(each.pid) })));
     writePrivate(at.running, JSON.stringify(known));
   };
+  let ready = false;
   await save([]);
   try {
     await supervise({
@@ -885,7 +920,8 @@ export async function up(
       signal: stop.signal,
       report: say,
       running: save,
-      onReady: (without, off) =>
+      onReady: (without, off) => {
+        ready = true;
         say(
           `\n${without ? `The factory runs without its ${without}, for the reason above` : "The factory runs"}. ` +
             `API: http://${LOOPBACK}:${own.api}. Stop it with Ctrl-C.\n` +
@@ -893,8 +929,10 @@ export async function up(
             (off.includes("board")
               ? "The board is off, for the reason above.\n"
               : `Board: ${boardAddress(own)}. A new browser needs a code. Get one with: pnpm factory:board\n`),
-        ),
+        );
+      },
     });
+    if (afterUpdate && !ready) throw new Error("Startup after the update was interrupted.");
     say("The factory is stopped.");
   } finally {
     writePrivate(at.running, "[]");
@@ -917,8 +955,8 @@ async function boardCode(at: Places, env: NodeJS.ProcessEnv): Promise<string> {
 
 if (import.meta.main) {
   const [command, ...rest] = process.argv.slice(2);
+  const afterUpdate = command === "up" && rest.length === 1 && rest[0] === "--after-update";
   try {
-    const afterUpdate = command === "up" && rest.length === 1 && rest[0] === "--after-update";
     if ((!afterUpdate && rest.length > 0) || !["up", "secrets", "board"].includes(command ?? ""))
       throw new Error("Usage: factory.ts up [--after-update]|secrets|board");
     if (command === "secrets") console.log(makeSecrets(places()));
@@ -926,6 +964,7 @@ if (import.meta.main) {
     else await up(places(), process.env, undefined, afterUpdate);
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));
+    if (afterUpdate) console.error(ADMISSION_WARNING);
     process.exitCode = 1;
   }
 }

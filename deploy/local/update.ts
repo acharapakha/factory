@@ -8,12 +8,25 @@ import { promisify } from "node:util";
 import { type ProjectId, validateCommandId, validateProjectId } from "../../packages/contracts/src/index.ts";
 import { createClient } from "../../packages/contracts/src/sdk.ts";
 import { inspectTemporal } from "../../packages/platform/temporal/src/inspection.ts";
-import { addresses, databaseEnv, type Places, places, readProject, readStack, type Stack } from "./factory.ts";
+import {
+  ADMISSION_WARNING,
+  addresses,
+  databaseEnv,
+  onlyStart,
+  type Places,
+  places,
+  previousStart,
+  Refused,
+  readProject,
+  readStack,
+  type Stack,
+} from "./factory.ts";
 
 const run = promisify(execFile);
 const hour = 3_600_000;
 
-class Refused extends Error {}
+const call = { timeoutMs: 15_000 };
+const limits = { timeout: 30_000, maxBuffer: 1 << 24 };
 
 type Owner = { baseUrl: string; token: string };
 
@@ -25,11 +38,14 @@ async function change(owner: Owner, projects: readonly string[], draining: boole
       const commandId = randomUUID();
       if (!validateCommandId(commandId)) throw new Refused("Invalid command ID.");
       await client
-        .drainAdmission({
-          commandId,
-          schemaId: "urn:factory:intake:DrainAdmission:1",
-          payload: { draining },
-        })
+        .drainAdmission(
+          {
+            commandId,
+            schemaId: "urn:factory:intake:DrainAdmission:1",
+            payload: { draining },
+          },
+          call,
+        )
         .catch(() => {});
     }),
   );
@@ -41,25 +57,28 @@ export async function reopen(owner: Owner, projects: readonly string[]) {
   try {
     await change(owner, projects, false);
   } catch {
-    await change(owner, projects, true);
+    try {
+      await change(owner, projects, true);
+    } catch {
+      throw new Refused(ADMISSION_WARNING);
+    }
     throw new Refused("Could not reopen every project. New starts remain closed.");
   }
 }
 
 async function admission(owner: Owner, projects: readonly string[], draining: boolean) {
-  const active = await Promise.all(
+  return Promise.all(
     projects.map(async (projectId) => {
-      const current = await createClient({ ...owner, projectId }).getAdmission();
+      const current = await createClient({ ...owner, projectId }).getAdmission(call);
       if (current.projectId !== projectId || current.draining !== draining)
         throw new Refused(`Admission for ${projectId} is not ${draining ? "closed" : "open"}.`);
-      return current.activeItemIds;
+      return current;
     }),
   );
-  return active.flat();
 }
 
 const outstanding = ["intakes", "items", "runs", "deliveries", "turns", "approvals", "effects"] as const;
-type Project = { projectId: ProjectId; effects: { state: string; stepTags: unknown[] }[] } & Record<
+type Project = { projectId: ProjectId; lifecycle: string; effects: { state: string; stepTags: unknown[] }[] } & Record<
   (typeof outstanding)[number],
   unknown[]
 >;
@@ -68,8 +87,7 @@ type Project = { projectId: ProjectId; effects: { state: string; stepTags: unkno
 export async function blockers(at: Places, stack: Stack, served: readonly string[]) {
   const { stdout } = await run(process.execPath, ["apps/migrate/src/main.ts", "inventory"], {
     env: databaseEnv(at, stack),
-    timeout: 30_000,
-    maxBuffer: 1 << 24,
+    ...limits,
   });
   const { state, projects }: { state: string; projects: Project[] } = JSON.parse(stdout);
   if (state !== "complete" || !served.every((id) => projects.some((p) => p.projectId === id)))
@@ -78,6 +96,7 @@ export async function blockers(at: Places, stack: Stack, served: readonly string
   for (const project of projects) {
     const { projectId } = project;
     if (!validateProjectId(projectId)) throw new Refused("Invalid project in the inventory.");
+    if (project.lifecycle === "provisioning") found.push(`${projectId} provisioning`);
     for (const name of outstanding) {
       const rows = project[name];
       if (!Array.isArray(rows)) throw new Refused("The installed inventory is incomplete.");
@@ -111,16 +130,26 @@ export async function waitForUpdate(
   withinMs = hour,
 ) {
   const end = Date.now() + withinMs;
-  let active = owner ? await change(owner, projects, true) : [];
+  let gates = owner ? await change(owner, projects, true) : [];
   for (;;) {
+    const active = gates.flatMap((gate) => gate.activeItemIds);
     let pending = active.length ? active : await inspect();
-    if (!pending.length && owner) pending = await admission(owner, projects, true);
+    if (!pending.length && owner) {
+      // Reopening and draining again can leave work behind even after the new item ends.
+      const before = gates;
+      gates = await admission(owner, projects, true);
+      if (gates.some((gate, i) => gate.revision !== before[i]?.revision)) {
+        if (Date.now() >= end) throw new Refused("Update timed out. Admission changed during inspection.");
+        continue;
+      }
+      pending = gates.flatMap((gate) => gate.activeItemIds);
+    }
     if (!pending.length) return;
     const remaining = end - Date.now();
     if (remaining <= 0) throw new Refused(`Update timed out. Still waiting for ${pending.join(", ")}.`);
     console.error(`Waiting for ${pending.join(", ")}.`);
     await pause(Math.min(remaining, 30_000));
-    if (owner) active = await admission(owner, projects, true);
+    if (owner) gates = await admission(owner, projects, true);
   }
 }
 
@@ -141,7 +170,7 @@ async function main(env: NodeJS.ProcessEnv) {
   let owner: Owner | undefined;
   if (action === "abort" || action === "drain") {
     owner = { baseUrl: `http://127.0.0.1:${addresses(env).api}`, token: env.FACTORY_TOKEN ?? "" };
-    const { authorizedChoices } = await createClient(owner).getCapabilities();
+    const { authorizedChoices } = await createClient(owner).getCapabilities(call);
     if (authorizedChoices.length !== projects.length || !authorizedChoices.every((id) => projects.includes(id)))
       throw new Refused("The owner's visible projects differ from FACTORY_PROJECTS.");
     if (action === "abort") {
@@ -150,8 +179,17 @@ async function main(env: NodeJS.ProcessEnv) {
       return;
     }
   }
+  using _held = action === "stopped" ? onlyStart(at) : undefined;
+  if (action === "stopped") {
+    const found = await previousStart(at, env, "stopped");
+    if (found.length) throw new Refused(found.join("\n"));
+  }
   const { FACTORY_TOKEN: _token, ...settings } = env;
-  const config = await run("docker", ["compose", "config", "--format", "json"], { cwd: "deploy/local", env: settings });
+  const config = await run("docker", ["compose", "config", "--format", "json"], {
+    cwd: "deploy/local",
+    env: settings,
+    ...limits,
+  });
   const stack = readStack(config.stdout);
   await waitForUpdate(owner, projects, () => blockers(at, stack, projects), action === "stopped" ? 0 : hour);
 }
