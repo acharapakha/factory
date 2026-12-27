@@ -288,7 +288,7 @@ export async function saveChangeSummary(tx: Tx, project: string, lineage: C.Fenc
     !content.workspace ||
     content.workspace.repository !== summary.repository ||
     content.workspace.baseRevision !== summary.baseRevision ||
-    (await tx.query(sql.activeItem, request.itemId, request.traversalId))[0] === undefined
+    !(await tx.query(sql.summaryItem, request.itemId, request.traversalId))[0]
   )
     stale("STALE_BASE");
   await insertChangeSummary(tx, project, request.itemId, summary);

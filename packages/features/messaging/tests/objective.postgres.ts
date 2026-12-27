@@ -900,24 +900,37 @@ test("presentation rechecks the run's labels after a lost response", async (t) =
   await assert.rejects(readPresentation(s.context, input), /Unsafe turn content/);
 });
 
-// Older workers registered the objective before binding it and left no separate presentation receipt.
-for (const interrupted of [false, true])
-  test(`an old objective can be ${interrupted ? "bound again" : "read"} and committed`, async (t) => {
+// A legacy receipt names the bytes but says nothing about what the run received.
+for (const state of ["unbound", "untrusted", "sensitive"])
+  test(`an old ${state} objective needs proof before use`, async (t) => {
     const { s, run, finish } = await writing(t);
-    const { batch, execution } = await present(s, run);
     const { logicalTurn, fence } = run;
-    const receipt = { objectiveRef: batch.objectiveRef, digest: execution.turnContentDigest };
-    await s.asOwner("delete from public.activity_results where operation='messaging.present.v1'");
-    await s.asOwner("update public.activity_results set result=$1 where operation='messaging.objective.v1'", [
-      JSON.stringify(receipt),
-    ]);
-    if (interrupted) {
+    const input = { logicalTurn, fence };
+    const bind = () => s.activities["messaging.bindBatch.v1"](input);
+    const batch = await bind();
+    assert.ok(batch.variant === "objective_only");
+    const { objectiveRef, batchId } = batch;
+    const labels = state === "sensitive" ? { ...clean, sensitive: true, sSources: ["secret"] } : untrusted("tracker");
+    await s.asOwner("update public.content_nodes set labels=$1 where id=$2", [JSON.stringify(labels), objectiveRef]);
+    await s.asOwner(`update public.activity_results set result=jsonb_build_object('objectiveRef',result->>'objectiveRef',
+      'digest',(select 'sha256:'||encode(objective_digest,'hex') from public.resolutions))
+      where operation='messaging.objective.v1'`);
+    if (state === "unbound") {
       await s.asOwner("delete from public.resolutions");
-      await s.save("ticket_objective", run, "Later text", untrusted("tracker"));
-      assert.deepEqual(await s.activities["messaging.bindBatch.v1"]({ logicalTurn, fence }), batch);
+      await assert.rejects(bind(), { ...refusal("invalid_request"), message: /no stored binding/ });
+      return;
     }
-    assert.equal((await readPresentation(s.context, { logicalTurn, fence })).turnContentDigest, receipt.digest);
-    assert.equal((await finish(execution)).turnOutcome, "result");
+    const show = () => s.activities["messaging.present.v1"]({ ...input, batchId });
+    if (state === "sensitive") await assert.rejects(show(), refusal("access_denied"));
+    await assert.rejects(readPresentation(s.context, input), /not presented/);
+    const commit = () => finish({ ...batch, deliveryIds: [] });
+    await assert.rejects(commit(), /not presented/);
+    if (state === "untrusted") {
+      await show();
+      await s.asOwner("delete from public.activity_results where operation='messaging.present.v1'");
+      assert.equal((await readPresentation(s.context, input)).objectiveRef, objectiveRef);
+      assert.equal((await commit()).turnOutcome, "result");
+    }
   });
 
 test("unknown objective receipts are refused for good even on a binding retry", async (t) => {
@@ -961,9 +974,9 @@ test("an objective receipt alone cannot authorize a batch with deliveries", asyn
   await assert.rejects(s.activities["messaging.bindBatch.v1"](input), refusal("invalid_request"));
 });
 
-// File storage runs between the two transactions. Change the run while the worker has no locks.
-for (const change of ["sensitive", "stopping"])
-  test(`binding leaves no trace when the writer becomes ${change} during file storage`, async (t) => {
+// The worker reads ticket bytes between transactions. Change the inputs while it holds no locks.
+for (const change of ["sensitive", "stopping", "missing delivery"])
+  test(`binding leaves no trace after a change during assembly (${change})`, async (t) => {
     const { s, run, seed, input, post, scan } = await mailbox(t);
     await post();
     await seed(2, "letter");
@@ -979,15 +992,16 @@ for (const change of ["sensitive", "stopping"])
             labels: { ...clean, sensitive: true, sSources: ["secret"] },
           }),
         ]);
+      else if (change === "missing delivery") await s.asOwner("delete from public.deliveries");
       else await s.asOwner("update public.items_projection set status='stopping'");
       return get(...args);
     };
     await assert.rejects(
       s.activities["messaging.bindBatch.v1"](input),
-      refusal(change === "sensitive" ? "invalid_request" : "attempt_superseded"),
+      refusal(change === "stopping" ? "attempt_superseded" : "invalid_request"),
     );
     assert.equal(s.files.size, before);
-    assert.deepEqual(await scan(), ["letter"]);
+    assert.deepEqual(await scan(), change === "missing delivery" ? [] : ["letter"]);
     assert.deepEqual(await s.asOwner("select logical_turn_seq from public.owner_remarks"), [
       { logical_turn_seq: null },
     ]);
@@ -1000,6 +1014,20 @@ for (const change of ["sensitive", "stopping"])
     );
     assert.deepEqual(await s.asOwner("select from public.artifacts where media_kind='turn_content'"), [{}]);
   });
+
+test("a stopping writer keeps its finished result and summary despite late mail", async (t) => {
+  const { s, run, post, finish } = await writing(t);
+  const { execution } = await present(s, run);
+  assert.equal((await post()).disposition, "applied");
+  await s.asOwner("update public.items_projection set status='stopping'");
+  const result = await finish(execution);
+  assert.equal(result.turnOutcome, "result");
+  assert.equal(result.resultRef, journalId);
+  assert.equal(
+    (await readTogether(s.context, (r) => r.changeSummary(run.itemId, headRevision)))?.headRevision,
+    headRevision,
+  );
+});
 
 test("a delivery for another assignment cannot keep a writer running", async (t) => {
   const { s, run, seed, input, finish, scan } = await mailbox(t);

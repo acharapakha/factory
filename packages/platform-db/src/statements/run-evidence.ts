@@ -24,31 +24,34 @@ export type StoredArtifact = Stored & {
 
 type Row = Readonly<Record<string, unknown>>;
 const record = (v: unknown): v is Row => !!v && typeof v === "object" && !Array.isArray(v);
-function stored(r: Row): Stored {
+const readableLabels = (v: unknown): v is C.Labels => C.validateLabels(v) && !C.checkRules(v).length;
+function stored(r: Row): Stored | undefined {
   const { id, digest, labels, provenanceRef, observedAt } = r;
   if (
     !C.validateId(id) ||
     !C.validateDigest(digest) ||
-    !C.validateLabels(labels) ||
+    !readableLabels(labels) ||
     !C.validateId(provenanceRef) ||
     !C.validateInstant(observedAt)
   )
-    throw new Error("Invalid stored evidence");
+    return undefined;
   return { id, digest, labels, provenanceRef, observedAt };
 }
 function entry(r: Row): StoredEntry | undefined {
   const { position, committedAt, producer, schema, body } = r;
-  if (!Number.isSafeInteger(position) || !C.validateInstant(committedAt) || !C.validateActorRef(producer))
-    throw new Error("Invalid stored entry");
-  const base = { ...stored(r), position: Number(position), committedAt, producer };
+  const metadata = stored(r);
+  if (!metadata || !Number.isSafeInteger(position) || !C.validateInstant(committedAt) || !C.validateActorRef(producer))
+    return undefined;
+  const base = { ...metadata, position: Number(position), committedAt, producer };
   if (schema === "urn:factory:tools:RecordEvidenceInput:1" && C.validateRecordEvidenceInput(body))
     return { ...base, agent: true, body };
   if (schema === "urn:factory:evidence:EvidenceBody:1" && C.validateEvidenceBody(body))
     return { ...base, agent: false, body };
   return undefined;
 }
-function artifact(r: unknown): StoredArtifact {
-  if (!record(r)) throw new Error("Invalid stored artifact");
+function artifact(r: Row): StoredArtifact | undefined {
+  const metadata = stored(r);
+  if (!metadata) return undefined;
   const { mediaKind, size, sourceObjectId } = r;
   if (
     !C.validateId(mediaKind) ||
@@ -56,16 +59,20 @@ function artifact(r: unknown): StoredArtifact {
     (sourceObjectId !== null && !C.validateId(sourceObjectId))
   )
     throw new Error("Invalid stored artifact");
-  return { ...stored(r), mediaKind, size: Number(size), sourceObjectId };
+  return { ...metadata, mediaKind, size: Number(size), sourceObjectId };
 }
+
+export const maxItemEvidence = 5000;
+export const contentKey = (kind: string, id: string) => `${kind}/${id}`;
 
 export interface ItemContent {
   inputs: [string, C.InputRef[]][];
-  omitted: string[];
+  omitted: Set<string>;
+  sensitiveOmissions: string[];
   entries: StoredEntry[];
   artifacts: StoredArtifact[];
 }
-/** `content` is null when the item has more than the limit. */
+/** A missing snapshot means the item exceeds the limit or an artifact cannot be checked. */
 export const itemEvidence = declare<[string, number], { content: ItemContent | null }>(
   "callback",
   "select public.item_evidence($1,$2) as evidence",
@@ -74,21 +81,32 @@ export const itemEvidence = declare<[string, number], { content: ItemContent | n
     if (!record(evidence) || !Array.isArray(evidence.entries) || !Array.isArray(evidence.artifacts))
       throw new Error("Invalid stored evidence");
     const inputs: ItemContent["inputs"] = [];
-    const omitted: string[] = [];
-    const entries: StoredEntry[] = [];
-    function withInputs(row: unknown) {
+    const omitted = new Set<string>();
+    const sensitiveOmissions: string[] = [];
+    function withInputs(kind: string, row: unknown) {
       if (!record(row) || !C.validateId(row.id)) throw new Error("Invalid stored evidence");
-      if (!Array.isArray(row.inputs) || !row.inputs.every(C.validateInputRef)) omitted.push(row.id);
-      else inputs.push([row.id, row.inputs]);
-      return { id: row.id, row };
+      const key = contentKey(kind, row.id);
+      if (!Array.isArray(row.inputs) || !row.inputs.every(C.validateInputRef)) omitted.add(key);
+      else inputs.push([key, row.inputs]);
+      return { key, row };
     }
-    for (const { id, row } of evidence.entries.map(withInputs)) {
+    const entries: StoredEntry[] = [];
+    for (const raw of evidence.entries) {
+      const { key, row } = withInputs("ledger", raw);
       const decoded = entry(row);
       if (decoded) entries.push(decoded);
-      else omitted.push(id);
+      else {
+        omitted.add(key);
+        if (!readableLabels(row.labels) || row.labels.sensitive) sensitiveOmissions.push(key);
+      }
     }
-    const artifacts = evidence.artifacts.map((row) => artifact(withInputs(row).row));
-    return { content: { inputs, omitted, entries, artifacts } };
+    const artifacts: StoredArtifact[] = [];
+    for (const raw of evidence.artifacts) {
+      const decoded = artifact(withInputs("artifact", raw).row);
+      if (!decoded) return { content: null };
+      artifacts.push(decoded);
+    }
+    return { content: { inputs, omitted, sensitiveOmissions, entries, artifacts } };
   },
 );
 export const boundRun = declare<[string], { itemId: C.ItemId; assignmentId: C.AssignmentId }>(
@@ -113,19 +131,22 @@ export const openTurn = declare<[string, number, string], number>(
  and sealed_digest is null`,
   (r) => counter(r.logical_turn_seq),
 );
-export const unread = declare<[string], number>(
+export const unread = declare<[string, string], number>(
   "callback",
-  "select count(*) as n from public.deliveries where assignment_id=$1 and logical_turn_seq is null",
+  `select count(*) as n from public.deliveries where assignment_id=$1 and logical_turn_seq is null
+   and delivery->>'resolvedRunId'=$2 and delivery->>'state'='pending'`,
   (r) => counter(r.n),
 );
 
 // Conversation citations and facts never belong to the general evidence tools.
-export const conversationIds = declare<[string], string>(
+export const conversationIds = declare<[string], { kind: string; id: string }>(
   "callback",
-  `select citation_id as id from public.owner_remarks where item_id=$1
-   union all select ask_id as id from public.asks join public.runs using(project_id,run_id,assignment_id)
-   where item_id=$1`,
-  (r) => String(r.id),
+  `with messages as (select project_id,message_id from public.visible_messages where body->>'pipelineId'=$1)
+   select 'citation' as kind,citation_id as id from public.owner_remarks where item_id=$1
+   union all select 'ask',ask_id from public.asks join public.runs using(project_id,run_id,assignment_id) where item_id=$1
+   union all select 'message',message_id from messages
+   union all select 'delivery',delivery_id from public.deliveries join messages using(project_id,message_id)`,
+  (r) => ({ kind: String(r.kind), id: String(r.id) }),
 );
 
 export const answered = declare<

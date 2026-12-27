@@ -12,14 +12,16 @@ import { launchOf } from "../statements/assemblies.ts";
 import { binding, labelSources, mail } from "../statements/channel.ts";
 import { byItem } from "../statements/citations.ts";
 import * as items from "../statements/items.ts";
-import { bindRemarks, pending, writer } from "../statements/remarks.ts";
+import { bindRemarks, pending } from "../statements/remarks.ts";
 import * as sql from "../statements/run-evidence.ts";
+import { contentKey, maxItemEvidence } from "../statements/run-evidence.ts";
 import { sentBack } from "../statements/ship.ts";
 import type { Tx } from "../transaction.ts";
-import { recordActivityWith, repository } from "./activity.ts";
+import { priorAnswer, recordActivityWith, repository } from "./activity.ts";
 import {
   bindWithin,
   checkObjectiveReceipt,
+  currentWriter,
   objectiveIdentity,
   type PresentationRules,
   presentationIdentity,
@@ -29,7 +31,6 @@ import { raise } from "./evidence.ts";
 import { conflict, invalid, superseded } from "./refusal.ts";
 import { assertFence, execution, json, key, reserved } from "./runs.ts";
 
-const maxItemEvidence = 5000;
 /** An agent stops earlier, so its records can't take the room of the item's own facts and the next turns. */
 const maxForRecord = 4500;
 
@@ -87,51 +88,68 @@ async function evidence(
     invalid("the item has too many records");
   }
   const citations = await tx.query(byItem, run.itemId, false);
-  // The host can present its own objective. Other turns' private artifacts are outside this run's tool snapshot.
+  const conversations =
+    content.entries.length || content.inputs.length ? await tx.query(sql.conversationIds, run.itemId) : [];
+  const hidden = privateInputs(
+    content,
+    conversations,
+    run.itemId,
+    citations.filter((c) => c.actor.instanceId === instanceId),
+  );
   const stored: RunEvidence = {
     producer: { instanceId, actorId: runId, kind: "run" },
     run: { runId, ...run },
     item,
-    entries: content.entries,
-    artifacts: content.artifacts.filter((a) => a.mediaKind !== "turn_content" || a.id === objectiveRef),
     citations,
     labels,
+    artifacts: content.artifacts.filter((a) => a.id === objectiveRef || !hidden.has(contentKey("artifact", a.id))),
+    entries: content.entries.filter((e) => !hidden.has(contentKey("ledger", e.id))),
   };
-  check?.(stored);
+  // Only private material is exempt from the check. Even an unreadable public entry can deny access.
+  check?.(content.sensitiveOmissions.some((k) => !hidden.has(k)) ? null : stored);
   if (!within) invalid("the item has too many records");
-
-  const conversations = content.entries.length ? await tx.query(sql.conversationIds, run.itemId) : [];
-  const hidden = privateInputs(
-    content,
-    conversations,
-    citations.filter((c) => c.actor.instanceId === instanceId),
-  );
+  const { omitted } = content;
+  if (!omitted.size) return stored;
   return {
     ...stored,
-    artifacts: stored.artifacts.filter((a) => a.id === objectiveRef || !hidden.has(a.id)),
-    entries: stored.entries.filter((e) => !hidden.has(e.id)),
+    artifacts: stored.artifacts.filter((a) => a.id === objectiveRef || !omitted.has(contentKey("artifact", a.id))),
+    entries: stored.entries.filter((e) => !omitted.has(contentKey("ledger", e.id))),
   };
 }
 
-function privateInputs(content: sql.ItemContent, conversations: readonly string[], citations: readonly C.Citation[]) {
-  const hidden = new Set([...content.omitted, ...conversations]);
-  for (const a of content.artifacts) if (a.mediaKind === "turn_content") hidden.add(a.id);
+function privateInputs(
+  content: sql.ItemContent,
+  conversations: readonly { kind: string; id: string }[],
+  itemId: string,
+  citations: readonly C.Citation[],
+) {
+  const hidden = new Set<string>();
+  const subjects = new Set<string>();
+  function hide(kind: string, id: string) {
+    hidden.add(contentKey(kind, id));
+    subjects.add(id);
+  }
+  for (const { kind, id } of conversations) hide(kind, id);
+  for (const a of content.artifacts) if (a.mediaKind === "turn_content") hide("artifact", a.id);
   // A stored input need not appear in the body. Follow both kinds of link, independent of ledger order.
   const known = new Set([
-    ...content.entries.map((e) => `ledger/${e.id}`),
-    ...content.artifacts.map((a) => `artifact/${a.id}`),
-    ...citations.map((c) => `citation/${c.citationId}`),
+    ...content.entries.map((e) => contentKey("ledger", e.id)),
+    ...content.artifacts.map((a) => contentKey("artifact", a.id)),
+    ...citations.map((c) => contentKey("citation", c.citationId)),
   ]);
   const dependants = new Map<string, string[]>();
-  function link(id: string, input: string, kind?: string) {
-    if (kind && !known.has(`${kind}/${input}`)) hidden.add(id);
+  function link(id: string, ref: string, kind: string) {
+    const input = contentKey(kind, ref);
+    if (!known.has(input)) content.omitted.add(id);
     const outputs = dependants.get(input);
     if (outputs) outputs.push(id);
     else dependants.set(input, [id]);
   }
   for (const [id, inputs] of content.inputs) for (const input of inputs) link(id, input.id, input.kind);
-  for (const { id, body } of content.entries) {
-    if (body.variant === "fact") link(id, body.subjectId);
+  for (const { id: entryId, body } of content.entries) {
+    const id = contentKey("ledger", entryId);
+    // Fact subjects have no kind. Item facts name the item even if a private object shares its ID.
+    if (body.variant === "fact" && body.subjectId !== itemId && subjects.has(body.subjectId)) hidden.add(id);
     if (body.variant === "interpretation") link(id, body.citationId, "citation");
     if ("follows" in body && body.follows) link(id, body.follows.entryId, "ledger");
     if ("basis" in body) {
@@ -146,7 +164,8 @@ function privateInputs(content: sql.ItemContent, conversations: readonly string[
     }
   }
   // Iterating a Set visits newly added IDs once, including dependants of earlier omissions.
-  for (const id of hidden) for (const output of dependants.get(id) ?? []) hidden.add(output);
+  for (const excluded of [hidden, content.omitted])
+    for (const id of excluded) for (const output of dependants.get(id) ?? []) excluded.add(output);
   return hidden;
 }
 
@@ -306,8 +325,7 @@ function batchRequest(input: C.BatchRequest) {
 async function requireWriter(tx: Tx, fence: C.Fence, { runId, itemId, assignmentId }: RunEvidence["run"]) {
   const [launch] = await tx.query(launchOf, ...execution(fence));
   if (!launch?.writer || launch.review || launch.research) superseded();
-  const [current, ...others] = await tx.query(writer, itemId);
-  if (others.length || current?.runId !== runId || current.assignmentId !== assignmentId) superseded();
+  if (!(await currentWriter(tx, runId, assignmentId, itemId))) superseded();
 }
 
 async function ownerMail(tx: Tx, { runId, assignmentId, itemId }: RunEvidence["run"]) {
@@ -341,6 +359,8 @@ export async function readTurnSources(ctx: ProjectContext, input: C.BatchRequest
       await checkObjectiveReceipt(tx, bound.batch, bound.objectiveDigest);
       return { bound };
     }
+    if ((await priorAnswer(tx, objectiveIdentity(logicalTurn))) !== undefined)
+      invalid("The objective has no stored binding");
     const stored = await evidence(ctx, tx, fence.runId);
     const [earlierPasses] = await tx.query(sql.earlierPasses, fence.runId);
     if (earlierPasses === undefined) throw new Error("Missing pass count");
@@ -378,12 +398,12 @@ export async function recordTurnObjective(
     if (remarkIds.length || deliveryIds.length) await area.requireWriter(fence, sources.run);
     const derived = derive(sources);
     if (derived.labels.sensitive) invalid("Unsafe turn content");
-    // The store cannot retract bytes. Write only after both checks, before publishing the digest.
-    await put();
     const batch: C.BoundBatch = deliveryIds.length
       ? { ...base, variant: "bound", deliveryIds }
       : { ...base, variant: "objective_only" };
     await area.bind(request, batch, digest, remarkIds, channel);
+    // A refused binding must leave no bytes. A failed write rolls the binding back.
+    await put();
     written = true;
     return {
       result: json(batch),
@@ -400,27 +420,7 @@ export async function recordTurnObjective(
       ],
     };
   });
-  if (!C.validateBoundBatch(stored)) {
-    // Registration and binding used to be separate commits. Recover only the original objective.
-    if (written || deliveryIds.length) invalid("Invalid stored batch");
-    return repository(ctx).run(async (tx) => {
-      await reserved(tx, ctx.projectId, logicalTurn, fence);
-      const sources = await evidence(ctx, tx, fence.runId, undefined, maxItemEvidence, artifactId);
-      const original = sources.artifacts.find((a) => a.id === artifactId && a.mediaKind === "turn_content");
-      if (!original || !equal(stored, { objectiveRef: artifactId, digest: original.digest }))
-        invalid("Invalid stored batch");
-      if (sources.labels.sensitive || original.labels.sensitive) invalid("Unsafe turn content");
-      await checkRecipient(tx, request, []);
-      return bindWithin(
-        tx,
-        request,
-        { ...base, variant: "objective_only", possiblySeen: false },
-        channel,
-        original.digest,
-      );
-    });
-  }
-  // A concurrent binder can win while the files are being written. Only its membership survives.
+  if (!C.validateBoundBatch(stored)) invalid("Invalid stored batch");
   if (!written && !equal((await readBinding(ctx, request))?.batch, stored)) conflict();
   return stored;
 }
@@ -523,13 +523,13 @@ export async function checkRecipient(tx: Tx, { logicalTurn, fence }: C.BatchRequ
   await requireWriter(tx, fence, { runId: fence.runId, ...run });
 }
 
-/** Counts the mail of the run's assignment that no turn has been shown. */
+/** Counts pending mail addressed to this run. */
 export async function countUnreadMail(ctx: ProjectContext, current: C.Fence, check: Check) {
   const fence = structuredClone(current);
   return repository(ctx).run(async (tx) => {
     await assertFence(tx, fence);
     const stored = await evidence(ctx, tx, fence.runId, check);
-    const [count] = await tx.query(sql.unread, stored.run.assignmentId);
+    const [count] = await tx.query(sql.unread, stored.run.assignmentId, fence.runId);
     if (count === undefined) throw new Error("Missing mail count");
     return count;
   });

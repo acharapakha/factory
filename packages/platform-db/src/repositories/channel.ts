@@ -6,7 +6,8 @@ import type { ProjectContext } from "../bindings.ts";
 import { activeItem, launchOf } from "../statements/assemblies.ts";
 import * as sql from "../statements/channel.ts";
 import { head } from "../statements/core.ts";
-import { waiting } from "../statements/remarks.ts";
+import { waiting, writer } from "../statements/remarks.ts";
+import { itemEvidence, maxItemEvidence } from "../statements/run-evidence.ts";
 import * as turns from "../statements/runs.ts";
 import { TransactionError, type Tx } from "../transaction.ts";
 import { type AfterPositions, priorAnswer, recordActivityWith, repository } from "./activity.ts";
@@ -168,15 +169,31 @@ export function presentationIdentity(request: C.PresentationRequest) {
 export async function checkObjectiveReceipt(tx: Tx, batch: C.BoundBatch, hash: C.Digest | null, fence?: C.Fence) {
   const receipt = await priorAnswer(tx, objectiveIdentity(batch.logicalTurn));
   if (receipt === undefined) return;
-  // Older workers registered the objective alone and left no presentation receipt.
-  if (batch.variant === "objective_only" && hash && equal(receipt, { objectiveRef: batch.objectiveRef, digest: hash }))
-    return;
-  if (!equal(receipt, batch)) invalid("Invalid stored batch");
-  if (fence && batch.variant !== "empty") {
-    const { logicalTurn, batchId } = batch;
-    if ((await priorAnswer(tx, presentationIdentity({ logicalTurn, batchId, fence }))) !== hash)
-      invalid("The batch was not presented");
+  const legacy =
+    batch.variant === "objective_only" && hash && equal(receipt, { objectiveRef: batch.objectiveRef, digest: hash });
+  if (!legacy && !equal(receipt, batch)) invalid("Invalid stored batch");
+  if (!fence || batch.variant === "empty") return;
+  const { logicalTurn, batchId } = batch;
+  if ((await priorAnswer(tx, presentationIdentity({ logicalTurn, batchId, fence }))) === hash) return;
+  // Older workers raised labels without recording a separate presentation receipt.
+  if (legacy) {
+    const held = await tx.query(sql.labelSources, fence.runId);
+    const [itemId] = await tx.query(turns.itemOfRun, fence.runId);
+    const [snapshot] = itemId ? await tx.query(itemEvidence, itemId, maxItemEvidence) : [];
+    const objective = snapshot?.content?.artifacts.find(
+      (a) => a.mediaKind === "turn_content" && a.id === batch.objectiveRef && a.digest === hash,
+    );
+    const sources = new Set(held.flatMap((l) => l.uSources));
+    if (objective && !objective.labels.sensitive && objective.labels.uSources.every((id) => sources.has(id))) return;
   }
+  invalid("The batch was not presented");
+}
+
+export async function currentWriter(tx: Tx, runId: C.RunId, assignmentId: string, itemId?: string) {
+  const item = itemId ?? (await tx.query(turns.itemOfRun, runId))[0];
+  if (!item) return false;
+  const [current, ...others] = await tx.query(writer, item);
+  return !others.length && current?.runId === runId && current.assignmentId === assignmentId;
 }
 
 export async function readBinding(ctx: ProjectContext, input: C.BatchRequest) {
@@ -449,7 +466,8 @@ async function checkpoint(
       !launch.review &&
       !launch.research &&
       (mutations.value.deliveries.some((d) => d.state === "pending") ||
-        (await tx.query(waiting, fence.runId, t.logicalTurnSeq, t.assignmentId))[0])
+        (await tx.query(waiting, fence.runId, t.logicalTurnSeq, t.assignmentId))[0]) &&
+      (await currentWriter(tx, fence.runId, t.assignmentId))
     ) {
       const { resultRef: _, ...rest } = outcome;
       outcome = { ...rest, turnOutcome: "continue", restart: true };

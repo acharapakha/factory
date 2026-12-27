@@ -11,6 +11,13 @@ export const activeItem = declare<[string, string], string | null>(
     return r.manifest_id;
   },
 );
+// A finished turn can reach its checkpoint after the item starts stopping.
+export const summaryItem = declare<[string, string], boolean>(
+  "callback",
+  `select from public.items_projection where item_id=$1 and status in ('running','stopping','paused')
+  and route->-1->>'traversalId'=$2 for share`,
+  () => true,
+);
 export const saveRun = declare<[string, string, string, string, string, string], void>(
   "callback",
   "insert into public.runs values ($1,$2,$3,$4,$5,$6) on conflict do nothing",
