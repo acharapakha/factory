@@ -314,7 +314,19 @@ describe("bounds", () => {
       error: { kind: "decode-depth-exceeded", limit: 0 },
     });
     // Each run falls below the threshold with controls, malformed or incomplete sequences.
-    const binary = ["%FF%FF", "%00%00", "%C2%80", "%C0%AF", "%E0%80%80", "%ED%A0%80", "%F4%90%80%80", "%F0%9F"];
+    const binary = [
+      "%FF%FF",
+      "%00%00",
+      "%C2%80",
+      "%C0%AF",
+      "%E0%80%80",
+      "%ED%A0%80",
+      "%F4%90%80%80",
+      "%F0%80%80%80",
+      "%F0%9F",
+      "%F0%9F%8C",
+      "%C2%C2",
+    ];
     const input = binary.map((suffix) => nineBytes + suffix).join(" ");
     assert.deepEqual(await engine.scan(text(input)), { ok: true, value: [] });
   });
