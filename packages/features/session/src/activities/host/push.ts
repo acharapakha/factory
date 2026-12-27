@@ -296,14 +296,15 @@ function checkPaths(
   function redirects(rules: readonly string[]) {
     if (!symlinks.length) return false;
     // A link may end at a segment boundary or anywhere inside a recursive wildcard.
+    const prefixes = new Set<string>();
     for (const rule of rules) {
       const glob = rule.normalize("NFKC");
-      for (const match of glob.matchAll(/\/|\*\*/g)) {
-        const prefix = glob.slice(0, match.index + (match[0] === "**" ? 2 : 0));
-        if (prefix !== "**" && matchProtected(symlinks, [prefix]).length) return true;
-      }
+      for (const match of glob.matchAll(/\/|\*\*/g))
+        prefixes.add(glob.slice(0, match.index + (match[0] === "**" ? 2 : 0)));
     }
-    return false;
+    prefixes.delete("**");
+    // All at once: matching prepares every link, and for each prefix anew that takes longer than a heartbeat may.
+    return prefixes.size > 0 && matchProtected(symlinks, [...prefixes]).length > 0;
   }
   const masks = maskedPaths.map((root) => `${root}/**`);
   if (matchProtected(changed, masks).length || redirects(masks)) return err({ kind: "masked_path" });
