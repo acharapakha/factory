@@ -387,6 +387,7 @@ export type { RunActivity } from "./types/session/RunActivity.ts";
 export type { RunCommandSignal } from "./types/session/RunCommandSignal.ts";
 export type { RunFence } from "./types/session/RunFence.ts";
 export type { RunOutcome } from "./types/session/RunOutcome.ts";
+export type { RunOutput } from "./types/session/RunOutput.ts";
 export type { RunStart } from "./types/session/RunStart.ts";
 export type { RunTransitionReceipt } from "./types/session/RunTransitionReceipt.ts";
 export type { RunTransitionRequest } from "./types/session/RunTransitionRequest.ts";
@@ -984,6 +985,7 @@ export {
   validateRunCommandSignal,
   validateRunFence,
   validateRunOutcome,
+  validateRunOutput,
   validateRunStart,
   validateRunTransitionReceipt,
   validateRunTransitionRequest,

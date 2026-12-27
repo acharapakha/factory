@@ -11,6 +11,7 @@ import {
 } from "@acharapakha/factory-ports/worker-runtime";
 import type { SessionHostOptions, Values } from "./bindings.ts";
 import { leftBehind } from "./cleanup.ts";
+import { liveOutput } from "./live-output.ts";
 import type { observations } from "./observer.ts";
 import { handleOutput } from "./output.ts";
 import type { Prepared } from "./prepare.ts";
@@ -121,9 +122,11 @@ export async function execute(
     messages: text.messages.map(({ deliveryId, body, labels }) => ({ id: deliveryId, body, labels })),
     ...(request.abandonedStagedRequests && { abandoned: request.abandonedStagedRequests }),
   };
+  const live = observation && liveOutput(p, observation.output);
   const progress = watchProgress(host, request.fence);
   let stopping: Promise<void> | undefined;
   const stop = () => {
+    live?.stop();
     observation?.interrupt();
     progress.end("was interrupted");
     stopping = resources.step("interrupt_failed", () =>
@@ -139,6 +142,7 @@ export async function execute(
   } = {};
   async function* events() {
     for await (const event of handle.turn(input)) {
+      live?.observe(event);
       observation?.observe(event);
       progress.observe(event);
       switch (event.type) {
@@ -182,6 +186,7 @@ export async function execute(
     requireHost(gate.ok && end, "output_withheld");
     return { end, quota, lastMessage: said.join("") };
   } finally {
+    live?.stop();
     observation?.interrupt();
     progress.end("failed");
     usage.publish();

@@ -3,7 +3,7 @@ import type { RunActivity, RunId } from "@acharapakha/factory-contracts";
 import { type ProjectContext, readRunState } from "@acharapakha/factory-platform-db";
 import { type ActivityBatch, type Execution, WINDOW_SIZE } from "../samples.ts";
 
-function key({ logicalTurn, fence }: Execution) {
+export function key({ logicalTurn, fence }: Execution) {
   return JSON.stringify([
     logicalTurn.projectId,
     fence.runId,

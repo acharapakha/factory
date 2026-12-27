@@ -59,7 +59,12 @@ export const lookup = {
   fence: attempt(2),
 };
 
-export function fixtureHost(t: TestContext, existingRoot?: string) {
+export function fixtureHost(t: TestContext, existingRoot?: string, target = execution) {
+  const {
+    fence,
+    logicalTurn: { projectId, assignmentId },
+  } = target;
+  const scope = { projectId, assignmentId, runId: fence.runId };
   const root = existingRoot ?? realpathSync(mkdtempSync(join(tmpdir(), "host-test-")));
   if (!existingRoot) t.after(() => rmSync(root, { recursive: true, force: true }));
   const workspace = join(root, "work");
@@ -361,7 +366,7 @@ export function fixtureHost(t: TestContext, existingRoot?: string) {
       check,
       ready,
       run: calls["session.runTurn.v1"],
-      end: () => calls["session.teardown.v1"](teardown),
+      end: () => calls["session.teardown.v1"]({ ...scope, fence, sessionId: "session" }),
       read: () => calls["session.readJournal.v1"](lookup),
     };
   }

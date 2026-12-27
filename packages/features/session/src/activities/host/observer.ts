@@ -1,11 +1,12 @@
 import { parentPort, type Worker } from "node:worker_threads";
 import type { TurnExecution } from "@acharapakha/factory-contracts";
 import type { RuntimeEvent } from "@acharapakha/factory-ports/worker-runtime";
-import type { Role } from "../../samples.ts";
+import type { OutputUpdate, Role } from "../../samples.ts";
 import type { Values } from "./bindings.ts";
 import { turnObservation, type Update } from "./observation.ts";
 
 export interface TurnObservation extends Pick<TurnExecution, "logicalTurn" | "fence">, Update {
+  output?: OutputUpdate;
   role: Role;
   startedAtMs: number;
 }
@@ -45,7 +46,7 @@ export function observations(worker: Worker) {
   return ({ logicalTurn, fence }: TurnExecution, role: TurnObservation["role"], tools: readonly string[]) => {
     const startedAtMs = Date.now();
     const mapper = turnObservation(tools, startedAtMs, performance.now());
-    function send(update: Update) {
+    function send(update: Update & { output?: OutputUpdate }) {
       if (!open || pending >= (update.timing ? limit : limit - 1)) return;
       try {
         worker.postMessage({ logicalTurn, fence, role, startedAtMs, ...update } satisfies TurnObservation);
@@ -63,6 +64,7 @@ export function observations(worker: Worker) {
       const update = mapper.interrupt(performance.now());
       if (update.timing) send(update);
     }
-    return { observe, interrupt, [Symbol.dispose]: interrupt };
+    const output = (update: OutputUpdate) => send({ rows: [], output: update });
+    return { observe, output, interrupt, [Symbol.dispose]: interrupt };
   };
 }

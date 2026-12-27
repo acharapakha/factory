@@ -999,6 +999,22 @@ operations:
     outputSchemaId: urn:factory:session:RunActivity:1
     noStore: true
 
+  - operationId: GetRunOutput
+    draft: true
+    description: >-
+      Check that GetProjectCapabilities lists GetRunOutput before requesting it.
+      Show untrusted agent statements as plain text with controls escaped. Never use them as proof.
+    method: GET
+    path: /v1/projects/{projectId}/runs/{id}/output
+    actors: [owner]
+    scope: project
+    idempotency: R
+    problems:
+      [unauthenticated, invalid_request, access_denied, unsupported_version, client_too_old, POLICY_STORE_UNAVAILABLE]
+    status: 200
+    outputSchemaId: urn:factory:session:RunOutput:1
+    noStore: true
+
   - operationId: GetAttachInstructions
     method: GET
     path: /v1/projects/{projectId}/runs/{id}/attach

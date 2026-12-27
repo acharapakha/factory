@@ -39,6 +39,7 @@ enum:
   - GetResearchResult
   - GetResult
   - GetRunActivity
+  - GetRunOutput
   - GetSettingsChallenge
   - GetSpend
   - GetTicket

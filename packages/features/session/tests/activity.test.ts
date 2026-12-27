@@ -3,8 +3,9 @@ import { randomBytes } from "node:crypto";
 import { test } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import type { ActivityRow } from "@acharapakha/factory-contracts";
+import { aFence } from "@acharapakha/factory-testkit";
 import { liveAnswers, publishTurns } from "../src/activities/host/index.ts";
-import { activityBuffer } from "../src/api/index.ts";
+import { activityBuffer, outputBuffer } from "../src/api/index.ts";
 import { execution, turn } from "./host-fixture.ts";
 
 const { logicalTurn, fence } = execution;
@@ -162,7 +163,42 @@ test("invalid observations never reach the network", async (t) => {
   const leaked = { ...timing, login: "private" };
   await assert.rejects(live.activity({ ...target, batch: 1, rows: [bad] }));
   await assert.rejects(live.timing(leaked));
+  const message = { sequence: 1, at: new Date().toISOString(), text: "hello", cut: false, tool: "private" };
+  await assert.rejects(live.output({ logicalTurn, fence, state: "text", message }));
   assert.equal(calls.mock.callCount(), 0);
   await live.timing(timing);
   assert.equal(calls.mock.callCount(), 1);
+});
+
+test("live text survives silence, respects both window limits and leaves with the execution", (t) => {
+  const buffer = outputBuffer();
+  const read = () => buffer.read(logicalTurn.projectId, fence.runId, target);
+  const at = new Date().toISOString();
+  const message = (sequence: number, text: string) => ({ sequence, at, text, cut: false });
+  for (let i = 1; i <= 101; i++) buffer.publish({ logicalTurn, fence, state: "text", message: message(i, "short") });
+  assert.equal(read().messages.length, 100);
+  assert.equal(read().messages[0]?.sequence, 2);
+  assert.ok(read().omitted);
+  for (let i = 102; i <= 106; i++)
+    buffer.publish({ logicalTurn, fence, state: "text", message: message(i, "🌍".repeat(4096)) });
+  t.mock.method(performance, "now", () => 1e9);
+  assert.deepEqual(
+    read().messages.map((m) => m.sequence),
+    [103, 104, 105, 106],
+  );
+  const replacement = { logicalTurn, fence: { ...fence, generation: 2 } };
+  buffer.publish({ ...replacement, state: "text", message: message(1, "new") });
+  buffer.end(target);
+  assert.equal(buffer.read(logicalTurn.projectId, fence.runId, replacement).messages[0]?.text, "new");
+  buffer.end(replacement);
+  assert.equal(buffer.read(logicalTurn.projectId, fence.runId, replacement).state, "none");
+  buffer.publish({ logicalTurn, fence, state: "text", message: message(1, "first") });
+  for (let i = 1; i <= 10; i++)
+    buffer.publish({
+      logicalTurn,
+      fence: aFence({ runId: `another-${i}` }),
+      state: "text",
+      message: message(1, "next"),
+    });
+  assert.equal(read().state, "none");
 });

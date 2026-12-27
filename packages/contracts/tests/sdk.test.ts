@@ -248,6 +248,7 @@ test("catalogued routes are callable, with scoped paths, queries and one depreca
     "getResearchResult",
     "getResult",
     "getRunActivity",
+    "getRunOutput",
     "getSettingsChallenge",
     "getSpend",
     "getTicket",
@@ -551,6 +552,17 @@ test("aborting as an accepted receipt arrives leaves no listener", async (t) => 
 });
 
 const uncached = (value: unknown) => Response.json(value, { headers: { "Cache-Control": "no-store" } });
+
+test("live output requires the requested run and an uncached answer", async (t) => {
+  const output = fixture("session/RunOutput/live");
+  const requests = replies(t, uncached(output), uncached(output), Response.json(output));
+  const client = sdk.createClient(options);
+  assert.deepEqual(await client.getRunOutput("run-1"), output);
+  assert.equal(requests[0]?.url, `${baseUrl}/v1/projects/proj-1/runs/run-1/output`);
+  assert.equal(requests[0]?.cache, "no-store");
+  await assert.rejects(client.getRunOutput("other"), /Invalid response target/);
+  await assert.rejects(client.getRunOutput("run-1"), /Invalid API response/);
+});
 
 test("activity snapshots carry silence, gaps and replacement until access is denied", async (t) => {
   const { silence, gap, replacement, denial } = watch;
