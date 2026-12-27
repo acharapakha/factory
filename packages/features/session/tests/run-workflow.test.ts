@@ -2379,27 +2379,28 @@ test("a resumed run that gets no sandbox ends with that reason and gives its slo
 });
 
 // A stream-only account has no fresh reading until it gets another turn.
-test("an unknown reset allows another trial after backoff", async () => {
-  const f = fixture();
-  limitTurn(f);
-  let polls = 0;
-  f.fakes["session.pollQuota.v1"] = async ({ provider, providerAccountRef }) => {
-    polls++;
-    return { variant: "unavailable", provider, providerAccountRef, observedAt: at };
-  };
-  f.fakes["usage.observe.v1"] = async () => ({ variant: "accepted", revision: 0 });
-  const quota = f.fakes["usage.quotaState.v1"];
-  assert.ok(quota);
-  f.fakes["usage.quotaState.v1"] = async (i) => ({
-    ...(await quota(i)),
-    freshness: "unknown",
-    availability: "unknown",
+for (const freshness of ["unknown", "stale"] as const)
+  test(`an unknown reset allows another trial after backoff when stored quota is ${freshness}`, async () => {
+    const f = fixture();
+    limitTurn(f);
+    let polls = 0;
+    f.fakes["session.pollQuota.v1"] = async ({ provider, providerAccountRef }) => {
+      polls++;
+      return { variant: "unavailable", provider, providerAccountRef, observedAt: at };
+    };
+    f.fakes["usage.observe.v1"] = async () => ({ variant: "accepted", revision: 0 });
+    const quota = f.fakes["usage.quotaState.v1"];
+    assert.ok(quota);
+    f.fakes["usage.quotaState.v1"] = async (i) => ({
+      ...(await quota(i)),
+      freshness,
+      availability: "unknown",
+    });
+    const { result } = await lab.run(f);
+    assert.equal(result.variant, "completed");
+    assert.equal(f.executions.length, 2);
+    assert.equal(polls, 1);
   });
-  const { result } = await lab.run(f);
-  assert.equal(result.variant, "completed");
-  assert.equal(f.executions.length, 2);
-  assert.equal(polls, 1);
-});
 
 for (const repeat of [false, true])
   test(`retries a reported reset without polling${repeat ? " up to the retry limit" : ""}`, async () => {
