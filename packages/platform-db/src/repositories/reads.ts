@@ -92,7 +92,8 @@ export function reads(tx: Tx, projectId: string) {
     /** The bodies stored for a subject: plans by operation key, assessments by approval ID, acceptances by revision. */
     shipRecords: (kind: ship.ShipRecordKind, subject: string) => tx.query(ship.bySubject, kind, subject),
     /** Owner and automatic returns of the item's change, the oldest first. */
-    returns: (itemId: string) => tx.query(ship.returns, known(itemId)),
+    returns: async (itemId: string) =>
+      (await tx.query(ship.returns, known(itemId))).map(({ body: _body, ...summary }) => summary),
     /** Owner returns and the citations of their words, the oldest first. */
     sentBack: (itemId: string) => tx.query(ship.sentBack, known(itemId)),
     /** The keys of the tracker's tickets whose item can still do something. */

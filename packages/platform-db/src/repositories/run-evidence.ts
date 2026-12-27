@@ -8,11 +8,12 @@ import {
 } from "@acharapakha/factory-contracts/digest";
 import type { ProjectContext } from "../bindings.ts";
 import { StorageRefusal } from "../errors.ts";
+import { launchOf } from "../statements/assemblies.ts";
 import { binding, labelSources } from "../statements/channel.ts";
 import { byItem } from "../statements/citations.ts";
 import * as items from "../statements/items.ts";
 import * as sql from "../statements/run-evidence.ts";
-import { sentBack } from "../statements/ship.ts";
+import * as ship from "../statements/ship.ts";
 import type { Tx } from "../transaction.ts";
 import { recordActivityWith, repository } from "./activity.ts";
 import { type Artifact, raise } from "./evidence.ts";
@@ -236,7 +237,17 @@ export async function readTurnSources(ctx: ProjectContext, input: C.BatchRequest
     const stored = await evidence(ctx, tx, fence.runId);
     const [earlierPasses] = await tx.query(sql.earlierPasses, fence.runId);
     if (earlierPasses === undefined) throw new Error("Missing pass count");
-    return { evidence: stored, earlierPasses, sentBack: await tx.query(sentBack, stored.run.itemId) };
+    const [launch] = await tx.query(launchOf, ...execution(fence));
+    if (!launch) invalid("Missing launch for turn");
+    const reviewing = launch.review !== undefined;
+    const history = await tx.query(ship.returns, stored.run.itemId);
+    const sentBack = history.flatMap(({ kind, body }) => (kind === "sent_back" ? [ship.ownerReturn(body)] : []));
+    const returns = history.map(({ kind, number, body }) => ({
+      kind,
+      number,
+      automatic: !reviewing && kind === "automatic_return" ? body : undefined,
+    }));
+    return { evidence: stored, earlierPasses, sentBack, returns, reviewing };
   });
 }
 

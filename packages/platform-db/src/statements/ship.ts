@@ -36,18 +36,27 @@ export interface SentBack {
 
 function returnFields(body: unknown) {
   if (typeof body !== "object" || body === null) throw new Error("Invalid stored return");
-  const { approvalId, number, citationRef }: Partial<Record<keyof SentBack, unknown>> = body;
+  const fields: Partial<Record<string, unknown>> = body;
+  const { approvalId, number } = fields;
   if (!validateId(approvalId) || typeof number !== "number" || !Number.isSafeInteger(number) || number < 1)
     throw new Error("Invalid stored return");
+  return { approvalId, number, fields };
+}
+
+export function ownerReturn(body: unknown): SentBack {
+  const { approvalId, number, fields } = returnFields(body);
+  const { citationRef } = fields;
+  if (!validateId(citationRef)) throw new Error("Invalid stored return");
   return { approvalId, number, citationRef };
 }
 
-/** Return history for an item, ordered by the shared ordinal. The full records are read by kind and ID. */
+/** Return history for an item, ordered by the shared ordinal. Keep the body with its return for the turn that needs it. */
 export const returns = declare<
   [string],
   Pick<SentBack, "approvalId" | "number"> & {
     readonly kind: "sent_back" | "automatic_return";
     readonly recordId: string;
+    readonly body: Partial<Record<string, unknown>>;
   }
 >(
   "callback",
@@ -56,8 +65,8 @@ export const returns = declare<
   ({ kind, record_id: recordId, body }) => {
     if ((kind !== "sent_back" && kind !== "automatic_return") || !validateId(recordId))
       throw new Error("Invalid stored return");
-    const { approvalId, number } = returnFields(body);
-    return { kind, recordId, approvalId, number };
+    const { approvalId, number, fields } = returnFields(body);
+    return { kind, recordId, approvalId, number, body: fields };
   },
 );
 
@@ -65,9 +74,5 @@ export const returns = declare<
 export const sentBack = declare<[string], SentBack>(
   "callback",
   `select body from public.ship_records where kind='sent_back' and subject_id=$1 order by (body->>'number')::int`,
-  ({ body }) => {
-    const { approvalId, number, citationRef } = returnFields(body);
-    if (!validateId(citationRef)) throw new Error("Invalid stored return");
-    return { approvalId, number, citationRef };
-  },
+  ({ body }) => ownerReturn(body),
 );
