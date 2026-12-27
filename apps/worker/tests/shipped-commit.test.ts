@@ -28,7 +28,7 @@ const SCRIPT = `
     runResult: async (runId) => "journal-" + runId,
   };
   const ship = { itemId: "item-1", traversalId: "t" + (stages.length - 1), stageId: "ship", requestId: "req-1" };
-  const { source, reviewed } = shipping({
+  const { source, reviewed, writerProvider } = shipping({
     projectId: "11111111-aaaa-4111-8111-000000000001",
     machineId: "machine",
     dataRoot: "/data",
@@ -44,12 +44,18 @@ const SCRIPT = `
     criticalPaths: [],
     passthrough: false,
   });
-  const review = await reviewed("item-1", "t" + (stages.length - 2), read);
+  const traversal = "t" + (stages.length - 2);
+  const review = await reviewed("item-1", traversal, read);
+  const writer = await writerProvider("item-1", traversal, read);
   const ships = (await source(ship, read))?.headRevision ?? null;
-  console.log(JSON.stringify({ ships, reviewed: review?.workspace.baseRevision ?? null }));
+  console.log(JSON.stringify({ ships, reviewed: review?.workspace.baseRevision ?? null, writer }));
 `;
-type Run = { phase: string; headRevision: string | null };
-const ended = (phase: string, headRevision: string | null = null): Run => ({ phase, headRevision });
+type Run = { phase: string; headRevision: string | null; provider: string };
+const ended = (phase: string, headRevision: string | null = null, provider = "claude"): Run => ({
+  phase,
+  headRevision,
+  provider,
+});
 
 type Stage = [stageId: string, ...runs: Run[]];
 /** What an item reads and ships after these stages, and after this join of the change that ships. */
@@ -82,10 +88,10 @@ for (const [name, review] of [
       shipped(
         [...earlier[0]],
         [...earlier[1]],
-        ["implement", ended("failed", read), ended("completed", built)],
+        ["implement", ended("superseded", read), ended("completed", built, "codex"), ended("failed", read)],
         ["review", review],
       ),
-      { ships: built, reviewed: built },
+      { ships: built, reviewed: built, writer: "codex" },
     );
   });
 
@@ -100,6 +106,12 @@ test("no commit is read or ships when the last work has none", () => {
   assert.deepEqual(found, { ships: null, reviewed: null });
 });
 
+// Two completed changes leave the review without a target, even when both runs name the same provider.
+test("an ambiguous change has no writer for review", () => {
+  const found = shipped(["implement", ended("completed", replaced), ended("completed", built)], ["review"]);
+  assert.deepEqual(found, { ships: null, reviewed: null });
+});
+
 // Why: a joined commit is made while the change ships, so no agent has read it. If the review were told that it is about
 // that commit, the owner would be shown an answer about other people's work that nobody looked at.
 test("a change that was joined with its target branch ships joined, and its review stays about the agent's own commit", () => {
@@ -109,5 +121,5 @@ test("a change that was joined with its target branch ships joined, and its revi
     ["review", ended("completed")],
   ];
   const join = { from: built, previousBase: base, baseRevision: moved, headRevision: joined, mirror: "copy" };
-  assert.deepEqual(asked(stages, join), { ships: joined, reviewed: built });
+  assert.deepEqual(asked(stages, join), { ships: joined, reviewed: built, writer: "claude" });
 });

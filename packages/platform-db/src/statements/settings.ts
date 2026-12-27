@@ -65,22 +65,25 @@ export const insertPolicy = declare<[string, number, Buffer, string, string], vo
   "insert into public.policy_revisions values ($1,$2,$3,$4,$5)",
   () => {},
 );
+function decodeSnapshot({ snapshot }: Readonly<Record<string, unknown>>): SettingsSnapshot {
+  if (!validateSettingsSnapshot(snapshot)) throw new Error("Invalid settings snapshot");
+  return snapshot;
+}
 export const lastSnapshot = declare<[string], SettingsSnapshot>(
   "callback",
   "select snapshot from public.settings_snapshots where machine_id=$1 order by revision desc limit 1",
-  ({ snapshot }) => {
-    if (!validateSettingsSnapshot(snapshot)) throw new Error("Invalid settings snapshot");
-    return snapshot;
-  },
+  decodeSnapshot,
+);
+export const snapshotByRef = declare<[string], SettingsSnapshot>(
+  "callback",
+  "select snapshot from public.settings_snapshots where snapshot_id=$1",
+  decodeSnapshot,
 );
 export const runSnapshot = declare<[string], SettingsSnapshot>(
   "callback",
   `select s.snapshot from public.session_assemblies a join public.settings_snapshots s using(project_id,snapshot_id)
  where a.session_id=$1`,
-  ({ snapshot }) => {
-    if (!validateSettingsSnapshot(snapshot)) throw new Error("Invalid settings snapshot");
-    return snapshot;
-  },
+  decodeSnapshot,
 );
 export const insertSnapshot = declare<[string, string, number, string, number, Buffer, Buffer, string, string], void>(
   "callback",
