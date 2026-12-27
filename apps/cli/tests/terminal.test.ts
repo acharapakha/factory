@@ -98,7 +98,15 @@ for (const [scenario, told] of [
     "run-stopped",
     "The agent's run on the change was stopped. It doesn't go on by itself.\nNext: somebody has to let it go on or end the item. If the agent hadn't finished this step, it starts the step again and its work so far is lost.\n  Let it go on: node apps/cli/src/main.ts resume item-1\n  End the item now: node apps/cli/src/main.ts cancel item-1 --revision rev-4\n",
   ],
-  ["one-asks", "The agent has a question.\nNext: it can't be answered in the terminal, on the board or in an app yet."],
+  // The apps take their own way to end the item from the last line, so it has to be there.
+  [
+    "one-asks",
+    "The agent has a question.\nNext: it can't be answered in the terminal, on the board or in an app yet. You can wait or end the item.\n  End the item now: node apps/cli/src/main.ts cancel item-1 --revision rev-4\n",
+  ],
+  [
+    "one-asks-permission",
+    "The agent asks for permission.\nNext: it can't be answered in the terminal, on the board or in an app yet. You can wait or end the item.\n  End the item now: node apps/cli/src/main.ts cancel item-1 --revision rev-4\n",
+  ],
   [
     "agent-at-work",
     "An agent is working on the change.\nNext: the factory checks the change and asks for an approval. Nobody has to do anything now.",
@@ -115,7 +123,7 @@ for (const [scenario, told] of [
   ],
   [
     "other-item",
-    "The agent has a question.\nNext: it can't be answered in the terminal, on the board or in an app yet. You can wait or end the item.\n",
+    "The agent has a question.\nNext: it can't be answered in the terminal, on the board or in an app yet. You can wait or end the item.\n  End the item now: node apps/cli/src/main.ts cancel item-1 --revision rev-4\n",
   ],
   [
     "reviewing",
