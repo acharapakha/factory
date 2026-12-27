@@ -226,6 +226,8 @@ export type { SpawnRequestedSignal } from "./types/pipeline/SpawnRequestedSignal
 export type { StageAssessment } from "./types/pipeline/StageAssessment.ts";
 export type { StageEvidence } from "./types/pipeline/StageEvidence.ts";
 export type { StageRequest } from "./types/pipeline/StageRequest.ts";
+export type { StageTurnRequest } from "./types/pipeline/StageTurnRequest.ts";
+export type { StageTurnResult } from "./types/pipeline/StageTurnResult.ts";
 export type { SuccessorRequestedSignal } from "./types/pipeline/SuccessorRequestedSignal.ts";
 export type { TransitionRecordReceipt } from "./types/pipeline/TransitionRecordReceipt.ts";
 export type { TransitionRecordRequest } from "./types/pipeline/TransitionRecordRequest.ts";
@@ -794,6 +796,8 @@ export {
   validateStageAssessment,
   validateStageEvidence,
   validateStageRequest,
+  validateStageTurnRequest,
+  validateStageTurnResult,
   validateSuccessorRequestedSignal,
   validateTransitionRecordReceipt,
   validateTransitionRecordRequest,

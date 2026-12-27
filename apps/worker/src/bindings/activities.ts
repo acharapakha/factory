@@ -70,7 +70,7 @@ export interface ControlOptions extends Omit<ShippingOptions, "workTypes" | "wri
 }
 
 const isInstant = (value: number): value is Instant => Number.isSafeInteger(value) && value >= 0;
-const clock: Clock = {
+export const clock: Clock = {
   now() {
     const time = Date.now();
     if (!isInstant(time)) throw new Error("Invalid clock");
@@ -265,6 +265,7 @@ export const calledActivities: readonly ActivityName[] = [
   "messaging.scanMailbox.v1",
   "pipeline.assessStage.v1",
   "pipeline.recordTransition.v1",
+  "pipeline.takeTurn.v1",
   "recovery.ingestJournal.v1",
   "releases.checkMigration.v1",
   "releases.resolveItemManifest.v1",

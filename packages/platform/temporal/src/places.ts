@@ -90,6 +90,7 @@ const ACTIVITIES: Readonly<Record<ActivityName, ContractPlaces>> = {
     item: ["itemId", "stageEvidence.itemId?"],
     workflowId: "workflowId",
   },
+  "pipeline.takeTurn.v1": { ...itemOnly, project: PROJECT, item: ITEM },
   "projects.create.v1": promotionOnly,
   "publication.plan.v1": { ...itemOnly, project: [] },
   "publication.readBack.v1": { ...itemOnly, project: [] },

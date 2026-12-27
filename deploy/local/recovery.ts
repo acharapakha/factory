@@ -95,7 +95,7 @@ function checkContainers(
 function volumes(
   config: Compose,
   env: NodeJS.ProcessEnv,
-  state: "save" | "running" | "down" | "inspection" | "postgres",
+  state: "save" | "running" | "down" | "inspection" | "postgres" | "recheck",
   cwd = directory,
 ) {
   function docker(...args: string[]) {
@@ -112,15 +112,21 @@ function volumes(
       throw new Error("Cannot verify the local stack.");
     }
   }
-  const names = Object.values(config.volumes).map(({ name }) => name);
   const postgres = config.volumes["postgres-data"]?.name;
   if (!postgres) throw new Error("No database volume in the local stack.");
+  const names = state === "recheck" ? [postgres] : Object.values(config.volumes).map(({ name }) => name);
   const found: { Name: string; CreatedAt: string; Labels: Record<string, string> }[] = JSON.parse(
     docker("volume", "inspect", ...names),
   );
   // A different Compose project can have the volume mounted even when our own stack is down.
   const mountedBy = docker("ps", "-q", "--no-trunc", "--filter", `volume=${postgres}`);
-  if (state === "running" || state === "inspection" || state === "postgres") {
+  if (state === "recheck") {
+    const id = docker("compose", "ps", "-q", "postgres");
+    if (!id) throw new Error("Postgres is down.");
+    const db: Container[] = JSON.parse(docker("inspect", "--type", "container", id));
+    const selected = db.filter((c) => c.Id === id);
+    checkContainers(config, selected, postgres, mountedBy, "postgres");
+  } else if (state === "running" || state === "inspection" || state === "postgres") {
     const ids = docker("compose", "ps", "-q").split(/\s+/).filter(Boolean);
     if (!ids.length) throw new Error("The local stack is down.");
     checkContainers(config, JSON.parse(docker("inspect", "--type", "container", ...ids)), postgres, mountedBy, state);
@@ -372,6 +378,7 @@ async function compare(snapshot: Inventory, address: string, projectId: string) 
     }
     // Inventory includes a final operation only for an unsettled step or an unreleased reservation.
     for (const { operationId, itemId, state, stepTags } of project.effects) {
+      if (state === "planned" && stepTags.length === 0) continue;
       const tags = stepTags.map((tag) => tag ?? "missing tag").join(", ");
       const pending = tags ? ` (pending steps or reservations: ${tags})` : "";
       const operation = `${id} operation ${operationId} is ${state}${pending}`;
@@ -495,7 +502,7 @@ export function verifiedStorage(
   at: Places,
   config: string,
   env: NodeJS.ProcessEnv,
-  state: "running" | "down" | "inspection" | "postgres" | "report",
+  state: "running" | "down" | "inspection" | "postgres" | "report" | "recheck",
 ) {
   const saved = readRecord(join(at.home, "installation.json"));
   const resolved: Compose = JSON.parse(config);
@@ -503,12 +510,15 @@ export function verifiedStorage(
   if (
     saved.settings !== digest(config) ||
     !isDeepStrictEqual(
-      saved.volumes,
+      state === "recheck"
+        ? saved.volumes.filter((v) => v.name === resolved.volumes["postgres-data"]?.name)
+        : saved.volumes,
       volumes(resolved, env, state === "report" ? "running" : state, state === "report" ? directory : "deploy/local"),
     )
   )
     throw new Error("The stack differs from the last successful setup.");
-  if (state !== "report" && (!saved.projectFiles || saved.projectDigest !== digestFiles(saved.projectFiles)))
+  const checkFile = state !== "report" && state !== "recheck";
+  if (checkFile && (!saved.projectFiles || saved.projectDigest !== digestFiles(saved.projectFiles)))
     throw new Error("The project differs from the last successful setup.");
   return saved;
 }

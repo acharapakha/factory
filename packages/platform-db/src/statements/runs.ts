@@ -69,8 +69,10 @@ function runState(value: unknown): StoredRunState {
 export const hasEnded = ({ tag }: Pick<StoredRunState, "tag">) =>
   tag === "completed" || tag === "cancelled" || tag === "failed" || tag === "superseded";
 function decodeFence(row: Readonly<Record<string, unknown>>): Held {
+  return { ...fenceFields(row), ended: hasEnded(runState(row.run_state)) };
+}
+function fenceFields(row: Readonly<Record<string, unknown>>): Omit<Held, "ended"> {
   const { reason, terminal, attempt_id } = row;
-  const state = runState(row.run_state);
   const fence = { runId: row.run_id, generation: counter(row.generation), attemptId: row.prior_attempt_id };
   if (
     !C.validateFence(fence) ||
@@ -84,7 +86,6 @@ function decodeFence(row: Readonly<Record<string, unknown>>): Held {
     reason,
     terminal,
     active: attempt_id !== null,
-    ended: hasEnded(state),
   };
 }
 export const lockCreation = declare<[string], void>(
@@ -98,10 +99,10 @@ export const lockFence = declare<[string], Held>(
   decodeFence,
 );
 /** Never waits: a writer that holds the run makes the transaction fail as a conflict. */
-export const holdFence = declare<[string], Held>(
+export const holdFence = declare<[string], ReturnType<typeof fenceFields>>(
   "callback",
   "select * from public.run_fences where run_id=$1 for update nowait",
-  decodeFence,
+  fenceFields,
 );
 export const shareFence = declare<[string], Held>(
   "callback",
