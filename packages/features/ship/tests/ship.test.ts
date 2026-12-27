@@ -8,6 +8,7 @@ import {
   verifyApprovalScopeDigest,
   verifyStepScopeDigest,
 } from "@acharapakha/factory-contracts/digest";
+import { temporalLog } from "@acharapakha/factory-testkit/temporal-log";
 import { MockActivityEnvironment } from "@temporalio/testing";
 import {
   type CiReturns,
@@ -83,7 +84,8 @@ test("a network error or cancellation while reading a log records no refusal", a
 // The connector also reports a failed download as an unavailable log.
 test("an unavailable log closes the request only on the last activity attempt", async () => {
   const read = () => withLog(async () => ({ kind: "unavailable", reason: "log_unavailable" }));
-  const attempt = (attempt: number) => new MockActivityEnvironment({ attempt, retryPolicy: { maximumAttempts: 2 } });
+  const attempt = (attempt: number) =>
+    new MockActivityEnvironment({ attempt, retryPolicy: { maximumAttempts: 2 } }, { logger: temporalLog });
   await assert.rejects(attempt(1).run(read), /log unavailable/i);
   assert.deepEqual(await attempt(2).run(read), { variant: "ineligible", reason: "ci_log_unavailable" });
 });

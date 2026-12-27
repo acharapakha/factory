@@ -9,6 +9,7 @@ import {
   CONTROL_QUEUE,
   hostQueue,
 } from "@acharapakha/factory-contracts/temporal";
+import { temporalLog } from "@acharapakha/factory-testkit/temporal-log";
 import { TestWorkflowEnvironment } from "@temporalio/testing";
 import { bundleWorkflowCode, Worker, type WorkflowBundleWithSourceMap } from "@temporalio/worker";
 
@@ -287,6 +288,7 @@ export class Lab {
     this.env = await TestWorkflowEnvironment.createTimeSkipping();
     const workflowsPath = fileURLToPath(new URL("./test-workflows.ts", import.meta.url));
     this.bundle = await bundleWorkflowCode({
+      logger: temporalLog,
       workflowsPath,
       workflowInterceptorModules: [workflowsPath],
       // Every worker parses the source map. Without the sources' text it is much smaller, and still names file and line.
