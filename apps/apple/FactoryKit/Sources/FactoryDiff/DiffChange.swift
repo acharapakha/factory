@@ -14,8 +14,7 @@ struct DiffChange: Sendable {
     let start: Int
     /// In the old file for a removed line, in the new file for all others. 0 is no number.
     var number: UInt32 = 0
-    /// How many signs of normal width the text takes, without its sign and its mark.
-    var columns: UInt32 = 0
+    var trailing: UInt32 = 0
     var kind: Kind
     let text: DiffText
   }
@@ -54,16 +53,14 @@ struct DiffChange: Sendable {
   fileprivate(set) var files: [File] = []
   fileprivate(set) var highestNumber = 0
   fileprivate(set) var writtenOut = 0
+  private(set) var longestName = 0, longestFacts = 0
   /// The parts of the long lines only.
   private var cuts: [Int: [DiffText.Cut]] = [:]
   private let endsWithLineEnd: Bool
 
-  /// It takes a while for a long change. `width` tells the columns of a text that is not all ASCII.
-  @concurrent static func read(_ bytes: Data, width: @Sendable (String) -> Int) async -> DiffChange {
-    DiffChange(bytes, width: width)
-  }
+  @concurrent static func read(_ bytes: Data) async -> DiffChange { DiffChange(bytes) }
 
-  init(_ bytes: Data, width: (String) -> Int = { $0.unicodeScalars.count }) {
+  init(_ bytes: Data) {
     self.bytes = bytes
     endsWithLineEnd = bytes.last == 10
     var reader = DiffReader()
@@ -80,9 +77,10 @@ struct DiffChange: Sendable {
           // Its parts are measured when they are shown.
           cuts[lines.count] = parts
           reader.files[reader.files.count - 1].longLines += 1
-        } else {
-          let text = line.text.shown(line.kind.hasSign ? raw.dropFirst() : raw)
-          line.columns = UInt32(text.utf8.allSatisfy { $0 < 0x80 } ? text.utf8.count : width(text))
+        }
+        if raw.last == 32 {
+          let body = line.kind.hasSign ? raw.dropFirst() : raw
+          line.trailing = UInt32(body.reversed().prefix { $0 == 32 }.count)
         }
         if line.text.isWrittenOut { writtenOut += 1 }
         highestNumber = max(highestNumber, Int(line.number))
@@ -94,6 +92,10 @@ struct DiffChange: Sendable {
     guard isComplete else { return }
     reader.end(at: lines.count, isCutOff: !bytes.isEmpty && !endsWithLineEnd)
     files = reader.files
+    for file in files {
+      longestName = max(longestName, file.name.utf8.count)
+      longestFacts = max(longestFacts, file.facts(isFolded: true).utf8.count)
+    }
   }
 
   var added: Int { files.reduce(0) { $0 + $1.added } }
@@ -102,6 +104,15 @@ struct DiffChange: Sendable {
 
   private func end(_ line: Int) -> Int {
     line + 1 < lines.count ? lines[line + 1].start - 1 : bytes.count - (endsWithLineEnd ? 1 : 0)
+  }
+
+  func columns(_ line: Int) -> Int { end(line) - lines[line].start - (lines[line].kind.hasSign ? 1 : 0) }
+
+  func trailing(_ line: Int, part: Int) -> Int {
+    let count = Int(lines[line].trailing)
+    guard count > 0, let cuts = cuts[line] else { return count }
+    let start = cuts[cuts.count - 1].byte - count
+    return max(0, cuts[part + 1].byte - max(start, cuts[part].byte))
   }
 
   func parts(_ line: Int) -> Int { cuts[line].map { $0.count - 1 } ?? 1 }
@@ -186,6 +197,7 @@ private struct DiffReader {
     var left = 0
     var next = 1
     var hasNoLineEnd = false
+    var isEmpty = false
   }
 
   var files: [DiffChange.File] = []
@@ -336,8 +348,9 @@ private struct DiffReader {
     guard isNothing(from) == (file.change == .added), isNothing(to) == (file.change == .deleted) else { return false }
     let mode = file.change == .deleted ? file.oldMode : nil
     lastName?.mode = mode
-    let isEmpty = file.change != .modified && Self.empty.contains { (file.change == .added ? to : from).elementsEqual($0.utf8) }
-    state = isEmpty ? .end : .body
+    old.isEmpty = file.change == .added || Self.empty.contains { from.elementsEqual($0.utf8) }
+    new.isEmpty = file.change == .deleted || Self.empty.contains { to.elementsEqual($0.utf8) }
+    state = old.isEmpty && new.isEmpty ? .end : .body
     return true
   }
 
@@ -360,7 +373,7 @@ private struct DiffReader {
       let (oldStart, oldCount) = Self.range(match.1, match.2), let (newStart, newCount) = Self.range(match.3, match.4),
       !old.hasNoLineEnd, !new.hasNoLineEnd, oldCount + newCount > 0,
       oldStart - old.next == newStart - new.next, state == .hunk || oldStart > old.next,
-      file.change != .added || oldCount == 0, file.change != .deleted || newCount == 0
+      !old.isEmpty || oldCount == 0, !new.isEmpty || newCount == 0
     else { return false }
     (old.next, old.left, new.next, new.left, lastSign, state) = (oldStart, oldCount, newStart, newCount, 0, .hunk)
     hasChange = false

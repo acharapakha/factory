@@ -33,7 +33,7 @@ final class DiffController {
     loads += 1
     let load = loads
     (change, rows, target, query, matches) = (nil, nil, nil, "", DiffMatches())
-    let next = await DiffChange.read(bytes, width: DiffLook.columns)
+    let next = await DiffChange.read(bytes)
     guard load == loads, !Task.isCancelled else { return }
     (change, rows) = (next, DiffRows(next))
   }
@@ -44,7 +44,7 @@ final class DiffController {
   /// A press on a row: a file folds or unfolds, and a cut line or binary content opens.
   func press(_ row: DiffRows.Row) {
     switch row {
-    case .file(let file):
+    case .file(let file, _):
       let isFolded = rows?.isFolded(file) ?? false
       rows?.fold([file], !isFolded)
     case .line(let line, _): rows?.open(line, parts: change?.parts(line) ?? 1)
@@ -62,6 +62,7 @@ final class DiffController {
   /// Goes to a place and lets it be seen: its file is unfolded, and its line or the binary content opened.
   func show(_ match: DiffMatch) {
     var row = match.row
+    if case .file(let file, _) = row { row = .file(file, part: match.range.lowerBound / DiffChange.part) }
     if case .line(let line, _) = row, let change, let file = rows?.file(of: line) {
       rows?.fold([file], false)
       let binary = change.files[file].binary

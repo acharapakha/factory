@@ -32,7 +32,8 @@ public struct DiffView: View {
         if change.files.isEmpty {
           Text("The change is empty.").factoryFont(.body).frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
-          DiffList(controller: controller, look: DiffLook(theme: theme, size: size))
+          DiffList(controller: controller, look: DiffLook(theme: theme, size: size),
+            rows: rows, target: controller.target, query: controller.query)
         }
       } else {
         ProgressView("Reading the change").frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -108,6 +109,15 @@ public struct DiffView: View {
     }
     .labelStyle(.iconOnly).toolLook(theme)
   }
+}
+
+/// SwiftUI needs the changing values to update the native list even when the controller stays the same.
+struct DiffList {
+  let controller: DiffController
+  let look: DiffLook
+  let rows: DiffRows
+  let target: DiffController.Target?
+  let query: String
 }
 
 extension View {

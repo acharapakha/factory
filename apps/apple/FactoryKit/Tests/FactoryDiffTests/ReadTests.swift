@@ -42,15 +42,29 @@ extension DiffChange {
     return shown
   }
 
-  /// The first line that is not shown whole and in its place, although all is open, or that no notice counts before.
-  var lost: Int? {
+  /// Before opening, check the exact source positions. After opening, check every byte, including combining marks.
+  func lost(folding ranges: [Range<Int>]? = []) -> Int? {
     var rows = DiffRows(self)
     let all = terminalLines, notice = leftOutText(rows) ?? ""
-    let (folded, long) = (all.count - shown(rows).count, lines.indices.count { parts($0) > 1 })
-    guard folded == 0 || notice.contains("\(folded) line"), long == 0 || notice.contains("\(long) long line") else { return -1 }
+    let visible = (0..<rows.count).compactMap { if case .line(let line, _) = rows.row(at: $0) { line } else { nil } }
+    let folded = Set(all.indices).subtracting(visible)
+    if let ranges {
+      guard folded == Set(ranges.joined()) else { return -1 }
+    } else {
+      // Damaged input can end inside a patch. Only its size, data and separator lines may disappear.
+      for i in folded where !all[i].isEmpty && all[i].wholeMatch(of: /(?:(?:literal|delta) [0-9]+|[A-Za-z][!-~]{5,65})/) == nil {
+        return i
+      }
+    }
+    guard visible == all.indices.filter({ !folded.contains($0) }),
+      folded.isEmpty || (" " + notice).contains(" \(folded.count) line\(folded.count == 1 ? "" : "s") of binary content folded.")
+    else { return -1 }
+    let long = lines.indices.count { parts($0) > 1 }
+    guard long == 0 || notice.contains("\(long) long line") else { return -1 }
     for line in lines.indices { rows.open(line, parts: parts(line)) }
     let shown = shown(rows)
-    return leftOutText(rows) != nil ? -1 : shown == all ? nil : zip(shown, all).enumerated().first { $1.0 != $1.1 }?.offset ?? shown.count
+    guard leftOutText(rows) == nil, shown.count == all.count else { return -1 }
+    return all.indices.first { !shown[$0].utf8.elementsEqual(all[$0].utf8) }
   }
 }
 
@@ -78,10 +92,19 @@ func patch(_ body: String, name: String = "f") -> String {
   for each in cases {
     let change = DiffChange(each.bytes)
     // The terminal says a sentence in place of the binary content, and the view opens it.
-    let isBinary = each.binaryFiles > 0
-    #expect(isBinary || change.terminalLines == each.lines)
+    let rows = DiffRows(change)
+    #expect(change.files.count(where: \.isBinary) == each.binaryFiles)
+    #expect(change.writtenOut == each.writtenOut)
     #expect(change.lines.indices.map(change.whole) == change.terminalLines)
-    #expect(isBinary || change.writtenOut == each.writtenOut)
+    let visible = change.shown(rows).map {
+      $0 == "GIT binary patch" ? "BINARY FILE: Git takes this file as binary. ITS CONTENT IS NOT SHOWN." : $0
+    }
+    #expect(visible == each.lines)
+    #expect(change.lost(folding: each.binaryFiles == 0 ? [] : [4..<10]) == nil)
+    if each.binaryFiles > 0 {
+      #expect(change.problems.isEmpty)
+      #expect(change.leftOutText(rows)?.hasPrefix("6 lines of binary content folded.") == true)
+    }
   }
 }
 
@@ -138,14 +161,14 @@ private let binary = "diff --git a/f b/f\nindex \(id)..\(other) 100644\nGIT bina
 func readsNothingThatGitDoesNotWrite(text: String, said: String) {
   let change = DiffChange(Data(text.utf8))
   #expect(change.said == [said.replacing("+0 -0 | ", with: "")])
-  #expect(change.lost == nil)
+  #expect(change.lost(folding: text.hasPrefix(binary + "literal 3") ? [3..<4] : []) == nil)
   #expect((change.problemText == nil) == !said.contains("NOT READ"))
 }
 
 @Test(arguments: ["f", "a"]) func aFileThatComesTwiceOrOutOfOrderIsNotRead(name: String) {
   let change = DiffChange(Data((patch("@@ -1 +1 @@\n-a\n+b\n") + patch("@@ -1 +1 @@\n-a\n+c\n", name: name)).utf8))
   #expect(change.files.map { $0.problem == nil } == [true, false])
-  #expect(change.lost == nil)
+  #expect(change.lost() == nil)
   let new = "diff --git a/f b/f\nnew file mode 100644\nindex \(none)..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391\n"
   #expect(DiffChange(Data((new + new).utf8)).files.map { $0.problem == nil } == [true, false])
 }
@@ -164,11 +187,22 @@ func readsNothingThatGitDoesNotWrite(text: String, said: String) {
   #expect(DiffChange(pair("120000", 64)).files.map { $0.problem == nil } == [true, false])
 }
 
+@Test func anEmptyBlobHasNoLines() {
+  let empty = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"
+  for side in [id, other] {
+    let bad = patch("@@ -1 +1 @@\n-old\n+new\n").replacing(side, with: empty)
+    let change = DiffChange(Data(bad.utf8))
+    #expect(change.problemText != nil)
+    #expect(change.added + change.removed == 0)
+    #expect(change.lost() == nil)
+  }
+}
+
 /// Why: a reader that is stopped before its first line has no file to end.
 @Test func aCancelledReadEnds() async {
   let task = Task {
     while !Task.isCancelled { await Task.yield() }
-    return await DiffChange.read(Data("diff --git a/f b/f\nx".utf8)) { $0.count }.files.count
+    return await DiffChange.read(Data("diff --git a/f b/f\nx".utf8)).files.count
   }
   task.cancel()
   #expect(await task.value == 0)
@@ -187,7 +221,7 @@ func theCutPartsOfALineAreTheWholeLine(sign: String) {
       #expect(change.rest(5) == parts.dropFirst().reduce(0, +))
       #expect((parts.count > 1) == (change.whole(5).drop { $0 == "!" }.utf16.count > 1_000))
       #expect(change.files[0].longLines == (parts.count > 1 ? 1 : 0))
-      #expect(change.lost == nil)
+      #expect(change.lost() == nil)
     }
   }
 }
@@ -244,4 +278,25 @@ func ownTime(_ work: () -> Void) -> Double {
   let refused = time("Nothing of Git\n") * 1.5
   #expect(time("diff --git a/f b/f\n") < refused)
   #expect(time("diff --git a/f b/f\nindex ") < refused)
+}
+
+/// Looking up a row below many opened lines must not walk through every opening.
+@Test func readingPastOpenedLines() {
+  let change = DiffChange(Data(patch("@@ -0,0 +1,1001 @@\n" + String(repeating: "+" + String(repeating: "a", count: 1_000) + "\n", count: 1_000) + "+end\n").utf8))
+  func time(_ count: Int) -> Double {
+    var rows = DiffRows(change)
+    for line in (5..<(5 + count)).reversed() { rows.open(line, parts: change.parts(line)) }
+    let last = rows.count - 1
+    #expect(rows.row(at: last) == .line(1_005))
+    #expect(rows.row(at: last - 1) == (count == 1_000 ? .line(1_004, part: 1) : .line(1_004)))
+    return (0..<3).map { _ in
+      var sum = 0
+      let elapsed = ownTime {
+        for index in (last - 100)...last { sum += rows.index(of: rows.row(at: index)) ?? 0 }
+      }
+      #expect(sum == 101 * (last - 50))
+      return elapsed
+    }.min()!
+  }
+  #expect(time(1_000) < time(10) * 10)
 }

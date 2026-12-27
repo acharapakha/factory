@@ -1,10 +1,7 @@
 #if canImport(AppKit)
   import SwiftUI
 
-  struct DiffList: NSViewRepresentable {
-    let controller: DiffController
-    let look: DiffLook
-
+  extension DiffList: NSViewRepresentable {
     func makeNSView(context: Context) -> DiffListView { DiffListView(controller, look) }
     func updateNSView(_ view: DiffListView, context: Context) { view.update(look) }
   }
@@ -17,7 +14,7 @@
     private(set) var layout: DiffLayout?
     private var rows: DiffRows?
     private var target: DiffController.Target?
-    private var width: CGFloat = 0
+    private var size = CGSize.zero
 
     init(_ controller: DiffController, _ look: DiffLook) {
       (self.controller, self.look) = (controller, look)
@@ -41,10 +38,11 @@
     @available(*, unavailable) required init?(coder: NSCoder) { nil }
 
     func update(_ look: DiffLook) {
-      guard width > 0, let change = controller.change, let next = controller.rows else { return self.look = look }
+      guard size.width > 0, let change = controller.change, let next = controller.rows else { return self.look = look }
       let old = layout?.change.id == change.id ? layout : nil
-      let new = old.flatMap { $0.width == width && $0.look == look ? $0 : nil } ?? DiffLayout(change, look, width: width)
-      if old?.look != look || rows != next || old?.columns != new.columns || old?.numberIsAbove != new.numberIsAbove {
+      let new = old.flatMap { $0.width == size.width && $0.viewport == size.height && $0.look == look ? $0 : nil }
+        ?? DiffLayout(change, look, width: size.width, viewport: size.height)
+      if old !== new || rows != next {
         let anchor = old == nil ? nil : anchor()
         let chosen = old == nil ? [] : table.selectedRowIndexes.compactMap { rows?.row(at: $0) }
         (self.look, rows, layout) = (look, next, new)
@@ -63,9 +61,9 @@
 
     override func tile() {
       super.tile()
-      guard contentSize.width != width, contentSize.width > 0 else { return }
-      width = contentSize.width
-      table.tableColumns[0].width = width
+      guard contentSize != size, contentSize.width > 0 else { return }
+      size = contentSize
+      table.tableColumns[0].width = size.width
       update(look)
     }
 
@@ -76,7 +74,7 @@
       let top = contentView.bounds.minY, first = table.row(at: CGPoint(x: 1, y: top))
       guard let rows, let layout, top > 0, first >= 0 else { return nil }
       // The table takes a pinned row for the one that is there.
-      let file = rows.file(of: rows.row(at: first)), head = layout.isPinned(file, rows) ? layout.height(.file(file), rows) : 0
+      let file = rows.file(of: rows.row(at: first)), head = layout.pins ? layout.height(.file(file), rows) : 0
       let index = table.row(at: CGPoint(x: 1, y: top + head))
       return index < 0 ? nil : (rows.row(at: index), top + head - table.rect(ofRow: index).minY)
     }
@@ -103,8 +101,7 @@
     /// The place comes to the upper third, so that also what stands before it can be read.
     private func reveal(_ target: DiffController.Target) {
       guard let rows, let layout, let index = rows.index(of: target.row) else { return }
-      let above = max(layout.pinnedHeight(over: target.row, rows), contentView.bounds.height / 3)
-      scroll(to: index, layout.top(of: target.offset, in: target.row) - above)
+      scroll(to: index, layout.revealOffset(target, rows))
     }
 
     // MARK: Rows
@@ -115,8 +112,7 @@
       return layout.height(rows.row(at: index), rows)
     }
     func tableView(_ table: NSTableView, isGroupRow index: Int) -> Bool {
-      guard let rows, let layout, case .file(let file) = rows.row(at: index) else { return false }
-      return layout.isPinned(file, rows)
+      layout?.pins == true && rows?.row(at: index).isFile == true
     }
     func tableView(_ table: NSTableView, shouldSelectRow index: Int) -> Bool { rows?.row(at: index).isFile == false }
     func tableView(_ table: NSTableView, viewFor column: NSTableColumn?, row index: Int) -> NSView? {

@@ -67,8 +67,7 @@ enum DiffText: UInt8, Sendable {
     return cuts + [next]
   }
 
-  /// A file's name for its heading, and whether it is written out. A name with a space at an end, with a sign that
-  /// looks like a space, or with letters from right to left stands in quotes and has such signs written out.
+  /// ASCII spelling keeps even canonically equivalent names distinct, including in spoken headings.
   static func name(_ raw: Slice<UnsafeRawBufferPointer>) -> (String, Bool) {
     let text = DiffText(of: raw), shown = text.shown(raw)
     let signs = shown.unicodeScalars
@@ -83,13 +82,7 @@ enum DiffText: UInt8, Sendable {
     return (out + "\"", true)
   }
 
-  private static func isUnclear(_ sign: UnicodeScalar) -> Bool {
-    switch sign.value {
-    case ..<0x80: false
-    case 0x590...0x8ff, 0xfb1d...0xfdff, 0xfe70...0xfeff, 0x10800...0x10fff, 0x1e800...0x1efff: true
-    default: sign.properties.isWhitespace
-    }
-  }
+  private static func isUnclear(_ sign: UnicodeScalar) -> Bool { !sign.isASCII }
 
   private static func code(_ sign: UnicodeScalar) -> String { "\\u{\(String(sign.value, radix: 16))}" }
 

@@ -80,7 +80,10 @@
     let change = DiffChange(try Repository(format: format).diff(old, new))
     let one = "New file | +1 -0", written = "\(one) | The name is written out"
     let raw = change.terminalLines
-    let sizes = raw.indices.filter { raw[$0] == "GIT binary patch" }.map { raw[$0...].firstIndex { $0.hasPrefix("diff --git ") }! - $0 - 1 }
+    let ranges = raw.indices.filter { raw[$0] == "GIT binary patch" }.map { start in
+      (start + 1)..<raw[start...].firstIndex { $0.hasPrefix("diff --git ") }!
+    }
+    let sizes = ranges.map(\.count)
     #expect(sizes.count == 2 && sizes.allSatisfy { $0 > 5 })
     #expect(
       change.said == [
@@ -95,13 +98,11 @@
         "new.sh | New file | Executable | +1 -0", "parts | +3 -2",
         "picture | Binary, \(sizes[1]) lines of content", "plain.txt | +1 -1",
         "plain/foo | +1 -1", "\"run.sh \" | \(written)", "tab\\tand \\\\ and \" | \(one) | The name is written out", "was-empty | +1 -0",
-        "with space | \(one)", "ünï \\u{202e} | \(written)", "\"\\u{5d0}\\u{5d1}/x\" | \(written)",
+        "with space | \(one)", "\"\\u{fc}n\\u{ef} \\u{202e}\" | \(written)", "\"\\u{5d0}\\u{5d1}/x\" | \(written)",
       ])
-    #expect(change.lost == nil)
+    #expect(change.lost(folding: ranges) == nil)
     // One file became a link, so it stands there twice. Two others only look the same.
     #expect(change.summary.hasPrefix("\(change.files.count - 1) files, "))
-    let folded = Set(change.shown(DiffRows(change)).filter { $0.hasPrefix("literal ") || $0.hasPrefix("delta ") })
-    #expect(folded.isEmpty)
     let parts = change.files.first { $0.name == "parts" }!.lines.filter { change.lines[$0].kind == .added || change.lines[$0].kind == .removed }
     #expect(parts.map { change.lines[$0].number } == [7, 40, 39, 40, 41])
   }
@@ -125,7 +126,7 @@
       for end in Set([0, 1, length / 2, length]).map({ line.start + $0 }) {
         let cut = DiffChange(bytes.prefix(end))
         #expect((cut.problemText == nil) == whole.contains(end), "cut at \(end)")
-        #expect(cut.lost == nil, "cut at \(end)")
+        #expect(cut.lost(folding: nil) == nil, "cut at \(end)")
       }
     }
   }
@@ -162,7 +163,7 @@
         }
         damaged = Data(damaged)
       }
-      let lost = DiffChange(damaged).lost
+      let lost = DiffChange(damaged).lost(folding: nil)
       #expect(lost == nil, "seed \(seed), round \(round)")
       if lost != nil { return }
     }

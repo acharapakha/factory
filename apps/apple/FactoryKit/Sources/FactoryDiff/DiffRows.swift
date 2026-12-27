@@ -2,7 +2,7 @@
 /// The content of a binary file has rows once the line before it is opened.
 struct DiffRows: Sendable, Equatable {
   enum Row: Hashable, Sendable {
-    case file(Int)
+    case file(Int, part: Int = 0)
     case line(Int, part: Int = 0)
   }
 
@@ -10,6 +10,7 @@ struct DiffRows: Sendable, Equatable {
     let line: Int
     /// The number of rows it has more than a closed one.
     let more: Int
+    var before: Int
   }
 
   private struct Section: Sendable, Equatable {
@@ -20,8 +21,10 @@ struct DiffRows: Sendable, Equatable {
     var isFolded = false
     /// In the order of the lines.
     var opened: [Opened] = []
-    var more = 0
-    var count: Int { isFolded ? 0 : lines.count - closed.count + more }
+    let continuations: Int
+    var count: Int { continuations + (isFolded ? 0 : lines.count - closed.count + extra(opened.count)) }
+    func extra(_ index: Int) -> Int { index == 0 ? 0 : opened[index - 1].before + opened[index - 1].more }
+    func position(_ line: Int) -> Int { DiffRows.last(opened.count) { opened[$0].line < line } + 1 }
     /// The place in the file as if no line was opened.
     func place(of line: Int) -> Int {
       line - lines.lowerBound - (line >= closed.upperBound ? closed.count : 0)
@@ -33,14 +36,19 @@ struct DiffRows: Sendable, Equatable {
   private(set) var starts: [Int] = []
 
   init(_ change: DiffChange) {
-    sections = change.files.map { Section(lines: $0.lines, closed: $0.binary, longLines: $0.longLines) }
+    sections = change.files.map {
+      Section(lines: $0.lines, closed: $0.binary, longLines: $0.longLines, continuations: ($0.name.utf8.count - 1) / DiffChange.part)
+    }
     place()
   }
 
   var count: Int { starts.last ?? 0 }
   func count(in file: Int) -> Int { sections[file].count }
   func isFolded(_ file: Int) -> Bool { sections[file].isFolded }
-  func isOpen(_ line: Int) -> Bool { sections[file(of: line)].opened.contains { $0.line == line } }
+  func isOpen(_ line: Int) -> Bool {
+    let section = sections[file(of: line)], index = section.position(line)
+    return index < section.opened.count && section.opened[index].line == line
+  }
   /// How many lines of binary content open with this line.
   func closed(below line: Int) -> Int {
     let closed = sections[file(of: line)].closed
@@ -60,9 +68,10 @@ struct DiffRows: Sendable, Equatable {
     let file = file(of: line)
     if closed(below: line) > 0 { sections[file].closed = line..<line }
     guard parts > 1, !isOpen(line) else { return place() }
-    let index = sections[file].opened.firstIndex { $0.line > line } ?? sections[file].opened.count
-    sections[file].opened.insert(Opened(line: line, more: parts - 1), at: index)
-    sections[file].more += parts - 1
+    let index = sections[file].position(line)
+    let opened = Opened(line: line, more: parts - 1, before: sections[file].extra(index))
+    sections[file].opened.insert(opened, at: index)
+    for i in (index + 1)..<sections[file].opened.count { sections[file].opened[i].before += opened.more }
     place()
   }
 
@@ -75,7 +84,7 @@ struct DiffRows: Sendable, Equatable {
   func file(of line: Int) -> Int { Self.last(sections.count) { sections[$0].lines.lowerBound <= line } }
   func file(of row: Row) -> Int {
     switch row {
-    case .file(let file): file
+    case .file(let file, _): file
     case .line(let line, _): file(of: line)
     }
   }
@@ -87,33 +96,36 @@ struct DiffRows: Sendable, Equatable {
 
   func row(at item: Int, in file: Int) -> Row {
     let section = sections[file]
-    var item = item
-    for each in section.opened {
-      let place = section.place(of: each.line)
-      if item < place { break }
-      if item <= place + each.more { return .line(each.line, part: item - place) }
-      item -= each.more
+    if item < section.continuations { return .file(file, part: item + 1) }
+    let item = item - section.continuations
+    let index = Self.last(section.opened.count) {
+      let entry = section.opened[$0]
+      return section.place(of: entry.line) + entry.before <= item
     }
-    let line = section.lines.lowerBound + item
+    if index >= 0 {
+      let entry = section.opened[index], part = item - section.place(of: entry.line) - entry.before
+      if part <= entry.more { return .line(entry.line, part: part) }
+    }
+    let line = section.lines.lowerBound + item - section.extra(index + 1)
     return .line(line < section.closed.lowerBound ? line : line + section.closed.count)
   }
 
   /// The place among all rows. A folded or closed line has none, and an unopened part is with its line.
   func index(of row: Row) -> Int? {
     switch row {
-    case .file(let file): return starts[file]
+    case .file(let file, let part): return starts[file] + part
     case .line(let line, let part):
       let file = file(of: line), section = sections[file]
       guard !section.isFolded, !section.closed.contains(line) else { return nil }
-      let before = section.opened.prefix { $0.line < line }.reduce(0) { $0 + $1.more }
-      let more = section.opened.first { $0.line == line }?.more ?? 0
-      return starts[file] + 1 + section.place(of: line) + before + min(part, more)
+      let index = section.position(line)
+      let more = index < section.opened.count && section.opened[index].line == line ? section.opened[index].more : 0
+      return starts[file] + 1 + section.continuations + section.place(of: line) + section.extra(index) + min(part, more)
     }
   }
 
   /// The last of `count` places for which it is true. It is true for the first ones only.
   private static func last(_ count: Int, _ isTrue: (Int) -> Bool) -> Int {
-    var (low, high) = (0, count)
+    var (low, high) = (-1, count)
     while high - low > 1 {
       let middle = (low + high) / 2
       if isTrue(middle) { low = middle } else { high = middle }

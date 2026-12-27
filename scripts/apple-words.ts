@@ -218,7 +218,10 @@ const CHANGES = [
   "+a\ttab and a \\ sign\n+plain \\ sign\n\n+cr\r\n",
   "+turned \u202e around\n+zero\u200bwidth\n+filler \u3164 and \ufe0f\n+\ufeffmark\n+soft\u00adhyphen\n+line\u2028end\n",
   "+tag \u{e0041}\n+emoji \u{1f469}\u200d\u{1f4bb}\n+é and e\u0301\n",
-  "diff --git a/b.png b/b.png\nGIT binary patch\nliteral 3\nKcmZQzU\n\nliteral 0\nHcmV?d00001\n\ndiff --git a/c b/c\n+c\n",
+  `diff --git a/b.png b/b.png\nnew file mode 100644\nindex ${"0".repeat(64)}..debaecd2438cb088fbf5f4740c5b416a0eaecebcd32da9ba43828131a6300a72\n` +
+    "GIT binary patch\nliteral 3\nKcmZQbOacG_Cji6%\n\nliteral 0\nHcmV?d00001\n\n" +
+    `diff --git a/c b/c\nnew file mode 100644\nindex ${"0".repeat(64)}..2abe107e3b1b618efafa0df5e5f1118e5bf86694eb8c185741e67795ae314aa4\n` +
+    "--- /dev/null\n+++ b/c\n@@ -0,0 +1 @@\n+c\n",
 ];
 const NOT_UTF8 = [Uint8Array.of(43, 0xff, 92, 65, 10, 43, 0xc3, 10), Uint8Array.of(43, 0xed, 0xa0, 0x80, 9, 10)];
 

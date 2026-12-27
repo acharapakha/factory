@@ -139,9 +139,10 @@ private func lines(_ count: Int, _ text: (Int) -> String) -> String {
 @MainActor @Test func everyRowIsAsHighAsItsText() async {
   let texts = [
     "", "short", String(repeating: "x", count: 998) + "é", String(repeating: "word and  more ", count: 40), String(repeating: " ", count: 300) + "after", String(repeating: "日本語 ", count: 50),
+    String(repeating: "\u{2009}", count: 80), "end" + String(repeating: " ", count: 200),
     String(repeating: "é", count: 90), "\t" + String(repeating: "👩‍💻", count: 60), String(repeating: "x", count: 5_000), "\u{FDFD}\u{FDFD}\u{FDFD}",
   ]
-  let change = DiffChange(Data(lines(texts.count) { texts[$0] }.utf8), width: DiffLook.columns)
+  let change = DiffChange(Data(lines(texts.count) { texts[$0] }.utf8))
   for size in [DynamicTypeSize.xSmall, .large, .accessibility5] {
     for width in stride(from: CGFloat(240), through: 1_200, by: 61) {
       let layout = DiffLayout(change, DiffLook(theme: .paper, size: size), width: width)
@@ -298,13 +299,37 @@ private func lines(_ count: Int, _ text: (Int) -> String) -> String {
 }
 
 #if canImport(UIKit)
+  @MainActor @Test func offscreenRowsKeepTheirEstimatedHeight() async {
+    final class Measurements: NSObject, UITableViewDelegate {
+      var count = 0
+      func tableView(_ table: UITableView, heightForRowAt path: IndexPath) -> CGFloat {
+        count += 1
+        return 40
+      }
+    }
+    let screen = await Screen(lines(10_000) { "line \($0)" })
+    let measurements = Measurements()
+    screen.list.delegate = measurements
+    screen.controller.foldAll(true)
+    screen.update()
+    screen.controller.foldAll(false)
+    screen.update()
+    screen.resize(330)
+    #expect((1..<500).contains(measurements.count))
+  }
+
   /// Why: the menu is open for a while, and what is pasted then stands somewhere without the change beside it.
-  @MainActor @Test func anOpenMenuKeepsItsLine() async {
+  @MainActor @Test func anOpenMenuKeepsItsLine() async throws {
     let screen = await Screen(lines(3) { [String(repeating: "z", count: 3_000), "one", "two"][$0] })
     screen.list.pasteboard = .withUniqueName()
-    let copy = screen.list.copyAction(screen.list.path(.line(6))!)
+    var provider: UIContextMenuActionProvider?
+    screen.list.configuration = { provider = $0; return UIContextMenuConfiguration(actionProvider: $0) }
+    let path = try #require(screen.list.path(.line(6)))
+    let menu = screen.list.tableView(screen.list, contextMenuConfigurationForRowAt: path, point: .zero)
+    #expect(menu != nil)
     screen.controller.press(.line(5))
     screen.update()
+    let copy = try #require(provider?([])?.children.first as? UIAction)
     copy.performWithSender(nil, target: nil)
     #expect(screen.list.pasteboard.string == "+one")
     screen.list.pasteboard.string = "before"
@@ -404,7 +429,17 @@ extension DiffRowView {
     try await Task.sleep(for: .milliseconds(100))
     host.layoutSubtreeIfNeeded()
     // What is too wide makes the whole view wider.
-    #expect(try #require(list(in: host)).frame.width == 330)
+    let table = try #require(list(in: host))
+    #expect(table.frame.width == 330)
+    window.setContentSize(CGSize(width: 330, height: host.frame.height - table.frame.height + 85))
+    try await wait { table.frame.height <= 90 }
+    table.controller.step(95)
+    try await wait { table.contentView.bounds.minY > 2_000 }
+    let top = table.table.rect(ofRow: 101).minY - table.contentView.bounds.minY
+    let layout = try #require(table.layout)
+    let match = top + layout.top(.line(100))
+    #expect(match >= 0)
+    #expect(match + layout.look.lineHeight <= table.frame.height)
   }
 #endif
 
@@ -449,7 +484,7 @@ extension DiffRowView {
   }.joined()
   for (name, text) in [("one file", one), ("200 files", many)] {
     let bytes = Data(text.utf8)
-    let read = ownTime { _ = DiffChange(bytes, width: DiffLook.columns) }
+    let read = ownTime { _ = DiffChange(bytes) }
     let screen = await Screen("")
     await screen.controller.load(bytes)
     let open = ownTime { screen.update() }
@@ -477,4 +512,59 @@ extension DiffRowView {
     #expect(read < 5_000)
     for time in [open] + folds + [resizes[19], scrolls[99]] { #expect(time < 500) }
   }
+}
+
+@MainActor @Test func aHeadingFloatsOnlyWhenEveryFileFits() async throws {
+  let short = lines(100) { "line \($0)" }
+  let long = patch("@@ -0,0 +1 @@\n+x\n", name: String(repeating: "z", count: 240))
+  for (text, size) in [(short + long, DynamicTypeSize.large), (short, .accessibility5), (short, .large)] {
+    let screen = await Screen(text, width: 330, size: size)
+    if text == short && size == .large {
+      screen.list.frame.size.height = 85 + screen.edge
+      screen.settle()
+    }
+    await screen.find("line 50")
+    let top = try #require(screen.top(.line(55)))
+    #expect(top < screen.visible.height / 2)
+    #expect(screen.seen(at: screen.edge + 5)?.spoken.hasPrefix("Added") == true)
+    #expect(screen.seen(at: top + 5)?.spoken == "Added, line 51: line 50")
+  }
+}
+
+@MainActor @Test func spacesCanBeSeenAndCopied() async {
+  let texts = ["end\\", "end\\ ", "a b", "a\u{a0}b", "\u{2002}"]
+  let screen = await Screen(lines(texts.count) { texts[$0] })
+  let pictures = (5...9).map { screen.list.layout!.picture(.line($0), screen.controller.rows!) }
+  #expect(pictures.map { $0.text.string } == ["end\\", "end\\·", "a b", "a␣b", "␣"])
+  #expect(pictures[1].spoken.contains("1 trailing space"))
+  #expect(pictures[3].spoken.contains("U+00A0"))
+  #expect(pictures[4].spoken.contains("U+2002"))
+  #expect(screen.controller.copy((5...9).map { .line($0) }) == texts.map { "+" + $0 }.joined(separator: "\n"))
+}
+
+@MainActor @Test func foldedNamesHaveDistinctSpellings() async {
+  func header(_ name: String) -> String { "diff --git \"a/\(name)\" \"b/\(name)\"\nold mode 100644\nnew mode 100755\n" }
+  let screen = await Screen(header(#"e\314\201"#) + header(#"\303\251"#))
+  screen.controller.foldAll(true)
+  screen.update()
+  for (file, spelling) in [#""e\u{301}""#, #""\u{e9}""#].enumerated() {
+    let picture = screen.list.layout!.picture(.file(file), screen.controller.rows!)
+    #expect(picture.text.string == spelling && picture.spoken.contains(spelling))
+  }
+}
+
+@MainActor @Test func eachPartOfALongNameCanBeReadAndFound() async throws {
+  let name = String(repeating: "a/", count: 1_100) + "last"
+  let screen = await Screen(patch("@@ -0,0 +1 @@\n+x\n", name: name), width: 330, size: .accessibility5)
+  screen.controller.foldAll(true)
+  screen.update()
+  let rows = try #require(screen.controller.rows)
+  let pictures = (0..<rows.count).map { screen.list.layout!.picture(rows.row(at: $0), rows) }
+  #expect(pictures.map { $0.text.length } == [1_000, 1_000, 204])
+  #expect(pictures.map { $0.text.string }.joined() == name)
+  #expect(pictures.last?.spoken.contains("part 3") == true)
+  await screen.find("last")
+  let target = try #require(screen.controller.target)
+  #expect(rows.index(of: target.row) == 2)
+  #expect(screen.marked(target.row) == ["last"])
 }
