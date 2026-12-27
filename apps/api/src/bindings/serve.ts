@@ -1,3 +1,4 @@
+import { StartError } from "./database.ts";
 import { startHttp } from "./http.ts";
 import { openItems } from "./items.ts";
 import { clientAuth } from "./logins.ts";
@@ -15,18 +16,24 @@ export interface Outside {
 export async function serve(env: NodeJS.ProcessEnv, outside: Outside = { tracker: linearTracker(env) }) {
   const host = env.FACTORY_API_HOST ?? "127.0.0.1";
   const port = env.FACTORY_API_PORT ?? "8080";
-  if (!host.trim() || !/^\d+$/.test(port) || Number(port) > 65535) throw new Error("Invalid HTTP address");
+  if (!host.trim()) throw new StartError("FACTORY_API_HOST must name a host");
+  if (!/^\d+$/.test(port) || Number(port) > 65535) throw new StartError("FACTORY_API_PORT is not a port");
 
   const approvalCode = await approvalNeedsCode(env, host);
   const passthrough = programsMayApprove(env, approvalCode);
   const items = await openItems(env, outside.tracker, { approvalCode, passthrough });
   const server = await startHttp(
-    { host, port: Number(port), clientAuth, ...(items && { visibleProjects: items.visibleProjects }) },
+    {
+      host,
+      port: Number(port),
+      clientAuth,
+      ...(items && { visibleProjects: items.visibleProjects, checks: items.checks }),
+    },
     items?.bindings ?? [],
   );
   // Agents and the runner get an answer only once everything before works.
-  const tools = await startMcp(env);
-  const answers = await startRunnerAnswers(env);
+  const tools = await startMcp(env, items?.checks);
+  const answers = await startRunnerAnswers(env, items?.checked);
   const address = server.address();
   if (address === null || typeof address === "string") throw new Error("No TCP listener");
   const boundHost = address.family === "IPv6" ? `[${address.address}]` : address.address;

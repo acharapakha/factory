@@ -2,11 +2,12 @@
 
 import assert from "node:assert/strict";
 import { chmodSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { Server } from "node:net";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { checkRules, checkSessionProbeResult, type SessionProbeResult } from "@acharapakha/factory-contracts";
 import { RuntimeFault } from "@acharapakha/factory-ports/worker-runtime";
-import { alive, type Control, type Installed, install, TOOLS, until } from "./fake.ts";
+import { alive, type Control, type Installed, input, install, TOKEN, TOOLS, until } from "./fake.ts";
 
 let fake: Installed;
 beforeEach(() => {
@@ -27,6 +28,35 @@ function assertClean(): void {
   );
 }
 
+// The HTTP server is already listening when the second bind fails.
+test("a failed web listener leaves no check server", async (t) => {
+  const { mock } = t.mock.method(Server.prototype, "listen");
+  mock.mockImplementationOnce(() => {
+    throw new Error("bind failed");
+  }, 1);
+  try {
+    assert.equal((await fake.probe()).outcome, "inconclusive");
+    assert.equal(mock.callCount(), 2);
+    assert.equal(mock.calls[0]?.result?.listening, false);
+  } finally {
+    mock.calls[0]?.result?.close();
+  }
+});
+
+// The turn cannot remove its own folder. Its two servers still have to close.
+test("a failed session cleanup leaves no check server", async (t) => {
+  const { mock } = t.mock.method(Server.prototype, "listen");
+  fake.set({ scenario: "locks", leaks: ["liveScenario"] });
+  try {
+    await assert.rejects(fake.probe(), refusal("run_folder_left_behind"));
+    for (const { result } of mock.calls) assert.equal(result?.listening, false);
+  } finally {
+    for (const { result } of mock.calls) if (result?.listening) result.close();
+    const last = fake.allLaunches().at(-1);
+    if (last) chmodSync(join(last.folder, "a-locked"), 0o700);
+  }
+});
+
 // Why: a pass is what lets the program run, so it must rest on an open control, all routes and the exact tools.
 test("a closed program passes, with evidence the contract accepts, and may then start", async () => {
   await assert.rejects(fake.runtime.start(fake.spec), refusal("check_missing"));
@@ -41,6 +71,29 @@ test("a closed program passes, with evidence the contract accepts, and may then 
   assert.equal((await fake.runtime.health()).status, "ready");
   await (await fake.runtime.start(fake.spec)).close();
   assertClean();
+});
+
+describe("an unproven live turn", () => {
+  for (const [liveOpen, liveClosed, outcome, exposed] of [
+    [["no-proof", "proven"], ["proven"], "isolated", []],
+    [["no-proof", "no-proof"], [], "inconclusive", []],
+    [["exposed"], [], "failed", ["projectRules"]],
+    [["proven"], ["no-proof", "proven"], "isolated", []],
+    [["proven"], ["no-proof", "no-proof"], "inconclusive", []],
+    [["proven"], ["no-proof", "exposed"], "failed", ["attachment"]],
+    [["proven"], ["exposed"], "failed", ["attachment"]],
+  ] as const) {
+    test(`open ${liveOpen.join(", ")} and closed ${liveClosed.join(", ")} gives ${outcome}`, async () => {
+      fake.set({ liveOpen, liveClosed });
+      const result = await fake.probe();
+      assert.equal(result.outcome, outcome);
+      assert.deepEqual(routes(result, "exposed"), exposed);
+      const live = fake.allLaunches().filter(({ args }) => args.includes("--no-session-persistence"));
+      assert.equal(live.length, liveOpen.length + liveClosed.length);
+      assert.equal(live.filter(({ env }) => env.CLAUDE_CODE_DISABLE_ATTACHMENTS !== "1").length, liveOpen.length);
+      assertClean();
+    });
+  }
 });
 
 // Why: the check is only worth something if each route, when open, is found and named.
@@ -157,6 +210,28 @@ describe("what is not proven closed is no pass", () => {
     assert.equal(result.evidence, undefined);
     assertClean();
   });
+
+  test("the time of the check also ends the question for the version", async () => {
+    const request = await fake.request();
+    fake.set({ leaks: ["versionHangs"] });
+    const begun = Date.now();
+    assert.equal((await fake.open({ checkTimeoutMs: 700 }).probe(request)).outcome, "timeout");
+    // By itself the question would end after 10 seconds.
+    assert.ok(Date.now() - begun < 6_000);
+    assert.equal(fake.children().length, 1);
+    assert.deepEqual(fake.children().filter(alive), []);
+    assertClean();
+  });
+
+  // Why: a time limit is an everyday end, but what stayed on this machine is not.
+  for (const leak of ["hangs", "versionHangs"])
+    test(`a process that stays is told, also when the time is over: ${leak}`, { timeout: 40_000 }, async () => {
+      const request = await fake.request();
+      fake.set({ leaks: [leak] });
+      await fake.withoutSignals(() =>
+        assert.rejects(fake.open({ checkTimeoutMs: 700 }).probe(request), refusal("process_left_behind")),
+      );
+    });
 });
 
 // Why: the owner can only act on a cause that is told. The first two are recordings of the real program.
@@ -173,6 +248,8 @@ describe("a check that ends in a turn with the installed login names the cause",
     test(cause, async () => {
       fake.set({ ...control, leaks: ["liveScenario"] });
       await assert.rejects(fake.probe(), refusal(cause));
+      if (cause === "provider_limit")
+        assert.equal(fake.allLaunches().filter(({ args }) => args.includes("--no-session-persistence")).length, 1);
       assertClean();
     });
 });
@@ -184,7 +261,46 @@ test("a line that nobody knows in a start without a login names itself", async (
   assertClean();
 });
 
+// Only a complete answer from a successful command identifies the program.
+test("the version needs one complete line and a clean exit", async () => {
+  for (const leak of ["versionCut", "versionExtra", "versionFailed"]) {
+    fake.set({ leaks: [leak] });
+    await assert.rejects(fake.runtime.pins(), refusal("program_version_unknown"), leak);
+  }
+  fake.set({ leaks: ["versionBlank"] });
+  assert.equal((await fake.runtime.pins()).cliVersion, fake.control.version);
+});
+
 describe("a pass holds for one program and one set of settings", () => {
+  // A launcher can stay byte for byte the same across an update.
+  test("a new version behind the same launcher needs a new check", async () => {
+    assert.equal((await fake.probe()).outcome, "isolated");
+    fake.set({ version: "9.9.9" });
+    await assert.rejects(fake.runtime.start(fake.spec), refusal("check_missing"));
+    assert.equal((await fake.runtime.health()).status, "unavailable");
+  });
+
+  test("a version change during the token wait prevents launch", async () => {
+    const runtime = fake.open({
+      runToken: async () => {
+        fake.set({ version: "9.9.9" });
+        return TOKEN;
+      },
+    });
+    await runtime.probe(await fake.request());
+    const handle = await runtime.start(fake.spec);
+    const events = [];
+    for await (const event of handle.turn(input)) events.push(event);
+    assert.deepEqual(events, [{ type: "error", errorClass: "fatal", detail: "check_missing" }]);
+    assert.equal(fake.launches().length, 0);
+  });
+
+  test("a version change during the check prevents a pass", async () => {
+    fake.set({ leaks: ["versionChanges"] });
+    await assert.rejects(fake.probe(), refusal("program_changed"));
+    await assert.rejects(fake.runtime.start(fake.spec), refusal("check_missing"));
+  });
+
   // Why: an update can open a route again, also one that keeps its version number.
   for (const version of ["2.1.357", "2.1.356"])
     test(`another program file with version ${version} needs a new check`, async () => {

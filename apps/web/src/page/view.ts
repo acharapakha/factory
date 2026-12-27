@@ -1,5 +1,6 @@
 // What a card says. Pure, so that the words can be read and tested without a browser.
 import type { Board, OpenApproval } from "../reads.ts";
+import { commandFor } from "./commands.ts";
 import { reasonText } from "./reason-text.ts";
 
 type Row = Board["items"][number];
@@ -18,7 +19,7 @@ export const looks: Readonly<Record<State, { readonly word: string; readonly mar
 };
 
 /** `end`: all that can be done about it today is to end the item. `resume`: the stopped run can also go on. */
-export type Way = "end" | "resume";
+export type Way = "end" | "resume" | "workflow_missing";
 
 export interface Card {
   readonly itemId: string;
@@ -141,14 +142,22 @@ function agentTold({ status: { tasks, stage } }: Row): Told {
 
 function told(row: Row, now: number, approvalsKnown: boolean): Told {
   const { status, reason } = row;
+  if (row.progress.waitsFor?.kind === "workflow_missing")
+    return ["stuck", reasonText("workflow_missing"), "workflow_missing"];
   const at = status.lastTransitionAt;
   switch (status.status) {
     case "received":
     case "triaging":
     case "ready":
-      return at !== undefined && now - Date.parse(at) >= BEGINS_WITHIN_MS
-        ? ["stuck", `The work has not begun. ${WORKER}`]
-        : ["waiting", "The ticket is accepted. The work has not begun yet."];
+      if (at === undefined || now - Date.parse(at) < BEGINS_WITHIN_MS)
+        return ["waiting", "The ticket is accepted. The work has not begun yet."];
+      if (status.status === "received")
+        return [
+          "stuck",
+          `No progress is recorded. ${WORKER} The factory may have stopped trying to start the item. If the workflow is missing, check the server and namespace before deciding whether to end the item.`,
+          "end",
+        ];
+      return ["stuck", `The work has not begun. ${WORKER}`];
     case "awaiting_type":
       return ["needs_you", "Somebody has to choose the kind of work."];
     case "running": {
@@ -167,7 +176,10 @@ function told(row: Row, now: number, approvalsKnown: boolean): Told {
       return ["waiting", "The item is being cancelled. Its runs come to their end."];
     case "delivered":
     case "closed":
-      return ["delivered", ""];
+      return [
+        "delivered",
+        reason.endReason?.split(":")[0] === "workflow_end_unproven" ? reasonText(reason.endReason) : "",
+      ];
     case "failed":
       return ["failed", reason.endReason === undefined ? "The reason is unknown." : reasonText(reason.endReason)];
     case "cancelled":
@@ -215,6 +227,7 @@ export interface ItemView {
   readonly card?: Card;
   /** Another one each time the item goes a step on. As absent as the card. */
   readonly step?: string;
+  readonly cancel?: string | undefined;
   readonly mergedAs?: string;
   readonly open: readonly OpenApproval[];
 }
@@ -226,9 +239,12 @@ export function itemOf(board: Board, itemId: string, now: number): ItemView {
   if (!row) return { open };
   const { way, ...card } = cardOf(row, now, approvals !== null && allApprovals);
   const { pullRequest: pull } = row.progress;
+  const missing = way === "workflow_missing";
+  const showWay = missing || !open.length;
   return {
+    cancel: way && showWay ? commandFor(board.projectId, "cancel", itemId, row.status.revision, missing) : undefined,
     step: `${row.status.revision} ${row.status.status}`,
-    card: open.length > 0 ? { ...card, state: "needs_you", says: "" } : { ...card, ...(way && { way }) },
+    card: !showWay ? { ...card, state: "needs_you", says: "" } : { ...card, ...(way && { way }) },
     ...(pull.variant === "known" && pull.mergeRevision !== undefined && { mergedAs: pull.mergeRevision }),
     open,
   };

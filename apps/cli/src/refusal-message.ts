@@ -20,7 +20,8 @@ const MESSAGES = new Map<string, string>([
   ["MIGRATION_REQUIRED", "The target requires migration."],
   ["runtime_revoked", "The runtime's access was revoked."],
   ["AUTH_ISOLATION_UNSUPPORTED", "The required credential isolation is unavailable."],
-  ["quarantined", "The target is quarantined."],
+  ["quarantined", "Remove credentials, key-like examples and repeated encoding. Try again with plain text."],
+  ["scan_timeout", "The secret scan timed out. Try again."],
   ["redacted", "The requested material is redacted."],
   [
     "POLICY_STORE_UNAVAILABLE",
@@ -48,6 +49,8 @@ const MESSAGES = new Map<string, string>([
     "change_differs",
     "What the service sent is not the change that this approval is bound to. Nothing of it is shown. Don't approve it.",
   ],
+  ["start_cancelled", "Nothing was started."],
+  ["preview_unavailable", "Update the factory before starting a ticket with --seen. Nothing was started."],
   ["approval_cancelled", "Approval cancelled."],
   ["approval_not_given", "This request is not approved, so there is nothing to take back."],
   [

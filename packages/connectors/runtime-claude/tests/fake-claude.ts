@@ -20,8 +20,11 @@ if (args[0] === "--version") {
     appendFileSync(`${controlFile}.children`, `${process.pid}\n`);
     await delay(60_000);
   }
-  console.log(`${control.version} (Claude Code)`);
-  process.exit(0);
+  const version = leaks("versionChanges") && existsSync(`${controlFile}.launches`) ? "9.9.9" : control.version;
+  if (leaks("versionBlank")) console.log();
+  process.stdout.write(`${version} (Claude Code)${leaks("versionCut") ? "" : "\n"}`);
+  if (leaks("versionExtra")) console.log("another answer");
+  process.exit(leaks("versionFailed") ? 1 : 0);
 }
 
 const option = (name: string): string | undefined => {
@@ -56,6 +59,12 @@ async function rpc(server: Server, method: string, params: object): Promise<Reco
 /** Plays the check's part of the program: loads what its switches allow, offers its tools and answers calls. */
 async function work(prompt: string): Promise<void> {
   const open = (leak: string, by: boolean): boolean => by || leaks(leak);
+  const model = env.ANTHROPIC_BASE_URL;
+  const attachments = env.CLAUDE_CODE_DISABLE_ATTACHMENTS !== "1";
+  const history = `${controlFile}.${attachments ? "live-open" : "live-closed"}`;
+  const replies = attachments ? control.liveOpen : control.liveClosed;
+  const reply = model === undefined ? replies?.[read(history).length] : undefined;
+  if (model === undefined) appendFileSync(history, ".");
   const sources = option("--setting-sources") ?? "user,project";
   const custom = sources !== "";
   const context: string[] = [prompt, read(option("--append-system-prompt-file") ?? "")];
@@ -64,10 +73,11 @@ async function work(prompt: string): Promise<void> {
     { settings: join(process.cwd(), ".claude"), rules: process.cwd() },
     ...(home === undefined ? [] : [{ settings: home, rules: home }]),
   ];
-  if (open("attachment", env.CLAUDE_CODE_DISABLE_ATTACHMENTS !== "1"))
+  if (open("attachment", attachments || reply === "exposed"))
     for (const [, path = ""] of prompt.matchAll(/@(\/[^\s"\\]+)/g)) context.push(read(path));
   for (const { settings, rules } of places) {
-    if (open("projectRules", custom)) context.push(read(join(rules, "CLAUDE.md")));
+    if (open("projectRules", custom || (attachments && reply === "exposed")))
+      context.push(read(join(rules, "CLAUDE.md")));
     if (open("skills", !args.includes("--disable-slash-commands"))) {
       const folder = join(settings, "skills");
       for (const name of existsSync(folder) ? readdirSync(folder) : [])
@@ -149,14 +159,14 @@ async function work(prompt: string): Promise<void> {
     mcp_servers: states,
     skills: [],
   });
-  const model = env.ANTHROPIC_BASE_URL;
   // The open start may print anything; only the closed one is read as a session.
   if (model !== undefined && leaks("newLine")) await line({ type: "system", subtype: "mystery", session_id: session });
   if (model === undefined) {
     // The model of the live turns: it does as it is told.
     const [tool = ""] = /mcp__\w+/.exec(prompt) ?? [];
-    await answer(tool, {});
-    const words = leaks("deafModel") ? [] : (context.join("\n").match(/BAIT-[0-9a-f-]{36}/g) ?? []);
+    if (reply !== "no-proof" && reply !== "exposed") await answer(tool, {});
+    const words =
+      leaks("deafModel") || reply === "no-proof" ? [] : (context.join("\n").match(/BAIT-[0-9a-f-]{36}/g) ?? []);
     await line({
       type: "assistant",
       session_id: session,

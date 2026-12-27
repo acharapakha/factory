@@ -8,13 +8,11 @@ import {
 import type { SignalName } from "@acharapakha/factory-contracts/temporal";
 import {
   ApplicationFailure,
-  NamespaceNotFoundError,
   ServiceError,
   WorkflowExecutionAlreadyStartedError,
-  WorkflowNotFoundError,
   WorkflowUpdateFailedError,
 } from "@temporalio/client";
-import type { DeliveryLimit, ProjectTemporalClient, UpdateOutcome } from "./client.ts";
+import { type DeliveryLimit, missingTarget, type ProjectTemporalClient, type UpdateOutcome } from "./client.ts";
 import { checkIntake, DispatchContractError, type DispatchIntent, dispatchSink } from "./dispatch.ts";
 import { contractPlaces, verifyContract } from "./places.ts";
 import { buildRoute, RouteMismatchError } from "./routes.ts";
@@ -123,20 +121,7 @@ function grpcCode(error: unknown) {
   return cause instanceof Error && "code" in cause ? cause.code : undefined;
 }
 
-/** The code of a missing namespace is that of a missing workflow. Only the type in its details tells them apart. */
-function namesNamespace(error: unknown) {
-  const cause = error instanceof ServiceError ? error.cause : error;
-  if (!(cause instanceof Error && "metadata" in cause)) return false;
-  const { metadata } = cause;
-  if (!(metadata && typeof metadata === "object" && "get" in metadata && typeof metadata.get === "function"))
-    return false;
-  const details: unknown = metadata.get("grpc-status-details-bin");
-  return (
-    Array.isArray(details) && details.some((d) => Buffer.isBuffer(d) && d.includes("errordetails.v1.NamespaceNotFound"))
-  );
-}
-
-function refused(error: unknown) {
+function refused(error: unknown, namespace: string) {
   if (error instanceof DispatchContractError || error instanceof RouteMismatchError) return error.code;
   if (
     error instanceof WorkflowUpdateFailedError &&
@@ -149,12 +134,10 @@ function refused(error: unknown) {
     } satisfies OwnerCommandDisposition;
   }
   // The target is closed or missing. The server says the same of both.
-  if (error instanceof WorkflowNotFoundError) return "target_not_found" as const;
-  if (error instanceof NamespaceNotFoundError || error instanceof WorkflowUpdateFailedError)
-    return "target_rejected" as const;
+  const missing = missingTarget(error, namespace);
+  if (missing === "execution") return "target_not_found" as const;
+  if (error instanceof WorkflowUpdateFailedError || missing) return "target_rejected" as const;
   switch (grpcCode(error)) {
-    case 5: // NOT_FOUND
-      return namesNamespace(error) ? ("target_rejected" as const) : ("target_not_found" as const);
     case 3: // INVALID_ARGUMENT
     case 7: // PERMISSION_DENIED
     case 9: // FAILED_PRECONDITION
@@ -174,16 +157,20 @@ export function outboxSink(client: ProjectTemporalClient) {
     async inspect(target: LostTarget, limit?: DeliveryLimit) {
       const found = await client.inspect(buildRoute({ ...target, projectId }), limit);
       if (found.state !== "closed") return { state: found.state };
+      // A child without a database record is known only through its item's history.
       const runs = found.started.filter((id) => id.startsWith(RUN)).map((id) => id.slice(RUN.length));
+      if (target.kind === "work_item" && found.missingPredecessor) return { state: "incomplete" as const, runs };
       return { state: found.state, runs };
     },
     async check(row: StoredDispatch, limit?: DeliveryLimit) {
       try {
         const intent = decode(client, row);
         const { route } = intent;
-        const kind = intent.kind === "signalWithStart" ? "signal" : intent.kind;
+        let kind: Parameters<typeof client.lookup>[2] = intent.kind === "signalWithStart" ? "signal" : intent.kind;
         if (intent.kind === "update") {
           verifyContract("update", intent.update, client.projectId, route.workflowId, intent.payload);
+          const { payload } = intent;
+          if (validateOwnerCommand(payload) && payload.variant === "cancel" && !payload.runId) kind = "cancelItem";
         } else {
           if (intent.kind === "signalWithStart") checkIntake(intent);
           if (intent.kind !== "signal")
@@ -194,11 +181,11 @@ export function outboxSink(client: ProjectTemporalClient) {
         const prior = await client.lookup(route, row.id, kind, row.dedupeKey, limit);
         if (typeof prior === "object") return disposition(prior);
         if (prior !== "closed") return prior;
-        return kind === "update" ? ("target_not_found" as const) : ("target_rejected" as const);
+        return intent.kind === "update" ? ("target_not_found" as const) : ("target_rejected" as const);
       } catch (error) {
         // An unavailable predecessor cannot prove delivery or refusal.
         if (grpcCode(error) === 5) throw error;
-        return refused(error);
+        return refused(error, client.namespace);
       }
     },
     async dispatch(row: StoredDispatch, limit?: DeliveryLimit) {
@@ -216,7 +203,7 @@ export function outboxSink(client: ProjectTemporalClient) {
             return prior === "duplicate" ? prior : ("target_rejected" as const);
           }
         }
-        return refused(error);
+        return refused(error, client.namespace);
       }
     },
   };

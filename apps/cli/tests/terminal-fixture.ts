@@ -7,7 +7,12 @@ import { join } from "node:path";
 import type { TestContext } from "node:test";
 
 interface Observed {
-  readonly writes: readonly { readonly operationName: string; readonly payload: unknown; readonly stepUp: unknown }[];
+  readonly writes: readonly {
+    readonly operationName: string;
+    readonly payload: unknown;
+    readonly stepUp: unknown;
+    readonly expectedRevision?: string;
+  }[];
   readonly applied: number;
 }
 

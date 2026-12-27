@@ -137,7 +137,7 @@ const SERVICE = `
   import { programReach } from "./src/bindings/program-reach.ts";
   import { workBindings } from "./src/bindings/work.ts";
   import { clientAuth as fileLogins } from "./src/bindings/logins.ts";
-  process.once("message", async ({ address, password, people, owner, approvalCode, passthrough, seed, recoveryHashes, projectId, fileRoot }) => {
+  process.once("message", async ({ address, password, people, owner, approvalCode, passthrough, scan, seed, recoveryHashes, projectId, fileRoot }) => {
     const repositories = openRepositories({
       ...address, password: { revealText: () => password }, max: 8, ready: { open: true },
     });
@@ -161,14 +161,29 @@ const SERVICE = `
     }]);
     const clientAuth = (token) =>
       people[token] ? { authenticate: async () => ({ ok: true, value: people[token] }) } : fileLogins(token);
-    const server = await startHttp({ host: "127.0.0.1", port: 0, clientAuth, visibleProjects: () => [{ projectId, name: "one" }] }, bindings);
+    let decisionScans = 0;
+    const checks = scan && { protectedValues:["protected-command"],scanner:{
+      async scan(bytes) {
+        const text = Buffer.from(bytes).toString();
+        if (text.includes("retry-decision") && ++decisionScans === 2)
+          return {ok:false,error:{kind:"workspace-failed",code:"private"}};
+        return text.includes("Fix")
+          ? {ok:false,error:{kind:"timeout",limitMs:1}}
+          : {ok:true,value:[]};
+      }
+    }};
+    const server = await startHttp({ host: "127.0.0.1", port: 0, clientAuth,checks, visibleProjects: () => [{ projectId, name: "one" }] }, bindings);
     process.send("http://127.0.0.1:" + server.address().port);
   });
 `;
 
 async function open(
   t: TestContext,
-  { approvalCode = true, passthrough }: { approvalCode?: boolean; passthrough?: string | undefined } = {},
+  {
+    approvalCode = true,
+    passthrough,
+    scan = false,
+  }: { scan?: boolean; approvalCode?: boolean; passthrough?: string | undefined } = {},
 ) {
   const address = { host: "127.0.0.1", port: Number(env("POSTGRES_PORT")), database: "factory" };
   const admin = new Client({ ...address, user: "factory", password: env("POSTGRES_PASSWORD") });
@@ -221,6 +236,7 @@ async function open(
     address,
     password: env("FACTORY_APP_PASSWORD"),
     people,
+    scan,
     owner: owner.actor,
     approvalCode,
     passthrough,
@@ -751,6 +767,7 @@ test("the inbox and the card show what an approval would push and merge", async 
     asked.operation.operationId,
   ]);
   const moved = await as("owner").getApproval(asked.approvalId);
+  assert.equal(moved.title, "This change cannot be shown");
   assert.deepEqual(moved.actions, []);
   assert.match(moved.consequences.approve, /^Approving is not possible/);
   await assert.rejects(decide(asked, { stepUp }), refused("stale_revision"));
@@ -762,6 +779,39 @@ test("the inbox and the card show what an approval would push and merge", async 
   const input = { ...forged.input, approvalScope: { ...altered, scopeDigest: approvalScopeDigest(altered) } };
   await assert.rejects(activity.run(input), { code: "invalid_request", nonRetryable: true });
   await assert.rejects(activity.run({ ...input, authorizationRef: "unknown" }), { code: "invalid_request" });
+});
+
+test("a used approval has an outcome title after the work closes", async (t) => {
+  const { admin, as, ask, challenge, decide, terminal } = await open(t, { approvalCode: false });
+  const asked = await ask("used-title");
+  const { approvalId, itemId } = asked;
+  const owner = as("owner");
+  await decide(asked, { stepUp: { challengeId: await challenge(asked), proof: "yes" } });
+  // The broker has used the approval. The card still has all the facts it had before.
+  await admin.query("update public.approvals set state='consumed' where project_id=$1 and approval_id=$2", [
+    p1,
+    approvalId,
+  ]);
+  assert.equal((await owner.getApproval(approvalId)).title, "Fix the retry");
+  await admin.query("update public.items_projection set status='closed' where project_id=$1 and item_id=$2", [
+    p1,
+    itemId,
+  ]);
+
+  const view = await owner.getApproval(approvalId);
+  const { entries } = await owner.getInbox({ state: "all" });
+  const inbox = entries.find(({ entryId }) => entryId === approvalId)?.body.value;
+  assert.ok(inbox?.variant === "inline" && inbox.data.variant === "approval");
+  const status = await terminal(["status", itemId]);
+  assert.equal(status.status, 0, status.text);
+  assert.deepEqual(
+    {
+      card: view.title,
+      inbox: inbox.data.view.title,
+      status: status.text.split("\n").find((line) => line.startsWith("Approved: ")),
+    },
+    { card: "Approval used", inbox: "Approval used", status: `Approved: ${approvalId} "Approval used"` },
+  );
 });
 
 // Why: an agent may approve what is not critical, so it must hear exactly what the owner's approval covers, and a mark
@@ -842,6 +892,35 @@ test("the card of a joined change says why it is asked again and names both stat
   const other = await cardOf("other-join", { ...result, headRevision: previousBase }, { previousBase });
   assert.ok(!other.some((line) => line.includes("has moved")));
   assert.match((await cardOf("damaged-join", result)).join("\n"), /the join with the target branch cannot be read/);
+});
+
+// Why: a program may read a critical card but must learn nothing about protected command IDs or notes.
+test("approval checks follow the right to answer and a note can time out", async (t) => {
+  const { ask, challenge, decide, sendBack } = await open(t, { approvalCode: false, passthrough: p1, scan: true });
+  const asked = await ask("checked", false, ["test"], undefined, { mark: lost, covered: digest(lost) });
+  const token = "owner-again";
+  const commandId = "protected-command";
+  await assert.rejects(decide(asked, { token: "other-program", commandId }), refused("access_denied"));
+  await assert.rejects(decide(asked, { token, commandId }), refused("quarantined"));
+  await assert.rejects(sendBack(asked, { token, note: "Fix this" }), refused("scan_timeout"));
+  await assert.rejects(decide(asked, { token, decision: "deny", note: "Fix this" }), refused("scan_timeout"));
+  await challenge(asked, token);
+
+  const harmlessApproval = await ask("checked-delegation", false, ["test"], undefined, harmless);
+  const delegated = { token: "other-program", commandId: "retry-decision" };
+  const stale = { ...delegated, commandId, expectedDigest: digest("another change") };
+  await assert.rejects(decide(harmlessApproval, stale), refused("quarantined"));
+  const receipt = await decide(harmlessApproval, delegated);
+  assert.equal(receipt.disposition, "applied");
+  await assert.rejects(decide(harmlessApproval, delegated), (error) => {
+    assert.ok(error instanceof ApiError, String(error));
+    assert.equal(error.problem.code, "POLICY_STORE_UNAVAILABLE");
+    assert.equal(error.problem.retryable, true);
+    assert.equal(error.problem.title, "The service could not read or save its records");
+    assert.doesNotMatch(JSON.stringify(error.problem), /private/);
+    return true;
+  });
+  assert.deepEqual(await decide(harmlessApproval, delegated), receipt);
 });
 
 // Why: this login answers in the owner's place. It may do that only for what no rule calls critical, it must reach nothing
@@ -1498,6 +1577,7 @@ test("two decisions at once give one", async (t) => {
 test("a decision whose write was lost gives the receipt that is stored", async (t) => {
   const { admin, ask, decide } = await open(t);
   const asked = await ask("lost-write");
+  // Other test files store their commands in the same table at the same time, so only this command may fail.
   // The first write fails as a deadlock does, but only once the copy waits for it. The sequence survives that failure: it
   // then holds the time, and at last 2 when the copy was stored, which began before that time, or 3 for the first again.
   await admin.query(`
@@ -1517,7 +1597,7 @@ test("a decision whose write was lost gives the receipt that is stored", async (
       return null;
     end $$;
     create constraint trigger lose_once after insert on public.command_receipts deferrable initially deferred
-      for each row execute function public.lose_once()`);
+      for each row when (new.command_id = 'lost-${asked.id}') execute function public.lose_once()`);
   try {
     const deny = () => decide(asked, { decision: "deny", commandId: `lost-${asked.id}` });
     const both = await Promise.all([deny(), deny()]);

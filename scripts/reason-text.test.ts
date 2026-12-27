@@ -1,10 +1,16 @@
 // The command line may import no feature, so only here can its words meet the reasons of the workflow.
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { missingWorkflowCommand } from "../apps/cli/src/program.ts";
 import { reasonText } from "../apps/cli/src/reason-text.ts";
+import { commandFor } from "../apps/web/src/page/commands.ts";
+import { reasonText as boardReasonText } from "../apps/web/src/page/reason-text.ts";
 import { END_REASONS } from "../packages/features/pipeline/src/workflows/index.ts";
+import { WORK_TYPE_MISMATCH } from "../packages/platform-db/src/repositories/intakes.ts";
 import {
+  acceptMissingReason,
   GONE_WHILE_SHIPPING,
+  WORKFLOW_END_UNPROVEN,
   WORKFLOW_GONE,
   WORKFLOW_MISSING,
 } from "../packages/platform-db/src/repositories/lost-items.ts";
@@ -17,10 +23,21 @@ test("every reason an item can end with has words for the owner", () => {
   );
 });
 
+// Why: the owner needs to know which part of the run the factory could not check.
+test("a journal outage explains the missing end of the last turn", () => {
+  const words = reasonText("journal_unread");
+  assert.match(words, /five minutes.*could not read.*last turn/i);
+  assert.equal(boardReasonText("journal_unread"), words);
+});
+
 // Why: these come from the relay when no workflow is left, so the list above does not hold them.
 test("the end of an item without a workflow has words, and names the operation that was sent", () => {
   assert.notEqual(reasonText(WORKFLOW_GONE), WORKFLOW_GONE);
-  assert.notEqual(reasonText(WORKFLOW_MISSING), WORKFLOW_MISSING);
+  assert.match(reasonText(WORKFLOW_MISSING), /server and namespace.*may still run/);
+  const expected = `node apps/cli/src/main.ts --project p cancel i "${acceptMissingReason("i")}" --revision 2`;
+  assert.equal(missingWorkflowCommand("p", "i", "2"), expected);
+  assert.equal(commandFor("p", "cancel", "i", "2", true), expected);
+  assert.match(reasonText(`${WORKFLOW_END_UNPROVEN}:operation-1`), /may still.*repository.*operation-1/);
   assert.match(reasonText(`${GONE_WHILE_SHIPPING}:operation-1`), /may be merged.*operation-1/);
 });
 
@@ -32,4 +49,17 @@ test("a program that doesn't fit gets the advice for what was seen", () => {
     ["host_tool_answered", /Start the factory again/],
   ] as const)
     assert.match(reasonText(`program_mismatch:${detail}`), advice);
+});
+
+// Why: a refused work-type selection must explain why the start was declined and name any open item under another type.
+test("every work-type refusal has words for the owner", () => {
+  for (const code of ["review_weakened", "unsupported_work_type"]) assert.notEqual(reasonText(code), code);
+  assert.match(reasonText(`${WORK_TYPE_MISMATCH}:item-1`), /another work type.*item-1/);
+  const releaseMismatch = reasonText("work_type_release_mismatch");
+  assert.match(
+    releaseMismatch,
+    /open ticket finish or cancel it.*pnpm factory:up again.*activate the installed version/,
+  );
+  assert.doesNotMatch(releaseMismatch, /selected work type/);
+  assert.equal(boardReasonText("work_type_release_mismatch"), releaseMismatch);
 });

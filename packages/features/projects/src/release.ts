@@ -12,7 +12,7 @@ import type {
 } from "@acharapakha/factory-contracts";
 import { checkRules, validateRuntimeManifest } from "@acharapakha/factory-contracts";
 import { digest, type JsonValue } from "@acharapakha/factory-contracts/digest";
-import type { ResolutionInputs } from "@acharapakha/factory-domain/settings";
+import type { ModelProfileMap, ResolutionInputs } from "@acharapakha/factory-domain/settings";
 
 type Repository = Pick<ProjectConfiguration["repos"][number], "codeHostInstanceId" | "externalRepoId">;
 
@@ -55,7 +55,7 @@ export function unservedEntries(
   ];
 }
 
-export interface ClaudeFacts {
+interface ProgramFacts {
   readonly adapterVersion: string;
   /** Covers model, effort and tools, so another model gives another release. */
   readonly configDigest: Digest;
@@ -65,7 +65,7 @@ export interface ClaudeFacts {
 /** What is installed on this host, as its connectors read it. */
 export interface RuntimeFacts {
   /** Null when the installed program doesn't say what it is. */
-  readonly claude: ClaudeFacts | null;
+  readonly pins: Readonly<Record<string, ProgramFacts | null>>;
   readonly sandboxImageDigest: Digest;
   /** The build the control worker runs. Its ID stands for its bytes. */
   readonly workflowBuild: string;
@@ -73,11 +73,23 @@ export interface RuntimeFacts {
   readonly packs: readonly { readonly packId: string; readonly version: string; readonly digest: Digest }[];
 }
 
+/** A profile couldn't be read, or two reads of the same program disagreed. */
+export class ProgramFailure extends Error {
+  readonly provider: string;
+  readonly profileId: string | undefined;
+  constructor(provider: string, profileId?: string) {
+    super(profileId ? "Missing runtime pins" : "Program changed during setup");
+    this.provider = provider;
+    this.profileId = profileId;
+  }
+}
+
 /** The same facts give the same release ID. */
 export function runtimeManifest(
-  profileId: string,
-  facts: RuntimeFacts & { readonly claude: ClaudeFacts },
+  project: { profileId: string; storedProfiles: ModelProfileMap },
+  facts: RuntimeFacts,
   catalogue: readonly ToolCatalogueEntry[],
+  needed?: RuntimeManifest,
 ): RuntimeManifest {
   const component = (kind: string, family: string, version: string, bytes: Digest, contractRefs: string[] = []) =>
     ({
@@ -101,28 +113,52 @@ export function runtimeManifest(
     facts.sandboxImageDigest.slice(7, 19),
     facts.sandboxImageDigest,
   );
-  const adapter = component("adapter", "runtime-claude", facts.claude.adapterVersion, facts.claude.configDigest);
-  const cli = component("cli", "claude", facts.claude.cliVersion, facts.claude.cliDigest);
+  // Keep the original program first, then use a stable order even if the file is rearranged.
+  const programs = new Map<string, ReturnType<typeof component>>();
+  // Under an open ticket never mix versions of one program if only some of its models still exist.
+  const silent = new Set(needed?.profiles.filter((p) => !facts.pins[p.profileId]).map((p) => p.provider));
+  const ids = Object.keys(project.storedProfiles)
+    .filter((id) => id !== project.profileId)
+    .sort();
+  const profiles = [project.profileId, ...ids].map((profileId) => {
+    const provider = project.storedProfiles[profileId]?.provider;
+    if (!provider) throw new Error("Missing runtime profile");
+    const pins = silent.has(provider) ? undefined : facts.pins[profileId];
+    // Only for the comparison under open tickets. An unreadable program is reported separately.
+    const prior =
+      !pins && needed ? needed.profiles.find((p) => p.profileId === profileId && p.provider === provider) : undefined;
+    const family = profileId === project.profileId ? `runtime-${provider}` : `runtime-${provider}-${profileId}`;
+    const config = pins ? component("adapter", family, pins.adapterVersion, pins.configDigest) : prior?.adapter;
+    const cli = pins ? component("cli", provider, pins.cliVersion, pins.cliDigest) : prior?.cli;
+    if (!config || !cli) throw new ProgramFailure(provider, profileId);
+    // A review can use exactly the writer's program. Each component may occur only once in the closure.
+    const key = `${provider}:${config.version}:${config.digest}`;
+    const adapter = programs.get(key) ?? { ...config };
+    programs.set(key, adapter);
+    const program = programs.get(provider);
+    if (program && (program.version !== cli.version || program.digest !== cli.digest))
+      throw new ProgramFailure(provider);
+    programs.set(provider, { ...cli });
+    return {
+      profileId,
+      provider,
+      adapter,
+      cli: { ...cli },
+      capabilityRef: `${provider}-host`,
+      credentialProbeRef: "checked-at-session-start",
+    };
+  });
   const { workflowBuild: build } = facts;
   const workflowBuild = component("workflow_build", "worker", build, digest(["workflow_build", build]));
   const packs = facts.packs.map((pack) => component("work_type_pack", pack.packId, pack.version, pack.digest));
   const content = {
     cohort: { variant: "stable" as const },
-    components: [workflowBuild, ...packs, sandboxImage, adapter, cli, ...tools],
+    components: [workflowBuild, ...packs, sandboxImage, ...programs.values(), ...tools],
     skills: [],
     tools,
     sandboxImage,
     // Nothing was tested or probed here. The session host checks the login's isolation before each start.
-    profiles: [
-      {
-        profileId,
-        provider: "claude",
-        adapter,
-        cli,
-        capabilityRef: "claude-host",
-        credentialProbeRef: "checked-at-session-start",
-      },
-    ],
+    profiles,
     providerAlternatives: [],
     compatibilityRef: "first-release",
     compatibilityEvidenceRefs: ["not-tested"],
@@ -135,35 +171,48 @@ export function runtimeManifest(
 
 /** One part of the release that open tickets started with and this machine no longer has. */
 export interface ReleaseChange {
-  readonly part: "claude" | "sandbox_image" | "session" | "factory";
+  readonly part: "claude" | "codex" | "sandbox_image" | "session" | "factory";
   /** What the open tickets need: a version, an image's digest or a build. */
   readonly needed: string;
-  /** Null when the installed Claude program doesn't tell its version. */
+  /** Null when the required component is missing or unreadable. */
   readonly installed: string | null;
+  readonly affectsTurn: boolean;
 }
 const parts = { cli: "claude", sandbox_image: "sandbox_image", adapter: "session", workflow_build: "factory" } as const;
 const named = (kind: string): kind is keyof typeof parts => Object.hasOwn(parts, kind);
 
-/** The Claude program that a release names. */
-export function claudeOf({ profiles: [profile] }: RuntimeManifest): ClaudeFacts {
-  if (!profile) throw new Error("The release has no profile");
-  const { adapter, cli } = profile;
-  return {
-    adapterVersion: adapter.version,
-    configDigest: adapter.digest,
-    cliVersion: cli.version,
-    cliDigest: cli.digest,
-  };
-}
-
 /** What differs between two releases. Tools and packs come with the factory's build. */
-export function releaseChanges(needed: RuntimeManifest, installed: RuntimeManifest): ReleaseChange[] {
-  return needed.components.flatMap(({ kind, version, digest: bytes }) => {
-    const now = installed.components.find((component) => component.kind === kind);
-    if (!named(kind) || !now || (now.version === version && now.digest === bytes)) return [];
+export function releaseChanges(
+  needed: RuntimeManifest,
+  installed: RuntimeManifest,
+  facts: RuntimeFacts,
+  selected: ReadonlySet<string>,
+): ReleaseChange[] {
+  const active = needed.profiles.filter(({ profileId }) => selected.has(profileId));
+  const changes = needed.components.flatMap(({ kind, family, version, digest: bytes }) => {
+    if (!named(kind)) return [];
+    const part: ReleaseChange["part"] = kind === "cli" && family === "codex" ? "codex" : parts[kind];
+    const missing = kind === "cli" && needed.profiles.some((p) => p.provider === family && !facts.pins[p.profileId]);
+    const now = installed.components.find((c) => c.kind === kind && c.family === family);
+    if (!missing && now && now.version === version && now.digest === bytes) return [];
     const image = kind === "sandbox_image";
-    return [{ part: parts[kind], needed: image ? bytes : version, installed: image ? now.digest : now.version }];
+    const session = kind === "adapter" ? needed.profiles.find((p) => p.adapter.family === family) : undefined;
+    const affectsTurn =
+      image ||
+      (kind === "cli" && active.some((p) => p.cli.family === family)) ||
+      (kind === "adapter" && active.some((p) => p.adapter.family === family));
+    return [
+      {
+        part,
+        needed: image ? bytes : version,
+        installed: missing || !now ? null : image ? now.digest : now.version,
+        affectsTurn,
+        provider: session?.provider,
+      },
+    ];
   });
+  // A new program can change its own model catalogue and hence every session digest.
+  return changes.filter(({ provider }) => !provider || !changes.some(({ part }) => part === provider));
 }
 
 /**
@@ -171,13 +220,13 @@ export function releaseChanges(needed: RuntimeManifest, installed: RuntimeManife
  * what setup has checked.
  */
 export const machineDefaults = (
-  { image, dataRoot }: { readonly image: string; readonly dataRoot: string },
+  { image, dataRoot, codex = true }: { readonly image: string; readonly dataRoot: string; readonly codex?: boolean },
   pack: ResolutionInputs["pack"],
 ): ResolutionInputs => ({
   host: {
     providers: {
       claude: { adapter: "claude", image },
-      codex: { adapter: "disabled", image: "disabled" },
+      codex: codex ? { adapter: "codex", image } : { adapter: "disabled", image: "disabled" },
       agy: { adapter: "disabled", image: "disabled" },
     },
     capabilities: [],

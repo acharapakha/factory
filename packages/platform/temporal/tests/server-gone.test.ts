@@ -6,9 +6,10 @@ import { createServer, type IncomingHttpHeaders, type ServerHttp2Session, type S
 import type { AddressInfo } from "node:net";
 import { type TestContext, test } from "node:test";
 import { implementActivity, type ProjectId } from "@acharapakha/factory-contracts";
-import { connectProject, runWorkers } from "../src/index.ts";
+import { connectProject, inspectTemporal, runWorkers } from "../src/index.ts";
 
 const projectId = "11111111-aaaa-4111-8111-111111111111" as ProjectId;
+const otherProjectId = "22222222-bbbb-4222-8222-222222222222" as ProjectId;
 
 const BUSY = "8";
 
@@ -177,4 +178,70 @@ test("a normal stop has no limit", { timeout: 10_000 }, async (t) => {
   assert.equal(over, false);
   done.resolve();
   await running;
+});
+
+// Why: local recovery and backup checks open a short-lived connection per pass; it must use only read-only RPCs and close on exit.
+test("inspectTemporal inspects multiple projects over one read-only connection and closes it", {
+  timeout: 10_000,
+}, async (t) => {
+  const field = (number: number, value: string | Buffer) =>
+    Buffer.concat([Buffer.from([number * 8 + 2, Buffer.byteLength(value)]), Buffer.from(value)]);
+  const frame = (payload: Buffer) => {
+    const header = Buffer.alloc(5);
+    header.writeUInt32BE(payload.length, 1);
+    return Buffer.concat([header, payload]);
+  };
+  const registeredNamespace = frame(field(1, Buffer.from([0x10, 0x01])));
+  const detailType = "type.googleapis.com/temporal.api.errordetails.v1.NamespaceNotFoundFailure";
+  const namespaceGoneDetails = Buffer.concat([
+    Buffer.from([0x08, 0x05]),
+    field(3, Buffer.concat([field(1, detailType), field(2, field(1, `proj-${otherProjectId}`))])),
+  ]).toString("base64");
+
+  const sessions = new Set<ServerHttp2Session>();
+  const paths: string[] = [];
+  const http = createServer();
+  http.on("session", (session) => sessions.add(session));
+  http.on("stream", (stream: ServerHttp2Stream, headers: IncomingHttpHeaders) => {
+    stream.on("error", () => {});
+    const path = String(headers[":path"]);
+    paths.push(path);
+    const chunks: Buffer[] = [];
+    stream.on("data", (chunk: Buffer) => chunks.push(chunk));
+    stream.on("end", () => {
+      const body = Buffer.concat(chunks);
+      const type = { ":status": 200, "content-type": "application/grpc" };
+      if (path.endsWith("/DescribeNamespace") && body.includes(`proj-${otherProjectId}`)) {
+        stream.respond(
+          { ...type, "grpc-status": "5", "grpc-status-details-bin": namespaceGoneDetails },
+          { endStream: true },
+        );
+        return;
+      }
+      stream.respond(type, { waitForTrailers: true });
+      stream.on("wantTrailers", () => stream.sendTrailers({ "grpc-status": "0" }));
+      stream.end(path.endsWith("/DescribeNamespace") ? registeredNamespace : Buffer.alloc(5));
+    });
+  });
+  http.listen(0, "127.0.0.1");
+  await once(http, "listening");
+  t.after(() => {
+    http.close();
+    for (const session of sessions) session.destroy();
+  });
+  const address = `127.0.0.1:${(http.address() as AddressInfo).port}`;
+
+  const results = await inspectTemporal(address, [{ projectId }, { projectId: otherProjectId }]);
+  assert.deepEqual(results, [
+    { projectId, namespace: `proj-${projectId}`, state: "registered", running: [], workflows: [] },
+    { projectId: otherProjectId, namespace: `proj-${otherProjectId}`, state: "missing_namespace" },
+  ]);
+  assert.deepEqual(paths, [
+    "/temporal.api.workflowservice.v1.WorkflowService/GetSystemInfo",
+    "/temporal.api.workflowservice.v1.WorkflowService/DescribeNamespace",
+    "/temporal.api.workflowservice.v1.WorkflowService/ListWorkflowExecutions",
+    "/temporal.api.workflowservice.v1.WorkflowService/DescribeNamespace",
+  ]);
+  assert.equal(sessions.size, 1);
+  await Promise.all([...sessions].map((session) => (session.closed ? Promise.resolve() : once(session, "close"))));
 });

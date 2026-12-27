@@ -42,11 +42,14 @@ test("the MCP client lists and calls every tool with validated, scanned results"
     const reply = await client.callTool({ name, arguments: args });
     assert.ok(!reply.isError, JSON.stringify(reply));
     assert.ok(validateToolOutput(name, reply.structuredContent).ok);
-    assert.equal(scans.at(-1), JSON.stringify(reply.structuredContent));
-    assert.deepEqual(reply.content, [{ type: "text", text: scans.at(-1) }]);
+    const [serialized, ...decoded] = scans.at(-2)?.split("\n") ?? [];
+    assert.equal(serialized, JSON.stringify(args));
+    if (name === "record_evidence") assert.ok(decoded.includes("Ready") && decoded.includes("Run the tests"));
+    assert.equal(scans.at(-1)?.split("\n")[0], JSON.stringify(reply.structuredContent));
+    assert.deepEqual(reply.content, [{ type: "text", text: JSON.stringify(reply.structuredContent) }]);
     if (name === "get_work_context") assert.deepEqual(reply.structuredContent, briefing);
   }
-  assert.equal(scans.length, 4);
+  assert.equal(scans.length, 8);
 });
 
 // Why: discovery never grants permission to call after a live deny, or to invoke a tool from another assembly.
@@ -128,10 +131,82 @@ test("a claim with a protected value is refused before it is stored", async (t) 
     const result = await say(text);
     assert.ok(validateProblem(result.structuredContent));
     assert.equal(result.structuredContent.code, "quarantined");
+    assert.match(result.structuredContent.title, /Remove credentials.*encoding/);
+    assert.ok(!JSON.stringify(result).includes(JSON.stringify(text).slice(1, -1)));
   }
   assert.equal(record.mock.callCount(), 0);
   await say("Ready");
   assert.equal(record.mock.callCount(), 1);
+});
+
+// Why: the call ID is stored with the record and omitted from later tool replies.
+test("a pattern hit in clientCallId prevents an evidence record before dispatch", async (t) => {
+  const opts = options();
+  const record = t.mock.fn(opts.handlers.record_evidence);
+  const clientCallId = `ya29.${"x".repeat(32)}`;
+  const client = await connect(t, {
+    ...opts,
+    handlers: { record_evidence: record },
+    scanner: {
+      scan: async (bytes) =>
+        ok(
+          Buffer.from(bytes).includes(clientCallId)
+            ? [{ kind: "rule", rule: "private", startLine: 1, endLine: 1, startColumn: 1, endColumn: 5 }]
+            : [],
+        ),
+    },
+  });
+  const result = await client.callTool({ name: "record_evidence", arguments: { ...claim, clientCallId } });
+  assert.ok(validateProblem(result.structuredContent));
+  assert.equal(result.structuredContent.code, "quarantined");
+  assert.equal(record.mock.callCount(), 0);
+});
+
+// Why: a scanner refusal after a write is too late. Escaped text must reach the scanner in its original form.
+test("pattern hits and unavailable scans prevent a record before dispatch", async (t) => {
+  const opts = options();
+  const record = t.mock.fn(opts.handlers.record_evidence);
+  const statement = 'private "value"\non two lines';
+  const found = { kind: "rule" as const, rule: "private", startLine: 1, endLine: 2, startColumn: 1, endColumn: 5 };
+  for (const [scan, code] of [
+    [async (bytes: Uint8Array) => ok(Buffer.from(bytes).includes(statement) ? [found] : []), "quarantined"],
+    [
+      async (bytes: Uint8Array) => ok(Buffer.from(bytes).includes(JSON.stringify(statement)) ? [found] : []),
+      "quarantined",
+    ],
+    [async () => err({ kind: "decode-depth-exceeded" as const, limit: 2 }), "quarantined"],
+    [async () => err({ kind: "decode-budget-exceeded" as const, limit: 10 }), "quarantined"],
+    [async () => err({ kind: "input-too-large" as const, size: 2, limit: 1 }), "quarantined"],
+    [async () => err({ kind: "report-too-large" as const, limit: 1 }), "quarantined"],
+    [async () => err({ kind: "workspace-failed" as const, code: "private" }), "POLICY_STORE_UNAVAILABLE"],
+    [
+      async () => {
+        throw new Error("private");
+      },
+      "POLICY_STORE_UNAVAILABLE",
+    ],
+  ] as const) {
+    const client = await connect(t, { ...opts, handlers: { record_evidence: record }, scanner: { scan } });
+    const result = await client.callTool({ name: "record_evidence", arguments: { ...claim, statement } });
+    assert.ok(validateProblem(result.structuredContent));
+    assert.equal(result.structuredContent.code, code);
+    assert.equal(result.structuredContent.retryable, code === "POLICY_STORE_UNAVAILABLE");
+    if (code === "quarantined") assert.match(result.structuredContent.title, /Remove credentials.*encoding/);
+    else assert.equal(result.structuredContent.title, code);
+    assert.ok(!JSON.stringify(result).includes("private"));
+    assert.equal(record.mock.callCount(), 0);
+  }
+});
+
+// Why: even a replacement handler must not be able to return sensitive content.
+test("a sensitive briefing never leaves the gateway", async (t) => {
+  const value = { ...briefing, labels: { ...briefing.labels, sensitive: true, sSources: ["private"] } };
+  assert.ok(validateToolOutput("get_work_context", value).ok);
+  const client = await connect(t, { ...options(), handlers: { get_work_context: async () => ok(value) } });
+  const result = await client.callTool({ name: "get_work_context", arguments: { itemId: "item", depth: "summary" } });
+  assert.ok(validateProblem(result.structuredContent));
+  assert.equal(result.structuredContent.code, "access_denied");
+  assert.ok(!JSON.stringify(result).includes("private"));
 });
 
 // Why: a successful handler can still produce an invalid, secret or oversized answer.
@@ -166,7 +241,7 @@ test("contract, labels, size and token checks block output before the scanner", 
     producer: { instanceId: "instance", actorId: "run", kind: "run" },
   };
   assert.ok(validateToolOutput("get_work_context", { ...briefing, entries: [told] }).ok);
-  for (const output of [
+  const outputs = [
     { ...briefing, projectId },
     { ...briefing, status: "private status" },
     { ...briefing, labels: { ...briefing.labels, untrusted: true } },
@@ -175,7 +250,8 @@ test("contract, labels, size and token checks block output before the scanner", 
     { ...briefing, asOfRevision: Buffer.from(held).toString("base64") },
     { ...briefing, entries: [{ ...told, statement: `Ask ${quoted}` }] },
     large,
-  ]) {
+  ];
+  for (const output of outputs) {
     const client = await connect(t, {
       ...opts,
       protectedValues: [held, quoted],
@@ -187,27 +263,33 @@ test("contract, labels, size and token checks block output before the scanner", 
     assert.equal(result.structuredContent.code, "quarantined");
     assert.ok(!JSON.stringify(result).includes("private"));
   }
-  assert.equal(scan.mock.callCount(), 0);
+  assert.equal(scan.mock.callCount(), outputs.length);
 });
 
 // Why: no partial result, scanner finding or exception detail may escape on a failed scan.
 test("a scanner hit, refusal or rejection withholds text and structured content", async (t) => {
-  for (const scan of [
-    async () =>
-      ok([{ kind: "rule" as const, rule: "private", startLine: 1, endLine: 1, startColumn: 1, endColumn: 1 }]),
-    async () => err({ kind: "workspace-failed" as const, code: "private" }),
-    async () => {
-      throw new Error("private");
-    },
-  ]) {
+  for (const [scan, code] of [
+    [
+      async () =>
+        ok([{ kind: "rule" as const, rule: "private", startLine: 1, endLine: 1, startColumn: 1, endColumn: 1 }]),
+      "quarantined",
+    ],
+    [async () => err({ kind: "workspace-failed" as const, code: "private" }), "POLICY_STORE_UNAVAILABLE"],
+    [
+      async () => {
+        throw new Error("private");
+      },
+      "POLICY_STORE_UNAVAILABLE",
+    ],
+  ] as const) {
     const client = await connect(t, {
       ...options(),
-      scanner: { scan },
+      scanner: { scan: async (bytes) => (Buffer.from(bytes).includes("private") ? scan() : ok([])) },
       handlers: { pipeline_read: async () => ok({ items: [], nextCursor: "private" }) },
     });
     const result = await client.callTool({ name: "pipeline_read", arguments: {} });
     assert.ok(validateProblem(result.structuredContent));
-    assert.equal(result.structuredContent.code, "quarantined");
+    assert.equal(result.structuredContent.code, code);
     assert.ok(!JSON.stringify(result).includes("private"));
   }
 });
@@ -218,8 +300,8 @@ test("the reply uses the exact snapshot the scanner inspected", async (t) => {
   const client = await connect(t, {
     ...options(),
     scanner: {
-      async scan() {
-        value.nextCursor = "private";
+      async scan(bytes) {
+        if (Buffer.from(bytes).includes("original")) value.nextCursor = "private";
         return ok([]);
       },
     },

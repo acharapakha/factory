@@ -85,6 +85,16 @@ test("a split encoded login is confined to private quarantine", async () => {
   assert.equal(bytes.toString(), encoded);
 });
 
+// Why: the other provider's address is private even when the current program never uses it.
+test("every output checks all account addresses", async () => {
+  const accountEmails = ["one@example.invalid", "two@example.invalid"];
+  for (const kind of ["journal", "artifact", "log"] as const) {
+    await blocked(output(kind, "Ask Two@Example.invalid"), "exact_match", {
+      activeValues: () => ({ ...active, accountEmails }),
+    });
+  }
+});
+
 // Why: even a clean transcript must keep native IDs, tool data and text out of the public result.
 test("only the content sink receives clean transcript text", async () => {
   const { host, released } = fixture();

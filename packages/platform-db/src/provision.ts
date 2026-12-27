@@ -1,4 +1,4 @@
-// For the operator's setup command alone. The directory needs the login that owns the schema.
+// For the operator's project commands alone. The directory needs the login that owns the schema.
 import { openRepositoriesFor } from "./repositories/activity.ts";
 import { openStore } from "./store.ts";
 import type { Options } from "./transaction.ts";

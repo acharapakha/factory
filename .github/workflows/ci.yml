@@ -6,6 +6,7 @@ name: ci
 #             └── package / <each affected package on a PR, every package on main>:
 #                 typecheck → test (shards run in parallel) → build → smoke
 #   audit (lockfile only, runs at once)
+#   security (zizmor workflow scan, real-binary scanner tests, full-range diff secret scan; runs at once)
 #   prepare ── isolation (required PostgreSQL and NATS proofs)
 #   prepare ── local-stack (stack, migration or workflow changes)
 #   prepare ── trace-storage (same changes as local-stack: expiry, purge and overload of the local traces)
@@ -15,6 +16,7 @@ name: ci
 #              run the port's conformance suite and the sandbox protections on this runner's Docker Engine and AppArmor
 #   prepare ── live-path (programs, packages, stack or images changed): the whole factory, with stand-ins for the
 #              model, the code host and the tracker
+#   prepare ── apple (only when apps/apple, the HTTP contract or this file changed): the apps for Mac and iPhone
 #   on main only: ci-ok ── release / <each publishable package> (publishes the tarball this
 #   run built and smoke-tested, when its version is not on npm yet)
 #                                          all of them ── ci-ok (the one required check)
@@ -46,6 +48,7 @@ jobs:
       images: ${{ steps.changes.outputs.images }}
       container-runtime: ${{ steps.changes.outputs.container-runtime }}
       live-path: ${{ steps.changes.outputs.live-path }}
+      apple: ${{ steps.changes.outputs.apple }}
       isolation: ${{ steps.isolation.outputs.required }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -53,11 +56,11 @@ jobs:
           persist-credentials: false
           # Two commits: HEAD^1 is the base (the PR merge commit, or the previous main).
           fetch-depth: 2
-      - uses: ./.github/actions/setup
+      - uses: $/.github/actions/setup
         with:
           mode: install
       - id: discover
-        uses: ./.github/actions/discover
+        uses: $/.github/actions/discover
         with:
           # PRs run only the packages the change affects (and their dependents); main runs all.
           since: ${{ github.event_name == 'pull_request' && 'HEAD^1' || '' }}
@@ -83,15 +86,20 @@ jobs:
           # What installs and starts every job. A path that ends in / stands for all files below it.
           toolchain='\.github/actions/setup/|\.github/workflows/ci\.yml$|\.gitignore$|\.nvmrc$|package\.json$|pnpm-lock\.yaml$|pnpm-workspace\.yaml$|tsconfig\.base\.json$'
           job() {
+            # The third part, if there is one, stands in the place of the toolchain.
             # grep ends with 1 when nothing matches, and with 2 when it failed. That must not skip a job.
-            count=$(grep -czE "^($2|$toolchain)" "$RUNNER_TEMP/changed") || [ $? -eq 1 ]
+            count=$(grep -czE "^($2|${3-$toolchain})" "$RUNNER_TEMP/changed") || [ $? -eq 1 ]
             if [ "$count" -gt 0 ]; then echo "$1=true"; else echo "$1=false"; fi | tee -a "$GITHUB_OUTPUT"
           }
           job local-stack 'deploy/local/|apps/migrate/|packages/platform-db/|\.github/dependabot\.yml$'
           # One of its tests installs this repository in a sandbox and runs all tests of the ports.
           job images 'images/|apps/proxy/|packages/ports/|packages/connectors/(container-docker|runtime-claude|workspace-clone)/|packages/features/session/(src/activities/host/|tests/host-fixture\.ts$)|scripts/session-host\.live\.ts$'
           job container-runtime 'images/|packages/ports/(src/container-runtime/|package\.json$)|packages/connectors/(container-docker/|package\.json$)'
-          job live-path 'apps/|deploy/local/|images/|packages/|scripts/(factory-up|first-ticket|runner-session)'
+          # All apps but those for Mac and iPhone, which are no part of the running factory.
+          job live-path 'apps/(ap[^p]|a[^p]|[^a])|deploy/local/|images/|packages/|scripts/(factory-up|first-ticket|runner-session)'
+          # What the apps take from the TypeScript code is held up to date by a test in the lint job.
+          # The fixtures are those that the Swift tests read. scripts/apple-generate.test.ts holds the two together.
+          job apple 'apps/apple/|packages/contracts/(published/http|fixtures/valid/(human-desk/(ApprovalMark|ApprovalView|DeskBody|DeskEvidence|DeskPage)|intake/TicketQueue|usage/SpendRollup|work/(WorkList|WorkReview)))/' '\.github/workflows/ci\.yml$'
 
   audit:
     runs-on: ubuntu-latest
@@ -101,7 +109,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ./.github/actions/setup
+      - uses: $/.github/actions/setup
         with:
           mode: none
       - run: pnpm audit --audit-level low
@@ -114,7 +122,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ./.github/actions/setup
+      - uses: $/.github/actions/setup
         with:
           mode: restore
       - run: pnpm run lint
@@ -138,7 +146,7 @@ jobs:
           persist-credentials: false
           # Two commits: HEAD^1 is the base the protected-paths summary diffs against.
           fetch-depth: 2
-      - uses: ./.github/actions/setup
+      - uses: $/.github/actions/setup
         with:
           mode: restore
       - run: pnpm run boundaries
@@ -163,6 +171,39 @@ jobs:
         # Also printed to the log, where the summary text can be searched.
         run: pnpm --silent run boundaries:protected --base HEAD^1 | tee -a "$GITHUB_STEP_SUMMARY"
 
+  security:
+    # Runs at once (no install needed): scans our workflows and actions with zizmor, runs the
+    # real-binary scanner tests, and scans every commit in the change for secret patterns.
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # Full history so every commit in the range (including merged branches) is scanned.
+          fetch-depth: 0
+      - uses: $/.github/actions/setup
+        with:
+          mode: none
+      - name: Scan workflows with zizmor
+        uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
+        with:
+          version: 1.33.1
+          inputs: .github/workflows .github/actions
+          strict-collection: true
+          online-audits: false
+          advanced-security: false
+      - name: Scan diff for secrets
+        shell: bash
+        env:
+          BEFORE: ${{ github.event_name == 'push' && github.event.before || '' }}
+        run: |
+          scanner="$(node packages/platform/scan/scripts/fetch-gitleaks.ts)"
+          SECURITY_SCANNER_BIN="$scanner" node --test scripts/security.live.ts
+          node scripts/security.ts scan-diff --base "${BEFORE:-HEAD^1}" --head HEAD --scanner "$scanner"
+
   isolation:
     needs: prepare
     if: needs.prepare.outputs.isolation != 'false'
@@ -172,7 +213,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ./.github/actions/setup
+      - uses: $/.github/actions/setup
         with:
           mode: restore
       - run: time bash packages/platform-db/tests/postgres.sh
@@ -187,13 +228,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ./.github/actions/setup
+      - uses: $/.github/actions/setup
         with:
           mode: restore
       - run: docker compose -f deploy/local/compose.yaml config -q
       - run: shellcheck --severity=info deploy/local/stack.sh deploy/local/check.sh deploy/local/nats/*.sh deploy/local/postgres/*.sh deploy/local/temporal/*.sh deploy/local/jaeger/*.sh deploy/local/test/*.sh
-      - run: node --test deploy/local/test/factory.test.ts deploy/local/test/stack.test.ts deploy/local/test/bootstrap.test.ts deploy/local/test/compose-rendered.test.ts deploy/local/test/trace-gate.test.mjs
-        timeout-minutes: 1
+      - run: node --test deploy/local/test/factory.test.ts deploy/local/test/recovery.test.ts deploy/local/test/stack.test.ts deploy/local/test/bootstrap.test.ts deploy/local/test/compose-rendered.test.ts deploy/local/test/trace-gate.test.mjs
+        timeout-minutes: 2
       # Run stack:up and stack:check once, then test recovery with those accounts.
       - run: deploy/local/test/nats.test.sh --stack
       # A volume from before the Postgres roles, with workflow data, upgrades in place.
@@ -209,7 +250,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ./.github/actions/setup
+      - uses: $/.github/actions/setup
         with:
           mode: none
       - run: node deploy/local/test/jaeger.test.mjs
@@ -226,7 +267,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ./.github/actions/setup
+      - uses: $/.github/actions/setup
         with:
           mode: restore
       - run: shellcheck images/build.sh images/sandbox-base/sandbox-entry
@@ -252,7 +293,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ./.github/actions/setup
+      - uses: $/.github/actions/setup
         with:
           mode: restore
       - run: images/build.sh
@@ -283,11 +324,34 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ./.github/actions/setup
+      - uses: $/.github/actions/setup
         with:
           mode: restore
       - run: images/build.sh
-      - run: node --test scripts/${{ matrix.test }}.live.ts
+      - env:
+          TEST: ${{ matrix.test }}
+        run: node --test "scripts/${TEST}.live.ts"
+
+  apple:
+    # The Swift package and both apps. Nothing is signed, and no login is used.
+    needs: prepare
+    if: needs.prepare.outputs.apple == 'true'
+    runs-on: xcode-27
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: apps/apple
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: xcodebuild -version
+      - run: swift test --package-path FactoryKit
+      - run: xcodebuild build -quiet -project Factory.xcodeproj -scheme FactoryMac -destination platform=macOS
+      # Builds the app for iPhone and runs the same tests there.
+      - run: |
+          phone=$(xcrun simctl create ci "iPhone 17")
+          xcodebuild test -quiet -project Factory.xcodeproj -scheme FactoryPhone -destination "id=$phone"
 
   package:
     needs: prepare
@@ -297,7 +361,7 @@ jobs:
       matrix:
         package: ${{ fromJSON(needs.prepare.outputs.packages) }}
     name: package (${{ matrix.package.id }})
-    uses: ./.github/workflows/package.yml
+    uses: $/.github/workflows/package.yml
     with:
       package: ${{ toJSON(matrix.package) }}
 
@@ -311,12 +375,14 @@ jobs:
         audit,
         lint,
         boundaries,
+        security,
         isolation,
         local-stack,
         trace-storage,
         images,
         container-runtime,
         live-path,
+        apple,
         package,
       ]
     runs-on: ubuntu-latest
@@ -336,11 +402,11 @@ jobs:
           node scripts/isolation.ts gate "$ISOLATION_REQUIRED" "$ISOLATION_RESULT"
           # A job that depends on the changed files ran if prepare said "true", and was skipped only if it said "false".
           echo "$NEEDS" | jq -e '. as $needs
-            | {"local-stack": "local-stack", "trace-storage": "local-stack", images: "images", "container-runtime": "container-runtime", "live-path": "live-path"}
+            | {"local-stack": "local-stack", "trace-storage": "local-stack", images: "images", "container-runtime": "container-runtime", "live-path": "live-path", apple: "apple"}
             | to_entries
             | map(select($needs[.key].result != {"true": "success", "false": "skipped"}[$needs.prepare.outputs[.value] // ""]) | .key)
             | if . == [] then true else error("not run as prepare asked: \(join(", "))") end' > /dev/null
-          echo "$NEEDS" | jq -e '.prepare.result == "success" and all(.[]; .result == "success" or .result == "skipped")' > /dev/null
+          echo "$NEEDS" | jq -e '.prepare.result == "success" and .security.result == "success" and all(.[]; .result == "success" or .result == "skipped")' > /dev/null
 
   release:
     # npm trusted publishing (OIDC, no token): npm checks this file's name (ci.yml), the

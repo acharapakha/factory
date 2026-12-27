@@ -1,8 +1,9 @@
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdir, readdir, readFile, rm, rmdir, stat } from "node:fs/promises";
+import { mkdir, readdir, rm, rmdir, stat } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { createInterface } from "node:readline";
+import { pipeline } from "node:stream/promises";
 import { promisify } from "node:util";
 import type {
   Workspace,
@@ -175,27 +176,29 @@ export function workspaceClone({ dataRoot }: WorkspaceCloneOptions): Workspace {
   };
 }
 
-/**
- * Whether the one line in `textFile` stands in a commit or a file of this branch, in upper or lower case. A run's copy
- * shows both to its agent. The text is in no argument, since every user can list those.
- */
-export async function showsText(repository: string, branch: string, textFile: string): Promise<boolean> {
-  const text = (await readFile(textFile, "latin1")).trim().toLowerCase();
-  if (!text) throw new Error("There is nothing to look for");
+/** Search the branch's files and commit history without putting private text in process arguments. */
+export async function showsText(repository: string, branch: string, values: readonly string[]): Promise<boolean> {
+  if (!values.length || values.some((text) => !text || /[\0\r\n]/.test(text)))
+    throw new Error("Expected one or more single lines");
   const git = (...args: string[]) =>
-    spawn("git", [...settings, "-C", repository, ...args], { env, timeout, stdio: ["ignore", "pipe", "ignore"] });
+    spawn("git", [...settings, "-C", repository, ...args], { env, timeout, stdio: ["pipe", "pipe", "ignore"] });
   const ref = `refs/heads/${branch}`;
 
-  const files = git("grep", "--quiet", "--ignore-case", "--fixed-strings", "--text", "-f", textFile, ref);
-  const [code]: unknown[] = await once(files, "close");
+  const files = git("grep", "--quiet", "--ignore-case", "--fixed-strings", "--text", "-f", "-", ref, "--");
+  const [[code]] = await Promise.all([once(files, "close"), pipeline([`${values.join("\n")}\n`], files.stdin)]);
   if (code !== 0 && code !== 1) throw new Error("Git can't search the repository");
   if (code === 0) return true;
 
-  const log = git("log", "--format=%an %ae %cn %ce %B", ref);
-  const closed = once(log, "close");
+  const needles = values.map((value) => value.toLowerCase());
+  const log = git("log", "--format=%an %ae %cn %ce %B", ref, "--");
+  log.stdin.end();
+  const logged = once(log, "close");
   let found = false;
-  for await (const line of createInterface({ input: log.stdout })) found ||= line.toLowerCase().includes(text);
-  const [end]: unknown[] = await closed;
+  for await (const line of createInterface({ input: log.stdout })) {
+    const lower = line.toLowerCase();
+    found ||= needles.some((needle) => lower.includes(needle));
+  }
+  const [end]: unknown[] = await logged;
   if (end !== 0) throw new Error("Git can't read the history");
   return found;
 }

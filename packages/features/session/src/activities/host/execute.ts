@@ -9,15 +9,17 @@ import {
   type SessionSpec,
   type TurnInput,
 } from "@acharapakha/factory-ports/worker-runtime";
-import type { HostRuntime, Resume, SessionHostOptions, Values } from "./bindings.ts";
+import type { SessionHostOptions, Values } from "./bindings.ts";
 import { handleOutput } from "./output.ts";
 import type { Prepared } from "./prepare.ts";
 import { Refusal, requireHost, take } from "./private.ts";
-import { attemptUsage } from "./used.ts";
+import { watchProgress } from "./progress.ts";
+import type { attemptUsage } from "./used.ts";
 import { WORKSPACE_TOOL_NAMES } from "./workspace-tools/index.ts";
 
 type Event = RuntimeEvent<Values>;
-export const WORKSPACE_TOOLS = WORKSPACE_TOOL_NAMES.map((name) => `mcp__sandbox__${name}`);
+const sandboxTool = (name: string) => `mcp__sandbox__${name}`;
+export const WORKSPACE_TOOLS = WORKSPACE_TOOL_NAMES.map(sandboxTool);
 export class RuntimeLoss extends Error {
   readonly classification: TurnLoss["errorClass"];
   constructor(kind: TurnLoss["errorClass"], detail: string) {
@@ -33,16 +35,14 @@ export function interrupted(signal: AbortSignal) {
 
 export async function execute(
   host: SessionHostOptions,
-  runtime: HostRuntime,
-  /** The native session behind each session ID. In memory, as the runtime's own list of sessions is. */
-  sessions: Map<string, Resume> | undefined,
   p: Prepared,
   request: TurnExecution,
   text: TurnContent,
   signal: AbortSignal,
-  journalId: string,
+  usage: ReturnType<typeof attemptUsage>,
 ) {
   const { receipt, content, tools, resources, output } = p;
+  const { runtime, sessions, profile, providerAccountRef } = p.check;
   const writes = resources.plan.workspace === "isolated_clone";
   const runDir = join(host.root, "turns", randomUUID());
   const spec: SessionSpec<Values> = {
@@ -55,9 +55,9 @@ export async function execute(
     runDir,
     gatewayUrl: host.gatewayUrl,
     workspaceToolsUrl: tools.url,
-    profile: host.profile,
+    profile,
     // The gateway gives a reviewer none of the factory's tools.
-    ...(content.review && { tools: WORKSPACE_TOOLS }),
+    ...(content.review && { tools: tools.names.map(sandboxTool) }),
     prompt: [
       content.rules,
       "Use /workspace for work. Ignore the host folder.",
@@ -72,7 +72,7 @@ export async function execute(
     ].join("\n"),
   };
   interrupted(signal);
-  const known = sessions?.get(receipt.sessionId);
+  const known = sessions?.refs.get(receipt.sessionId);
   let possiblySeen = request.possiblySeen;
   const handle = await (known ? runtime.resume(known, spec) : runtime.start(spec))
     .catch((error: unknown) => {
@@ -93,14 +93,15 @@ export async function execute(
     messages: text.messages.map(({ deliveryId, body, labels }) => ({ id: deliveryId, body, labels })),
     ...(request.abandonedStagedRequests && { abandoned: request.abandonedStagedRequests }),
   };
+  const progress = watchProgress(host, request.fence);
   let stopping: Promise<void> | undefined;
   const stop = () => {
+    progress.end("was interrupted");
     stopping = resources.step("interrupt_failed", () =>
       handle.interrupt(signal.reason instanceof Error && signal.reason.name === "TimeoutError" ? "deadline" : "stop"),
     );
   };
   signal.addEventListener("abort", stop, { once: true });
-  const usage = attemptUsage(host, request, journalId);
   /** What the agent said since its last tool call. */
   let said: string[] = [];
   const observed: {
@@ -109,10 +110,11 @@ export async function execute(
   } = {};
   async function* events() {
     for await (const event of handle.turn(input)) {
+      progress.observe(event);
       switch (event.type) {
         case "session.started": {
           requireHost(event.cliVersion === p.ready.cliVersion, "version_mismatch");
-          sessions?.set(receipt.sessionId, runtime.sessionRef(event.nativeSessionId));
+          sessions?.refs.set(receipt.sessionId, sessions.sessionRef(event.nativeSessionId));
           take(host.view.append(p.view, { sequence: input.sequence, phase: "running" }), "view_failed");
           break;
         }
@@ -127,7 +129,8 @@ export async function execute(
           break;
         case "rate_limit_observed":
           requireHost(
-            event.observation.provider === "claude" && event.observation.providerAccountRef === host.providerAccountRef,
+            event.observation.provider === receipt.provider &&
+              event.observation.providerAccountRef === providerAccountRef,
             "quota_mismatch",
           );
           observed.quota = event.observation;
@@ -157,6 +160,7 @@ export async function execute(
     );
     return { end, quota, lastMessage: said.join("") };
   } finally {
+    progress.end("failed");
     usage.publish();
     signal.removeEventListener("abort", stop);
     await stopping;

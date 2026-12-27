@@ -26,6 +26,7 @@ import { createSessionHost, type Pins, type SessionHostOptions, type Values } fr
 
 export const hash = (s: string) => digestBytes(Buffer.from(s));
 export const email = "private@example.invalid";
+export const secondEmail = "other@example.invalid";
 export const raw = "private assistant text";
 export function turn(seq: number) {
   const value = { projectId: "p-1", assignmentId: "assignment", logicalTurnSeq: seq };
@@ -113,11 +114,9 @@ export function fixtureHost(t: TestContext, existingRoot?: string) {
     root,
     hostId: "host-one",
     projectId: scope.projectId,
-    profileId: "profile",
-    profile,
-    providerAccountRef: "account",
+    profiles: { profile: { ...profile, provider: "claude", providerAccountRef: "account" } },
     accountKind: "cli_login",
-    accountEmail: email,
+    accountEmails: [email, secondEmail],
     gatewayUrl: "http://127.0.0.1:8080/mcp/v1",
     factoryTools: ["record_evidence"],
     image,
@@ -126,7 +125,8 @@ export function fixtureHost(t: TestContext, existingRoot?: string) {
       pins.expectedTools = [...tools];
       const start = async (spec: SessionSpec<Values>): Promise<SessionHandle<Values>> => {
         specs.push(spec);
-        state.token = await runToken(spec.fence, new AbortController().signal);
+        const release = await runToken(spec.fence, new AbortController().signal);
+        state.token = await release();
         const answer =
           state.turn ??
           async function* () {
@@ -284,7 +284,7 @@ export function fixtureHost(t: TestContext, existingRoot?: string) {
     },
     repository: async () => ({ path: workspace, hosts: [] }),
     skill: async () => [],
-    readLaunch: async () => ({ receipt, profileId: "profile", content: launch }),
+    readLaunch: async () => ({ ...pins, receipt, profileId: "profile", content: launch }),
     readTurn: async (input) => ({ execution: input, content: text }),
     original: async ({ originalAttemptId }) => {
       assert.equal(originalAttemptId, fence.attemptId, "another attempt held the turn");
@@ -299,7 +299,6 @@ export function fixtureHost(t: TestContext, existingRoot?: string) {
       release: async (_kind, bytes) => {
         released.push(Buffer.from(bytes).toString());
       },
-      quarantine: async () => {},
       contain: async (reason) => {
         errors.push(reason);
       },
@@ -322,6 +321,7 @@ export function fixtureHost(t: TestContext, existingRoot?: string) {
     keepAnswer: async (bytes) => {
       kept.push(Buffer.from(bytes).toString());
     },
+    progress: () => {},
     report: (code, next) => {
       errors.push(code);
       advice.push(next);
@@ -331,13 +331,13 @@ export function fixtureHost(t: TestContext, existingRoot?: string) {
     receipt.launchContentDigest = digest({ ...launch });
     const host = await createSessionHost(options);
     const calls = registerActivities(host.activities);
-    async function check(probeGeneration = 1, before = () => {}) {
-      const read = await host.pins();
+    async function check(probeGeneration = 1, profileId = "profile", before = () => {}) {
+      const read = await host.pins(profileId);
       before();
       return calls["session.probe.v1"]({
         ...read,
         projectId: scope.projectId,
-        profileId: "profile",
+        profileId,
         requestId: "probe",
         probeGeneration,
         trigger: probeGeneration === 1 ? "probe_started" : "material_change",
@@ -383,4 +383,20 @@ export function fixtureHost(t: TestContext, existingRoot?: string) {
     receipt,
     open,
   };
+}
+
+export async function callTool(f: ReturnType<typeof fixtureHost>, command: string) {
+  const url = f.specs[0]?.workspaceToolsUrl;
+  assert.ok(url);
+  const response = await fetch(url, {
+    method: "POST",
+    headers: { authorization: `Bearer ${f.state.token}`, "content-type": "application/json" },
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: { name: "run", arguments: { command } },
+    }),
+  });
+  return response.text();
 }

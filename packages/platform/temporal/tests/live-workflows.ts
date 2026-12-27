@@ -1,6 +1,15 @@
 // Workflows bundled only by the live test (temporal.live.ts), under the names the client may start.
 
-import { condition, defineSignal, defineUpdate, proxyActivities, setHandler } from "@temporalio/workflow";
+import {
+  condition,
+  continueAsNew,
+  defineSignal,
+  defineUpdate,
+  executeChild,
+  proxyActivities,
+  setHandler,
+  startChild,
+} from "@temporalio/workflow";
 
 interface Echo {
   readonly projectId: string;
@@ -8,8 +17,47 @@ interface Echo {
   readonly canary: string;
 }
 
-export async function WorkItemWorkflow(input: Echo | { kind: "start" }): Promise<unknown> {
+interface InspectCase {
+  readonly projectId: string;
+  readonly itemId: string;
+  readonly childRunId?: string | undefined;
+  readonly continueOnce?: boolean | undefined;
+  readonly holdOpen: boolean;
+}
+
+export async function WorkItemWorkflow(input: Echo | InspectCase | { kind: "start" }): Promise<unknown> {
   if ("canary" in input) return input;
+  if ("holdOpen" in input) {
+    if (input.childRunId !== undefined) {
+      const childInput: ChildRunCase = {
+        projectId: input.projectId,
+        runId: input.childRunId,
+        stageRuntime: { projectId: input.projectId },
+        holdOpen: input.holdOpen,
+      };
+      if (input.holdOpen) {
+        await startChild("session.RunWorkflow.v1", {
+          workflowId: `run/${input.childRunId}`,
+          parentClosePolicy: "ABANDON",
+          args: [childInput],
+        });
+      } else {
+        await executeChild("session.RunWorkflow.v1", {
+          workflowId: `run/${input.childRunId}`,
+          args: [childInput],
+        });
+      }
+    }
+    if (input.continueOnce) {
+      return continueAsNew<typeof WorkItemWorkflow>({
+        projectId: input.projectId,
+        itemId: input.itemId,
+        holdOpen: input.holdOpen,
+      });
+    }
+    if (input.holdOpen) await condition(() => false);
+    return { itemId: input.itemId, state: "done" };
+  }
   const received: unknown[] = [];
   let updates = 0;
   setHandler(defineSignal<[unknown]>("pipeline.intakeReceived.v1"), (payload) => {
@@ -30,8 +78,20 @@ interface HostCall {
   readonly request: unknown;
 }
 
-/** Schedules one host activity and returns its result. */
-async function callHost({ queue, request }: HostCall): Promise<unknown> {
+interface ChildRunCase {
+  readonly projectId: string;
+  readonly runId: string;
+  readonly stageRuntime: { readonly projectId: string };
+  readonly holdOpen: boolean;
+}
+
+/** Schedules one host activity, or holds/completes a child run for inspection tests. */
+async function callHost(input: HostCall | ChildRunCase): Promise<unknown> {
+  if ("holdOpen" in input) {
+    if (input.holdOpen) await condition(() => false);
+    return { runId: input.runId, state: "done" };
+  }
+  const { queue, request } = input;
   const host = proxyActivities<Record<string, (input: unknown) => Promise<unknown>>>({
     taskQueue: queue,
     scheduleToCloseTimeout: "20s",

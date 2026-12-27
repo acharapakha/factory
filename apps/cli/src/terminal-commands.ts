@@ -8,7 +8,7 @@ import type { Outcome, Verb } from "./index.ts";
 import { startVerb } from "./intake.ts";
 import { listVerb } from "./list-verb.ts";
 import { itemOfApproval, openApprovals } from "./open-approvals.ts";
-import { commandLine, PROGRAM } from "./program.ts";
+import { commandLine, missingWorkflowCommand, PROGRAM } from "./program.ts";
 import { ID } from "./receipt-store.ts";
 import type { Review } from "./review-text.ts";
 import { returnsOf, sendBackVerb } from "./send-back.ts";
@@ -248,10 +248,10 @@ function stopVerb(commands: Commands): Verb {
             client.stopWork(id, { commandId: command, schemaId: "urn:factory:work:StopWork:1", payload }, call),
         });
         if (outcome.status !== "applied") return outcome;
-        const [resume, cancel] = ["resume", "cancel"].map((name) => commandLine(project, name, id));
+        const resume = commandLine(project, "resume", id);
         return {
           ...outcome,
-          note: `The agent's run is being stopped. The item then waits for you, without a limit. Let the run go on with: ${resume} or end the item with: ${cancel}`,
+          note: `The agent's run is being stopped. The item then waits for you, without a limit. Let the run go on with: ${resume} or see how to cancel it with: ${commandLine(project, "status", id)}`,
         };
       });
     },
@@ -306,20 +306,97 @@ function resumeVerb(commands: Commands): Verb {
   };
 }
 
+function readStatus(commands: Commands, project: string | undefined, id: string): Promise<Outcome> {
+  return commands.read(project, ["GetWorkStatus"], async (scope, call) => {
+    const { client, operations } = scope;
+    let work = await client.getWorkStatus(id, call);
+    let reason: Partial<Reason> = {};
+    let progress: Partial<Progress> = {};
+    let review: Partial<Review> = {};
+    // A server from before this read says nothing about reasons.
+    if (operations.includes("GetWorkReason")) {
+      // The reason names no revision. It belongs to the status only when the item did not move around it.
+      for (let tries = 1; ; tries += 1) {
+        const before = work;
+        reason = await client.getWorkReason(id, call);
+        let until = reason.ciWaitUntil;
+        if (operations.includes("GetWorkProgress")) {
+          progress = await client.getWorkProgress(id, call);
+          // A check that fails moves the end of the wait, but not the item.
+          ({ ciWaitUntil: until } = await client.getWorkReason(id, call));
+        }
+        if (operations.includes("GetWorkReview")) review = await client.getWorkReview(id, call);
+        work = await client.getWorkStatus(id, call);
+        // A start that is refused has no transition, so its revision stays and only the status changes.
+        if (work.revision === before.revision && work.status === before.status && until === reason.ciWaitUntil) break;
+        if (tries === 3) return { status: "refused", code: "request_failed" };
+      }
+    }
+    const open = (await openApprovals(scope, call))(id);
+    const returns = await returnsOf(scope, open?.map(({ approvalId }) => approvalId) ?? [], call);
+    const approvals = open?.map((one) => ({ ...one, returns: returns.get(one.approvalId) })) ?? null;
+    const usage = operations.includes("GetSpend") ? await usageOf(client, id, call) : null;
+    const given = operations.includes("GetInbox") ? await givenApprovals(client, id, call) : null;
+    const givenLines = (given ?? []).map(
+      ({ approvalId, title, canTakeBack }) =>
+        `Approved: ${approvalId} ${JSON.stringify(title)}${canTakeBack ? `. Take it back with: ${commandLine(project, "withdraw", approvalId)}` : ""}`,
+    );
+    return {
+      status: "ok",
+      data: {
+        ...work,
+        ...reason,
+        ...progress,
+        ...review,
+        waitingApprovals: approvals?.map(({ approvalId }) => approvalId) ?? null,
+        returns: [...returns.values()],
+        usage,
+        approved: given,
+      },
+      text: [
+        workText({
+          work,
+          reason,
+          progress,
+          review,
+          approvals,
+          usage,
+          readable: operations.includes(READ_CHANGE),
+          project,
+        }),
+        ...givenLines,
+      ].join("\n"),
+    };
+  });
+}
+
 function cancelVerb(commands: Commands): Verb {
   return {
     name: "cancel",
-    summary: 'End the work on <item> for good: cancel <item> ["<reason>"].',
-    options: commandOption,
-    async run({ args, options, project }) {
+    summary:
+      'End the work on <item> for good: cancel <item> ["<reason>"] [--revision <id>]. Without --revision, use the latest revision.',
+    options: { ...commandOption, revision: { type: "string" } },
+    async run({ args, options, project, show }) {
       const [id, reason] = args;
       const commandId = options["command-id"] ?? randomUUID();
-      if (args.length < 1 || args.length > 2 || !id || !ID.test(id) || reason === "" || typeof commandId !== "string")
-        return { status: "usage", message: `use ${PROGRAM} cancel <item> ["<reason>"] [--command-id <id>]` };
+      const seen = options.revision;
+      if (
+        args.length < 1 ||
+        args.length > 2 ||
+        !id ||
+        !ID.test(id) ||
+        reason === "" ||
+        typeof commandId !== "string" ||
+        (seen !== undefined && (typeof seen !== "string" || !ID.test(seen)))
+      )
+        return {
+          status: "usage",
+          message: `use ${PROGRAM} cancel <item> ["<reason>"] [--revision <id>] [--command-id <id>]`,
+        };
       return commands.read(project, ["GetWorkStatus", "CancelWork", "GetCommand"], async (scope, request) => {
-        const { revision } = await scope.client.getWorkStatus(id, request);
+        const revision = seen ?? (await scope.client.getWorkStatus(id, request)).revision;
         if (revision === undefined) return { status: "refused", code: "request_failed" };
-        return commands.submit({
+        const outcome = await commands.submit({
           commandId,
           project: scope.project,
           operation: "CancelWork",
@@ -336,6 +413,18 @@ function cancelVerb(commands: Commands): Verb {
               call,
             ),
         });
+        if (outcome.status === "declined" && outcome.reason === "workflow_missing")
+          return { ...outcome, recoveryCommand: missingWorkflowCommand(scope.project, id, revision) };
+        if ((outcome.status === "declined" || outcome.status === "refused") && outcome.code === "stale_revision") {
+          const current = await readStatus(commands, scope.project, id);
+          const why = "The item has changed since you saw it. Nothing was cancelled.";
+          show(
+            current.status === "ok"
+              ? [`${why} This is how it is now:`, ...current.text.split("\n")]
+              : [`${why} The current status is unavailable.`],
+          );
+        }
+        return outcome;
       });
     },
   };
@@ -352,68 +441,7 @@ export function terminalVerbs(commands: Commands): readonly Verb[] {
         const [id] = args;
         if (args.length !== 1 || id === undefined || !ID.test(id))
           return { status: "usage", message: `use ${PROGRAM} status <item>` };
-        return commands.read(project, ["GetWorkStatus"], async (scope, call) => {
-          const { client, operations } = scope;
-          let work = await client.getWorkStatus(id, call);
-          let reason: Partial<Reason> = {};
-          let progress: Partial<Progress> = {};
-          let review: Partial<Review> = {};
-          // A server from before this read says nothing about reasons.
-          if (operations.includes("GetWorkReason")) {
-            // The reason names no revision. It belongs to the status only when the item did not move around it.
-            for (let tries = 1; ; tries += 1) {
-              const before = work;
-              reason = await client.getWorkReason(id, call);
-              let until = reason.ciWaitUntil;
-              if (operations.includes("GetWorkProgress")) {
-                progress = await client.getWorkProgress(id, call);
-                // A check that fails moves the end of the wait, but not the item.
-                ({ ciWaitUntil: until } = await client.getWorkReason(id, call));
-              }
-              if (operations.includes("GetWorkReview")) review = await client.getWorkReview(id, call);
-              work = await client.getWorkStatus(id, call);
-              // A start that is refused has no transition, so its revision stays and only the status changes.
-              if (work.revision === before.revision && work.status === before.status && until === reason.ciWaitUntil)
-                break;
-              if (tries === 3) return { status: "refused", code: "request_failed" };
-            }
-          }
-          const open = (await openApprovals(scope, call))(id);
-          const returns = await returnsOf(scope, open?.map(({ approvalId }) => approvalId) ?? [], call);
-          const approvals = open?.map((one) => ({ ...one, returns: returns.get(one.approvalId) })) ?? null;
-          const usage = operations.includes("GetSpend") ? await usageOf(client, id, call) : null;
-          const given = operations.includes("GetInbox") ? await givenApprovals(client, id, call) : null;
-          const givenLines = (given ?? []).map(
-            ({ approvalId, title, canTakeBack }) =>
-              `Approved: ${approvalId} ${JSON.stringify(title)}${canTakeBack ? `. Take it back with: ${commandLine(project, "withdraw", approvalId)}` : ""}`,
-          );
-          return {
-            status: "ok",
-            data: {
-              ...work,
-              ...reason,
-              ...progress,
-              ...review,
-              waitingApprovals: approvals?.map(({ approvalId }) => approvalId) ?? null,
-              returns: [...returns.values()],
-              usage,
-              approved: given,
-            },
-            text: [
-              workText({
-                work,
-                reason,
-                progress,
-                review,
-                approvals,
-                usage,
-                readable: operations.includes(READ_CHANGE),
-                project,
-              }),
-              ...givenLines,
-            ].join("\n"),
-          };
-        });
+        return readStatus(commands, project, id);
       },
     },
     stopVerb(commands),

@@ -111,7 +111,7 @@ export function terminalFixture(scenario: string) {
   }
   delete pending.voidCause;
   delete pending.successorApprovalId;
-  const writes: { operationName: string; payload: object; stepUp: unknown }[] = [];
+  const writes: { operationName: string; payload: object; stepUp: unknown; expectedRevision?: string }[] = [];
   let applied = 0;
   let changed = false;
   let answered = false;
@@ -147,8 +147,14 @@ export function terminalFixture(scenario: string) {
     return [
       operationName,
       (_principal, input, _params, stepUp) => {
-        const { commandId, schemaId, payload } = input as { commandId: string; schemaId: string; payload: object };
-        writes.push({ operationName, payload, stepUp });
+        const { commandId, schemaId, payload, expectedRevision } = input as {
+          commandId: string;
+          schemaId: string;
+          payload: object;
+          expectedRevision?: string;
+        };
+        writes.push({ operationName, payload, stepUp, ...(expectedRevision !== undefined && { expectedRevision }) });
+        if (scenario === "lost-start") throw new Error("Lost reply");
         if (
           operationName === "SubmitApprovalDecision" &&
           (!("expectedDigest" in payload) || payload.expectedDigest !== scope.scopeDigest)
@@ -156,8 +162,18 @@ export function terminalFixture(scenario: string) {
           throw new Error("Decision does not match the reviewed scope");
         const stored = receipts.get(commandId);
         if (stored) return stored;
-        const code = decide(stepUp);
-        const reason = { "closed-ticket": "closed_ticket", "open-item": "open_item:item-9" }[scenario];
+        const staleStart = operationName === "SubmitIntake" && scenario === "changed-ticket" && writes.length === 1;
+        const code =
+          staleStart || (operationName === "CancelWork" && scenario === "agent-at-work" && expectedRevision !== "3")
+            ? "stale_revision"
+            : decide(stepUp);
+        const reason = staleStart
+          ? "ticket_changed"
+          : {
+              "closed-ticket": "closed_ticket",
+              "open-item": "open_item:item-9",
+              "missing-workflow": "workflow_missing",
+            }[scenario];
         const intake = operationName === "SubmitIntake";
         const accepted = intake && scenario === "intake-pending";
         const receipt = {
@@ -174,7 +190,7 @@ export function terminalFixture(scenario: string) {
           disposition: accepted ? "accepted" : code || reason ? "declined" : "applied",
           acceptedAt: "2026-01-02T03:04:05.000Z",
           ...(reason
-            ? { decline: { code: "invalid_request", recovery: { variant: "ref", recoveryRef: reason } } }
+            ? { decline: { code: code ?? "invalid_request", recovery: { variant: "ref", recoveryRef: reason } } }
             : code
               ? { decline: { code, recovery: { variant: "none" } } }
               : !accepted && {
@@ -203,7 +219,10 @@ export function terminalFixture(scenario: string) {
           : { ok: false, error: "unauthenticated" };
       },
     }),
-    visibleProjects: () => [{ projectId: approval.projectId, name: "one" }],
+    visibleProjects: () => [
+      { projectId: approval.projectId, name: "one" },
+      ...(scenario === "missing-workflow" ? [{ projectId: "proj-2", name: "two" }] : []),
+    ],
   };
   const TOKENS = { new_input_tokens: 12_300, cached_input_tokens: 812_000, output_tokens: 5_400 };
   // The open approval belongs to another item.
@@ -242,6 +261,7 @@ export function terminalFixture(scenario: string) {
           "new-reason": "failed",
           cancelled: "cancelled",
           closed: "closed",
+          "closed-unproven": "closed",
           "review-rejected": "failed",
           "review-delivered": "closed",
           "no-merge": "closed",
@@ -273,6 +293,7 @@ export function terminalFixture(scenario: string) {
           "one-asks": { ...stage("implement"), tasks: tasks(run, { runId: "run-2", phase: "awaiting_input" }) },
           "agent-not-there": { ...stage("implement"), tasks: none },
           "agent-at-work": {
+            revision: "3",
             ...stage("implement"),
             tasks: tasks(run),
             lastTransitionAt: ago(125),
@@ -295,6 +316,7 @@ export function terminalFixture(scenario: string) {
           ciWaitUntil: ++reasons === 1 ? "2099-01-02T07:04:05.000Z" : "2099-01-02T05:04:05.000Z",
         }),
         ...((scenario === "ended" || (scenario.endsWith("-meanwhile") && reads > 1)) && { endReason: "ci_failed" }),
+        ...(scenario === "closed-unproven" && { endReason: "workflow_end_unproven:op-1" }),
         ...(scenario === "cancelled" && { endReason: "owner_cancelled" }),
         ...(["ci-wait", "red-wait", "host-wait", "before-progress", "step-under-way"].includes(scenario) && {
           ciWaitUntil: "2099-01-02T05:04:05.000Z",
@@ -342,6 +364,7 @@ export function terminalFixture(scenario: string) {
         const url = "https://github.com/example-org/example-repo/pull/12";
         const mergeRevision = "4".repeat(40);
         const known: Record<string, object> = {
+          "missing-workflow": { pullRequest: { variant: "none" }, waitsFor: { kind: "workflow_missing" } },
           "run-stopped": { pullRequest: { variant: "none" }, waitsFor: { kind: "resume" } },
           "ci-wait": { pullRequest: { ...pull, url }, waitsFor: { kind: "checks", reason: "ci_never_started" } },
           "red-wait": {
@@ -524,8 +547,32 @@ export function terminalFixture(scenario: string) {
         };
       },
     ],
-    ["GetCommand", (_principal, _input, params) => receipts.get(params.commandId ?? "")],
+    [
+      "GetCommand",
+      (_principal, _input, params) => {
+        if (scenario === "lost-start") throw new Error("Lost lookup");
+        return receipts.get(params.commandId ?? "");
+      },
+    ],
     write("SubmitIntake"),
+    [
+      "GetTicket",
+      (_principal, _input, { id }) => ({
+        projectId: "proj-1",
+        key: id,
+        answer:
+          scenario === "tracker-down"
+            ? { variant: "refusal", reason: "timeout" }
+            : {
+                variant: "ticket",
+                title: "Fix\u202e",
+                description: "Body\nNext",
+                comments: ["First\u034f", "Last"],
+                labels: { untrusted: true, sensitive: false, uSources: ["issue"], sSources: [] },
+                revision: `sha256:${(scenario === "changed-ticket" && writes.length === 0 ? "a" : "b").repeat(64)}`,
+              },
+      }),
+    ],
     ...(scenario === "no-mark"
       ? []
       : ([
@@ -589,6 +636,7 @@ export function terminalFixture(scenario: string) {
       },
     ]);
   const missing = new Set([
+    ...(scenario === "before-preview" ? ["GetTicket"] : []),
     ...(scenario.endsWith("before-progress") ? ["GetWorkProgress"] : []),
     // The other scenarios stand for a server from before a change could go back.
     ...(scenario.startsWith("returns:") ? [] : ["GetApprovalReturns", "SendBackApproval"]),

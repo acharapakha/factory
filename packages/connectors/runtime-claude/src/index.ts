@@ -17,6 +17,16 @@ import {
 } from "@acharapakha/factory-contracts";
 import { digestBytes } from "@acharapakha/factory-contracts/digest";
 import {
+  checkUrls,
+  faultsOf,
+  HostProblem,
+  isLeftBehind,
+  receiveToken,
+  type ServerUrls,
+  sameProgram,
+} from "@acharapakha/factory-platform/host-program";
+import { outcomeOf, sameNames } from "@acharapakha/factory-platform/host-program/check";
+import {
   RuntimeFault,
   type RuntimeValues,
   type SessionHandle,
@@ -24,17 +34,12 @@ import {
   type SessionSpec,
   type WorkerRuntime,
 } from "@acharapakha/factory-ports/worker-runtime";
-import { outcomeOf, runCheck } from "./check.ts";
+import { runCheck } from "./check.ts";
 import { confirmProgram, type Program, programReader } from "./program.ts";
-import { openSession, sameNames } from "./session.ts";
-import {
-  ADAPTER_VERSION,
-  checkUrls,
-  fixSettings,
-  isSessionId,
-  type NativeSession,
-  type ServerUrls,
-} from "./settings.ts";
+import { openSession } from "./session.ts";
+import { ADAPTER_VERSION, fixSettings, isSessionId, type NativeSession } from "./settings.ts";
+
+const faults = faultsOf(RuntimeFault);
 
 /** Everything a resume must share with the turn that opened the session. */
 export interface ClaudeSessionRef {
@@ -72,11 +77,14 @@ export interface ClaudeRuntimeOptions {
   readonly tools: readonly string[];
   /** A folder of this user, closed to others, where the check works. */
   readonly checkFolder: string;
+  /** Notify the host when a turn loses the pass. */
+  onHostTool?(): void;
   /**
    * The token of the run this fence names. It is asked for at the start of a turn and goes only into the run
    * folder. The signal says that the turn no longer needs it.
+   * A host that needs a local check returns a function that checks and releases the token.
    */
-  readonly runToken: (fence: Fence, signal: AbortSignal) => Promise<string>;
+  readonly runToken: (fence: Fence, signal: AbortSignal) => Promise<string | (() => Promise<string>)>;
   /** The account whose login the installed program uses. Default: `host-login`. */
   readonly providerAccountRef?: Id;
   /** Longest the whole check may take. Default: 3 minutes. */
@@ -93,20 +101,20 @@ export type ClaudePins = Pick<
 
 export interface ClaudeRuntime extends WorkerRuntime<ClaudeValues> {
   /** Reads the installed program afresh. */
-  pins(): Promise<ClaudePins>;
+  pins(signal?: AbortSignal): Promise<ClaudePins>;
   /** The reference that continues a session this runtime saw start. It refuses any other ID. */
   sessionRef(nativeSessionId: string): ClaudeSessionRef;
 }
 
 export function claudeRuntime(options: ClaudeRuntimeOptions): ClaudeRuntime {
-  const settings = fixSettings(options.profile, options.tools);
+  const settings = faults.outward(() => fixSettings(options.profile, options.tools));
   const { profile, tools } = settings;
   const account = String(options.providerAccountRef ?? "host-login");
   if (!validateId(account)) throw new RuntimeFault("fatal", "account_invalid");
   const { checkFolder, runToken, checkTimeoutMs = 180_000, versionTimeoutMs = 10_000 } = options;
   const readProgram = programReader(options.program, versionTimeoutMs);
   /** The program that passed the newest check. In memory: a restarted worker checks again. */
-  let pass: Digest | undefined;
+  let pass: Program | undefined;
   /** Counts what makes an older check worthless: a newer one, or a tool of the host that answered. */
   let generation = 0;
   let lastCheck: Promise<unknown> = Promise.resolve();
@@ -119,10 +127,10 @@ export function claudeRuntime(options: ClaudeRuntimeOptions): ClaudeRuntime {
     return generation;
   };
 
-  const checkedProgram = async (expected?: Digest): Promise<Program> => {
-    const program = await readProgram();
-    if (program.digest !== pass || (expected !== undefined && program.digest !== expected))
-      throw new RuntimeFault("fatal", "check_missing");
+  const checkedProgram = async (expected?: Program, signal?: AbortSignal): Promise<Program> => {
+    const program = await readProgram(signal);
+    if (!sameProgram(program, pass) || (expected !== undefined && !sameProgram(program, expected)))
+      throw new HostProblem("fatal", "check_missing");
     return program;
   };
 
@@ -148,78 +156,85 @@ export function claudeRuntime(options: ClaudeRuntimeOptions): ClaudeRuntime {
 
   const sessionRef: ClaudeRuntime["sessionRef"] = (nativeSessionId) => {
     const ref = started.get(nativeSessionId);
-    if (ref === undefined) throw new RuntimeFault("fatal", "session_unknown");
+    if (ref === undefined) throw new HostProblem("fatal", "session_unknown");
     return ref;
   };
 
   const prepare = async (
     native: NativeSession,
     given: SessionSpec<ClaudeValues>,
-    expected?: Digest,
+    expected?: Program,
   ): Promise<SessionHandle<ClaudeValues>> => {
     // The caller keeps its object, so the turn works on a copy.
     const spec = structuredClone(given);
     if (spec.profile.model !== profile.model || spec.profile.effort !== profile.effort)
-      throw new RuntimeFault("fatal", "profile_not_checked");
-    if (spec.prompt.trim() === "") throw new RuntimeFault("fatal", "prompt_missing");
+      throw new HostProblem("fatal", "profile_not_checked");
+    if (spec.prompt.trim() === "") throw new HostProblem("fatal", "prompt_missing");
     // Fewer tools than were checked are less power, so the pass still covers the session.
     const own = spec.tools ?? tools;
     if (own.length === 0 || !own.every((tool) => tools.includes(tool)))
-      throw new RuntimeFault("fatal", "tools_not_checked");
+      throw new HostProblem("fatal", "tools_not_checked");
     const urls: ServerUrls = { factory: spec.gatewayUrl, sandbox: spec.workspaceToolsUrl };
     checkUrls(urls);
-    const { digest } = await checkedProgram(expected);
-    return openSession({
-      native,
-      profile,
-      tools: own,
-      account,
-      runDir: spec.runDir,
-      program: () => checkedProgram(digest),
-      stillChecked: () => {
-        if (pass !== digest) throw new RuntimeFault("fatal", "check_missing");
-      },
-      content: async (signal) => ({ rules: spec.prompt, urls, token: await runToken(spec.fence, signal) }),
-      onStarted: (program) => started.set(native.id, refOf(native.id, spec, program)),
-      onHostTool: () => {
-        withdraw();
-        started.delete(native.id);
-      },
-    });
+    const checked = await checkedProgram(expected);
+    return faults.handle(
+      openSession({
+        native,
+        profile,
+        tools: own,
+        account,
+        runDir: spec.runDir,
+        program: (signal) => checkedProgram(checked, signal),
+        stillChecked: () => {
+          if (!sameProgram(checked, pass)) throw new HostProblem("fatal", "check_missing");
+        },
+        content: async (signal) => ({
+          rules: spec.prompt,
+          urls,
+          token: await faults.inward(() => receiveToken(runToken(spec.fence, signal), signal)),
+        }),
+        onStarted: (program) => started.set(native.id, refOf(native.id, spec, program)),
+        onHostTool: () => {
+          withdraw();
+          started.delete(native.id);
+          options.onHostTool?.();
+        },
+      }),
+    );
   };
 
   const check = async (request: SessionProbeRequest, own: number): Promise<SessionProbeResult> => {
-    // One reading: what is compared, checked and reported is the same file.
-    const program = await readProgram();
-    const pins = pinsOf(program);
-    if (
-      request.provider !== pins.provider ||
-      request.adapterVersion !== pins.adapterVersion ||
-      request.cliVersion !== pins.cliVersion ||
-      request.cliDigest !== pins.cliDigest ||
-      request.configDigest !== pins.configDigest ||
-      !sameNames(pins.expectedTools, request.expectedTools)
-    )
-      throw new RuntimeFault("fatal", "check_request_mismatch");
     const { requestId, projectId, profileId, probeGeneration } = request;
     const answer = { requestId, projectId, profileId, probeGeneration };
     const signal = AbortSignal.timeout(checkTimeoutMs);
     try {
+      // One reading: what is compared, checked and reported is the same file.
+      const program = await readProgram(signal);
+      const pins = pinsOf(program);
+      if (
+        request.provider !== pins.provider ||
+        request.adapterVersion !== pins.adapterVersion ||
+        request.cliVersion !== pins.cliVersion ||
+        request.cliDigest !== pins.cliDigest ||
+        request.configDigest !== pins.configDigest ||
+        !sameNames(pins.expectedTools, request.expectedTools)
+      )
+        throw new HostProblem("fatal", "check_request_mismatch");
       const findings = await runCheck({ program, profile, tools, folder: checkFolder, signal });
       const outcome = outcomeOf(findings, tools);
       // An update during the check: what ran at its start is then not what is installed now.
       if (outcome === "isolated") {
         await confirmProgram(program, signal);
-        if ((await readProgram()).digest !== program.digest) throw new RuntimeFault("fatal", "program_changed");
+        if (!sameProgram(await readProgram(signal), program)) throw new HostProblem("fatal", "program_changed");
       }
       // A newer request came meanwhile, or a session showed that the check no longer holds.
       if (own !== generation) return { ...answer, outcome: "inconclusive" };
-      if (outcome === "isolated") pass = program.digest;
+      if (outcome === "isolated") pass = program;
       const at = new Date().toISOString();
       return { ...answer, outcome, evidence: { ...pins, projectId, profileId, probeGeneration, at, ...findings } };
     } catch (error) {
-      if (signal.aborted) return { ...answer, outcome: "timeout" };
-      if (error instanceof RuntimeFault) throw error;
+      if (signal.aborted && !isLeftBehind(error)) return { ...answer, outcome: "timeout" };
+      if (error instanceof HostProblem) throw error;
       return { ...answer, outcome: "inconclusive" };
     }
   };
@@ -227,11 +242,11 @@ export function claudeRuntime(options: ClaudeRuntimeOptions): ClaudeRuntime {
   return {
     provider: "claude",
     capabilities: () => ({ runsOn: "host", resume: true }),
-    pins: async () => pinsOf(await readProgram()),
-    sessionRef,
+    pins: (signal) => faults.outward(async () => pinsOf(await readProgram(signal))),
+    sessionRef: (id) => faults.outward(() => sessionRef(id)),
     health: async () => {
       try {
-        return (await readProgram()).digest === pass
+        return sameProgram(await readProgram(), pass)
           ? { status: "ready", checkId: "claude.checked" }
           : { status: "unavailable", checkId: "claude.check_missing" };
       } catch {
@@ -244,23 +259,25 @@ export function claudeRuntime(options: ClaudeRuntimeOptions): ClaudeRuntime {
       const given = structuredClone(request);
       const next = lastCheck.then(() => check(given, own));
       lastCheck = next.catch(() => {});
-      return next;
+      return faults.outward(() => next);
     },
-    start: (spec) => prepare({ mode: "start", id: randomUUID() }, spec),
-    resume: async (ref, spec) => {
-      if (!isSessionId(ref.nativeSessionId)) throw new RuntimeFault("fatal", "session_id_invalid");
-      const known = sessionRef(ref.nativeSessionId);
-      const wanted = refOf(known.nativeSessionId, spec, {
-        path: "",
-        version: known.cliVersion,
-        digest: known.cliDigest,
-      });
-      const same = (Object.keys(known) as (keyof ClaudeSessionRef)[]).every(
-        (field) => ref[field] === known[field] && wanted[field] === known[field],
-      );
-      const { digest } = await readProgram();
-      if (!same || digest !== known.cliDigest) throw new RuntimeFault("fatal", "session_changed");
-      return prepare({ mode: "resume", id: known.nativeSessionId }, spec, known.cliDigest);
-    },
+    start: (spec) => faults.outward(() => prepare({ mode: "start", id: randomUUID() }, spec)),
+    resume: (ref, spec) =>
+      faults.outward(async () => {
+        if (!isSessionId(ref.nativeSessionId)) throw new HostProblem("fatal", "session_id_invalid");
+        const known = sessionRef(ref.nativeSessionId);
+        const wanted = refOf(known.nativeSessionId, spec, {
+          path: "",
+          version: known.cliVersion,
+          digest: known.cliDigest,
+        });
+        const same = (Object.keys(known) as (keyof ClaudeSessionRef)[]).every(
+          (field) => ref[field] === known[field] && wanted[field] === known[field],
+        );
+        const program = await readProgram();
+        if (!same || !sameProgram(program, { version: known.cliVersion, digest: known.cliDigest }))
+          throw new HostProblem("fatal", "session_changed");
+        return prepare({ mode: "resume", id: known.nativeSessionId }, spec, program);
+      }),
   };
 }

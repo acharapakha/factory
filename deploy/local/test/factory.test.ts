@@ -19,6 +19,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { setTimeout as pause } from "node:timers/promises";
+import { parseHostSettings, parseRunnerConfig } from "../../../apps/runner/src/bindings/runner.ts";
+import { machineDefaults, parseProjectFile } from "../../../packages/features/projects/src/api/index.ts";
+import { loadPacks } from "../../../packages/platform/packs/src/index.ts";
 import {
   accountProblem,
   type Machine,
@@ -42,6 +45,7 @@ const machine: Machine = {
     profileId: "main",
     model: "a-model",
     effort: "high",
+    extraProfiles: {},
     approvalCode: false,
     criticalPaths: [],
     passthrough: false,
@@ -439,7 +443,13 @@ test("a program that fails or ends by itself stops the others and is named", asy
 test("a program that the others don't need can fail or end, and the others go on", async (t) => {
   const back = "Start all of it again.";
   const aside = (log: string, more: string): Program => ({ ...lasting("board", log, more), aside: back });
-  const dies = "setTimeout(() => { console.error('lost'); process.exit(4); }, 50)";
+  // It waits until all have started, however slow the computer is.
+  const started = join(home(t), "started");
+  const dies = `setInterval(() => {
+    if (!require("node:fs").existsSync(${JSON.stringify(started)})) return;
+    console.error('lost');
+    process.exit(4);
+  }, 5)`;
   /** Stops everything as soon as this was reported. */
   const until = (last: RegExp) => {
     const stop = new AbortController();
@@ -449,7 +459,10 @@ test("a program that the others don't need can fail or end, and the others go on
       reported.push(line);
       if (last.test(line)) stop.abort();
     };
-    const onReady = (_: string | undefined, off: readonly string[]) => void offs.push(off);
+    const onReady = (_: string | undefined, off: readonly string[]) => {
+      offs.push(off);
+      writeFileSync(started, "");
+    };
     return { more: { signal: stop.signal, report, onReady, againAfterMs: [10, 10] }, reported, offs };
   };
 
@@ -485,7 +498,8 @@ test("a program that the others don't need can fail or end, and the others go on
     const { result, noted } = await run(
       t,
       (log) => [{ ...aside(log, ""), ...change }, lasting("worker", log)],
-      never.more,
+      // No second start, which could fall into the stop and be noted after it.
+      { ...never.more, againAfterMs: [60_000] },
     );
     assert.equal(result, "stopped");
     assert.ok(noted.includes("start worker") && noted.at(-1) === "stop worker");
@@ -725,7 +739,7 @@ test("only the setup gets the owner's login, and the programs agree on what the 
     places("/home/x/.factory"),
     readStack(config),
     machine,
-    {},
+    { FACTORY_CODEX_PROGRAM: "/bin/codex" },
     { stackRuns: false, token: "secret-login", boardToken: "board-login" },
   );
   const holders = programs.filter(({ env, command }) => JSON.stringify([env, command]).includes("secret-login"));
@@ -748,6 +762,8 @@ test("only the setup gets the owner's login, and the programs agree on what the 
   assert.equal(env("API").FACTORY_DATA_ROOT, env("runner").FACTORY_DATA_ROOT);
   assert.equal(env("worker").FACTORY_WORKFLOW_BUILD, "build-1");
   assert.equal(env("project setup").FACTORY_WORKFLOW_BUILD, "build-1");
+  assert.equal(env("project setup").FACTORY_CODEX_PROGRAM, "/bin/codex");
+  assert.equal(env("runner").FACTORY_CODEX_PROGRAM, undefined);
   assert.equal(env("runner").FACTORY_CLAUDE_MODEL, "a-model");
 });
 
@@ -798,7 +814,7 @@ test("a stored password is never replaced, and no link leads a new one away", (t
 });
 
 // Why: no output may contain the address. One that differs by a single byte from the real one would never be found.
-test("the account's file must hold one plain address that only the owner can read", (t) => {
+test("the private account file accepts one plain address per provider", (t) => {
   const user = home(t);
   assert.equal(factory("secrets", user).status, 0);
   const at = places(join(user, ".factory"));
@@ -809,9 +825,43 @@ test("the account's file must hold one plain address that only the owner can rea
     return accountProblem(at);
   };
   assert.equal(problem("someone@example.com\n"), undefined);
+  assert.match(problem("a@b.co\n") ?? "", /at least 8 bytes/);
+  const first = "claude: someone@example.com";
+  const second = "codex: other@example.com";
+  assert.equal(problem(`${first}\n${second}\n`), undefined);
+  assert.equal(problem(`${second}\n${first}`), undefined);
+  for (const content of [
+    second,
+    `${first}\n${first}`,
+    `${first}\n${second}\n\n`,
+    `${first}\nunknown: other@example.com`,
+    `${first}\nother@example.com`,
+    `${first}\ncodex: a@b.co`,
+    `${first}\ncodex: "other@example.com"`,
+    `${first}\ncodex: 'other@example.com'`,
+    `${first}\ncodex: <other@example.com>`,
+    `${first}\n${second},`,
+    `${first}\n${second};`,
+    "codex=other@example.com",
+    "codex:other@example.com",
+    "a@b.co",
+  ]) {
+    const message = problem(content) ?? "";
+    assert.match(message, /must hold one e-mail address per provider/, content);
+    assert.doesNotMatch(message, /@/, content);
+  }
   for (const content of ["", "someone", "someone@example.com\0", " someone@example.com", "a@b.c\nd@e.f\n", "é@b.c"])
     assert.match(problem(content) ?? "", /one e-mail address/, JSON.stringify(content));
   for (const mode of [0o700, 0o644]) assert.match(problem("a@b.c", mode) ?? "", /chmod 600/);
+});
+
+// Why: the owner searches for the message printed at startup or during project setup.
+test("the local guide explains account address and profile problems", () => {
+  const guide = readFileSync(join(repository, "deploy/local/README.md"), "utf8");
+  assert.match(guide, /A provider account address appears in this repository.*Use another account/);
+  assert.match(guide, /must hold one e-mail address per provider.*Step 1/);
+  assert.match(guide, /has invalid profile settings.*project check/);
+  assert.match(guide, /Skipped profile .*Codex could not confirm its settings.*step 2/);
 });
 
 // Why: the owner writes this one file, so the example must have every line that a start reads.
@@ -831,6 +881,73 @@ test("the project file gives the runner's settings, and a missing line is named"
   assert.deepEqual(readProject(at), { ...machine.project, file: join(user, "project.yaml") });
   write("projectId: x\n");
   assert.match(String(readProject(at)), /needs the lines/);
+});
+
+const reviewWithCodex = () =>
+  readFileSync(join(repository, "deploy/local/project.example.yaml"), "utf8")
+    .replace("<uuid>", PROJECT)
+    .replace(/<[^>]*>/g, "example")
+    .replace("profileId: main", `"profileId": ${"a".repeat(64)}`)
+    .replace("ticket_without_validation", "ticket_with_review")
+    .concat("\nprofiles:\n  second: { provider: codex, model: test, effort: low, modelClass: review }\n");
+
+// Why: the runner needs the same profiles as setup, even when YAML quoting or a generated ID matters.
+test("only the runner gets the normalized project profiles and its startup limit stays at five minutes", async (t) => {
+  const user = home(t);
+  const at = places(user);
+  const text = reviewWithCodex();
+  writeFileSync(join(user, "project.yaml"), text);
+  const parsed = parseProjectFile(
+    text,
+    machineDefaults({ image: machine.image, dataRoot: at.data }, await loadPacks()),
+  );
+  assert.ok(parsed.ok);
+  const project = readProject(at);
+  assert.ok(!Array.isArray(project), String(project));
+  const bin = home(t);
+  const caller = { PATH: `${bin}:${user}`, FACTORY_PROFILES: "canary", OPENAI_API_KEY: "canary", CODEX_HOME: "canary" };
+  writeFileSync(join(user, "codex"), "");
+  const local = { ...machine, project, claudeProgram: join(bin, "claude") };
+  writeFileSync(local.claudeProgram, "");
+  const start = (env: NodeJS.ProcessEnv) =>
+    plan(at, readStack(config), local, env, {
+      stackRuns: true,
+      token: "secret",
+      boardToken: "board",
+    });
+  const chosen = join(user, "chosen");
+  const programs = start({ ...caller, FACTORY_CODEX_PROGRAM: chosen });
+  const runner = programs.find(({ name }) => name === "runner");
+  assert.ok(runner);
+  assert.deepEqual(
+    programs.filter(({ env }) => env.FACTORY_PROFILES).map(({ name }) => name),
+    ["runner"],
+  );
+  assert.ok(!JSON.stringify(runner.env).includes("canary"));
+  parseRunnerConfig(runner.env);
+  const host = parseHostSettings(runner.env);
+  assert.deepEqual(host.profiles, parsed.value.profiles);
+  assert.equal(host.profileId, parsed.value.profileId);
+  assert.equal(host.codexProgram, chosen);
+  assert.equal(programs.find(({ name }) => name === "project setup")?.env.FACTORY_CODEX_PROGRAM, host.codexProgram);
+  assert.equal(start(caller).find(({ name }) => name === "runner")?.env.FACTORY_CODEX_PROGRAM, join(user, "codex"));
+  assert.equal(runner.withinMs, 300_000);
+  const missing = start({ PATH: bin });
+  for (const program of ["project setup", "runner"])
+    assert.equal(missing.find(({ name }) => name === program)?.env.FACTORY_CODEX_PROGRAM, join(bin, "codex"));
+});
+
+// Why: setup must be able to keep an open ticket's pins even after Codex disappears from PATH.
+test("a missing Codex program is left to setup but the second account address is still required", (t) => {
+  const user = home(t);
+  assert.equal(factory("secrets", user).status, 0);
+  const at = places(join(user, ".factory"));
+  writeFileSync(join(at.runner, "account"), "owner@example.com", { mode: 0o600 });
+  writeFileSync(join(at.home, "project.yaml"), reviewWithCodex());
+  const { stderr } = factory("up", user, "/bin:/usr/bin");
+  assert.match(stderr, /one e-mail address per provider/);
+  assert.doesNotMatch(stderr, /FACTORY_CODEX_PROGRAM/);
+  assert.ok(!stderr.includes("owner@example.com"));
 });
 
 // Why: an owner who never wrote the line has a code, and an update must not take it away. A misspelt value must not
@@ -997,6 +1114,36 @@ test("each start makes a new key for the runner, in two files that only this use
   assert.notEqual(keys[0], keys[1]);
 });
 
+// The old build still owns the port. The candidate must check the project and tools without starting anything.
+test("the update check reports missing prerequisites while the installed factory runs", async (t) => {
+  const user = home(t);
+  assert.equal(factory("secrets", user).status, 0);
+  const at = places(join(user, ".factory"));
+  const project = readFileSync(join(repository, "deploy/local/project.example.yaml"), "utf8")
+    .replace("<uuid>", PROJECT)
+    .replace(/<[^>]*>/g, "value")
+    .replace("effort: high", "effort: bogus");
+  writeFileSync(join(at.home, "project.yaml"), project);
+  const tools = join(user, "tools");
+  mkdirSync(tools);
+  writeFileSync(join(tools, "docker"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  const server = createServer();
+  t.after(() => void server.close());
+  await once(server.listen(18_790, "127.0.0.1"), "listening");
+  const { status, stdout, stderr } = spawnSync(process.execPath, ["deploy/local/check.ts"], {
+    cwd: repository,
+    env: { HOME: user, PATH: `${tools}:/bin:/usr/bin`, FACTORY_PORT: "18790" },
+    encoding: "utf8",
+  });
+  assert.equal(status, 1);
+  assert.equal(stdout, "");
+  assert.match(stderr, /effort isn't valid/);
+  assert.match(stderr, /Docker does not answer/);
+  assert.doesNotMatch(stderr, /Another program uses port/);
+  assert.equal(existsSync(join(at.home, "start.lock")), false);
+  assert.equal(existsSync(join(at.runner, "key")), false);
+});
+
 // Why: the owner should learn everything that is missing at once, and nothing may be started before it is there.
 test("a start that can't work says everything that is missing and starts nothing", (t) => {
   const user = home(t);
@@ -1156,7 +1303,7 @@ test("the build's name changes with every file that Git doesn't ignore, and only
   const git = (...args: string[]) =>
     execFileSync("git", ["-C", folder, "-c", "user.name=x", "-c", "user.email=x@example.com", ...args]);
   const write = (name: string, text: string) => writeFileSync(join(folder, name), text);
-  const build = () => readBuild(process.env, folder);
+  const build = async () => (await readBuild(process.env, folder))?.build;
   git("init", "--quiet");
   write(".gitignore", "*.log\n");
   write("code.ts", "1");
@@ -1202,4 +1349,75 @@ test("the build's name changes with every file that Git doesn't ignore, and only
   await isNew();
   write(" first.ts", "2");
   await isNew();
+});
+
+function projectLauncher(t: TestContext) {
+  const user = home(t);
+  writeFileSync(
+    join(user, "docker"),
+    `#!/bin/sh
+test -z "$FACTORY_TOKEN" || exit 1
+case "$1" in
+  compose) echo '{"services":{"postgres":{"environment":{"POSTGRES_DB":"demo"},"ports":[{"published":5543}]},"temporal":{"ports":[{"published":7233}]},"postgres-bootstrap":{"environment":{}}}}' ;;
+  image) touch "$HOME/inspected" ;;
+  *) exit 1 ;;
+esac`,
+    { mode: 0o700 },
+  );
+  const run = `
+    import { places, runProject } from "./deploy/local/factory.ts";
+    process.exitCode = await runProject([process.argv[2]], places(process.env.HOME), process.env, process.argv[1]);
+  `;
+  const env = { HOME: user, PATH: `${user}:${process.env.PATH}`, FACTORY_TOKEN: "synthetic", OTHER: "unrelated" };
+  const operator = join(user, "operator.mjs");
+  return { user, operator, env, args: ["--input-type=module", "--eval", run, operator] };
+}
+
+// Reading stored projects must work even when the services or sandbox cannot start.
+test("the project launcher needs only the database and login settings", (t) => {
+  const { user, operator, env: caller, args } = projectLauncher(t);
+  writeFileSync(operator, `console.log(JSON.stringify({args: process.argv.slice(2), env: process.env}));`);
+  const result = spawnSync(process.execPath, [...args, "inventory"], {
+    cwd: repository,
+    env: { ...caller, FACTORY_PORT: "invalid" },
+    encoding: "utf8",
+    timeout: 15_000,
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const { env, args: received } = JSON.parse(result.stdout);
+  assert.deepEqual(received, ["project", "inventory"]);
+  assert.equal(env.OTHER, undefined);
+  assert.equal(env.FACTORY_TOKEN, "synthetic");
+  assert.equal(existsSync(join(user, "inspected")), false);
+  assert.equal(env.FACTORY_LOGIN_ROOT, join(user, "logins"));
+  assert.equal(env.FACTORY_SECRETS_ROOT, join(user, "secrets"));
+  assert.deepEqual(
+    Object.keys(env)
+      .filter((name) => name.startsWith("FACTORY_"))
+      .sort(),
+    ["FACTORY_LOGIN_ROOT", "FACTORY_SECRETS_ROOT", "FACTORY_TOKEN"],
+  );
+  assert.equal(env.TEMPORAL_ADDRESS, undefined);
+  assert.deepEqual([env.PGHOST, env.PGPORT, env.PGDATABASE], ["127.0.0.1", "5543", "demo"]);
+});
+
+// The child must be able to hide input at the terminal. The stand-in asks for a code even though these reads never do.
+test("the project launcher forwards the terminal and exit status", (t) => {
+  const { operator, env, args } = projectLauncher(t);
+  const terminal = new URL("../../../apps/api/src/bindings/step-up.ts", import.meta.url);
+  writeFileSync(
+    operator,
+    `import { createProcessTerminal } from "${terminal}";
+    const code = await createProcessTerminal().readHidden("One-time approval code: ");
+    if (code.length !== 6) throw new Error();
+    process.exitCode = 2;`,
+  );
+  const result = spawnSync("python3", ["apps/cli/tests/approval-pty.py", process.execPath, ...args, "idle"], {
+    cwd: repository,
+    env,
+    input: "937581\n",
+    encoding: "utf8",
+    timeout: 15_000,
+  });
+  assert.equal(result.status, 2, result.stderr || result.stdout);
 });

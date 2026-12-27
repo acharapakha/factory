@@ -74,6 +74,7 @@ function decodeCommand(
 ) {
   if (
     !object(value) ||
+    typeof value.commandId !== "string" ||
     value.schemaId !== input.schemaId ||
     Object.keys(value).some((key) => key !== "schemaId" && !input.fields.some(({ name }) => name === key))
   )

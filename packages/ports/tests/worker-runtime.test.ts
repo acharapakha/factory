@@ -81,7 +81,9 @@ describe("the suite catches a runtime that lacks a check", () => {
   ];
   for (const [fault, caseName] of guards)
     test(`${fault} fails the case on ${caseName}`, async () => {
-      const found = workerRuntimeCases(open("lines", fault)).find((candidate) => candidate.name.includes(caseName));
+      const found = workerRuntimeCases(open("lines", fault), 2_000).find((candidate) =>
+        candidate.name.includes(caseName),
+      );
       assert.ok(found, `no case is named after ${caseName}`);
       await assert.rejects(found.run());
     });
@@ -93,7 +95,7 @@ describe("the suite catches a runtime that lacks a check", () => {
   ];
   for (const [fault, caseName] of slow)
     test(`${fault}, starting slowly, fails the case on ${caseName}`, async () => {
-      const cases = workerRuntimeCases(open("lines", "starts_slowly", fault));
+      const cases = workerRuntimeCases(open("lines", "starts_slowly", fault), 2_000);
       const found = cases.find((candidate) => candidate.name.includes(caseName));
       assert.ok(found, `no case is named after ${caseName}`);
       await assert.rejects(found.run());
@@ -119,6 +121,7 @@ describe("orderProblem", () => {
     ["a completion with a call still open", [started, call, done]],
     ["a negative count", [started, { type: "usage", inputTokens: -1, quality: "exact" }, done]],
     ["a fractional count", [started, { type: "usage", outputTokens: 1.5, quality: "exact" }, done]],
+    ["a negative cache write count", [started, { type: "usage", cacheWriteTokens: -1, quality: "exact" }, done]],
     [
       "a limit with prose for a detail",
       [started, { type: "turn.limit", kind: "rate", resetsAt: null, detail: "Too many" }],

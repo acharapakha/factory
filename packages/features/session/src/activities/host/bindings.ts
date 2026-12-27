@@ -15,7 +15,12 @@ import type {
 } from "@acharapakha/factory-contracts";
 import type { AttachView } from "@acharapakha/factory-ports/attach-view";
 import type { ContainerRuntime } from "@acharapakha/factory-ports/container-runtime";
-import type { SessionProfile, WorkerRuntime } from "@acharapakha/factory-ports/worker-runtime";
+import type {
+  SessionHandle,
+  SessionProfile,
+  SessionSpec,
+  WorkerRuntime,
+} from "@acharapakha/factory-ports/worker-runtime";
 import type { Workspace } from "@acharapakha/factory-ports/workspace";
 import type { TurnUsed } from "../../questions.ts";
 import type { OutputHost } from "./output.ts";
@@ -46,13 +51,16 @@ export interface Values {
   capabilities: { runsOn: "host"; resume: boolean };
   probeInput: SessionProbeRequest;
   probeResult: SessionProbeResult;
-  sessionRef: Resume;
+  sessionRef: unknown;
 }
-export interface HostRuntime extends WorkerRuntime<Values> {
-  pins(): Promise<Pins>;
-  sessionRef(id: string): Resume;
+export interface HostRuntime extends Omit<WorkerRuntime<Values>, "resume"> {
+  resume(ref: Resume, spec: SessionSpec<Values>): Promise<SessionHandle<Values>>;
+  pins(signal?: AbortSignal): Promise<Pins>;
+  /** Required when the runtime advertises resume support. */
+  sessionRef?(id: string): Resume;
 }
-export interface LaunchBinding {
+export type ProgramPins = Pick<Pins, "cliVersion" | "cliDigest" | "adapterVersion" | "configDigest">;
+export interface LaunchBinding extends ProgramPins {
   receipt: AssemblyReceipt;
   content: unknown;
   profileId: string;
@@ -68,19 +76,21 @@ export interface SessionHostOptions {
   /** Stable runner ID, unique among hosts using this root. */
   hostId: string;
   projectId: string;
-  profileId: string;
-  profile: SessionProfile;
-  providerAccountRef: string;
+  profiles: Readonly<Record<string, SessionProfile & { provider: string; providerAccountRef: string }>>;
   accountKind: string;
-  accountEmail: string;
+  accountEmails: readonly string[];
   gatewayUrl: string;
   factoryTools: readonly string[];
+  onInvalidated?(profileId: string): void;
   createRuntime(options: {
+    provider: string;
     profile: SessionProfile;
     providerAccountRef: string;
     tools: readonly string[];
     checkFolder: string;
-    runToken(fence: Fence, signal: AbortSignal): Promise<string>;
+    onHostTool(): void;
+    /** Wait for the binding, then run the local program check to release the token. */
+    runToken(fence: Fence, signal: AbortSignal): Promise<() => Promise<string>>;
   }): HostRuntime;
   containers: Pick<
     ContainerRuntime,
@@ -112,7 +122,7 @@ export interface SessionHostOptions {
    */
   original(request: JournalRequest): Promise<Pick<TurnExecution, "batchId" | "turnContentDigest"> | undefined>;
   binding(request: BindRunTokenRequest): Promise<"bound" | "unbound" | "attempt_superseded">;
-  output(receipt: AssemblyReceipt): Omit<OutputHost, "activeValues" | "projectId" | "contain"> &
+  output(receipt: AssemblyReceipt): Omit<OutputHost, "activeValues" | "projectId" | "contain" | "quarantine"> &
     Pick<PushHost, "scanner"> & {
       rotated(): readonly Uint8Array[];
       contain(reason: Parameters<OutputHost["contain"]>[0] | "secret_detected"): Promise<void>;
@@ -134,6 +144,8 @@ export interface SessionHostOptions {
   ): Promise<void>;
   /** Keeps a reviewer's checked answer in the project's file store. The journal covers its digest. */
   keepAnswer(bytes: Uint8Array): Promise<void>;
+  /** A live notice for the owner, separate from advice about the program. */
+  progress(line: string): void;
   /** `next` tells the owner in plain words what happened and what to do. A failed check of the program always has it. */
   report(code: string, next?: string): void;
 }

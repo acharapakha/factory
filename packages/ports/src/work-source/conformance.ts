@@ -1004,10 +1004,14 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
         assert.deepEqual(queue.backlog, { count: 2, complete: true });
         assert.deepEqual(queue.tickets.map(({ key }) => key).sort(), [waiting.identifier, started.identifier].sort());
         const find = (key: string) => queue.tickets.find((ticket) => ticket.key === key);
-        const { url, dependsOn, sourceId, ...ticket } =
+        const { url, dependsOn, sourceId, sourceRevision, ...ticket } =
           find(waiting.identifier) ?? assert.fail("the ticket is missing");
         assert.equal(new URL(url).protocol, "https:");
         if (sourceId !== undefined) assert.equal(sourceId, waiting.id);
+        if (sourceRevision !== undefined) {
+          const current = succeeded(await harness.source.getIssue({ kind: "id", id: waiting.id }));
+          assert.equal(sourceRevision, current.sourceRevision);
+        }
         assert.deepEqual(ticket, {
           key: waiting.identifier,
           title: "Waiting",

@@ -40,6 +40,7 @@ export interface Control {
   text?: string;
   frame?: object;
   list?: readonly object[];
+  liveReplies?: readonly ("no-result" | "no-proof" | "proven" | "exposed" | "exposed-with-limit" | "late-exposure")[];
 }
 
 /** What one start of the fake saw. */
@@ -99,6 +100,7 @@ export interface Installed {
   /** Every start for a session, without those of the check and the short questions. */
   launches(): readonly Launch[];
   allLaunches(): readonly Launch[];
+  liveTurns(): readonly { readonly cwd: string; readonly mark: string; readonly token: string }[];
   /** What the last start for work was given. */
   given(): { readonly input: string; readonly instructions: string; readonly catalogue: string };
   /** Processes the program started and left running. */
@@ -127,7 +129,7 @@ export async function until(holds: () => boolean, what: string): Promise<void> {
   throw new Error(`${what} did not happen in 5 s`);
 }
 
-export function install(): Installed {
+export function install(onHostTool = () => {}): Installed {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "codex-")));
   const program = join(root, "bin", "codex");
   const home = join(root, "home");
@@ -140,7 +142,14 @@ export function install(): Installed {
   };
   const fake = join(import.meta.dirname, "fake-codex.ts");
   const writeProgram = (note: string) => {
-    writeFileSync(program, `#!/bin/sh\n# ${note}\nexec '${process.execPath}' '${fake}' '${file}' "$@"\n`);
+    // Check before Node can reuse the gate's descriptor. Dash itself reads the script on 10.
+    writeFileSync(
+      program,
+      `#!/bin/sh
+# ${note}
+[ ! -e /dev/fd/3 ] && [ ! -S /dev/fd/10 ] || exit 1
+exec '${process.execPath}' '${fake}' '${file}' "$@"\n`,
+    );
     chmodSync(program, 0o700);
   };
   const set = (change: Partial<Control>) => {
@@ -167,7 +176,7 @@ export function install(): Installed {
       runToken: async () => TOKEN,
       ...options,
     });
-  const runtime = open();
+  const runtime = open({ onHostTool });
   const request: Installed["request"] = async (change) => ({
     requestId: "request-1",
     projectId: "project-1" as ProjectId,
@@ -199,6 +208,7 @@ export function install(): Installed {
     open,
     request,
     allLaunches,
+    liveTurns: () => lines(`${file}.live`).map((line) => JSON.parse(line)),
     update: (version) => {
       set({ version });
       writeProgram(version);

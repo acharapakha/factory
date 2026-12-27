@@ -1,6 +1,6 @@
 import { timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import type { ActorRef } from "@acharapakha/factory-contracts";
+import { type ActorRef, validateProjectId } from "@acharapakha/factory-contracts";
 import { digestBytes } from "@acharapakha/factory-contracts/digest";
 import { compile } from "@acharapakha/factory-domain/policy";
 import {
@@ -19,7 +19,7 @@ import {
 } from "@acharapakha/factory-platform-db";
 import { ask, HOST_KEY, HOST_PATH, type HostQuestions, MAX_BYTES, readJson } from "../questions.ts";
 
-export type { HostQuestions, StoredPolicy } from "../questions.ts";
+export { type HostQuestions, profileCheck, type StoredPolicy } from "../questions.ts";
 
 export interface HostStoreOptions {
   readonly db: Pick<ReturnType<typeof openRepositories>, "resolveScope">;
@@ -42,7 +42,10 @@ export function hostStore({ db, principal, projectId: served }: HostStoreOptions
   }
   return {
     binding: async (request) => checkRunTokenBinding(await scopeOf(request.projectId), request),
-    original: async (request) => readTurnOrigin(await scopeOf(request.projectId), request),
+    original: async (request) => {
+      if (request.logicalTurn.projectId !== served) throw new StorageRefusal("scope_mismatch");
+      return readTurnOrigin(await scopeOf(request.projectId), request);
+    },
     async policy({ logicalTurn, fence }) {
       const { projectId } = logicalTurn;
       const context = await scopeOf(projectId);
@@ -79,13 +82,53 @@ const ADDRESS = "127.0.0.1";
 /** Longest for the headers, for the whole request, and for an answer of the store. */
 const LIMITS = { headers: 5_000, request: 10_000, answer: 10_000 };
 
+function isHostMap(
+  hosts: HostQuestions | ReadonlyMap<string, HostQuestions>,
+): hosts is ReadonlyMap<string, HostQuestions> {
+  return hosts instanceof Map || ("get" in hosts && "entries" in hosts && "size" in hosts);
+}
+
 /**
- * Serves the questions on IPv4 loopback to the one caller that knows `key`. A refusal carries a code of the store or
- * nothing: a database message can quote stored values.
+ * Serves the questions on IPv4 loopback to the one caller that knows `key`. When a map of projects is given, each
+ * project is answered under `/host/v1/projects/<projectId>/<question>`, and the unprefixed `/host/v1/<question>`
+ * path stays open only when a single project is served. A refusal carries a code of the store or nothing: a database
+ * message can quote stored values.
  */
-export async function serveHostQuestions(host: HostQuestions, key: string, port = 0, limits = LIMITS) {
+export async function serveHostQuestions(
+  hosts: HostQuestions | ReadonlyMap<string, HostQuestions>,
+  key: string,
+  port = 0,
+  limits = LIMITS,
+) {
   if (!HOST_KEY.test(key)) throw new Error("The runner's key is not valid");
   const expected = Buffer.from(digestBytes(Buffer.from(key)));
+  let byProject: Map<string, HostQuestions> | undefined;
+  let single: { host: HostQuestions; projectId?: string } | undefined;
+  if (isHostMap(hosts)) {
+    if (hosts.size === 0) throw new Error("At least one project is required");
+    byProject = new Map();
+    for (const [projectId, store] of hosts.entries()) {
+      if (!validateProjectId(projectId)) throw new Error("The runner's project ID is not valid");
+      byProject.set(projectId, store);
+    }
+    if (byProject.size === 1) {
+      const [first] = byProject;
+      if (first) single = { projectId: first[0], host: first[1] };
+    }
+  } else {
+    single = { host: hosts };
+  }
+
+  function route(path: string): { host: HostQuestions; projectId?: string; question: string } | undefined {
+    if (!path.includes("/")) return single && path ? { ...single, question: path } : undefined;
+    if (!byProject) return undefined;
+    const parts = path.split("/");
+    if (parts.length !== 3 || parts[0] !== "projects") return undefined;
+    const [, projectId, question] = parts;
+    if (!projectId || !question || !validateProjectId(projectId)) return undefined;
+    const host = byProject.get(projectId);
+    return host ? { host, projectId, question } : undefined;
+  }
 
   async function handle(request: IncomingMessage, response: ServerResponse) {
     const reply = (status: number, body?: object) => {
@@ -105,8 +148,10 @@ export async function serveHostQuestions(host: HostQuestions, key: string, port 
     const presented = /^Bearer (\S+)$/.exec(headers.authorization ?? "")?.[1] ?? "";
     if (!timingSafeEqual(Buffer.from(digestBytes(Buffer.from(presented))), expected)) return reply(401);
     if (request.method !== "POST" || !request.url?.startsWith(HOST_PATH)) return reply(404);
+    const target = route(request.url.slice(HOST_PATH.length));
+    if (!target) return reply(404);
     if (Number(headers["content-length"]) > MAX_BYTES) return reply(413);
-    const answer = ask(host, request.url.slice(HOST_PATH.length), await readJson(request));
+    const answer = ask(target.host, target.question, await readJson(request), target.projectId);
     if (!answer) return reply(400);
     const late = Promise.withResolvers<never>();
     const timer = setTimeout(() => late.reject(new Error("The store did not answer in time")), limits.answer);

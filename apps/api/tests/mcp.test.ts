@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
@@ -27,26 +27,146 @@ test("the service stops and names the setting its tool server or its runner addr
   writeFileSync(join(root, "postgres/factory_app"), "password", { mode: 0o600 });
   const env = { FACTORY_MCP_PORT: "0", FACTORY_INSTANCE_ID: "local", FACTORY_SECRETS_ROOT: root };
   for (const [change, cause] of [
+    [{ FACTORY_API_HOST: " " }, "FACTORY_API_HOST must name a host"],
+    [{ FACTORY_API_PORT: "port" }, "FACTORY_API_PORT is not a port"],
     [{ FACTORY_MCP_PORT: "port" }, "FACTORY_MCP_PORT is not a port"],
     [{ FACTORY_INSTANCE_ID: undefined }, "Set FACTORY_INSTANCE_ID to the instance of this service"],
-    [{ FACTORY_SECRETS_ROOT: "/missing" }, "The database credential is not available"],
-    [{}, "The scanner is not available: binary-path-not-absolute"],
+    [
+      { FACTORY_SECRETS_ROOT: "/missing" },
+      "The database credential is not available in FACTORY_SECRETS_ROOT/postgres/factory_app",
+    ],
+    [{}, "FACTORY_SCANNER is not available: binary-path-not-absolute"],
     [{ FACTORY_MCP_PORT: undefined, FACTORY_RUNNER_PORT: "port" }, "FACTORY_RUNNER_PORT is not a port"],
     [
       { FACTORY_MCP_PORT: undefined, FACTORY_SECRETS_ROOT: "/missing", PGHOST: "x" },
-      "The database credential is not available",
+      "The database credential is not available in FACTORY_SECRETS_ROOT/postgres/factory_app",
     ],
-    [{ FACTORY_MCP_PORT: undefined, FACTORY_RUNNER_PORT: "0" }, "FACTORY_PROJECTS must name the runner's one project"],
+    [{ FACTORY_MCP_PORT: undefined, FACTORY_RUNNER_PORT: "0" }, "FACTORY_PROJECTS must name at least one project"],
+    [
+      {
+        FACTORY_MCP_PORT: undefined,
+        FACTORY_RUNNER_PORT: "0",
+        FACTORY_PROJECTS: "11111111-aaaa-4111-8111-111111111111,p-2",
+      },
+      "FACTORY_PROJECTS names an invalid projectId",
+    ],
+    [
+      {
+        FACTORY_MCP_PORT: undefined,
+        FACTORY_RUNNER_PORT: "0",
+        FACTORY_PROJECTS: "11111111-aaaa-4111-8111-111111111111,",
+      },
+      "FACTORY_PROJECTS names an invalid projectId",
+    ],
+    [
+      {
+        FACTORY_MCP_PORT: undefined,
+        FACTORY_RUNNER_PORT: "0",
+        FACTORY_PROJECTS: "11111111-aaaa-4111-8111-111111111111, 11111111-aaaa-4111-8111-111111111111",
+      },
+      "FACTORY_PROJECTS names a project more than once",
+    ],
     [
       {
         FACTORY_MCP_PORT: undefined,
         FACTORY_RUNNER_PORT: "0",
         FACTORY_PROJECTS: "11111111-aaaa-4111-8111-111111111111",
       },
-      "The runner's key is not available",
+      "FACTORY_SECRETS_ROOT/runner/key is not available",
+    ],
+    [
+      {
+        FACTORY_MCP_PORT: undefined,
+        FACTORY_RUNNER_PORT: "0",
+        FACTORY_PROJECTS: "11111111-aaaa-4111-8111-111111111111, 22222222-bbbb-4222-8222-222222222222",
+      },
+      "FACTORY_SECRETS_ROOT/runner/key is not available",
     ],
   ] as const)
     assert.deepEqual(start({ ...env, ...change }), [1, "", `API stopped. ${cause}\n`]);
+});
+
+// Why: a value too short to match would otherwise refuse every command and tool call.
+test("startup names unusable scan settings without printing their values", (t) => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "factory-scan-")));
+  t.after(() => rmSync(root, { recursive: true }));
+  for (const name of ["runner", "postgres", "logins"]) mkdirSync(join(root, name), { mode: 0o700 });
+  writeFileSync(join(root, "postgres/factory_app"), "password", { mode: 0o600 });
+  const scanner = execFileSync(process.execPath, ["../../packages/platform/scan/scripts/fetch-gitleaks.ts"], {
+    cwd: new URL("../", import.meta.url),
+    encoding: "utf8",
+  }).trim();
+  const env = {
+    FACTORY_MCP_PORT: "0",
+    FACTORY_INSTANCE_ID: "local",
+    FACTORY_SECRETS_ROOT: root,
+    FACTORY_SCANNER: scanner,
+    FACTORY_ACCOUNT_FILE: join(root, "account"),
+  };
+  const key = join(root, "runner/key");
+  writeFileSync(env.FACTORY_ACCOUNT_FILE, "a@b.co\n", { mode: 0o600 });
+  const items = {
+    FACTORY_MCP_PORT: undefined,
+    PGHOST: "127.0.0.1",
+    PGPORT: "1",
+    FACTORY_LOGIN_ROOT: join(root, "logins"),
+  };
+  for (const mode of [env, { ...env, ...items }]) {
+    const [status, out, said] = start(mode);
+    assert.deepEqual([status, out], [1, ""]);
+    assert.match(String(said), /runner\/key is not available/);
+  }
+  writeFileSync(key, "synthetic-key", { mode: 0o600 });
+  for (const [change, why] of [
+    [{ FACTORY_ACCOUNT_FILE: undefined }, /FACTORY_ACCOUNT_FILE/],
+    [{ FACTORY_ACCOUNT_FILE: "account" }, /FACTORY_ACCOUNT_FILE/],
+    [{ FACTORY_SECRETS_ROOT: "relative" }, /FACTORY_SECRETS_ROOT/],
+    [{}, /FACTORY_ACCOUNT_FILE.*at least 8 bytes/],
+  ] as const) {
+    const [status, out, said] = start({ ...env, ...change });
+    assert.deepEqual([status, out], [1, ""]);
+    assert.match(String(said), why);
+    assert.doesNotMatch(String(said), /a@b.co/);
+  }
+  writeFileSync(key, "tiny");
+  assert.match(String(start(env)[2]), /runner\/key.*at least 8 bytes/);
+  writeFileSync(key, "synthetic-key");
+  for (const [change, why] of [
+    [{ FACTORY_SCANNER: undefined }, /FACTORY_SCANNER is not available/],
+    [{ FACTORY_ACCOUNT_FILE: undefined }, /FACTORY_ACCOUNT_FILE/],
+  ] as const) {
+    const [status, out, said] = start({ ...env, ...items, ...change });
+    assert.deepEqual([status, out], [1, ""]);
+    assert.match(String(said), why);
+  }
+});
+
+// Why: one short address in a longer file would cause every tool call to fail its exact scan.
+test("the tool server checks each provider address before opening the database", (t) => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "factory-accounts-")));
+  t.after(() => rmSync(root, { recursive: true }));
+  for (const name of ["runner", "postgres"]) mkdirSync(join(root, name), { mode: 0o700 });
+  writeFileSync(join(root, "postgres/factory_app"), "password", { mode: 0o600 });
+  const file = join(root, "runner/account");
+  writeFileSync(file, "claude: one@example.invalid\ncodex: two@example.invalid\n", { mode: 0o600 });
+  writeFileSync(join(root, "runner/key"), "synthetic-runner-key", { mode: 0o600 });
+  const env = {
+    FACTORY_SECRETS_ROOT: root,
+    FACTORY_ACCOUNT_FILE: file,
+    FACTORY_INSTANCE_ID: "local",
+    FACTORY_MCP_PORT: "0",
+    PGPORT: "1",
+    FACTORY_SCANNER: execFileSync(process.execPath, ["../../packages/platform/scan/scripts/fetch-gitleaks.ts"], {
+      cwd: new URL("../", import.meta.url),
+      encoding: "utf8",
+    }).trim(),
+  };
+  assert.match(String(start(env)[2]), /The database .*not ready/);
+  writeFileSync(file, "claude: one@example.invalid\ncodex: a@b.co");
+  const [status, out, said] = start(env);
+  assert.deepEqual([status, out], [1, ""]);
+  assert.match(String(said), /FACTORY_ACCOUNT_FILE .*at least 8 bytes/);
+  assert.doesNotMatch(String(said), /@/);
 });
 
 // Why: without its database the service would refuse the owner's every command, and nobody would know why.
@@ -54,7 +174,7 @@ test("the service stops when the database it was given can't be used", (t) => {
   assert.deepEqual(start({ PGHOST: "127.0.0.1", FACTORY_SECRETS_ROOT: "/missing" }), [
     1,
     "",
-    "API stopped. The database credential is not available\n",
+    "API stopped. The database credential is not available in FACTORY_SECRETS_ROOT/postgres/factory_app\n",
   ]);
   // With the credential there, the next thing that is missing is named.
   const root = realpathSync(mkdtempSync(join(tmpdir(), "factory-mcp-")));

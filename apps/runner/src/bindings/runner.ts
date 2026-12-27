@@ -1,14 +1,21 @@
 import { existsSync } from "node:fs";
 import { delimiter, isAbsolute, join } from "node:path";
-import type { ImplementedActivity, ProjectId } from "@acharapakha/factory-contracts";
+import {
+  type ProjectId,
+  type SettingsValues,
+  validateId,
+  validateSettingsPatchForUser,
+} from "@acharapakha/factory-contracts";
 import { type ActivityName, activities as declared } from "@acharapakha/factory-contracts/temporal";
 import {
   assertNamespaceMode,
   NAMESPACE_MODE_PER_PROJECT,
   projectNamespace,
+  runWorkers,
   type SupportedNamespaceMode,
   type WorkerRegistration,
 } from "@acharapakha/factory-platform/temporal";
+import { type CheckReports, checkReports, openSessionHost, ProgramCheckFailed, runnerStopped } from "./session.ts";
 
 /** The only variables a runner may be started with: its own settings and what a plain login shell sets. */
 const ALLOWED_ENV: ReadonlySet<string> = new Set([
@@ -17,12 +24,14 @@ const ALLOWED_ENV: ReadonlySet<string> = new Set([
   "FACTORY_CLAUDE_EFFORT",
   "FACTORY_CLAUDE_MODEL",
   "FACTORY_CLAUDE_PROGRAM",
+  "FACTORY_CODEX_PROGRAM",
   "FACTORY_DATA_ROOT",
   "FACTORY_DOCKER_SOCKET",
   "FACTORY_HOST_ID",
   "FACTORY_MCP_URL",
   "FACTORY_NAMESPACE_MODE",
   "FACTORY_PROFILE_ID",
+  "FACTORY_PROFILES",
   "FACTORY_PROJECTS",
   "FACTORY_PROXY_ID_FILE",
   "FACTORY_PROXY_SETTINGS",
@@ -67,6 +76,8 @@ export interface HostSettings {
   readonly image: string;
   readonly scanner: string;
   readonly profileId: string;
+  readonly profiles: SettingsValues["user.model_profiles.{id}"];
+  readonly codexProgram?: string;
   readonly claude: { readonly program: string; readonly model: string; readonly effort: string };
   /** The factory tools of the agents. */
   readonly toolsUrl: string;
@@ -107,6 +118,30 @@ function claudeProgram(env: Readonly<Record<string, string | undefined>>): strin
   return found;
 }
 
+/** The primary profile is supplied separately and can never be replaced by the additional ones. */
+function workerProfiles(profileId: string, model: string, effort: string, extra?: string) {
+  const invalid = new Error("Invalid FACTORY_PROFILES");
+  let profiles: unknown;
+  try {
+    profiles = JSON.parse(extra ?? "{}");
+  } catch {
+    throw invalid;
+  }
+  if (!profiles || typeof profiles !== "object" || Array.isArray(profiles) || Object.hasOwn(profiles, profileId))
+    throw invalid;
+  const all = { ...profiles, [profileId]: { provider: "claude", model, effort, modelClass: "coding" } };
+  const key = "user.model_profiles.{id}";
+  const patch: unknown = { [key]: all };
+  if (!validateSettingsPatchForUser(patch)) throw invalid;
+  const result: HostSettings["profiles"] = {};
+  for (const [id, profile] of Object.entries(patch[key] ?? {})) {
+    if (!profile || (profile.provider !== "claude" && profile.provider !== "codex") || !validateId(profile.model))
+      throw invalid;
+    result[id] = profile;
+  }
+  return result;
+}
+
 export function parseHostSettings(env: Readonly<Record<string, string | undefined>>): HostSettings {
   const setting = (name: string) => {
     const value = env[name]?.trim();
@@ -122,17 +157,21 @@ export function parseHostSettings(env: Readonly<Record<string, string | undefine
   if (!/^[\w./:-]+@sha256:[a-f0-9]{64}$/.test(image))
     throw new Error("FACTORY_SANDBOX_IMAGE must name the image by digest: <name>@sha256:<digest>");
   const hosts = allowedHosts(env.FACTORY_ALLOWED_HOSTS ?? "");
+  const dataRoot = path("FACTORY_DATA_ROOT");
+  const profileId = setting("FACTORY_PROFILE_ID");
+  const model = setting("FACTORY_CLAUDE_MODEL");
+  const effort = setting("FACTORY_CLAUDE_EFFORT");
+  const profiles = workerProfiles(profileId, model, effort, env.FACTORY_PROFILES);
+  const needsCodex = Object.values(profiles).some(({ provider }) => provider === "codex");
   return {
-    dataRoot: path("FACTORY_DATA_ROOT"),
+    dataRoot,
     dockerSocket: path("FACTORY_DOCKER_SOCKET"),
     image,
     scanner: path("FACTORY_SCANNER"),
-    profileId: setting("FACTORY_PROFILE_ID"),
-    claude: {
-      program: claudeProgram(env),
-      model: setting("FACTORY_CLAUDE_MODEL"),
-      effort: setting("FACTORY_CLAUDE_EFFORT"),
-    },
+    profileId,
+    profiles,
+    claude: { program: claudeProgram(env), model, effort },
+    ...(needsCodex && { codexProgram: path("FACTORY_CODEX_PROGRAM") }),
     toolsUrl: setting("FACTORY_MCP_URL"),
     live: { url: setting("FACTORY_RUNNER_URL"), keyFile: path("FACTORY_RUNNER_KEY_FILE") },
     accountFile: path("FACTORY_ACCOUNT_FILE"),
@@ -166,6 +205,8 @@ export function parseRunnerConfig(env: Readonly<Record<string, string | undefine
   if (projectIds.length === 0) {
     throw new Error("FACTORY_PROJECTS must name at least one project ID");
   }
+  if (new Set(projectIds).size !== projectIds.length)
+    throw new Error("FACTORY_PROJECTS names a project more than once");
   for (const projectId of projectIds) {
     projectNamespace(projectId);
   }
@@ -178,10 +219,60 @@ const calls = Object.keys(declared)
   .filter(isActivity)
   .filter((name) => declared[name].execution === "host");
 
-/** One unversioned host worker per configured project on `run.<hostId>`, with no workflows. */
-export function hostRegistrations(
+/** One unversioned host worker per recovered project on `run.<hostId>`, with no workflows. */
+export async function hostRegistrations(
   config: RunnerShellConfig,
-  activities: readonly ImplementedActivity[],
-): WorkerRegistration[] {
-  return config.projectIds.map((projectId) => ({ role: "host", projectId, hostId: config.hostId, activities, calls }));
+  settings: HostSettings,
+  report: (line: string) => void,
+  checks?: CheckReports,
+) {
+  const registrations = [];
+  const recover = "Check access to the project's host folder and Docker, then stop the factory and start it again.";
+  for (const projectId of config.projectIds) {
+    try {
+      const activities = await openSessionHost(settings, projectId, config.hostId, report, checks);
+      registrations.push({
+        role: "host",
+        projectId,
+        hostId: config.hostId,
+        activities,
+        calls,
+      } satisfies WorkerRegistration);
+    } catch (error) {
+      if (error instanceof ProgramCheckFailed)
+        throw await runnerStopped(settings.live, config.projectIds, error.message);
+      if (!(error instanceof Error && "type" in error && error.type === "host_recovery_failed")) throw error;
+      report(`Runner skipped project ${projectId} because its host could not recover. ${recover}`);
+    }
+  }
+  if (!registrations.length)
+    throw await runnerStopped(settings.live, config.projectIds, `No project host could recover. ${recover}`);
+  return registrations;
+}
+
+/** Only connected workers may advertise their checks. A failed start must clear even projects it never opened. */
+export async function runRunner(
+  config: RunnerShellConfig,
+  settings: HostSettings,
+  report: (line: string) => void,
+  ready: (line: string) => void,
+  workers = runWorkers,
+) {
+  // The local launcher waits five minutes for the ready line, including all the program checks.
+  const deadline = performance.now() + 300_000;
+  const checks = await checkReports(settings.live, config.projectIds, report);
+  const clear = () => Promise.all(Array.from(checks.values(), (check) => check.clear()));
+  let stopped = false;
+  try {
+    await clear();
+    const registrations = await hostRegistrations(config, settings, report, checks);
+    const served = registrations.map(({ projectId }) => projectId);
+    await workers(config.temporalAddress, { namespaceMode: config.namespaceMode, registrations }, async () => {
+      await Promise.all(served.map((id) => checks.get(id)?.publish(deadline)));
+      if (!stopped) ready(`Runner ready for ${served.join(", ")} on host ${config.hostId}`);
+    });
+  } finally {
+    stopped = true;
+    await clear();
+  }
 }

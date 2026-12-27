@@ -79,6 +79,7 @@ export interface Caller {
   readonly projectId: ProjectId;
 }
 interface Command<T> {
+  check?(): Promise<void>;
   readonly commandId: CommandId;
   readonly schemaId: string;
   readonly expectedRevision?: string;
@@ -167,6 +168,15 @@ function actionsOf({ state, startedSteps }: StoredApproval, shown: boolean, may:
   return state.tag === "approved" && startedSteps.length === 0 ? [WITHDRAW] : [];
 }
 
+const UNSHOWN_TITLES = {
+  pending: "This change cannot be shown",
+  approved: "Approval granted",
+  denied: "Approval denied",
+  expired: "Approval expired",
+  voided: "Approval voided",
+  consumed: "Approval used",
+} satisfies Record<ApprovalView["state"], string>;
+
 function viewOf(projectId: ProjectId, stored: StoredApproval, shown: Card, may: May): ApprovalView {
   const { state, bundle, previousApprovalId, successorApprovalId, approver } = stored;
   const startedSteps = [...stored.startedSteps];
@@ -178,7 +188,10 @@ function viewOf(projectId: ProjectId, stored: StoredApproval, shown: Card, may: 
     expectedDigest: scope.scopeDigest,
     stepUpRequired: operationId !== WITHDRAW,
   });
-  const title = shown.shown ? shown.title : "This change cannot be shown";
+  // The card needs a running or paused item, even after the decision has been recorded.
+  const fallback =
+    state.tag === "voided" && state.cause === "revoked" ? "Approval withdrawn" : UNSHOWN_TITLES[state.tag];
+  const title = shown.shown ? shown.title : fallback;
   const alone = approver?.via !== undefined && state.tag !== "pending";
   const assessment = bundle.items.find(({ ref }) => ref.kind === "gate_assessment")?.ref.provenanceRef;
   return {
@@ -460,6 +473,7 @@ export function approvalApi(deps: ApprovalApiDeps) {
         const found = await openAsOwner(caller, approvalId);
         if (!found) return err("access_denied");
         const { ctx, owner, stored } = found;
+        await command.check?.();
         const { request, identity, resultingRef } = commandOf(caller, CHALLENGE, approvalId, command);
         const earlier = await replayCommand(ctx, request);
         if (earlier) return ok(earlier);
@@ -521,6 +535,9 @@ export function approvalApi(deps: ApprovalApiDeps) {
         const { expectedDigest, decision, note } = payload;
         // A program can only say yes. Its no, its words and an answer to the owner's question count for nothing.
         if (!owner && (decision !== "approve" || note !== undefined || code)) return err("access_denied");
+        // A program may read a critical card but has no right to decide it. Storage checks again at the write.
+        if (!owner && !(await readTogether(ctx, (read) => programMay(read, stored)))) return err("access_denied");
+        await command.check?.();
         const { request, identity, resultingRef } = commandOf(caller, DECIDE, approvalId, command);
         // A repeated command gets its first answer and spends no second code.
         const itemId = itemOf(stored);
@@ -618,6 +635,7 @@ export function approvalApi(deps: ApprovalApiDeps) {
         const { principal } = caller;
         const { commandId, payload } = command;
         const { expectedDigest, note } = payload;
+        await command.check?.();
         const { request, identity, resultingRef } = commandOf(caller, SEND_BACK, approvalId, command);
         const itemId = itemOf(stored);
         const said = reason(ctx, principal, itemId, note);
@@ -661,6 +679,7 @@ export function approvalApi(deps: ApprovalApiDeps) {
         const { principal } = caller;
         if (!owner && !programMayWithdraw(principal, stored.approver)) return err("access_denied");
         const { expectedRevision, payload } = command;
+        await command.check?.();
         const { request, identity, resultingRef } = commandOf(caller, WITHDRAW, approvalId, command);
         const earlier = await replayCommand(ctx, request);
         if (earlier) return ok(earlier);
