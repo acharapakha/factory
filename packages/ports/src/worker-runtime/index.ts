@@ -57,13 +57,16 @@ export const RUNTIME_ERROR_CLASSES: readonly RuntimeErrorClass[] = [
 export class RuntimeFault extends Error {
   readonly errorClass: RuntimeErrorClass;
   readonly reason: string;
+  /** A failed close has no process or folder it can retry. The owner must check the host. */
+  readonly requiresHostCheck: boolean;
 
-  constructor(errorClass: RuntimeErrorClass, reason: string) {
+  constructor(errorClass: RuntimeErrorClass, reason: string, requiresHostCheck = false) {
     if (!REASON_CODE.test(reason)) throw new RangeError("a runtime fault reason must be a fixed code");
     super(reason);
     this.name = "RuntimeFault";
     this.errorClass = errorClass;
     this.reason = reason;
+    this.requiresHostCheck = requiresHostCheck;
   }
 }
 

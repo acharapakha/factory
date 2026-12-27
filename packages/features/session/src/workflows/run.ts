@@ -22,6 +22,7 @@ import { closed, declaredCalls, failure, id, requireValid } from "./io.ts";
 import { accountOf, quotaActivities, sameAccount } from "./quota.ts";
 import { type Completion, Turn } from "./turn.ts";
 
+const PROVE_CLEANUP = "prove-host-cleanup";
 const ACCOUNT_QUOTA = "account-quota";
 const REPORTED_QUOTA_RESET = "reported-quota-reset";
 const MAX_QUOTA_RETRIES = 3;
@@ -176,6 +177,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
   const boundaryIO = boundary(start, pending, io, count);
   let settings = carried?.settings;
   let session = carried?.session;
+  let cleanupFailed = false;
   let restartHost = carried?.restartHost;
   // A stop tears down the session. A resume must still ask for its exact profile.
   let chosen = session?.profile ?? carried?.profile;
@@ -283,14 +285,43 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       fence,
       receipt: { sessionId },
     } = session;
-    try {
-      const removed = await io.teardown(hostId)({ ...base, assignmentId, fence, sessionId });
-      requireValid(removed.sessionId === sessionId);
-    } catch (error) {
-      if (!bestEffort || !(error instanceof ActivityFailure)) throw error;
-      log.warn("Session teardown failed", { runId, hostId, sessionId });
+    for (let attempt = 1; ; attempt++) {
+      try {
+        const removed = await io.teardown(hostId)({ ...base, assignmentId, fence, sessionId });
+        requireValid(removed.sessionId === sessionId);
+        break;
+      } catch (error) {
+        if (!(error instanceof ActivityFailure)) throw error;
+        log.warn("Session teardown failed", { runId, hostId, sessionId, attempt });
+        if (!patched(PROVE_CLEANUP)) {
+          if (bestEffort) break;
+          throw error;
+        }
+        // The host reports a failed cleanup as a final activity failure. A new call retries its saved plan.
+        const cause = failure(error);
+        if (attempt >= 3 || !(cause instanceof ApplicationFailure && cause.type === "cleanup_failed")) throw error;
+        await sleep(attempt * 5_000);
+      }
     }
     session = undefined;
+  }
+  async function clearSession(bestEffort: boolean, closing = false) {
+    if (cleanupFailed) return false;
+    const removed = await within(CLEAR_MS, () => teardown(bestEffort));
+    if (!removed && patched(PROVE_CLEANUP)) {
+      cleanupFailed = true;
+      log.error("Host cleanup could not be confirmed", {
+        runId,
+        hostId: session?.hostId,
+        sessionId: session?.receipt.sessionId,
+      });
+      if (!closing) throw ApplicationFailure.nonRetryable("Host cleanup could not be confirmed", "cleanup_failed");
+    }
+    return removed;
+  }
+  async function beforeReplacement() {
+    if (!session || !patched(PROVE_CLEANUP)) return teardown();
+    await clearSession(false);
   }
   /** A restart keeps its host, and a role keeps its account, also in the next history. */
   const restarting = () => (restartHost ? { restartHost, ...(start.role && chosen && { profile: chosen }) } : {});
@@ -299,7 +330,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     if (committed.restart) {
       requireValid(session && committed.turnOutcome === "continue" && !committed.resultRef);
       restartHost = session.hostId;
-      await teardown();
+      await beforeReplacement();
       await release("wait");
       if (!fenced) await attempt();
     }
@@ -599,7 +630,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     if (start.role && interrupted() && !patched("pin-stopped-assembly")) return;
     chosen = profile;
     if (interrupted()) return;
-    await teardown();
+    await beforeReplacement();
     if (interrupted()) return;
     session = { hostId, receipt, profile, fence: current, native: false, ...(pollable && { pollable }) };
     let result: wire.ProvisionDisposition;
@@ -1322,9 +1353,9 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       }
       if (state.tag === "stopped") {
         wait = undefined;
-        // What fails here is tried again before the run goes on, and once more when it ends.
+        // A resume must start with a fresh session, even when it arrived during the stop.
         await within(CLEAR_MS, () => release("interrupted"));
-        await within(CLEAR_MS, () => teardown(true));
+        await clearSession(true);
         if (told) throw told;
         if (cancel) {
           await move({ type: "run_cancelled" }, cancel);
@@ -1433,7 +1464,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
   /**
    * Every end of the run. Work goes on without the run only if it says itself that nothing of it can write any more and
    * that no turn may have shown a protected value (`safe`). A result that nobody cut short needs less (`whole`).
-   * Clearing up isn't part of that, and has its own limit.
+   * Both require proof that the host finished cleanup.
    */
   async function close(outcome?: wire.RunOutcome) {
     if (!fenced) await within(FENCE_MS, () => bump({ type: "fence_stop" }));
@@ -1446,13 +1477,15 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     await within(CLEAR_MS, () => release(!outcome || outcome.variant === "cancelled" ? "interrupted" : "ended"));
     const replacing =
       outcome?.variant === "superseded" && outcome.cause === "failover_decided" && patched(PROFILE_WAITS);
-    const removed = await within(CLEAR_MS, () => teardown(!replacing));
-    if (replacing && !removed) safe = false;
+    const removed = await clearSession(!replacing, true);
+    if (cleanupFailed || (replacing && !removed)) safe = false;
     if (!outcome) return { safe };
 
     const separate = patched(ISOLATE_SUMMARY);
     const decide = () => {
       if (told) return withProof(told, safe);
+      if (cleanupFailed)
+        return ApplicationFailure.nonRetryable("Host cleanup could not be confirmed", "run_end_unproven", outcome);
       if (!safe && (cancelled || outcome.variant !== "completed" || !whole)) return unproven(outcome);
     };
     const error = separate ? decide() : undefined;

@@ -14,14 +14,14 @@ import { isCurrent } from "@acharapakha/factory-domain/runs";
 import { asyncLocalStorage, CancelledFailure } from "@temporalio/activity";
 import type { SessionHostOptions } from "./bindings.ts";
 import { reportCause } from "./check-cause.ts";
-import { recover } from "./cleanup.ts";
+import { attemptPath, type Resources, recover } from "./cleanup.ts";
 import { execute, interrupted, WORKSPACE_TOOLS } from "./execute.ts";
 import { failed, failure, lossOf } from "./failures.ts";
 import { finish, keepMirror } from "./finish.ts";
 import { journal, readJournal } from "./journal.ts";
 import { removeMirrors } from "./mirrors.ts";
 import { type Checks, type Prepared, prepare } from "./prepare.ts";
-import { hash, privateParent, Refusal, requireHost } from "./private.ts";
+import { hash, privateParent, Refusal, read, replace, requireHost } from "./private.ts";
 import { checks } from "./probe.ts";
 import { attemptUsage, recoverUsage } from "./used.ts";
 
@@ -79,9 +79,17 @@ export async function createSessionHost(options: SessionHostOptions) {
   const { retry: retryUsage, send } = await recoverUsage(host);
   const resumable = ({ receipt: { sessionId }, check }: Prepared) =>
     check.sessions?.refs.has(sessionId) && { resumeRef: sessionId };
+  let pending: Resources | undefined;
   async function cleanup(p: Prepared) {
     active = undefined;
-    return p.resources.cleanup();
+    pending = p.resources;
+    const errors = await p.resources.cleanup();
+    if (!errors.length) pending = undefined;
+    return errors;
+  }
+  async function finishCleanup() {
+    await recover(host, pending);
+    pending = undefined;
   }
   async function provision(receipt: AssemblyReceipt): Promise<ProvisionDisposition> {
     try {
@@ -92,10 +100,11 @@ export async function createSessionHost(options: SessionHostOptions) {
         await active.check.passed(active.pins);
         return active.ready;
       }
-      await recover(host);
+      await finishCleanup();
       active = await prepare(host, profiles, receipt);
       return active.ready;
     } catch (error) {
+      if (active && (await active.resources.programFailed(error))) await cleanup(active);
       return failed(error);
     }
   }
@@ -267,11 +276,13 @@ export async function createSessionHost(options: SessionHostOptions) {
         isCurrent(fence, p.receipt);
       if (active && matches(active)) executing?.abort();
       return serial(async () => {
-        // Another run's session: this one is gone already.
-        if (active && active.receipt.runId !== runId) return { sessionId, disposition: "absent" } as const;
-        if (!active) {
+        if (projectId !== host.projectId || fence.runId !== runId) throw failure("invalid_request");
+        if (!active || active.receipt.runId !== runId) {
           try {
-            await recover(host);
+            // A delayed provision must not open this attempt after we have confirmed its absence.
+            const path = attemptPath(root, fence);
+            if ((await read(path)) === undefined) await replace(path, "closed");
+            if (!active) await finishCleanup();
           } catch {
             throw failure("cleanup_failed");
           }
