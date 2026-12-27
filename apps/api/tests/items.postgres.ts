@@ -917,8 +917,8 @@ for (const over of ["ends", "goes on to another stage"] as const)
     assert.equal((await next()).variant, "granted");
   });
 
-// Why: giving the slot back can fail after a clean end. The item goes on in the same stage, and would wait for itself.
-test("the next run of an item takes the slot that its ended run could not give back, and no other item does", async (t) => {
+// Why: a run stores its end before its host is clean. A parallel task of the item must not start beside what it left.
+test("a run that ended without giving its slot back keeps it also from the next run of its item", async (t) => {
   const { open, slotOf, context, projectId, asOwner } = await slotProject(t);
   const one = await open("one", "EX-1");
   const admit = await one.ask(1);
@@ -950,15 +950,13 @@ test("the next run of an item takes the slot that its ended run could not give b
     },
     { stageRuntimeRef, settingsSnapshotRef: "settings", pinnedAt: now },
   );
-  const { admit: other } = await slotOf("other", 1);
   const taken = { variant: "unavailable", reason: "no_slot", heldBy: ["run-one"] };
   assert.deepEqual(await again.admit(), taken);
   await asOwner(
     `update public.run_fences set run_state='{"tag":"completed","runId":"run-one"}' where project_id=$1 and run_id='run-one'`,
     [projectId],
   );
-  assert.deepEqual(await other(), taken);
-  assert.equal((await again.admit()).variant, "granted");
+  assert.deepEqual(await again.admit(), taken);
 });
 
 const briefOf = (projectId: string, summary = "A question") => ({

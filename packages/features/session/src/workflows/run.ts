@@ -331,7 +331,8 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     const after = patched("release-after-cleanup");
     if (!after) await within(CLEAR_MS, () => release(reason));
     const removed = await clearSession(!replacing, closing);
-    if (after && removed) await within(CLEAR_MS, () => release(reason));
+    // Nobody else may give the slot back while the item stays in this stage. A stop still has to answer the owner soon.
+    if (after && removed) await within(reason === "ended" ? RECORDS_MS : CLEAR_MS, () => release(reason));
     return removed;
   }
   async function beforeReplacement() {
@@ -1555,7 +1556,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     // Nobody saw a turn to its end that was stopped. One that was lost was recovered, and the result is what followed.
     const whole = !handed && !unknown && !unread.some(({ stopped }) => stopped);
     // A failed call does not prove the reservation is uncommitted. Control takes back what an ended run still holds,
-    // for the item's own next run, or once the item has left the stage or ended with nothing outstanding.
+    // but only once its item has left the stage or ended with nothing outstanding.
     const replacing =
       outcome?.variant === "superseded" && outcome.cause === "failover_decided" && patched(PROFILE_WAITS);
     const reason = !outcome || outcome.variant === "cancelled" ? "interrupted" : "ended";

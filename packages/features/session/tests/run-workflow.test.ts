@@ -2071,6 +2071,24 @@ test("a run whose lost turn can never be given up ends within minutes", async ()
   assert.ok(closeTime && closeTime.getTime() - startTime.getTime() < 13 * 60_000);
   assert.equal(fences.at(-1), "stop");
 });
+// Why: while the item stays in its stage nobody else may free the slot, so its next run would wait for it for ever.
+test("a clean end keeps trying to give the slot back through a longer outage", async () => {
+  const f = fixture();
+  const release = f.fakes["scheduling.release.v1"];
+  assert.ok(release);
+  let since: number | undefined;
+  f.fakes["scheduling.release.v1"] = async (input) => {
+    if (input.reason === "ended") {
+      const now = await lab.env.currentTimeMs();
+      since ??= now;
+      if (now - since < 4 * 60_000) throw new Error("no connection");
+    }
+    return release(input);
+  };
+  assert.equal((await lab.run(f)).result.variant, "completed");
+  assert.ok(since !== undefined);
+  assert.equal(f.releases.at(-1)?.reason, "ended");
+});
 test("a stopped run whose slot can never be given back still answers the owner", async () => {
   const f = fixture();
   cutOff(f, "lost", () => command(f, "stop"));
