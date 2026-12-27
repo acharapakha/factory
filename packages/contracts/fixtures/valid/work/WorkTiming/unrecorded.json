@@ -2,14 +2,16 @@
   "value": {
     "projectId": "proj-1",
     "itemId": "item-1",
+    "startedAt": "2026-01-02T03:04:05.000Z",
+    "endedAt": "2026-01-02T03:04:17.000Z",
+    "status": "delivered",
     "totalMs": 12000,
-    "slotMs": 0,
-    "approvalMs": 0,
-    "preparationMs": 0,
-    "modelMs": 0,
-    "toolMs": 0,
-    "ciMs": 0,
-    "otherMs": 12000,
+    "buckets": [
+      {
+        "kind": "other",
+        "ms": 12000
+      }
+    ],
     "toolCalls": 0,
     "coverage": "none",
     "gaps": []

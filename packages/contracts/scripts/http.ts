@@ -30,6 +30,7 @@ const OPERATIONS = `${DOCUMENTS}/operations.ts`;
 // Mirrors operations.schema.json. A write's input is the payload without its command envelope.
 export interface Operation {
   readonly operationId: string;
+  readonly description?: string;
   readonly method: "GET" | "POST" | "PATCH";
   readonly path: string;
   readonly actors: readonly string[];
@@ -309,6 +310,7 @@ function document(rows: Operation[], schemas: readonly Authored[], surface: stri
           : request;
     const entry: Record<string, Json> = {
       operationId,
+      ...(o.description ? { description: o.description } : {}),
       parameters,
       responses,
       "x-factory-actors": o.actors,

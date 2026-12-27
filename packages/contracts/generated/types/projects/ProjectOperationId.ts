@@ -31,7 +31,6 @@ export type ProjectOperationId =
   | "GetSettingsChallenge"
   | "GetSpend"
   | "GetTicketQueue"
-  | "GetWatchAccess"
   | "GetWorkContext"
   | "GetWorkProgress"
   | "GetWorkReason"

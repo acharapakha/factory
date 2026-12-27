@@ -2,11 +2,10 @@
   "value": {
     "sequence": 1,
     "elapsedMs": 0,
-    "turn": 1,
-    "role": "reviewer",
     "phase": "turn",
     "tool": null,
     "status": "working",
-    "callCount": 0
+    "callCount": 0,
+    "call": null
   }
 }

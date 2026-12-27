@@ -41,7 +41,6 @@ import type {
   UpdateProjectSettings,
   UpdateUserSettings,
   VerifySettingsChallenge,
-  WatchAccessInput,
   WithdrawApproval,
   WorkContext,
   WorkListInput,
@@ -88,7 +87,7 @@ import {
   validateProjectLifecycleCommand,
 } from "../generated/validators/projects.js";
 import { validateSubmitApprovalDecision } from "../generated/validators/security.js";
-import { validateRunActivity, validateWatchAccess, validateWatchAccessInput } from "../generated/validators/session.js";
+import { validateRunActivity } from "../generated/validators/session.js";
 import {
   validateEnrollmentControl,
   validateInstanceSettingsChallenge,
@@ -903,26 +902,6 @@ export function createClient(options: ClientOptions) {
         (result) => result.runId === id,
         undefined,
         { schemaId: "urn:factory:session:RunActivity:1", noStore: true },
-      );
-    },
-    async getWatchAccess(filters: WatchAccessInput, call?: CallOptions) {
-      if (!validateWatchAccessInput(filters)) throw new TypeError("Invalid request");
-      const query = new URLSearchParams();
-      for (const [name, value] of Object.entries(filters)) {
-        if (value !== undefined) query.set(name, String(value));
-      }
-      return request(
-        `/v1/projects/${segment(projectId)}/watch-access${query.size ? `?${query.toString()}` : ""}`,
-        "GET",
-        200,
-        validateWatchAccess,
-        call,
-        (result) =>
-          result.runId === query.get("runId") &&
-          result.viewerId === query.get("viewerId") &&
-          result.state === query.get("state"),
-        undefined,
-        { schemaId: "urn:factory:session:WatchAccess:1", noStore: true },
       );
     },
     async getAttachInstructions(id: string, call?: CallOptions) {

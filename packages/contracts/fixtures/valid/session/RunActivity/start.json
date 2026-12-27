@@ -8,17 +8,17 @@
     "turn": 1,
     "role": "reviewer",
     "startedAt": "2026-01-02T03:04:05.000Z",
+    "asOf": "2026-01-02T03:04:44.000Z",
     "freshness": "running",
     "rows": [
       {
         "sequence": 1,
         "elapsedMs": 0,
-        "turn": 1,
-        "role": "reviewer",
         "phase": "turn",
         "tool": null,
         "status": "working",
-        "callCount": 0
+        "callCount": 0,
+        "call": null
       }
     ]
   }

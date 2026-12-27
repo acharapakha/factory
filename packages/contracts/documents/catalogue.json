@@ -1373,7 +1373,7 @@
       "family": "projects",
       "name": "ProjectOperationId",
       "major": 1,
-      "digest": "sha256:a0310c158c43089399f84c48a2caef73a95726cf5e7e732f7150ad6c561026d4"
+      "digest": "sha256:6a9c969900def92eccd8ff7b12fca5796ba570b58aa027dd2ad9e354de3c8d48"
     },
     "urn:factory:publication:Publication:1": {
       "family": "publication",
@@ -2051,7 +2051,7 @@
       "family": "session",
       "name": "ActivityRow",
       "major": 1,
-      "digest": "sha256:d3196f5580be6cae14ac1afc211dfb6ff2a97bc1e4168e269e3bb18b7ed9f62c"
+      "digest": "sha256:4b646d78bdc151e946943b120cda9eb1f6816cd7f9942dc805287f4c00ecc56a"
     },
     "urn:factory:session:AssemblyReceipt:1": {
       "family": "session",
@@ -2171,7 +2171,7 @@
       "family": "session",
       "name": "RunActivity",
       "major": 1,
-      "digest": "sha256:5e15895731eea122a4a96f3c07118fef75e2d755c3a16ef514296888257362c8"
+      "digest": "sha256:083f30e319b63e23051f9d9d12e1c625159b6f25817cfdae27afab973bd9099f"
     },
     "urn:factory:session:RunCommandSignal:1": {
       "family": "session",
@@ -2298,18 +2298,6 @@
       "name": "TurnReservationRequest",
       "major": 1,
       "digest": "sha256:d8de47731cb24c56d3db17affd9b542c6023a55745f87e54b67a33b9d3e1ae86"
-    },
-    "urn:factory:session:WatchAccess:1": {
-      "family": "session",
-      "name": "WatchAccess",
-      "major": 1,
-      "digest": "sha256:17f8bf3a988660adc074e7c6ade70615cf606dc8937c204892b91eb07021fbb7"
-    },
-    "urn:factory:session:WatchAccessInput:1": {
-      "family": "session",
-      "name": "WatchAccessInput",
-      "major": 1,
-      "digest": "sha256:b5b8c9afd1af61e15eb0a69a3d539b84215d4fa942ac5d7541191ede2de93e71"
     },
     "urn:factory:settings:EffectiveSettings:1": {
       "family": "settings",
@@ -3041,7 +3029,7 @@
       "family": "work",
       "name": "WorkTiming",
       "major": 1,
-      "digest": "sha256:4282762ef62972a83b7703746559383c8bdeebc0bdf005b71beff4c4ab1346b5"
+      "digest": "sha256:dd8c3ff5d6b0f4d3a4f1ceafd92f8513b4b54e11d9be1e120ecd3c71c532c5d1"
     }
   },
   "declarations": [
@@ -6508,6 +6496,7 @@
     },
     {
       "operationId": "GetRunActivity",
+      "description": "Check that GetProjectCapabilities lists GetRunActivity before requesting it.",
       "method": "GET",
       "path": "/v1/projects/{projectId}/runs/{id}/activity",
       "actors": ["owner"],
@@ -6525,7 +6514,7 @@
       "status": 200,
       "outputSchemaId": "urn:factory:session:RunActivity:1",
       "noStore": true,
-      "outputDigest": "sha256:5e15895731eea122a4a96f3c07118fef75e2d755c3a16ef514296888257362c8"
+      "outputDigest": "sha256:083f30e319b63e23051f9d9d12e1c625159b6f25817cfdae27afab973bd9099f"
     },
     {
       "operationId": "GetSettingsChallenge",
@@ -6601,29 +6590,6 @@
       "status": 200,
       "outputSchemaId": "urn:factory:bootstrap:VersionsResponse:1",
       "outputDigest": "sha256:88cb9fa70bea52f2c86c7c5414cf3e62ac00fc870018d73ece105919b82a8963"
-    },
-    {
-      "operationId": "GetWatchAccess",
-      "method": "GET",
-      "path": "/v1/projects/{projectId}/watch-access",
-      "actors": ["owner"],
-      "scope": "project",
-      "idempotency": "R",
-      "problems": [
-        "unauthenticated",
-        "invalid_request",
-        "access_denied",
-        "unsupported_version",
-        "client_too_old",
-        "POLICY_STORE_UNAVAILABLE",
-        "login_unavailable"
-      ],
-      "status": 200,
-      "inputSchemaId": "urn:factory:session:WatchAccessInput:1",
-      "outputSchemaId": "urn:factory:session:WatchAccess:1",
-      "noStore": true,
-      "inputDigest": "sha256:b5b8c9afd1af61e15eb0a69a3d539b84215d4fa942ac5d7541191ede2de93e71",
-      "outputDigest": "sha256:17f8bf3a988660adc074e7c6ade70615cf606dc8937c204892b91eb07021fbb7"
     },
     {
       "operationId": "GetWorkContext",
@@ -6730,6 +6696,7 @@
     },
     {
       "operationId": "GetWorkTiming",
+      "description": "Check that GetProjectCapabilities lists GetWorkTiming before requesting it.",
       "method": "GET",
       "path": "/v1/projects/{projectId}/work/{id}/timing",
       "actors": ["owner"],
@@ -6747,7 +6714,7 @@
       "status": 200,
       "outputSchemaId": "urn:factory:work:WorkTiming:1",
       "noStore": true,
-      "outputDigest": "sha256:4282762ef62972a83b7703746559383c8bdeebc0bdf005b71beff4c4ab1346b5"
+      "outputDigest": "sha256:dd8c3ff5d6b0f4d3a4f1ceafd92f8513b4b54e11d9be1e120ecd3c71c532c5d1"
     },
     {
       "operationId": "HumanReport",
@@ -7496,6 +7463,7 @@
   ],
   "rules": [
     "accepted-revision-labels",
+    "activity-row",
     "adoption-from-staged",
     "adoption-keeps-request",
     "approval-kind",
@@ -7596,6 +7564,7 @@
     "retirement-decision",
     "retirement-representations-bound",
     "review-workspace",
+    "run-activity",
     "run-start-bound",
     "run-transition-bound",
     "run-transition-source",
@@ -7637,6 +7606,7 @@
     "work-path-guarded",
     "work-predicates-cover",
     "work-refs-resolve",
-    "work-status"
+    "work-status",
+    "work-timing"
   ]
 }

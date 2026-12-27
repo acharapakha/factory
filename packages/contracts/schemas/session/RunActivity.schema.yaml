@@ -3,23 +3,31 @@ $id: urn:factory:session:RunActivity:1
 title: RunActivity
 description: >-
   The run's stored phase and the latest observations of its current turn, oldest first.
+  Use asOf, the server time of this snapshot, to measure time since startedAt.
   Before and between turns there are no rows. A stale producer can resume with newer observations.
 type: object
 additionalProperties: false
-required: [projectId, runId, attemptId, generation, phase, turn, role, startedAt, freshness, rows]
+required: [projectId, runId, attemptId, generation, phase, turn, role, startedAt, asOf, freshness, rows]
 properties:
   projectId: { $ref: "urn:factory:common:ProjectId:1" }
   runId: { $ref: "urn:factory:common:RunId:1" }
-  attemptId: { $ref: "urn:factory:common:AttemptId:1" }
+  attemptId:
+    description: Null exactly at generation zero, before the first attempt.
+    type: [string, "null"]
+    pattern: ^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$
   generation: { type: integer, minimum: 0, maximum: 9007199254740991 }
   phase: { $ref: "urn:factory:work:RunPhase:1" }
   turn: { type: [integer, "null"], minimum: 0, maximum: 9007199254740991 }
-  role: { type: [string, "null"], enum: [writer, reviewer, null] }
+  role:
+    description: The assigned role when known. Current roles are writer and reviewer.
+    type: [string, "null"]
+    pattern: ^[a-z][a-z0-9_]{0,63}$
   startedAt:
     description: When execution of this turn began, if known.
     type: [string, "null"]
     format: date-time
     pattern: ^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$
+  asOf: { $ref: "urn:factory:common:Instant:1" }
   freshness: { type: string, enum: [absent, running, stale, finished] }
   rows:
     type: array

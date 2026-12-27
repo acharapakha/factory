@@ -72,6 +72,7 @@ function problemBody(code: ProblemCode): BootstrapProblem {
 
 function problem(request: IncomingMessage, response: ServerResponse, code: ProblemCode) {
   const body = problemBody(code);
+  response.setHeader("Cache-Control", "no-store");
   response
     .writeHead(body.status, { "content-type": "application/problem+json", connection: "close" })
     .end(JSON.stringify(body), () => request.destroy());

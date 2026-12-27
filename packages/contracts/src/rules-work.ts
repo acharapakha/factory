@@ -23,6 +23,9 @@ export const WORK_RULES = [
   "intake-disposition",
   "work-status",
   "work-list",
+  "activity-row",
+  "run-activity",
+  "work-timing",
   "work-refs-resolve",
   "work-edges",
   "work-graph",
@@ -1052,6 +1055,64 @@ function workList({ items }: Node, path: string): Violation[] {
   });
 }
 
+function activityRow({ phase, tool, call, callCount }: Node, path: string): Violation[] {
+  if (phase === "turn" && (call !== null || tool !== null)) {
+    return [{ rule: "activity-row", path, what: "a turn row names neither a tool nor a call" }];
+  }
+  if (phase === "tool" && !(typeof call === "number" && typeof callCount === "number" && call <= callCount)) {
+    return [{ rule: "activity-row", path: `${path}/call`, what: "a tool row needs a call within the turn's count" }];
+  }
+  return [];
+}
+
+function runActivity({ attemptId, generation, turn, rows }: Node, path: string): Violation[] {
+  const out: Violation[] = [];
+  if ((generation === 0) !== (attemptId === null)) {
+    out.push({ rule: "run-activity", path: `${path}/attemptId`, what: "only generation zero lacks an attempt" });
+  }
+  const window = records(rows);
+  if (turn === null && window.length) {
+    out.push({ rule: "run-activity", path: `${path}/rows`, what: "rows require a current turn" });
+  }
+  let previous = 0;
+  for (const [index, row] of window.entries()) {
+    const at = `${path}/rows/${index}`;
+    out.push(...activityRow(row, at));
+    if (typeof row.sequence !== "number") continue;
+    if (row.sequence <= previous) {
+      out.push({ rule: "run-activity", path: `${at}/sequence`, what: "sequences must increase" });
+    }
+    previous = row.sequence;
+  }
+  return out;
+}
+
+function workTiming({ totalMs, buckets, toolCalls, coverage, gaps }: Node, path: string): Violation[] {
+  const parts = records(buckets);
+  const kinds = new Set(parts.map(({ kind }) => kind));
+  if (kinds.size !== parts.length) {
+    return [{ rule: "work-timing", path: `${path}/buckets`, what: "duplicate bucket kind" }];
+  }
+  if (coverage === "complete" && (totalMs === null || strings(gaps).length)) {
+    return [{ rule: "work-timing", path: `${path}/coverage`, what: "complete timing needs a total and no gaps" }];
+  }
+  if (coverage === "none" && (toolCalls !== 0 || parts.some(({ kind, ms }) => kind !== "other" && ms !== 0))) {
+    return [{ rule: "work-timing", path: `${path}/coverage`, what: "calls or attributed time require coverage" }];
+  }
+  const unmeasured = parts.filter(({ ms }) => ms === null);
+  const sum = parts.reduce((total, { ms }) => total + (typeof ms === "number" ? ms : 0), 0);
+  const consistent =
+    totalMs === null
+      ? unmeasured.length === 1 && unmeasured[0]?.kind === "other"
+      : unmeasured.length === 0 && sum === totalMs;
+  if (!consistent) {
+    return [
+      { rule: "work-timing", path: `${path}/buckets`, what: "buckets must divide the total or leave other unknown" },
+    ];
+  }
+  return [];
+}
+
 /** Every rule of this file, on one object; `meter` counts the graph rules' steps. */
 export function workRules(
   node: Node,
@@ -1074,6 +1135,9 @@ export function workRules(
     ...intakeDisposition(node, path),
     ...(schemaId === "urn:factory:work:WorkStatus:1" ? workStatus(node, path) : []),
     ...(schemaId === "urn:factory:work:WorkList:1" ? workList(node, path) : []),
+    ...(schemaId === "urn:factory:session:ActivityRow:1" ? activityRow(node, path) : []),
+    ...(schemaId === "urn:factory:session:RunActivity:1" ? runActivity(node, path) : []),
+    ...(schemaId === "urn:factory:work:WorkTiming:1" ? workTiming(node, path) : []),
     ...workDefinition(node, path, meter),
     ...linkNotSelf(node, path),
     ...linkedOutcome(node, path),

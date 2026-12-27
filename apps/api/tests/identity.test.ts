@@ -22,12 +22,16 @@ async function open(t: TestContext, bodyTimeout = 200) {
       "--input-type=module",
       "--eval",
       `
-    import { startHttp } from "./src/bindings/http.ts";
+    import { OperationProblem, startHttp } from "./src/bindings/http.ts";
     import { sessions } from "./tests/fixtures/client-sessions.ts";
     const { clientAuth, retire } = sessions();
+    function read(_, __, { id }) {
+      if (id === "down") throw new OperationProblem("POLICY_STORE_UNAVAILABLE");
+      if (id === "found") return {};
+    }
     const server = await startHttp(
       { host: "127.0.0.1", port: 0, loginTimeout: 250, bodyTimeout: ${bodyTimeout}, clientAuth },
-      [["RetireResource", retire], ["GetWatchAccess", (_, input) => input]],
+      [["RetireResource", retire], ["GetRunActivity", read], ["GetWorkTiming", read]],
     );
     process.send("http://127.0.0.1:" + server.address().port);
   `,
@@ -73,16 +77,27 @@ async function expectProblem(response: Response, status: number, code: string, r
   return body;
 }
 
-test("the watch read cannot be cached and accepts just one viewer", { timeout: PROGRAM_LIMIT_MS }, async (t) => {
+test("activity and timing forbid caching successes and problems", { timeout: PROGRAM_LIMIT_MS }, async (t) => {
   const { base } = await open(t);
-  const filters = { runId: "run-1", viewerId: "12345678-1234-4321-8123-123456789abc", state: "opening" };
-  const url = `${base}/v1/projects/project-1/watch-access?${new URLSearchParams(filters)}`;
   const headers = { authorization: "Bearer synthetic-alice" };
-  const read = await fetch(url, { headers });
-  assert.equal(read.status, 200);
-  assert.equal(read.headers.get("cache-control"), "no-store");
-  assert.deepEqual(await read.json(), filters);
-  await expectProblem(await fetch(`${url}&viewerId=${filters.viewerId}`, { headers }), 400, "invalid_request");
+  for (const [resource, read] of [
+    ["runs", "activity"],
+    ["work", "timing"],
+  ]) {
+    const url = (id: string, version = "v1") => `${base}/${version}/projects/project-1/${resource}/${id}/${read}`;
+    for (const [status, response] of [
+      [200, await fetch(url("found"), { headers })],
+      [400, await fetch(`${url("found")}?extra=1`, { headers })],
+      [404, await fetch(url("missing"), { headers })],
+      [503, await fetch(url("down"), { headers })],
+      [401, await fetch(url("found"))],
+      [410, await fetch(url("found", "v0"), { headers })],
+    ] as const) {
+      assert.equal(response.status, status);
+      assert.equal(response.headers.get("cache-control"), "no-store", `${read} ${status}`);
+      await response.body?.cancel();
+    }
+  }
 });
 
 test("login precedes version, and version precedes target and input", { timeout: PROGRAM_LIMIT_MS }, async (t) => {
