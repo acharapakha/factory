@@ -1,4 +1,4 @@
-# Each mutation names the payload inside Command or MachineCommand.
+# Commands name the payload inside Command or MachineCommand. Plain JSON writes name the body.
 # resultSchemaId, when present, names the result referenced by an applied receipt.
 # A pending row reserves its route until its public shape is authored.
 operations:
@@ -1510,6 +1510,41 @@ operations:
     status: 202
     inputSchemaId: urn:factory:projects:CreateProjectRequest:1
     outputSchemaId: urn:factory:commands:MachineCommandReceipt:1
+
+  - operationId: RequestProject
+    draft: true
+    plainJson: true
+    method: POST
+    path: /v1/instance/project-requests
+    actors: [human_owner, chat]
+    scope: instance
+    idempotency: C
+    problems:
+      [
+        unauthenticated,
+        invalid_request,
+        access_denied,
+        unsupported_version,
+        client_too_old,
+        POLICY_STORE_UNAVAILABLE,
+        IDEMPOTENCY_CONFLICT,
+        quarantined,
+      ]
+    status: 202
+    inputSchemaId: urn:factory:projects:RequestProjectInput:1
+    outputSchemaId: urn:factory:projects:RequestProjectResult:1
+
+  - operationId: ListInstanceProjects
+    draft: true
+    method: GET
+    path: /v1/instance/projects
+    actors: [human_owner, chat]
+    scope: instance
+    idempotency: R
+    problems:
+      [unauthenticated, invalid_request, access_denied, unsupported_version, client_too_old, POLICY_STORE_UNAVAILABLE]
+    status: 200
+    outputSchemaId: urn:factory:projects:InstanceProjects:1
 
   - operationId: IssueInstanceSettingsChallenge
     draft: true

@@ -195,13 +195,24 @@ const ROWS: readonly Row[] = [
   ["a shown value, and an end that can't be recorded", [...turn(["exposed"]), refusedEnd], SHOWN],
   ["a shown value, and a refused fence", [...turn(["exposed"]), refusedFence], SHOWN],
 
+  // The host saw no turn and the run proved its fence. Only the review can be skipped.
+  ["session.provision.v1 failing", [fails("session.provision.v1")], WITHOUT],
+  [
+    "the writer's session.provision.v1 failing",
+    [
+      standIn("session.provision.v1", () => async () => {
+        throw ApplicationFailure.nonRetryable("refused", "invalid_request");
+      }),
+    ],
+    "task_failed_after_retries",
+  ],
+
   // A call that the run needs fails for good. What it did before is not known then, so its end shows nothing.
   ...(
     [
       "scheduling.chooseProfile.v1",
       "scheduling.admit.v1",
       "session.recordAssembly.v1",
-      "session.provision.v1",
       "session.bindRunToken.v1",
       "session.recordTransition.v1",
       "session.reserveTurn.v1",
@@ -216,14 +227,21 @@ const ROWS: readonly Row[] = [
 ];
 /** The run has to wait for its own limits here. */
 const ENDLESS: readonly Row[] = [
-  // Clearing up proves nothing, so its failure stops nothing, and it has a limit on every way out.
+  // Every step has a limit. Only the host must confirm that its session is gone.
   ...(
     ["scheduling.release.v1", "session.teardown.v1", "messaging.scanMailbox.v1", "context.recordSummary.v1"] as const
-  ).flatMap((name): Row[] => [
-    [`${name} failing at the end`, [fails(name, "for good", atEnd)], IN_TIME],
-    [`${name} without an end`, [fails(name, "for ever", atEnd)], IN_TIME],
-    [`${name} without an end after a cancel`, [...turn(["lost"]), fails(name, "for ever", atEnd)], WITHOUT],
-  ]),
+  ).flatMap((name): Row[] => {
+    const end = name === "session.teardown.v1" ? UNPROVEN : IN_TIME;
+    return [
+      [`${name} failing at the end`, [fails(name, "for good", atEnd)], end],
+      [`${name} without an end`, [fails(name, "for ever", atEnd)], end],
+      [
+        `${name} without an end after a cancel`,
+        [...turn(["lost"]), fails(name, "for ever", atEnd)],
+        end === UNPROVEN ? end : WITHOUT,
+      ],
+    ];
+  }),
   [
     "a call that fails, and a release without an end",
     [fails("messaging.present.v1"), fails("scheduling.release.v1", "for ever", atEnd)],

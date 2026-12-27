@@ -13,6 +13,8 @@ enum:
   - GetMachineCommand
   - GetVersions
   - IssueInstanceSettingsChallenge
+  - ListInstanceProjects
+  - RequestProject
   - UpdateMachineSettings
   - UpdateUserSettings
   - VerifyInstanceSettingsChallenge

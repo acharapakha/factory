@@ -1,7 +1,7 @@
 // The start after an outage: the real launcher in a disposable checkout, with small programs in place of the real ones.
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import {
   chmodSync,
@@ -21,10 +21,11 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { type TestContext, test } from "node:test";
+import { after, type TestContext, test } from "node:test";
 import { setTimeout as pause } from "node:timers/promises";
 import { detection } from "../../../apps/api/src/bindings/incident-case.ts";
 import { parseHostSettings, parseRunnerConfig } from "../../../apps/runner/src/bindings/runner.ts";
+import { installBoard } from "../board.ts";
 import { places, writePrivate } from "../factory.ts";
 
 const repository = realpathSync(join(import.meta.dirname, "../../.."));
@@ -37,6 +38,10 @@ const config = execFileSync("docker", ["compose", "-f", "deploy/local/compose.ya
   cwd: repository,
   encoding: "utf8",
 });
+
+// Each test starts Node many times with the same modules. Without a cache they are compiled anew each time.
+const compiled = mkdtempSync(join(tmpdir(), "factory-recovery-compiled-"));
+after(() => rmSync(compiled, { recursive: true, force: true }));
 
 // A disposable checkout runs the real launcher and supervisor. Only the programs they call are stand-ins.
 function recoveryHome(t: TestContext) {
@@ -53,6 +58,7 @@ function recoveryHome(t: TestContext) {
   const putJson = (name: string, value: unknown) => put(name, JSON.stringify(value));
   for (const name of [
     "factory.ts",
+    "board.ts",
     "recovery.ts",
     "supervisor.ts",
     "maintenance.ts",
@@ -207,13 +213,15 @@ case "$*" in
   "volume inspect "*) cat volumes ;;
   "inspect --format "*) if test -f volume; then cat volume; else echo '${compose.volumes["postgres-data"].name}'; fi ;;
   "inspect "*) if test -s inspecting; then cat inspection; else cat containers; fi ;;
-  "run "*) echo '"runs":'; exec sleep 60 ;;
+  "run "*) grep -l stale "$HOME"/.factory/proxy/*.json >> calls
+    echo '{"settings":"applied","runs":0,"closed":0,"ready":true}'; exec sleep 60 ;;
 esac
 `,
   );
   const env = {
     PATH: `${root}/bin:/bin:/usr/bin`,
     HOME: user,
+    NODE_COMPILE_CACHE: compiled,
     FACTORY_SANDBOX_IMAGE: IMAGE,
     FACTORY_LINEAR_PLUGIN: "/plugin",
     FACTORY_PORT: "29560",
@@ -501,7 +509,7 @@ test("resume and the local report verify the running services before trusting th
   const { text, calls } = await start("resume");
   assert.doesNotMatch(calls, /compose (up|stop)/);
   assert.equal(calls.match(/^inspect /gm)?.length, 1);
-  assert.match(text, /Runner ready here.*Starting worker.*The factory runs\./s);
+  assert.match(text, /Runner ready here.*Starting worker.*The factory runs for reads and recovery/s);
   const temporal = containers.find((c) => c.Id === "temporal");
   assert.ok(temporal);
   const drift = (change: object) =>
@@ -1412,6 +1420,53 @@ test("incompatible approval switches stop the start before setup", (t) => {
   }
 });
 
+// The checkout still has a board of its own. Only an absent installation may fall back to it.
+test("a missing board leaves the API and workers running without a board login or address", async (t) => {
+  const { root, start, run } = recoveryHome(t);
+  renameSync(join(root, "apps/web"), join(root, "away"));
+  const { text, calls } = await start("up");
+  assert.match(text, /Starting API.*Starting worker.*Starting runner/s);
+  assert.match(text, /No board is installed.*pnpm factory:board install/);
+  assert.doesNotMatch(text, /Starting board|Board: http/);
+  assert.equal(calls.match(/login create/g)?.length, 1);
+  assert.match(run("board").stderr, /No board is installed/);
+});
+
+test("an incompatible board is skipped even when the checkout has a board", async (t) => {
+  const { root, env, start, put, putJson, run } = recoveryHome(t);
+  Object.assign(env, { FACTORY_BOARD_APP: join(root, "built") });
+  put("built/main.js", 'console.log("unexpected board")');
+  const manifest = { client: "web", version: "2.0.0", program: "main.js", start: 1, contract: "1.99.0" };
+  putJson("built/factory-client.json", manifest);
+  const { text, calls } = await start("up");
+  assert.match(text, /Board 2\.0\.0 .*contract 1\.99\.0.*contract 1\.\d+\.\d+.*pnpm factory:board install/);
+  assert.doesNotMatch(text, /Starting board|Board: http/);
+  assert.equal(calls.match(/login create/g)?.length, 1);
+  putJson("built/factory-client.json", { ...manifest, contract: "1.0.0", start: 2 });
+  assert.match(run("board").stderr, /start 2.*start 1/);
+  put("built/factory-client.json", "{");
+  assert.match(run("board").stderr, /cannot check the board/);
+});
+
+test("the installed board gets the settings, prints codes and takes precedence over the checkout", async (t) => {
+  const { at, run, start, env } = recoveryHome(t);
+  const app = join(repository, "scripts/stand-in-board");
+  const release = execFileSync("tar", ["--format=ustar", "-czf", "-", "-C", app, "main.js", "factory-client.json"]);
+  const digest = `sha256:${createHash("sha256").update(release).digest("hex")}`;
+  const asset = { name: "factory-web-1.0.0.tgz", digest };
+  t.mock.method(globalThis, "fetch", async (url: string) =>
+    url.endsWith("/latest") ? Response.json({ tag_name: "v1.0.0", assets: [asset] }) : new Response(release),
+  );
+  await installBoard(at.home);
+  const { text } = await start("up");
+  assert.match(text, /Board ready: http:\/\/factory.localhost:29563/);
+  assert.match(run("board").stdout, /Stand-in code for port 29563/);
+  writeFileSync(join(at.home, "clients/web/1.0.0/main.js"), 'console.log("unexpected board")');
+  assert.match(run("board").stderr, /cannot check the installed board/);
+  Object.assign(env, { FACTORY_BOARD_APP: app });
+  assert.match(run("board").stdout, /Stand-in code for port 29563/);
+});
+
 test("a single project keeps its runner settings and messages with a fresh boot on resume", async (t) => {
   const { start, put, read } = recoveryHome(t);
   put("apps/runner/src/main.ts", capture('"runner"', `Runner ready for ${PROJECT} on host local-29560`));
@@ -1430,11 +1485,19 @@ test("a single project keeps its runner settings and messages with a fresh boot 
   );
   const message =
     "The factory runs. API: http://127.0.0.1:29560. Stop it with Ctrl-C.\nBoard: http://factory.localhost:29563. A new browser needs a code. Get one with: pnpm factory:board\n";
-  assert.ok(text.includes(message), text);
+  const waiting = `New tickets for ${PROJECT} are closed until the API confirms program checks. `;
+  assert.ok(text.includes(message.replace("API:", `${waiting}API:`)), text);
   assert.equal(read("runner").FACTORY_ALLOWED_HOSTS, "legacy.example.org");
   assert.equal(read("runner").FACTORY_PROJECT_HOSTS, undefined);
   const first = read("admission");
   assert.deepEqual(first.ready, [PROJECT]);
+  put(
+    "apps/runner/src/main.ts",
+    `
+    console.log("Runner ready for ${PROJECT} on host local-29560");
+    console.log("API confirmed program checks for ${PROJECT}: 1 passed.");
+    setInterval(() => {}, 1000);`,
+  );
   put("mounted", "");
   const resumed = await start("resume");
   assert.ok(
@@ -1450,7 +1513,7 @@ test("a single project keeps its runner settings and messages with a fresh boot 
 });
 
 // Each runner has its own proxy settings file, including after a restart without setup.
-test("two named projects admit tickets together and resume without inheriting legacy hosts", async (t) => {
+test("two named projects serve open work together and resume without inheriting legacy hosts", async (t) => {
   const { at, start, put, projectFile, putJson, read, snapshot } = recoveryHome(t);
   rmSync(join(at.home, "project.yaml"));
   projectFile(2);
@@ -1463,25 +1526,42 @@ test("two named projects admit tickets together and resume without inheriting le
   put(
     "apps/runner/src/main.ts",
     `
-    import { writeFileSync } from "node:fs";
+    import { readFileSync, writeFileSync } from "node:fs";
     const id = process.env.FACTORY_PROJECTS;
     writeFileSync("runner-" + id, JSON.stringify(process.env));
     console.log("Runner ready for " + id + " on host local-29560");
+    if (id === "${id(2)}") {
+      const check = setInterval(() => {
+        const { ready } = JSON.parse(readFileSync(${JSON.stringify(join(at.home, "readiness.json"))}, "utf8"));
+        if (!ready.includes(id)) return;
+        clearInterval(check);
+        console.error("API confirmed program checks for " + id + ": 1 passed.");
+      }, 10);
+    }
     setInterval(() => {}, 1000);`,
   );
+  // The old first project is gone and the former second now uses settings.json.
+  mkdirSync(at.proxy, { recursive: true });
+  for (const name of ["settings", id(2), id(4)]) writeFileSync(join(at.proxy, `${name}.json`), "stale");
   for (const verb of ["up", "resume"]) {
     if (verb === "resume") put("mounted", "");
     const { calls, text } = await start(verb);
     assert.equal(calls.includes("project setup"), verb === "up");
     assert.equal(read("api").env.FACTORY_PROJECTS, projects.join(","));
+    assert.ok(calls.includes("FACTORY_PROXY_SETTINGS=/settings"));
+    assert.deepEqual(
+      calls.split("\n").filter((line) => line.startsWith(at.proxy)),
+      [],
+    );
     for (const [i, project] of projects.entries()) {
       const runner = read(`runner-${project}`);
       const file = i ? `${project}.json` : "settings.json";
       assert.deepEqual(parseHostSettings(runner).proxy?.hosts, []);
       assert.equal(runner.FACTORY_PROXY_SETTINGS, join(at.proxy, file));
-      assert.ok(calls.includes(`/settings/${file}`));
+      assert.ok(!calls.includes(`/settings/${file}`));
     }
     assert.deepEqual(read("admission").ready, projects, text);
+    assert.ok(text.includes(`New tickets for ${id(3)} are closed until the API confirms program checks.`), text);
   }
 });
 
