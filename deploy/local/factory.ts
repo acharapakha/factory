@@ -1147,6 +1147,17 @@ async function problems(at: Places, env: NodeJS.ProcessEnv, docker: boolean, mod
   return found.concat(await previousStart(at, env, mode, docker));
 }
 
+function commandLeft(old: readonly Started[]) {
+  const command = old.find(({ group }) => group);
+  return (
+    command &&
+    `The command of an earlier ${command.name} still runs (process ${command.pid}). ` +
+      `Wait until it has ended${command.since ? `, or stop it with: kill -- -${command.pid}` : `. See what is left of it with: pgrep -lg ${command.pid}`}`
+  );
+}
+/** Names the command of a killed backup or update, if it still runs. */
+export const runningCommand = async (at: Places) => commandLeft(await leftOver(at));
+
 export async function previousStart(at: Places, env: NodeJS.ProcessEnv, mode: StartMode | "stopped", docker = true) {
   const found: string[] = [];
   const own = addresses(env);
@@ -1154,12 +1165,8 @@ export async function previousStart(at: Places, env: NodeJS.ProcessEnv, mode: St
   if (mode === "update") return found;
   const strict = mode === "resume" || mode === "stopped";
   const old = await leftOver(at, strict ? found : undefined);
-  const [command] = old.filter(({ group }) => group);
-  if (command)
-    found.push(
-      `The command of an earlier ${command.name} still runs (process ${command.pid}). ` +
-        `Wait until it has ended${command.since ? `, or stop it with: kill -- -${command.pid}` : `. See what is left of it with: pgrep -lg ${command.pid}`}`,
-    );
+  const command = commandLeft(old);
+  if (command) found.push(command);
   else if (old.length > 0) {
     // The first of them stops the others in order, if it still runs.
     const first = old.filter(({ name }) => name === SELF);

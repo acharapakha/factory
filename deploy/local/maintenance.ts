@@ -24,6 +24,7 @@ import {
   Refused,
   readBuild,
   readStack,
+  runningCommand,
   stackState,
   writePrivate,
 } from "./factory.ts";
@@ -85,7 +86,10 @@ export function readAdditionHold(file: string) {
 export async function checkLauncher(at: Places, launcher: Launcher) {
   if (!isDeepStrictEqual(launcher, recordedLauncher(at))) throw new Refused("The running launcher changed.");
   if (!(await liveLauncher(launcher)))
-    throw new Refused("Cannot identify the running launcher. Start or stop the factory cleanly before maintenance.");
+    throw new Refused(
+      (await runningCommand(at)) ??
+        "Cannot identify the running launcher. Start or stop the factory cleanly before maintenance.",
+    );
 }
 
 export async function waitForAdditions(at: Places, kind: ProjectRequestHold["kind"], until: number) {

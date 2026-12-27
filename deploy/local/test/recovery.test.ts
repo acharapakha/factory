@@ -655,7 +655,12 @@ for (const [program, action, kind] of [
       });
       assert.match(settings.stderr, /being started, updated or backed up/);
     };
+    // Also beside a launcher that crashed before.
+    const record = readFileSync(at.running, "utf8");
+    const crashed = { name: "factory:up", pid: copy, since: "yesterday" };
+    writePrivate(at.running, JSON.stringify([crashed, ...JSON.parse(record)]));
     refused(`, or stop it with: kill -- -${copy}`);
+    writePrivate(at.running, record);
     // The helper can still write after the program that leads the group has ended. Its start time isn't on record.
     process.kill(copy, "SIGKILL");
     left.delete(copy);
@@ -669,10 +674,10 @@ for (const [program, action, kind] of [
     assert.equal(readFileSync(at.running, "utf8"), "[]");
     if (kind === "update") {
       // Such a launcher must not be forgotten, or a pending resume would take its stop for a clean one.
-      const crashed = JSON.stringify([{ name: "factory:up", pid: copy, since: "yesterday" }]);
-      writePrivate(at.running, crashed);
+      const before = JSON.stringify([crashed]);
+      writePrivate(at.running, before);
       assert.equal(local(program, action, "true").status, 0);
-      assert.equal(readFileSync(at.running, "utf8"), crashed);
+      assert.equal(readFileSync(at.running, "utf8"), before);
     }
     await start("up");
   });
