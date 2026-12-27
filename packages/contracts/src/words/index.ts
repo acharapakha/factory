@@ -3,7 +3,7 @@ export { FAILURES, failureText, looks, type State } from "./board.ts";
 export { CRITICAL, FILES, fileCountPoint, filesNamed, HARMLESS, warningsIn } from "./card-lines.ts";
 export { type ChangeText, changeText, quoted } from "./change-text.ts";
 export { commandLine, missingWorkflowCommand, PROGRAM } from "./program.ts";
-export { FAMILIES, REASONS, reasonText } from "./reason-text.ts";
+export { acceptMissingReason, FAMILIES, REASONS, reasonText } from "./reason-text.ts";
 export {
   agentTask,
   isMerged,

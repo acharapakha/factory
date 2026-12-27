@@ -20,4 +20,5 @@ export const FAILURES: Readonly<Record<string, string>> = {
   malformed_payload: "Its answer contradicted itself or had an unknown form, so nothing of it was used.",
   unsupported: "The factory can't list the tickets of this tracker.",
 };
-export const failureText = (reason: string) => FAILURES[reason] ?? `Reason: ${reason}.`;
+export const failureText = (reason: string) =>
+  (Object.hasOwn(FAILURES, reason) ? FAILURES[reason] : undefined) ?? `Reason: ${reason}.`;
