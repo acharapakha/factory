@@ -34,12 +34,12 @@ export const authorities = Object.freeze({
   setup: authority(grants, "g.grant_kind", [grantKind.owner], [lifecycle.provisioning, lifecycle.active]),
 });
 
-/** The projects that `grant` opens for a principal, without the reserved one. */
-export const openProjects = declare<[principal: string], string>(
+/** The projects that `grant` opens for a principal, or only those it owns, without the reserved one. */
+export const openProjects = declare<[principal: string, owned: boolean], string>(
   "private",
   `select distinct p.id from public.principals a join ${grants}=a.id join public.projects p on p.id=g.target_project_id
    where a.id=decode($1,'hex') and a.state=${live} and g.state=${live} and p.kind<>${projectKind.instance}
-     and g.grant_kind in (${[grantKind.owner, grantKind.member].join()})
+     and (g.grant_kind=${grantKind.owner} or (g.grant_kind=${grantKind.member} and not $2::boolean))
      and p.lifecycle in (${[...writable, lifecycle.archived].join()}) order by p.id`,
   ({ id }) => {
     if (typeof id !== "string") throw new Error("Invalid project");

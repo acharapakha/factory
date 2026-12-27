@@ -48,7 +48,7 @@ export interface ShipResolver {
     read: Reads,
     firstFailedHead: string | undefined,
   ): Promise<
-    Omit<ShipSnapshot, "source" | "operation" | "steps" | "summary" | "critical" | "ownerInput"> & {
+    Omit<ShipSnapshot, "source" | "operation" | "steps" | "summary" | "critical" | "ownerInput" | "reviewer"> & {
       critical: Omit<NonNullable<ShipSnapshot["critical"]>, "ticketNamed" | "takenBack" | "sentBack"> | null;
     }
   >;
@@ -222,6 +222,14 @@ export function shipStore(context: ProjectContext, resolver: ShipResolver): Ship
           const { itemId } = input.scope;
           const found = await shipped(read, input.operationKey);
           if (!found || !itemId) return null;
+          const item = await read.item(itemId);
+          if (!item || item.route.at(-1)?.traversalId !== input.scope.traversalId) return null;
+          const previous = item.route.at(-2);
+          const reviewer =
+            previous?.stageId === "review"
+              ? { traversalId: previous.traversalId, run: await read.review(itemId) }
+              : null;
+          if (!reviewer && item.workType === "ticket_with_review") return null;
           const { effect, source } = found;
           const { proposal, state, bindingDigest, steps } = effect;
           const { mergeDenied, ticketNamed } = shipment("gate.assess.v1", effect.body);
@@ -239,6 +247,7 @@ export function shipStore(context: ProjectContext, resolver: ShipResolver): Ship
             source,
             operation: { proposal, state, bindingDigest, mergeDenied },
             steps,
+            reviewer,
             ownerInput: await read.ownerInput(itemId),
             summary: await read.changeSummary(itemId, source.headRevision),
           };

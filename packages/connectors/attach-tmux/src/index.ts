@@ -362,6 +362,7 @@ async function launch(root: string) {
 }
 
 interface Session<T> {
+  stopping?: Promise<void>;
   target: T;
   storage: Storage;
   write: (line: string) => void;
@@ -380,7 +381,7 @@ export function tmuxAttachView<T, G>({
 }): AttachView<T, G> {
   if (!isAbsolute(root)) throw new TypeError("connector-attach-tmux: root must be an absolute path");
   const views = new Map<ViewHandle, Session<T>>();
-  const stopping = new WeakMap<ViewHandle, Promise<void>>();
+  const closing = new WeakMap<ViewHandle, Session<T>>();
   const clients = new Map<Viewer, (reason: ViewerEnd) => void>();
 
   async function check(grant: G, target: T) {
@@ -582,14 +583,23 @@ export function tmuxAttachView<T, G>({
         await viewer.ended;
       }
     },
-    async stop(handle) {
-      const session = views.get(handle);
-      if (!session) return stopping.get(handle);
+    stop(handle) {
+      const session = views.get(handle) ?? closing.get(handle);
+      if (!session) return Promise.resolve();
+      if (session.stopping) return session.stopping;
       views.delete(handle);
+      closing.set(handle, session);
       for (const viewer of session.watchers) clients.get(viewer)?.("stopped");
-      const done = Promise.all([...session.watchers].map((viewer) => viewer.ended)).then(session.shutdown);
-      stopping.set(handle, done);
-      return done;
+      session.stopping = Promise.all([...session.watchers].map((viewer) => viewer.ended))
+        .then(session.shutdown)
+        .then(() => {
+          closing.delete(handle);
+        })
+        .catch((error: unknown) => {
+          delete session.stopping;
+          throw error;
+        });
+      return session.stopping;
     },
   };
 }

@@ -12,6 +12,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -24,13 +25,19 @@ import {
   type CommandReceipt,
   type ProjectId,
   type SettingsValues,
+  validateContract,
   validateItemId,
   validateLaunchContent,
   validateProjectId,
   validateSessionAssembly,
 } from "@acharapakha/factory-contracts";
 import { digest, digestBytes } from "@acharapakha/factory-contracts/digest";
-import { machineDefaults, SERVED_TOOLS, serviceIdentities } from "@acharapakha/factory-features/projects/api";
+import {
+  machineDefaults,
+  parseProjectFileWithLaunch,
+  SERVED_TOOLS,
+  serviceIdentities,
+} from "@acharapakha/factory-features/projects/api";
 import { promotionActivities } from "@acharapakha/factory-features/promotion/activities";
 import { schedulingActivities } from "@acharapakha/factory-features/scheduling/activities";
 import { type AssemblyHost, recordAssembly } from "@acharapakha/factory-features/session/activities";
@@ -69,6 +76,17 @@ writeFileSync(program, "#!/bin/sh\necho '2.0.0 (Claude Code)'\n", { mode: 0o755 
 const accountFile = join(root, "account");
 writeFileSync(accountFile, "claude: first@example.invalid\ncodex: owner@example.invalid\n", { mode: 0o600 });
 
+function rejectClose(driver: "Client" | "Pool") {
+  return `
+    import { ${driver} as Driver } from "pg";
+    const end = Driver.prototype.end;
+    Driver.prototype.end = function (...args) {
+      const closing = end.apply(this, args);
+      return closing?.then(() => { throw new Error("close failed"); });
+    };
+  `;
+}
+
 /** The real command with a stand-in for GitHub, and for Temporal unless it runs. One of them can fail or wait. */
 const command = `
   import { execFileSync } from "node:child_process";
@@ -87,6 +105,22 @@ const command = `
   };
   const broken = async () => { throw new Error("driver said gho_synthetic_canary"); };
   const outside = {
+    async repository(repository) {
+      if (repository !== "octo/docs") return broken();
+      return {ok:true, hostname:"github.com", account:"author", repo:{owner:"octo", name:"docs"}, baseBranch:"trunk"};
+    },
+    async team(query) {
+      if (query === "Other") return {ok:false, code:"team_not_found", matches:[{key:"DOC", name:"Docs"}]};
+      if (query === "Many") {
+        const matches = Array.from({length:250}, (_, i) => ({key:"DOC" + i, name:"\u{1f98a}".repeat(100)}));
+        return {ok:false, code:"team_ambiguous", matches};
+      }
+      if (query === "Same") {
+        return {ok:false, code:"team_ambiguous", matches:[{key:"DOC", name:"Docs"}, {key:"DOC", name:"Other"}]};
+      }
+      if (query !== "Docs") return broken();
+      return {ok:true, organization:{id:"org", slug:"example"}, team:{id:"new-team", key:"DOC", name:"Docs"}};
+    },
     async copy({ repo }, branch, path) {
       if (fail === "copy") return broken();
       if (wait === "copy") await pause();
@@ -128,7 +162,7 @@ const command = `
   }`;
 interface Conditions {
   terminal?: boolean;
-  fail?: "copy" | "namespace";
+  fail?: "copy" | "namespace" | "close";
   /** What the target branch lacks on GitHub, or a read that fails. */
   rule?: string;
   wait?: "copy" | "namespace";
@@ -140,7 +174,8 @@ interface Conditions {
 }
 function start(args: string[], { env, ...conditions }: Conditions = {}) {
   const input = JSON.stringify({ args, live: process.env.TEMPORAL_ADDRESS !== undefined, ...conditions });
-  const child = spawn(process.execPath, ["--input-type=module", "--eval", command, input], {
+  const script = conditions.fail === "close" ? rejectClose("Pool") + command : command;
+  const child = spawn(process.execPath, ["--input-type=module", "--eval", script, input], {
     cwd: new URL("../", import.meta.url),
     env: { ...environment(), ...env },
   });
@@ -297,16 +332,9 @@ test("project commands distinguish idle, open work and an incomplete check", asy
   rmSync(file);
   // A driver can reject at shutdown even though the command already has its answer.
   const read = (verb: string, expected: number, failClose?: "Client" | "Pool") => {
-    const inject = `
-      import { ${failClose} as Driver } from "pg";
-      const end = Driver.prototype.end;
-      Driver.prototype.end = function (...args) {
-        const closing = end.apply(this, args);
-        return closing?.then(() => { throw new Error("close failed"); });
-      };
-      await import("./src/main.ts");
-    `;
-    const args = failClose ? ["--input-type=module", "--eval", inject, "main"] : ["src/main.ts"];
+    const args = failClose
+      ? ["--input-type=module", "--eval", `${rejectClose(failClose)}await import("./src/main.ts");`, "main"]
+      : ["src/main.ts"];
     const { status, stdout, stderr } = spawnSync(process.execPath, [...args, "project", verb], {
       cwd: new URL("../", import.meta.url),
       env: environment(),
@@ -461,7 +489,7 @@ test("runner answers follow publication and still require the gateway grant", as
       return true;
     });
     const host = id => liveAnswers({ projectId: id, key: "k".repeat(43), url: server.url });
-    const ask = id => host(id).checked({ projectId: id, passed: [] });
+    const ask = id => host(id).checked({ projectId: id, runnerStart: 1, sequence: 1, passed: [] });
     try {
       await assert.rejects(ask(projectId));
       publish([projectId]);
@@ -486,7 +514,7 @@ test("runner answers follow publication and still require the gateway grant", as
       const refused = await fetch(server.url + "/host/v1/projects/" + unknown + "/checked", {
         method: "POST",
         headers: { authorization: "Bearer " + "k".repeat(43) },
-        body: JSON.stringify({ projectId: unknown, passed: [] }),
+        body: JSON.stringify({ projectId: unknown, runnerStart: 1, sequence: 1, passed: [] }),
       });
       assert.equal(refused.status, 409);
       assert.deepEqual(await refused.json(), { code: "scope_mismatch" });
@@ -523,6 +551,11 @@ test("a failed step is named, keeps the project closed and can be repeated", asy
     assert.match(text, new RegExp(`failed at step ${step}.*isn't open yet`));
     if (step === "runtime_release") assert.match(text, /profile main.*claude --version/i);
     assert.equal(await lifecycle(projectId), 5);
+    const inventory = await start(["inventory"]).ended;
+    assert.ok(inventory.ok, inventory.output);
+    assert.partialDeepStrictEqual(JSON.parse(inventory.output).projects, [
+      { projectId, lifecycle: "provisioning_failed", step },
+    ]);
     const { db, scope } = await open("worker", projectId);
     assert.equal(scope.ok, false);
     await db.close();
@@ -1289,8 +1322,9 @@ test("a run of the small ticket type is admitted, gets its profile and is assemb
   assert.doesNotMatch(updated, /The model/);
 });
 
-// A ticket's stored start must name both programs. No failed check can be covered by another profile's pass.
+// Each fixed profile needs its own pass. A chain can start with just the fallback checked.
 for (const [writer, reviewer, type] of [
+  ["chain", "main-review", "ticket_with_review"],
   ["main", "second", "ticket_with_review"],
   ["second", "main-review", "ticket_with_review"],
   ["second", "main", "ticket_without_validation"],
@@ -1300,12 +1334,14 @@ for (const [writer, reviewer, type] of [
     const { projectId, file, write, run, refused } = project("choice");
     const explicit = writer !== reviewer;
     const bindings = {
-      lead: { chain: [writer] },
-      ...(type === "ticket_with_review" && { validator: { chain: [reviewer] } }),
+      lead: { chain: writer === "chain" ? ["main", "second"] : [writer] },
+      ...(type === "ticket_with_review" && {
+        validator: { chain: [reviewer], ...(writer === "chain" && { distinct_provider_from: "lead" }) },
+      }),
     };
     write(explicit ? `"project.bindings.{role}": ${JSON.stringify(bindings)}` : undefined, type);
     withTracker(file, "linear:agent:0b1c:example");
-    const modelClass = writer === "second" ? "coding" : "review";
+    const modelClass = writer !== "main" ? "coding" : "review";
     appendFileSync(
       file,
       `profiles:
@@ -1321,6 +1357,9 @@ for (const [writer, reviewer, type] of [
     assert.ok(release);
     const setup = await readProjectSetup(scope.value);
     assert.equal(setup?.snapshot?.values["machine.providers.codex"].adapter, explicit ? "codex" : "disabled");
+    // The explanation needs the same machine defaults as the setup, also when only a fallback uses Codex.
+    const { contributors } = await setting(projectId, "explain", "machine.providers.codex");
+    assert.equal(contributors[0].value.adapter, explicit ? "codex" : "disabled");
     const checks = release.manifest.profiles.map(({ profileId, provider, adapter, cli }) => [
       profileId,
       digest([profileId, provider, adapter.version, adapter.digest, cli.version, cli.digest]),
@@ -1337,6 +1376,7 @@ for (const [writer, reviewer, type] of [
       import { itemSource } from "./tests/fixtures/items-service.ts";
       const { projectId, caller, checks, explicit, writer, reviewer } = JSON.parse(process.argv[1]);
       const { reader } = await itemSource(projectId);
+      let now = 0;
       const readiness = projectReadiness(process.env);
       const items = await openItems(process.env, ({ connectorInstanceId, allowedTeamIds: [teamId] }) => ({
         async getIssue(ref) {
@@ -1344,22 +1384,46 @@ for (const [writer, reviewer, type] of [
           const { state, authorship } = value;
           return { ok: true, value: { ...value, teamId, state: { ...state, teamId }, authorship: { ...authorship, connectorInstanceId } } };
         }
-      }), { approvalCode: true }, readiness);
+      }), { approvalCode: true }, readiness, () => now);
       const server = await startRunnerAnswers(process.env, readiness, items.checked);
       const live = liveAnswers({ projectId, key: "k".repeat(43), url: server.url });
       const [, submit] = items.bindings.find(([name]) => name === "SubmitIntake");
-      const start = (commandId) => submit(caller, { commandId, schemaId: "urn:factory:intake:SubmitIntake:1",
-        payload: { ticketRef: "EX-6", workType: "ticket_with_review" } }, { projectId });
+      const start = (commandId, workType = "ticket_with_review") => submit(caller, { commandId, schemaId: "urn:factory:intake:SubmitIntake:1",
+        payload: { ticketRef: "EX-6", workType } }, { projectId });
       try {
+        const report = (runnerStart, sequence, passed) => live.checked({ projectId, runnerStart, sequence, passed });
+        const first = writer === "chain" ? "main" : writer;
+        // Only the fallback writer passed its check.
+        const all = checks.filter(([id]) => writer !== "chain" || id !== "main").map(([, check]) => check);
+        const blocked = async (commandId, profile) =>
+          assert.equal((await start(commandId)).decline?.recovery.recoveryRef, "profile_not_checked:" + profile);
+        await blocked("before", first);
         if (explicit) {
-          assert.equal((await start("before")).decline.recovery.recoveryRef, "profile_not_checked:" + writer);
-          const others = checks.filter(([id]) => id !== reviewer).map(([, check]) => check);
-          await live.checked({ projectId, passed: others });
-          assert.equal((await start("partial")).decline.recovery.recoveryRef, "profile_not_checked:" + reviewer);
-          await live.checked({ projectId, passed: checks.map(([, check]) => check) });
+          // Research has no binding of its own. It waits for the check of the project's profile.
+          assert.equal((await start("research", "research")).decline?.recovery.recoveryRef, "profile_not_checked:main");
+          await report(1, 1, checks.filter(([id]) => id !== reviewer).map(([, check]) => check));
+          await blocked("partial", reviewer);
+          if (writer === "chain") {
+            // Both roles have a checked profile, but both would use Claude.
+            await report(1, 2, checks.filter(([id]) => id !== "second").map(([, check]) => check));
+            await blocked("same", "second");
+          }
+        }
+        await report(1, 4, []);
+        await report(1, 3, all);
+        await blocked("withdrawn", first);
+        await report(2, 1, []);
+        await report(1, 5, all);
+        await blocked("restarted", first);
+        await report(2, 2, all);
+        if (!explicit) {
+          now = 150_000;
+          await report(2, 2, all);
+          await blocked("expired", first);
+          await report(2, 3, all);
         }
         assert.equal((await start("ready")).disposition, "applied");
-        await live.checked({ projectId, passed: [] });
+        await report(2, 4, []);
         assert.equal((await start("repeat")).resultingRef.kind, "running_item");
       } finally {
         await server.close();
@@ -1375,6 +1439,7 @@ for (const [writer, reviewer, type] of [
     await operator.query(`set local app.project_id='${projectId}'`);
     const starts = await operator.query(
       `select plan #> '{implement,tasks,0,profileId}' as writer, plan #> '{implement,tasks,0,provider}' as writing,
+              plan #> '{implement,tasks,0,role}' as role,
               plan #> '{review,tasks,0,profileId}' as reviewer, plan #> '{review,tasks,0,provider}' as reviewing,
               plan #> '{review,timeLimitMs}' as deadline, plan #> '{ship,tasks}' as shipping
        from (select preconditions->'start'->'stagePlans' as plan from public.outbox where project_id=$1) starts`,
@@ -1383,9 +1448,10 @@ for (const [writer, reviewer, type] of [
     await operator.query("rollback");
     assert.deepEqual(starts.rows, [
       {
-        writer,
+        writer: writer === "chain" ? null : writer,
+        role: writer === "chain" ? "lead" : null,
         reviewer,
-        writing: writer === "second" ? "codex" : "claude",
+        writing: writer === "chain" ? null : writer === "second" ? "codex" : "claude",
         reviewing: reviewer === "second" ? "codex" : "claude",
         deadline: 30 * 60_000,
         shipping: [],
@@ -1393,6 +1459,42 @@ for (const [writer, reviewer, type] of [
     ]);
   });
 }
+
+// Why: the service can start before the first login. A chat's login made after that must not wait for a restart.
+test("a chat reads with a login that was made after the service started", async () => {
+  const { projectId, write, run } = project("first-login");
+  write();
+  await run();
+  const env = apiEnvironment(projectId);
+  const empty = mkdtempSync(join(root, "logins-"));
+  const code = `
+    import assert from "node:assert/strict";
+    import { copyFileSync } from "node:fs";
+    import { openItems } from "./src/bindings/items.ts";
+    import { logins } from "./src/bindings/logins.ts";
+    import { projectReadiness } from "./src/bindings/readiness.ts";
+    const [projectId, store] = process.argv.slice(1);
+    const items = await openItems(process.env, () => { throw new Error("no tracker"); }, { approvalCode: true }, projectReadiness(process.env));
+    try {
+      copyFileSync(store, process.env.FACTORY_LOGIN_ROOT + "/logins");
+      const token = (await logins.create("chats", undefined, undefined, true))();
+      const login = await logins.clientAuth(token).authenticate();
+      assert.ok(login.ok);
+      const [, read] = items.bindings.find(([name]) => name === "GetAdmission");
+      assert.equal((await read(login.value, {}, { projectId }))?.projectId, projectId);
+      assert.deepEqual((await items.visibleProjects(login.value)).map((project) => project.projectId), [projectId]);
+      const [, list] = items.bindings.find(([name]) => name === "ListInstanceProjects");
+      assert.equal((await list(login.value))?.acceptsProjects, false);
+    } finally {
+      await items.close();
+    }
+  `;
+  execFileSync(process.execPath, ["--input-type=module", "--eval", code, projectId, join(logins, "logins")], {
+    cwd: new URL("../", import.meta.url),
+    env: { ...env, FACTORY_LOGIN_ROOT: empty },
+    timeout: 30_000,
+  });
+});
 
 function installCodex(version: string, names: string[], instructions = version) {
   const codex = join(root, "codex");
@@ -1908,7 +2010,7 @@ test("settings history lists only this key's additions and links terminal snapsh
 
 // A terminal addition has to survive the same setup file, including its generated denies and file-only protections.
 test("settings add confirms one new path and recovers its receipt after restart", async (t) => {
-  const { projectId, write, run } = project("addition");
+  const { projectId, file, write, run } = project("addition");
   write("policy.protected_paths: [tools/old/**]\n  project.parallelism.max_sessions: 1");
   await run();
   const { db, scope } = await open("worker", projectId);
@@ -1960,6 +2062,11 @@ test("settings add confirms one new path and recovers its receipt after restart"
     ...before.snapshot.values,
     [protectedPaths]: [...before.snapshot.values[protectedPaths], path].sort(),
   });
+  await t.test("a new project inherits a protection the terminal added outside the file", async () => {
+    const { draft } = await find(file);
+    const parsed = await readDraft(draft);
+    assert.deepEqual(parsed.project.settings[protectedPaths], [path]);
+  });
   // Terminal snapshots have no setup activity recording the defaults.
   const explanation = await setting(projectId, "explain", "project.parallelism.max_sessions");
   assert.equal(explanation.contributors[0].layer, "installed_defaults");
@@ -1994,4 +2101,157 @@ test("settings add confirms one new path and recovers its receipt after restart"
   assert.ok(replay.ok, replay.output);
   assert.deepEqual(JSON.parse(replay.output), receipt);
   assert.deepEqual(await rows(projectId), saved);
+});
+
+async function find(first: string, linearTeam = "Docs", conditions?: Conditions) {
+  const login = await deviceLogins(logins, fileSecretStore).clientAuth(token).authenticate();
+  assert.ok(login.ok);
+  const {
+    actor: { instanceId },
+    principalScopeId,
+  } = login.value;
+  const requestId = crypto.randomUUID();
+  const identity = { instanceId, principalScopeId, requestId };
+  const key = digest(identity).slice(7);
+  const file = join(root, `${key}.request.json`);
+  const request = { ...identity, name: "docs", repository: "octo/docs", linearTeam, since: new Date().toISOString() };
+  writeFileSync(file, JSON.stringify(request), { mode: 0o600 });
+  const draft = join(root, `${key}.draft.yaml`);
+  if (linearTeam === "Other") writeFileSync(draft, "earlier draft", { mode: 0o600 });
+  const found = join(root, `${key}.found.json`);
+  const projectId = crypto.randomUUID();
+  const result = await start(["find", file, first, projectId], conditions).ended;
+  assert.ok(result.ok, result.output);
+  assert.equal(statSync(found).mode & 0o777, 0o600);
+  return { draft, projectId, file: found, found: JSON.parse(readFileSync(found, "utf8")) };
+}
+
+async function readDraft(file: string) {
+  assert.equal(statSync(file).mode & 0o777, 0o600);
+  const defaults = machineDefaults({ image: "none", dataRoot: "/" }, await loadPacks());
+  const parsed = parseProjectFileWithLaunch(readFileSync(file, "utf8"), defaults);
+  assert.ok(parsed.ok);
+  return parsed.value;
+}
+
+test("find changes the repository and team while keeping review, profiles and effective denies", async () => {
+  const { file, write, run } = project("first");
+  const bindings = { lead: { chain: ["main"] }, validator: { chain: ["second"] } };
+  const settings = `"project.bindings.{role}": ${JSON.stringify(bindings)}
+  policy.protected_paths: ["**/secrets/**", "tools/release/**"]
+  project.parallelism.max_sessions: 1`;
+  const configure = (deny: boolean) => {
+    write(settings + (deny ? "\n  policy.hard_deny: [effect:git_push]" : ""), "ticket_with_review");
+    appendFileSync(
+      file,
+      `profiles:
+  second: { provider: claude, model: test, effort: high, modelClass: review }
+allowedHosts: [docs.example.org]
+approvalCode: false
+criticalPaths: ["**/keys/**", "local/**"]
+`,
+    );
+  };
+  configure(true);
+  await run();
+  configure(false);
+  await run();
+  const { draft, projectId, found } = await find(file);
+  assert.deepEqual(found, {
+    ok: true,
+    repository: "octo/docs",
+    account: "author",
+    baseBranch: "trunk",
+    team: { key: "DOC", name: "Docs" },
+    profile: "main",
+    model: "claude-test-1",
+    effort: "high",
+    workType: "ticket_with_review",
+    allowedHosts: [],
+    skippedPaths: ["tools/release/**", "local/**"],
+  });
+  const { project: next, launch } = await readDraft(draft);
+  assert.equal(next.projectId, projectId);
+  assert.equal(next.workType, "ticket_with_review");
+  assert.deepEqual(next.bindings, bindings);
+  assert.deepEqual(next.profiles.second, { provider: "claude", model: "test", effort: "high", modelClass: "review" });
+  assert.deepEqual(next.allowedTeamIds, ["new-team"]);
+  assert.deepEqual(next.configuration.repos, [
+    {
+      repoId: "main",
+      codeHostInstanceId: "github:gh:github.com:author",
+      externalRepoId: "octo:docs",
+      baseRef: "trunk",
+    },
+  ]);
+  assert.deepEqual(
+    next.configuration.connectors.map((c) => c.connectorInstanceId),
+    ["github:gh:github.com:author", "linear:agent:org:example"],
+  );
+  assert.equal(next.settings["project.parallelism.max_sessions"], 1);
+  assert.ok(next.settings["policy.hard_deny"]?.includes("effect:git_push"));
+  assert.deepEqual(next.settings[protectedPaths], ["**/secrets/**"]);
+  assert.deepEqual(launch, {
+    approvalCode: false,
+    passthrough: false,
+    criticalPaths: ["**/keys/**"],
+    allowedHosts: [],
+  });
+  const missing = await find(file, "Other");
+  assert.deepEqual(missing.found, { ok: false, code: "team_not_found", matches: [{ key: "DOC", name: "Docs" }] });
+  assert.ok(!existsSync(missing.draft));
+  // The refusal must be one that a client can be shown: it names at least two different teams and fits its record.
+  const many = await find(file, "Many");
+  const { ok, ...ambiguous } = many.found;
+  assert.equal(ok, false);
+  assert.equal(ambiguous.code, "team_ambiguous");
+  assert.ok(ambiguous.matches.length > 100 && ambiguous.matches.length < 250);
+  assert.ok(
+    validateContract("urn:factory:projects:InstanceProjects:1", {
+      acceptsProjects: true,
+      projects: [
+        {
+          name: "docs",
+          repository: "octo/docs",
+          linearTeam: "Many",
+          state: "refused",
+          problem: { step: "checking", ...ambiguous },
+        },
+      ],
+    }).ok,
+  );
+  assert.ok(statSync(many.file).size < 63 * 1024);
+  assert.deepEqual((await find(file, "Same")).found, { ok: false, code: "linear_login" });
+  write();
+  const changed = await find(file);
+  assert.deepEqual(changed.found, { ok: false, code: "project_files_invalid" });
+  assert.ok(!existsSync(changed.draft));
+});
+
+test("a completed lookup survives a pool close failure", async () => {
+  const { file, run } = project("close");
+  await run();
+  const completed = await find(file, "Docs", { fail: "close" });
+  assert.equal(completed.found.ok, true);
+  await readDraft(completed.draft);
+});
+
+test("suspended and archived projects cannot supply drafts", async () => {
+  const { file, projectId, run } = project("pattern");
+  await run();
+  for (const lifecycle of [3, 4]) {
+    await operator.query("update public.projects set lifecycle=$1 where id=$2", [lifecycle, projectId]);
+    const refused = await find(file);
+    assert.deepEqual(refused.found, { ok: false, code: "project_files_invalid" });
+    assert.ok(!existsSync(refused.draft));
+  }
+});
+
+test("a list of skipped paths must fit in the stored answer even after JSON escaping", async () => {
+  const { file, run } = project("long-path");
+  await run();
+  appendFileSync(file, `criticalPaths: ['${"\\".repeat(33000)}']\n`);
+  const refused = await find(file);
+  assert.deepEqual(refused.found, { ok: false, code: "project_files_invalid" });
+  assert.ok(!existsSync(refused.draft));
 });

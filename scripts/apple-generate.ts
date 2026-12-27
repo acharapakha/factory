@@ -48,8 +48,10 @@ export function writeApps(folder: string): void {
 }
 
 if (import.meta.main) {
-  const folder = process.argv[2];
-  if (folder === undefined || !existsSync(join(folder, "contract/engine-commit")))
-    throw new Error("Name the folder of a checkout of acharapakha/factory-apple");
+  const [folder, ...others] = process.argv.slice(2);
+  if (folder === undefined || others.length > 0)
+    throw new Error("Usage: node scripts/apple-generate.ts <folder of factory-apple>");
+  if (!existsSync(join(folder, "contract/engine-commit")))
+    throw new Error(`${folder} is no checkout of acharapakha/factory-apple`);
   writeApps(folder);
 }

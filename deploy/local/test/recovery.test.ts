@@ -1,7 +1,7 @@
 // The start after an outage: the real launcher in a disposable checkout, with small programs in place of the real ones.
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import {
   chmodSync,
@@ -21,11 +21,13 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { type TestContext, test } from "node:test";
+import { after, type TestContext, test } from "node:test";
 import { setTimeout as pause } from "node:timers/promises";
 import { detection } from "../../../apps/api/src/bindings/incident-case.ts";
 import { parseHostSettings, parseRunnerConfig } from "../../../apps/runner/src/bindings/runner.ts";
+import { installBoard } from "../board.ts";
 import { places, writePrivate } from "../factory.ts";
+import { onlyMaintenance, readAdditionHold } from "../maintenance.ts";
 
 const repository = realpathSync(join(import.meta.dirname, "../../.."));
 const PROJECT = "11111111-aaaa-4111-8111-111111111111";
@@ -37,6 +39,10 @@ const config = execFileSync("docker", ["compose", "-f", "deploy/local/compose.ya
   cwd: repository,
   encoding: "utf8",
 });
+
+// Each test starts Node many times with the same modules. Without a cache they are compiled anew each time.
+const compiled = mkdtempSync(join(tmpdir(), "factory-recovery-compiled-"));
+after(() => rmSync(compiled, { recursive: true, force: true }));
 
 // A disposable checkout runs the real launcher and supervisor. Only the programs they call are stand-ins.
 function recoveryHome(t: TestContext) {
@@ -53,6 +59,7 @@ function recoveryHome(t: TestContext) {
   const putJson = (name: string, value: unknown) => put(name, JSON.stringify(value));
   for (const name of [
     "factory.ts",
+    "board.ts",
     "recovery.ts",
     "supervisor.ts",
     "maintenance.ts",
@@ -64,6 +71,7 @@ function recoveryHome(t: TestContext) {
     copyFileSync(join(import.meta.dirname, "..", name), file(`deploy/local/${name}`));
   for (const path of [
     "apps/api/src/bindings/incident-case.ts",
+    "apps/api/src/bindings/project-requests.ts",
     "packages/features",
     "packages/contracts",
     "packages/domain",
@@ -207,13 +215,15 @@ case "$*" in
   "volume inspect "*) cat volumes ;;
   "inspect --format "*) if test -f volume; then cat volume; else echo '${compose.volumes["postgres-data"].name}'; fi ;;
   "inspect "*) if test -s inspecting; then cat inspection; else cat containers; fi ;;
-  "run "*) echo '"runs":'; exec sleep 60 ;;
+  "run "*) grep -l stale "$HOME"/.factory/proxy/*.json >> calls
+    echo '{"settings":"applied","runs":0,"closed":0,"ready":true}'; exec sleep 60 ;;
 esac
 `,
   );
   const env = {
     PATH: `${root}/bin:/bin:/usr/bin`,
     HOME: user,
+    NODE_COMPILE_CACHE: compiled,
     FACTORY_SANDBOX_IMAGE: IMAGE,
     FACTORY_LINEAR_PLUGIN: "/plugin",
     FACTORY_PORT: "29560",
@@ -297,7 +307,7 @@ esac
   const check = () =>
     spawnSync(process.execPath, [file("deploy/local/recovery.ts")], {
       cwd: root,
-      env: { ...env, FACTORY_PROJECTS: PROJECT },
+      env: { ...env, FACTORY_SECRETS_ROOT: at.secrets, FACTORY_PROJECTS: PROJECT },
       encoding: "utf8",
       timeout: 15_000,
     });
@@ -501,7 +511,7 @@ test("resume and the local report verify the running services before trusting th
   const { text, calls } = await start("resume");
   assert.doesNotMatch(calls, /compose (up|stop)/);
   assert.equal(calls.match(/^inspect /gm)?.length, 1);
-  assert.match(text, /Runner ready here.*Starting worker.*The factory runs\./s);
+  assert.match(text, /Runner ready here.*Starting worker.*The factory runs for reads and recovery/s);
   const temporal = containers.find((c) => c.Id === "temporal");
   assert.ok(temporal);
   const drift = (change: object) =>
@@ -898,6 +908,324 @@ test("stopped without init inspects work but refuses a command on the live stack
   assert.match(copy.stderr, /No managed installation/);
 });
 
+const holdPath = (home: string) => join(home, "project-requests", "hold.json");
+
+async function newHold(home: string, previous?: string) {
+  const file = holdPath(home);
+  const until = Date.now() + 5000;
+  while (Date.now() < until) {
+    const since = readAdditionHold(file)?.since;
+    if (since && since !== previous) return since;
+    await pause(25);
+  }
+  assert.fail("Maintenance did not publish its hold.");
+}
+
+test("drain waits for its hold, freezes a just-added project, and abort releases the hold", async (t) => {
+  const { at, root, env, start, local, put, putJson, snapshot, projectFile } = await managedHome(t);
+  await start("up");
+  put("mounted", "db");
+  const readiness = join(at.home, "readiness.json");
+  const hold = holdPath(at.home);
+  const earlier = "2020-01-01T00:00:00.000Z";
+  mkdirSync(dirname(hold), { mode: 0o700 });
+  writePrivate(hold, JSON.stringify({ kind: "update", since: earlier, projects: [PROJECT] }));
+  const closed = new Set<string>();
+  const projects = [PROJECT, id(2)];
+  let discovered = false;
+  let crash = false;
+  const server = createServer(async (request, response) => {
+    response.setHeader("content-type", "application/json");
+    if (request.url === "/v1/capabilities") {
+      discovered = true;
+      if (crash) put("bin/ps", "#!/bin/sh\nexit 1\n");
+      return response.end(
+        JSON.stringify({ versions: { bootstrap: 1, families: [] }, authorizedChoices: projects, operations: [] }),
+      );
+    }
+    const projectId = request.url?.split("/")[3] ?? "";
+    if (request.method === "POST") {
+      let body = "";
+      for await (const chunk of request) body += chunk;
+      if (JSON.parse(body).payload.draining) closed.add(projectId);
+      else closed.delete(projectId);
+      return response.destroy();
+    }
+    response.end(
+      JSON.stringify({
+        projectId,
+        mode: "manual",
+        maxOpen: 1,
+        revision: 1,
+        draining: closed.has(projectId),
+        activeItemIds: [],
+      }),
+    );
+  });
+  t.after(() => server.close());
+  await once(server.listen(0, "127.0.0.1"), "listening");
+  const address = server.address();
+  assert.ok(address && typeof address === "object");
+  const update = (action: string) => {
+    const child = spawn(process.execPath, ["deploy/local/update.ts", action], {
+      cwd: root,
+      env: { ...env, FACTORY_PORT: String(address.port), FACTORY_TOKEN: "owner" },
+      timeout: 10_000,
+    });
+    let stderr = "";
+    child.stderr.on("data", (chunk) => {
+      stderr += chunk;
+    });
+    return once(child, "close").then(([code]) => ({ code, stderr }));
+  };
+
+  writePrivate(at.running, JSON.stringify([{ name: "factory:up", pid: process.pid, since: "today" }]));
+  const publish = (holdSince: string, busy: boolean) =>
+    writePrivate(readiness, JSON.stringify({ additions: { open: false, because: "maintenance", holdSince, busy } }));
+  assert.equal(readAdditionHold(hold)?.since, earlier);
+  publish(earlier, false);
+  const draining = update("drain");
+  const since = await newHold(at.home, earlier);
+  assert.match((await update("abort")).stderr, /maintenance command/);
+  assert.match((await update("drain")).stderr, /maintenance command/);
+  assert.equal(discovered, false, "a stale acknowledgement must not allow enumeration");
+  publish(since, true);
+  await pause(350);
+  assert.equal(discovered, false, "a busy acknowledgement must not allow enumeration");
+  projectFile(2);
+  putJson("inventory", {
+    state: "complete",
+    projects: [...snapshot({}).projects, ...snapshot({ projectId: id(2) }).projects],
+  });
+  publish(since, false);
+  assert.deepEqual(await draining, { code: 0, stderr: "" });
+  assert.deepEqual(closed, new Set(projects));
+  const frozen = JSON.parse(readFileSync(hold, "utf8"));
+  assert.deepEqual(frozen.projects, projects);
+
+  writePrivate(at.running, "[]");
+  projectFile(3);
+  const settled = [...snapshot({}).projects, ...snapshot({ projectId: id(2) }).projects];
+  putJson("inventory", { state: "complete", projects: [...settled, ...snapshot({ projectId: id(3) }).projects] });
+  for (const result of [local("update", "stopped"), local("update", "stopped", "echo", "copied")]) {
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /frozen update set/);
+    assert.doesNotMatch(result.stdout, /copied/);
+  }
+  rmSync(join(at.home, "projects/repo3.yaml"));
+  putJson("inventory", { state: "complete", projects: settled });
+  writePrivate(hold, JSON.stringify({ ...frozen, since: earlier }));
+  assert.equal(local("update", "stopped").status, 0);
+  writePrivate(hold, JSON.stringify({ ...frozen, projects: [PROJECT] }));
+  assert.deepEqual(await update("drain"), { code: 0, stderr: "" });
+  assert.deepEqual(readAdditionHold(hold)?.projects, projects);
+  const unfinished = join(dirname(hold), `${"a".repeat(64)}.state.json`);
+  const draftDigest = `sha256:${"f".repeat(64)}`;
+  writePrivate(unfinished, JSON.stringify({ state: "setting_up", projectId: id(3), since: earlier, draftDigest }));
+  assert.deepEqual(await update("abort"), { code: 0, stderr: "" }, "an unfinished addition must not block an abort");
+  rmSync(unfinished);
+  assert.equal(existsSync(hold), false);
+  assert.equal(closed.size, 0);
+
+  // A pre-additions launcher has no acknowledgement to send.
+  writePrivate(at.running, JSON.stringify([{ name: "factory:up", pid: process.pid, since: "today" }]));
+  writePrivate(readiness, JSON.stringify({ ready: projects }));
+  assert.deepEqual(await update("drain"), { code: 0, stderr: "" });
+  writePrivate(readiness, JSON.stringify({ additions: { open: false, because: "restart_needed" } }));
+  assert.deepEqual(await update("drain"), { code: 0, stderr: "" });
+  crash = true;
+  assert.match((await update("drain")).stderr, /Cannot identify the running launcher/);
+});
+
+test("a killed backup releases additions without leaving a frozen set", async (t) => {
+  const { at, root, env } = await managedHome(t);
+  const hold = holdPath(at.home);
+  writePrivate(at.running, JSON.stringify([{ name: "factory:up", pid: process.pid, since: "today" }]));
+  writePrivate(join(at.home, "readiness.json"), JSON.stringify({ additions: { open: true } }));
+  const child = spawn(process.execPath, ["deploy/local/maintenance.ts", "backup", "true"], {
+    cwd: root,
+    env,
+    timeout: 8000,
+  });
+  const done = once(child, "close");
+  try {
+    await newHold(at.home);
+  } finally {
+    child.kill("SIGKILL");
+    await done;
+  }
+  assert.equal(readAdditionHold(hold), undefined);
+  assert.ok(!existsSync(hold));
+});
+
+test("drain rejects a non-UUID in the single project file before publishing a hold", (t) => {
+  const { at, local, projectFile } = recoveryHome(t);
+  projectFile(1, (text) => text.replace(PROJECT, PROJECT.toUpperCase()));
+  assert.match(local("update", "drain").stderr, /Invalid project IDs/);
+  assert.ok(!existsSync(holdPath(at.home)));
+});
+
+test("backup defers a busy addition before requesting a stop", async (t) => {
+  const { at, root, env, start, path, put, healthy } = await managedHome(t);
+  await start("up");
+  put("partial", healthy);
+  put("mounted", "db");
+  put("calls", "");
+  const maintenance = randomUUID();
+  const running = JSON.stringify([{ name: "factory:up", pid: process.pid, since: "today", maintenance }]);
+  writePrivate(at.running, running);
+  const readiness = join(at.home, "readiness.json");
+  writePrivate(readiness, JSON.stringify({ additions: { open: true } }));
+  const child = spawn(process.execPath, ["deploy/local/maintenance.ts", "backup", "echo", "copied"], {
+    cwd: root,
+    env,
+    timeout: 8000,
+  });
+  let stderr = "";
+  child.stderr.on("data", (chunk) => {
+    stderr += chunk;
+  });
+  const done = once(child, "close");
+  const holdSince = await newHold(at.home);
+  writePrivate(
+    readiness,
+    JSON.stringify({ additions: { open: false, because: "maintenance", holdSince, busy: true } }),
+  );
+  assert.deepEqual(await done, [1, null]);
+  assert.match(stderr, /Backup deferred: a project addition is running/);
+  assert.equal(readFileSync(at.running, "utf8"), running);
+  assert.equal(existsSync(path(maintenance)), false);
+  assert.equal(existsSync(path("resume")), false);
+  assert.equal(existsSync(holdPath(at.home)), false);
+  assert.doesNotMatch(readFileSync(join(root, "calls"), "utf8"), /compose down|inventory/);
+});
+
+test("only a finished start clears a frozen update", async (t) => {
+  const { at, root, start, run, put } = recoveryHome(t);
+  const hold = holdPath(at.home);
+  mkdirSync(dirname(hold), { mode: 0o700 });
+  const update = JSON.stringify({ kind: "update", since: new Date().toISOString(), projects: [PROJECT] });
+  writePrivate(hold, update);
+  put(`fail-${PROJECT}`, "");
+  assert.equal(run("up").status, 1);
+  assert.equal(readFileSync(hold, "utf8"), update);
+  rmSync(join(root, `fail-${PROJECT}`));
+  await start("up");
+  assert.ok(!existsSync(hold));
+});
+
+test("a start that ends during a maintenance command keeps its hold and runs", async (t) => {
+  const { at, start } = recoveryHome(t);
+  const hold = holdPath(at.home);
+  mkdirSync(dirname(hold), { mode: 0o700 });
+  writePrivate(hold, JSON.stringify({ kind: "update", since: new Date().toISOString(), projects: [PROJECT] }));
+  using _command = onlyMaintenance(at);
+  const { text } = await start("up");
+  assert.match(text, /Project additions stay closed. Another maintenance command is running/);
+  assert.ok(existsSync(hold));
+});
+
+// Why: the launcher looks at the lock several times a second, and each look shares it for a moment.
+test("a maintenance command waits while the launcher looks at its lock", async (t) => {
+  const { at } = recoveryHome(t);
+  const look = `const { DatabaseSync } = require("node:sqlite");
+    const lock = new DatabaseSync(${JSON.stringify(join(at.home, "additions.lock"))});
+    lock.exec("BEGIN; SELECT * FROM sqlite_master");
+    console.log("looking"); setTimeout(() => process.exit(), 300);`;
+  const child = spawn(process.execPath, ["-e", look]);
+  const ended = once(child, "close");
+  await once(child.stdout, "data");
+  onlyMaintenance(at).close();
+  await ended;
+});
+
+test("drain requires a live recorded launcher and readable readiness even before additions", (t) => {
+  const { at, local, put } = recoveryHome(t);
+  const ready = join(at.home, "readiness.json");
+  writePrivate(at.running, JSON.stringify([{ name: "factory:up", pid: process.pid, since: "today" }]));
+  const drain = () => local("update", "drain").stderr;
+  const exited = local("update", "drain");
+  assert.match(exited.stderr, /readiness.json/);
+  writePrivate(ready, JSON.stringify({ additions: { open: false, because: "restart_needed", busy: "no" } }));
+  assert.match(drain(), /Invalid project additions/);
+  writePrivate(ready, JSON.stringify({ ready: [] }));
+  put("bin/ps", "#!/bin/sh\nexit 1\n");
+  assert.match(drain(), /Cannot identify the running launcher/);
+  writePrivate(at.running, JSON.stringify([{ name: "factory:up", pid: exited.pid, since: "today" }]));
+  writePrivate(ready, JSON.stringify({ additions: { open: true } }));
+  assert.match(drain(), /Cannot identify the running launcher/);
+  put("bin/ps", "#!/bin/sh\nif test ! -f seen; then touch seen; echo today; fi\n");
+  assert.match(drain(), /Cannot identify the running launcher/);
+});
+
+test("stopped checks the private home before creating locks", (t) => {
+  const { at, local } = recoveryHome(t);
+  chmodSync(at.home, 0o755);
+  assert.match(local("update", "stopped").stderr, /chmod 700/);
+  assert.ok(!existsSync(join(at.home, "start.lock")));
+});
+
+test("unfinished additions block update, backup and recovery even outside the served set", async (t) => {
+  const { at, start, put, putJson, snapshot, check, local } = await managedHome(t);
+  await start("up");
+  const file = join(dirname(holdPath(at.home)), `${"a".repeat(64)}.state.json`);
+  mkdirSync(dirname(file), { mode: 0o700 });
+  const request = { projectId: id(2), since: new Date().toISOString(), draftDigest: `sha256:${"f".repeat(64)}` };
+  for (const state of ["provisioning", "setting_up", "starting", "invalid"]) {
+    const lifecycle = state === "provisioning" ? state : "active";
+    putJson("inventory", {
+      state: "complete",
+      projects: [...snapshot({}).projects, ...snapshot({ projectId: id(2), lifecycle }).projects],
+    });
+    if (state !== "provisioning") writePrivate(file, JSON.stringify({ ...request, state }));
+    const advice = /Start the factory once/;
+    const recovery = check();
+    assert.equal(recovery.status, 75, recovery.stdout);
+    assert.match(recovery.stdout, advice);
+    if (state !== "provisioning") assert.match(local("update", "drain").stderr, advice);
+    put("mounted", "db");
+    assert.match(local("update", "stopped").stderr, advice);
+    put("mounted", "");
+    for (const [program, action] of [
+      ["maintenance", "backup"],
+      ["update", "stopped"],
+    ] as const) {
+      const result = local(program, action, "echo", "copied");
+      assert.equal(result.status, 1);
+      assert.match(result.stderr, advice);
+      assert.doesNotMatch(result.stdout, /copied/);
+    }
+  }
+  writePrivate(file, JSON.stringify({ ...request, state: "ready" }));
+  assert.equal(check().status, 0);
+});
+
+test("only a failed project without work may lack its Temporal namespace", async (t) => {
+  const { start, local, check, put, putJson, snapshot } = await managedHome(t);
+  await start("up");
+  const failed = id(2);
+  putJson("temporal", { [`proj-${failed}`]: "missing_namespace" });
+  for (const [changes, allowed] of [
+    [{ lifecycle: "provisioning_failed" }, true],
+    [{ lifecycle: "provisioning_failed", endedItemIds: ["ended-ticket"] }, false],
+    [{ lifecycle: "active" }, false],
+  ] as const) {
+    putJson("inventory", {
+      state: "complete",
+      projects: [...snapshot({}).projects, ...snapshot({ projectId: failed, ...changes }).projects],
+    });
+    put("mounted", "db");
+    const updated = local("update", "stopped");
+    put("mounted", "");
+    const backup = local("maintenance", "backup", "echo", "copied");
+    const recovery = check();
+    assert.equal(updated.status, allowed ? 0 : 1, updated.stderr);
+    assert.equal(backup.status, allowed ? 0 : 1, backup.stderr);
+    assert.match(recovery.stdout, allowed ? /Recovery check: consistent/ : /namespace .* is missing.*divergent/s);
+    if (!allowed) for (const result of [updated, backup]) assert.match(result.stderr, /Cannot inspect workflows/);
+  }
+});
+
 // The supervisor gives the reopen step only the API settings, even with a custom Compose project.
 test("an incident during the last drain read or abort discovery prevents success", async (t) => {
   const { root, env, put, path, start } = await managedHome(t);
@@ -1008,8 +1336,9 @@ test("a signal during offline work keeps the lock until the command stops", asyn
 });
 
 // The launcher clears its list just before it releases the start lock. Let a backup poll between the two.
-test("backup waits for the paused launcher to release the lock", async (t) => {
-  const { start, path, put, healthy, at, root, env } = await managedHome(t);
+async function pausedBackup(t: TestContext, change?: (home: Awaited<ReturnType<typeof managedHome>>) => void) {
+  const home = await managedHome(t);
+  const { start, path, put, healthy, at, root, env } = home;
   await start("up");
   put("partial", healthy);
   put("mounted", "db");
@@ -1023,15 +1352,40 @@ test("backup waits for the paused launcher to release the lock", async (t) => {
     env,
     timeout: 15_000,
   });
+  let stderr = "";
+  child.stderr.on("data", (chunk) => {
+    stderr += chunk;
+  });
   const result = once(child, "close");
   const until = Date.now() + 10_000;
   while (!existsSync(path(id)) && Date.now() < until && child.exitCode === null) await pause(25);
+  change?.(home);
   renameSync(path(id), path("resume"));
   // Replaced whole, as the launcher does. A half-written file ends the backup.
   writePrivate(at.running, "[]");
-  await pause(750);
+  if (!change) await pause(750);
   lock.close();
-  assert.deepEqual(await result, [0, null]);
+  const [code] = await result;
+  return { code, stderr };
+}
+
+test("backup waits for the paused launcher to release the lock", async (t) => {
+  assert.deepEqual(await pausedBackup(t), { code: 0, stderr: "" });
+});
+
+test("backup detects a new file while the launcher stops", async (t) => {
+  const result = await pausedBackup(t, ({ projectFile }) => projectFile(2));
+  assert.equal(result.code, 1);
+  assert.match(result.stderr, /project files changed/);
+});
+
+test("backup detects a changed installation with the same project files", async (t) => {
+  const result = await pausedBackup(t, ({ at }) => {
+    const file = join(at.home, "installation.json");
+    writePrivate(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), projectId: id(2) }));
+  });
+  assert.equal(result.code, 1);
+  assert.match(result.stderr, /project selection changed/);
 });
 
 // A PID reused since a crash and a recovery that sat out cannot answer a pause request.
@@ -1412,6 +1766,53 @@ test("incompatible approval switches stop the start before setup", (t) => {
   }
 });
 
+// The checkout still has a board of its own. Only an absent installation may fall back to it.
+test("a missing board leaves the API and workers running without a board login or address", async (t) => {
+  const { root, start, run } = recoveryHome(t);
+  renameSync(join(root, "apps/web"), join(root, "away"));
+  const { text, calls } = await start("up");
+  assert.match(text, /Starting API.*Starting worker.*Starting runner/s);
+  assert.match(text, /No board is installed.*pnpm factory:board install/);
+  assert.doesNotMatch(text, /Starting board|Board: http/);
+  assert.equal(calls.match(/login create/g)?.length, 1);
+  assert.match(run("board").stderr, /No board is installed/);
+});
+
+test("an incompatible board is skipped even when the checkout has a board", async (t) => {
+  const { root, env, start, put, putJson, run } = recoveryHome(t);
+  Object.assign(env, { FACTORY_BOARD_APP: join(root, "built") });
+  put("built/main.js", 'console.log("unexpected board")');
+  const manifest = { client: "web", version: "2.0.0", program: "main.js", start: 1, contract: "1.99.0" };
+  putJson("built/factory-client.json", manifest);
+  const { text, calls } = await start("up");
+  assert.match(text, /Board 2\.0\.0 .*contract 1\.99\.0.*contract 1\.\d+\.\d+.*pnpm factory:board install/);
+  assert.doesNotMatch(text, /Starting board|Board: http/);
+  assert.equal(calls.match(/login create/g)?.length, 1);
+  putJson("built/factory-client.json", { ...manifest, contract: "1.0.0", start: 2 });
+  assert.match(run("board").stderr, /start 2.*start 1/);
+  put("built/factory-client.json", "{");
+  assert.match(run("board").stderr, /cannot check the board/);
+});
+
+test("the installed board gets the settings, prints codes and takes precedence over the checkout", async (t) => {
+  const { at, run, start, env } = recoveryHome(t);
+  const app = join(repository, "scripts/stand-in-board");
+  const release = execFileSync("tar", ["--format=ustar", "-czf", "-", "-C", app, "main.js", "factory-client.json"]);
+  const digest = `sha256:${createHash("sha256").update(release).digest("hex")}`;
+  const asset = { name: "factory-web-1.0.0.tgz", digest };
+  t.mock.method(globalThis, "fetch", async (url: string) =>
+    url.endsWith("/latest") ? Response.json({ tag_name: "v1.0.0", assets: [asset] }) : new Response(release),
+  );
+  await installBoard(at.home);
+  const { text } = await start("up");
+  assert.match(text, /Board ready: http:\/\/factory.localhost:29563/);
+  assert.match(run("board").stdout, /Stand-in code for port 29563/);
+  writeFileSync(join(at.home, "clients/web/1.0.0/main.js"), 'console.log("unexpected board")');
+  assert.match(run("board").stderr, /cannot check the installed board/);
+  Object.assign(env, { FACTORY_BOARD_APP: app });
+  assert.match(run("board").stdout, /Stand-in code for port 29563/);
+});
+
 test("a single project keeps its runner settings and messages with a fresh boot on resume", async (t) => {
   const { start, put, read } = recoveryHome(t);
   put("apps/runner/src/main.ts", capture('"runner"', `Runner ready for ${PROJECT} on host local-29560`));
@@ -1430,11 +1831,19 @@ test("a single project keeps its runner settings and messages with a fresh boot 
   );
   const message =
     "The factory runs. API: http://127.0.0.1:29560. Stop it with Ctrl-C.\nBoard: http://factory.localhost:29563. A new browser needs a code. Get one with: pnpm factory:board\n";
-  assert.ok(text.includes(message), text);
+  const waiting = `New tickets for ${PROJECT} are closed until the API confirms program checks. `;
+  assert.ok(text.includes(message.replace("API:", `${waiting}API:`)), text);
   assert.equal(read("runner").FACTORY_ALLOWED_HOSTS, "legacy.example.org");
   assert.equal(read("runner").FACTORY_PROJECT_HOSTS, undefined);
   const first = read("admission");
   assert.deepEqual(first.ready, [PROJECT]);
+  put(
+    "apps/runner/src/main.ts",
+    `
+    console.log("Runner ready for ${PROJECT} on host local-29560");
+    console.log("API confirmed program checks for ${PROJECT}: 1 passed.");
+    setInterval(() => {}, 1000);`,
+  );
   put("mounted", "");
   const resumed = await start("resume");
   assert.ok(
@@ -1450,7 +1859,7 @@ test("a single project keeps its runner settings and messages with a fresh boot 
 });
 
 // Each runner has its own proxy settings file, including after a restart without setup.
-test("two named projects admit tickets together and resume without inheriting legacy hosts", async (t) => {
+test("two named projects serve open work together and resume without inheriting legacy hosts", async (t) => {
   const { at, start, put, projectFile, putJson, read, snapshot } = recoveryHome(t);
   rmSync(join(at.home, "project.yaml"));
   projectFile(2);
@@ -1463,25 +1872,42 @@ test("two named projects admit tickets together and resume without inheriting le
   put(
     "apps/runner/src/main.ts",
     `
-    import { writeFileSync } from "node:fs";
+    import { readFileSync, writeFileSync } from "node:fs";
     const id = process.env.FACTORY_PROJECTS;
     writeFileSync("runner-" + id, JSON.stringify(process.env));
     console.log("Runner ready for " + id + " on host local-29560");
+    if (id === "${id(2)}") {
+      const check = setInterval(() => {
+        const { ready } = JSON.parse(readFileSync(${JSON.stringify(join(at.home, "readiness.json"))}, "utf8"));
+        if (!ready.includes(id)) return;
+        clearInterval(check);
+        console.error("API confirmed program checks for " + id + ": 1 passed.");
+      }, 10);
+    }
     setInterval(() => {}, 1000);`,
   );
+  // The old first project is gone and the former second now uses settings.json.
+  mkdirSync(at.proxy, { recursive: true });
+  for (const name of ["settings", id(2), id(4)]) writeFileSync(join(at.proxy, `${name}.json`), "stale");
   for (const verb of ["up", "resume"]) {
     if (verb === "resume") put("mounted", "");
     const { calls, text } = await start(verb);
     assert.equal(calls.includes("project setup"), verb === "up");
     assert.equal(read("api").env.FACTORY_PROJECTS, projects.join(","));
+    assert.ok(calls.includes("FACTORY_PROXY_SETTINGS=/settings"));
+    assert.deepEqual(
+      calls.split("\n").filter((line) => line.startsWith(at.proxy)),
+      [],
+    );
     for (const [i, project] of projects.entries()) {
       const runner = read(`runner-${project}`);
       const file = i ? `${project}.json` : "settings.json";
       assert.deepEqual(parseHostSettings(runner).proxy?.hosts, []);
       assert.equal(runner.FACTORY_PROXY_SETTINGS, join(at.proxy, file));
-      assert.ok(calls.includes(`/settings/${file}`));
+      assert.ok(!calls.includes(`/settings/${file}`));
     }
     assert.deepEqual(read("admission").ready, projects, text);
+    assert.ok(text.includes(`New tickets for ${id(3)} are closed until the API confirms program checks.`), text);
   }
 });
 

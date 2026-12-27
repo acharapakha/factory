@@ -4,7 +4,7 @@ import { quoted } from "@acharapakha/factory-contracts/words";
 export type Review = Awaited<ReturnType<ReturnType<typeof createClient>["getWorkReview"]>>;
 
 /** What a second agent said about the finished change. Nothing for a server from before this read. */
-export function reviewLines({ review }: Partial<Review>): string[] {
+export function reviewLines({ review }: Partial<Review>, reason?: string): string[] {
   if (review === undefined || review.variant === "none") return [];
   const about = `(run ${review.runId}, commit ${review.headRevision})`;
   const line = (text: string) => `Review by a second agent: ${text} ${about}`;
@@ -12,7 +12,7 @@ export function reviewLines({ review }: Partial<Review>): string[] {
     case "running":
       return [line("Under way")];
     case "unanswered":
-      return [line("No valid answer for the present change")];
+      return [line(reason ?? "No valid answer for the present change")];
     case "answered": {
       const known: Readonly<Record<string, string>> = {
         approve: "No objection",

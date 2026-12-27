@@ -137,8 +137,8 @@ async function reconstruct(
   const machine =
     latest || refs.length === 3 ? await pinned(instance, "machine", machineId, refs[0]?.revision) : undefined;
   const profiles = owner.values["user.model_profiles.{id}"];
-  const codex = Object.values(project.values["project.bindings.{role}"] ?? {}).some(
-    ({ chain: [id] }) => id && profiles?.[id]?.provider === "codex",
+  const codex = Object.values(project.values["project.bindings.{role}"] ?? {}).some(({ chain }) =>
+    chain.some((id) => profiles?.[id]?.provider === "codex"),
   );
   const defaults = machineDefaults({ image, dataRoot, codex }, pack);
   if (!latest && snapshot.snapshotRef.provenanceRef === "project-setup") {

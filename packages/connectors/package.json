@@ -5,6 +5,9 @@
   "license": "PolyForm-Noncommercial-1.0.0",
   "type": "module",
   "description": "Every connector, one folder each, behind the port it implements.",
+  "ci": {
+    "testShards": 2
+  },
   "exports": {
     "./artifacts-fs": "./artifacts-fs/src/index.ts",
     "./attach-tmux": "./attach-tmux/src/index.ts",
@@ -14,6 +17,7 @@
     "./github": "./github/src/index.ts",
     "./linear": "./linear/src/index.ts",
     "./linear-agent": "./linear-agent/src/index.ts",
+    "./runtime-agy": "./runtime-agy/src/index.ts",
     "./runtime-claude": "./runtime-claude/src/index.ts",
     "./runtime-codex": "./runtime-codex/src/index.ts",
     "./secrets-file": "./secrets-file/src/index.ts",
@@ -25,6 +29,7 @@
     "test": "node --test --test-timeout=600000 --test-force-exit '*/tests/**/*.test.ts'",
     "conformance": "node --test container-docker/tests/docker.conformance.ts",
     "sandbox": "node --test container-docker/tests/docker.sandbox.ts",
+    "live-agy": "node --test runtime-agy/tests/agy.live.ts",
     "live-claude": "node --test runtime-claude/tests/claude.live.ts",
     "live-claude-usage": "node --test runtime-claude/tests/usage.live.ts",
     "live-codex": "node --test runtime-codex/tests/codex.live.ts",

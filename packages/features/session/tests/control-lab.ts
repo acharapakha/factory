@@ -128,7 +128,7 @@ export async function project({ owner, store }: Database, options: Partial<Contr
     return (await owner.query(text, values)).rows;
   };
   const f = fixture(crypto.randomUUID(), projectId);
-  const { runId, itemId, traversalId } = f.start;
+  const { itemId, traversalId } = f.start;
   await rows(
     `insert into public.items_projection values ($1,$2,'task','running',0,'{"variant":"stable"}','item-manifest',$3,1,'origin')`,
     projectId,
@@ -237,10 +237,10 @@ export async function project({ owner, store }: Database, options: Partial<Contr
   // By default the agent reads the ticket, which is untrusted, and ends with a commit.
   f.fakes["session.runTurn.v1"] = async (execution) => {
     f.executions.push(execution);
-    await readTicket();
+    await readTicket(execution.fence.runId);
     return host.seal(execution, { wipCommit: head }).result;
   };
-  async function readTicket() {
+  async function readTicket(runId = f.start.runId) {
     const read = { workflowId: `read/${runId}`, effectSeq: 0, operation: "read", input: {} };
     await db.recordActivity(context, read, async (ops) => ({
       result: await ops.raiseContextLabels({ kind: "run", id: runId }, untrusted, "ticket"),

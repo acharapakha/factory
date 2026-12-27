@@ -30,6 +30,7 @@ import {
   type ProjectTemporalClient,
   type StartedWorkflow,
 } from "@acharapakha/factory-platform/temporal";
+import "@acharapakha/factory-testkit/temporal-log";
 import { TestWorkflowEnvironment, TimeSkippingWorkflowClient } from "@temporalio/testing";
 import { ApplicationFailure } from "@temporalio/workflow";
 import { parse } from "yaml";

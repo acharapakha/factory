@@ -5,6 +5,9 @@
   "license": "PolyForm-Noncommercial-1.0.0",
   "type": "module",
   "description": "The authoritative wire schemas and Temporal declarations, with generated types, validators and the client SDK.",
+  "ci": {
+    "testShards": 2
+  },
   "exports": {
     ".": "./src/index.ts",
     "./temporal": "./src/temporal.ts",

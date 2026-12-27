@@ -1,0 +1,130 @@
+// The installed program: which files it is, its version, its digest, and what of its user it would run by itself. A
+// pass of the check holds for exactly these.
+
+import { createHash } from "node:crypto";
+import { lstat, mkdtemp, readFile, stat } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import type { Digest } from "@acharapakha/factory-contracts";
+import {
+  confirmProgram as confirm,
+  fileDigest,
+  HostProblem,
+  type Program as InstalledProgram,
+  isFields,
+  programReader as readerOf,
+  removeFolder,
+  runBriefly,
+  versionOf,
+} from "@acharapakha/factory-platform/host-program";
+import { programSwitches, type Settings } from "./settings.ts";
+
+export interface Program extends InstalledProgram {
+  readonly configDigest: Digest;
+}
+
+const VERSION = /^(\d+\.\d+\.\d+)$/;
+/** More than a launcher needs, and far less than the program. */
+const LAUNCHER_BYTES = 4096;
+const LAUNCHED = /\bexec "(\/[^"$`\\]+)"/;
+
+/** An installer can put a small script before the program. Its digest alone would hide a change of the program. */
+async function files(path: string): Promise<readonly string[]> {
+  if ((await stat(path)).size > LAUNCHER_BYTES) return [path];
+  const real = LAUNCHED.exec(await readFile(path, "utf8"))?.[1];
+  if (real === undefined) throw new HostProblem("adapter_incompatible", "program_launcher_unknown");
+  return [path, real];
+}
+
+async function filesDigest(path: string, signal?: AbortSignal): Promise<Digest> {
+  const whole = createHash("sha256");
+  for (const file of await files(path)) whole.update(`${await fileDigest(file, signal)}\n`);
+  return `sha256:${whole.digest("hex")}`;
+}
+
+export const confirmProgram = (program: Program, signal: AbortSignal) => confirm(program, filesDigest, signal);
+
+/** What the program prints for a short command in a folder of its own. `home` is empty when nobody gives one. */
+async function ask(
+  path: string,
+  args: readonly string[],
+  timeoutMs: number,
+  signal: AbortSignal | undefined,
+  home?: string,
+): Promise<string | undefined> {
+  const cwd = await mkdtemp(join(tmpdir(), "agy-ask-"));
+  try {
+    const env = programSwitches({ ...process.env, HOME: home ?? cwd }, cwd);
+    return await runBriefly({ path, args, env, cwd, input: "" }, timeoutMs, signal);
+  } finally {
+    await removeFolder({ root: cwd });
+  }
+}
+
+/** Reads the program behind `launcher`. Unchanged files are hashed once per process. */
+export const programReader = (
+  launcher: string,
+  settings: Settings,
+  timeoutMs: number,
+): ((signal?: AbortSignal) => Promise<Program>) =>
+  readerOf(launcher, {
+    files,
+    digest: filesDigest,
+    version: async (path, signal) => versionOf(await ask(path, ["--version"], timeoutMs, signal), VERSION),
+    complete: async (program) => Object.freeze({ ...program, configDigest: settings.digest }),
+  });
+
+const missing = (path: string): Promise<boolean> =>
+  lstat(path).then(
+    () => false,
+    (error: unknown) => error instanceof Error && "code" in error && error.code === "ENOENT",
+  );
+
+/** True when the list is of the known form and no plugin brings a hook or a tool server. */
+function harmless(list: string | undefined): boolean {
+  let plugins: unknown;
+  try {
+    plugins = JSON.parse(list ?? "");
+  } catch {
+    return false;
+  }
+  const none = (value: unknown) => value === undefined || (Array.isArray(value) && value.length === 0);
+  return (
+    Array.isArray(plugins) &&
+    plugins.every((plugin) => isFields(plugin) && none(plugin.hooks) && none(plugin.mcpServers))
+  );
+}
+
+export const userHome = () => process.env.HOME ?? homedir();
+
+/**
+ * The program runs hooks and tool servers of its user in every session, and no setting stops that. So a user who has
+ * any gets no session. What a file holds is never kept: it is looked for by name, or the program is asked.
+ */
+export async function checkUserPrograms(
+  { path }: Pick<Program, "path">,
+  home: string,
+  timeoutMs: number,
+  signal: AbortSignal,
+): Promise<void> {
+  const config = join(home, ".gemini", "config");
+  if (!(await missing(join(config, "hooks.json")))) throw new HostProblem("fatal", "user_hooks_present");
+  // Its plugins run, but the program doesn't list them.
+  if (!(await missing(join(config, "plugins.json")))) throw new HostProblem("fatal", "user_plugins_present");
+  const [servers, plugins] = await Promise.all([
+    ask(path, ["mcp", "list"], timeoutMs, signal, home),
+    ask(path, ["plugin", "list", "--json"], timeoutMs, signal, home),
+  ]);
+  signal.throwIfAborted();
+  if (servers?.trim() !== "No MCP servers configured.") throw new HostProblem("fatal", "user_tool_servers_present");
+  if (!harmless(plugins)) throw new HostProblem("fatal", "user_plugins_present");
+}
+
+/** In a repository the program also reads the folders above its own. */
+export async function checkAbove(folder: string): Promise<void> {
+  for (let at = folder; ; at = dirname(at)) {
+    for (const name of [".git", ".jj"])
+      if (!(await missing(join(at, name)))) throw new HostProblem("fatal", "run_folder_in_repository");
+    if (dirname(at) === at) return;
+  }
+}

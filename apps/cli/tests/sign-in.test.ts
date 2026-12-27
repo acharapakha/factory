@@ -12,7 +12,7 @@ const MAIN = fileURLToPath(new URL("../src/main.ts", import.meta.url));
 const README = new URL("../../../deploy/local/README.md", import.meta.url);
 
 const COMMAND =
-  'export FACTORY_TOKEN="$(FACTORY_LOGIN_ROOT="$HOME/.factory/logins" node apps/api/src/main.ts login create terminal)"';
+  'export FACTORY_TOKEN="$(FACTORY_TOKEN= FACTORY_LOGIN_ROOT="$HOME/.factory/logins" node apps/api/src/main.ts login create terminal)"';
 const LINE = `factory: refused: unauthenticated. FACTORY_TOKEN holds no valid login. It is unset, more than 30 days old, revoked or replaced. In the repository's folder, make a new one with: ${COMMAND}\n`;
 
 function factory(env: NodeJS.ProcessEnv) {

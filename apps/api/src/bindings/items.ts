@@ -2,12 +2,14 @@ import { isAbsolute, join } from "node:path";
 import { fsArtifactStore } from "@acharapakha/factory-connectors/artifacts-fs";
 import type { Digest, ProjectId } from "@acharapakha/factory-contracts";
 import type { HostQuestions } from "@acharapakha/factory-features/session/api";
-import type { openRepositories } from "@acharapakha/factory-platform-db";
+import { isOwner, type openRepositories } from "@acharapakha/factory-platform-db";
 import { admissionBindings } from "./admission.ts";
 import { approvalBindings } from "./approvals.ts";
 import type { VisibleProjects } from "./capabilities.ts";
+import { chatReach } from "./chat-login.ts";
 import { commandBindings } from "./commands.ts";
 import { databaseLogin, openDatabase, StartError } from "./database.ts";
+import { instanceProjects } from "./instance-projects.ts";
 import { intakeBindings } from "./intake.ts";
 import { logins } from "./logins.ts";
 import { programReach } from "./program-reach.ts";
@@ -23,6 +25,8 @@ import { ticketBindings } from "./tickets.ts";
 import { workBindings } from "./work.ts";
 
 const servingBuild = "api";
+// Runners refresh every minute. Allow a missed refresh and time for a retry.
+const passLifetimeMs = 150_000;
 
 type Database = Pick<ReturnType<typeof openRepositories>, "resolveScope" | "listProjects">;
 
@@ -48,9 +52,11 @@ export async function openItems(
   env: NodeJS.ProcessEnv,
   tracker: OpenTracker,
   { approvalCode, passthrough }: { readonly approvalCode: boolean; readonly passthrough: ProjectId | undefined },
-  { served, ready }: ProjectReadiness,
+  readiness: ProjectReadiness,
+  now = () => performance.now(),
 ) {
   if (env.PGHOST === undefined) return undefined;
+  const { served, ready } = readiness;
   const login = await databaseLogin(env);
   const owner = await logins.owner().catch(() => {
     throw new StartError("The logins in FACTORY_LOGIN_ROOT can't be read");
@@ -58,13 +64,28 @@ export async function openItems(
   if (!served) throw new StartError("FACTORY_PROJECTS must name at least one project");
   const data = env.FACTORY_DATA_ROOT;
   if (data !== undefined && !isAbsolute(data)) throw new StartError("FACTORY_DATA_ROOT must be an absolute folder.");
+  const requests = env.FACTORY_PROJECT_REQUESTS;
+  if (requests !== undefined && !isAbsolute(requests))
+    throw new StartError("FACTORY_PROJECT_REQUESTS must be an absolute folder.");
   const checks = await openChecks(env, login.password);
-  const passed = new Map<ProjectId, ReadonlySet<Digest>>();
-  const checked: NonNullable<HostQuestions["checked"]> = async ({ projectId, passed: pins }) => {
-    passed.set(projectId, new Set(pins));
+  const passes = new Map<ProjectId, { pins: ReadonlySet<Digest>; expiresAt: number }>();
+  const passed = (projectId: ProjectId) => {
+    const report = passes.get(projectId);
+    return report && now() < report.expiresAt ? report.pins : undefined;
+  };
+  // An aborted request can still reach us after a withdrawal or a runner restart.
+  const latest = new Map<ProjectId, { runnerStart: number; sequence: number }>();
+  const checked: NonNullable<HostQuestions["checked"]> = async ({ projectId, runnerStart, sequence, passed: pins }) => {
+    const last = latest.get(projectId);
+    if (last && (runnerStart < last.runnerStart || (runnerStart === last.runnerStart && sequence <= last.sequence)))
+      return true;
+    latest.set(projectId, { runnerStart, sequence });
+    if (pins.length) passes.set(projectId, { pins: new Set(pins), expiresAt: now() + passLifetimeMs });
+    else passes.delete(projectId);
     return true;
   };
-  const { db: database, close } = await openDatabase(login, 8);
+  const { db: opened, close } = await openDatabase(login, 8);
+  const database = chatReach(opened, logins.owner);
   const db = servedProjects(database, served);
   const source = await projectSource(tracker, db, env).catch(async (error: unknown) => {
     await close();
@@ -83,6 +104,16 @@ export async function openItems(
     ...stepBindings(db, servingBuild),
     ...commandBindings(approving),
     ...ticketBindings(db, source),
+    ...instanceProjects({
+      owner: logins.owner,
+      readiness,
+      folder: requests,
+      async ownsInstance(who) {
+        const instance = await opened.resolveScope(who, "_instance");
+        return instance.ok && isOwner(instance.value);
+      },
+      listProjects: (caller) => db.listProjects(caller),
+    }),
     // Before the first login there is nobody who could approve.
     ...(owner
       ? approvalBindings({
