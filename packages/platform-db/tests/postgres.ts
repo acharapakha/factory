@@ -216,6 +216,11 @@ test("fresh install and reboot through the app and service logins", async (t) =>
   );
   assert.deepEqual(await history(), newer);
   assert.equal(run("verify").status, 1);
+  const incompatible = run("inventory");
+  assert.deepEqual(
+    [incompatible.status, incompatible.stdout, incompatible.stderr],
+    [1, "", "Database inventory stopped.\n"],
+  );
   await client.query("delete from public.schema_migrations where sequence=$1", [newer.length]);
   await client.query("update public.schema_migrations set checksum=sha256('wrong'::bytea)");
   assert.equal(run("verify").status, 1);
@@ -226,6 +231,10 @@ test("fresh install and reboot through the app and service logins", async (t) =>
       row.checksum,
       row.sequence,
     ]);
+  await t.test(
+    "maintenance inventory separates projects and keeps outstanding work after an item ends",
+    inventoryProof,
+  );
   assert.deepEqual(await Promise.all([plan.run(config), plan.run(config)]), ["ready", "ready"]);
   assert.equal(await migrationPlan([]).run(config), "RECOVERY_PLAN_REQUIRED");
   assert.equal(
@@ -244,6 +253,131 @@ async function login(user: string) {
   const client = new Client({ ...connection, user, password: password(user) });
   await client.connect();
   return client;
+}
+
+// The directory has no grants here. A fresh start and the effects of earlier work must still be visible.
+async function inventoryProof(t: TestContext) {
+  const installed = migrationPlan();
+  const inventory = () => spawnSync(process.execPath, ["apps/migrate/src/main.ts", "inventory"], { encoding: "utf8" });
+  const owner = await login("factory_migrator");
+  t.after(() => owner.end());
+  const a = "61f60128-5e4d-4146-850e-000000000001";
+  const b = "61f60128-5e4d-4146-850e-000000000002";
+  const start = "urn:factory:pipeline:BoundIntakeSignal:1";
+  await owner.query("insert into public.projects values ($1,1,2,1),($2,2,3,1)", [a, b]);
+  await owner.query(`set app.project_id='${a}'`);
+  await owner.query(
+    `insert into public.intakes values
+      ($1,'fresh','source','one',1,'ticket','task','{"disposition":"observed"}','{"text":"private"}',null,null,now()),
+      ($1,'other','source','two',1,'lost','task','{"disposition":"observed"}','{}',null,null,now()),
+      ($1,'dismissed','source','three',1,'old','task','{"disposition":"dismissed"}','{}',null,null,now()),
+      ($1,'duplicate','source','one',null,'ticket','task','{"disposition":"observed"}','{}',null,null,now())`,
+    [a],
+  );
+  await owner.query(
+    `insert into public.outbox(project_id,id,kind,dedupe_key,target_ref,contract,payload,state,created_at,next_try,attempt_count,delivery_outcome)
+     values ($1,$1,1,'fresh','ticket',$3,'{"private":true}',1,now(),now(),0,null),
+            ($1,$2,1,'other','lost',$3,'{}',3,now(),now(),1,'retry_exhausted')`,
+    [a, b, start],
+  );
+  await owner.query(`set app.project_id='${b}'`);
+  await owner.query(
+    `insert into public.items_projection values
+       ($1,'ticket','task','closed',0,'{}',null,'[]',8,'end'),
+       ($1,'active','task','delivered',0,'{}',null,'[]',4,'merged')`,
+    [b],
+  );
+  await owner.query("insert into public.attempts values ($1,'run',1,'attempt')", [b]);
+  await owner.query(
+    `insert into public.run_fences values
+      ($1,'new',0,null,'none','new_attempt',false,'{"tag":"requested","runId":"new"}',0),
+      ($1,'run',1,'attempt','attempt','new_attempt',false,'{"tag":"recovering","runId":"run"}',3),
+      ($1,'over',0,null,'none','stop',true,'{"tag":"cancelled","runId":"over"}',2)`,
+    [b],
+  );
+  await owner.query("insert into public.runs values ($1,'run','ticket','stage','assignment','provider',null)", [b]);
+  await owner.query("insert into public.turns values ($1,'assignment',2,'run',1,'attempt','[]',true)", [b]);
+  await owner.query(
+    `insert into public.approvals(project_id,approval_id,item_id,scope,binding_digest,state,opened_at,changed_at)
+      values ($1,'open','ticket','{}','digest','approved',1,2),($1,'used','ticket','{}','digest','consumed',1,3)`,
+    [b],
+  );
+  await owner.query(
+    `insert into public.operations values
+      ($1,'send','key','digest','{"scope":{"itemId":"ticket"}}','abandoned','binding','{"private":true}'),
+      ($1,'busy','now','digest','{"scope":{"itemId":"ticket"}}','in_progress','binding','{}'),
+      ($1,'done','past','digest','{"scope":{"itemId":"ticket"}}','complete','binding','{}')`,
+    [b],
+  );
+  await owner.query(
+    `insert into public.steps values
+      ($1,'send','push',0,'{}','{"tag":"abandoned","applied":"unknown"}'),
+      ($1,'busy','push',0,'{}','{"tag":"dispatching","applied":"not_applied"}'),
+      ($1,'done','push',0,'{}','{"tag":"verified","applied":"unknown"}')`,
+    [b],
+  );
+  const pending = {
+    projectId: a,
+    intakes: [{ intakeId: "fresh", itemId: "ticket" }],
+    items: [],
+    runs: [],
+    deliveries: [
+      { id: a, kind: "dispatch", state: "pending", target: "ticket", contract: start, code: null, outcome: null },
+      {
+        id: b,
+        kind: "dispatch",
+        state: "dead",
+        target: "lost",
+        contract: start,
+        code: null,
+        outcome: "retry_exhausted",
+      },
+    ],
+    turns: [],
+    approvals: [],
+    effects: [],
+  };
+  const { wire, at } = await relay(t);
+  const report = await installed.inventory({ ...config, port: at.port });
+  assert.deepEqual(report, {
+    state: "complete",
+    projects: [
+      pending,
+      {
+        projectId: b,
+        intakes: [],
+        items: [{ itemId: "active", status: "delivered", revision: 4 }],
+        runs: [
+          { runId: "new", itemId: null, phase: "requested", revision: 0 },
+          { runId: "run", itemId: "ticket", phase: "recovering", revision: 3 },
+        ],
+        deliveries: [],
+        turns: [{ runId: "run", assignmentId: "assignment", logicalTurnSeq: 2, generation: 1, attemptId: "attempt" }],
+        approvals: [{ approvalId: "open", itemId: "ticket", runId: null, state: "approved" }],
+        effects: [
+          { operationId: "busy", itemId: "ticket", state: "in_progress" },
+          { operationId: "send", itemId: "ticket", state: "abandoned" },
+        ],
+      },
+    ],
+  });
+  assert.match(wire.sent, /begin isolation level repeatable read read only/);
+  const complete = inventory();
+  assert.equal(complete.status, 0);
+  assert.deepEqual(JSON.parse(complete.stdout), report);
+  // A broken second scope leaves the first project's observations intact.
+  await owner.query("update public.items_projection set revision=-1 where item_id='active'");
+  assert.deepEqual(await installed.inventory(config), { state: "incomplete", projects: [pending], unread: [b] });
+  await owner.query("update public.items_projection set revision=4 where item_id='active'");
+  await owner.query("revoke select on public.turns from factory_migrator");
+  try {
+    const denied = inventory();
+    assert.equal(denied.status, 1);
+    assert.deepEqual(JSON.parse(denied.stdout), { state: "incomplete", projects: [], unread: [a, b] });
+    assert.equal(denied.stderr, "");
+  } finally {
+    await owner.query("grant select on public.turns to factory_migrator");
+  }
 }
 
 // A new owner channel needs a database change before its commands can be recorded.
