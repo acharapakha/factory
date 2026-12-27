@@ -94,6 +94,8 @@ export async function terminalServer(t: TestContext, scenario = "pending", repor
     if (scenario === "disconnect") server.prependListener("request", (request) => {
       if (request.url.includes("item-1")) request.destroy();
     });
+    // The test process is gone, however it ended.
+    process.on("disconnect", () => process.exit());
     process.on("message", () => process.send({ ...observed(), costReads, stepReads, requests }));
     process.send("http://127.0.0.1:" + server.address().port);
   `,

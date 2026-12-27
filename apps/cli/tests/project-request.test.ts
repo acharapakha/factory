@@ -47,6 +47,8 @@ const SERVICE = `
     ownsInstance: async (who) => ("actor" in who ? who.actor : who).actorId === owner.actorId,
     listProjects: async () => readiness.served(),
   })]);
+  // The test process is gone, however it ended.
+  process.on("disconnect", () => process.exit());
   process.send("http://127.0.0.1:" + server.address().port);
 `;
 

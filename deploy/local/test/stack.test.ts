@@ -21,6 +21,7 @@ import { type TestContext, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { detection } from "../../../apps/api/src/bindings/incident-case.ts";
 import { type Program, supervise } from "../supervisor.ts";
+import "../../../packages/testkit/src/leftovers.ts";
 
 function stack(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), "stack-"));

@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { type HostQuestions, serveHostQuestions } from "@acharapakha/factory-features/session/api";
 import { ACCOUNT, KEY, machine, PROJECT, runnerAnswers } from "./machine.ts";
+import "@acharapakha/factory-testkit/leftovers";
 
 const second = "22222222-aaaa-4111-8111-111111111111";
 

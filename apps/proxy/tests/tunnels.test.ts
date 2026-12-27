@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { Duplex } from "node:stream";
 import { type TestContext, test } from "node:test";
 import { connect as connectTls } from "node:tls";
+import "@acharapakha/factory-testkit/leftovers";
 
 const token = "made-up-run-token";
 const host = "registry.example.com";

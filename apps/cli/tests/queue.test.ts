@@ -37,6 +37,8 @@ async function boardQueue(t: TestContext, work: string, tickets: readonly object
       queue: () => ({ projectId: "proj-1", source: "tracker", asking: false,
         answer: { at: new Date().toISOString(), list } }),
     });
+    // The test process is gone, however it ended.
+    process.on("disconnect", () => process.exit());
     process.send(baseUrl);
   `,
     ],

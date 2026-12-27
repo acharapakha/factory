@@ -3,6 +3,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { type TestContext, test } from "node:test";
 import { ApiError, createClient } from "@acharapakha/factory-contracts/sdk";
+import "@acharapakha/factory-testkit/leftovers";
 
 const MINUTE = 60_000;
 /** How many tickets the tracker has in its backlog, or no answer. */

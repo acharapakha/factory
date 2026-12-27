@@ -8,6 +8,7 @@ import { type TestContext, test } from "node:test";
 import { validateCommandId } from "@acharapakha/factory-contracts";
 import { ApiError, createClient } from "@acharapakha/factory-contracts/sdk";
 import { inboxPages, ownSpendOnly, workPages } from "../fixtures/read-pages.ts";
+import "@acharapakha/factory-testkit/leftovers";
 
 const APPROVAL = "appr-2";
 const refused = (code: string) => (error: unknown) => error instanceof ApiError && error.problem.code === code;

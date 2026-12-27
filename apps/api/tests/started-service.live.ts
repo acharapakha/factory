@@ -20,6 +20,7 @@ import { liveAnswers } from "@acharapakha/factory-features/session/activities/ho
 import { submitIntake } from "@acharapakha/factory-platform-db";
 import { clean, openProject, startRun } from "@acharapakha/factory-platform-db/live-run";
 import { boot } from "./fixtures/readiness.ts";
+import "@acharapakha/factory-testkit/leftovers";
 
 const file = (path: string) => fileURLToPath(new URL(path, import.meta.url));
 const run = promisify(execFile);

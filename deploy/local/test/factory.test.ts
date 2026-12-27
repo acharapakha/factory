@@ -45,6 +45,7 @@ import {
 import { type Program, type Projects, type Supervision, supervise } from "../supervisor.ts";
 import { reopen, waitForUpdate } from "../update.ts";
 import { freePorts } from "./free-ports.ts";
+import "../../../packages/testkit/src/leftovers.ts";
 
 const repository = realpathSync(join(import.meta.dirname, "../../.."));
 const PROJECT = "11111111-aaaa-4111-8111-111111111111";
