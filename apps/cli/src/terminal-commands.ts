@@ -5,7 +5,7 @@ import type { Client, createCommands } from "./commands.ts";
 import { criticalOf, criticalRefusal } from "./critical.ts";
 import { diffVerb, READ_CHANGE } from "./diff-verb.ts";
 import type { Outcome, Verb } from "./index.ts";
-import { startVerb } from "./intake.ts";
+import { startVerb, ticketVerb } from "./intake.ts";
 import { listVerb } from "./list-verb.ts";
 import { itemOfApproval, openApprovals } from "./open-approvals.ts";
 import { commandLine, missingWorkflowCommand, PROGRAM } from "./program.ts";
@@ -486,6 +486,7 @@ function cancelVerb(commands: Commands): Verb {
 
 export function terminalVerbs(commands: Commands): readonly Verb[] {
   return [
+    ticketVerb(commands),
     startVerb(commands),
     listVerb(commands),
     stepsVerb(commands),

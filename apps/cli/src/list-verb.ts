@@ -3,7 +3,7 @@ import { READ_CHANGE } from "./diff-verb.ts";
 import type { Verb } from "./index.ts";
 import { openApprovals } from "./open-approvals.ts";
 import { commandLine, PROGRAM } from "./program.ts";
-import { age, endWord, workText } from "./status-text.ts";
+import { age, endWord, summary, workText } from "./status-text.ts";
 
 type Row = Awaited<ReturnType<Client["listWork"]>>["items"][number];
 
@@ -45,7 +45,7 @@ export function listVerb(commands: ReturnType<typeof createCommands>): Verb {
           const { status: work, reason, progress } = row;
           // Time, tokens and a review are more questions to the server for each item, so only the status of one item has them.
           const facts = { work, reason, progress, review: {}, approvals: approvalsOf(work.itemId), usage: null };
-          const text = workText({ ...facts, readable, project });
+          const text = workText({ ...facts, readable, project, summaryOnly: true });
           open.push([heading(row), ...text.split("\n").map((line) => `  ${line}`)].join("\n"));
         }
         const parts = [
@@ -53,8 +53,14 @@ export function listVerb(commands: ReturnType<typeof createCommands>): Verb {
           ...(ended.length ? [["Ended:", ...ended.map((line) => `  ${line}`)].join("\n")] : []),
           ...(page.next === undefined ? [] : [`Older items: ${commandLine(project, "list", "--after", page.next)}`]),
         ];
+        const items = page.items.map((row) => {
+          const { status: work, reason, progress } = row;
+          const openApprovals = approvalsOf(work.itemId)?.length ?? null;
+          const { now, next } = summary({ work, reason, progress, openApprovals }, Date.now());
+          return { ...row, now, next };
+        });
         const nothing = `No ticket of this project was started yet. Start one: ${commandLine(project, "start", "<ticket>")}`;
-        return { status: "ok", data: { ...page }, text: parts.length ? parts.join("\n\n") : nothing };
+        return { status: "ok", data: { ...page, items }, text: parts.length ? parts.join("\n\n") : nothing };
       });
     },
   };

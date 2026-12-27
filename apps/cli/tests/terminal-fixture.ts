@@ -7,7 +7,9 @@ import { join } from "node:path";
 import type { TestContext } from "node:test";
 
 interface Observed {
+  readonly requests: readonly string[];
   readonly costReads: number;
+  readonly stepReads: number;
   readonly writes: readonly {
     readonly operationName: string;
     readonly payload: unknown;
@@ -17,7 +19,7 @@ interface Observed {
   readonly applied: number;
 }
 
-export async function terminalServer(t: TestContext, scenario = "pending", report?: object | null) {
+export async function terminalServer(t: TestContext, scenario = "pending", report?: object | null, loginRoot?: string) {
   const child = spawn(
     process.execPath,
     [
@@ -25,6 +27,8 @@ export async function terminalServer(t: TestContext, scenario = "pending", repor
       "--eval",
       `
     import { OperationProblem, startHttp } from "./src/bindings/http.ts";
+    import { clientAuth } from "./src/bindings/logins.ts";
+    import { chatOf, principal } from "./tests/fixtures/client-sessions.ts";
     import { terminalFixture } from "./tests/fixtures/terminal-service.ts";
     const scenario = process.env.SCENARIO;
     const talk = scenario.startsWith("talk-");
@@ -60,22 +64,38 @@ export async function terminalServer(t: TestContext, scenario = "pending", repor
         };
       }
     }
+    let stepReads = 0;
+    if (scenario === "received") bindings.push(
+      ["ListHumanSteps", () => { stepReads++; return { projectId: "proj-1", items: [] }; }],
+      ["GetHumanStepDetails", () => undefined],
+    );
+    if (scenario === "mark-expired") {
+      bindings.find(([name]) => name === "GetApprovalMark")[1] = () => { throw new OperationProblem("unauthenticated"); };
+    }
     let costReads = 0;
     if (process.env.REPORT) bindings.push(["GetProjectSpend", () => {
       costReads++;
       return JSON.parse(process.env.REPORT) ?? undefined;
     }]);
-    const server = await startHttp(options, bindings);
+    // The router gives out a conversation only after a scan.
+    const checks = { protectedValues: [], scanner: { scan: async () => ({ ok: true, value: [] }) } };
+    const authenticate = process.env.FACTORY_LOGIN_ROOT ? clientAuth : (token) =>
+      token === "synthetic-chat"
+        ? { authenticate: async () => ({ ok: true, value: chatOf(principal("alice")) }) }
+        : options.clientAuth(token);
+    const server = await startHttp({ ...options, clientAuth: authenticate, ...(scenario === "asks" && { checks }) }, bindings);
+    const requests = [];
+    server.prependListener("request", (request) => requests.push(request.url));
     if (scenario === "disconnect") server.prependListener("request", (request) => {
       if (request.url.includes("item-1")) request.destroy();
     });
-    process.on("message", () => process.send({ ...observed(), costReads }));
+    process.on("message", () => process.send({ ...observed(), costReads, stepReads, requests }));
     process.send("http://127.0.0.1:" + server.address().port);
   `,
     ],
     {
       cwd: new URL("../../api/", import.meta.url),
-      env: { SCENARIO: scenario, REPORT: JSON.stringify(report) },
+      env: { SCENARIO: scenario, REPORT: JSON.stringify(report), FACTORY_LOGIN_ROOT: loginRoot },
       stdio: ["ignore", "pipe", "pipe", "ipc"],
     },
   );
