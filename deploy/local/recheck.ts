@@ -39,7 +39,7 @@ async function recheck(env: NodeJS.ProcessEnv) {
       const before = await readRecovery(context, operationId);
       const outcome = await (answer ? answerFoundPush(deps, operationId, answer) : recoverShipment(deps, operationId));
       const { state, found } = await readRecovery(context, operationId);
-      const changed = state !== before.state;
+      const changed = state !== before.state || found?.commit !== before.found?.commit;
       return { outcome, text: recheckText([projectId, operationId], outcome, { changed, found, answer }) };
     } finally {
       await host.dispose();

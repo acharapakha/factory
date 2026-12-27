@@ -396,6 +396,8 @@ before(async () => {
       "found-gone",
       "found-revoked",
       "found-denied",
+      "found-twice",
+      "found-late",
       "found-unsure",
     ])
       await asOperator(
@@ -1105,6 +1107,21 @@ test("a refused last attempt does not hide an earlier merge that landed late", a
   assert.deepEqual(steps, [{ tag: "verified" }]);
 });
 
+/** Cancels the item and lets its workflow end. */
+async function endCancelled(f: Awaited<ReturnType<typeof factory>>, item: string, cause?: string) {
+  const { pipeline, commandKey, itemId } = await cancel(f, item, cause);
+  await pipeline["pipeline.recordTransition.v1"]({
+    projectId: f.service.projectId,
+    itemId,
+    workflowId: `wi/${item}`,
+    effectSeq: 2,
+    fromState: "stopping",
+    toState: "cancelled",
+    expectedRevision: 2,
+    commandKey,
+  });
+}
+
 /** Reads the item's branch with this commit on it. */
 const branchAt =
   (item: string, commit: string): BrokerDependencies["host"]["probeRef"] =>
@@ -1130,17 +1147,7 @@ async function givenUp(t: TestContext, item: string, no?: "revoked" | "denied") 
   if (no === "revoked") await f.atDesk(async ({ area }) => ({ result: await area.close(f.approvalId, "revoked") }));
   if (no === "denied") f.after.access = "acl_deny";
   if (no) assert.equal((await f.dispatch("push")).receiptState, "denied");
-  const { pipeline, commandKey, itemId } = await cancel(f, item, no === "revoked" ? no : "item_cancelled");
-  await pipeline["pipeline.recordTransition.v1"]({
-    projectId: f.service.projectId,
-    itemId,
-    workflowId: `wi/${item}`,
-    effectSeq: 2,
-    fromState: "stopping",
-    toState: "cancelled",
-    expectedRevision: 2,
-    commandKey,
-  });
+  await endCancelled(f, item, no === "revoked" ? no : "item_cancelled");
   const directory = openDirectory({
     host: "127.0.0.1",
     port: Number(process.env.POSTGRES_PORT),
@@ -1196,19 +1203,42 @@ test("the owner can accept the approved push that landed after it was given up",
   // Finding it must not hold up the deliveries of other tickets.
   assert.partialDeepStrictEqual(await f.step(), { tag: "proposed", answer: null });
 
-  // Two answers at once: one is stored, the other one learns of it.
-  const both = await Promise.all([f.answer("accept", head), f.answer("by-hand", head)]);
-  assert.deepEqual(both.sort(), ["already_answered", "settled"]);
+  assert.equal(await f.answer("accept", head), "settled");
   const stored = await f.step();
-  const first = stored?.tag === "verified" ? "accept" : "by-hand";
-  assert.partialDeepStrictEqual(stored, { answer: { answer: first, commit: head, owner: owner.actor } });
+  const answer = { answer: "accept", commit: head, owner: owner.actor };
+  assert.partialDeepStrictEqual(stored, { tag: "verified", applied: "unknown", answer });
   assert.ok(Math.abs(Date.parse(Object(stored?.answer).at) - Date.now() - f.after.waited) < MINUTE);
   assert.equal(await f.blocks(), false);
   // A repeat changes nothing, whatever the branch shows by now.
   f.shows(foreign);
-  assert.equal(await f.answer(first, head), "settled");
+  assert.equal(await f.answer("accept", head), "settled");
+  assert.equal(await f.answer("by-hand", head), "already_answered");
   assert.deepEqual(await f.step(), stored);
   assert.deepEqual(f.sent, []);
+});
+
+test("of two answers at once only one is stored", async (t) => {
+  const f = await givenUp(t, "found-twice");
+  f.shows(head);
+  await f.recover(f.desk);
+  const both = await Promise.all([f.answer("accept", head), f.answer("by-hand", head)]);
+  assert.deepEqual(both.toSorted(), ["already_answered", "settled"]);
+  const [tag, answer] = both[0] === "settled" ? ["verified", "accept"] : ["abandoned", "by-hand"];
+  assert.partialDeepStrictEqual(await f.step(), { tag, answer: { answer } });
+});
+
+// Why: here no budget is left, so the step itself waits for the owner. A plain recheck adopted such a push unasked.
+test("a recheck doesn't adopt a found push whose approval was taken back", async (t) => {
+  const item = "found-late";
+  const f = await unsent(t, item, "push");
+  f.after.waited = 3 * 60 * MINUTE;
+  await f.look();
+  await f.atDesk(async ({ area }) => ({ result: await area.close(f.approvalId, "revoked") }));
+  await endCancelled(f, item, "revoked");
+  f.host.probeRef = branchAt(item, head);
+  assert.equal(await f.recover(f.desk), "needs_owner");
+  assert.equal(await f.answer("accept", head), "not_approved");
+  assert.equal(await f.answer("by-hand", head), "settled");
 });
 
 // Why: accepting must never let a commit through that nobody approved.
@@ -1242,6 +1272,11 @@ test("a found push whose branch is gone or can't be read is never accepted", asy
   };
   for (const word of ["accept", "by-hand"] as const) assert.equal(await f.answer(word, head), "unreadable");
   assert.equal(await f.blocks(), true);
+  // The answer is about the commit that was shown, so another one has to be shown first.
+  f.shows(foreign);
+  assert.equal(await f.answer("by-hand", head), "changed");
+  f.shows(head);
+  assert.equal(await f.recover(f.desk), "needs_owner");
   f.host.probeRef = f.absent;
   assert.equal(await f.answer("by-hand", head), "settled");
   assert.partialDeepStrictEqual(await f.step(), { tag: "abandoned", answer: { answer: "by-hand" } });
@@ -1273,17 +1308,7 @@ test("an answer about a push that was never given up spends its use and frees th
     select $1,$2,'pass','delivery',coalesce(max(sequence),0)+1,false,true,now(),'claim',now(),null from public.stage_turns`,
     [projectId, item],
   );
-  const { pipeline, commandKey, itemId } = await cancel(f, item);
-  await pipeline["pipeline.recordTransition.v1"]({
-    projectId: f.service.projectId,
-    itemId,
-    workflowId: `wi/${item}`,
-    effectSeq: 2,
-    fromState: "stopping",
-    toState: "cancelled",
-    expectedRevision: 2,
-    commandKey,
-  });
+  await endCancelled(f, item);
   f.host.probeRef = branchAt(item, foreign);
   const held = async () => (await listStageTurns(f.service, "delivery")).some((turn) => turn.itemId === item);
   const sweep = () =>
@@ -1296,6 +1321,8 @@ test("an answer about a push that was never given up spends its use and frees th
       clean: async () => assert.fail("delivery does not occupy a host"),
       probe: async () => assert.equal(await f.recover(), "needs_owner"),
     });
+  // The worker may be stopped, so the owner's own look has to record the conflict as well.
+  assert.equal(await f.recover(f.desk), "needs_owner");
   await sweep();
   assert.ok(await held());
   assert.equal(await f.answer("by-hand", foreign), "settled");
