@@ -24,6 +24,7 @@ import {
 import { MIN_VALUE_BYTES, openScanner } from "@acharapakha/factory-platform/scan";
 import type { HostSettings } from "./runner.ts";
 import { openTestRunner, recoverReproductions } from "./test-runner.ts";
+import type { runnerTracing } from "./tracing.ts";
 
 const SERVED_TOOLS = ["evidence_read", "get_work_context", "pipeline_read", "record_evidence"];
 
@@ -155,6 +156,7 @@ export async function openSessionHost(
   report: (line: string) => void,
   checks?: CheckReports,
   lifetime?: AsyncDisposableStack,
+  tracing?: ReturnType<typeof runnerTracing>,
 ) {
   const { dataRoot, live, proxy, image, claude } = settings;
   const accounts = parseAccountEmails(
@@ -273,6 +275,7 @@ export async function openSessionHost(
       contain: async (reason) => report(`Output of run ${runId} was withheld: ${reason}`),
     }),
     ...observe(live.url, key, projectId, opening),
+    ...tracing?.(key, accounts.value),
     used: answers.used,
     async facts(execution) {
       const stagedRequests = await answers.staged(execution);

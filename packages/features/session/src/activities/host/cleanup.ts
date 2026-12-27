@@ -63,8 +63,23 @@ export class Resources {
   local: { closeProgram?: () => Promise<void>; unsaved?: string } = {};
   state: SessionPreparationTag = "preparing";
   readonly errors: string[] = [];
+  private readonly redactions = new DisposableStack();
+  private tracing: SessionHostOptions["tracing"];
+  trace<T>(action: (tracing: NonNullable<SessionHostOptions["tracing"]>) => T) {
+    try {
+      if (this.tracing) return action(this.tracing);
+    } catch {
+      // A missed registration must also prevent the span.
+      this.tracing = undefined;
+    }
+  }
+  protect(...values: string[]) {
+    const release = this.trace((tracing) => tracing.protect(...values));
+    if (release) this.redactions.defer(release);
+  }
   constructor(host: SessionHostOptions, plan: Plan) {
     this.host = host;
+    this.tracing = host.tracing;
     this.plan = plan;
     const { projectId, runId, assignmentId, attemptId, generation } = plan.receipt;
     this.scope = { kind: "sandbox", projectId, runId, assignmentId };
@@ -170,6 +185,11 @@ export class Resources {
   async cleanup(recovery?: "disk" | "memory") {
     const { host, scope, plan } = this;
     const { containers, root } = host;
+    try {
+      this.redactions.dispose();
+    } catch {
+      // Redaction cleanup cannot prevent sandbox cleanup.
+    }
     this.move("cleanup");
     if (recovery === "memory" && this.local.closeProgram)
       this.#report("cleanup_marker_missing", "The cleanup marker is gone. Retrying cleanup on this worker.");

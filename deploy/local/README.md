@@ -270,6 +270,21 @@ node apps/cli/src/main.ts --project <projectId> start <ticket>
 
 `status <item>` says what happens now and since when, then what comes next and whether somebody has to act. It also shows the agents' time and tokens. Input counts every call of a turn, so the same conversation counts again each time it is sent, mostly as cached input. What Claude uses to shorten a long conversation is missing. At the end it says whether the ticket was delivered, failed (and why) or cancelled. `diff <approval>` prints the exact change before anything is pushed. `approve <approval>` shows what would be done and asks for your yes, or for your code if you want one. Nothing is merged before that. A script answers with `approve <approval> --yes <digest>`: the digest stands in the last line of the card, and a code can't be given this way. For an agent that answers for you, add `--unless-critical`: see "Critical changes". After the approval the change is shipped: it is merged when the checks are green. If a check fails, the item waits up to 30 minutes for a new run of it: `status` names the check and says until when. Run it again at the code host, or `cancel <item>`. The whole wait ends after two hours. A merge that is already being sent then can still land up to two minutes later, and `status` says so. `stop <item>` ends what the agent does now, and the item then waits for you. `resume <item>` lets it go on: the agent starts its step again from the beginning, without the files and commits from before the stop. If it had finished the step, its result counts. Resume only while the runner runs, because a step that finds none fails after a minute. `reject <approval> "<reason>"` ends the work without a merge. For another attempt, change the ticket and start it again. Put `node apps/cli/src/main.ts --project <projectId>` before each of these.
 
+## Let an agent use the factory
+
+Make a separate chat login in the terminal that has your own `FACTORY_TOKEN`. Save it in a file that only you can read or write.
+
+```sh
+(
+  umask 077
+  FACTORY_LOGIN_ROOT="$HOME/.factory/logins" node apps/api/src/main.ts login create chats --chats > "$HOME/.factory/chat-login"
+)
+```
+
+In the chat's MCP configuration, run `apps/cli/src/mcp.ts` with Node 26 on its path. Set `FACTORY_API_URL` to the server address and `FACTORY_TOKEN_FILE` to the absolute path of the chat login file. The tool checks the login's capabilities before its first factory request outside discovery, and refuses a login that opens no project, so you set up the very first project yourself. The chat can read and start tickets, ask for another project and show what waits for you. You give approvals, send remarks, answer questions, do human steps, cancel work and change settings with your own login.
+
+Run `node apps/cli/src/main.ts guide` from the repository root for the workflow.
+
 ## Add a protected path
 
 Use the owner's terminal login with the database running and no open ticket in this project. Replace the UUID with the one from `project inventory`.
@@ -362,13 +377,7 @@ For a separate owner login, run `login create desk --channel macos` or `login cr
 
 ## A login for your chats
 
-With this login an agent in any chat can start a ticket, ask for another project and read what the command line reads. It can't approve, reject, send back, remark, answer, cancel, or change a setting. What it starts is recorded under the login's name. Make it once, in the terminal that has your own `FACTORY_TOKEN`:
-
-```sh
-FACTORY_LOGIN_ROOT="$HOME/.factory/logins" node apps/api/src/main.ts login create chats --chats
-```
-
-Give the printed credential to the chat's tools as their `FACTORY_TOKEN`, never yours, and set `FACTORY_STATE_DIR` there to a private folder of its own. It lasts 30 days, and the same command replaces it. To end it at once, run `login revoke chats` the same way. An agent that runs as your user can also read your files, so keep your own login where chats don't look.
+Create and configure the login as described in [Let an agent use the factory](#let-an-agent-use-the-factory). With it a chat can also ask for another project, by repository and Linear team. What a chat starts is recorded under its login's name. The login lasts 30 days, and the same command replaces it. To end it at once, run `login revoke chats` with the same login root and your own login. An agent that runs as your user can also read your files, so keep your own login where chats don't look.
 
 An earlier version of the factory can't read any login once this one exists, and revoking it isn't enough, because its entry stays in the file. To keep a way back, run `cp -p "$HOME/.factory/logins/logins" "$HOME/.factory/logins/.before-chats"` before you make it, and put that copy back over `logins` with the factory stopped before you start the earlier version: logins made or renewed since then are gone, and those revoked since then work again, so revoke them once more.
 

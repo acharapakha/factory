@@ -76,10 +76,12 @@ export async function prepare(
   });
   const { scope, operationId } = resources;
   try {
+    if (proxyToken) resources.protect(proxyToken);
     await resources.save();
     // The token is not bound yet, but control can already tell if recovery stopped this attempt.
     const token = randomBytes(32).toString("base64url");
     const tokenHash = hash(token);
+    resources.protect(token, tokenHash.slice("sha256:".length));
     const bindingStatus = () => host.binding({ projectId, fence: { ...fence }, assemblyDigest, tokenHash });
     requireHost((await bindingStatus()) !== "attempt_superseded", "attempt_superseded");
     await privateParent(join(root, "turns"));

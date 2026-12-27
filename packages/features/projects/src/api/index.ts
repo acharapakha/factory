@@ -58,6 +58,7 @@ const fields = [
   "profiles",
   "workType",
   "allowedTeamIds",
+  "trackerStatusTeamIds",
   "configuration",
   "settings",
   "approvalCode",
@@ -142,6 +143,15 @@ export function parseProjectFileWithLaunch(text: string, defaults: ResolutionInp
     return fail("invalid_teams", "allowedTeamIds");
   if (!validateProjectConfiguration(configuration))
     return schemaError("configuration", validateProjectConfiguration.errors?.[0]);
+  const { trackerStatusTeamIds: teamIds = [] } = input;
+  const tracker = configuration.connectors.find(({ port }) => port === "work-source");
+  if (
+    !Array.isArray(teamIds) ||
+    !teamIds.every((id: unknown): id is string => validateId(id) && allowedTeamIds.includes(id)) ||
+    new Set(teamIds).size !== teamIds.length ||
+    (teamIds.length && !tracker)
+  )
+    return fail("invalid_tracker_status_teams", "trackerStatusTeamIds");
   if (!configuration.repos.length) return fail("missing_repository", "configuration", "repos");
   // A project's secret store is the one field that would give its secrets to the agent's container.
   const secrets = configuration.connectors.findIndex(({ port }) => port === "secret-store");
@@ -251,7 +261,14 @@ export function parseProjectFileWithLaunch(text: string, defaults: ResolutionInp
       values: after.value.values,
       ownerProof,
     },
-    launch: { approvalCode, passthrough, criticalPaths, allowedHosts },
+    launch: {
+      approvalCode,
+      passthrough,
+      criticalPaths,
+      allowedHosts,
+      ...(tracker &&
+        teamIds.length && { trackerStatus: { connectorInstanceId: tracker.connectorInstanceId, teamIds } }),
+    },
   });
 }
 
