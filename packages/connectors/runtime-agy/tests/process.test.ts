@@ -239,6 +239,32 @@ describe("a success that is none", () => {
     assert.deepEqual(events.at(-1), completed);
   });
 
+  // Why: the host joins all words since the last call it was told of. A review with older words before it can't be read.
+  for (const [what, between] of [
+    ["the model was asked again", [step(10, "error_message", "DONE")]],
+    [
+      "it was asked again after an empty answer",
+      [step(10, "agent_response", "DONE"), step(11, "error_message", "DONE")],
+    ],
+    ["a call that the host isn't told of", [step(10, "unknown", "DONE")]],
+  ] as const)
+    test(`only the last answer is told when ${what}`, async () => {
+      const second = step(12, "agent_response", "DONE", { text_delta: '{"verdict":"yes"}' });
+      const events = await play({ lines: [init, answer, ...between, second, end()] });
+      assert.deepEqual(
+        events.flatMap((event) => (event.type === "assistant.text" ? [event.text] : [])),
+        ['{"verdict":"yes"}'],
+      );
+      assert.deepEqual(events.at(-1), completed);
+    });
+
+  // Why: the words are held back until the answer is sure. A turn that fails must still show them.
+  test("an answer before a failure is told", async () => {
+    const events = await play({ lines: [init, answer, end({ status: "ERROR", error: "x" })] });
+    assert.deepEqual(events[1], { type: "assistant.text", text: "Done." });
+    assert.deepEqual(events.at(-1), error("transient", "turn_failed"));
+  });
+
   // Why: the counts decide how much of the plan is left. Not seen in version 1.6.1, which tells them once for an answer.
   test("counts that come again for the same answer are counted once", async () => {
     const counts = { usage: { input_tokens: 40, output_tokens: 15, cache_read_tokens: 60 } };

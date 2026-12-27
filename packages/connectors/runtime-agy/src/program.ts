@@ -25,6 +25,14 @@ export interface Program extends InstalledProgram {
 }
 
 const VERSION = /^(\d+\.\d+\.\d+)$/;
+/** Older ones can delete the login of the whole Mac when two of them renew it at once. */
+const OLDEST = "1.6.1";
+function checkAge(version: string | undefined): string | undefined {
+  if (version !== undefined && version.localeCompare(OLDEST, "en", { numeric: true }) < 0)
+    throw new HostProblem("adapter_incompatible", "program_too_old");
+  return version;
+}
+
 /** More than a launcher needs, and far less than the program. */
 const LAUNCHER_BYTES = 4096;
 const LAUNCHED = /\bexec "(\/[^"$`\\]+)"/;
@@ -71,7 +79,7 @@ export const programReader = (
   readerOf(launcher, {
     files,
     digest: filesDigest,
-    version: async (path, signal) => versionOf(await ask(path, ["--version"], timeoutMs, signal), VERSION),
+    version: async (path, signal) => checkAge(versionOf(await ask(path, ["--version"], timeoutMs, signal), VERSION)),
     complete: async (program) => Object.freeze({ ...program, configDigest: settings.digest }),
   });
 

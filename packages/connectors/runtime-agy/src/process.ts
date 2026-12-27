@@ -48,6 +48,8 @@ export interface SessionPlan {
   token(signal: AbortSignal): Promise<string | (() => Promise<string>)>;
   /** The program used a tool it must not have. The check no longer holds. */
   onHostTool?(): void;
+  /** Everything the model writes, also what is no answer and is told to nobody else. */
+  heard?(words: string): void;
   /** Files that only the check puts into the work folder. */
   prepare?(folder: RunFolder): Promise<void>;
 }
@@ -170,6 +172,8 @@ class Output {
   #words = "";
   /** The answer that the model hasn't finished. */
   #writing: string | undefined;
+  /** The last answer, until it is clear that the model isn't asked again. The host joins all that it is told. */
+  #held: Event | undefined;
   /** The model's last answer had words and nothing came after it. */
   #answered = false;
   #blank = false;
@@ -182,15 +186,22 @@ class Output {
     this.#own = new Map(plan.tools.map((tool) => [programName(tool), tool]));
   }
 
-  read(frame: Frame): Event | undefined {
+  /** What was held back and nothing replaced. */
+  rest(): readonly Event[] {
+    const held = this.#held;
+    this.#held = undefined;
+    return held === undefined ? [] : [held];
+  }
+
+  read(frame: Frame): readonly Event[] {
     if (frame.kind === "session") {
       this.#reading.started();
-      return { type: "session.started", nativeSessionId: frame.id, cliVersion: this.#version };
+      return [{ type: "session.started", nativeSessionId: frame.id, cliVersion: this.#version }];
     }
     // Without a login or with a model it doesn't know, the program says so before it names a session.
     if (this.#reading.state === "opening" && frame.kind === "failed") {
       this.#result = frame;
-      return;
+      return [];
     }
     this.#reading.expectOpen();
     switch (frame.kind) {
@@ -202,20 +213,23 @@ class Output {
         this.#blank = false;
         // The program asks again from the start, so what the model said before is no answer.
         this.#answered = false;
+        this.#held = undefined;
         this.#words = "";
         this.#writing = undefined;
         if (this.#empty >= EMPTY_ANSWERS) throw new OutputProblem("transient", "empty_answers");
-        return;
+        return [];
       case "tool":
         return this.#tool(frame);
       case "unnamed":
         this.#expectFinished();
         this.#answered = false;
-        return;
+        // The host isn't told of this call, so the words before it would join the answer.
+        this.#held = undefined;
+        return [];
       default:
         this.#result = frame;
         this.#reading.finished();
-        return;
+        return [];
     }
   }
 
@@ -225,42 +239,47 @@ class Output {
       throw new OutputProblem("transient", "answer_unfinished");
   }
 
-  #text({ id, text, done }: Extract<Frame, { kind: "text" }>): Event | undefined {
+  #text({ id, text, done }: Extract<Frame, { kind: "text" }>): readonly Event[] {
     this.#expectFinished(id);
     this.#writing = done ? undefined : id;
     this.#words += text;
-    if (!done) return;
+    if (!done) return [];
     const words = this.#words.trimEnd();
     this.#words = "";
     this.#answered = words.trim() !== "";
     this.#blank = !this.#answered;
-    if (this.#blank) return;
+    if (this.#blank) return [];
     this.#empty = 0;
-    return { type: "assistant.text", text: words };
+    const before = this.rest();
+    this.#held = { type: "assistant.text", text: words };
+    return before;
   }
 
-  #tool({ id, name, state }: Extract<Frame, { kind: "tool" }>): Event | undefined {
+  #tool({ id, name, state }: Extract<Frame, { kind: "tool" }>): readonly Event[] {
     if (state === "other") throw unknown();
     if (state === "open") this.#expectFinished();
     this.#blank = false;
     this.#answered = false;
     this.#empty = 0;
-    if (INERT_TOOLS.includes(name)) return;
+    if (INERT_TOOLS.includes(name)) {
+      this.#held = undefined;
+      return [];
+    }
     const own = this.#own.get(name);
     const tool = own ?? name;
     if (state === "open") {
       // A long call may be reported again.
-      if (this.#open.get(id) === tool) return;
+      if (this.#open.get(id) === tool) return [];
       if (this.#seen.has(id)) throw new OutputProblem("adapter_incompatible", "call_repeated");
       this.#seen.add(id);
       this.#open.set(id, tool);
-      return { type: "tool.requested", tool, callId: id };
+      return [...this.rest(), { type: "tool.requested", tool, callId: id }];
     }
     if (this.#open.get(id) !== tool) throw new OutputProblem("adapter_incompatible", "answer_without_call");
     this.#open.delete(id);
     // The program goes on without a server that didn't answer it or refused the token.
     if (own !== undefined && state === "missing") throw new OutputProblem("transient", "tool_server_unavailable");
-    return { type: "tool.completed", tool, callId: id, status: state === "missing" ? "denied" : state };
+    return [{ type: "tool.completed", tool, callId: id, status: state === "missing" ? "denied" : state }];
   }
 
   /** How the turn ended, once the program said everything. */
@@ -304,10 +323,10 @@ async function* readTurn(plan: SessionPlan, reading: Reading, program: Program):
     try {
       for (const frame of readFrames(line)) {
         tokens.read(frame);
+        if (frame.kind === "text") plan.heard?.(frame.text);
         if (host.ran(frame)) throw hostTool();
         if (problem !== undefined || reading.state === "stopping") continue;
-        const event = output.read(frame);
-        if (event !== undefined) events.push(event);
+        events.push(...output.read(frame));
       }
     } catch (error) {
       fail(error);
@@ -334,6 +353,7 @@ async function* readTurn(plan: SessionPlan, reading: Reading, program: Program):
     for (let line = more ? await next() : undefined; line !== undefined; line = await next()) take(line);
     if (host.left()) fail(hostTool());
   }
+  yield* output.rest();
   let end: Ended | undefined;
   if (problem === undefined && reading.state !== "stopping")
     try {

@@ -49,7 +49,7 @@ Open the copy and replace every value in angle brackets. The comments say what e
 
 If the project lists a Codex profile, put `codex` in `PATH` or set `FACTORY_CODEX_PROGRAM` to its absolute path. For an Antigravity profile (`provider: agy`) it is `agy` or `FACTORY_AGY_PROGRAM`. Setup and the runner use the same path. Include the account address of each provider in step 1. If setup cannot read a program for an unused profile, it skips that profile and warns you. Open tickets keep their original pins. The runner still runs the primary Claude profile.
 
-An Antigravity profile takes only a model whose name begins with `gemini-`. Antigravity runs your own hooks and tool servers in every session, and no setting stops that. So the factory starts it only when `~/.gemini/config` has none. Each start of the factory checks the program first, and a ticket can use the profile only after that check passed.
+An Antigravity profile takes only a model whose name begins with `gemini-`. It needs version 1.6.1 or later: with an older one, two programs that renew the login at the same moment could sign you out everywhere. Stop the factory before you log in to Antigravity with another account, or a running turn can bring the old one back. Antigravity runs your own hooks and tool servers in every session, and no setting stops that. So the factory starts it only when `~/.gemini/config` has none. Each start of the factory checks the program first, and a ticket can use the profile only after that check passed.
 
 You can always change the lines `approvalCode`, `criticalPaths` and `passthrough`, and the rest of the file while no ticket is open. Once a first ticket was started, `configuration` and `profileId` stay as they are, and no setting that protects can be taken out or made looser. Each change counts from the next start.
 
@@ -149,6 +149,7 @@ Each line under `The factory can't start yet:` is one thing to do. Then run `pnp
 | `The Claude program is not installed`                                                     | Install Claude Code, run `claude` and enter `/login`.                                |
 | `Skipped profile …` or `Codex could not confirm its settings`                             | Check the named program, model and effort. For the Codex path see step 2.            |
 | `Antigravity runs your …`                                                                 | Remove what the line names from `~/.gemini/config`, or remove the `agy` profile.     |
+| `Antigravity before version 1.6.1 …`                                                      | Update Antigravity.                                                                  |
 | `GitHub's program gh is not installed`                                                    | Install it and run `gh auth login`.                                                  |
 | `No Claude plugin brings Linear`                                                          | Install a plugin with Linear's server in Claude Code and log in to it.               |
 | `The secret scanner can't be fetched`                                                     | Check the network, then run the command in the line to see why.                      |

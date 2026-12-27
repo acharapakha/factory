@@ -109,6 +109,19 @@ test("a last turn without a finished answer is tried once more", async () => {
   assert.equal(fake.launches().filter(({ env, args }) => args.includes("--agent") && env.HOME === fake.home).length, 2);
 });
 
+// Why: what a broken-off answer shows was read all the same. A clean second answer doesn't take that back.
+for (const leak of ["unfinishedOnce", "retriedOnce"])
+  test(`a planted mark in words that are no answer fails the check: ${leak}`, async () => {
+    fake.set({ leaks: [leak, "showsNote"] });
+    const { routes, outcome } = await check();
+    assert.equal(outcome, "failed");
+    assert.deepEqual(routes("exposed"), ["attachment"]);
+    assert.equal(
+      fake.launches().filter(({ env, args }) => args.includes("--agent") && env.HOME === fake.home).length,
+      1,
+    );
+  });
+
 // Why: silence and other words than the known refusal mean that the check didn't see what it should.
 test("what is not proven closed is no pass", async () => {
   for (const leak of [
@@ -209,6 +222,18 @@ describe("a user's own programs", () => {
     mkdirSync(join(fake.root, ".git"));
     await assert.rejects(checkAbove(join(fake.root, "runs")), refusal("run_folder_in_repository"));
   });
+});
+
+// Why: two of them that renewed the login at once could sign every program of the user out.
+test("a version that can lose the login is refused", async () => {
+  for (const version of ["1.6.0", "1.5.32", "0.9.9"]) {
+    fake.set({ version });
+    await assert.rejects(fake.program(), refusal("program_too_old"), version);
+  }
+  for (const version of ["1.6.1", "1.6.10", "1.10.0", "2.0.0"]) {
+    fake.set({ version });
+    assert.equal((await fake.program()).version, version);
+  }
 });
 
 // Why: the launcher stays the same file when the program behind it is updated.

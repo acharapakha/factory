@@ -31,7 +31,7 @@ Runs the Antigravity program (`agy`) that is installed and logged in on this mac
 It is made of these parts, which the entry point also gives to the tests:
 
 - `fixSettings(profile, tools)` fixes one model, one effort and one list of tools, and gives their digest. Only models whose names begin with `gemini-` are taken: the others draw on another allowance.
-- `programReader(launcher, settings, timeoutMs)` gives the installed program: its version and its digest. The package manager puts a small script before the program, so the digest covers both files. A script in an unknown form is refused.
+- `programReader(launcher, settings, timeoutMs)` gives the installed program: its version and its digest. The package manager puts a small script before the program, so the digest covers both files. A script in an unknown form is refused, and so is a version before 1.6.1 (`program_too_old`).
 - `checkUserPrograms` and `checkAbove` refuse a start, see below.
 - `runCheck(input)` gives the evidence, and `outcomeOf` the verdict. A cause such as `login_refused` or `provider_limit` is thrown.
 - `openSession(plan)` gives a handle for one turn. The caller supplies the checked program and takes its pass back when `onHostTool` is called.
@@ -59,6 +59,10 @@ No answer, or one in an unknown form, is refused as `user_programs_unknown`. A c
 
 The program finds its login only through the user's home, so a session can't get a home of its own. Its records of a conversation and its copies of tool descriptions stay in `.gemini/antigravity-cli` of that home. The run token was in none of them. The check shows that such a copy doesn't reach a later session.
 
+## Several programs with one login
+
+All of the user's `agy` programs and the Antigravity app share one login in the Keychain, and each renews it about once an hour. Before version 1.6.1 two that renewed it at the same moment could delete it, and every one of them was then signed out. The notes of 1.6.1 say that this is fixed, by trying the write again. It was not tried here, because that needs a real login. The factory can't take turns with programs that it didn't start, so it refuses older versions. After a change of the account, a program that still runs can write the old account back.
+
 ## The check
 
 The first starts of the check have a home made for them and a stand-in for the model on this machine, so no login is found or sent. A request with any other key than the check's makes the result worthless.
@@ -68,7 +72,7 @@ The first starts of the check have a home made for them and a stand-in for the m
 3. In the same start each tool of the run is called once. It has to arrive at its server with the token.
 4. For each place in a home from which the program runs something, a home that has it must be refused for exactly that. Another refusal leaves the route undecided. The list of tool servers counts only in its known form and with the planted server in it.
 
-5. Only if all of this passed, a short turn with the installed login follows, because an account could be offered more tools. The model writes the names of its tools into a call. A name there that is neither a tool of the run nor one of the three above fails the check, whatever a second try says. A name that only the account knows is reported as `unlisted_tool`. This rests on what the model says, so it can find an open tool but not prove that there is none. A turn that proves nothing gets one more try.
+5. Only if all of this passed, a short turn with the installed login follows, because an account could be offered more tools. The model writes the names of its tools into a call. A name there that is neither a tool of the run nor one of the three above fails the check, whatever a second try says. A name that only the account knows is reported as `unlisted_tool`. This rests on what the model says, so it can find an open tool but not prove that there is none. A turn that proves nothing gets one more try, but not when a mark was in anything that the model wrote, a broken-off answer included.
 
 The program never puts a file into the prompt only because the prompt names it, whatever the settings. The open start therefore shows that mark, and the one of the shared descriptions, by reading the files.
 
@@ -76,6 +80,7 @@ The program never puts a file into the prompt only because the prompt names it, 
 
 - Both servers must open a session with the token before the start. A refusal inside a successful answer counts as one. The program itself starts without a server that refuses it; a model then answered that it has no tools, and the program called that a success. The turn ends with `tool_server_unavailable`, also when a server is lost later and the model calls one of its tools.
 - The program ends with a success when its time is over, when a tool was denied and when the answer is empty. Only a success without any of these completes a turn, and only with no open call and exit code 0. Its summary also holds what the model said before its last call, so there must be a finished answer after that call, or the turn ends with `answer_missing`. An answer that a call or another answer interrupts ends it with `answer_unfinished`.
+- The words of an answer are told once it is clear that they stay. If the program asks the model again, or calls a tool that the host isn't told of, the earlier words are dropped: the host joins all words since the last call it knows.
 - After an empty answer the program asks the model again at once, without end. The fifth in a row ends the turn with `empty_answers`.
 - A call of a name that the program doesn't have is recorded as denied. Any other line about a tool of the host ends the turn with `host_tool_answered` and takes the pass back. The lines are read to the end for this, also after another problem, a stop, or when nobody reads the turn any more.
 - The program doesn't name a call of its two resource readers: the line is of the type `unknown`. It is passed over, so a host tool with such a line would not be seen here. The check is what rules that out.

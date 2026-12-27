@@ -37,11 +37,15 @@ const AGY: Record<CheckCause, string> = {
 
 const own = (what: string) =>
   `Antigravity runs ${what} in every session, and no setting stops that. So the factory doesn't start it. Remove them from \`~/.gemini/config\` or the agy profile from the project file, then start again.`;
-/** Only Antigravity can't leave these out. */
-const USER_PROGRAMS = new Map([
+/** Causes that only Antigravity has. */
+const AGY_CAUSES = new Map([
   ["user_hooks_present", own("your hooks")],
   ["user_tool_servers_present", own("your tool servers")],
   ["user_plugins_present", own("the hooks and tool servers of your plugins")],
+  [
+    "program_too_old",
+    "Antigravity before version 1.6.1 can lose its login when two of it run at once. Update it, then start again.",
+  ],
   [
     "user_programs_unknown",
     "Antigravity didn't say which tool servers and plugins you have. Run `agy mcp list` and `agy plugin list`, then start again.",
@@ -70,7 +74,7 @@ export function reportCause(
 ) {
   const next = provider === "agy" ? AGY : provider === "codex" ? CODEX : CLAUDE;
   const code = error instanceof RuntimeFault ? error.reason : undefined;
-  const found = provider === "agy" && code ? USER_PROGRAMS.get(code) : undefined;
+  const found = provider === "agy" && code ? AGY_CAUSES.get(code) : undefined;
   if (code && found) return report(code, found);
   const known = (code && CAUSES.get(code)) || cause;
   report(known, known === "check_failed" && code ? `${next[known]} Code: ${code}.` : next[known]);

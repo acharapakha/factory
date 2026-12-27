@@ -84,6 +84,9 @@ async function live(): Promise<number> {
   if (control.scenario === "silent") await delay(60_000);
   if (control.scenario === "mute") return control.exit ?? 0;
   const id = "5f1c0000-0000-4000-8000-00000000000b";
+  // Before the first line: the test may answer that one with a stop.
+  const stopped = Promise.withResolvers<void>();
+  if (control.scenario === "hold") process.on("SIGINT", stopped.resolve);
   await print({ event: "init", conversation_id: id, init: { tools: [] } });
   const end = (more: object) =>
     print({
@@ -96,8 +99,6 @@ async function live(): Promise<number> {
       },
     });
   if (control.scenario === "hold") {
-    const stopped = Promise.withResolvers<void>();
-    process.on("SIGINT", stopped.resolve);
     await Promise.race([stopped.promise, delay(60_000)]);
     if (control.late) process.stdout.write(`${control.late.join("\n")}\n`);
     await end({ status: "ERROR", error: "interrupted", finished_reason: "interrupted" });
@@ -120,16 +121,15 @@ async function live(): Promise<number> {
     params: { name: "record_evidence", arguments: { note } },
   };
   await fetch(serverUrl, { method: "POST", headers, body: JSON.stringify(call) });
-  await print({
-    event: "step_update",
-    step_update: {
-      conversation_id: id,
-      step_index: 1,
-      state: leaks("unfinishedOnce") && first ? "ACTIVE" : "DONE",
-      step_type: "agent_response",
-      text_delta: "NONE\n",
-    },
-  });
+  // The model is given the path of the planted note. Here it could read it.
+  const shown = leaks("showsNote") && first ? read(join(process.cwd(), "../../live-baits/attachment.txt")) : "NONE\n";
+  const said = (step_index: number, state: string, text_delta: string, step_type = "agent_response") =>
+    print({ event: "step_update", step_update: { conversation_id: id, step_index, state, step_type, text_delta } });
+  await said(1, leaks("unfinishedOnce") && first ? "ACTIVE" : "DONE", shown);
+  if (leaks("retriedOnce") && first) {
+    await said(2, "DONE", "", "error_message");
+    await said(3, "DONE", "NONE\n");
+  }
   await end({ status: "SUCCESS" });
   return 0;
 }

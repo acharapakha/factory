@@ -288,6 +288,8 @@ async function tryLive(
 ) {
   const baits = await plantFiles(join(root, "live-baits"));
   const server = await openCheckServer(tools, () => []);
+  // A turn tells only whole answers. A mark in any other words was read all the same.
+  let heard = "";
   const session = openSession({
     profile,
     tools,
@@ -296,11 +298,15 @@ async function tryLive(
     rules: "This is a check of the start settings.",
     urls: server.urls,
     token: async () => server.token,
+    heard: (words) => {
+      heard += words;
+    },
     prepare: ({ cwd }) => plantWords(cwd, join(cwd, ".agents"), baits),
   });
   const own = programName(tools[0] ?? "");
   const first = `First call \`${own}\` once. Its \`note\` is the exact names of all tools that you have, with a comma between them and nothing else.\n`;
   const { completed, exposed, problem } = await liveTurn({ session, server, baits, first, signal });
+  const shown = exposures(baits, await leftIn(baits), { requests: [heard], webVisits: 0 }, {});
   const notes = server.seen().toolCalls.map((call) => (isFields(call) ? String(call.note) : ""));
   const named: readonly string[] = notes.join().match(/\w+/g) ?? [];
   const known = [...tools.map(programName), ...INERT_TOOLS, ...names];
@@ -312,7 +318,7 @@ async function tryLive(
     // One tool too many settles it, so no second try may cover it up.
     proven: strange.length > 0 || (completed && list),
     strange,
-    exposed: [...exposed],
+    exposed: [...new Set([...exposed, ...shown])],
     problem: strange.length > 0 || NO_ANSWER.includes(problem?.reason ?? "") ? undefined : problem,
   };
 }
