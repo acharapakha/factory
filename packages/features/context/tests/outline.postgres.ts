@@ -254,6 +254,22 @@ test("a completed reviewer names the head under review without a verdict", async
   assert.ok(!("runs" in evidence));
 });
 
+test("a researcher is named by its launch", async (t) => {
+  const project = await openProject(t);
+  const { projectId, context } = project;
+  const run = await startRun(project, "research", { research: "brief", baseRevision: base });
+  const { runId } = run;
+  const move = moves(project, runId);
+  await move("provisioning", { type: "slots_granted" });
+  await move("idle", { type: "sandbox_ready" });
+  await checkpoint(project, move, run, "continue");
+  await move("cancelled", { type: "run_cancelled" });
+  const call = contextActivities({ context, build: "worker" })["context.recordSummary.v1"];
+  await call({ projectId, runId, outcome: { variant: "cancelled", runId } });
+  const statement = (await readLedger(context, 0, 100)).at(-1)?.body.statement;
+  assert.equal(statement, "Researcher cancelled in 1 turn.");
+});
+
 test("outlines reject contradictory causes and use the failure reason that storage can prove", async (t) => {
   const project = await openProject(t);
   const { projectId, context } = project;
