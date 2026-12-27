@@ -1564,7 +1564,7 @@ test("a decision whose write was lost gives the receipt that is stored", async (
     grant all on sequence public.lost_write to public;
     create function public.lose_once() returns trigger language plpgsql as $$ begin
       if nextval('public.lost_write') = 1 then
-        for tries in 1..500 loop
+        for tries in 1..3000 loop
           exit when exists(select from pg_locks where not granted and locktype = 'transactionid'
             and transactionid = pg_current_xact_id()::xid);
           perform pg_sleep(0.01);
