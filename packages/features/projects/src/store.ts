@@ -137,6 +137,17 @@ function stateOf({ projectId, tag, step }: ProjectPosition): ProjectState {
   return { projectId, tag, step: known };
 }
 
+export function lifecycleChange(projectId: ProjectPosition["projectId"], variant: "suspend" | "resume") {
+  return (tag: "active" | "suspended") => {
+    const moved = projectTransition(
+      { projectId, tag },
+      { type: variant === "suspend" ? "owner_suspend" : "owner_resume" },
+    );
+    if (moved.ok && (moved.value.state.tag === "active" || moved.value.state.tag === "suspended"))
+      return moved.value.state.tag;
+  };
+}
+
 /** An active project stays as it is. */
 const advance = (event: ProjectEvent) => (position: ProjectPosition) => {
   if (position.tag === "active") return position;

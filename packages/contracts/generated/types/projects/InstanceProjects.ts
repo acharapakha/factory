@@ -21,6 +21,7 @@ export interface InstanceProjects {
   projects: {
     name: ProjectName;
     projectId?: ProjectId;
+    revision?: Id;
     /**
      * The client-generated request ID, visible only to the caller who submitted it.
      */

@@ -476,6 +476,7 @@ async function inspectWork(projectId: string, address: string, read: () => Promi
     // A guarded cancellation of lost work itself needs the worker's relay.
     serve: !waiting.length && !blocked.length,
     lines: [
+      ...snapshot.projects.filter((p) => p.lifecycle === "suspended").map((p) => `Suspended project ${p.projectId}`),
       ...waiting.map((line) => `Waiting: ${line}`),
       ...[...blocked, ...owner].map((line) => `Needs owner: ${line}`),
       ...work,
@@ -571,6 +572,7 @@ export function resumeChecks(
   projects: readonly LocalProject[],
   binding: ReturnType<typeof installation>,
   rehearse: (program: Program) => Program,
+  paused: Set<string>,
 ): (Program | ProgramStage)[] {
   const [stack] = programs.stack;
   const check: Program = {
@@ -588,7 +590,15 @@ export function resumeChecks(
     ...(stack ? resumeStack(stack).map(rehearse) : []),
     async () => {
       if (stack) await binding.check(true);
-      return [rehearse(check)];
+      return [
+        {
+          ...rehearse(check),
+          onLine(line: string) {
+            const id = /^Suspended project ([a-f0-9-]+)$/.exec(line)?.[1];
+            if (id) paused.add(id);
+          },
+        },
+      ];
     },
   ];
 }

@@ -80,6 +80,7 @@ test("no package entry opens a transaction", () => {
     "readOpenIntake",
     "readPresentation",
     "readProjectSetup",
+    "readProjectStatus",
     "readQuotaAccount",
     "readReceipt",
     "readReleaseReceipt",

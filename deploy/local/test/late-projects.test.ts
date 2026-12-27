@@ -75,6 +75,11 @@ const api = `${helpers}
         skippedPaths: [] }));
       if (once("crash-find")) kill();
     }
+  } else if (verb === "control") {
+    const { variant, projectId, bootId } = JSON.parse(readFileSync(request));
+    if (env.FACTORY_BOOT_ID !== bootId || env.FACTORY_PROJECTS !== projectId || !env.FACTORY_TOKEN) process.exit(1);
+    store({ ...rows().find((r) => r.projectId === projectId), lifecycle: variant === "suspend" ? "suspended" : "active" });
+    if (once("lost-answer")) process.exit(1);
   } else if (verb === "abandon") {
     store({ ...rows().find((r) => r.projectId === request), lifecycle: "provisioning_failed", step: "access", unused: true });
   } else if (verb === "setup" && added) {
@@ -292,6 +297,17 @@ done`;
     await store(join(at.home, "project-requests"), request);
     return progress(request);
   }
+  /** As the API stores the owner's command. It returns once the launcher has carried it out. */
+  async function control(projectId: string, variant: "suspend" | "resume", text: () => string) {
+    const file = join(at.home, "project-requests", `${projectId}.control.json`);
+    const { FACTORY_BOOT_ID: bootId } = home.read("api");
+    const commandId = randomUUID();
+    writePrivate(
+      file,
+      JSON.stringify({ variant, projectId, bootId, channel: "cli", instanceId, commandId, expectedRevision: "2" }),
+    );
+    await until(() => !existsSync(file), text);
+  }
   const files = () => (existsSync(join(at.home, "projects")) ? readdirSync(join(at.home, "projects")) : []);
   const rows = () => home.read("rows") as { projectId: string; lifecycle: string }[];
   const stored = () => rows().map(({ projectId }) => projectId);
@@ -308,6 +324,7 @@ done`;
     ask,
     askInChat,
     leave,
+    control,
     files,
     rows,
     stored,
@@ -320,6 +337,47 @@ const running = (started: readonly string[]) => {
 };
 
 suite("projects that are asked for later", { concurrency: 4 }, () => {
+  test("the last project stays readable across a stop and reboot, then starts with fresh checks", async (t) => {
+    const { launch, readiness, lines, rows, read, put, control } = await factory(t);
+    const up = await launch();
+    const before = lines("started");
+    assert.equal(before.length, 2);
+    put("lost-answer", "");
+    await control(PROJECT, "suspend", up.text);
+    assert.equal(rows()[0]?.lifecycle, "suspended");
+    assert.deepEqual([readiness().served, readiness().ready], [[PROJECT], []]);
+    for (const program of before) assert.throws(() => running([program]), /ESRCH/);
+    await up.stop();
+    const next = await launch();
+    assert.deepEqual(lines("started"), before);
+    assert.deepEqual([readiness().served, readiness().ready], [[PROJECT], []]);
+    assert.ok(read("api").FACTORY_RUNNER_PORT);
+    await control(PROJECT, "resume", next.text);
+    assert.equal(rows()[0]?.lifecycle, "active");
+    assert.deepEqual(readiness().ready, [PROJECT], next.text());
+    assert.equal(lines("started").length, 4);
+    running(lines("started").slice(2));
+    await next.stop();
+  });
+
+  // Why: the projects share the API, the proxy and the launcher. A stop may cost only the project that it names.
+  test("another project's programs stay up while the first one is stopped and started", async (t) => {
+    const { launch, readiness, lines, ask, control } = await factory(t);
+    const up = await launch();
+    const { projectId } = await (await ask()).to("ready", up.text);
+    const [first, other] = [lines("started").slice(0, 2), lines("started").slice(2)];
+    await control(PROJECT, "suspend", up.text);
+    for (const program of first) assert.throws(() => running([program]), /ESRCH/);
+    running(other);
+    assert.deepEqual([readiness().served, readiness().ready], [[PROJECT, projectId], [projectId]]);
+    await control(PROJECT, "resume", up.text);
+    assert.deepEqual(readiness().ready.toSorted(), [PROJECT, projectId].toSorted(), up.text());
+    running(other);
+    assert.equal(lines("started").length, 6);
+    running(lines("started").slice(4));
+    await up.stop();
+  });
+
   // Why: this is what the queue is for. The owner asks once, and nobody edits a file or starts anything again.
   test("a request becomes a served project while the open one goes on, and a resume accepts both", async (t) => {
     const { at, put, putJson, snapshot, lines, readiness, launch, client, askInChat, ask, leave, files, read } =

@@ -303,6 +303,13 @@ async function within(projectId: string, text: string) {
   await operator.query("commit");
 }
 /** Every row with the transaction that wrote it last. A row that is written again gets another one. */
+async function inside(projectId: string, query: string) {
+  await operator.query("begin");
+  await operator.query(`set local app.project_id='${projectId}'`);
+  const { rows } = await operator.query(query);
+  await operator.query("rollback");
+  return rows;
+}
 async function rows(...projects: string[]) {
   const all: unknown[] = [];
   for (const scope of [...projects, "00000000-0000-4000-8000-000000000000"]) {
@@ -1057,7 +1064,7 @@ test("a project takes a changed file once its tickets have ended, but keeps its 
   assert.deepEqual(await rows(projectId), strict);
 });
 
-async function pauseStart(t: TestContext, caller: ClientPrincipal, projectId: ProjectId) {
+async function pauseStart(t: TestContext, caller: ClientPrincipal, projectId: ProjectId, replay = false) {
   const code = `
     import { once } from "node:events";
     import { openRepositories } from "@acharapakha/factory-platform-db";
@@ -1094,7 +1101,7 @@ async function pauseStart(t: TestContext, caller: ClientPrincipal, projectId: Pr
         { commandId, schemaId: "urn:factory:intake:SubmitIntake:1", payload: { ticketRef: "EX-1" } },
         { projectId },
       );
-    console.log(JSON.stringify([await start("early"), await start("again"), reads, closed]));
+    console.log(JSON.stringify([await start("${replay ? "overtaken" : "early"}"), await start("${replay ? "overtaken" : "again"}"), reads, closed]));
     await db.close();
   `;
   const input = JSON.stringify({ caller, projectId });
@@ -1120,6 +1127,114 @@ async function pauseStart(t: TestContext, caller: ClientPrincipal, projectId: Pr
     return JSON.parse(output.slice("reading\n".length)) as [CommandReceipt, CommandReceipt, number, number];
   };
 }
+
+// Only the launcher is a stand-in. It takes the actual request through the operator, leaving readiness stale.
+test("a stop overtakes a tracker read, refuses a ticket that started first, and a start takes what came in meanwhile", async (t) => {
+  const { projectId, file, run } = project("suspend");
+  withTracker(file, "linear:agent:0b1c:example");
+  await run();
+  const login = await deviceLogins(logins, fileSecretStore).clientAuth(token).authenticate();
+  assert.ok(login.ok);
+  const finish = await pauseStart(t, login.value, projectId, true);
+  const folder = realpathSync(mkdtempSync(join(root, "controls-")));
+  const env = {
+    ...apiEnvironment(projectId),
+    FACTORY_PROJECT_REQUESTS: folder,
+    FACTORY_BOOT_ID: crypto.randomUUID(),
+    FACTORY_READINESS_FILE: join(folder, "ready"),
+    OPERATOR_ROOT: process.env.FACTORY_SECRETS_ROOT,
+  };
+  writeFileSync(
+    env.FACTORY_READINESS_FILE,
+    JSON.stringify({
+      bootId: env.FACTORY_BOOT_ID,
+      served: [projectId],
+      ready: [projectId],
+      additions: { open: true },
+    }),
+    { mode: 0o600 },
+  );
+  const control = (variant: string, commandId: string, cancel = "") => {
+    const code = `
+      import assert from "node:assert/strict";
+      import { existsSync, rmSync } from "node:fs";
+      import { setTimeout as pause } from "node:timers/promises";
+      import { openItems } from "./src/bindings/items.ts";
+      import { ownerLogin } from "./src/bindings/project-operator.ts";
+      import { projectReadiness } from "./src/bindings/readiness.ts";
+      import { projectCommand } from "./src/bindings/projects.ts";
+      import { readProjectSetup, openRepositories } from "@acharapakha/factory-platform-db";
+      import { databaseLogin } from "./src/bindings/database.ts";
+      const env = process.env;
+      const [variant, commandId, cancel] = process.argv.slice(1);
+      const projectId = env.FACTORY_PROJECTS;
+      const owner = await ownerLogin(env);
+      const items = await openItems(env, () => { throw new Error("no tracker"); }, { approvalCode: true }, projectReadiness(env));
+      const call = (name, body) => new Map(items.bindings).get(name)(owner, body, { projectId });
+      const row = async () => (await call("ListInstanceProjects")).projects[0];
+      const db = openRepositories({ ...await databaseLogin(env), ready: { open: true }, max: 1 });
+      try {
+        const { digest } = await readProjectSetup((await db.resolveScope(owner, projectId)).value);
+        const { revision: expectedRevision } = await row();
+        assert.ok(expectedRevision);
+        const send = () => call("ControlProjectLifecycle", { commandId, expectedRevision,
+          schemaId: "urn:factory:projects:ProjectLifecycleCommand:1", payload: { variant } });
+        const pending = send();
+        const file = env.FACTORY_PROJECT_REQUESTS + "/" + projectId + ".control.json";
+        while (!existsSync(file)) await pause(10);
+        await projectCommand(["control", file, digest], { ...env, FACTORY_SECRETS_ROOT: env.OPERATOR_ROOT });
+        rmSync(file);
+        const receipt = await pending;
+        assert.deepEqual(await send(), receipt);
+        assert.equal((await call("GetAdmission")).projectId, projectId);
+        if (cancel) {
+          const command = { commandId: "cancel", schemaId: "urn:factory:work:CancelWork:1",
+            payload: { target: { variant: "item" }, reason: "Too late" } };
+          const { disposition } = await new Map(items.bindings).get("CancelWork")(owner, command, { projectId, id: cancel });
+          assert.equal(disposition, "accepted");
+        }
+        console.log(JSON.stringify({ receipt, state: (await row()).state }));
+      } finally {
+        await items.close();
+        await db.close();
+      }
+    `;
+    return JSON.parse(
+      execFileSync(process.execPath, ["--input-type=module", "--eval", code, variant, commandId, cancel], {
+        cwd: new URL("../", import.meta.url),
+        env,
+        timeout: 30_000,
+        encoding: "utf8",
+      }),
+    );
+  };
+  assert.partialDeepStrictEqual(control("suspend", "pause"), { state: "paused", receipt: { disposition: "applied" } });
+  assert.equal((await finish())[0].decline?.code, "unroutable");
+  assert.equal(control("resume", "back").receipt.disposition, "applied");
+  const started = await pauseStart(t, login.value, projectId);
+  assert.equal((await started())[1].disposition, "applied");
+  assert.partialDeepStrictEqual(control("suspend", "busy"), {
+    state: "ready",
+    receipt: {
+      disposition: "declined",
+      decline: { recovery: { recoveryRef: "open_item:EX-1" } },
+    },
+  });
+
+  // Why: no worker runs while the project is stopped, so a start that waited for this delivery would never come.
+  const item = "(select item_id from public.intakes where try_number is not null)";
+  await within(
+    projectId,
+    `update public.outbox set state=2,attempt_count=1 where target_ref=${item};
+     insert into public.items_projection values ('${projectId}',${item},'ticket_without_validation','closed',0,'{"variant":"stable"}','manifest','[]',1,'origin')`,
+  );
+  const [{ item_id: itemId }] = await inside(projectId, "select item_id from public.items_projection");
+  assert.equal(control("suspend", "idle", itemId).receipt.disposition, "applied");
+  const waiting = () => inside(projectId, "select contract from public.outbox where state=1 and kind=1");
+  assert.deepEqual(await waiting(), [{ contract: "urn:factory:pipeline:OwnerCommand:1" }]);
+  assert.partialDeepStrictEqual(control("resume", "deliver"), { state: "ready", receipt: { disposition: "applied" } });
+  assert.equal((await waiting()).length, 1, "the worker still has it to deliver");
+});
 
 // Why: a ticket that was read under the earlier file must not start with settings that the project no longer has.
 test("a start is refused when the project gets another file while its ticket is read", async (t) => {

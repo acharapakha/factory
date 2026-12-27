@@ -121,6 +121,12 @@ export async function blockers(at: Places, stack: Stack, served: readonly string
         name === "effects"
           ? project.effects.filter((effect) => effect.state !== "planned" || effect.stepTags.length !== 0).length
           : rows.length;
+      // No worker runs to finish it, so waiting would never end.
+      if (count && project.lifecycle === "suspended")
+        throw new Refused(
+          `Project ${projectId} is stopped and still has ${name}: ${count}. Start it: project start ${projectId}. ` +
+            "If an update has closed admission, abort the update first.",
+        );
       if (count) found.push(`${projectId} ${name}: ${count}`);
     }
     if (lstatSync(join(at.data, projectId, "host/active.json"), { throwIfNoEntry: false }))

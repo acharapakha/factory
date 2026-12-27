@@ -86,6 +86,7 @@ export function launch(
   const known = [...projects];
   /** Archived or suspended. The next start leaves them out too. */
   const idle = new Set<string>();
+  const paused = new Set<string>();
   let additions: ProjectAdditions = { open: false, because: restored ? "restart_needed" : "maintenance" };
   let cleared = false;
   const publish = (ready: string[]) => {
@@ -121,6 +122,7 @@ export function launch(
       const state = states.get(p.projectId)?.lifecycle;
       if (!stopped(state)) return true;
       idle.add(p.projectId);
+      if (state === "suspended") paused.add(p.projectId);
       say(`Project ${p.projectId} is ${state}. Skipping setup.`);
       return false;
     });
@@ -147,19 +149,22 @@ export function launch(
     for (const project of selected) project.checkFile();
     const recoveryOnly = satOut.includes("recovery check");
     // A project stays readable even if its worker or runner subsequently stops.
-    served = selected.map((p) => p.projectId);
+    if (restored) selected = selected.filter((p) => !paused.has(p.projectId));
+    const readable = [...selected, ...projects.filter((p) => paused.has(p.projectId))];
+    served = readable.map((p) => p.projectId);
     publish([]);
-    const api = jobs.api(selected, recoveryOnly);
+    // Keep the shared ports and proxy for a later start, even if the last project was suspended.
+    const api = jobs.api(selected.length ? selected : readable.slice(0, 1), recoveryOnly);
     const start: Program[] = [];
-    if (afterUpdate && selected.length) {
+    if (afterUpdate && readable.length) {
       lost = updateSet().filter(
         (id) => !projects.some((p) => p.projectId === id) && !stopped(states.get(id)?.lifecycle),
       );
-      start.push(rehearse(jobs.close(selected)));
+      start.push(rehearse(jobs.close(readable)));
     }
     start.push(rehearse({ ...api, env: { ...api.env, FACTORY_BOOT_ID: bootId, FACTORY_READINESS_FILE: file } }));
-    if (!selected[0]) return start;
-    start.push(...jobs.board(selected[0]).map(rehearse));
+    if (!readable[0] || (!selected.length && restored)) return start;
+    if (selected[0]) start.push(...jobs.board(selected[0]).map(rehearse));
     if (recoveryOnly) return start;
     const proxy = jobs.proxy;
     if (restored) {
@@ -235,9 +240,9 @@ export function launch(
   // One gate covers the installation. If a project cannot serve yet, the owner reopens admission after the repair.
   const reopen: ProgramStage = () => {
     if (lost.length) say(`Projects of the update without a project file: ${lost.join(", ")}.`);
-    if (!expected || ready.length !== expected || lost.length) return [];
+    if (!served.length || ready.length !== expected || lost.length) return [];
     reopened = true;
-    return [rehearse(jobs.reopen(selected))];
+    return [rehearse(jobs.reopen(added.served()))];
   };
   // A previous selection may have left a stopped container with the old mount.
   const mounted: ProgramStage = () => {
@@ -251,7 +256,7 @@ export function launch(
     reportsChanged?.();
     waits.get(id)?.(false);
     // Exit 75 leaves a project selected for recovery, even when it cannot admit new work.
-    return selected.length > 0;
+    return selected.length > 0 || paused.size > 0;
   };
   const status = () => {
     const skipped = projects.map((p) => p.projectId).filter((id) => !ready.includes(id));
@@ -264,7 +269,7 @@ export function launch(
   };
   const programs = [
     ...(restored
-      ? resumeChecks(jobs, restored, binding, rehearse)
+      ? resumeChecks(jobs, restored, binding, rehearse, paused)
       : [
           ...jobs.stack.map(rehearse),
           ...(managed && jobs.stack.length ? [mounted] : []),
@@ -283,6 +288,24 @@ export function launch(
   ];
   /** What an addition may do to a running factory. Repeating a call changes nothing. */
   const added = {
+    bootId,
+    needsSetup: (id: string) => states.get(id)?.lifecycle === "suspended",
+    setUp: (id: string) => states.delete(id),
+    pause(id: string) {
+      idle.add(id);
+      paused.add(id);
+      added.withdraw(id);
+    },
+    resume(id: string) {
+      idle.delete(id);
+      paused.delete(id);
+    },
+    active: () => added.served().filter((p) => !idle.has(p.projectId)),
+    checkResume(project: LocalProject) {
+      project.checkFile();
+      compatible(added.served());
+      check([project]);
+    },
     known: (): readonly LocalProject[] => known,
     idle: (id: string) => idle.has(id),
     served: () => known.filter((p) => served.includes(p.projectId)),
@@ -351,7 +374,7 @@ export function launch(
     clear,
     onProjectFailure,
     status,
-    apiOnly: () => !selected.length,
+    apiOnly: () => !served.length || (!!restored && !selected.length),
     reopened: () => reopened,
     added,
   };

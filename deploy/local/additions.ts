@@ -14,6 +14,7 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import {
+  type Control,
   encodeState,
   isProjectRequestProblem,
   type ProjectRequest,
@@ -21,6 +22,7 @@ import {
   type ProjectRequestHold,
   type ProjectRequestProblem,
   type ProjectRequestState,
+  readControl,
   readRequest,
   readState,
   requestPaths,
@@ -42,6 +44,7 @@ type Inventory = {
 export class FactoryChanged extends Error {}
 
 export type AdditionEffects = {
+  control?(input: Control, file: string, signal: AbortSignal): Promise<void>;
   /** Write a durable private draft on success. A rejected promise means the child failed. */
   find(
     work: Work,
@@ -414,6 +417,33 @@ export function additions({
     // A restart closes admission. Already queued requests may still be independent.
     const current = status();
     if (now() >= until || (!current.open && current.because === "maintenance")) return;
+    if (current.open && effects.control) {
+      for (const name of readdirSync(folder)) {
+        if (!/^[a-f0-9-]{36}\.control\.json$/.test(name)) continue;
+        const file = join(folder, name);
+        if (now() < (retryAt.get(file) ?? 0)) continue;
+        let input: Control | undefined;
+        try {
+          input = readControl(file);
+        } catch {
+          reportOnce(`Cannot read project command ${file}.`);
+          continue;
+        }
+        if (!input || input.instanceId !== instanceId) continue;
+        busy = true;
+        try {
+          await effects.control(input, file, signal);
+          rmSync(file);
+          retryAt.delete(file);
+        } catch {
+          reportOnce(`Could not confirm project ${input.projectId}. Will check again.`);
+          retryAt.set(file, now() + retryDelay);
+        } finally {
+          busy = false;
+        }
+        return;
+      }
+    }
     const list = withoutExpired(entries());
     const due = (e: Entry) => now() >= (retryAt.get(e.paths.request) ?? 0);
     // Only an unresolved setup can hide a claim from the next project's file checks.

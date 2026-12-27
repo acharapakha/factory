@@ -24,7 +24,7 @@ import { DatabaseSync } from "node:sqlite";
 import type { ProjectAdditions } from "../../apps/api/src/bindings/project-requests.ts";
 import { deviceLogins } from "../../packages/connectors/client-auth-file/src/index.ts";
 import { fileSecretStore } from "../../packages/connectors/secrets-file/src/index.ts";
-import { machineDefaults } from "../../packages/features/projects/src/api/index.ts";
+import { fileIdentity, machineDefaults } from "../../packages/features/projects/src/api/index.ts";
 import { readProfiles, type WorkerProfiles } from "../../packages/features/projects/src/profiles.ts";
 import { mapping, readProjectYaml } from "../../packages/features/projects/src/project-yaml.ts";
 import { criticalPathsOf, passthroughOf } from "../../packages/features/projects/src/switches.ts";
@@ -296,6 +296,19 @@ function programs(
       cwd,
       env: { ...plain, ...database, FACTORY_LOGIN_ROOT: logins, FACTORY_TOKEN: token },
     } satisfies Program,
+    control: (project: LocalProject, file: string, bootId: string): Program => ({
+      name: "project control",
+      command: [node, "apps/api/src/main.ts", "project", "control", file, project.setupDigest],
+      cwd,
+      env: {
+        ...plain,
+        ...database,
+        FACTORY_LOGIN_ROOT: logins,
+        FACTORY_TOKEN: token,
+        FACTORY_PROJECTS: project.projectId,
+        FACTORY_BOOT_ID: bootId,
+      },
+    }),
     abandon: (projectId: string): Program => ({
       name: "project abandon",
       command: [node, "apps/api/src/main.ts", "project", "abandon", projectId],
@@ -856,6 +869,7 @@ const installed = (env: NodeJS.ProcessEnv, name: string) =>
 export type Claims = { readonly repositories: readonly string[]; readonly teams: readonly string[] };
 
 export interface LocalProject extends Project {
+  readonly setupDigest: string;
   readonly label: string;
   readonly claims: Claims;
   readonly allowedHosts: readonly string[];
@@ -891,7 +905,8 @@ async function readLocal(at: Places, env: NodeJS.ProcessEnv, draft?: { file: str
         model,
         profiles: { [profileId]: _, ...extraProfiles },
       } = project;
-      return { ...launch, projectId, profileId, ...model, extraProfiles };
+      const setupDigest = fileIdentity(project).fileDigest(project.settings);
+      return { ...launch, projectId, profileId, ...model, extraProfiles, setupDigest };
     }),
   };
 }
