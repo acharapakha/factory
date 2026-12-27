@@ -64,13 +64,23 @@
     let own = URL.temporaryDirectory.appending(path: "commands-\(UUID().uuidString)", directoryHint: .isDirectory)
     return HTTPSource(transport, project, login: login, commandsIn: folder ?? own)
   }
-  @MainActor private func opened(_ source: HTTPSource) async throws -> ApprovalController {
-    let board = ScreenController<Board>.board(source)
-    await board.refresh()
-    let approval = try #require(board.state.value?.approvals.first { $0.id == "appr-2" })
-    let screen = ApprovalController(approval, board: board, source)
+  private let subject = FactoryDesk.Subject.approval("appr-2")
+  @MainActor private func opened(_ source: HTTPSource) async throws -> (FactoryDesk, ApprovalController) {
+    let desk = FactoryDesk(source)
+    await desk.board.refresh()
+    try #require(desk.open(subject))
+    let screen = try #require(desk.approval("appr-2"))
     await screen.card.refresh()
-    return screen
+    return (desk, screen)
+  }
+  /// Begins an approval, and gives its confirmation when the factory has said how it wants that.
+  @MainActor private func asked(_ desk: FactoryDesk) async throws -> UUID {
+    desk.confirm(.command(.approve), about: subject)
+    let id = try #require(desk.confirmation?.id)
+    let end = ContinuousClock.now + .seconds(20)
+    while desk.confirmation?.readiness == .asking, ContinuousClock.now < end { try await Task.sleep(for: .milliseconds(5)) }
+    #expect(desk.confirmation?.readiness == .ready(needsCode: false))
+    return id
   }
 
   @Suite(.enabled(if: DevelopmentFactory.root != nil)) @MainActor struct DevelopmentFactoryTests {
@@ -78,13 +88,10 @@
       let factory = try await DevelopmentFactory()
       let source = try await device("synthetic-alice", at: factory)
       #expect(source.takes(.approve) && source.takes(.reject) && !source.takes(.cancel))
-      let screen = try await opened(source)
-      await screen.prepare()
-      #expect(screen.question == .yes)
-      await screen.approve()
+      let (desk, screen) = try await opened(source)
+      await desk.carryOut(try await asked(desk))
       #expect(screen.standing == .decided)
-      await screen.board.refresh()
-      #expect(screen.board.state.value?.approvals.contains { $0.id == "appr-2" } == false)
+      #expect(desk.board.state.value?.approvals.contains { $0.id == "appr-2" } == false)
     }
 
     @Test func aDroppedReplyIsSettledByTheNextStart() async throws {
@@ -115,30 +122,28 @@
 
     @Test func aConfirmationThatIsOverIsAskedForAgain() async throws {
       let factory = try await DevelopmentFactory()
-      let screen = try await opened(try await device("synthetic-alice", at: factory))
-      await screen.prepare()
+      let (desk, screen) = try await opened(try await device("synthetic-alice", at: factory))
+      let id = try await asked(desk)
       let later = Int((Date.now.timeIntervalSince1970 + 6 * 60) * 1_000)
       try await factory.tell(#"{"now":\#(later)}"#)
-      await screen.approve()
+      await desk.carryOut(id)
       guard case .refused(_, .confirmationOver) = screen.command.state else {
         Issue.record("\(screen.command.state)")
         return
       }
       screen.command.dismiss()
       #expect(screen.standing == .open)
-      await screen.prepare()
-      await screen.approve()
+      await desk.carryOut(try await asked(desk))
       #expect(screen.standing == .decided)
     }
 
     @Test func ofTwoDevicesOneDecides() async throws {
       let factory = try await DevelopmentFactory()
-      let mac = try await opened(try await device("synthetic-alice", at: factory))
-      let phone = try await opened(try await device("synthetic-phone", at: factory))
-      await mac.prepare()
-      await phone.prepare()
-      async let first = mac.approve()
-      async let second = phone.approve()
+      let (macDesk, mac) = try await opened(try await device("synthetic-alice", at: factory))
+      let (phoneDesk, phone) = try await opened(try await device("synthetic-phone", at: factory))
+      let (one, two) = (try await asked(macDesk), try await asked(phoneDesk))
+      async let first = macDesk.carryOut(one)
+      async let second = phoneDesk.carryOut(two)
       _ = await (first, second)
       let ends = [mac.command.state, phone.command.state]
       #expect(ends.count { if case .done = $0 { true } else { false } } == 1)

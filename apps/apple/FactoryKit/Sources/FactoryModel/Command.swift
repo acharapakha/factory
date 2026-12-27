@@ -49,6 +49,16 @@ extension FactoryCommand.Action {
   }
 }
 
+extension FactoryCommand.Action {
+  /// Nil for what is not about a request.
+  public var digest: Digest? {
+    switch self {
+    case .approve(_, let digest, _), .reject(_, let digest, _), .withdraw(_, let digest): digest
+    case .start, .resume, .cancel: nil
+    }
+  }
+}
+
 public enum CommandAnswer: Hashable, Sendable {
   /// The factory keeps it. Whether it is done follows.
   case accepted

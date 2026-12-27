@@ -13,12 +13,15 @@ extension ItemStatus {
     let filled = values.merging(["nobody": openApprovals == 0 ? Words.nobody : ""]) { value, _ in value }
     self.init(
       attention: attention,
-      now: Self.fill(sentence.now, filled),
+      now: Self.fill(Self.unnamed.reduce(sentence.now) { $0.replacing($1, with: "") }, filled),
       next: Self.fill(sentence.next, filled),
       since: askedAt ?? facts.lastChange,
       offers: sentence.offers
     )
   }
+
+  /// Where the terminal names a word that it doesn't know. That tells the owner nothing.
+  private static let unnamed = [": {value}", " Reason: {reason}."]
 
   /// Puts each value in once. A value is somebody else's text and may itself look like a name in brackets.
   private static func fill(_ template: String, _ values: [String: String]) -> String {
@@ -141,12 +144,11 @@ extension ItemStatus {
   }
 }
 
-/// What a stored reason means for the owner. The code itself is always shown with it. The terminal
-/// shows only the code for one that it doesn't know. Here it stands in a sentence.
+/// What a stored reason means for the owner. The terminal shows the code with it, and this doesn't.
 public func reasonText(_ code: String) -> String {
   let start = code.split(separator: ":", omittingEmptySubsequences: false).first.map(String.init) ?? code
   let text =
     Words.reasons[code] ?? Words.reasons[start] ?? Words.reasonFamilies.first { code.hasPrefix($0.start) }?.text
-  return text.map { "\($0) (\(code))" } ?? unknownReason(code)
+  return text ?? unknownReason
 }
-func unknownReason(_ code: String) -> String { "The reason given is not one that this app knows: \(written(code))." }
+let unknownReason = "The reason given is not one that this app knows."

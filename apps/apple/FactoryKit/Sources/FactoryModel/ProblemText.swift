@@ -58,7 +58,7 @@ extension ApprovalEnd {
 }
 
 extension TicketQueue.Failure {
-  public var text: String { Words.trackerFailures[reason] ?? unknownReason(reason) }
+  public var text: String { Words.trackerFailures[reason] ?? unknownReason }
 }
 
 extension StartHold {

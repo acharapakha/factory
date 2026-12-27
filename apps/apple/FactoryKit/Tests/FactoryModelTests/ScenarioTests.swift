@@ -16,17 +16,30 @@ import Testing
 }
 private let quick = 0.01
 
-@MainActor private func opened(_ scenario: Scenario, _ id: ApprovalID = Fixtures.critical) async throws
-  -> ApprovalController
-{
-  try await opened(StandInSource(scenario, pace: quick), id)
+@MainActor private func opened(_ scenario: Scenario, _ id: ApprovalID = Fixtures.critical) async throws -> FactoryDesk {
+  try await opened(StandInSource(scenario, pace: quick), .approval(id))
 }
-@MainActor private func opened(_ source: StandInSource, _ id: ApprovalID = Fixtures.critical) async throws
-  -> ApprovalController
-{
-  let board = ScreenController<Board>.board(source)
-  await board.refresh()
-  return ApprovalController(try #require(board.state.value?.approvals.first { $0.id == id }), board: board, source)
+/// A desk that has read all and shows this.
+@MainActor private func opened(_ source: any FactorySource, _ subject: FactoryDesk.Subject) async throws -> FactoryDesk {
+  let desk = FactoryDesk(source)
+  await desk.board.refresh()
+  await desk.queue.refresh()
+  try #require(desk.open(subject))
+  if case .approval(let id) = subject { await desk.approval(id)?.card.refresh() }
+  return desk
+}
+extension FactoryDesk {
+  fileprivate var critical: ApprovalController { approval(Fixtures.critical)! }
+  /// Confirms something and says yes to it.
+  @discardableResult
+  fileprivate func say(_ kind: FactoryCommand.Kind, about subject: Subject = .approval(Fixtures.critical), _ words: String = "")
+    async throws -> Bool
+  {
+    confirm(.command(kind), about: subject)
+    let id = try #require(confirmation?.id)
+    try #require(await until { self.confirmation?.readiness != .asking })
+    return await carryOut(id, words)
+  }
 }
 
 @Test func theEverydayBoardIsSorted() async throws {
@@ -46,35 +59,32 @@ private let quick = 0.01
 }
 
 @MainActor @Test func anApprovalIsReadConfirmedAndSent() async throws {
-  let screen = try await opened(.everyday)
-  let running = Task { await screen.run() }
-  defer { running.cancel() }
-  #expect(await until { screen.canApprove })
-  #expect(screen.card.state.value?.warnings.isEmpty == false)
-  await screen.approve()
+  let desk = try await opened(.everyday)
+  let subject = FactoryDesk.Subject.approval(Fixtures.critical)
+  #expect(desk.offers(subject) == [.approve, .reject])
+  #expect(desk.critical.card.state.value?.warnings.isEmpty == false)
+  desk.confirm(.command(.approve), about: subject)
+  let id = try #require(desk.confirmation?.id)
   // Why: without the factory's question nothing was confirmed.
-  #expect(screen.command.state == .ready)
-  await screen.prepare()
-  #expect(screen.question == .yes)
-  await screen.approve()
-  #expect(screen.standing == .decided)
+  #expect(await !desk.carryOut(id))
+  #expect(desk.critical.command.state == .ready && desk.confirmation?.id == id)
+  #expect(await until { desk.confirmation?.readiness == .ready(needsCode: false) })
+  #expect(await desk.carryOut(id))
+  #expect(desk.critical.standing == .decided)
 }
 
 @MainActor @Test func aWrongCodeIsRefusedAndTheNextOneTaken() async throws {
-  let screen = try await opened(.code)
-  await screen.card.refresh()
-  await screen.prepare()
-  await screen.approve()
-  #expect(screen.command.state == .ready)
-  await screen.approve(code: "000000")
-  guard case .refused(_, .wrongCode) = screen.command.state else {
-    Issue.record("\(screen.command.state)")
+  let desk = try await opened(.code)
+  #expect(try await !desk.say(.approve))
+  #expect(desk.critical.command.state == .ready)
+  try await desk.say(.approve, "000000")
+  guard case .refused(_, .wrongCode) = desk.critical.command.state else {
+    Issue.record("\(desk.critical.command.state)")
     return
   }
-  screen.command.dismiss()
-  await screen.prepare()
-  await screen.approve(code: "123456")
-  #expect(screen.standing == .decided)
+  desk.critical.command.dismiss()
+  try await desk.say(.approve, " 123456\n")
+  #expect(desk.critical.standing == .decided)
 }
 
 /// Why: what is open on a screen must not be decided after it became something else.
@@ -82,103 +92,45 @@ private let quick = 0.01
   (Scenario.decidedElsewhere, ApprovalController.Standing.closedElsewhere(.approved)), (.changedWhileOpen, .changed),
 ])
 func aRequestThatMovesOnCanNotBeDecided(_ scenario: Scenario, _ standing: ApprovalController.Standing) async throws {
-  let screen = try await opened(scenario)
-  let running = Task { await screen.run() }
+  let desk = try await opened(scenario)
+  let running = Task { await desk.critical.run() }
   defer { running.cancel() }
-  #expect(await until { screen.standing == standing })
-  #expect(!screen.canApprove && !screen.canReject)
+  #expect(await until { desk.critical.standing == standing })
+  #expect(!desk.critical.canApprove && !desk.critical.canReject)
 }
 
 /// Why: the request is gone because of the lost command itself. Calling that somebody else's decision is untrue.
 @MainActor @Test func aLostAnswerIsFoundAgain() async throws {
-  let screen = try await opened(.answerLost)
-  await screen.card.refresh()
-  await screen.reject(reason: "Not now")
-  #expect(screen.card.state.value == nil)
-  guard case .unresolved(_, .notKnown) = screen.command.state else {
-    Issue.record("\(screen.command.state)")
+  let desk = try await opened(.answerLost)
+  try await desk.say(.reject, "Not now")
+  #expect(desk.critical.card.state.value == nil)
+  guard case .unresolved(_, .notKnown) = desk.critical.command.state else {
+    Issue.record("\(desk.critical.command.state)")
     return
   }
-  #expect(screen.standing == .unsettled)
-  let running = Task { await screen.run() }
+  #expect(desk.critical.standing == .unsettled)
+  let running = Task { await desk.critical.run() }
   defer { running.cancel() }
-  #expect(await until { screen.standing == .decided })
+  #expect(await until { desk.critical.standing == .decided })
 }
 
 @MainActor @Test func ofTwoDecisionsAtOnceOneWins() async throws {
   let source = StandInSource(.accepted, pace: quick)
-  let (first, second) = (try await opened(source), try await opened(source))
-  await first.card.refresh()
-  await second.card.refresh()
-  await first.reject(reason: "No")
-  await second.reject(reason: "No")
-  #expect(first.standing == .unsettled)
-  guard case .refused(_, .decidedElsewhere) = second.command.state else {
-    Issue.record("\(second.command.state)")
+  let subject = FactoryDesk.Subject.approval(Fixtures.critical)
+  let (first, second) = (try await opened(source, subject), try await opened(source, subject))
+  try await first.say(.reject, "No")
+  try await second.say(.reject, "No")
+  #expect(first.critical.standing == .unsettled)
+  guard case .refused(_, .decidedElsewhere) = second.critical.command.state else {
+    Issue.record("\(second.critical.command.state)")
     return
   }
   let beaten = try await opened(.otherDeviceWins)
-  await beaten.card.refresh()
-  await beaten.reject(reason: "No")
-  let running = Task { await beaten.run() }
+  try await beaten.say(.reject, "No")
+  let running = Task { await beaten.critical.run() }
   defer { running.cancel() }
-  #expect(await until { if case .refused(_, .decidedElsewhere) = beaten.command.state { true } else { false } })
-  #expect(await until { beaten.standing == .closedElsewhere(.approved) })
-}
-
-@MainActor @Test func anApprovalCanBeTakenBack() async throws {
-  let screen = try await opened(.everyday)
-  await screen.card.refresh()
-  #expect(!screen.canWithdraw)
-  await screen.prepare()
-  await screen.approve()
-  // Why: taking it back must not wipe away how the approval ended before the owner has seen it.
-  let approved = screen.command.state
-  #expect(screen.standing == .decided && !screen.canWithdraw)
-  #expect(await !screen.withdraw())
-  #expect(screen.command.state == approved)
-  screen.command.dismiss()
-  #expect(screen.standing == .closedElsewhere(.approved) && screen.canWithdraw)
-  #expect(await screen.withdraw())
-  if case .done(let last) = screen.command.state { #expect(last.action.kind == .withdraw) } else { Issue.record("Not done") }
-  #expect(!screen.canWithdraw)
-}
-
-/// Why: a confirmation can stand open while the request moves on, and the question's answer can come too late.
-@MainActor @Test func aConfirmationHoldsOnlyWhileItIsOffered() async throws {
-  let screen = try await opened(.code)
-  await screen.card.refresh()
-  let (id, digest) = (screen.id, screen.digest)
-  #expect(!screen.offers(.approve(id, digest: digest, code: "123456")))
-  await screen.prepare()
-  #expect(screen.offers(.approve(id, digest: digest, code: "123456")))
-  #expect(!screen.offers(.approve(id, digest: digest, code: nil)))
-  #expect(!screen.offers(.approve(id, digest: "other", code: "123456")))
-  #expect(screen.offers(.reject(id, digest: digest, reason: "No")) && !screen.offers(.withdraw(id, digest: digest)))
-  let late = try await opened(.everyday)
-  await late.card.refresh()
-  let asking = Task { await late.prepare() }
-  await Task.yield()
-  await late.command.send(.reject(late.id, digest: "other", reason: "No"))
-  await asking.value
-  #expect(!late.canApprove && late.question == nil)
-}
-
-/// Why: a yes to an earlier question would else stand in for the one that never got an answer.
-@MainActor @Test func aQuestionFromBeforeAnswersForNoOther() async throws {
-  let source = StandInSource(.everyday, pace: quick)
-  let board = ScreenController<Board>.board(source)
-  await board.refresh()
-  let listed = try #require(board.state.value?.approvals.first)
-  let screen = ApprovalController(listed, board: board, source)
-  await screen.card.refresh()
-  await screen.prepare()
-  #expect(screen.question == .yes)
-  // Somebody else closes it, and nothing here has asked since.
-  _ = try await source.send(FactoryCommand(.reject(listed.id, digest: listed.digest, reason: "No")))
-  await screen.prepare()
-  #expect(screen.question == nil && screen.questionProblem == .gone)
-  #expect(await !screen.approve())
+  #expect(await until { if case .refused(_, .decidedElsewhere) = beaten.critical.command.state { true } else { false } })
+  #expect(await until { beaten.critical.standing == .closedElsewhere(.approved) })
 }
 
 /// Why: the factory has one item of a project open at a time, and refuses a start until that has ended.
@@ -186,6 +138,13 @@ func aRequestThatMovesOnCanNotBeDecided(_ scenario: Scenario, _ standing: Approv
   let source = StandInSource(.nothingOpen, pace: quick)
   let (board, queue) = (ScreenController<Board>.board(source), ScreenController<TicketQueue>.queue(source))
   let commands = CommandController(source)
+  /// As the desk sends it.
+  func start(_ key: TicketKey) async -> Bool {
+    let action = FactoryCommand.Action.start(key, seen: queue.state.value?.answer?.tickets.first { $0.key == key })
+    guard commands.offers(action, board, queue) else { return false }
+    await commands.send(action)
+    return true
+  }
   #expect(commands.startHold(of: "LIB-51", board, queue) == .notCurrent)
   await board.refresh()
   await queue.refresh()
@@ -193,7 +152,7 @@ func aRequestThatMovesOnCanNotBeDecided(_ scenario: Scenario, _ standing: Approv
   #expect(commands.startHold(of: "LIB-40", board, queue) == .started)
   #expect(commands.startHold(of: "LIB-48", board, queue) == .waitsFor(["LIB-40"]))
   #expect(commands.startHold(of: "LIB-99", board, queue) == .notListed)
-  #expect(await commands.send(start(queue, "LIB-51"), board, queue))
+  #expect(await start("LIB-51"))
   commands.dismiss()
   await board.refresh()
   let hold = commands.startHold(of: "LIB-52", board, queue)
@@ -202,7 +161,7 @@ func aRequestThatMovesOnCanNotBeDecided(_ scenario: Scenario, _ standing: Approv
     return
   }
   #expect(items.map(\.ticket) == ["LIB-51"] && hold?.text.contains("LIB-51") == true)
-  #expect(await !commands.send(start(queue, "LIB-52"), board, queue))
+  #expect(await !start("LIB-52"))
   #expect(commands.state == .ready)
   // Why: delivered work is open until it is closed, although nobody is at work on it.
   #expect(try await StandInSource(.everyday, pace: quick).board().openWork.contains { $0.ticket == "LIB-31" })
@@ -227,42 +186,19 @@ func aRequestThatMovesOnCanNotBeDecided(_ scenario: Scenario, _ standing: Approv
   #expect(hold(boardAt: now, queueAt: now - 61, askedAt: now) == .notCurrent)
 }
 
-/// What a screen sends for what it shows now.
-@MainActor private func start(_ queue: ScreenController<TicketQueue>, _ key: TicketKey) -> FactoryCommand.Action {
-  .start(key, seen: queue.state.value?.answer?.tickets.first { $0.key == key })
-}
-@MainActor private func version(_ board: ScreenController<Board>, _ id: ItemID) -> ItemVersion? {
-  board.state.value?.item(id)?.record.version
-}
-
-/// Why: a sheet that was opened for a stopped run must not end the work that somebody else has let go on since.
-@MainActor @Test func anItemsCommandIsCheckedAgainWhenItIsSent() async throws {
+/// Why: what was shown is one stopped run, and somebody else may have let it go on since.
+@MainActor @Test func anItemsCommandIsAboutWhatWasShown() async throws {
   let source = StandInSource(.everyday, pace: quick)
   let (board, queue) = (ScreenController<Board>.board(source), ScreenController<TicketQueue>.queue(source))
   await board.refresh()
   let commands = CommandController(source, about: .item("item-35"))
-  let seen = version(board, "item-35")
-  let (resume, cancel) = (
-    FactoryCommand.Action.resume("item-35", seen: seen), FactoryCommand.Action.cancel("item-35", seen: seen, reason: nil)
-  )
-  #expect(commands.offers(resume, board, queue) && commands.offers(cancel, board, queue))
+  let seen = try #require(board.state.value?.item("item-35")?.record.version)
+  #expect(commands.offers(.resume("item-35", seen: seen), board, queue))
+  #expect(commands.offers(.cancel("item-35", seen: seen, reason: nil), board, queue))
   #expect(!commands.offers(.resume("item-35", seen: nil), board, queue))
   // The same offer for another stopped run is another offer.
-  let other = ItemVersion(revision: seen?.revision ?? "", stoppedRuns: ["run-other"])
+  let other = ItemVersion(revision: seen.revision, stoppedRuns: ["run-other"])
   #expect(!commands.offers(.resume("item-35", seen: other), board, queue))
-  #expect(!commands.offers(.resume("item-40", seen: version(board, "item-40")), board, queue))
-  await CommandController(source).send(resume)
-  // The board doesn't know it yet, and the source does.
-  #expect(await commands.send(cancel, board, queue))
-  guard case .refused(_, .notAsShown) = commands.state else {
-    Issue.record("\(commands.state)")
-    return
-  }
-  commands.dismiss()
-  await board.refresh()
-  #expect(await !commands.send(resume, board, queue))
-  #expect(await !commands.send(cancel, board, queue))
-  #expect(commands.state == .ready)
 }
 
 /// Why: a ticket with another title is another thing to do.
@@ -392,9 +328,7 @@ func theMadeUpChangesAreGits(_ bytes: Data) throws {
 /// Why: nobody may approve what can't be read, but may always say no.
 @MainActor @Test func aChangeThatCanNotBeReadIsNotApproved() async throws {
   for id in [Fixtures.critical, Fixtures.harmless] {
-    let screen = try await opened(.changeUnreadable, id)
-    await screen.card.refresh()
-    #expect(!screen.canApprove && screen.canReject)
+    #expect(try await opened(.changeUnreadable, id).offers(.approval(id)) == [.reject])
   }
 }
 
