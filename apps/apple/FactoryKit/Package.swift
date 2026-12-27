@@ -20,6 +20,7 @@ let package = Package(
     .target(
       name: "FactoryDiff", dependencies: ["FactoryTheme"], exclude: ["CHARTER.md"],
       swiftSettings: [.treatAllWarnings(as: .error)]),
+    .target(
       name: "FactoryBoard",
       dependencies: ["FactoryModel", "FactoryTheme"],
       exclude: ["CHARTER.md"],
