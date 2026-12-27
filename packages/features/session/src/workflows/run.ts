@@ -969,7 +969,10 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     if (!patched(REPORTED_QUOTA_RESET)) await io.observe(reading);
     const quota = await io.quotaState({ provider, providerAccountRef });
     requireValid(quota.provider === provider && quota.providerAccountRef === providerAccountRef);
-    if (reading.variant === "unavailable" && quota.freshness === "unknown")
+    if (
+      reading.variant === "unavailable" &&
+      (quota.freshness === "unknown" || (quota.freshness === "stale" && patched("end-stale-quota-wait")))
+    )
       throw ApplicationFailure.nonRetryable(
         `The run hit a plan limit of ${provider}, and nothing here can read when the limit ends`,
         "quota_unreadable",

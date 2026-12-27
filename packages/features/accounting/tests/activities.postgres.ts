@@ -158,11 +158,13 @@ test("an early reset permits a trial until the next refusal starts another wait"
   await observe({ ...poll(122), windows: [room, { ...room, kind: "7d", limitReached: true }] });
   assert.equal((await stored())?.limit?.retryAt, at(3600));
   await observe({ ...poll(123), windows: both });
+  // A refusal from before the renewal can arrive after the poll.
+  await record({ ...turn(2, 1, "limit"), resetsAt: at(3600) });
   assert.equal((await stored())?.limit?.retryAt, at(123));
   assert.equal((await state(123)).availability, "unknown");
   await observe({ ...poll(124), windows: both });
   assert.equal((await state(124)).freshness, "stale");
-  await record(turn(2, 125, "limit"));
+  await record(turn(3, 125, "limit"));
   assert.equal((await stored())?.limit?.retryAt, at(185));
   assert.equal((await state(125)).availability, "limited");
 });

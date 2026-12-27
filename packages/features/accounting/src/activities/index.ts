@@ -108,7 +108,7 @@ function retryAfter(turn: QuotaTurn, prior: QuotaRetry | null): QuotaRetry | und
   }
   const reset = usableReset(observedAt, resetsAt);
   if (prior?.retryAt && observedAt < prior.retryAt) {
-    if (!reset || reset <= prior.retryAt) return;
+    if (prior.earlyTrial || !reset || reset <= prior.retryAt) return;
     // A delayed reset may extend the wait without moving the refusal time backwards.
     const extension = { observedAt, retryAt: reset, consecutiveFailures: prior.consecutiveFailures };
     if (observedAt < prior.observedAt) extension.observedAt = prior.observedAt;
