@@ -20,6 +20,7 @@ export interface Program {
    * before the next starts.
    */
   readonly ready?: RegExp;
+  readonly onLine?: (line: string) => void;
   /**
    * Allows exit 75 before readiness when there is nothing to serve. With true, skip the rest of startup.
    * With "continue", go on to the next program. In both cases the programs already running stay up.
@@ -179,6 +180,7 @@ export async function supervise(options: Supervision): Promise<void> {
     for (const stream of [child.stdout, child.stderr])
       createInterface({ input: stream }).on("line", (line) => {
         report(`[${program.name}] ${line}`);
+        program.onLine?.(line);
         if (!NOT_THE_MESSAGE.test(line)) message = line;
         else other = line.trim() || other;
         if (program.ready?.test(line)) {

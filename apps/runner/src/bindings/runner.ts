@@ -8,7 +8,6 @@ import {
   validateSettingsPatchForUser,
 } from "@acharapakha/factory-contracts";
 import { type ActivityName, activities as declared } from "@acharapakha/factory-contracts/temporal";
-import { runnerStartLimitMs } from "@acharapakha/factory-features/session/activities/host";
 import {
   assertNamespaceMode,
   NAMESPACE_MODE_PER_PROJECT,
@@ -281,11 +280,11 @@ const calls = Object.keys(declared)
   .filter((name) => declared[name].execution === "host");
 
 /** One unversioned host worker per recovered project on `run.<hostId>`, with no workflows. */
-export async function hostRegistrations(
+async function hostRegistrations(
   config: RunnerShellConfig,
   settings: Hosts,
   report: (line: string) => void,
-  checks?: CheckReports,
+  checks: CheckReports,
 ) {
   const registrations = [];
   let failure: string | undefined;
@@ -324,23 +323,24 @@ export async function runRunner(
   settings: Hosts,
   report: (line: string) => void,
   ready: (line: string) => void,
-  workers = runWorkers,
 ) {
-  // The local launcher waits as long for the ready line.
-  const deadline = performance.now() + runnerStartLimitMs(config.projectIds, settings);
   const checks = await checkReports(settings.live, config.projectIds, report);
-  const clear = () => Promise.all(Array.from(checks.values(), (check) => check.clear()));
-  let stopped = false;
+  let stopping: Promise<unknown> | undefined;
+  const stop = () => (stopping ??= Promise.all(Array.from(checks.values(), (check) => check.stop())));
   try {
-    await clear();
     const registrations = await hostRegistrations(config, settings, report, checks);
     const served = registrations.map(({ projectId }) => projectId);
-    await workers(config.temporalAddress, { namespaceMode: config.namespaceMode, registrations }, async () => {
-      await Promise.all(served.map((id) => checks.get(id)?.publish(deadline)));
-      if (!stopped) ready(`Runner ready for ${served.join(", ")} on host ${config.hostId}`);
+    // The SDK starts draining on the signal. Withdraw now, even while open work is finishing.
+    process.once("SIGINT", stop);
+    process.once("SIGTERM", stop);
+    await runWorkers(config.temporalAddress, { namespaceMode: config.namespaceMode, registrations }, () => {
+      if (stopping) return;
+      ready(`Runner ready for ${served.join(", ")} on host ${config.hostId}`);
+      for (const id of served) checks.get(id)?.connect();
     });
   } finally {
-    stopped = true;
-    await clear();
+    process.off("SIGINT", stop);
+    process.off("SIGTERM", stop);
+    await stop();
   }
 }

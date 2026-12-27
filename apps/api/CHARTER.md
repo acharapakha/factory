@@ -91,7 +91,7 @@ While the database is down every tool call is refused. The service connects agai
 
 The runner has no database. Set `FACTORY_RUNNER_PORT` to answer its questions about live runs at `http://127.0.0.1:<port>`. Without it there is no such address. It needs `FACTORY_INSTANCE_ID`, the `PG` settings and `postgres/factory_app` as above, and `runner/key` in `FACTORY_SECRETS_ROOT`. Each question uses the same served list as items, even before a project is ready. If the gateway cannot open a project in either `FACTORY_PROJECTS` or the published list at startup, the API names that ID and stops before announcing readiness. Each later question still checks the gateway grant. The runner sends that key with every question. Use a new one at each start.
 
-The address stores what a turn used as numbers with the run's ID. It keeps the runner's latest set of passed profile checks in memory per project. Restart the runner after restarting the API to supply those checks again. Its other questions only read from the database: is a token bound to the live attempt, what was a lost attempt told to run, what must a push respect, and which messages has a turn staged. While the database is down there is no answer, and the runner then doesn't go on.
+The address stores what a turn used as numbers with the run's ID. It keeps the runner's latest set of passed profile checks in memory per project. After an API restart, new tickets wait for the next report. Approvals and program access still use the supervisor’s readiness file. Its other questions only read from the database: is a token bound to the live attempt, what was a lost attempt told to run, what must a push respect, and which messages has a turn staged. While the database is down there is no answer, and the runner then doesn't go on.
 
 ### Local device logins
 
@@ -180,9 +180,9 @@ In the file, a GitHub repository has the `codeHostInstanceId` `github:gh:<hostna
 
 A `work-source` connector has the `connectorInstanceId` `linear:agent:<organization ID>:<organization name>`. Before a project opens, its login is asked for the organization and every team. An active project isn't asked again.
 
-`project check <file>` says whether the file is well formed and names a work type that can run. It needs no login, no database and no network. It checks the model and effort syntax of every profile with its connector. An optional `profiles` map adds named Claude, Codex or Antigravity (`agy`) profiles with `provider`, `model`, `effort` and `modelClass`. A choice in `settings` under `project.bindings.{role}` needs a one-profile `chain` for each active role.
+`project check <file>` says whether the file is well formed and names a work type that can run. It needs no login, no database and no network. It checks the model and effort syntax of every profile with its connector. An optional `profiles` map adds named Claude, Codex or Antigravity (`agy`) profiles with `provider`, `model`, `effort` and `modelClass`. A choice in `settings` under `project.bindings.{role}` needs a nonempty `chain` for each active role.
 
-Setup requires an account address for each provider. When no ticket is open, setup skips an unreadable profile only if no role uses it. The warning names the profile and how to check the program. Without choices, every stage with an agent uses the primary Claude profile. To choose separately for implementation and review, give each role one profile of the appropriate model class. For example, with `ticket_with_review`, primary profile `main` and an additional Codex profile `second` of class `review`:
+Setup requires an account address for each provider. When no ticket is open, setup skips an unreadable profile only if no role uses it. The warning names the profile and how to check the program. Without choices, every stage with an agent uses the primary Claude profile. To choose separately for implementation and review, list each role’s profiles in preference order, with the appropriate model class. For example, with `ticket_with_review`, primary profile `main` and an additional Codex profile `second` of class `review`:
 
 ```yaml
 settings:
@@ -191,7 +191,7 @@ settings:
     validator: { chain: [second] }
 ```
 
-A new ticket with choices requires the selected profiles in the active release and matching runner checks. A refusal names the profile in `profile_missing:<id>` or `profile_not_checked:<id>`. The runner checks again before launch. A review added at ticket start to a project without validation uses the primary Claude profile.
+Every new ticket requires profiles that are in the active release and passed the runner checks, including when every stage uses the primary profile. With role choices, the checked profiles must satisfy all required differences between the active roles at once. A single profile fixes the choice. With several, the run chooses again after a plan limit or a confirmed outage. A refusal names the profile in `profile_missing:<id>` or `profile_not_checked:<id>`. The runner checks again before launch. A review added at ticket start to a project without validation uses the primary Claude profile.
 
 While tickets are open, a project keeps the release they started with, also when a program, the image or the factory changed, or when a program cannot confirm its settings. The command then succeeds, writes nothing and says what is different, what still works and how to go back.
 

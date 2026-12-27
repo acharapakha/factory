@@ -216,14 +216,12 @@ export function releaseChanges(
   return changes.filter(({ provider }) => !provider || !changes.some(({ part }) => part === provider));
 }
 
-/** The providers that a role of a project selects. */
+/** The providers that a role of a project can use, also after a limit of another. */
 export const usedProviders = (
   bindings: Readonly<Record<string, { readonly chain: readonly string[] }>> | undefined,
   profiles: Readonly<Record<string, { readonly provider: string } | undefined>> | undefined,
 ): ReadonlySet<string> =>
-  new Set(
-    Object.values(bindings ?? {}).flatMap(({ chain: [id] }) => (id && profiles?.[id] ? [profiles[id].provider] : [])),
-  );
+  new Set(Object.values(bindings ?? {}).flatMap(({ chain }) => chain.flatMap((id) => profiles?.[id]?.provider ?? [])));
 
 /**
  * What this machine sets below every stored layer. Setup and the worker resolve with the same values, so a run gets

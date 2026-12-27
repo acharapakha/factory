@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
+import { execFile, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+import { type HostQuestions, serveHostQuestions } from "@acharapakha/factory-features/session/api";
 import { ACCOUNT, KEY, machine, PROJECT, runnerAnswers } from "./machine.ts";
 
 const second = "22222222-aaaa-4111-8111-111111111111";
@@ -336,4 +338,142 @@ test("when every project fails its program check the last line explains how to f
   const { code, last } = await startBeside(t, () => false, { loggedOut: true }, [PROJECT, second], false, true);
   assert.equal(code, 1, last);
   assert.match(last, /Runner stopped: .*Claude is not logged in/);
+});
+
+// Start the real runner with a stand-in for Temporal. The API can keep answering while the child runs.
+function connected(env: Record<string, string>, scenario: string) {
+  return promisify(execFile)(
+    process.execPath,
+    [
+      "--experimental-test-module-mocks",
+      "--disable-warning=ExperimentalWarning",
+      "--import",
+      "./tests/workers.ts",
+      "src/main.ts",
+      scenario,
+    ],
+    { cwd: new URL("../", import.meta.url), env, timeout: 30_000 },
+  );
+}
+
+test("the first withdrawal can time out before probing and workers still connect", async (t) => {
+  const { env, home } = machine(t);
+  const wrapper = join(home, "claude");
+  writeFileSync(
+    wrapper,
+    `#!/bin/sh
+test -f '${join(home, "withdrawal-timed-out")}' || exit 1
+exec '${env.FACTORY_CLAUDE_PROGRAM}' "$@"
+`,
+    { mode: 0o700 },
+  );
+  env.FACTORY_CLAUDE_PROGRAM = wrapper;
+  const { stdout } = await connected(env, "initial-withdrawal");
+  assert.equal(stdout, `Runner ready for ${PROJECT} on host mac-1\n`);
+});
+
+test("a signal during worker startup prevents readiness and pass reports", async (t) => {
+  const { env } = machine(t);
+  for (const signal of ["SIGINT", "SIGTERM"]) {
+    const reports: number[] = [];
+    env.FACTORY_RUNNER_URL = await runnerAnswers(t, [PROJECT], assert.fail, async ({ passed }) => {
+      reports.push(passed.length);
+      return true;
+    });
+    const { stdout } = await connected(env, signal);
+    assert.equal(stdout, "", signal);
+    assert.deepEqual(reports, [0, 0], signal);
+  }
+});
+
+test("workers serve before confirmation and each project keeps reporting independently", async (t) => {
+  const { env } = machine(t);
+  env.FACTORY_PROJECTS = `${PROJECT},${second}`;
+  env.FACTORY_RUNNER_URL = await runnerAnswers(t, [PROJECT, second], assert.fail, async () => true);
+  const { stdout, stderr } = await connected(env, "retry");
+  assert.equal(stdout, `Runner ready for ${PROJECT}, ${second} on host mac-1\nWorkers connected\n`);
+  assert.ok(stderr.includes(`confirmed program checks for ${PROJECT}`));
+  assert.ok(stderr.includes(`Waiting for the API to confirm program checks for ${second}`));
+  assert.ok(!stderr.includes(KEY));
+});
+
+// A stop has to interrupt the request while the workers are still draining.
+test("a stop aborts an in-flight report and withdraws immediately", async (t) => {
+  const { env } = machine(t);
+  env.FACTORY_RUNNER_URL = await runnerAnswers(t, [PROJECT], assert.fail, async () => true);
+  const { stdout, stderr } = await connected(env, "stop");
+  assert.equal(stdout, `Runner ready for ${PROJECT} on host mac-1\n`);
+  assert.equal(stderr, "");
+});
+
+// A replacement probe invalidates only its own earlier pass, even with the first answer still in flight.
+test("the API loses one pass on a new probe and the remaining pass on shutdown", async (t) => {
+  const { env } = machine(t);
+  const reports: (readonly string[])[] = [];
+  env.FACTORY_RUNNER_URL = await runnerAnswers(t, [PROJECT], assert.fail, async ({ passed }) => {
+    reports.push(passed);
+    return true;
+  });
+  env.FACTORY_PROFILES = JSON.stringify({
+    reviewer: { provider: "claude", model: env.FACTORY_CLAUDE_MODEL, effort: "low", modelClass: "review" },
+  });
+  await connected(env, "withdraw");
+  const both = reports[1];
+  assert.ok(both && new Set(both).size === 2);
+  assert.deepEqual(reports, [[], both, [both[1]], []]);
+});
+
+// Both workers answer the same activity names. Only the registered host may answer for each project.
+test("each project has its own host activities", async (t) => {
+  const { env } = machine(t);
+  env.FACTORY_PROJECTS = `${PROJECT},${second}`;
+  const { stdout } = await connected(env, "poll");
+  assert.equal(stdout, `Runner ready for ${PROJECT}, ${second} on host mac-1\n`);
+});
+
+test("only the host that could not recover is left out of the runner", async (t) => {
+  const { env, data } = machine(t);
+  const root = join(data, PROJECT, "host");
+  mkdirSync(root, { recursive: true, mode: 0o700 });
+  writeFileSync(join(root, "active.json"), "{");
+  env.FACTORY_PROJECTS = `${PROJECT},${second}`;
+  const { stdout, stderr } = await connected(env, "serve");
+  assert.equal(stdout, `Runner ready for ${second} on host mac-1\n`);
+  assert.match(
+    stderr.split("\n").find((line) => line.includes(`skipped project ${PROJECT}`)) ?? "",
+    /stop the factory and start it again/i,
+  );
+});
+
+// Why: another project's API can accept the same attempt numbers. Its acknowledgement would erase our checkpoint.
+test("old usage stays pending when only the other project answers for the same run", { timeout: 60_000 }, async (t) => {
+  const { env, data } = machine(t);
+  const folder = join(data, PROJECT, "host", "usage", "pending", "mac-1");
+  mkdirSync(folder, { recursive: true, mode: 0o700 });
+  const file = join(folder, `journal-${"1".repeat(64)}.json`);
+  const attempt = { runId: "shared", generation: 1, turn: 1 };
+  writeFileSync(file, JSON.stringify({ ...attempt, newInputTokens: 1, cachedInputTokens: 2, outputTokens: 3 }));
+  let credited = false;
+  const unasked = async () => assert.fail("not asked at a start");
+  const other: HostQuestions = {
+    binding: unasked,
+    original: unasked,
+    policy: unasked,
+    turn: unasked,
+    staged: unasked,
+    open: unasked,
+    ended: async () => [],
+    used: async ({ runId, generation, turn, outputTokens }) => {
+      assert.deepEqual({ runId, generation, turn }, attempt);
+      credited = true;
+      assert.equal(outputTokens, 3);
+      return true;
+    },
+  };
+  const api = await serveHostQuestions(new Map([[second, other]]), KEY);
+  t.after(() => api.close());
+  const { stderr } = await connected({ ...env, FACTORY_RUNNER_URL: api.url }, "serve");
+  assert.match(stderr, /usage_store_failed/);
+  assert.equal(credited, false);
+  assert.ok(existsSync(file));
 });

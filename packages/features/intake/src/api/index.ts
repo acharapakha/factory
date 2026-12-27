@@ -244,22 +244,21 @@ export function buildWorkItemStart(
     const tasks = [];
     if (!gates.includes("ship_gate")) {
       const { choices } = project;
-      let id = profileId;
+      // Read-only research has no role choice yet. It always uses the project's own profile.
+      const researching = primaryRole === "researcher";
+      const chain = researching ? undefined : choices?.bindings[primaryRole]?.chain;
       let selected: string = provider;
-      if (choices && primaryRole !== "researcher") {
-        const chain = choices.bindings[primaryRole]?.chain;
-        if (chain?.length !== 1 || !chain[0]) return err(`one_profile:${primaryRole}`);
-        id = chain[0];
-        const profile = choices.profiles[id];
-        if (!profile || !["claude", "codex", "agy"].includes(profile.provider)) return err(`unknown_profile:${id}`);
-        selected = profile.provider;
+      if (choices && !researching) {
+        if (!chain?.length) return err(`one_profile:${primaryRole}`);
+        for (const id of chain) {
+          const profile = choices.profiles[id];
+          if (!profile || !["claude", "codex", "agy"].includes(profile.provider)) return err(`unknown_profile:${id}`);
+          if (chain.length === 1) selected = profile.provider;
+        }
       }
-      tasks.push({
-        taskId,
-        provider: selected,
-        profileId: id,
-        roleMode: primaryRole === "researcher" ? ("code" as const) : ("default" as const),
-      });
+      const choice =
+        chain && chain.length > 1 ? { role: primaryRole } : { provider: selected, profileId: chain?.[0] ?? profileId };
+      tasks.push({ taskId, ...choice, roleMode: researching ? ("code" as const) : ("default" as const) });
     }
     const limit = primaryRole === "validator" ? { timeLimitMs: REVIEW_LIMIT_MS } : {};
     plans.push([stageId, { gates, tasks, ...limit }] as const);
