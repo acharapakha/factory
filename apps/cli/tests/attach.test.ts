@@ -4,6 +4,7 @@ import { once } from "node:events";
 import { existsSync, globSync, readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { type TestContext, test } from "node:test";
+import "./ends-with-runner.ts";
 
 const fixture: Record<"gap" | "denial" | "replacement" | "overlap", object> = JSON.parse(
   readFileSync(new URL("../../../packages/contracts/fixtures/clients/watch.json", import.meta.url), "utf8"),

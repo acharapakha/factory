@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
+import "./ends-with-runner.ts";
 
 interface Observed {
   readonly requests: readonly string[];

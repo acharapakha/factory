@@ -19,6 +19,7 @@ import { type TestContext, test } from "node:test";
 import { setTimeout as pause } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import "./ends-with-runner.ts";
 import { toolClient } from "./tool-client.ts";
 
 const api = new URL("../../api/", import.meta.url);
