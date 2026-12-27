@@ -154,6 +154,8 @@ async function live(): Promise<number> {
     await said(2, "DONE", "", "error_message");
     await said(3, "DONE", "NONE\n");
   }
+  if (leaks("cutLine")) process.stdout.write('{"event":"result","result":{"status":"SUCC');
+  if (leaks("cutLine") || leaks("noEnd")) return 0;
   await end({ status: "SUCCESS", ...(leaks("inResult") && { response: shown }) });
   return 0;
 }

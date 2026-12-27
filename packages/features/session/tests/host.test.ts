@@ -101,6 +101,7 @@ for (const [reason, said] of [
   ["user_plugins_present", /plugins.*~\/\.gemini\/config/],
   ["user_programs_unknown", /agy mcp list/],
   ["program_too_old", /1\.6\.1/],
+  ["curl_missing", /\/usr\/bin\/curl/],
   ["login_missing", /`agy`/],
 ] as const)
   test(`Antigravity's ${reason} says what to do`, async (t) => {

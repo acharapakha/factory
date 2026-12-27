@@ -33,7 +33,7 @@ It is made of these parts, which the entry point also gives to the tests:
 - `fixSettings(profile, tools)` fixes one model, one effort and one list of tools, and gives their digest. Only models whose names begin with `gemini-` are taken: the others draw on another allowance.
 - `programReader(launcher, settings, timeoutMs)` gives the installed program: its version and its digest. The package manager puts a small script before the program, so the digest covers both files. A script in an unknown form is refused, and so is a version before 1.6.1 (`program_too_old`).
 - `checkUserPrograms` and `checkAbove` refuse a start, see below.
-- `runCheck(input)` gives the evidence, and `outcomeOf` the verdict. A cause such as `login_refused` or `provider_limit` is thrown.
+- `runCheck(input)` gives the evidence, and `outcomeOf` the verdict. On a machine without `/usr/bin/curl` it ends with `curl_missing`, because it then could not see an open network. A cause such as `login_refused` or `provider_limit` is thrown.
 - `openSession(plan)` gives a handle for one turn. The caller supplies the checked program and takes its pass back when `onHostTool` is called.
 - `readQuota(account, program, home, timeoutMs)` asks the program once for what is left of the plan. It gives the weekly and the five-hour window of the Gemini models. A window that is missing, and not switched off, or an answer in another form gives `unavailable`.
 

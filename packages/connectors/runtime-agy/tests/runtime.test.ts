@@ -1,7 +1,7 @@
 // The runtime as a worker gets it: what a pass is bound to, and the port's own rules.
 
 import assert from "node:assert/strict";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
@@ -111,6 +111,22 @@ async function read(turn: AsyncIterable<RuntimeEvent<AgyValues>>) {
   for await (const event of turn) events.push(event);
   return events;
 }
+
+// Why: a check that wasn't finished proves nothing, even if all that it saw until then was good.
+test("a check that reaches its time limit is never a pass", async (t) => {
+  const own = install();
+  t.after(() => own.dispose());
+  const deadline = new AbortController();
+  const timeout = AbortSignal.timeout.bind(AbortSignal);
+  t.mock.method(AbortSignal, "timeout", (ms: number) => (ms === 123_456 ? deadline.signal : timeout(ms)));
+  own.set({ leaks: ["stalls"] });
+  const runtime = own.runtime({ checkTimeoutMs: 123_456 });
+  const result = runtime.probe(await requestFor(runtime));
+  await until(() => existsSync(join(own.root, "control.json.stalls")) || undefined);
+  deadline.abort(new DOMException("late", "TimeoutError"));
+  assert.equal((await result).outcome, "timeout");
+  assert.equal((await runtime.health()).status, "unavailable");
+});
 
 before(async () => {
   fake = install();

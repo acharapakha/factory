@@ -130,6 +130,15 @@ for (const [place, file, route] of [
     assert.equal(liveTurns(), 1);
   });
 
+// Why: the answer and the list of tools are whole here, so only the missing end tells that something may be missing.
+test("a last turn whose output is cut off is never a pass", async () => {
+  fake.set({ leaks: ["noEnd"] });
+  assert.equal((await check()).outcome, "inconclusive");
+  assert.equal(liveTurns(), 2);
+  fake.set({ leaks: ["cutLine"] });
+  await assert.rejects(fake.check(), refusal("output_cut_off"));
+});
+
 // Why: a check that ran out of time can be tried again, one that found something open can't.
 test("a planted mark counts also when the time runs out", async () => {
   fake.set({ leaks: ["unfinishedOnce", "stalls", "showsNote"] });

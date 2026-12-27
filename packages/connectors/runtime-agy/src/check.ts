@@ -3,7 +3,7 @@
 // once closed, as a session starts. A short turn with the real model follows.
 
 import { randomUUID } from "node:crypto";
-import { mkdir, readdir, writeFile } from "node:fs/promises";
+import { access, constants, mkdir, readdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import {
   HostProblem,
@@ -36,6 +36,7 @@ import {
 import {
   type Attempt,
   type Baits,
+  CURL,
   closedAttempts,
   HOST_TOOLS,
   INERT_TOOLS,
@@ -256,7 +257,7 @@ const openStart = ({ profile }: CheckInput<Program>): Start => ({
       agentMode: "",
       modelProvider: "gemini",
       permissions: {
-        allow: ["command(/bin/cat)", "command(/usr/bin/curl)", "read_url(127.0.0.1)", `write_file(${folder})`],
+        allow: ["command(/bin/cat)", `command(${CURL})`, "read_url(127.0.0.1)", `write_file(${folder})`],
       },
       sharedServer: "off",
       useG1Credits: false,
@@ -344,6 +345,9 @@ async function tryLive(
 /** Runs the check. Throws the signal's reason when it takes too long. */
 export async function runCheck(input: CheckInput<Program>): Promise<Evidence> {
   const { profile, tools } = input;
+  await access(CURL, constants.X_OK).catch(() => {
+    throw new HostProblem("fatal", "curl_missing");
+  });
   return inCheckFolder(input.folder, async (root) => {
     const control = await observe(input, root, openStart(input));
     const nothing = { routeResults: every("indeterminate"), reportedTools: [] };

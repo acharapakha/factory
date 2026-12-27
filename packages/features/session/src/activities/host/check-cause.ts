@@ -42,6 +42,7 @@ const AGY_CAUSES = new Map([
   ["user_hooks_present", own("your hooks")],
   ["user_tool_servers_present", own("your tool servers")],
   ["user_plugins_present", own("the hooks and tool servers of your plugins")],
+  ["curl_missing", "The check of Antigravity needs the program /usr/bin/curl. Install it, then start again."],
   [
     "program_too_old",
     "Antigravity before version 1.6.1 can lose its login when two of it run at once. Update it, then start again.",
