@@ -422,8 +422,9 @@ export function launch(
     /** False if its runner said something else than that it serves this project on this machine. */
     admit(project: LocalProject, { ready: lines }: Pick<StartupProgress, "ready">) {
       if (!isReady(lines.at(-1)?.line, project)) return false;
-      selected = [...selected, project];
-      ready = [...ready, project.projectId];
+      // It can be in already, if the last try could not be published.
+      selected = [...selected.filter((p) => p.projectId !== project.projectId), project];
+      ready = [...ready.filter((id) => id !== project.projectId), project.projectId];
       return true;
     },
     show(next: ProjectAdditions) {

@@ -1156,6 +1156,24 @@ suite("a change of a project's settings", { concurrency: 4 }, () => {
     await next.stop();
   });
 
+  // Why: the API refuses a list that names a project twice, and then takes no ticket for any project.
+  test("that couldn't be published at once is published once", async (t) => {
+    const { up, change, put, remove, readiness, lines } = await two(t);
+    put("slow-setup", "");
+    const count = lines("setups").length;
+    const asked = await change();
+    await until(() => lines("setups").length > count, up.text);
+    put("disk-broken", "");
+    remove("slow-setup");
+    await until(() => up.text().includes("Will try again"), up.text);
+    assert.equal(asked.read()?.state, "starting");
+    remove("disk-broken");
+    put("a-minute-later", "");
+    await asked.to("ready", up.text);
+    assert.deepEqual(readiness().ready, [PROJECT, id(2)]);
+    await up.stop();
+  });
+
   // Why: what the owner writes by hand wins, always.
   test("never overwrites an edit that was made meanwhile", async (t) => {
     const { up, change, put, remove, file, text, before, lines } = await two(t);

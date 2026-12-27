@@ -19,11 +19,13 @@ import { type TestContext, test } from "node:test";
 import {
   nameOf,
   type ProjectRequest,
+  type ProjectRequestState,
   readHold,
   readRequest,
   readState,
   requestKey,
   requestPaths,
+  stateFor,
   store,
 } from "../../../apps/api/src/bindings/project-requests.ts";
 import { validateProjectId } from "../../../packages/contracts/src/index.ts";
@@ -370,6 +372,12 @@ test("a change is kept like a request to add a project, and must name something 
   const change: ProjectRequest = { ...identity, change: { projectId, linearTeams: ["Docs", "Web"], effort: "low" } };
   assert.equal((await store(folder, change)).status, "stored");
   assert.equal((await store(folder, { ...change, since: new Date().toISOString() })).status, "existing");
+  const state: ProjectRequestState = { state: "checking", projectId, since: new Date().toISOString() };
+  assert.equal(stateFor(change, state), state);
+  // Who may read the answer is decided by the project that the request names.
+  const other = "00000000-0000-4000-8000-00000000000b";
+  assert.ok(validateProjectId(other));
+  assert.equal(stateFor(change, { ...state, projectId: other }), undefined);
   assert.equal((await store(folder, { ...change, change: { projectId, effort: "high" } })).status, "conflict");
   assert.equal((await store(folder, request)).status, "conflict");
   for (const wrong of [

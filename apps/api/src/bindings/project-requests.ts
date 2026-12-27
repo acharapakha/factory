@@ -245,8 +245,10 @@ function isState(value: unknown): value is ProjectRequestState {
   );
 }
 
-/** The state if it belongs to this request, and not to an expired one with the same ID. */
-export function stateFor({ since }: ProjectRequest, state: ProjectRequestState | undefined) {
+/** The state if it belongs to this request, and not to an expired one with the same ID or to another project. */
+export function stateFor(request: ProjectRequest, state: ProjectRequestState | undefined) {
+  const { since } = request;
+  if (isChange(request) && state?.projectId !== request.change.projectId) return undefined;
   return state?.requestedAt === undefined || state.requestedAt === since ? state : undefined;
 }
 
