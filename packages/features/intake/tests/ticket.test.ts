@@ -116,6 +116,20 @@ test("refuse incomplete reads", async () => {
   assert.deepEqual(answer, { ok: false, error: "malformed_payload" });
 });
 
+// A stored choice that cannot name exactly one program must never start on the primary profile.
+test("a missing or ambiguous role choice refuses the start", async () => {
+  const ticket = await read();
+  assert.ok(ticket.ok);
+  const profiles = { default: { provider: "claude", model: "test", effort: "high", modelClass: "coding" } } as const;
+  for (const chain of [[], ["default", "other"], ["missing"]]) {
+    const choices = { bindings: { lead: { chain } }, profiles };
+    assert.deepEqual(buildWorkItemStart({ ...project, choices }, entry, ticket.value), {
+      ok: false,
+      error: chain.length === 1 ? "unknown_profile:missing" : "one_profile:lead",
+    });
+  }
+});
+
 // A retry after a text change still starts the same workflow without waiting for type confirmation.
 test("build a stable start", async () => {
   const ticket = await read();

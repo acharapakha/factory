@@ -11,7 +11,7 @@ export function liveAnswers(options: {
   key: string;
   projectId?: string;
   timeoutMs?: number;
-}): HostQuestions {
+}): Required<HostQuestions> {
   const { url, key, projectId, timeoutMs = 15_000 } = options;
   if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(url)) throw new Error("The address for live answers must be on 127.0.0.1");
   if (!HOST_KEY.test(key)) throw new Error("The key for live answers is not valid");
@@ -50,6 +50,7 @@ export function liveAnswers(options: {
     staged: (execution: TurnExecution) => call("staged", execution, answers.staged),
     ended: (question) => call("ended", question, answers.ended),
     open: (question) => call("open", question, answers.open),
-    used: (question) => call("used", question, answers.used),
+    checked: (question) => call("checked", question, answers.accepted),
+    used: (question) => call("used", question, answers.accepted),
   };
 }

@@ -32,6 +32,7 @@ import {
   type ResolvedSettings,
   readActiveRelease,
   readCapacityPools,
+  readProjectSetup,
   readRuntimeRelease,
   readSettingsLayer,
   recordCapacityPool,
@@ -64,13 +65,7 @@ type Parsed = Extract<ReturnType<typeof parseProjectFile>, { ok: true }>["value"
 
 /** The file or the host's settings can't be used. Nothing was written. */
 export class SetupRefused extends Error {
-  readonly code:
-    | "owner_proof"
-    | "unknown_work_type"
-    | "needs_validator"
-    | "repository_ids"
-    | "model_profile"
-    | "runner_profile";
+  readonly code: "owner_proof" | "unknown_work_type" | "needs_validator" | "repository_ids" | "model_profile";
   readonly line: number | undefined;
   /** The work types that a project can have, if the file names another one. */
   readonly workTypes: readonly string[];
@@ -142,11 +137,6 @@ const advance = (event: ProjectEvent) => (position: ProjectPosition) => {
 };
 
 const json = (value: object): JsonValue => JSON.parse(JSON.stringify(value));
-
-/** Intake still sends the primary profile to the host for both implementation and review. */
-export function checkRunner(project: Parsed) {
-  if (project.unsupportedRoleLine !== undefined) throw new SetupRefused("runner_profile", project.unsupportedRoleLine);
-}
 
 type WorkTypes = Pick<Packs, "workTypes">["workTypes"];
 // A validator can review a change and say what it found. Nothing records that as the output of a stage yet, so a type
@@ -372,10 +362,10 @@ export async function setUpProject(input: SetupInput, host: SetupHost): Promise<
   return host.directory.exclusively((held) => runSteps(input, host, held));
 }
 
-/** Whether the owner has tickets in this project that aren't finished. A project that isn't open yet has none. */
-async function hasOpenWork({ project, owner }: SetupInput, { repositories }: SetupHost) {
+/** The project when it has an open ticket. A project that isn't open yet has none. */
+async function openWork({ project, owner }: SetupInput, { repositories }: SetupHost) {
   const scope = await repositories.resolveScope(owner, project.projectId);
-  return scope.ok && (await hasOpenItems(scope.value));
+  return scope.ok && (await hasOpenItems(scope.value)) ? scope.value : undefined;
 }
 
 async function runSteps(
@@ -389,10 +379,17 @@ async function runSteps(
   const identities = { projectId, owner, services: Object.values(serviceIdentities(input.instanceId)) };
   const { directory } = host;
   // The owner must always reach an open ticket. So what is new here is only judged once none is open.
-  const profile = (await hasOpenWork(input, host)) ? undefined : check(input);
-  const file = digest(
-    json({ setup, settings: project.settings, ...(!project.legacy && { profiles: project.profiles }) }),
-  );
+  const busy = await openWork(input, host);
+  const profile = busy ? undefined : check(input);
+  const fileDigest = (settings: Parsed["settings"]) =>
+    digest(json({ setup, settings, ...(!project.legacy && { profiles: project.profiles }) }));
+  let file = fileDigest(project.settings);
+  // Earlier setups with extra profiles wrote the generated defaults as if the owner had chosen them.
+  // Leave their open tickets alone. The next idle setup can record that the file made no choice.
+  if (busy && !project.legacy && !Object.keys(project.settings["project.bindings.{role}"] ?? {}).length) {
+    const earlier = fileDigest({ ...project.settings, "project.bindings.{role}": project.bindings });
+    if ((await readProjectSetup(busy))?.digest === earlier) file = earlier;
+  }
   const loosened = profile && (await loosenedSetting(input, host));
   const claimed = await directory.claim({
     ...identities,

@@ -9,7 +9,6 @@ import { fileSecretStore } from "@acharapakha/factory-connectors/secrets-file";
 import { showsText } from "@acharapakha/factory-connectors/workspace-clone";
 import { type ActorRef, type Digest, validateDigest, validateId } from "@acharapakha/factory-contracts";
 import {
-  checkRunner,
   checkWorkType,
   githubRepository,
   machineDefaults,
@@ -188,12 +187,8 @@ async function askTracker(tracker: OpenTracker, connectorInstanceId: string, all
 type Defaults = ReturnType<typeof machineDefaults>;
 /** Everything that the file alone can show to be wrong. */
 function readProject(text: string, defaults: Defaults, { roles, workTypes }: Packs, env?: Env) {
-  // Check diversity across both connectors, even though the runner only serves Claude. Neither the file
-  // check nor the pack's role definitions should change the defaults that identify stored snapshots.
-  const providers = { ...defaults.host.providers, codex: { adapter: "codex", image: "check" } };
   const parsed = parseProjectFile(text, {
     ...defaults,
-    host: { ...defaults.host, providers },
     pack: { ...defaults.pack, roles, workTypes },
   });
   if (!parsed.ok) {
@@ -211,7 +206,6 @@ function readProject(text: string, defaults: Defaults, { roles, workTypes }: Pac
         "with the name as it stands in Linear's addresses.",
     );
   const project = parsed.value;
-  if (env) checkRunner(project);
   const required = new Set<string>();
   const readers = Object.entries(project.storedProfiles).map(([id, profile]) => {
     required.add(profile.provider);
@@ -252,8 +246,14 @@ async function setUp(file: string, env: Env, { namespace, copy, mergeRule, track
   if (!/^[0-9A-Za-z][0-9A-Za-z.+_-]{0,63}$/.test(workflowBuild))
     throw new SetupProblem("FACTORY_WORKFLOW_BUILD must be a version of letters, digits, dots, plus, hyphens.");
   const { catalogue, presets, shippedPacks, ...packs } = await loadPacks();
-  const defaults = machineDefaults({ image, dataRoot: folder }, { common: packs.common, presets });
-  const { project, tracker: linear, pins, required } = readProject(text, defaults, packs, env);
+  const machine = { image, dataRoot: folder };
+  const pack = { common: packs.common, presets };
+  const { project, tracker: linear, pins, required } = readProject(text, machineDefaults(machine, pack), packs, env);
+  // Only projects choosing Codex need different defaults. These values identify stored snapshots.
+  const codex = Object.values(project.bindings).some(
+    ({ chain: [id] }) => id && project.profiles[id]?.provider === "codex",
+  );
+  const defaults = machineDefaults({ ...machine, codex }, pack);
   const addresses = await accountEmails(accountFile, required);
 
   const secrets = fileSecretStore({ root: setting(env, "FACTORY_SECRETS_ROOT") });
@@ -348,8 +348,6 @@ const refusals: Record<SetupRefused["code"], string> = {
   needs_validator:
     "This work type needs a validator whose report is stored for the later stages, and that isn't supported yet.",
   repository_ids: "Two repository IDs differ only in upper and lower case.",
-  runner_profile:
-    "This runner can only run the primary Claude profile and its default review. Remove the role bindings for now.",
   model_profile: "The profile ID, its model or its effort isn't valid.",
 };
 const provisions: Record<Exclude<ProvisionError["code"], "ticket_open" | "fixed_part" | "loosened">, string> = {

@@ -216,13 +216,13 @@ export function releaseChanges(
  * what setup has checked.
  */
 export const machineDefaults = (
-  { image, dataRoot }: { readonly image: string; readonly dataRoot: string },
+  { image, dataRoot, codex = true }: { readonly image: string; readonly dataRoot: string; readonly codex?: boolean },
   pack: ResolutionInputs["pack"],
 ): ResolutionInputs => ({
   host: {
     providers: {
       claude: { adapter: "claude", image },
-      codex: { adapter: "disabled", image: "disabled" },
+      codex: codex ? { adapter: "codex", image } : { adapter: "disabled", image: "disabled" },
       agy: { adapter: "disabled", image: "disabled" },
     },
     capabilities: [],

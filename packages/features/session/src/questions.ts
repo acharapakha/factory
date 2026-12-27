@@ -1,11 +1,13 @@
 import {
   type BindRunTokenRequest,
+  type Digest,
   type JournalRequest,
   type Labels,
   MAX_TURN_USAGE_COUNT,
   type ProjectId,
   type RequestIdentity,
   type RunId,
+  type SessionProbeRequest,
   type TurnExecution,
   validateBindRunTokenRequest,
   validateContract,
@@ -16,6 +18,19 @@ import {
   validateRunId,
   validateTurnExecution,
 } from "@acharapakha/factory-contracts";
+import { digest } from "@acharapakha/factory-contracts/digest";
+
+/** Identical programs can have separate checks, even for the same model. */
+export function profileCheck(
+  profileId: string,
+  pins: Pick<SessionProbeRequest, "provider" | "adapterVersion" | "configDigest" | "cliVersion" | "cliDigest">,
+) {
+  return digest([profileId, pins.provider, pins.adapterVersion, pins.configDigest, pins.cliVersion, pins.cliDigest]);
+}
+
+interface ProfileChecks extends ProjectQuestion {
+  readonly passed: readonly Digest[];
+}
 
 /** What a push of this run must respect. Lists the store can't answer are not in it. */
 export interface StoredPolicy {
@@ -43,7 +58,7 @@ export interface TurnUsed {
   readonly outputTokens: number;
 }
 export const MAX_RUNS = 100;
-/** What the session host may ask. All but the last three are about a run that must still be the live one. */
+/** What the session host may ask. All but the last four are about a run that must still be the live one. */
 export interface HostQuestions {
   binding(request: BindRunTokenRequest): Promise<"bound" | "unbound" | "attempt_superseded">;
   /** What the named attempt was given to run, or `undefined` when it held the turn and was never given a batch. */
@@ -56,6 +71,8 @@ export interface HostQuestions {
   turn(execution: TurnExecution): Promise<TurnExecution>;
   /** The messages the turn has staged. */
   staged(execution: TurnExecution): Promise<RequestIdentity[]>;
+  /** Replace the checks held in memory for new starts. */
+  checked?(question: ProfileChecks): Promise<true>;
   /** Those of the runs whose item has ended, so nothing will read what they left on the host. */
   ended(question: RunsQuestion): Promise<readonly RunId[]>;
   /** Whether a started ticket of the project has not ended yet. */
@@ -105,6 +122,15 @@ const asksForRuns = (value: unknown): value is RunsQuestion =>
 const asksForProject = (value: unknown): value is ProjectQuestion =>
   isObject(value) && Object.keys(value).length === 1 && "projectId" in value && validateProjectId(value.projectId);
 
+const reportsChecks = (value: unknown): value is ProfileChecks =>
+  isObject(value) &&
+  Object.keys(value).length === 2 &&
+  "projectId" in value &&
+  validateProjectId(value.projectId) &&
+  "passed" in value &&
+  isList(value.passed) &&
+  value.passed.every(validateDigest);
+
 const COUNTS = ["generation", "turn", "newInputTokens", "cachedInputTokens", "outputTokens"];
 export const isUsage = (value: unknown): value is TurnUsed => {
   if (!isObject(value)) return false;
@@ -144,7 +170,7 @@ export const answers = {
   staged: (value: unknown): value is RequestIdentity[] => isList(value) && value.every(isIdentity),
   ended: areRuns,
   open: (value: unknown): value is boolean => typeof value === "boolean",
-  used: (value: unknown): value is true => value === true,
+  accepted: (value: unknown): value is true => value === true,
 };
 
 /** Answers one question, or `undefined` for a question that doesn't exist, isn't well formed or names another project. */
@@ -164,6 +190,8 @@ export function ask(
       ? host.original(question)
       : undefined;
   if (name === "ended") return asksForRuns(question) && matches(question.projectId) ? host.ended(question) : undefined;
+  if (name === "checked")
+    return reportsChecks(question) && matches(question.projectId) ? host.checked?.(question) : undefined;
   if (name === "open") return asksForProject(question) && matches(question.projectId) ? host.open(question) : undefined;
   if (name === "used") return isUsage(question) ? host.used(question) : undefined;
   if (!validateTurnExecution(question) || !matches(question.logicalTurn.projectId)) return undefined;

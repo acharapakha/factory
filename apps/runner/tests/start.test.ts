@@ -79,7 +79,7 @@ test("a runner that failed ends, though something is still open", () => {
   assert.match(stderr, /^Runner stopped: /);
 });
 
-/** An API that knows only whether work is open. The runner runs beside it, because it has to answer meanwhile. */
+/** An API that receives checks and knows whether work is open. The runner runs beside it, because it has to answer meanwhile. */
 async function startBeside(
   t: TestContext,
   open: (id: string) => boolean,
@@ -96,7 +96,12 @@ async function startBeside(
     }
   }
   const unasked = async () => assert.fail("not asked at a start");
+  const reports: number[] = [];
   const questions: HostQuestions = {
+    checked: async ({ passed }) => {
+      reports.push(passed.length);
+      return true;
+    },
     binding: unasked,
     original: unasked,
     policy: unasked,
@@ -117,8 +122,16 @@ async function startBeside(
   const lines: string[] = [];
   child.stderr.on("data", (chunk: Buffer) => lines.push(chunk.toString()));
   const [code]: unknown[] = await once(child, "close");
-  return { code, last: lines.join("").trim().split("\n").at(-1) ?? "" };
+  return { reports, code, last: lines.join("").trim().split("\n").at(-1) ?? "" };
 }
+
+// A restarted runner must withdraw the previous pass before checking a possibly different program.
+test("only a successful check reports a profile for new tickets", async (t) => {
+  const good = await startBeside(t, () => false, {});
+  assert.deepEqual(good.reports, [0, 1]);
+  const failed = await startBeside(t, () => true, { loggedOut: true });
+  assert.deepEqual(failed.reports, [0]);
+});
 
 // Why: Claude updates itself and its login ends. If the runner then took the API down, nobody could see or cancel the
 // open ticket. Exit code 75 tells the start to go on without the runner. Without open work nothing is lost by stopping.

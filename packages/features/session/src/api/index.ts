@@ -19,7 +19,7 @@ import {
 } from "@acharapakha/factory-platform-db";
 import { ask, HOST_KEY, HOST_PATH, type HostQuestions, MAX_BYTES, readJson } from "../questions.ts";
 
-export type { HostQuestions, StoredPolicy } from "../questions.ts";
+export { type HostQuestions, profileCheck, type StoredPolicy } from "../questions.ts";
 
 export interface HostStoreOptions {
   readonly db: Pick<ReturnType<typeof openRepositories>, "resolveScope">;
