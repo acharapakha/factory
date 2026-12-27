@@ -5,7 +5,6 @@ import type { AssemblyReceipt, Fence, ProvisionDisposition } from "@acharapakha/
 import { verifyLaunchContent } from "@acharapakha/factory-contracts/digest";
 import { isCurrent } from "@acharapakha/factory-domain/runs";
 import type { ContainerRuntimeResult } from "@acharapakha/factory-ports/container-runtime";
-import { RuntimeFault } from "@acharapakha/factory-ports/worker-runtime";
 import { validAddress } from "./accounts.ts";
 import type { SessionHostOptions } from "./bindings.ts";
 import { attemptPath, Resources } from "./cleanup.ts";
@@ -95,7 +94,10 @@ export async function prepare(
     });
     if (!prepared.ok) {
       // They are not this attempt's folders, so it doesn't remove them.
-      if (prepared.error.kind === "already_prepared") delete resources.plan.folders;
+      if (prepared.error.kind === "already_prepared") {
+        delete resources.plan.folders;
+        await resources.save();
+      }
       throw new Refusal(prepared.error.kind);
     }
     const folders = prepared.value;
@@ -169,7 +171,7 @@ export async function prepare(
     );
     resources.tools = tools;
     const view = take(await host.view.start(receipt), "view_failed");
-    resources.view = view;
+    resources.local.view = view;
     const ready = {
       variant: "ready",
       fence,
@@ -211,8 +213,8 @@ export async function prepare(
           await unchanged(signal);
         } catch (error) {
           // A stopped version command gives no version. Only a cleanup failure outranks the stop.
-          if (error instanceof RuntimeFault && error.reason.endsWith("_left_behind"))
-            throw new RuntimeLoss(error.errorClass, error.reason);
+          const left = await resources.programFailed(error);
+          if (left) throw new RuntimeLoss(left.errorClass, left.reason);
           interrupted(signal);
           throw error;
         }
