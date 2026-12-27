@@ -387,6 +387,9 @@ before(async () => {
       "recover-merge",
       "waiting-merge",
       "planned-only",
+      "base-moved",
+      "after-move",
+      "merge-refused",
       "early-absence",
       "refused-write",
       "refused-last",
@@ -667,7 +670,114 @@ async function factory(t: TestContext, itemId: string, lateMerge?: string, looku
 
 const refused = (...details: string[]) => ({ code: "invalid_request", nonRetryable: true, details });
 
+async function failDelivery(service: Awaited<ReturnType<typeof factory>>["service"], item: string) {
+  assert.ok(validateItemId(item));
+  const pipeline = pipelineActivities({
+    context: service,
+    producer: control,
+    servingBuild: "test",
+    closeApprovals: (id) => closeItemApprovals(service, id),
+  });
+  await pipeline["pipeline.recordTransition.v1"]({
+    projectId: service.projectId,
+    itemId: item,
+    workflowId: `wi/${item}`,
+    effectSeq: 1,
+    fromState: "running",
+    toState: "failed",
+    expectedRevision: 1,
+    causation: { variant: "root", correlationId: "failed" },
+  });
+}
+
 // These claims must run before the other tests leave unrelated operations in this project.
+test("the sweep frees the delivery turn after the base moved before the merge", async (t) => {
+  const item = "base-moved";
+  const next = "after-move";
+  const f = await factory(t, item);
+  for (const id of [item, next])
+    await asOperator(
+      `insert into public.stage_turns
+      select $1,$2,'pass','delivery',coalesce(max(sequence),0)+1,false,true,now(),null,null,null from public.stage_turns`,
+      [projectId, id],
+    );
+  const claim = (itemId: string) => takeStageTurn(f.service, { itemId, traversalId: "pass", claimId: "ship" });
+  assert.equal(await claim(item), "granted");
+  await shipToMerge(f);
+  const { liveFacts } = f.host;
+  f.host.liveFacts = async (target) => {
+    const read = await liveFacts(target);
+    if (!read.ok) return read;
+    return { ok: true, value: { ...read.value, base_ref: { status: "known", state: "present", sha: foreign } } };
+  };
+  assert.equal((await f.dispatch("merge")).recoveryRef, "base_moved");
+  await assert.rejects(f.recover(), /item_not_ended/);
+  await failDelivery(f.service, item);
+  const stored = () => readTogether(f.service, async (read) => (await read.effect(f.operationId))?.body);
+  const before = await stored();
+  const moved = f.host.liveFacts;
+  f.host.liveFacts = async () => {
+    throw new Error("offline");
+  };
+  assert.equal(await f.recover(), "pending");
+  assert.deepEqual(await stored(), before);
+  assert.equal(await claim(next), "waiting");
+  f.host.liveFacts = moved;
+  f.checks.at += MINUTE;
+  await recoverStageTurns(f.service, {
+    signal: new AbortController().signal,
+    inspect: async (w) =>
+      w.kind === "work_item" && w.itemId === next ? { state: "open" } : { state: "closed", runs: [] },
+    report: (line) => assert.fail(line),
+    clean: async () => assert.fail("delivery does not occupy a host"),
+    probe: async (id) => {
+      assert.equal(id, f.operationId);
+      assert.equal(await f.recover(), "settled");
+    },
+  });
+  assert.equal((await f.operation()).state, "abandoned");
+  const resolution = await f.brokerStore.transaction(f.operationId, async (tx) => tx.operation?.resolution);
+  assert.ok(resolution && !("owner" in resolution));
+  assert.partialDeepStrictEqual(resolution, {
+    factory: true,
+    evidence: { checkedAtMs: f.checks.at, prNumber: 7, state: "open", merged: false, headSha: head },
+  });
+  assert.deepEqual(f.sent, ["push", "pr"]);
+  assert.equal(await claim(next), "granted");
+  await failDelivery(f.service, next);
+});
+
+// A closed pull request still proves what the factory left, unless someone merged it or changed the target.
+test("a refused merge settles only against the same unmerged pull request and branch", async (t) => {
+  const item = "merge-refused";
+  const f = await factory(t, item);
+  await shipToMerge(f);
+  f.host.mergePr = async () => ({ ok: false, error: { kind: "permission_denied", reason: "refused" } });
+  assert.equal((await f.dispatch("merge")).receiptState, "denied");
+  await failDelivery(f.service, item);
+  const before = await f.operation();
+  const { liveFacts } = f.host;
+  for (const [change, sha, outcome] of [
+    [{ merged: true }, head, "needs_owner"],
+    [{ prNumber: 8 }, head, "needs_owner"],
+    [{ headSha: foreign }, head, "needs_owner"],
+    [{ baseRef: "other" }, head, "needs_owner"],
+    [{}, foreign, "needs_owner"],
+    [{}, head, "settled"],
+  ] as const) {
+    f.host.liveFacts = async (target) => {
+      const read = await liveFacts(target);
+      if (!read.ok || read.value.pr_state.status !== "known") return read;
+      const pr = { ...read.value.pr_state.pr, state: "closed" as const, ...change };
+      const ref_state = { status: "known", state: "present", sha } as const;
+      return { ok: true, value: { ...read.value, ref_state, pr_state: { status: "known", pr } } };
+    };
+    assert.equal(await f.recover(), outcome);
+    if (outcome === "needs_owner") assert.deepEqual(await f.operation(), before);
+  }
+  assert.deepEqual(f.sent, ["push", "pr"]);
+});
+
 test("an abandoned merge needs matching evidence or authoritative absence", abandonedMerge);
 
 test("a failed delivery with an unused approval gives the turn back when the approval closes", async (t) => {
@@ -679,22 +789,7 @@ test("a failed delivery with an unused approval gives the turn back when the app
     select $1,$2,'pass','delivery',coalesce(max(sequence),0)+1,false,true,now(),'claim',now(),null from public.stage_turns`,
     [projectId, item],
   );
-  const pipeline = pipelineActivities({
-    context: f.service,
-    producer: control,
-    servingBuild: "test",
-    closeApprovals: (id) => closeItemApprovals(f.service, id),
-  });
-  await pipeline["pipeline.recordTransition.v1"]({
-    projectId: f.service.projectId,
-    itemId: f.request.itemId,
-    workflowId: `wi/${item}`,
-    effectSeq: 1,
-    fromState: "running",
-    toState: "failed",
-    expectedRevision: 1,
-    causation: { variant: "root", correlationId: "failed" },
-  });
+  await failDelivery(f.service, item);
   assert.equal(
     (await listStageTurns(f.service, "delivery")).some((t) => t.itemId === item),
     false,
@@ -1092,6 +1187,7 @@ test("a refused last attempt does not hide an earlier merge that landed late", a
     expectedRevision: 2,
     commandKey,
   });
+  assert.equal(await f.recover(), "needs_owner");
   f.host.probeMerge = async () => {
     throw new Error("offline");
   };
@@ -1579,6 +1675,11 @@ test("a push that lands between the proof and the second push is adopted", async
   await f.settle("push");
   assert.deepEqual(f.sent, []);
   assert.deepEqual(await f.uses(), ["consumed"]);
+  // Even a verified pull request cannot make the worker give up a push found late.
+  await f.dispatch("pr");
+  await f.settle("pr");
+  await endCancelled(f, "push-landed");
+  assert.equal(await f.recover(), "needs_owner");
 });
 
 // A request that lands late is the approved write. It is taken over, and a second one never goes out.
