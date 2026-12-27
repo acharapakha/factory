@@ -19,7 +19,7 @@ import { relay } from "./relay.ts";
 import { releases } from "./releases.ts";
 import { remarks } from "./remarks.ts";
 import { runEnd } from "./run-end.ts";
-import { runEvidence } from "./run-evidence.ts";
+import { evidenceInputs, runEvidence } from "./run-evidence.ts";
 import { runOrder } from "./run-order.ts";
 import { runs } from "./runs.ts";
 import { settings } from "./settings.ts";
@@ -65,4 +65,5 @@ export const migrations: readonly Expansion[] = [
   humanSteps,
   stepReports,
   turnMeter,
+  evidenceInputs,
 ];

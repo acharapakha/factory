@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { type TestContext, test } from "node:test";
 import {
   type Labels,
+  type Message,
   type RunId,
   type TurnExecution,
   validateDigest,
@@ -16,6 +17,7 @@ import {
   fenceAttempt,
   keepShipRecord,
   postRemark,
+  readPresentation,
   readRunEvidence,
   readTogether,
   readTurn,
@@ -28,6 +30,7 @@ import {
 import {
   citeOwner,
   clean,
+  now,
   openOwner,
   openProject,
   startRun,
@@ -522,7 +525,7 @@ async function writing(t: TestContext) {
   await s.save("ticket_objective", run, "Change the name", untrusted("tracker"));
   const text = 'Keep the "old" spelling too.';
   const talk = () => writerTalk(owner, itemId);
-  const post = (target = runId, commandId = "remark", revision = "0") =>
+  const post = (target = runId, commandId = "remark", revision = "0", content = text) =>
     postRemark(owner, {
       commandId,
       operationName: "SubmitSteer",
@@ -531,7 +534,12 @@ async function writing(t: TestContext) {
       servingBuild: "test",
       causation: { variant: "root", correlationId: "remark" },
       preconditions: { expectedRevision: revision },
-      payload: { variant: "direct", text, reviewedThrough: 0, target: { variant: "run", runId: target } },
+      payload: {
+        variant: "direct",
+        text: content,
+        reviewedThrough: Number(revision),
+        target: { variant: "run", runId: target },
+      },
     });
   const next = async (current = fence) =>
     present(s, {
@@ -543,13 +551,23 @@ async function writing(t: TestContext) {
         testRunRules,
       ),
     });
-  async function finish({ logicalTurn, batchId, fence }: TurnExecution, turnOutcome: "result" | "continue" = "result") {
+  async function finish(
+    {
+      logicalTurn,
+      batchId,
+      fence = run.fence,
+      deliveryIds: consumedDeliveryIds,
+    }: Pick<TurnExecution, "logicalTurn" | "batchId" | "deliveryIds"> & Partial<Pick<TurnExecution, "fence">>,
+    turnOutcome: "result" | "continue" = "result",
+    result: Pick<Parameters<typeof commitTurn>[2], "review" | "research"> = {},
+  ) {
     const checkpointId = `finish-${logicalTurn.logicalTurnSeq}`;
-    const candidate = logicalTurn.logicalTurnSeq === 1;
+    const candidate = logicalTurn.logicalTurnSeq === 1 && turnOutcome === "result";
     const command = aTurnCommit({
       logicalTurn,
       fence,
       batchId,
+      consumedDeliveryIds,
       checkpointId,
       ...(candidate && { journalRef: journalId }),
     });
@@ -560,6 +578,7 @@ async function writing(t: TestContext) {
         command,
         {
           labels: clean,
+          ...result,
           ...(turnOutcome === "result" && { resultRef: journalRef }),
           ...(candidate && {
             summary: {
@@ -581,7 +600,7 @@ async function writing(t: TestContext) {
             journalRef,
             journalDigest: digest(checkpointId),
             ...(candidate && { wipCommit: headRevision }),
-            consumedDeliveryIds: [],
+            consumedDeliveryIds,
             stagedRequests: [],
             failureObservations: [],
             stopReason: "end",
@@ -720,7 +739,9 @@ test("a remark stays private until the next turn and survives abandonment", asyn
   assert.equal((await talk())?.runId, run.runId);
   const resumed = await run.replace();
   await run.resume(resumed);
-  assert.equal((await next(resumed)).content.objective, second.content.objective);
+  const retry = await next(resumed);
+  assert.equal(retry.content.objective, second.content.objective);
+  assert.equal(retry.batch.possiblySeen, true);
   assert.deepEqual(
     (await talk())?.entries.map((e) => e.state),
     ["pending"],
@@ -786,6 +807,29 @@ test("only a writer that can still take a turn keeps a remark pending", async (t
   assert.equal((await talk())?.entries[0]?.state, "cancelled");
 });
 
+/** The writer leaves its provider in the middle of a turn. */
+async function giveUp(s: Setup, { logicalTurn, fence }: Pick<TurnExecution, "logicalTurn" | "fence">) {
+  const { runId } = fence;
+  await abandonTurn(s.context, { logicalTurn, fence, event: "failover_fresh_session" }, testRunRules);
+  await s.asOwner("update public.run_fences set run_state=$1 where run_id=$2", [
+    JSON.stringify({ runId, tag: "superseded" }),
+    runId,
+  ]);
+  await fenceAttempt(s.context, { variant: "stop", runId, projectId: s.projectId, requestId: "close" }, testRunRules);
+}
+
+async function takeOver(s: Setup, assignment: string) {
+  const replacement = await startRun(s, "replacement", {
+    item: "writing",
+    assignment,
+    traversal: "writing",
+    writing: baseRevision,
+    provider: "codex",
+  });
+  await firstMove(s, replacement.runId, "provisioning");
+  return replacement;
+}
+
 // The checkpoint restarts the writer, but its next turn hits a limit before acknowledging the remark.
 test("a replacement provider receives the waiting remark after a writer restart", async (t) => {
   const { s, run, post, talk, text, next, finish } = await writing(t);
@@ -793,28 +837,11 @@ test("a replacement provider receives the waiting remark after a writer restart"
   const first = await present(s, run);
   await post();
   assert.equal((await finish(first.execution)).restart, true);
-  const { logicalTurn, fence } = (await next()).execution;
-  await abandonTurn(s.context, { logicalTurn, fence, event: "failover_fresh_session" }, testRunRules);
-  await s.asOwner("update public.run_fences set run_state=$1 where run_id=$2", [
-    JSON.stringify({ runId: run.runId, tag: "superseded" }),
-    run.runId,
-  ]);
-  await fenceAttempt(
-    s.context,
-    { variant: "stop", runId: run.runId, projectId: s.projectId, requestId: "close" },
-    testRunRules,
-  );
+  await giveUp(s, (await next()).execution);
   const between = await talk();
   assert.equal(between?.runId, undefined);
   assert.equal(between?.entries[0]?.state, "pending");
-  const replacement = await startRun(s, "replacement", {
-    item: "writing",
-    assignment: run.assignmentId,
-    traversal: "writing",
-    writing: baseRevision,
-    provider: "codex",
-  });
-  await firstMove(s, replacement.runId, "provisioning");
+  const replacement = await takeOver(s, run.assignmentId);
   const { execution, content } = await present(s, replacement);
   assert.ok(content.objective.includes(JSON.stringify(text)));
   assert.equal((await talk())?.entries[0]?.state, "pending");
@@ -852,3 +879,450 @@ test("a replacement writer in the same traversal accepts remarks immediately", a
     ["cancelled", "pending"],
   );
 });
+
+// Seed posted envelopes at the storage boundary while the tools for posting them are closed.
+async function mailbox(t: TestContext) {
+  const fixture = await writing(t);
+  const { s, run, finish } = fixture;
+  const { projectId, context, asOwner, activities } = s;
+  const { itemId, assignmentId, runId, fence, logicalTurn } = run;
+  await finish((await present(s, run)).execution, "continue");
+  const reserve = async () => ({
+    fence,
+    logicalTurn: await reserveTurn(
+      context,
+      {
+        projectId,
+        fence,
+        assignmentId,
+        requestId: crypto.randomUUID(),
+      },
+      testRunRules,
+    ),
+  });
+  const seed = async (sequence: number, id: string, target = runId, question = false) => {
+    const requestIdentity = { logicalTurn, publicationSlot: sequence };
+    const request = {
+      requestIdentity,
+      state: "posted",
+      inputDigest: digest(id),
+      proposalRef: id,
+      originatingFence: fence,
+      adoptedFences: [],
+      dispositionRef: "finish-1",
+    };
+    const message: Message = {
+      projectId,
+      messageId: id,
+      pipelineId: itemId,
+      sequence,
+      correlationId: id,
+      identity: { variant: "turn", requestIdentity },
+      from: { kind: "run", instanceId: "local", actorId: runId },
+      ...(question
+        ? { address: "human", resolvedAssignmentIds: [], kind: "question" }
+        : { address: "run", targetRef: target, resolvedAssignmentIds: [assignmentId], kind: "status" }),
+      artifactRefs: [],
+      createdAt: now,
+      body: {
+        schemaId: "urn:factory:messaging:TypedMessageBody:1",
+        value: {
+          variant: "inline",
+          data: question
+            ? { variant: "question", text: "Which spelling?", options: ["Old", "Both"] }
+            : { variant: "status", text: `Note "${id}"` },
+        },
+        labels: untrusted(id),
+        provenanceRef: id,
+        disclosureScopeRef: "local",
+      },
+    };
+    await asOwner("insert into public.staged_messages values ($1,$2,1,$3,$4,decode($5,'hex'),$6)", [
+      projectId,
+      assignmentId,
+      sequence,
+      question ? "pipeline_ask" : "pipeline_send",
+      request.inputDigest.slice(7),
+      JSON.stringify(request),
+    ]);
+    await asOwner("insert into public.messages values ($1,$2,$3,1,$4,$5,$4,$6)", [
+      projectId,
+      id,
+      assignmentId,
+      sequence,
+      itemId,
+      JSON.stringify(message),
+    ]);
+    if (question) return;
+    const delivery = {
+      projectId,
+      deliveryId: id,
+      messageId: id,
+      recipientAssignmentId: assignmentId,
+      resolvedRunId: target,
+      successorChain: [],
+      state: "pending",
+      possibly_seen: false,
+    };
+    await asOwner("insert into public.deliveries values ($1,$2,$2,$3,null,null,null,null,$4)", [
+      projectId,
+      id,
+      assignmentId,
+      JSON.stringify(delivery),
+    ]);
+  };
+  const input = await reserve();
+  const scan = async (turn = input) =>
+    (await activities["messaging.scanMailbox.v1"]({ variant: "turn_start", ...turn })).pendingDeliveryIds;
+  const bind = async (turn = input) => {
+    const batch = await activities["messaging.bindBatch.v1"](turn);
+    assert.ok(batch.variant === "bound");
+    return batch;
+  };
+  const show = async (turn = input) => {
+    const batch = await bind(turn);
+    const shown = await activities["messaging.present.v1"]({ ...turn, batchId: batch.batchId });
+    assert.ok(shown.variant === "presented");
+    const execution = { ...turn, ...(await readPresentation(context, turn)) };
+    assert.deepEqual(execution.deliveryIds, shown.presentedDeliveryIds);
+    assert.equal(execution.turnContentDigest, shown.turnContentDigest);
+    return s.readers.readTurn(execution);
+  };
+  return { ...fixture, seed, reserve, input, scan, bind, show };
+}
+
+// A lost activity reply must not collect later mail or hand the host a reordered list.
+test("only a presented batch reaches the host, in order, and a late delivery waits", async (t) => {
+  const { s, run, seed, input, scan, bind, show, finish, reserve } = await mailbox(t);
+  await seed(1, "z");
+  await seed(2, "foreign", aFence().runId);
+  await seed(3, "a");
+  assert.deepEqual(await scan(), ["z", "a"]);
+  const [first, duplicate] = await Promise.all([bind(), bind()]);
+  assert.deepEqual(duplicate, first);
+  assert.deepEqual(first.deliveryIds, ["z", "a"]);
+  assert.equal(first.possiblySeen, false);
+  await assert.rejects(readPresentation(s.context, input), /not presented/);
+  const refs = await readRunEvidence(s.context, input.fence, ({ artifacts, labels }) => ({ value: artifacts, labels }));
+  assert.deepEqual(
+    refs.map((ref) => ref.mediaKind),
+    ["ticket_objective"],
+  );
+  await assert.rejects(finish(first), /not presented/);
+  await seed(4, "later");
+  assert.deepEqual(await bind(), first);
+  const { execution, content } = await show();
+  assert.deepEqual(await show(), { execution, content });
+  assert.deepEqual(
+    content.messages.map(({ deliveryId, body }) => [deliveryId, JSON.parse(body).text]),
+    [
+      ["z", 'Note "z"'],
+      ["a", 'Note "a"'],
+    ],
+  );
+  assert.deepEqual(await s.received(run.runId), ["a", "tracker", "z"]);
+  await assert.rejects(s.readers.readTurn({ ...execution, deliveryIds: ["a", "z"] }), /does not match/);
+  assert.equal((await finish(execution)).restart, true);
+  const next = await reserve();
+  assert.deepEqual(await scan(next), ["later"]);
+  assert.deepEqual((await show(next)).execution.deliveryIds, ["later"]);
+});
+
+// An abandoned turn cannot acknowledge its input. Only consumed IDs disappear after a checkpoint.
+test("an interrupted batch is recovered as possibly seen and only consumed mail is acknowledged", async (t) => {
+  const { s, input, seed, scan, show, finish, reserve } = await mailbox(t);
+  await seed(1, "one");
+  await seed(2, "two");
+  await show();
+  await abandonTurn(s.context, { ...input, event: "stop_or_cancel" }, testRunRules);
+  const next = await reserve();
+  assert.deepEqual(await scan(next), ["one", "two"]);
+  assert.deepEqual(await scan(next), ["one", "two"]);
+  const { execution } = await show(next);
+  assert.equal(execution.possiblySeen, true);
+  assert.equal((await finish({ ...execution, deliveryIds: ["two"] })).restart, true);
+  const last = await reserve();
+  assert.deepEqual(await scan(last), ["one"]);
+  const retry = await show(last);
+  assert.equal(retry.execution.possiblySeen, true);
+  assert.equal((await finish(retry.execution)).turnOutcome, "result");
+});
+
+/** The writer asks which spelling to use, and the owner chooses the second option. */
+async function choose({ s, run, seed, post }: Awaited<ReturnType<typeof mailbox>>) {
+  await seed(1, "ask", run.runId, true);
+  const id = (await post(run.runId, "choice", "1", "o2")).resultingRef?.id;
+  assert.ok(id);
+  await s.asOwner(
+    `insert into public.asks(project_id,ask_id,run_id,assignment_id,logical_turn_seq,publication_slot,
+    proposal,message_id,respondent_id,revision,opened_at,wait_until,open,answer_id,option_id)
+    values ($1,'ask',$2,$3,1,1,'{}','ask','owner','one',now(),now(),false,$4,'o2')`,
+    [s.projectId, run.runId, run.assignmentId, id],
+  );
+}
+
+// An option ID alone is meaningless to a fresh session. The words of the option belong to the question.
+test("an answer carries the posted question, selected label and their sources once", async (t) => {
+  const box = await mailbox(t);
+  const { s, run, input, finish, next } = box;
+  await choose(box);
+  const { content, execution } = await present(s, { ...run, ...input });
+  assert.ok(content.objective.includes(JSON.stringify({ question: "Which spelling?", selected: "Both" })));
+  assert.doesNotMatch(content.objective, /"o2"|"Old"/);
+  assert.deepEqual(await s.received(run.runId), ["ask", "tracker"]);
+  await finish(execution, "continue");
+  assert.equal((await next()).content.objective, "Change the name");
+});
+
+// The predecessor asked, so the question carries its run. Mail between runs was meant for the predecessor alone.
+test("a replacement provider gets the answer to its predecessor's question, but not its mail", async (t) => {
+  const box = await mailbox(t);
+  const { s, run, input, seed, show, scan, finish, talk } = box;
+  await firstMove(s, run.runId, "provisioning");
+  await choose(box);
+  await seed(3, "private");
+  assert.deepEqual((await show()).execution.deliveryIds, ["private"]);
+  await giveUp(s, input);
+  const replacement = await takeOver(s, run.assignmentId);
+  const { logicalTurn, fence } = replacement;
+  assert.deepEqual(await scan({ logicalTurn, fence }), []);
+  const { execution, content } = await present(s, replacement);
+  assert.ok(content.objective.includes(JSON.stringify({ question: "Which spelling?", selected: "Both" })));
+  assert.deepEqual(content.messages, []);
+  assert.equal(execution.possiblySeen, true);
+  assert.deepEqual(await s.received(replacement.runId), ["ask", "tracker"]);
+  assert.equal((await finish(execution)).turnOutcome, "result");
+  assert.equal((await talk())?.entries.at(-1)?.state, "received");
+});
+
+// An item fact can quote a private citation even when the citation itself is hidden.
+test("the evidence snapshot withholds facts about waiting mail", async (t) => {
+  const { s, run, post, text } = await writing(t);
+  const ref = (await post()).resultingRef;
+  assert.ok(ref?.digest);
+  const { id, digest } = ref;
+  const aggregate = { kind: "item", id: run.itemId };
+  await recordActivity(
+    s.context,
+    { workflowId: "fact", effectSeq: 0, operation: "test.v1", input: {} },
+    async ({ labelCursor }) => ({
+      result: null,
+      entries: [
+        {
+          eventId: "fact",
+          aggregate,
+          contexts: [aggregate],
+          labelCursor: await labelCursor(),
+          inputs: [{ kind: "citation", id, digest }],
+          labels: clean,
+          provenance: s.provenance("fact", clean),
+          servingBuild: "test",
+          causation: { variant: "root", correlationId: "fact" },
+          body: {
+            variant: "fact",
+            factType: "remark",
+            subjectId: run.itemId,
+            statement: text,
+            evidence: [{ variant: "citation", citationId: id }],
+          },
+        },
+      ],
+    }),
+  );
+  const evidence = await readRunEvidence(s.context, run.fence, (e) => ({ value: e, labels: e.labels }));
+  assert.deepEqual(evidence.entries, []);
+  assert.deepEqual(evidence.citations, []);
+});
+
+// A successful earlier call cannot authorize a disclosure once the run carries sensitive data.
+test("presentation rechecks the run's labels after a lost response", async (t) => {
+  const { s, run, input, seed, show } = await mailbox(t);
+  await seed(1, "letter");
+  await show();
+  await s.asOwner("select public.raise_labels($1)", [
+    JSON.stringify({
+      kind: "run",
+      id: run.runId,
+      source: "secret",
+      labels: { ...clean, sensitive: true, sSources: ["secret"] },
+    }),
+  ]);
+  await assert.rejects(show(), refusal("access_denied"));
+  await assert.rejects(readPresentation(s.context, input), /Unsafe turn content/);
+});
+
+// A legacy receipt names the bytes but says nothing about what the run received.
+for (const state of ["unbound", "untrusted", "sensitive"])
+  test(`an old ${state} objective needs proof before use`, async (t) => {
+    const { s, run, finish } = await writing(t);
+    const { logicalTurn, fence } = run;
+    const input = { logicalTurn, fence };
+    const bind = () => s.activities["messaging.bindBatch.v1"](input);
+    const batch = await bind();
+    assert.ok(batch.variant === "objective_only");
+    const { objectiveRef, batchId } = batch;
+    const labels = state === "sensitive" ? { ...clean, sensitive: true, sSources: ["secret"] } : untrusted("tracker");
+    await s.asOwner("update public.content_nodes set labels=$1 where id=$2", [JSON.stringify(labels), objectiveRef]);
+    await s.asOwner(`update public.activity_results set result=jsonb_build_object('objectiveRef',result->>'objectiveRef',
+      'digest',(select 'sha256:'||encode(objective_digest,'hex') from public.resolutions))
+      where operation='messaging.objective.v1'`);
+    if (state === "unbound") {
+      await s.asOwner("delete from public.resolutions");
+      await assert.rejects(bind(), { ...refusal("invalid_request"), message: /no stored binding/ });
+      return;
+    }
+    const show = () => s.activities["messaging.present.v1"]({ ...input, batchId });
+    if (state === "sensitive") await assert.rejects(show(), refusal("access_denied"));
+    await assert.rejects(readPresentation(s.context, input), /not presented/);
+    const commit = () => finish({ ...batch, deliveryIds: [] });
+    await assert.rejects(commit(), /not presented/);
+    if (state === "untrusted") {
+      await show();
+      await s.asOwner("delete from public.activity_results where operation='messaging.present.v1'");
+      assert.equal((await readPresentation(s.context, input)).objectiveRef, objectiveRef);
+      assert.equal((await commit()).turnOutcome, "result");
+    }
+  });
+
+test("unknown objective receipts are refused for good even on a binding retry", async (t) => {
+  const { s, run, finish } = await writing(t);
+  const { batch, execution } = await present(s, run);
+  const { logicalTurn, fence } = run;
+  const retry = () => s.activities["messaging.bindBatch.v1"]({ logicalTurn, fence });
+  const old = { objectiveRef: batch.objectiveRef, digest: execution.turnContentDigest };
+  const invalid = [
+    { ...old, extra: true },
+    { ...old, digest: digest("other") },
+    { ...old, objectiveRef: "other" },
+  ];
+  const save = (value: unknown) =>
+    s.asOwner("update public.activity_results set result=$1 where operation='messaging.objective.v1'", [
+      JSON.stringify(value),
+    ]);
+  for (const value of invalid) {
+    await save(value);
+    await assert.rejects(readPresentation(s.context, { logicalTurn, fence }), { code: "invalid_request" });
+    await assert.rejects(finish(execution), { code: "invalid_request" });
+    await assert.rejects(retry(), refusal("invalid_request"));
+  }
+  await s.asOwner("delete from public.resolutions");
+  for (const value of invalid) {
+    await save(value);
+    await assert.rejects(retry(), refusal("invalid_request"));
+  }
+});
+
+test("an objective receipt alone cannot authorize a batch with deliveries", async (t) => {
+  const { s, seed, show, input, finish } = await mailbox(t);
+  await seed(1, "letter");
+  const { execution } = await show();
+  await s.asOwner(
+    "update public.activity_results set result=$1 where operation='messaging.objective.v1' and workflow_id like '%/2'",
+    [JSON.stringify({ objectiveRef: execution.objectiveRef, digest: execution.turnContentDigest })],
+  );
+  await assert.rejects(readPresentation(s.context, input), { code: "invalid_request" });
+  await assert.rejects(finish(execution), { code: "invalid_request" });
+  await assert.rejects(s.activities["messaging.bindBatch.v1"](input), refusal("invalid_request"));
+});
+
+// The worker reads ticket bytes between transactions. Change the inputs while it holds no locks.
+for (const change of ["sensitive", "stopping", "missing delivery"])
+  test(`binding leaves no trace after a change during assembly (${change})`, async (t) => {
+    const { s, run, seed, input, post, scan } = await mailbox(t);
+    await post();
+    await seed(2, "letter");
+    const before = s.files.size;
+    const { get } = s.store;
+    s.store.get = async (...args) => {
+      if (change === "sensitive")
+        await s.asOwner("select public.raise_labels($1)", [
+          JSON.stringify({
+            kind: "run",
+            id: run.runId,
+            source: "secret",
+            labels: { ...clean, sensitive: true, sSources: ["secret"] },
+          }),
+        ]);
+      else if (change === "missing delivery") await s.asOwner("delete from public.deliveries");
+      else await s.asOwner("update public.items_projection set status='stopping'");
+      return get(...args);
+    };
+    await assert.rejects(
+      s.activities["messaging.bindBatch.v1"](input),
+      refusal(change === "stopping" ? "attempt_superseded" : "invalid_request"),
+    );
+    assert.equal(s.files.size, before);
+    assert.deepEqual(await scan(), change === "missing delivery" ? [] : ["letter"]);
+    assert.deepEqual(await s.asOwner("select logical_turn_seq from public.owner_remarks"), [
+      { logical_turn_seq: null },
+    ]);
+    assert.deepEqual(await s.asOwner("select from public.resolutions where logical_turn_seq=2"), []);
+    assert.deepEqual(
+      await s.asOwner(
+        "select from public.activity_results where operation='messaging.objective.v1' and workflow_id like '%/2'",
+      ),
+      [],
+    );
+    assert.deepEqual(await s.asOwner("select from public.artifacts where media_kind='turn_content'"), [{}]);
+  });
+
+test("a stopping writer keeps its finished result and summary despite late mail", async (t) => {
+  const { s, run, post, finish } = await writing(t);
+  const { execution } = await present(s, run);
+  assert.equal((await post()).disposition, "applied");
+  await s.asOwner("update public.items_projection set status='stopping'");
+  const result = await finish(execution);
+  assert.equal(result.turnOutcome, "result");
+  assert.equal(result.resultRef, journalId);
+  assert.equal(
+    (await readTogether(s.context, (r) => r.changeSummary(run.itemId, headRevision)))?.headRevision,
+    headRevision,
+  );
+});
+
+test("a delivery for another assignment cannot keep a writer running", async (t) => {
+  const { s, run, seed, input, finish, scan } = await mailbox(t);
+  const { execution } = await present(s, { ...run, ...input });
+  await seed(1, "stray");
+  await s.asOwner("update public.deliveries set assignment_id='other'");
+  assert.deepEqual(await scan(), []);
+  assert.equal((await finish(execution)).turnOutcome, "result");
+});
+
+for (const role of ["review", "research"] as const)
+  test(`late mail cannot displace a finished ${role}`, async (t) => {
+    const { s, run, seed, input, finish } = await mailbox(t);
+    const { itemId, runId, content } = run;
+    const research = { kind: "brief" as const, itemId, traversalId: "traversal-writing" };
+    const review = { baseRevision: headRevision, diffDigest: digest("diff"), journalId };
+    const launch = { ...content, writer: false, ...(role === "review" ? { review } : { research }) };
+    await s.asOwner("update public.session_assemblies set launch_content=$1", [JSON.stringify(launch)]);
+    const { execution } = await present(s, { ...run, ...input });
+    await seed(1, "late");
+    const brief = {
+      ...research,
+      projectId: s.projectId,
+      runId,
+      sourceRevision: baseRevision,
+      body: { summary: "Options", questions: ["Which?"], directions: ["First", "Second"] },
+    };
+    const result = await finish(
+      execution,
+      "result",
+      role === "review"
+        ? {
+            review: {
+              schemaVersion: 1,
+              headRevision: baseRevision,
+              diffDigest: review.diffDigest,
+              answer: "approve",
+              summary: "Ready",
+              reasons: [],
+              lookedAt: [],
+            },
+          }
+        : { research: { brief, resultDigest: digest(brief) } },
+    );
+    assert.equal(result.turnOutcome, "result");
+    assert.ok(result.resultRef);
+  });
