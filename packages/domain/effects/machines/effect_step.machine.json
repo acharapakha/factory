@@ -13,7 +13,7 @@
     "verified",
     "abandoned"
   ],
-  "final": ["verified", "denied", "abandoned"],
+  "final": ["verified", "abandoned"],
   "events": [
     "final_check_allowed",
     "final_check_reassessment_required",
@@ -33,7 +33,8 @@
     "owner_abandon",
     "authorization_denied",
     "final_check_condition_unmet",
-    "dispatch_ended_without_effect"
+    "dispatch_ended_without_effect",
+    "found_after_release"
   ],
   "transitions": [
     {
@@ -168,6 +169,16 @@
       "from": "authorized",
       "event": "dispatch_ended_without_effect",
       "to": "proposed"
+    },
+    {
+      "from": "proposed",
+      "event": "found_after_release",
+      "to": "needs_owner"
+    },
+    {
+      "from": "denied",
+      "event": "found_after_release",
+      "to": "needs_owner"
     }
   ]
 }

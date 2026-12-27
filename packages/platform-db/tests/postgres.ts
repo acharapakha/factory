@@ -7960,6 +7960,16 @@ test("archive distinguishes verified effects from uncertain calls, reservations 
     await observe({ variant: "absent", authoritative: true });
     assert.deepEqual(await inspect(), []);
   }
+  // Nobody can say what a found write did, but the owner can have dealt with it.
+  await observe({ variant: "present_conflicting" });
+  await receipt("abandoned");
+  assert.deepEqual(await inspect(), blockedOperation);
+  await raw.query(`update public.steps set receipt=receipt||'{"handled":"by_hand"}'`);
+  await raw.query(`update public.operations set body=jsonb_set(body,'{plan,steps}',
+    (select jsonb_agg(jsonb_build_object('stepKey',step_id,'receipt',receipt) order by ordinal) from public.steps))`);
+  assert.deepEqual(await inspect(), []);
+  await observe({ variant: "absent", authoritative: true });
+  await receipt("denied", "not_applied");
   // The host answered after a probe had already released the invocation.
   await raw.query(`update public.operations set body=jsonb_set(body,'{attempts,0,receipt}','{}')`);
   assert.deepEqual(await inspect(), blockedOperation);

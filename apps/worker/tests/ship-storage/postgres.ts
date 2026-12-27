@@ -25,11 +25,13 @@ import {
 import { digest, digestBytes } from "@acharapakha/factory-contracts/digest";
 import type { Instant } from "@acharapakha/factory-contracts/kernel";
 import {
+  answerFoundPush,
   type BrokerDependencies,
   type BrokerStore,
   brokerActivities,
   brokerStore,
   readFailedMerge,
+  readRecovery,
   readShipment,
   recoverShipment,
 } from "@acharapakha/factory-features/broker/activities";
@@ -65,6 +67,7 @@ import {
   takeStageTurn,
 } from "@acharapakha/factory-platform-db";
 import { startRun } from "@acharapakha/factory-platform-db/live-run";
+import { openDirectory } from "@acharapakha/factory-platform-db/provision";
 import { approvalPolicy, resolveTestSettings } from "@acharapakha/factory-testkit";
 import { operatorClient } from "@acharapakha/factory-testkit/postgres";
 
@@ -388,6 +391,12 @@ before(async () => {
       "refused-write",
       "refused-last",
       "first-owner",
+      "found-approved",
+      "found-other",
+      "found-gone",
+      "found-revoked",
+      "found-denied",
+      "found-unsure",
     ])
       await asOperator(
         `insert into public.${table} select (jsonb_populate_record(t, jsonb_build_object('item_id', $1::text))).* from public.${table} t where item_id='shipped'`,
@@ -442,8 +451,8 @@ async function factory(t: TestContext, itemId: string, lateMerge?: string, looku
   const { host, sent, land, landPush, checks, pull } = fakeHost(branch, tip, lateMerge, lookup?.pushed);
   // Runs after a commit of the broker, where a crash or another writer can come in between.
   // `body` stands in for an operation record that no longer decodes.
-  // `waited` moves the clock of the broker on.
-  const after: { commit?: () => Promise<unknown>; body?: object; waited: number } = { waited: 0 };
+  // `waited` moves the clock of the broker on. `access` is what the rules say.
+  const after: { commit?: () => Promise<unknown>; body?: object; access?: "acl_deny"; waited: number } = { waited: 0 };
   const comparison = { available: true };
   const gateStore = shipStore(service, {
     source: async () => lookup?.look().source ?? shipSource(branch, tip),
@@ -514,7 +523,8 @@ async function factory(t: TestContext, itemId: string, lateMerge?: string, looku
     async access(_request, _decision, read) {
       const settings = await read.settingsSnapshot(machineId);
       const policyRevision = String(settings?.snapshot.policyVersion);
-      return { identity: "valid", access: "allow", policyRevision, revocationClear: true, approverEligible: true };
+      const { access = "allow" } = after;
+      return { identity: "valid", access, policyRevision, revocationClear: true, approverEligible: true };
     },
   });
   const store: BrokerStore = {
@@ -638,6 +648,9 @@ async function factory(t: TestContext, itemId: string, lateMerge?: string, looku
       broker,
       brokerStore: stored,
       recover: (ctx = service) => recoverShipment({ ...probes, context: ctx }, operationId),
+      answer: (answer: "accept" | "by-hand", commit: string, ctx = desk) =>
+        answerFoundPush({ ...probes, context: ctx }, operationId, { answer, commit }),
+      found: async () => (await readRecovery(desk, operationId)).found,
       desk,
       dispatch,
       gate,
@@ -1090,6 +1103,205 @@ test("a refused last attempt does not hide an earlier merge that landed late", a
     [f.operationId],
   );
   assert.deepEqual(steps, [{ tag: "verified" }]);
+});
+
+/** Reads the item's branch with this commit on it. */
+const branchAt =
+  (item: string, commit: string): BrokerDependencies["host"]["probeRef"] =>
+  async () => {
+    const targetId = `refs/heads/factory/${item}`;
+    const evidence = { probe: "ref_equals_sha", branch: `factory/${item}`, headSha: commit, observedAtMs: at } as const;
+    if (commit === head) return { ok: true, result: { variant: "present_matching", targetId, evidence } };
+    const difference = {
+      summary: "moved",
+      mismatches: [{ field: "headSha", expected: head, actual: commit }],
+    } as const;
+    return { ok: true, result: { variant: "present_conflicting", targetId, evidence, difference } };
+  };
+
+/**
+ * A push without an answer that a probe judged absent, on a ticket that was cancelled afterwards. With `revoked` the owner
+ * took the approval back before that. With `denied` a rule refused the next attempt.
+ */
+async function givenUp(t: TestContext, item: string, no?: "revoked" | "denied") {
+  const f = await unsent(t, item, "push");
+  f.after.waited = 6 * MINUTE;
+  await f.look();
+  if (no === "revoked") await f.atDesk(async ({ area }) => ({ result: await area.close(f.approvalId, "revoked") }));
+  if (no === "denied") f.after.access = "acl_deny";
+  if (no) assert.equal((await f.dispatch("push")).receiptState, "denied");
+  const { pipeline, commandKey, itemId } = await cancel(f, item, no === "revoked" ? no : "item_cancelled");
+  await pipeline["pipeline.recordTransition.v1"]({
+    projectId: f.service.projectId,
+    itemId,
+    workflowId: `wi/${item}`,
+    effectSeq: 2,
+    fromState: "stopping",
+    toState: "cancelled",
+    expectedRevision: 2,
+    commandKey,
+  });
+  const directory = openDirectory({
+    host: "127.0.0.1",
+    port: Number(process.env.POSTGRES_PORT),
+    database: "factory",
+    password: { revealText: () => process.env.FACTORY_MIGRATOR_PASSWORD ?? "" },
+    max: 1,
+    ready: { open: true },
+  });
+  t.after(() => directory.close());
+  // Only the owner of the installation may look at what blocks an archive.
+  await asOperator(
+    `insert into public.project_grants select principal_id,'00000000-0000-4000-8000-000000000000',grant_kind,state,revision
+     from public.project_grants where target_project_id=$1 and grant_kind=1 on conflict do nothing`,
+    [projectId],
+  );
+  /** Whether this operation keeps the project from being archived. */
+  const blocks = async () => {
+    const { blockers } = await directory.archivePreview({ projectId: f.service.projectId, owner: owner.actor });
+    return blockers.some(({ kind, id }) => kind === "operation" && id === f.operationId);
+  };
+  const shows = (commit: string) => {
+    f.host.probeRef = branchAt(item, commit);
+  };
+  const step = async () => {
+    const [row] = await asOperator(
+      `select s.receipt->>'tag' as tag,s.receipt->>'applied' as applied,o.body->'pushAnswer' as answer
+       from public.steps s join public.operations o using(project_id,operation_id) where operation_id=$1 and step_id='push'`,
+      [f.operationId],
+    );
+    return row;
+  };
+  return { ...f, absent: f.host.probeRef, blocks, shows, step };
+}
+const foreign = "9".repeat(40);
+
+// Why: such a push kept its project from ever being archived, because nobody could say anything about it.
+test("the owner can accept the approved push that landed after it was given up", async (t) => {
+  const f = await givenUp(t, "found-approved");
+  assert.equal(await f.recover(f.desk), "settled");
+  assert.equal(await f.blocks(), false);
+  assert.equal(await f.answer("by-hand", head), "nothing_to_answer");
+  f.shows(head);
+  assert.equal(await f.recover(f.desk), "needs_owner");
+  assert.equal(await f.blocks(), true);
+  assert.deepEqual(await f.found(), {
+    repository: "org/repo",
+    branch: "factory/found-approved",
+    commit: head,
+    planned: head,
+    acceptable: true,
+  });
+  await assert.rejects(f.answer("accept", head, f.service), /owner_required/);
+  // Finding it must not hold up the deliveries of other tickets.
+  assert.partialDeepStrictEqual(await f.step(), { tag: "proposed", answer: null });
+
+  // Two answers at once: one is stored, the other one learns of it.
+  const both = await Promise.all([f.answer("accept", head), f.answer("by-hand", head)]);
+  assert.deepEqual(both.sort(), ["already_answered", "settled"]);
+  const stored = await f.step();
+  const first = stored?.tag === "verified" ? "accept" : "by-hand";
+  assert.partialDeepStrictEqual(stored, { answer: { answer: first, commit: head, owner: owner.actor } });
+  assert.ok(Math.abs(Date.parse(Object(stored?.answer).at) - Date.now() - f.after.waited) < MINUTE);
+  assert.equal(await f.blocks(), false);
+  // A repeat changes nothing, whatever the branch shows by now.
+  f.shows(foreign);
+  assert.equal(await f.answer(first, head), "settled");
+  assert.deepEqual(await f.step(), stored);
+  assert.deepEqual(f.sent, []);
+});
+
+// Why: accepting must never let a commit through that nobody approved.
+test("another commit than the approved one can only be dealt with by hand", async (t) => {
+  const f = await givenUp(t, "found-other");
+  f.shows(foreign);
+  assert.equal(await f.recover(f.desk), "needs_owner");
+  assert.partialDeepStrictEqual(await f.found(), { commit: foreign, planned: head, acceptable: false });
+  assert.equal(await f.answer("accept", foreign), "not_approved");
+  assert.equal(await f.answer("accept", head), "changed");
+  // The branch moves between the look and the answer.
+  f.shows("8".repeat(40));
+  assert.equal(await f.answer("by-hand", foreign), "changed");
+  // What was shown last counts, so the owner has to look again first.
+  f.shows(foreign);
+  assert.equal(await f.answer("by-hand", foreign), "changed");
+  assert.equal(await f.recover(f.desk), "needs_owner");
+  assert.partialDeepStrictEqual(await f.step(), { tag: "proposed", answer: null });
+  assert.equal(await f.answer("by-hand", foreign), "settled");
+  assert.partialDeepStrictEqual(await f.step(), { tag: "abandoned", applied: "unknown", answer: { commit: foreign } });
+  assert.equal(await f.blocks(), false);
+  assert.equal(await f.recover(f.desk), "settled");
+});
+
+test("a found push whose branch is gone or can't be read is never accepted", async (t) => {
+  const f = await givenUp(t, "found-gone");
+  f.shows(head);
+  assert.equal(await f.recover(f.desk), "needs_owner");
+  f.host.probeRef = async () => {
+    throw new Error("offline");
+  };
+  for (const word of ["accept", "by-hand"] as const) assert.equal(await f.answer(word, head), "unreadable");
+  assert.equal(await f.blocks(), true);
+  f.host.probeRef = f.absent;
+  assert.equal(await f.answer("by-hand", head), "settled");
+  assert.partialDeepStrictEqual(await f.step(), { tag: "abandoned", answer: { answer: "by-hand" } });
+  assert.equal(await f.blocks(), false);
+});
+
+// Why: the commit of a plan is approved only while its approval stands and no rule spoke against it.
+for (const [no, tag] of [
+  ["revoked", "proposed"],
+  ["denied", "denied"],
+] as const)
+  test(`a found push whose approval was ${no} can only be dealt with by hand`, async (t) => {
+    const f = await givenUp(t, `found-${no}`, no);
+    f.shows(head);
+    assert.equal(await f.recover(f.desk), "needs_owner");
+    assert.partialDeepStrictEqual(await f.found(), { commit: head, planned: head, acceptable: false });
+    assert.equal(await f.answer("accept", head), "not_approved");
+    assert.partialDeepStrictEqual(await f.step(), { tag, answer: null });
+    assert.equal(await f.answer("by-hand", head), "settled");
+    assert.equal(await f.blocks(), false);
+  });
+
+// Why: here the use is still reserved and the ticket holds its turn. Both have to come free with the answer.
+test("an answer about a push that was never given up spends its use and frees the turn", async (t) => {
+  const item = "found-unsure";
+  const f = await unsent(t, item, "push");
+  await asOperator(
+    `insert into public.stage_turns
+    select $1,$2,'pass','delivery',coalesce(max(sequence),0)+1,false,true,now(),'claim',now(),null from public.stage_turns`,
+    [projectId, item],
+  );
+  const { pipeline, commandKey, itemId } = await cancel(f, item);
+  await pipeline["pipeline.recordTransition.v1"]({
+    projectId: f.service.projectId,
+    itemId,
+    workflowId: `wi/${item}`,
+    effectSeq: 2,
+    fromState: "stopping",
+    toState: "cancelled",
+    expectedRevision: 2,
+    commandKey,
+  });
+  f.host.probeRef = branchAt(item, foreign);
+  const held = async () => (await listStageTurns(f.service, "delivery")).some((turn) => turn.itemId === item);
+  const sweep = () =>
+    recoverStageTurns(f.service, {
+      signal: new AbortController().signal,
+      // Earlier tests left turns of their own.
+      inspect: async (w) =>
+        w.kind === "work_item" && w.itemId === item ? { state: "closed", runs: [] } : { state: "open" },
+      report: (line) => assert.fail(line),
+      clean: async () => assert.fail("delivery does not occupy a host"),
+      probe: async () => assert.equal(await f.recover(), "needs_owner"),
+    });
+  await sweep();
+  assert.ok(await held());
+  assert.equal(await f.answer("by-hand", foreign), "settled");
+  assert.deepEqual(await f.uses(), ["consumed"]);
+  await sweep();
+  assert.equal(await held(), false);
 });
 
 // A moved base or closed pull request conflicts with the approval but proves the merge absent.
