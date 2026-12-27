@@ -35,8 +35,6 @@ import { compatible, launch } from "./launch.ts";
 import {
   acceptPause,
   cancelResume,
-  clearAdditionHold,
-  onlyMaintenance,
   readAdditionHold,
   requireClear,
   restartRequested,
@@ -1257,15 +1255,11 @@ export async function up(
         }
       },
       onReady: (without, off, programs) => {
-        // A hold that must stay closes the queue for additions. It is no reason to stop a factory that works.
+        // The hold closes the queue for additions, and is no reason to stop a factory that works. Only opening
+        // admission again ends the update, and that clears it.
         try {
-          const held = readAdditionHold(join(requestFolder(at), "hold.json"));
-          // The update is over once admission is open again. What opens it clears this hold too.
-          if (held?.kind === "update") say(unfinishedUpdate(boot.added.missing(), boot.added.served()));
-          else if (held) {
-            using _command = onlyMaintenance(at);
-            clearAdditionHold(at);
-          }
+          if (readAdditionHold(join(requestFolder(at), "hold.json"))?.kind === "update")
+            say(unfinishedUpdate(boot.added.missing(), boot.added.served()));
         } catch (error) {
           say(`Project additions stay closed. ${error instanceof Error ? error.message : String(error)}`);
         }

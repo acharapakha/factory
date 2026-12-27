@@ -791,7 +791,7 @@ test("backup defers a busy addition before requesting a stop", async (t) => {
 });
 
 // Why: until admission is open again, the update may go on with exactly the projects that it froze.
-test("no start clears a frozen update, and a finished one clears any other hold", async (t) => {
+test("no start clears a frozen update", async (t) => {
   const { at, root, start, run, put } = recoveryHome(t);
   const hold = holdPath(at.home);
   mkdirSync(dirname(hold), { mode: 0o700 });
@@ -806,19 +806,16 @@ test("no start clears a frozen update, and a finished one clears any other hold"
     /The update is not finished, so no project can be added\. Not running: factory/,
   );
   assert.equal(readFileSync(hold, "utf8"), update);
-  writePrivate(hold, JSON.stringify({ kind: "backup", since: new Date().toISOString() }));
-  await start("up");
-  assert.ok(!existsSync(hold));
 });
 
 test("a start that ends during a maintenance command keeps its hold and runs", async (t) => {
   const { at, start } = recoveryHome(t);
   const hold = holdPath(at.home);
   mkdirSync(dirname(hold), { mode: 0o700 });
-  writePrivate(hold, JSON.stringify({ kind: "backup", since: new Date().toISOString(), projects: [PROJECT] }));
+  writePrivate(hold, JSON.stringify({ kind: "update", since: new Date().toISOString(), projects: [PROJECT] }));
   using _command = onlyMaintenance(at);
   const { text } = await start("up");
-  assert.match(text, /Project additions stay closed. Another maintenance command is running/);
+  assert.match(text, /The update is not finished/);
   assert.ok(existsSync(hold));
 });
 
