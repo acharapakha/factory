@@ -11,20 +11,21 @@ export async function run(
   router: Router & { nameOf: (repository: string) => string | undefined },
   args: readonly string[],
 ) {
-  const without = args.filter((arg) => arg.startsWith(WITHOUT)).map((arg) => arg.slice(WITHOUT.length));
+  const projects = args.includes("--projects");
+  const without = projects ? args.filter((arg) => arg.startsWith(WITHOUT)).map((arg) => arg.slice(WITHOUT.length)) : [];
   if (!without.every((name) => REMOVABLE.includes(name))) throw new Error("Unknown operation in --without");
-  if (without.length && !args.includes("--projects")) throw new Error("--without needs --projects");
   const [scenario = "usual", extra] = args.filter(
-    (arg) => arg !== "--no-tracker" && arg !== "--projects" && !arg.startsWith(WITHOUT),
+    (arg) => arg !== "--no-tracker" && (!projects || (arg !== "--projects" && !arg.startsWith(WITHOUT))),
   );
-  if (extra !== undefined || !isScenario(scenario)) throw new Error("Expected a scenario and optional --no-tracker");
+  if (extra !== undefined || !isScenario(scenario, projects))
+    throw new Error("Expected a scenario and optional --no-tracker");
   let at: number | undefined;
   const now = () => at ?? Date.now();
   const world = await startStandIn(router, {
     scenario,
     now,
     ...(args.includes("--no-tracker") && { queue: () => ({ projectId: "proj-1", asking: false }) }),
-    ...(args.includes("--projects") && { projects: { nameOf: router.nameOf, without } }),
+    ...(projects && { projects: { nameOf: router.nameOf, without } }),
   });
   console.log(`API ${world.baseUrl}`);
 
@@ -36,7 +37,7 @@ export async function run(
   }
 
   function change(control: unknown) {
-    if (typeof control === "string" && isScenario(control)) world.setScenario(control);
+    if (typeof control === "string" && isScenario(control, projects)) world.setScenario(control);
     else if (control && typeof control === "object" && Object.keys(control).length === 1) {
       if (
         "now" in control &&
@@ -48,7 +49,7 @@ export async function run(
         at = control.now;
       else if ("dropReplyFor" in control && validateCommandId(control.dropReplyFor))
         world.dropReplyFor(control.dropReplyFor);
-      else if ("project" in control && world.projects?.set(control.project)) return "changed";
+      else if ("project" in control && world.projects) return world.projects.set(control.project);
       else if ("additions" in control && typeof control.additions === "string" && control.additions && world.projects)
         world.projects.close(control.additions === "open" ? undefined : control.additions);
       else return "invalid control";

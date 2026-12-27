@@ -73,6 +73,7 @@ import {
 import { openSetupRepositories } from "@acharapakha/factory-platform-db/provision";
 import { aFence, aLogicalTurn, aRelease, testRunRules } from "@acharapakha/factory-testkit";
 import { operatorClient } from "@acharapakha/factory-testkit/postgres";
+import { waitForApi } from "./fixtures/programs.ts";
 
 const root = realpathSync(mkdtempSync(join(tmpdir(), "project-setup-")));
 const data = join(root, "data");
@@ -1274,44 +1275,81 @@ test("a login made before a project opens it without a restart, also while it is
       { mode: 0o600 },
     );
   publish([first.projectId]);
-  const api = spawn(process.execPath, ["src/main.ts"], { cwd: new URL("../", import.meta.url), env });
-  t.after(async () => {
-    const closed = once(api, "close");
-    if (api.exitCode === null && api.kill()) await closed;
+  const api = spawn(process.execPath, ["src/main.ts"], {
+    cwd: new URL("../", import.meta.url),
+    env,
+    stdio: ["ignore", "pipe", "inherit"],
   });
-  let output = "";
-  for (const stream of [api.stdout, api.stderr])
-    stream.setEncoding("utf8").on("data", (text: string) => {
-      output += text;
-    });
-  while (!/^Listening on /m.test(output)) {
-    assert.equal(api.exitCode, null, output);
-    await new Promise((resolve) => setTimeout(resolve, 50));
-  }
-  const baseUrl = /^Listening on (\S+)$/m.exec(output)?.[1] ?? "";
+  const closed = once(api, "close");
+  t.after(async () => {
+    api.kill("SIGKILL");
+    await closed;
+  });
+  const baseUrl = await waitForApi(api.stdout, closed);
   const client = (projectId?: ProjectId) =>
     createClient({ baseUrl, token: board, ...(projectId !== undefined && { projectId }) });
+  const boardClient = client();
+  assert.deepEqual((await boardClient.getCapabilities()).authorizedChoices, [first.projectId]);
+  assert.deepEqual(
+    (await boardClient.listInstanceProjects()).projects.map(({ projectId }) => projectId),
+    [first.projectId],
+  );
 
   const added = project("after");
   await added.run();
+  const login = await deviceLogins(logins, fileSecretStore).clientAuth(board).authenticate();
+  assert.ok(login.ok);
+  const db = openRepositories(service);
+  t.after(() => db.close());
+  const scope = await db.resolveScope(login.value, added.projectId);
+  assert.ok(scope.ok);
+  const labels = { sensitive: false, untrusted: true, sSources: [], uSources: ["source"] };
+  const started = await submitIntake(
+    scope.value,
+    {
+      commandId: "start-history",
+      operationName: "SubmitIntake",
+      target: "HISTORY-1",
+      preconditions: {},
+      payload: { ticketRef: "HISTORY-1" },
+      originalSchemaId: "urn:factory:intake:SubmitIntake:1",
+      causation: { variant: "root", correlationId: "start-history" },
+      servingBuild: "test",
+    },
+    {
+      connectorInstanceId: "tracker",
+      sourceObjectId: "history",
+      ticket: { identifier: "HISTORY-1", objective: { text: "Keep the history", labels } },
+      workType: "ticket_with_review",
+    },
+    () => ({ ok: true, value: { itemId: "refused" } }),
+    () => ({ code: "invalid_request", recovery: { variant: "none" } }),
+  );
+  assert.equal(started.disposition, "applied");
+  await rejectedChange(added.projectId);
   publish([first.projectId, added.projectId]);
+  const own = client(added.projectId);
   const read = async () => {
-    const { projects } = await client().listInstanceProjects();
-    const { authorizedChoices } = await client().getCapabilities();
-    const own = client(added.projectId);
+    const { projects } = await boardClient.listInstanceProjects();
+    const { authorizedChoices } = await boardClient.getCapabilities();
     const { operations } = await own.getProjectCapabilities();
     const { items } = await own.listWork({});
-    const { entries } = await own.getInbox({});
+    const { entries } = await own.getInbox({ state: "all" });
     const state = projects.find(({ projectId }) => projectId === added.projectId)?.state;
     return {
       state,
       choice: authorizedChoices.includes(added.projectId),
       stops: operations.includes("ControlProjectLifecycle"),
-      items,
-      entries,
+      items: items.map(({ ticket, status }) => [ticket?.key, status.projectId, status.itemId, status.status]),
+      entries: entries.map(({ entryId }) => entryId),
     };
   };
-  const readable = { choice: true, stops: true, items: [], entries: [] };
+  const readable = {
+    choice: true,
+    stops: true,
+    items: [["HISTORY-1", added.projectId, "refused", "failed"]],
+    entries: ["rejected"],
+  };
   assert.deepEqual(await read(), { state: "ready", ...readable });
   await operator.query("update public.projects set lifecycle=3 where id=$1", [added.projectId]);
   publish([first.projectId, added.projectId], [first.projectId]);

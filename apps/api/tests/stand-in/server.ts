@@ -357,11 +357,12 @@ const ONE_OPEN: Readonly<Record<string, number>> = { "one-open": 0, "one-stopped
 const ENDED: readonly string[] = ["closed", "failed", "cancelled"];
 /** The scenarios in which every item has ended. */
 const NONE_OPEN = ["all-ended", "all-read", "one-waits", "old", "just-failed", "queue-away"];
-export const isScenario = (name: string) =>
+export const isScenario = (name: string, projects = false) =>
   Object.hasOwn(ONE_OPEN, name) ||
   Object.hasOwn(OF_THE_SECOND, name) ||
   NONE_OPEN.includes(name) ||
-  ["usual", "empty", "revoked", "no-work-list", "no-inbox", "no-project-list"].includes(name) ||
+  ["usual", "empty", "revoked", "no-work-list", "no-inbox"].includes(name) ||
+  (projects && ["no-project-list", "down-on-resume", "ready-on-resume"].includes(name)) ||
   ["changed", "other-rules", "decided", "decided-unread", "undecidable", "no-change", "other-change"].includes(name) ||
   ["no-tracker", "no-tickets", "sixty", "first-question", "tracker-failed"].includes(name);
 
@@ -457,12 +458,16 @@ export async function startStandIn(
       OperationProblem,
       installation.nameOf,
       (id) => (id === first ? rows().find(({ status }) => !ENDED.includes(status.status))?.ticket?.key : undefined),
+      () => (scenario === "down-on-resume" ? "down" : scenario === "ready-on-resume" ? "ready" : "starting"),
       !installation.without.includes(LIFECYCLE),
     );
   const bindings: Binding[] = [
     [
       "GetTicketQueue",
-      (_caller, input) => ({ ...(queue(scenario, input as { refresh?: string }) as object), projectId: first }),
+      (_caller, input) => {
+        const answer = queue(scenario, input as { refresh?: string });
+        return installation ? { ...(answer as object), projectId: first } : answer;
+      },
     ],
     ["GetWorkStatus", (_caller, _input, { id }) => item(id)?.status],
     ["GetWorkReason", (_caller, _input, { id }) => item(id)?.reason],

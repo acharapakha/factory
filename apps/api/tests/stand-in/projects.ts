@@ -5,7 +5,11 @@ import {
   type ProjectLifecycleCommand,
   type RequestProjectInput,
   type RequestProjectResult,
+  validateContract,
+  validateInstanceProjectState,
   validateProjectName,
+  validateProjectRequestProblemCode,
+  validateRequestProjectResult,
 } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import type { Binding, Problem, Receipts } from "./approvals.ts";
@@ -17,7 +21,7 @@ interface Row {
   state: string;
   projectId?: ProjectId;
   revision?: number;
-  requestId?: string;
+  request?: RequestProjectResult;
   repository?: string;
   linearTeam?: string;
   since?: string;
@@ -37,6 +41,9 @@ export const DOCS = idOf(2);
 export const LIFECYCLE = "ControlProjectLifecycle";
 /** In these states the launcher serves nothing of the project yet. */
 const UNSERVED = ["checking", "setting_up", "refused"];
+const isServed = (row: Row): row is Row & { projectId: ProjectId } =>
+  row.projectId !== undefined && !UNSERVED.includes(row.state);
+const isWritable = (row: Row) => isServed(row) && row.state !== "archived";
 const SETTABLE = ["name", "state", "repository", "linearTeam", "found", "problem"];
 
 /** The installation's projects. Nothing here moves by itself: a test says how far an addition has come. */
@@ -46,6 +53,7 @@ export function projectCommands(
   OperationProblem: Problem,
   nameOf: (repository: string) => string | undefined,
   openTicket: (projectId: ProjectId) => string | undefined,
+  resumeState: () => "starting" | "ready" | "down",
   controllable: boolean,
 ) {
   const time = () => new Date(now()).toISOString();
@@ -56,19 +64,19 @@ export function projectCommands(
   let made = rows.length;
   let closed: string | undefined;
   const served = () =>
-    rows.flatMap(({ projectId, name, state }) =>
-      projectId && !UNSERVED.includes(state) ? [{ projectId, name, archived: state === "archived" }] : [],
-    );
+    rows.filter(isServed).map(({ projectId, name, state }) => ({ projectId, name, archived: state === "archived" }));
+  const listed = ({ revision, request, ...row }: Row) => ({
+    ...row,
+    ...(request && { requestId: request.requestId }),
+    ...(controllable && isWritable(row) && revision !== undefined && { revision: String(revision) }),
+  });
 
   const list: Binding = [
     "ListInstanceProjects",
     () => ({
       acceptsProjects: closed === undefined,
       ...(closed !== undefined && { closedBecause: closed }),
-      projects: rows.map(({ revision, ...row }) => ({
-        ...row,
-        ...(controllable && revision !== undefined && { revision: String(revision) }),
-      })),
+      projects: rows.map(listed),
     }),
   ];
 
@@ -77,17 +85,21 @@ export function projectCommands(
     (_caller, input): RequestProjectResult => {
       const { requestId, repository, linearTeam, name = nameOf(repository) } = input as RequestProjectInput;
       if (!name) throw new OperationProblem("invalid_request");
-      let row = rows.find((known) => known.requestId === requestId);
-      if (row && (row.repository !== repository || row.linearTeam !== linearTeam || row.name !== name))
-        throw new OperationProblem("IDEMPOTENCY_CONFLICT");
-      if (!row) {
+      const row = rows.find((known) => known.request?.requestId === requestId);
+      let request = row?.request;
+      if (row) {
+        if (row.repository !== repository || row.linearTeam !== linearTeam || row.name !== name)
+          throw new OperationProblem("IDEMPOTENCY_CONFLICT");
+      }
+      if (!request) {
         if (closed !== undefined) throw new OperationProblem("POLICY_STORE_UNAVAILABLE");
-        row = { name, requestId, repository, linearTeam, state: "checking", since: time() };
-        rows.push(row);
+        const since = time();
+        request = { name, requestId, state: "checking", since };
+        rows.push({ name, repository, linearTeam, state: "checking", since, request });
       }
       // The router closes the socket on a non-problem error. The request is already in the list.
       if (lostReplies.delete(requestId)) throw new Error("Scripted lost reply");
-      return { requestId, name, state: row.state, since: row.since ?? time() } as RequestProjectResult;
+      return request;
     },
   ];
 
@@ -101,7 +113,7 @@ export function projectCommands(
     if ((row.state === "paused") !== (variant === "resume")) return declined("invalid_request");
     const ticket = variant === "suspend" && openTicket(projectId);
     if (ticket) return declined("unroutable", `open_item:${ticket}`);
-    row.state = variant === "suspend" ? "paused" : "ready";
+    row.state = variant === "suspend" ? "paused" : resumeState();
     row.revision = (row.revision ?? 0) + 1;
     delete row.since;
     delete row.problem;
@@ -125,7 +137,7 @@ export function projectCommands(
       const command = input as Command;
       const { commandId, schemaId, expectedRevision, payload } = command;
       const row = rows.find(({ projectId }) => projectId === params.projectId);
-      if (!row?.projectId) return;
+      if (!row?.projectId || !isWritable(row)) return;
       if (!expectedRevision || (payload.variant !== "suspend" && payload.variant !== "resume"))
         throw new OperationProblem("invalid_request");
       const { projectId } = row;
@@ -162,25 +174,38 @@ export function projectCommands(
     },
   ];
 
-  /** Changes the newest row of that name, or adds one as if a chat or the terminal had asked for it. */
-  function set(change: unknown): boolean {
+  /** Changes a unique row of that name, or adds one as if a chat or the terminal had asked for it. */
+  function set(change: unknown): string {
     if (typeof change !== "object" || change === null || !Object.keys(change).every((key) => SETTABLE.includes(key)))
-      return false;
+      return "invalid control";
     const { name, state, ...more } = change as Partial<Listed>;
-    if (!validateProjectName(name) || typeof state !== "string" || !state) return false;
-    // Clients refuse a list in which a refusal has no reason.
-    if (state === "refused" && !more.problem) return false;
-    let row = rows.findLast((known) => known.name === name);
-    if (!row) {
-      row = { name, state, repository: `example-org/${name}`, linearTeam: name };
-      rows.push(row);
-    }
+    if (!validateProjectName(name) || typeof state !== "string" || !state) return "invalid control";
+    const [prior, duplicate] = rows.filter((known) => known.name === name);
+    if (duplicate) return `ambiguous project name: ${name}`;
+    const since = time();
+    const row: Row = { ...(prior ?? { repository: `example-org/${name}`, linearTeam: name }), name, state, since };
     delete row.problem;
-    Object.assign(row, more, { state, since: time() });
+    Object.assign(row, more);
     // A refused request gives its ID back. Any other has one as soon as its check is over.
     if (state === "refused") delete row.projectId;
-    else if (state !== "checking" && !row.projectId) Object.assign(row, { projectId: idOf(++made), revision: 1 });
-    return true;
+    else if (state !== "checking" && !row.projectId) Object.assign(row, { projectId: idOf(made + 1), revision: 1 });
+    const { code } = more.problem ?? {};
+    // Unknown states and codes are deliberate fixtures for clients. Check known answers before storing them.
+    if (
+      validateInstanceProjectState(state) &&
+      !(typeof code === "string" && !validateProjectRequestProblemCode(code)) &&
+      !validateContract("urn:factory:projects:InstanceProjects:1", { acceptsProjects: true, projects: [listed(row)] })
+        .ok
+    )
+      return "invalid control";
+    if (row.request) {
+      const progress = { ...row.request, state, since };
+      if (validateRequestProjectResult(progress)) row.request = progress;
+    }
+    if (!prior?.projectId && row.projectId) made++;
+    if (prior) rows[rows.indexOf(prior)] = row;
+    else rows.push(row);
+    return "changed";
   }
 
   return {

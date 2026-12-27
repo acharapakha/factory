@@ -39,9 +39,15 @@ one of these three out again.
 
 - **States.** Nothing moves by itself. A request stays `checking` until the
   control `{project: {name, state, problem?, found?, repository?, linearTeam?}}`
-  says more. `refused` needs a problem. A name that is not in the list adds a row, as if a chat had asked
-  for the project. In the terminal, enter `project <name> <state> [problem code]`.
-  Any text can be a state or a code, for a client's answer to one it doesn't know.
+  says more. A refusal needs a problem. A new name adds a row, as if a chat
+  had asked for the project.
+  A name shared by two rows gives `ambiguous project name` and changes neither.
+  In the terminal, enter `project <name> <state> [problem code]`. Use IPC for
+  problems that need a subject, team matches or a setup step.
+  Tests can still send unrecognized states and codes to exercise client handling.
+- **Starting again.** A resume sets the project to `starting`. Set it to
+  `ready` or `down` with the project control. The scenarios `ready-on-resume`
+  and `down-on-resume` set those states as soon as the command applies.
 - **Closed additions.** `{additions: "maintenance"}` or `additions maintenance`
   closes them for that reason, and `open` opens them. A stop, a start or a new
   request is then refused with `POLICY_STORE_UNAVAILABLE`.
@@ -53,6 +59,8 @@ one of these three out again.
   everything else answers.
 
 Both projects have an `item-1`, so an answer for the wrong project shows.
+Use the additions control for a closed queue and use made-up local data, scripting
+`quarantined` in the test. Use `shop` for paging and read refusals.
 
 ## Command scenarios
 
