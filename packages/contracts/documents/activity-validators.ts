@@ -156,6 +156,10 @@ export const ACTIVITY_VALIDATORS: Readonly<Record<ActivityName, ActivityValidato
     validateInput: (v) => contractErrors(["urn:factory:pipeline:TransitionRecordRequest:1"], v),
     validateOutput: (v) => contractResultErrors(["urn:factory:pipeline:TransitionRecordReceipt:1"], v),
   },
+  "pipeline.takeTurn.v1": {
+    validateInput: (v) => contractErrors(["urn:factory:pipeline:StageTurnRequest:1"], v),
+    validateOutput: (v) => contractResultErrors(["urn:factory:pipeline:StageTurnResult:1"], v),
+  },
   "projects.create.v1": {
     validateInput: (v) => contractErrors(["urn:factory:projects:CreateProjectRequest:1"], v),
     validateOutput: (v) => contractResultErrors(["urn:factory:projects:ProjectCreated:1"], v),

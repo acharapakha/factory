@@ -1,10 +1,10 @@
 // One pass of the item through one stage: select the runtime, run the tasks, resolve the gates, route.
 
-import type { Id, ResolutionScope, Scope, StageRuntime } from "@acharapakha/factory-contracts";
+import type { Id, ResolutionScope, Scope, StageRuntime, StageTurnRequest } from "@acharapakha/factory-contracts";
 import type { AssignmentId, RunId } from "@acharapakha/factory-contracts/kernel";
 import { reconcileBackoffMs } from "@acharapakha/factory-domain/effects";
 import type { StageState, ValidWorkType } from "@acharapakha/factory-domain/work";
-import { ApplicationFailure, CancellationScope, ParentClosePolicy, sleep, uuid4 } from "@temporalio/workflow";
+import { ApplicationFailure, CancellationScope, ParentClosePolicy, patched, sleep, uuid4 } from "@temporalio/workflow";
 import { type GateExit, type NextStage, nextStage, ships, startable, taskMove } from "./decisions.ts";
 import { startChild } from "./generated/calls.ts";
 import { failureOf, RUNTIME_REVOKED } from "./io.ts";
@@ -35,7 +35,12 @@ export async function traverse(run: ItemRun, def: ValidWorkType): Promise<NextSt
     fanOut: plan.fanOut ?? false,
     previousRuntimeDigest: state.previousRuntime,
   };
-  await run.enterStage({ stageId, traversalId: scope.traversalId });
+  let claim = patched("wait-for-stage-turn") ? { ...scope, claimId: uuid4() } : null;
+  await run.enterStage({
+    stageId,
+    traversalId: scope.traversalId,
+    ...(claim && { turnKind: ships(plan) ? "delivery" : "agent" }),
+  });
   await run.stage({ type: "stage_entered" });
 
   let exit: GateExit | null = null;
@@ -46,6 +51,11 @@ export async function traverse(run: ItemRun, def: ValidWorkType): Promise<NextSt
     try {
       // After a revocation: its runs have to be gone, and what they left unfinished starts again.
       await run.joinRuns();
+      if (claim) {
+        await takeTurn(run, claim);
+        claim = null;
+        if (plan.timeLimitMs !== undefined) limit.until = Date.now() + plan.timeLimitMs;
+      }
       for (const { tag, assignmentId } of run.taskStates()) {
         if (tag === "cancelled") state.tasks[assignmentId] = { tag: "pending", assignmentId };
       }
@@ -63,6 +73,15 @@ export async function traverse(run: ItemRun, def: ValidWorkType): Promise<NextSt
   if (exited.tag !== "exited") throw ApplicationFailure.nonRetryable("the stage did not exit", "invalid_transition");
   state.closedTraversalId = scope.traversalId;
   return nextStage(def, exited, exit, state.edgeCounters);
+}
+
+/** A revocation can interrupt a poll. Ask again with the same claim in case it already succeeded. */
+async function takeTurn(run: ItemRun, claim: StageTurnRequest): Promise<void> {
+  for (let misses = 0; ; misses += 1) {
+    await run.running();
+    if ((await run.during(run.call.takeTurn(claim))) === "granted") return;
+    await run.waitUntil(() => run.state.item.tag !== "running", reconcileBackoffMs(misses));
+  }
 }
 
 /** The stage from its runtime to its gates; a revocation throws `RuntimeRevoked` out of any wait in it. */
@@ -194,7 +213,7 @@ async function selectRuntime(
   }
 }
 
-/** When the stage has to be over. It is set as its first task may start, and a revocation doesn't move it. */
+/** The grant starts the clock. A revocation doesn't move it. */
 interface Limit {
   until?: number;
   /** The stage was given up, and has begun to tell its runs. */
@@ -207,6 +226,7 @@ const LATE_MS = 60_000;
 /** `runTasks`, and an end for its runs that no job holds up: one can wait for storage as long as that is away. */
 async function runTasksInTime(run: ItemRun, plan: StagePlan, runtime: StageRuntime, limit: Limit): Promise<boolean> {
   if (plan.timeLimitMs === undefined) return runTasks(run, plan, runtime, limit);
+  // Earlier histories had no turn and started the clock here.
   limit.until ??= Date.now() + plan.timeLimitMs;
   const late = Math.max(1, limit.until + LATE_MS - Date.now());
   const alarm = new CancellationScope();
