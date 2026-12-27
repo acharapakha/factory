@@ -729,6 +729,8 @@ function lostItem(t: TestContext) {
     route: [] as { stageId: string; traversalId: string }[],
     /** The row that another transaction holds. */
     locked: undefined as "run" | "item" | undefined,
+    /** The run whose lock the database refuses each time. */
+    refused: undefined as string | undefined,
     attempt: true,
     reserved: [] as (typeof reservation)[],
     active: false,
@@ -786,6 +788,7 @@ function lostItem(t: TestContext) {
       }
       if (sql.includes("for update nowait")) {
         if (state.locked === "run") throw busy();
+        if (state.refused === params[0]) throw new Error("refused");
         wrote(`lock ${params[0]}`);
         return [
           {
@@ -1063,6 +1066,16 @@ test("recovery propagates cancellation and storage loss during a turn check", as
     assert.deepEqual(reports, []);
     assert.deepEqual(state.reserved, [reservation]);
   }
+});
+
+// A state that the database never accepts would otherwise keep every later run waiting.
+test("a run that the database refuses doesn't hold up the next one", async (t) => {
+  const { state, sweep, reports } = lostItem(t);
+  state.reserved = [reservation, second];
+  state.refused = "run-1";
+  await sweep(async () => closed());
+  assert.deepEqual(state.reserved, [reservation]);
+  assert.deepEqual(reports, ["Turn inspection failed for run-1. Will retry."]);
 });
 
 // A stage can be released before its run gives back the turn. Only a closed workflow and a checked host suffice.

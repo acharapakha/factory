@@ -14,7 +14,6 @@ import {
 import { digest } from "@acharapakha/factory-contracts/digest";
 import { acceptMissingReason } from "@acharapakha/factory-contracts/words";
 import type { ProjectContext } from "../bindings.ts";
-import { StorageError } from "../errors.ts";
 import * as approvals from "../statements/approvals.ts";
 import { ofItem } from "../statements/human-steps.ts";
 import { activeTurns, pendingShipment, releaseStageTurn, item as storedItem } from "../statements/items.ts";
@@ -111,9 +110,11 @@ export async function confirmLost(
   return over(item) && !acceptMissing && typeof result === "object" ? "not_lost" : result;
 }
 
+/** Only a stop or a lost database ends the sweep. What the database refuses for one item must not hold up the others. */
 function rethrowInterruption(error: unknown, signal: AbortSignal) {
   signal.throwIfAborted();
-  if (error instanceof StorageError || (error instanceof Error && error.name === "AbortError")) throw error;
+  const lost = error instanceof TransactionError && error.code === "unavailable";
+  if (lost || (error instanceof Error && error.name === "AbortError")) throw error;
 }
 
 async function canRecover(candidate: Reservation, { canAbandon, signal, reports }: TurnCheck) {
@@ -294,7 +295,7 @@ export async function recoverStageTurns(
         if (!(await tx.query(pendingShipment, itemId)).length) await tx.query(releaseStageTurn, itemId, traversalId);
       });
     } catch (error) {
-      if (!(error instanceof TransactionError && error.code === "conflict")) rethrowInterruption(error, options.signal);
+      rethrowInterruption(error, options.signal);
       options.report(`Stage turn inspection failed for ${itemId}. Will retry.`);
     }
   }
@@ -338,7 +339,7 @@ export async function recoverStageTurns(
         if ((await tx.query(runs.holdFence, runId))[0]) await abandonTurn(tx, candidate);
       });
     } catch (error) {
-      if (!(error instanceof TransactionError && error.code === "conflict")) throw error;
+      rethrowInterruption(error, options.signal);
       options.report(`Turn inspection failed for ${runId}. Will retry.`);
     }
   }
