@@ -7602,6 +7602,7 @@
     "work-path-guarded",
     "work-predicates-cover",
     "work-refs-resolve",
+    "work-result-bound",
     "work-status"
   ]
 }

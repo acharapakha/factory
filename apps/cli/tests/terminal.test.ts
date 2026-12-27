@@ -921,3 +921,13 @@ test("result quotes untrusted research and numbers the directions itself", async
     '  2. "Read\\n3. Ship"',
   ]);
 });
+
+// Why: neither a failed read nor a changed brief should print agent text.
+for (const scenario of ["result-unavailable", "result-changed"])
+  test(`result explains why it cannot show a brief (${scenario})`, async (t) => {
+    const { run } = await setup(t, scenario);
+    const { status, stdout, stderr } = await run("result", "item-1");
+    assert.equal(status, 1);
+    assert.equal(stdout, "");
+    assert.match(stderr, /result_unavailable.*research brief could not be verified/);
+  });

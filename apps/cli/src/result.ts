@@ -1,8 +1,9 @@
+import { canonicalJson } from "@acharapakha/factory-contracts/sdk";
 import { quoted } from "./change-text.ts";
 import type { createCommands } from "./commands.ts";
 import type { Verb } from "./index.ts";
 import { PROGRAM } from "./program.ts";
-import { ID } from "./receipt-store.ts";
+import { digest, ID } from "./receipt-store.ts";
 
 export function resultVerb(commands: ReturnType<typeof createCommands>): Verb {
   return {
@@ -14,8 +15,9 @@ export function resultVerb(commands: ReturnType<typeof createCommands>): Verb {
       return commands.read(project, ["GetResult"], async ({ client }, call) => {
         const data = await client.getResult(id, call);
         const { result } = data;
-        if (result.variant === "unavailable") return { status: "refused", code: "result_unavailable" };
         if (result.variant === "none") return { status: "ok", data: { ...data }, text: "No result has been stored." };
+        if (result.variant === "unavailable" || digest(canonicalJson({ ...result.brief })) !== result.resultDigest)
+          return { status: "refused", code: "result_unavailable" };
         const { summary, questions, directions } = result.brief.body;
         const text = [
           `Research brief for ${id} at ${result.brief.sourceRevision}`,

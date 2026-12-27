@@ -57,7 +57,7 @@ export const launchOf = declare<Execution, C.LaunchContent>(
     return content;
   },
 );
-/** Read only a committed result on the current visit. A repeated stage cannot inherit an old brief. */
+/** Choose the newest run before checking its state or turns. A replacement must hide its predecessor immediately. */
 export const researchBrief = declare<
   [string],
   {
@@ -71,10 +71,15 @@ export const researchBrief = declare<
   "callback",
   `select t.checkpoint_id, r.run_id, r.traversal_id, t.checkpoint->>'resultDigest' as digest,
     t.checkpoint->'disposition'->'labels' as labels
-   from public.items_projection i join public.runs r using(project_id,item_id)
+   from (
+     select r.project_id, r.run_id, r.traversal_id
+     from public.items_projection i join public.runs r using(project_id,item_id)
+     where i.item_id=$1 and r.traversal_id=i.route->-1->>'traversalId'
+     order by public.run_began_at(r.run_id) desc, r.run_id desc limit 1
+   ) r join public.run_fences f using(project_id,run_id)
    join public.turns t using(project_id,run_id)
-   where i.item_id=$1 and r.traversal_id=i.route->-1->>'traversalId' and t.checkpoint->>'resultDigest' is not null
-   order by public.run_began_at(r.run_id) desc, r.run_id, t.logical_turn_seq desc limit 1`,
+   where f.run_state->>'tag'='completed' and t.checkpoint->>'resultDigest' is not null
+   order by t.logical_turn_seq desc limit 1`,
   ({ checkpoint_id: artifactId, run_id: runId, traversal_id: traversalId, digest: resultDigest, labels }) => {
     if (
       !C.validateId(artifactId) ||

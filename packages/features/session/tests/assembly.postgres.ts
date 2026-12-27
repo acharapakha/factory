@@ -527,11 +527,16 @@ test("a code researcher commits one sealed brief with its source and labels", as
   const done = await commit();
   bytes = Buffer.alloc(0);
   assert.deepEqual(await commit(), done);
+  assert.equal(await stored(), null);
+  const artifacts = await readRunEvidence(context, fence, ({ artifacts, labels }) => ({ value: artifacts, labels }));
+  await asOwner(`update public.run_fences set run_state='{"tag":"completed"}' where project_id=$1 and run_id=$2`, [
+    projectId,
+    fence.runId,
+  ]);
   const saved = await stored();
   assert.ok(saved);
   assert.ok(saved.labels.uSources.includes(command.checkpointId));
   assert.equal(saved.resultDigest, digestBytes(Buffer.from(text)));
-  const artifacts = await readRunEvidence(context, fence, ({ artifacts, labels }) => ({ value: artifacts, labels }));
   assert.deepEqual(
     artifacts.map((a) => [a.id, a.digest, a.labels]),
     [[command.checkpointId, saved.resultDigest, saved.labels]],

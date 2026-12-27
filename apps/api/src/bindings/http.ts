@@ -25,6 +25,7 @@ export type Handler = (
   params: Readonly<Record<string, string>>,
   stepUp?: StepUp,
   check?: CheckCommand,
+  cleanResult?: (value: unknown) => Promise<boolean>,
 ) => unknown;
 export type Binding = readonly [operationId: string, handler: Handler];
 
@@ -284,28 +285,33 @@ export async function startHttp(
     const input = await readInput(route, params, query, request, response, bodyTimeout, security.stepUp);
     if (response.destroyed) return;
     if (!input) return problem(request, response, "invalid_request");
-    const check: CheckCommand = async (...text) => {
-      if (!checks) return;
+    const scan = async (value: unknown, text?: string[]) => {
+      if (!checks || response.destroyed) return "scan_timeout";
       const controller = new AbortController();
-      if (response.destroyed) throw new OperationProblem("scan_timeout");
       response.once("close", () => controller.abort());
       const token = request.headers.authorization?.slice("Bearer ".length);
       if (!token) throw new OperationProblem("unauthenticated");
-      const result = await scanJson({ params, command: input.value }, checks, {
-        token,
-        signal: controller.signal,
-        text: [input.commandId, ...text].filter((part) => part !== undefined),
-      });
+      return scanJson(value, checks, { token, signal: controller.signal, ...(text && { text }) });
+    };
+    const check: CheckCommand = async (...text) => {
+      const result = await scan(
+        { params, command: input.value },
+        [input.commandId, ...text].filter((part) => part !== undefined),
+      );
       if (result !== "clean") throw new OperationProblem(result);
     };
+    const cleanResult = async (value: unknown) => (await scan(value)) === "clean";
     const result: unknown =
-      checks && route.input?.kind === "command"
-        ? await route.handler(principal, input.value, params, security.stepUp, check)
-        : security.stepUp
-          ? await route.handler(principal, input.value, params, security.stepUp)
-          : await route.handler(principal, input.value, params);
+      route.operationId === "GetResult"
+        ? await route.handler(principal, input.value, params, undefined, undefined, cleanResult)
+        : checks && route.input?.kind === "command"
+          ? await route.handler(principal, input.value, params, security.stepUp, check)
+          : security.stepUp
+            ? await route.handler(principal, input.value, params, security.stepUp)
+            : await route.handler(principal, input.value, params);
     if (result === undefined) return problem(request, response, "access_denied");
-    if (route.operationId === "GetTicket") response.setHeader("cache-control", "no-store");
+    if (route.operationId === "GetTicket" || route.operationId === "GetResult")
+      response.setHeader("cache-control", "no-store");
     // The contract asks for this header, so that no browser shows evidence as a page.
     sendJson(response, route.status, result, route.operationId === "GetEntryEvidence");
   }

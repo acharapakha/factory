@@ -94,6 +94,10 @@ export const REASONS = new Map<string, string>([
     "The agent met a value that must stay secret, such as a login or the address of your account. The output was withheld, and the work was stopped. Find out how the value got into the repository or the commands before you start the ticket again.",
   ],
   [
+    "brief_withheld",
+    "The factory withheld the research brief and stopped the run. The secret scan found a possible secret or could not finish. Check the source files and the scanner before you try again.",
+  ],
+  [
     "journal_unread",
     "After five minutes the factory still could not read how the agent's last turn ended. Check the runner and the agent's work before you start the ticket again.",
   ],

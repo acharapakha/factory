@@ -9,12 +9,12 @@ export function resultBindings(db: Repositories, files: Pick<ArtifactStore, "get
   return [
     [
       "GetResult",
-      async (caller, _input, { projectId, id }): Promise<WorkResult | undefined> => {
+      async (caller, _input, { projectId, id }, _stepUp, _check, cleanResult): Promise<WorkResult | undefined> => {
         const context = await openForOwner(db, caller, projectId);
         if (!context || !validateItemId(id)) return undefined;
         const scope = { projectId: context.projectId, itemId: id };
         const stored = await readTogether(context, async (read) =>
-          (await read.item(id)) ? read.researchBrief(id) : undefined,
+          (await read.item(id)) ? read.researchBrief(id) : (await read.intake(id)) ? null : undefined,
         );
         if (stored === undefined) return undefined;
         if (!stored) return { ...scope, result: { variant: "none" } };
@@ -26,7 +26,8 @@ export function resultBindings(db: Repositories, files: Pick<ArtifactStore, "get
           brief.projectId !== context.projectId ||
           brief.itemId !== id ||
           brief.runId !== runId ||
-          brief.traversalId !== traversalId
+          brief.traversalId !== traversalId ||
+          !(await cleanResult?.(brief))
         )
           return { ...scope, result: { variant: "unavailable" } };
         return { ...scope, result: { variant: "brief", resultDigest, labels, brief } };

@@ -78,9 +78,12 @@ async function setup(t: TestContext, { defaultWorkType = "ticket_without_validat
     });
     const source = await itemSource(PROJECT, WORK_TYPE);
     process.on("message", () => process.send([...source.asked.values()].reduce((total, count) => total + count, 0)));
+    const results = JSON.parse(process.env.RESULT);
     const checks = ${scan} && {protectedValues:["protected-command"], scanner:{
       async scan(bytes) {
-        return Buffer.from(bytes).toString().split("\\n").includes("pause")
+        const lines = Buffer.from(bytes).toString().split("\\n");
+        if (lines.includes("new pattern")) return {ok:true,value:[{kind:"rule"}]};
+        return lines.includes("pause")
           ? {ok:false,error:{kind:"timeout",limitMs:10}}
           : {ok:true,value:[]};
       }
@@ -93,7 +96,7 @@ async function setup(t: TestContext, { defaultWorkType = "ticket_without_validat
       }),
       ...workBindings(db, "test"),
       ...spendBindings(db),
-      ...resultBindings(db, { get: async () => ({ ok: true, value: Buffer.from(process.env.RESULT) }) }),
+      ...resultBindings(db, { get: async (_, id) => ({ ok: true, value: Buffer.from(results[id] ?? results.original) }) }),
       ...commandBindings(db),
       ...ticketBindings(db, async () => source),
     ]);
@@ -101,7 +104,12 @@ async function setup(t: TestContext, { defaultWorkType = "ticket_without_validat
   `;
   const child = spawn(process.execPath, ["--input-type=module", "--eval", code], {
     cwd: new URL("../", import.meta.url),
-    env: { ...process.env, PROJECT: projectId, WORK_TYPE: defaultWorkType, RESULT: canonicalJson(briefOf(projectId)) },
+    env: {
+      ...process.env,
+      PROJECT: projectId,
+      WORK_TYPE: defaultWorkType,
+      RESULT: JSON.stringify(resultsOf(projectId)),
+    },
     stdio: ["ignore", "pipe", "inherit", "ipc"],
   });
   const closed = once(child, "close");
@@ -112,9 +120,10 @@ async function setup(t: TestContext, { defaultWorkType = "ticket_without_validat
   const { stdout } = child;
   assert.ok(stdout);
   const [port]: unknown[] = await Promise.race([once(createInterface({ input: stdout }), "line"), closed]);
+  const baseUrl = `http://127.0.0.1:${port}`;
   const client = (who: string) =>
     createClient({
-      baseUrl: `http://127.0.0.1:${port}`,
+      baseUrl,
       token: `token-${who}`,
       projectId,
       onDeprecation: () => {},
@@ -137,6 +146,7 @@ async function setup(t: TestContext, { defaultWorkType = "ticket_without_validat
   };
   return {
     ...project,
+    baseUrl,
     release,
     owner: client("owner"),
     member: client("member"),
@@ -280,6 +290,8 @@ test("a ticket starts once, and only its project sees it", async (t) => {
 
   const status = await owner.getWorkStatus(id);
   assert.deepEqual([status.status, status.revision, status.tasks.variant], ["received", "0", "unknown"]);
+  assert.deepEqual((await owner.getResult(id)).result, { variant: "none" });
+  await assert.rejects(owner.getResult("item-unknown"), problem("access_denied"));
   // Without a time nobody could tell a start of a moment ago from one that no worker takes up.
   const waited = Date.now() - Date.parse(status.lastTransitionAt ?? "");
   assert.ok(waited >= 0 && waited < 60_000, status.lastTransitionAt);
@@ -617,19 +629,29 @@ for (const over of ["ends", "goes on to another stage"] as const)
     assert.equal((await next()).variant, "granted");
   });
 
-const briefOf = (projectId: string) => ({
+const briefOf = (projectId: string, summary = "A question") => ({
   kind: "brief",
   projectId,
   itemId: "item-brief",
   runId: "run-brief",
   traversalId: "traversal-brief",
   sourceRevision: "a".repeat(40),
-  body: { summary: "A question", questions: ["Which source?"], directions: ["Trace calls", "Read logs"] },
+  body: { summary, questions: ["Which source?"], directions: ["Trace calls", "Read logs"] },
 });
+
+const withheld = ["protected-command", "token-owner", "new pattern", "pause"];
+function resultsOf(projectId: string) {
+  const results: Record<string, string> = { original: canonicalJson(briefOf(projectId)) };
+  for (const summary of withheld) {
+    const brief = briefOf(projectId, summary);
+    results[digest(brief)] = canonicalJson(brief);
+  }
+  return results;
+}
 
 // Why: even a valid file in the store must stay private and must belong to this visit.
 test("only the verified owner can read a matching research artifact on the active traversal", async (t) => {
-  const { owner, member, stranger, unverified, ...project } = await setup(t);
+  const { owner, member, stranger, unverified, baseUrl, ...project } = await setup(t, { scan: true });
   const { projectId, asOwner } = project;
   const { itemId, runId } = await startRun(project, "brief");
   const read = async () => (await owner.getResult(itemId)).result;
@@ -641,14 +663,45 @@ test("only the verified owner can read a matching research artifact on the activ
      where project_id=$1 and run_id=$2`,
       [projectId, runId, Buffer.alloc(32), JSON.stringify({ resultDigest, disposition: { labels } })],
     );
+  const finish = (tag: string) =>
+    asOwner("update public.run_fences set run_state=$3 where project_id=$1 and run_id=$2", [
+      projectId,
+      runId,
+      JSON.stringify({ tag }),
+    ]);
+  await finish("completed");
   await checkpoint(digest("different"));
   assert.deepEqual(await read(), { variant: "unavailable" });
+  for (const summary of withheld) {
+    await checkpoint(digest(briefOf(projectId, summary)));
+    assert.deepEqual(await read(), { variant: "unavailable" }, summary);
+  }
   const resultDigest = digest(brief);
   await checkpoint(resultDigest);
   assert.deepEqual(await read(), { variant: "brief", brief, labels, resultDigest });
+  const response = await fetch(`${baseUrl}/v1/projects/${projectId}/items/${itemId}/result`, {
+    headers: { authorization: "Bearer token-owner" },
+  });
+  assert.equal(response.headers.get("cache-control"), "no-store");
+  assert.deepEqual(await response.json(), {
+    projectId,
+    itemId,
+    result: { variant: "brief", brief, labels, resultDigest },
+  });
   for (const who of [member, stranger, unverified])
     await assert.rejects(who.getResult(itemId), problem("access_denied"));
-  await startRun(project, "next", { item: "brief" });
+  for (const tag of ["cancelled", "failed"]) {
+    await finish(tag);
+    assert.deepEqual(await read(), { variant: "none" });
+  }
+  await finish("completed");
+  await asOwner("update public.items_projection set route=$3 where project_id=$1 and item_id=$2", [
+    projectId,
+    itemId,
+    JSON.stringify([{ stageId: "build", traversalId: "next" }]),
+  ]);
+  assert.deepEqual(await read(), { variant: "none" });
+  await startRun(project, "replacement", { item: "brief", traversal: "brief" });
   assert.deepEqual(await read(), { variant: "none" });
 });
 
