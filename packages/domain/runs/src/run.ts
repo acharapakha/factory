@@ -229,6 +229,7 @@ const admit = (
 const build: Builders<RunState, RunEvent, RunsEffect, RunTransitionId> = {
   "requested.slots_granted.provisioning": go("provisioning"),
   "requested.binding_exhausted.suspended": suspendUnprovisioned,
+  "requested.provision_failed.failed": fail("provision_failed"),
   "provisioning.sandbox_ready.idle": go("idle"),
   "provisioning.auth_isolation_unsupported.failed": fail("auth_isolation_unsupported"),
   "provisioning.provision_failed.failed": fail("provision_failed"),

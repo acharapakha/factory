@@ -1121,12 +1121,12 @@ test("returns to the granted host after polling another host", async () => {
   assert.ok(grant);
   let n = 0;
   f.fakes["scheduling.admit.v1"] = async (i) =>
-    ++n === 3 ? { variant: "binding_exhausted", hostId: "poll", providerAccountRef: "account" } : grant(i);
+    ++n === 1 ? { variant: "binding_exhausted", hostId: "poll", providerAccountRef: "account" } : grant(i);
   const { histories } = await lab.run(f, undefined, "poll");
   const calls = histories[0]?.events?.flatMap((e) => e.activityTaskScheduledEventAttributes ?? []) ?? [];
   assert.deepEqual(
     calls.filter((a) => a.activityType?.name === "session.pollQuota.v1").map((a) => a.taskQueue?.name),
-    ["run.host", "run.poll"],
+    ["run.poll", "run.host"],
   );
   assert.deepEqual(
     calls.filter((a) => a.activityType?.name === "session.provision.v1").map((a) => a.taskQueue?.name),
@@ -1155,11 +1155,16 @@ test("backs off after polling a stale reset", async () => {
       : { variant: "binding_exhausted", providerAccountRef: "account", hostId: "host", resetsAt: at };
   f.fakes["usage.quotaState.v1"] = async (i) => ({ ...(await quota(i)), freshness: polls === 1 ? "stale" : "fresh" });
   const { histories } = await lab.run(f);
-  const delays =
-    histories[0]?.events?.flatMap((e) =>
-      e.timerStartedEventAttributes ? [Number(e.timerStartedEventAttributes.startToFireTimeout?.seconds)] : [],
-    ) ?? [];
-  assert.deepEqual(delays.slice(0, 2), [1, 60]);
+  // Recording the suspension takes part of the wait. Measure from the refusal to the next poll.
+  const times = histories[0]?.events?.flatMap((e) =>
+    ["scheduling.admit.v1", "session.pollQuota.v1"].includes(
+      e.activityTaskScheduledEventAttributes?.activityType?.name ?? "",
+    )
+      ? [Number(e.eventTime?.seconds) * 1000 + Number(e.eventTime?.nanos ?? 0) / 1e6]
+      : [],
+  );
+  assert.ok(times && Number(times[1]) - Number(times[0]) >= 1000);
+  assert.ok(Number(times[3]) - Number(times[2]) >= 60_000);
 });
 
 // Why: settings activations do not represent unsuccessful quota polls.
@@ -1206,7 +1211,7 @@ for (const quota of [false, true])
     f.fakes["scheduling.admit.v1"] = async (i) => {
       if (quota && !withheld && attempts.length === 2) {
         withheld = true;
-        return { variant: "binding_exhausted", hostId: "host", providerAccountRef: "account" };
+        return { variant: "unavailable", reason: "no_slot" };
       }
       return grant(i);
     };
@@ -1221,7 +1226,7 @@ for (const quota of [false, true])
       histories[0]?.events?.filter(
         (e) => e.activityTaskScheduledEventAttributes?.activityType?.name === "releases.resolveRuntime.v1",
       ).length,
-      quota ? 4 : 3,
+      3,
     );
     if (quota) assert.equal(f.releases.filter((r) => r.reason === "interrupted").length, 1);
   });
@@ -2101,26 +2106,105 @@ test("rejects a conflicting committed approval", async () => {
   assert.equal(f.commits.length, 1);
 });
 
-// Why: losing eligibility before the first grant cannot authorize a stop either.
-test("rechecks an ineligible initial profile on settings activation", async () => {
+// A permanent refusal cannot be cured by another check of the same binding.
+test("fails before requesting a slot when no profile is eligible", async () => {
   const f = fixture();
-  const checked = Promise.withResolvers<void>();
-  let eligible = false;
-  f.fakes["scheduling.chooseProfile.v1"] = async () => {
-    checked.resolve();
-    return eligible ? { ...selected, skipped: [] } : { variant: "no_eligible_profile", skipped: [] };
-  };
-  f.hooks.transition = async (i) => {
-    if (i.toState === "stopped") await command(f, "cancel");
-  };
-  const { result } = await lab.run(f, async () => {
-    await checked.promise;
-    eligible = true;
-    await lab.handle(f).signal("session.snapshotActivated.v1", { projectId, eventId: "new" });
+  f.fakes["scheduling.chooseProfile.v1"] = async () => ({
+    variant: "no_eligible_profile",
+    skipped: [{ profileId: "profile", reason: "policy_denied" }],
   });
-  assert.ok(!states(f).includes("stopped"));
-  assert.equal(result.variant, "completed");
+  const { result } = await lab.run(f);
+  assert.deepEqual(result, { variant: "failed", cause: "provision_failed", runId: f.start.runId });
+  assert.deepEqual(states(f), ["failed"]);
+  assert.equal(f.releases.length, 0);
 });
+
+// A succession of short waits can fill a history before there is a session to carry.
+test("continues an unprovisioned wait with its deadline and fence", async (t) => {
+  const lab = await ownLab(t);
+  const f = fixture();
+  f.snapshot.values["run.turns_per_history"] = 1;
+  const times: number[] = [];
+  f.fakes["scheduling.chooseProfile.v1"] = async () => {
+    const now = await lab.env.currentTimeMs();
+    times.push(now);
+    if (times.length === 1)
+      return { variant: "binding_exhausted", retryAt: new Date(now + 90_000).toISOString(), skipped: [] };
+    return { ...selected, skipped: [] };
+  };
+  const { histories, result } = await lab.run(f);
+  assert.equal(histories.length, 2);
+  assert.equal(result.variant, "completed");
+  assert.ok(Number(times[1]) >= Number(times[0]) + 90_000);
+  assert.deepEqual(states(f).slice(0, 3), ["suspended", "requested", "provisioning"]);
+  assert.ok(f.transitions.every((t, i) => t.effectSeq > (f.transitions[i - 1]?.effectSeq ?? -1)));
+  assert.equal(histories[0]?.events?.filter((e) => e.timerStartedEventAttributes).length, 0);
+});
+
+// Even if each reset is close enough, a new delay cannot keep extending the same wait.
+test("successive resets cannot extend the profile wait past eight days", async (t) => {
+  const lab = await ownLab(t);
+  const f = fixture();
+  f.snapshot.values["run.turns_per_history"] = 1;
+  let calls = 0;
+  f.fakes["scheduling.chooseProfile.v1"] = async () => {
+    if (++calls > 2) return { ...selected, skipped: [] };
+    const days = calls === 1 ? 2 : 7;
+    const retryAt = new Date((await lab.env.currentTimeMs()) + days * 86_400_000).toISOString();
+    return { variant: "binding_exhausted", retryAt, skipped: [] };
+  };
+  const { result } = await lab.run(f);
+  assert.equal(result.variant, "failed");
+  assert.equal(calls, 2);
+  assert.equal(f.releases.length, 0);
+});
+
+// The owner can still end a carried wait immediately, without a new attempt or a host.
+test("cancels a suspended binding in its next history", async (t) => {
+  const lab = await ownLab(t);
+  const f = fixture();
+  f.snapshot.values["run.turns_per_history"] = 1;
+  const waiting = Promise.withResolvers<void>();
+  f.hooks.transition = async ({ toState }) => {
+    if (toState === "suspended") waiting.resolve();
+  };
+  f.fakes["scheduling.chooseProfile.v1"] = async () => ({
+    variant: "binding_exhausted",
+    retryAt: new Date((await lab.env.currentTimeMs()) + 86_400_000).toISOString(),
+    skipped: [],
+  });
+  const { result, histories } = await lab.run(f, async () => {
+    await waiting.promise;
+    await lab.env.sleep("1 minute");
+    await lab.handle(f).signal("session.runCommand.v1", { kind: "cancel", projectId, commandKey: crypto.randomUUID() });
+  });
+  assert.equal(histories.length, 2);
+  assert.equal(result.variant, "cancelled");
+  assert.deepEqual(states(f), ["suspended", "cancelled"]);
+  assert.equal(f.releases.length, 0);
+});
+
+// Only a fresh run can choose another account after the agent has seen the work.
+for (const removed of [true, false])
+  test(`exhaustion before the second turn ${removed ? "ends the session" : "cannot supersede without teardown"}`, async () => {
+    const f = fixture();
+    keepWorking(f);
+    const grant = f.fakes["scheduling.admit.v1"];
+    assert.ok(grant);
+    f.fakes["scheduling.admit.v1"] = async (input) =>
+      f.commits.length ? { variant: "binding_exhausted", hostId: "host", providerAccountRef: "account" } : grant(input);
+    f.fakes["session.teardown.v1"] = async ({ sessionId }) => {
+      if (!removed) throw ApplicationFailure.nonRetryable("failed", "invalid_request");
+      return { sessionId, disposition: "removed" };
+    };
+    f.hooks.transition = async ({ toState }) => {
+      if (toState === "suspended") await command(f, "cancel");
+    };
+    const result = removed ? (await lab.run(f)).result : await unproven(f);
+    assert.deepEqual(result, { variant: "superseded", cause: "failover_decided", runId: f.start.runId });
+    assert.equal(f.releases.at(-1)?.reason, "limit");
+    assert.equal(f.commits.length, 1);
+  });
 
 /** The run failed, and its first cause carries this code and message. */
 /** How a run ended whose lost turn left no journal, so that it can't show that work may go on without it. */
@@ -2216,8 +2300,8 @@ test("a resumed run that gets no sandbox ends with that reason and gives its slo
   assert.equal(new Set(f.releases.map(({ requestId }) => requestId)).size, 3);
 });
 
-// Why: nothing can read this limit again, so waiting for its end would hold the item for ever.
-test("ends when no reading can end a plan limit", async () => {
+// A stream-only account has no fresh reading until it gets another turn.
+test("an unknown reset allows another trial after backoff", async () => {
   const f = fixture();
   limitTurn(f);
   let polls = 0;
@@ -2233,7 +2317,9 @@ test("ends when no reading can end a plan limit", async () => {
     freshness: "unknown",
     availability: "unknown",
   });
-  await assert.rejects(lab.run(f), endedWith("quota_unreadable", /plan limit/));
+  const { result } = await lab.run(f);
+  assert.equal(result.variant, "completed");
+  assert.equal(f.executions.length, 2);
   assert.equal(polls, 1);
 });
 
@@ -2666,3 +2752,10 @@ test("replays a recorded history from before summary isolation, both mid-run and
   for (const slice of [openAt("session.runTurn.v1"), openAt("context.recordSummary.v1"), events])
     await Worker.runReplayHistory({ workflowBundle: lab.bundle }, { events: slice }, "run/recorded");
 });
+
+// These runs had already waited for settings or polled a blocked account before the worker changed.
+for (const name of ["refused", "quota"])
+  test(`replays the earlier profile wait for ${name}`, async () => {
+    const events = recording(`run-before-profile-waits-${name}`);
+    await Worker.runReplayHistory({ workflowBundle: lab.bundle }, { events }, `run/${name}`);
+  });
