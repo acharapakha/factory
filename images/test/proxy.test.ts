@@ -203,6 +203,10 @@ test("no other host, no direct connection and no outside name", async () => {
     (async () => console.log(await reach("1.1.1.1"), await reach("${registry}"),
       await dns.lookup("${registry}").catch(() => "no"), await dns.resolve("example.com").catch(() => "no")))()`;
   assert.equal((await one.inside("node", "-e", direct)).out.trim(), "no no no no");
+  // The resolver does answer for a neighbour, so it refuses the outside names and isn't just silent.
+  const proxyName = docker("inspect", "--format", "{{.Name}}", proxyId).slice(1);
+  const neighbour = `require("dns").promises.lookup("${proxyName}").then((a) => console.log(a.address), (e) => console.log(e.code))`;
+  assert.equal((await one.inside("node", "-e", neighbour)).out.trim(), at);
 });
 
 // Why: the networks and tokens are all that separates two runs at the one proxy they share.
