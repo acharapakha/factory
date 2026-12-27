@@ -90,9 +90,12 @@ runs:
             echo "Full matrix: these changed files are outside every package:"
             echo "$global"
           else
+            # The CLI starts the viewer as a subprocess. Its terminal tests cover both apps.
             affected="$(
               pnpm -r ls --depth -1 --json --filter "...[$SINCE]" \
-                | jq -c --arg root "$root" '[.[] | select(.path != $root) | .name]'
+                | jq -c --arg root "$root" '
+                  [.[] | select(.path != $root) | .name]
+                  | if index("@acharapakha/factory-viewer") then . + ["@acharapakha/factory-cli"] else . end'
             )"
             packages="$(echo "$packages" | jq -c --argjson affected "$affected" '[.[] | select(.name as $n | $affected | index($n))]')"
           fi

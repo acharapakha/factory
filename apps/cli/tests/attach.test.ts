@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { readFileSync } from "node:fs";
+import { existsSync, globSync, readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { type TestContext, test } from "node:test";
 
@@ -11,7 +11,21 @@ const fixture: Record<"gap" | "denial" | "replacement" | "overlap", object> = JS
 const versions = { bootstrap: 1, families: [{ family: "public", majors: [1], current: 1, deprecated: [] }] };
 const projectId = "proj-1";
 
-async function attach(t: TestContext, scenario: "detach" | "replace" | "revoke" | "unsupported" | "death" | "race") {
+const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+const viewer = /Viewer pid (\d+) root (\S+)/;
+type Scenario =
+  | "detach"
+  | "replace"
+  | "revoke"
+  | "unsupported"
+  | "death"
+  | "lost"
+  | "race"
+  | "binding"
+  | "timeout"
+  | (typeof signals)[number];
+
+async function attach(t: TestContext, scenario: Scenario) {
   let activity = fixture.gap;
   let reads = 0;
   const server = createServer((req, res) => {
@@ -21,15 +35,23 @@ async function attach(t: TestContext, scenario: "detach" | "replace" | "revoke" 
     assert.equal(req.headers.authorization, "Bearer synthetic-viewer");
     if (req.url === "/v1/capabilities")
       return res.end(JSON.stringify({ versions, authorizedChoices: [projectId], operations: [] }));
-    if (req.url === "/v1/projects/proj-1/capabilities")
+    if (req.url === "/v1/projects/proj-1/capabilities") {
+      // Only the stream rediscovers the project after the connector's open checks.
+      if (scenario === "race" && reads > 0) activity = fixture.replacement;
       return res.end(
         JSON.stringify({ versions, projectId, name: "demo", operations: ["GetRunActivity"], channels: [] }),
       );
+    }
     assert.equal(req.url, "/v1/projects/proj-1/runs/run-1/activity");
     reads++;
+    if (scenario === "timeout") {
+      res.writeHead(404, { "Content-Type": "application/problem+json" });
+      return setTimeout(() => res.end(JSON.stringify(fixture.denial)), 900);
+    }
+    if (scenario === "binding") return res.end(JSON.stringify({ ...fixture.gap, phase: "completed", rows: [] }));
     if (activity === fixture.denial) res.writeHead(404, { "Content-Type": "application/problem+json" });
     res.end(JSON.stringify(activity));
-    if (scenario === "race") activity = fixture.replacement;
+    if (scenario === "race" && activity === fixture.replacement) activity = fixture.denial;
   });
   server.listen(0, "127.0.0.1");
   t.after(() => server.close());
@@ -40,6 +62,7 @@ async function attach(t: TestContext, scenario: "detach" | "replace" | "revoke" 
     "python3",
     [
       "attach-pty.py",
+      scenario,
       process.execPath,
       "--import",
       "./attach-launch.ts",
@@ -54,6 +77,7 @@ async function attach(t: TestContext, scenario: "detach" | "replace" | "revoke" 
       env: {
         PATH: process.env.PATH,
         TERM: scenario === "unsupported" ? "dumb" : "xterm-256color",
+        CLEAR_LOGIN: scenario === "binding" ? "1" : undefined,
         FACTORY_API_URL: `http://127.0.0.1:${address.port}`,
       },
     },
@@ -66,15 +90,46 @@ async function attach(t: TestContext, scenario: "detach" | "replace" | "revoke" 
   child.stdout.on("data", (chunk) => {
     output += chunk;
     if (activity !== fixture.gap || !output.includes("read_file")) return;
-    if (scenario === "death") process.kill(Number(output.match(/Viewer pid (\d+)/)?.[1]), "SIGKILL");
+    if (scenario === "death") process.kill(Number(output.match(viewer)?.[1]), "SIGKILL");
+    if (scenario === "lost") {
+      const root = output.match(viewer)?.[2];
+      assert.ok(root);
+      const [socket] = globSync(`${root}/view-*/tmux`);
+      assert.ok(socket);
+      assert.equal(spawnSync("tmux", ["-N", "-S", socket, "kill-session", "-t", "view"]).status, 0);
+    }
     activity = scenario === "revoke" ? fixture.denial : scenario === "replace" ? fixture.replacement : fixture.overlap;
   });
   const [code] = await once(child, "close");
   assert.equal(errors, "");
   assert.notEqual(code, 99, "the terminal was not released and restored");
-  assert.match(output, /Viewer pid \d+/);
+  const root = output.match(viewer)?.[2];
+  assert.ok(root, output);
+  assert.equal(existsSync(root), false, root);
   assert.doesNotMatch(output, /synthetic-viewer|pipeline_ask|researcher/);
   return { code, output, reads };
+}
+
+test("attach keeps the discovery binding when the environment changes", async (t) => {
+  const { code, output, reads } = await attach(t, "binding");
+  assert.equal(code, 0, output);
+  assert.equal(reads, 1);
+  assert.match(output, /View closed/);
+});
+
+test("attach reports a slow access check before tmux gives up", async (t) => {
+  const { code, output } = await attach(t, "timeout");
+  assert.equal(code, 1, output);
+  assert.match(output, /request_failed/);
+});
+
+for (const signal of signals) {
+  test(`attach closes cleanly on ${signal}`, async (t) => {
+    const { code, output } = await attach(t, signal);
+    assert.equal(code, 0, output);
+    assert.match(output, /View closed/);
+    assert.doesNotMatch(output, /Warning:|viewer_unavailable/);
+  });
 }
 
 test("attach shows a gap and the next turn, hides unfamiliar names and detaches with Ctrl-B d", async (t) => {
@@ -97,7 +152,8 @@ test("attach refuses an unsupported terminal without showing activity", async (t
 
 // The stream has no prior snapshot during open. Renewal and display must agree on the first attempt.
 test("attach refuses a replacement between opening and the first display", async (t) => {
-  const { code, output } = await attach(t, "race");
+  const { code, output, reads } = await attach(t, "race");
+  assert.ok(reads >= 3);
   assert.equal(code, 1, output);
   assert.match(output, /attempt_superseded/);
   assert.doesNotMatch(output, /read_file|provisioning/);
@@ -106,13 +162,15 @@ test("attach refuses a replacement between opening and the first display", async
 for (const [scenario, refusal] of [
   ["revoke", "access_denied"],
   ["replace", "attempt_superseded"],
-  ["death", "viewer_unavailable"],
+  ["death", "viewer_ended"],
+  ["lost", "viewer_ended"],
 ] as const) {
   test(`attach releases the terminal on ${scenario}`, async (t) => {
     const { code, output } = await attach(t, scenario);
     assert.equal(code, 1, output);
     assert.match(output, /read_file/);
     assert.ok(output.includes(refusal), output);
+    if (scenario === "death") assert.match(output, /\[\?1049l[\s\S]*viewer_ended/);
     assert.doesNotMatch(output, /Unknown tool/);
   });
 }

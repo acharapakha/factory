@@ -1,8 +1,17 @@
 // Observe the actual exec arguments on systems where the process list is private.
 import type { ChildProcess } from "node:child_process";
 import { subscribe } from "node:diagnostics_channel";
+import fs from "node:fs";
+import { mock } from "node:test";
 
+const directories = mock.method(fs, "mkdtempDisposableSync");
 process.env.FACTORY_TOKEN = "synthetic-viewer";
+if (process.env.CLEAR_LOGIN) {
+  subscribe("undici:request:create", () => {
+    delete process.env.FACTORY_TOKEN;
+    delete process.env.FACTORY_API_URL;
+  });
+}
 subscribe("tracing:child_process.spawn:start", (message) => {
   const { process: child, options } = message as {
     process: ChildProcess;
@@ -16,5 +25,9 @@ subscribe("tracing:child_process.spawn:start", (message) => {
     [...options.args, ...options.envPairs].some((value) => value.includes("synthetic-viewer"))
   )
     throw new Error("unexpected viewer arguments or environment");
-  child.once("spawn", () => process.stdout.write(`Viewer pid ${child.pid}\n`));
+  child.once("spawn", () => {
+    const root = directories.mock.calls[0]?.result?.path;
+    if (!root) throw new Error("missing viewer directory");
+    process.stdout.write(`Viewer pid ${child.pid} root ${root}\n`);
+  });
 });

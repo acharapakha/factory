@@ -79,7 +79,8 @@ export async function watch(binding: ClientOptions, runId: string, root: string,
     authority: {
       async check(_, target) {
         try {
-          return current(await client.getRunActivity(target, { timeoutMs: 1_000 }));
+          // Record a failed read before the connector's one-second grant deadline.
+          return current(await client.getRunActivity(target, { timeoutMs: 800 }));
         } catch (error) {
           return finish(
             error instanceof ApiError && ["access_denied", "unauthenticated"].includes(error.problem.code)
@@ -97,6 +98,7 @@ export async function watch(binding: ClientOptions, runId: string, root: string,
     const opened = await view.open(handle, null, { fd: 0, term: process.env.TERM ?? "" });
     if (!opened.ok) return result;
     const viewer = opened.value;
+    result = "viewer_ended";
     void viewer.ended.then((end) => {
       finish(end === "detached" ? "closed" : result);
     });
@@ -113,15 +115,15 @@ export async function watch(binding: ClientOptions, runId: string, root: string,
             lastHeader = key;
             const { startedAt, asOf } = event.snapshot;
             const clock = startedAt ? { elapsedMs: Math.max(0, Date.parse(asOf) - Date.parse(startedAt)) } : {};
-            if (!view.append(handle, { ...row, ...clock }).ok) return "viewer_unavailable";
+            if (!view.append(handle, { ...row, ...clock }).ok) return "viewer_ended";
             break;
           }
           case "row":
-            if (!view.append(handle, action(event.row)).ok) return "viewer_unavailable";
+            if (!view.append(handle, action(event.row)).ok) return "viewer_ended";
             break;
           case "gap":
             if (!view.append(handle, { status: "gap", counters: { after: event.after, before: event.before } }).ok)
-              return "viewer_unavailable";
+              return "viewer_ended";
             break;
           case "end":
             if (event.reason === "ended") return "closed";

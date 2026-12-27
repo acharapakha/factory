@@ -36,6 +36,7 @@ const MESSAGES = new Map<string, string>([
   ["rate_limited", "The server is limiting requests."],
   ["client_unconfigured", "Set FACTORY_API_URL to the API address."],
   ["operation_unavailable", "This operation is unavailable in the selected project."],
+  ["viewer_ended", "The viewer ended unexpectedly."],
   [
     "viewer_unavailable",
     "Run attach from a factory checkout with tmux installed and an xterm, screen or tmux terminal.",
