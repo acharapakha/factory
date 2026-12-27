@@ -100,4 +100,3 @@ jobs:
         run: |
           sleep 10
           find ~/Library/Logs/DiagnosticReports -name 'FactoryPhone*' -exec head -c 20000 {} +
-        timeout-minutes: 1
