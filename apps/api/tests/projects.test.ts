@@ -180,6 +180,12 @@ const invalid = /model or its effort isn't valid/;
 for (const [name, text, reason] of [
   ["delegation setting", `${review}\n  project.delegation: { enabled: true }`, /Remove project.delegation.*helpers/],
   [
+    "money limit",
+    `${review}\n  spend.hard_cap: { variant: money, limit: { amount: "1", currency: EUR } }`,
+    /line \d+: .*USD.*greater than zero/,
+  ],
+  ["spending warning", `${review}\n  spend.warn_thresholds: [0]`, /line \d+: .*warning.*greater than zero/],
+  [
     "research default",
     review.replace("workType: ticket_with_review", "workType: research"),
     /research.*individual ticket/,

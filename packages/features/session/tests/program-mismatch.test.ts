@@ -36,6 +36,9 @@ for (const [reason, submissionPhase, type, detail] of [
       return true;
     });
     assert.equal(turns, 1);
+    // Even a before-input loss has a journal here. A missing usage report still matters.
+    assert.equal(f.abandonments[0]?.event, "failover_fresh_session");
+    assert.equal(f.abandonments[0]?.notLaunched, undefined);
     assert.equal(f.transitions.at(-1)?.toState, "failed");
     assert.ok(f.releases.length);
     const { events } = await lab.handle(f).fetchHistory();

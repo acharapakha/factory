@@ -278,6 +278,7 @@ export const calledActivities: readonly ActivityName[] = [
   "session.bindRunToken.v1",
   "session.commitTurn.v1",
   "session.fenceAttempt.v1",
+  "session.meterTurn.v1",
   "session.prepareCommit.v1",
   "session.readTurn.v1",
   "session.recordAssembly.v1",

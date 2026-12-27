@@ -33,6 +33,7 @@ import { operatorError } from "./logins.ts";
 import { addPath } from "./project-add.ts";
 import { type Discovery, findProject, findUsage } from "./project-find.ts";
 import {
+  abandonProject,
   type Env,
   openProjectDatabase,
   ownerLogin,
@@ -304,6 +305,8 @@ async function setUp(file: string, env: Env, { namespace, copy, mergeRule, track
 const fileProblems: Record<string, string> = {
   delegation_unavailable:
     "Remove project.delegation. This version cannot finish a writer's turn and run its helpers yet.",
+  expected_positive_usd: "Set the spending limit to an amount in USD greater than zero.",
+  expected_positive_fraction: "Set each spending warning to a number greater than zero.",
   project_secrets:
     "configuration.connectors names a secret-store. The agent's container can't get project secrets yet, so remove it.",
   invalid_profile: "Check the profile name, provider, model, effort and model class.",
@@ -457,6 +460,7 @@ export async function projectCommand(
   if (verb === "find") return findProject(args.slice(1), env, readProjectFile, outside);
   if (verb === "settings") return (file === "add" ? addPath : projectSettings)(args.slice(1), env);
   if ((verb === "inventory" || verb === "idle") && args.length === 1) return projectOperator(verb, env);
+  if (verb === "abandon" && file && args.length === 2) return abandonProject(file, env);
   if (verb === "archive" || verb === "delete")
     throw new SetupProblem("Archiving or deleting a project isn't supported yet.");
   if ((verb !== "setup" && verb !== "check") || !file || args.length !== 2)
