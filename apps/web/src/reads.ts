@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { ApiError, createClient } from "@acharapakha/factory-contracts/sdk";
-import { changeText } from "./change-text.ts";
+import { changeText } from "@acharapakha/factory-contracts/words";
 import { queueRead } from "./queue-read.ts";
 
 type Client = ReturnType<typeof createClient>;
