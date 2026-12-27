@@ -122,6 +122,7 @@ export async function createSessionHost(options: SessionHostOptions) {
     recorded = end.promise;
     /** The program may have got the turn. */
     let started = false;
+    let unsent = false;
     let owned = false;
     let endTrace: ((failed: boolean) => void) | undefined;
     async function sealed() {
@@ -166,7 +167,9 @@ export async function createSessionHost(options: SessionHostOptions) {
       endTrace = p.resources.trace((tracing) =>
         tracing.start({ logicalTurn: { ...logicalTurn }, fence: { ...fence } }, p.receipt.provider, p.content.model),
       );
-      const events = await execute(host, p, request, text, signal, usage, observe);
+      const events = await execute(host, p, request, text, signal, usage, observe, () => {
+        unsent = true;
+      });
       // A call can outlive the program that made it, and what its output shows decides about the turn.
       await p.tools.endCalls();
       interrupted(signal);
@@ -184,7 +187,7 @@ export async function createSessionHost(options: SessionHostOptions) {
     } catch (error) {
       p?.resources.trace(() => endTrace?.(true));
       if (owned && p) await p.tools.endCalls();
-      let loss = lossOf(error, started);
+      let loss = lossOf(error, started && !unsent);
       const stopped = loss.reason === "stopped";
       // Whatever else went wrong would let the run try again. After a stop, only the journal tells this.
       if (owned && p?.exposed.aborted) loss = lossOf(p.exposed.reason, started);

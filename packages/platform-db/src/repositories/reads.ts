@@ -13,7 +13,7 @@ import {
 } from "../statements/assemblies.ts";
 import { agentSeconds, waitingForSlot } from "../statements/capacity.ts";
 import { head, priorActivity } from "../statements/core.ts";
-import { stageFinal } from "../statements/delegations.ts";
+import { helperReports, stageFinal } from "../statements/delegations.ts";
 import { bodiesOfItems, read as effect } from "../statements/effects.ts";
 import { startedItems } from "../statements/intakes.ts";
 import * as items from "../statements/items.ts";
@@ -58,6 +58,8 @@ export function reads(tx: Tx, projectId: string) {
       });
     },
     delegation: (runId: string) => delegation(tx, known(runId)),
+    helperReports: (itemId: string, traversalId: string, parentRunId: string) =>
+      tx.query(helperReports, known(itemId), known(traversalId), known(parentRunId)),
     stageFinal: async (itemId: string, traversalId: string) =>
       (await tx.query(stageFinal, known(itemId), known(traversalId)))[0] ?? null,
     traversalRuns: (itemId: string, traversalId: string) =>

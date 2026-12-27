@@ -158,20 +158,23 @@ export function mirror(cwd: string, length: number) {
 
   // A diff omits empty subtrees. Ask Git for the empty tree ID in this mirror's object format.
   let emptyTree: string | undefined;
-  async function treeNames(id: string) {
+  async function tree(id: string) {
     emptyTree ??= text(await git(["hash-object", "-t", "tree", "--stdin"])).trim();
     // --format quotes unusual names even with -z. Raw entries separate the header and path with a tab.
     const entries = await git(["ls-tree", "-r", "-t", "-z", id]);
     const names: string[] = [];
+    const symlinks = new Set<string>();
     for (let start = 0; start < entries.length; ) {
       const end = entries.indexOf(0, start);
       const tab = entries.indexOf(9, start);
       requireValid(tab > start + length && end > tab + 1 && entries.toString("ascii", tab - length, tab) !== emptyTree);
       // Decode each path separately so retaining one name cannot pin the whole listing.
-      names.push(text(entries.subarray(tab + 1, end)));
+      const path = text(entries.subarray(tab + 1, end));
+      names.push(path);
+      if (entries.toString("ascii", start, start + 7) === "120000 ") symlinks.add(path);
       start = end + 1;
     }
-    return names;
+    return { names, symlinks };
   }
 
   const diff = ["diff", "--no-renames", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none"];
@@ -283,7 +286,7 @@ export function mirror(cwd: string, length: number) {
     fetch,
     commitsBetween,
     isAncestor,
-    treeNames,
+    tree,
     changes,
     patchId,
     ancestry,

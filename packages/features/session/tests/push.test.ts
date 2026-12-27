@@ -469,3 +469,28 @@ test("a submodule declaration alone is untrusted", async (t) => {
   const head = commit({ ".gitmodules": '[submodule "child"]\n path = child\n url = ../child\n' });
   await denied(input(head), "untrusted_fetch");
 });
+
+// Why: a helper symlink whose target traverses an existing symlink in the commit tree (including case-folded aliases)
+// or forms a cycle must be refused by checkPush scope enforcement while plain in-scope links remain allowed.
+test("helper scope refuses links through existing case-folded tree links and cycles", async (t) => {
+  const { commit, input, host, denied, runPath } = fixture(t);
+  mkdirSync(join(runPath, "inside"), { recursive: true });
+  mkdirSync(join(runPath, "outside"), { recursive: true });
+  writeFileSync(join(runPath, "inside", "a.txt"), "ok\n");
+  writeFileSync(join(runPath, "outside", "secret.txt"), "out\n");
+  symlinkSync("../outside", join(runPath, "inside", "Alias"));
+  const startHead = commit({});
+  const scope = { startHead, allowedPaths: ["inside/**"] };
+
+  symlinkSync("alias/secret.txt", join(runPath, "inside", "via-folded"));
+  await denied({ ...input(commit({})), scope }, "out_of_scope");
+
+  git(runPath, "reset", "--hard", startHead);
+  symlinkSync("b", join(runPath, "inside", "a"));
+  symlinkSync("a", join(runPath, "inside", "b"));
+  await denied({ ...input(commit({})), scope }, "out_of_scope");
+
+  git(runPath, "reset", "--hard", startHead);
+  symlinkSync("a.txt", join(runPath, "inside", "plain"));
+  assert.ok((await session.checkPush(host, { ...input(commit({})), scope })).ok);
+});

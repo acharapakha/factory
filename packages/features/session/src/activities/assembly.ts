@@ -120,8 +120,7 @@ function rulesFor(
     "Nobody can answer a question during this run. If the work can't be done, end your turn and say why.",
     ...(delegation?.variant === "helper"
       ? [
-          "You are a helper for one part of this ticket. Only changes inside your declared paths are kept, and you must not amend or rewrite earlier commits.",
-          `Declared paths: ${delegation.allowedPaths.join(", ")}.`,
+          "You are a helper for one part of this ticket. Your declared paths are quoted in the objective and enforced on your commits; changes outside them are refused, and you must not amend or rewrite earlier commits.",
           "If your part only needs reading or investigation, end your turn without committing and write your report as your final message.",
         ]
       : delegation?.variant === "closing"
@@ -337,7 +336,13 @@ async function assemble(host: AssemblyHost, request: AssemblyRequest): Promise<A
       if (part.dependsOn?.some((dep) => parent.ends[dep]?.outcome !== "done"))
         refuse("A dependency of this helper part did not succeed");
       delegatedHead = foldHead(parent.ends.slice(0, partIndex));
-      launchDelegation = { variant: "helper", parentRunId, partIndex, allowedPaths: [...part.paths] };
+      launchDelegation = {
+        variant: "helper",
+        parentRunId,
+        partIndex,
+        allowedPaths: [...part.paths],
+        startHead: delegatedHead.headRevision,
+      };
       assignment = { stageId: allowed.stageId, role: "helper" };
     } else if (requested.variant === "closing") {
       if (parent.decision?.reason !== "accepted") refuse("The parent delegation was not accepted");

@@ -32,6 +32,8 @@ export type Frame =
   | { readonly kind: "unnamed" }
   /** The model could not be reached or gave nothing. The program tries again by itself. */
   | { readonly kind: "retry" }
+  /** The program shortened a long conversation. */
+  | { readonly kind: "shortened" }
   | { readonly kind: "completed"; readonly usage: Usage }
   | ({ readonly kind: "failed"; readonly usage: Usage } & Reason);
 
@@ -79,9 +81,9 @@ function step(step: Fields): readonly Frame[] {
     case "error_message":
       return [{ kind: "retry" }];
     case "user_input":
-    // The program shortened a long conversation.
-    case "checkpoint":
       return [];
+    case "checkpoint":
+      return [{ kind: "shortened" }];
     // So it calls its two readers of what a tool server offers beside tools, and doesn't say more.
     case "unknown":
       return [{ kind: "unnamed" }];

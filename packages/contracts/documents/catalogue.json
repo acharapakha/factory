@@ -2261,7 +2261,7 @@
       "family": "session",
       "name": "LaunchContent",
       "major": 1,
-      "digest": "sha256:408e84eb147a09442c13ae5d04ec96cc42d7ccb4582e8d803b837d63d92ca7f7"
+      "digest": "sha256:155c2b1f29e6b4504041f9cfce5961896f8e99af728804e6fc15bc9a65abbff5"
     },
     "urn:factory:session:MailboxWakeup:1": {
       "family": "session",

@@ -151,8 +151,8 @@ export async function prepare(
         // The bytes stay here. Only the containment reason goes back to the runner.
       },
       contain: sink.contain.bind(sink),
-      // Keep only the checked brief. A raw transcript can contain secrets encoded as JSON escapes.
-      release: research ? async () => {} : sink.release.bind(sink),
+      // Keep only the checked brief or helper report. A raw transcript can contain secrets not caught by exact scan.
+      release: research || content.delegation?.variant === "helper" ? async () => {} : sink.release.bind(sink),
       projectId,
       activeValues: () => values(true),
     };

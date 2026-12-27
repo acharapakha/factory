@@ -74,6 +74,10 @@ properties:
             minItems: 1
             maxItems: 64
             items: { type: string, minLength: 1, maxLength: 1024, pattern: "\\S" }
+          startHead:
+            description: Original delegated head revision before this helper made any commits.
+            type: string
+            pattern: "^([0-9a-f]{40}|[0-9a-f]{64})$"
       - type: object
         additionalProperties: false
         required: [variant, parentRunId]

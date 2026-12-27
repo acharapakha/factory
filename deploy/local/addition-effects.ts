@@ -30,6 +30,7 @@ import type { Program, Projects } from "./supervisor.ts";
 /** More of them meet the limits of one machine and one account before anything stops them. */
 const MAX_PROJECTS = 3;
 const MAX_FILE = 64 * 1024;
+const ABANDON = "node deploy/local/factory.ts project abandon";
 
 type Draft = { readonly file: string; readonly name: string };
 type Work = Parameters<AdditionEffects["setup"]>[0];
@@ -69,7 +70,8 @@ function digestAt(file: string) {
     }
   } catch (error) {
     if (error instanceof Error && "code" in error) {
-      if (error.code === "ENOENT") return undefined;
+      // Without the folder there is no such file either. The check of the project files says what is wrong with it.
+      if (error.code === "ENOENT" || error.code === "ENOTDIR") return undefined;
       // Also a link, a folder or a file that can't be opened. One that doesn't open must not hold up the queue.
       if (["ELOOP", "EISDIR", "EACCES", "EPERM", "ENXIO"].includes(String(error.code))) return "other";
     }
@@ -175,7 +177,9 @@ export function additionEffects({
       for (const [id, { claims, unused, lifecycle }] of await stored(signal)) {
         if (id === projectId || unused || !validateProjectId(id)) continue;
         if (!claims?.repositories || !claims.teams) {
-          say(`Cannot tell what project ${id} works on, so no project is added.`);
+          const unfinished = lifecycle === "provisioning";
+          const wayOut = unfinished ? ` If nobody will finish its setup, run: ${ABANDON} ${id}` : "";
+          say(`Cannot tell what project ${id} (${lifecycle}) works on, so no project is added.${wayOut}`);
           return checking("setup_failed");
         }
         const { repositories, teams } = project.claims;

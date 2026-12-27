@@ -140,7 +140,7 @@ export async function readSealed(files: JournalFiles, logicalTurn: LogicalTurn, 
   };
 }
 
-export async function readReport(files: JournalFiles, { reportDigest }: Sealed) {
+export async function readReport(files: JournalFiles, { reportDigest, summaryDigest }: Sealed) {
   if (!reportDigest) return undefined;
   const bytes = await awaited("result_not_found", () => files.readResult(reportDigest));
   if (digestBytes(bytes) !== reportDigest) refuse("IDEMPOTENCY_CONFLICT", "The report differs from the sealed one");
@@ -150,7 +150,8 @@ export async function readReport(files: JournalFiles, { reportDigest }: Sealed) 
   } catch {
     refuse("IDEMPOTENCY_CONFLICT", "The report is not valid UTF-8");
   }
-  if (!decoded.isWellFormed() || decoded.includes("\0")) refuse("IDEMPOTENCY_CONFLICT", "The report is invalid");
+  if (!decoded.isWellFormed() || decoded.includes("\0") || (!summaryDigest && !decoded.trim()))
+    refuse("IDEMPOTENCY_CONFLICT", "The report is invalid");
   return { digest: reportDigest, size: bytes.byteLength };
 }
 

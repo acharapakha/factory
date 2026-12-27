@@ -1561,13 +1561,18 @@ for (const role of ["review", "research"] as const)
     assert.ok(result.resultRef);
   });
 
-// Why: messaging must read the published delegation and helper reports from PostgreSQL and the file store,
-// quoting them as untrusted data and propagating their provenance labels.
-test("delegation objectives for helper, closing and refused runs carry quoted data and untrusted labels", async (t) => {
+// Why: messaging must read published delegations and helper reports through each helper's producing checkpoint and
+// registered artifact, keep distinct labels for identical report text, and refuse missing provenance clearly.
+test("delegation objectives for helper, closing and refused runs carry quoted data and artifact labels", async (t) => {
   const s = await setup(t);
   const { context, projectId, store, asOwner } = s;
-  const plan = { parts: [{ objective: "Check parser", paths: ["packages/a/**"] }] };
-  const publishPlan = async (name: string, label: string, jId: string) => {
+  const plan = {
+    parts: [
+      { objective: "Check parser", paths: ["packages/a/**"] },
+      { objective: "Check lexer", paths: ["packages/b/**"] },
+    ],
+  };
+  const publishPlan = async (name: string, label: string, jId: string, planInput = plan) => {
     const run = await startRun(s, name, { item: "split", assignment: name, traversal: "pass1", writing: baseRevision });
     if (name === "planner") {
       await s.save("ticket_objective", run, "Split this ticket", untrusted("tracker"));
@@ -1581,7 +1586,7 @@ test("delegation objectives for helper, closing and refused runs carry quoted da
     const staged = await stageDelegation(
       context,
       { logicalTurn: run.logicalTurn, fence: run.fence },
-      { plan, admissionRef: "admitted" },
+      { plan: planInput, admissionRef: "admitted" },
       testChannelRules,
     );
     await commitTurn(
@@ -1639,32 +1644,105 @@ test("delegation objectives for helper, closing and refused runs carry quoted da
     return r;
   };
 
-  const helper = await startDelegated("helper", {
-    variant: "helper",
-    parentRunId: writer.runId,
-    partIndex: 0,
-    allowedPaths: ["packages/a/**"],
-  });
-  const helperObj = (await present(s, helper)).content.objective;
-  assert.deepEqual(JSON.parse(helperObj.split("\n").at(-1) ?? ""), {
+  const commitHelper = async (
+    name: string,
+    parentRunId: RunId,
+    partIndex: number,
+    paths: string[],
+    reportText: string,
+    labels: Labels,
+    jId: string,
+  ) => {
+    const helper = await startDelegated(name, {
+      variant: "helper",
+      parentRunId,
+      partIndex,
+      allowedPaths: paths,
+    });
+    const shown = await present(s, helper);
+    const bytes = Buffer.from(reportText, "utf8");
+    const reportDigest = digestBytes(bytes);
+    await store.put(projectId, bytes, reportDigest);
+    await commitTurn(
+      context,
+      aTurnCommit({
+        logicalTurn: helper.logicalTurn,
+        fence: helper.fence,
+        batchId: shown.execution.batchId,
+        checkpointId: `cp-${name}`,
+        journalRef: jId,
+        stagedRequestIds: [],
+      }),
+      {
+        labels,
+        resultRef: jId,
+        report: { digest: reportDigest, size: bytes.byteLength },
+        completion: {
+          logicalTurn: helper.logicalTurn,
+          fence: helper.fence,
+          variant: "completed",
+          journalRef: jId,
+          journalDigest: digest(`cp-${name}`),
+          usageRef: "usage",
+          consumedDeliveryIds: [],
+          stagedRequests: [],
+          turnOutcome: "result",
+          failureObservations: [],
+          stopReason: "end",
+        },
+      },
+      testChannelRules,
+    );
+    await asOwner(
+      `update public.run_fences set run_state='{"tag":"completed"}'::jsonb || jsonb_build_object('runId',run_id),terminal=true where run_id=$1`,
+      [helper.runId],
+    );
+    return { helper, shown, reportDigest };
+  };
+
+  const sharedReport = "Looks clean";
+  const h0 = await commitHelper(
+    "helper-0",
+    writer.runId,
+    0,
+    ["packages/a/**"],
+    sharedReport,
+    untrusted("helper-0-label"),
+    `journal-${"3".repeat(64)}`,
+  );
+  assert.deepEqual(JSON.parse(h0.shown.content.objective.split("\n").at(-1) ?? ""), {
     partIndex: 0,
     objective: "Check parser",
     paths: ["packages/a/**"],
   });
-  assert.ok((await s.received(helper.runId)).includes("writer-plan"));
+  assert.ok((await s.received(h0.helper.runId)).includes("writer-plan"));
 
-  const reportText = "Parser looks clean";
-  const reportDigest = digestBytes(Buffer.from(reportText));
-  await store.put(projectId, Buffer.from(reportText), reportDigest);
-  await recordDelegationEnd(context, published, 0, { outcome: "done", reportRef: reportDigest });
+  const h1 = await commitHelper(
+    "helper-1",
+    writer.runId,
+    1,
+    ["packages/b/**"],
+    sharedReport,
+    untrusted("helper-1-label"),
+    `journal-${"4".repeat(64)}`,
+  );
+  assert.equal(h0.reportDigest, h1.reportDigest);
+
+  await recordDelegationEnd(context, published, 0, { outcome: "done", reportRef: h0.reportDigest });
+  await recordDelegationEnd(context, published, 1, { outcome: "done", reportRef: h1.reportDigest });
   const closing = await startDelegated("closing", { variant: "closing", parentRunId: writer.runId });
   const closingObj = (await present(s, closing)).content.objective;
   assert.deepEqual(JSON.parse(closingObj.split("\n").at(-1) ?? ""), {
     headRevision: baseRevision,
-    parts: [{ partIndex: 0, objective: "Check parser", paths: ["packages/a/**"], outcome: "done", report: reportText }],
+    parts: [
+      { partIndex: 0, objective: "Check parser", paths: ["packages/a/**"], outcome: "done", report: sharedReport },
+      { partIndex: 1, objective: "Check lexer", paths: ["packages/b/**"], outcome: "done", report: sharedReport },
+    ],
   });
   const closingSources = await s.received(closing.runId);
-  assert.ok(closingSources.includes("writer-plan") && closingSources.includes(reportDigest));
+  assert.ok(closingSources.includes("writer-plan"));
+  assert.ok(closingSources.includes("helper-0-label") && closingSources.includes("cp-helper-0"));
+  assert.ok(closingSources.includes("helper-1-label") && closingSources.includes("cp-helper-1"));
 
   const { run: refused, saved: pubRefused } = await publishPlan("refused", "refused-plan", `journal-${"2".repeat(64)}`);
   const refusalDecision = { reason: "helper_limit", limit: 4 } as const;
@@ -1673,4 +1751,198 @@ test("delegation objectives for helper, closing and refused runs carry quoted da
   const aloneObj = (await present(s, alone)).content.objective;
   assert.match(aloneObj, /delegation request was refused/);
   assert.deepEqual(JSON.parse(aloneObj.split("\n").at(-1) ?? ""), { refusal: refusalDecision, plan });
+});
+
+// Why: a closing run must never adopt a report by digest alone, lose sensitivity labels, or retry forever on missing provenance.
+test("closing run refuses missing helper report checkpoint, missing artifact, and sensitive helper report", async (t) => {
+  const s = await setup(t);
+  const { context, projectId, store, asOwner } = s;
+  const plan = { parts: [{ objective: "Check parser", paths: ["packages/a/**"] }] };
+
+  const setupDelegation = async (name: string, jId: string) => {
+    const run = await startRun(s, name, { item: name, assignment: name, traversal: "pass1", writing: baseRevision });
+    await s.save("ticket_objective", run, `Split ticket ${name}`, untrusted("tracker"));
+    await asOwner("update public.items_projection set route=$2 where project_id=$1 and item_id=$3", [
+      projectId,
+      JSON.stringify([{ stageId: "implement", traversalId: "traversal-pass1" }]),
+      run.itemId,
+    ]);
+    const exec = (await present(s, run)).execution;
+    const staged = await stageDelegation(
+      context,
+      { logicalTurn: run.logicalTurn, fence: run.fence },
+      { plan, admissionRef: "admitted" },
+      testChannelRules,
+    );
+    await commitTurn(
+      context,
+      aTurnCommit({
+        logicalTurn: run.logicalTurn,
+        fence: run.fence,
+        batchId: exec.batchId,
+        checkpointId: `cp-${name}`,
+        journalRef: jId,
+        stagedRequestIds: [staged.requestIdentity],
+      }),
+      {
+        labels: untrusted(`plan-${name}`),
+        resultRef: jId,
+        completion: {
+          logicalTurn: run.logicalTurn,
+          fence: run.fence,
+          variant: "completed",
+          journalRef: jId,
+          journalDigest: digest(`cp-${name}`),
+          usageRef: "usage",
+          consumedDeliveryIds: [],
+          stagedRequests: [staged.requestIdentity],
+          turnOutcome: "result",
+          failureObservations: [],
+          stopReason: "end",
+        },
+      },
+      testChannelRules,
+    );
+    await asOwner(
+      `update public.run_fences set run_state='{"tag":"completed"}'::jsonb || jsonb_build_object('runId',run_id),terminal=true where run_id=$1`,
+      [run.runId],
+    );
+    const saved = await readTogether(context, (r) => r.delegation(run.runId));
+    assert.ok(saved);
+    await recordDelegationDecision(context, saved, {
+      reason: "accepted",
+      provider: "claude",
+      reviewer: null,
+      timeLimitMs: 60_000,
+    });
+    return { run, saved };
+  };
+
+  const startDelegated = async (item: string, name: string, delegation: object) => {
+    const r = await startRun(s, name, { item, assignment: name, traversal: "pass1", writing: baseRevision });
+    await asOwner("update public.session_assemblies set launch_content=$2 where run_id=$1", [
+      r.runId,
+      JSON.stringify({ ...r.content, delegation }),
+    ]);
+    return r;
+  };
+
+  // 1. Raw bytes in the file store with no producing helper checkpoint -> non-retryable refusal naming part 0.
+  const { run: p1, saved: d1 } = await setupDelegation("no-cp", `journal-${"5".repeat(64)}`);
+  const strayBytes = Buffer.from("Unverified private text");
+  const strayDigest = digestBytes(strayBytes);
+  await store.put(projectId, strayBytes, strayDigest);
+  await recordDelegationEnd(context, d1, 0, { outcome: "done", reportRef: strayDigest });
+  const closing1 = await startDelegated("no-cp", "closing-no-cp", { variant: "closing", parentRunId: p1.runId });
+  await assert.rejects(
+    s.activities["messaging.bindBatch.v1"]({ logicalTurn: closing1.logicalTurn, fence: closing1.fence }),
+    (error: { nonRetryable?: boolean; type?: string; message?: string }) =>
+      error.nonRetryable === true && error.type === "invalid_request" && /part 0/.test(error.message ?? ""),
+  );
+
+  // 2. Helper checkpoint exists with reportDigest, but no registered helper_report artifact -> refusal naming part 0.
+  const { run: p2, saved: d2 } = await setupDelegation("no-art", `journal-${"6".repeat(64)}`);
+  const helper2 = await startDelegated("no-art", "helper-no-art", {
+    variant: "helper",
+    parentRunId: p2.runId,
+    partIndex: 0,
+    allowedPaths: ["packages/a/**"],
+  });
+  const h2Shown = await present(s, helper2);
+  await store.put(projectId, strayBytes, strayDigest);
+  await commitTurn(
+    context,
+    aTurnCommit({
+      logicalTurn: helper2.logicalTurn,
+      fence: helper2.fence,
+      batchId: h2Shown.execution.batchId,
+      checkpointId: "cp-helper-no-art",
+      journalRef: `journal-${"7".repeat(64)}`,
+      stagedRequestIds: [],
+    }),
+    {
+      labels: untrusted("h2"),
+      resultRef: `journal-${"7".repeat(64)}`,
+      report: { digest: strayDigest, size: strayBytes.byteLength },
+      completion: {
+        logicalTurn: helper2.logicalTurn,
+        fence: helper2.fence,
+        variant: "completed",
+        journalRef: `journal-${"7".repeat(64)}`,
+        journalDigest: digest("cp-helper-no-art"),
+        usageRef: "usage",
+        consumedDeliveryIds: [],
+        stagedRequests: [],
+        turnOutcome: "result",
+        failureObservations: [],
+        stopReason: "end",
+      },
+    },
+    testChannelRules,
+  );
+  await asOwner(
+    `update public.run_fences set run_state='{"tag":"completed"}'::jsonb || jsonb_build_object('runId',run_id),terminal=true where run_id=$1`,
+    [helper2.runId],
+  );
+  await asOwner("delete from public.artifacts where project_id=$1 and id=$2", [projectId, "cp-helper-no-art"]);
+  await recordDelegationEnd(context, d2, 0, { outcome: "done", reportRef: strayDigest });
+  const closing2 = await startDelegated("no-art", "closing-no-art", { variant: "closing", parentRunId: p2.runId });
+  await assert.rejects(
+    s.activities["messaging.bindBatch.v1"]({ logicalTurn: closing2.logicalTurn, fence: closing2.fence }),
+    (error: { nonRetryable?: boolean; type?: string; message?: string }) =>
+      error.nonRetryable === true && error.type === "invalid_request" && /part 0/.test(error.message ?? ""),
+  );
+
+  // 3. Registered helper_report artifact carrying sensitive: true -> closing run inherits the label and refuses it.
+  const { run: p3, saved: d3 } = await setupDelegation("sens", `journal-${"8".repeat(64)}`);
+  const helper3 = await startDelegated("sens", "helper-sens", {
+    variant: "helper",
+    parentRunId: p3.runId,
+    partIndex: 0,
+    allowedPaths: ["packages/a/**"],
+  });
+  const h3Shown = await present(s, helper3);
+  await commitTurn(
+    context,
+    aTurnCommit({
+      logicalTurn: helper3.logicalTurn,
+      fence: helper3.fence,
+      batchId: h3Shown.execution.batchId,
+      checkpointId: "cp-helper-sens",
+      journalRef: `journal-${"9".repeat(64)}`,
+      stagedRequestIds: [],
+    }),
+    {
+      labels: { untrusted: true, sensitive: true, uSources: ["h3"], sSources: ["private-check"] },
+      resultRef: `journal-${"9".repeat(64)}`,
+      report: { digest: strayDigest, size: strayBytes.byteLength },
+      completion: {
+        logicalTurn: helper3.logicalTurn,
+        fence: helper3.fence,
+        variant: "completed",
+        journalRef: `journal-${"9".repeat(64)}`,
+        journalDigest: digest("cp-helper-sens"),
+        usageRef: "usage",
+        consumedDeliveryIds: [],
+        stagedRequests: [],
+        turnOutcome: "result",
+        failureObservations: [],
+        stopReason: "end",
+      },
+    },
+    testChannelRules,
+  );
+  await asOwner(
+    `update public.run_fences set run_state='{"tag":"completed"}'::jsonb || jsonb_build_object('runId',run_id),terminal=true where run_id=$1`,
+    [helper3.runId],
+  );
+  await recordDelegationEnd(context, d3, 0, { outcome: "done", reportRef: strayDigest });
+  const closing3 = await startDelegated("sens", "closing-sens", { variant: "closing", parentRunId: p3.runId });
+  await assert.rejects(
+    s.activities["messaging.bindBatch.v1"]({ logicalTurn: closing3.logicalTurn, fence: closing3.fence }),
+    (error: { nonRetryable?: boolean; type?: string; message?: string }) =>
+      error.nonRetryable === true &&
+      error.type === "invalid_request" &&
+      /Unsafe turn content/.test(error.message ?? ""),
+  );
 });

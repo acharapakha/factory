@@ -131,9 +131,12 @@ async function keepResearch(host: SessionHostOptions, { content, receipt, output
 const MAX_HELPER_REPORT_BYTES = 16_384;
 const TRUNCATED_SUFFIX = "\n[truncated]";
 
-function boundHelperReport(raw: string): string {
+function boundHelperReport(raw: string, requireText: boolean): string {
   const trimmed = raw.trim();
-  requireHost(trimmed.isWellFormed() && !trimmed.includes("\0"), "invalid_report");
+  requireHost(
+    trimmed.isWellFormed() && !trimmed.includes("\0") && (!requireText || trimmed.length > 0),
+    "invalid_report",
+  );
   if (Buffer.byteLength(trimmed, "utf8") <= MAX_HELPER_REPORT_BYTES) return trimmed;
   const budget = MAX_HELPER_REPORT_BYTES - Buffer.byteLength(TRUNCATED_SUFFIX, "utf8");
   let used = 0;
@@ -147,11 +150,10 @@ function boundHelperReport(raw: string): string {
   return `${trimmed.slice(0, end)}${TRUNCATED_SUFFIX}`;
 }
 
-async function keepHelperReport(host: SessionHostOptions, { output }: Prepared, lastMessage: string) {
-  const report = boundHelperReport(lastMessage);
+async function scanHelperReport({ output }: Prepared, lastMessage: string, requireText: boolean) {
+  const report = boundHelperReport(lastMessage, requireText);
   await scanned(output, { report }, "report_withheld", true);
-  await host.keepArtifact(Buffer.from(report, "utf8"));
-  return hash(report);
+  return report;
 }
 
 async function keepAnswer(host: SessionHostOptions, { content, output }: Prepared, lastMessage: string) {
@@ -235,12 +237,16 @@ export async function finish(
   let answerDigest: Digest | undefined;
   let resultDigest: Digest | undefined;
   let reportDigest: Digest | undefined;
+  let helperReport: string | undefined;
   let helperStartHead: string | undefined;
   if (content.workspace) {
     const { baseRevision: base, start, continueFrom } = content.workspace;
     const revision = await head(box, base);
     if (isHelper) {
-      helperStartHead = (continueFrom ?? start)?.headRevision ?? base;
+      helperStartHead =
+        content.delegation?.variant === "helper"
+          ? (content.delegation.startHead ?? (continueFrom ?? start)?.headRevision ?? base)
+          : undefined;
       if (revision !== helperStartHead) {
         requireHost(resources.plan.workspace === "isolated_clone", "validator_changed");
         wipCommit = revision;
@@ -261,6 +267,7 @@ export async function finish(
     if (content.research) resultDigest = await keepResearch(host, p, lastMessage);
     const stopped = take(await host.containers.stop(box.containerId, box.scope, { timeoutMs: 0 }), "stop_failed");
     requireHost(stopped.exitCode !== null, "stop_unconfirmed");
+    if (isHelper) helperReport = await scanHelperReport(p, lastMessage, !wipCommit);
     if (wipCommit)
       summaryDigest = await freeze(
         host,
@@ -272,7 +279,6 @@ export async function finish(
           ? { startHead: helperStartHead, allowedPaths: content.delegation.allowedPaths }
           : undefined,
       );
-    if (isHelper) reportDigest = await keepHelperReport(host, p, lastMessage);
     if (content.review) answerDigest = await keepAnswer(host, p, lastMessage);
   }
   const common = { logicalTurn, fence, ...(wipCommit && { wipCommit }), ...(quota && { quotaObservation: quota }) };
@@ -300,5 +306,9 @@ export async function finish(
     };
   }
   await scanned(output, result, "result_withheld");
+  if (helperReport !== undefined) {
+    await host.keepArtifact(Buffer.from(helperReport, "utf8"));
+    reportDigest = hash(helperReport);
+  }
   return { result, sealed: { summaryDigest, answerDigest, resultDigest, reportDigest }, final };
 }

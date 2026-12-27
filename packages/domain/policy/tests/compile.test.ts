@@ -193,3 +193,15 @@ test("a control character in a path does not hide it from a ** rule", () => {
   for (const path of ["a\nb/CHARTER.md", ".github/ci\n.yml", "x/a\rb/policy/y", ".github/a\u2028b", ".github/a\u2029b"])
     assert.equal(matchProtected([path], DEFAULT_RULES).length, 1, JSON.stringify(path));
 });
+
+// Why: the worker sends no heartbeat while it matches, and its other work is given up after 30 seconds without one.
+test("many rules on a large change take little time", () => {
+  const folder = "packages/features/source/activities/host/workspace-tools/generated";
+  const paths = Array.from({ length: 5000 }, (_, i) => `${folder}/group-${i % 100}/deeper/folder/name-${i}.test.ts`);
+  const rules = Array.from({ length: 1000 }, (_, i) => `**/source/**/zone-${i}/**`);
+  const hit = { path: "source/zone-7/a.ts", rule: "**/source/**/zone-7/**" };
+  const before = process.cpuUsage();
+  assert.deepEqual(matchProtected([...paths, hit.path], rules), [hit]);
+  const seconds = process.cpuUsage(before).user / 1e6;
+  assert.ok(seconds < 3, `${seconds} s`);
+});
