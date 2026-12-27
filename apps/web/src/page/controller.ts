@@ -139,8 +139,8 @@ export function createBoardController(source: FactorySource, clock: Clock = real
     queue: queueState,
   };
 
-  // Keep the refused question across navigation. Only its own answer can reopen the board.
-  let refused: ReadQuery | undefined;
+  // A refused item may no longer exist. Check the project even after navigating away.
+  let refused: "board" | "queue" | undefined;
 
   function notify() {
     snapshot = {
@@ -189,7 +189,7 @@ export function createBoardController(source: FactorySource, clock: Clock = real
       else if (answer.problem === "signed_out") reset("signed_out");
       else if (answer.problem === "login_refused" || refused) {
         clearBoardPoll();
-        refused = query.kind === "queue" ? { kind: "queue", askNow: false } : query;
+        refused = query.kind === "queue" ? "queue" : "board";
         connection = { state: "failed", problem: "login_refused" };
         syncEffects();
         boardTimer = clock.setTimeout(pollBoard, BOARD_EVERY_MS);
@@ -385,11 +385,11 @@ export function createBoardController(source: FactorySource, clock: Clock = real
     if (cancelBoard) return;
     if (boardTimer !== undefined) clock.clearTimeout(boardTimer);
     boardTimer = undefined;
-    if (refused && refused.kind !== "board") {
+    if (refused === "queue") {
       // Check access even if the owner has since opened another page. Read that page afresh afterwards.
-      cancelBoard = read(refused, () => {
+      cancelBoard = read({ kind: "queue", askNow: false }, () => {
         cancelBoard = undefined;
-        refused = { kind: "board" };
+        refused = "board";
         pollBoard();
       });
       return;
@@ -435,7 +435,7 @@ export function createBoardController(source: FactorySource, clock: Clock = real
     if (!started) return;
     if (hint === "signed_out") return reset("signed_out");
     if (!visible) return;
-    if ((hint !== "queue" || refused?.kind === "queue") && connection.state !== "signed_out") {
+    if ((hint !== "queue" || refused === "queue") && connection.state !== "signed_out") {
       if (cancelBoard) boardPending = true;
       else pollBoard();
     }

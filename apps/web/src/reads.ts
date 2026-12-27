@@ -151,11 +151,17 @@ export function boardReads(
   const deadline = () => AbortSignal.any([active.signal, AbortSignal.timeout(WITHIN_MS)]);
   /** The mark of an approval belongs to its exact content, so an answer stays true. */
   let marks = new Map<string, Critical>();
-  let retry: ((signal: AbortSignal) => Promise<unknown>) | undefined;
+  type Check = (signal: AbortSignal) => Promise<unknown>;
+  const checkProject = (signal: AbortSignal) => client.listWork({ limit: 1 }, { signal });
+  let retry: Check | undefined;
   let last: { readonly answer: Promise<Board>; readonly at: number; over: boolean } | undefined;
 
-  // All tabs use one factory login. Even a reload must first prove access to the exact read that failed.
-  async function read<T>(signal: AbortSignal, send: (signal: AbortSignal) => Promise<T>, check = send): Promise<T> {
+  // All tabs use one factory login. Even a reload must first prove access to the project.
+  async function read<T>(
+    signal: AbortSignal,
+    send: (signal: AbortSignal) => Promise<T>,
+    check: Check | "item" = send,
+  ): Promise<T> {
     if (retry) {
       try {
         await retry(signal);
@@ -171,8 +177,13 @@ export function boardReads(
       signal.throwIfAborted();
       if (!(error instanceof ApiError && ["unauthenticated", "access_denied"].includes(error.problem.code)))
         throw error;
+      // Missing items and owner-only details give the same refusal as a missing project.
+      if (check === "item" && error.problem.code === "access_denied") {
+        await read(signal, checkProject);
+        throw error;
+      }
       tell(error);
-      retry = check;
+      retry = check === "item" ? checkProject : check;
       last = undefined;
       marks.clear();
       const failure = new ReadFailed("login_refused");
@@ -187,7 +198,9 @@ export function boardReads(
     const known = marks.get(`${scope.approvalId} ${scope.scopeDigest}`);
     if (known) return known;
     const { approvalId } = scope;
-    const answer = await read(signal, (signal) => client.getApprovalMark(approvalId, { signal })).catch(optional);
+    const answer = await read(signal, (signal) => client.getApprovalMark(approvalId, { signal }), "item").catch(
+      optional,
+    );
     const hits = answer?.scopeDigest === scope.scopeDigest ? answer.mark?.hits : undefined;
     if (answer?.state === "critical" && hits?.length) return { state: "critical", hits };
     const named = bundle.items.filter(({ ref }) => ref.kind === "critical_mark");
@@ -261,7 +274,9 @@ export function boardReads(
     if (!diff || others.length > 0 || !commit || further.length > 0) return { state: "none" };
     const { approvalId } = scope;
     const { id } = diff.ref;
-    const sent = await read(signal, (signal) => client.getEntryEvidence(approvalId, id, { signal })).catch(optional);
+    const sent = await read(signal, (signal) => client.getEntryEvidence(approvalId, id, { signal }), "item").catch(
+      optional,
+    );
     if (!sent) return { state: "unreadable" };
     const bytes = Buffer.from(sent.bytes, "base64");
     return digestOf(bytes) === diff.digest && bytes.length === sent.byteCount
@@ -272,7 +287,7 @@ export function boardReads(
   async function approval(id: string): Promise<ApprovalDetail> {
     const signal = deadline();
     try {
-      const view = await read(signal, (signal) => client.getApproval(id, { signal }));
+      const view = await read(signal, (signal) => client.getApproval(id, { signal }), "item");
       const [critical, change] = await Promise.all([criticalOf(view, signal), changeOf(view, signal)]);
       const { scope, bundle } = view;
       return {
@@ -302,7 +317,11 @@ export function boardReads(
 
   async function usage(itemId: string): Promise<ItemUsage> {
     try {
-      const { quantitiesByUnit } = await read(deadline(), (signal) => client.getSpend(itemId, "own", { signal }));
+      const { quantitiesByUnit } = await read(
+        deadline(),
+        (signal) => client.getSpend(itemId, "own", { signal }),
+        "item",
+      );
       return { quantitiesByUnit: quantitiesByUnit.map(({ unit, quantity }) => ({ unit, quantity })) };
     } catch (error) {
       return failed(error);

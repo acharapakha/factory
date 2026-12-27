@@ -111,8 +111,14 @@ interface EndedProps {
   readonly now: number;
 }
 function Ended({ cards, failedToday, among, now }: EndedProps) {
-  if (cards.length === 0) return null;
   const said = today(cards, now, failedToday);
+  const summary = said !== undefined && (
+    <span>
+      {said}
+      {among !== undefined && ` (of the ${among} started last)`}
+    </span>
+  );
+  if (cards.length === 0) return failedToday ? <p>{summary}</p> : null;
   return (
     <details>
       <summary>
@@ -121,12 +127,7 @@ function Ended({ cards, failedToday, among, now }: EndedProps) {
           const count = cards.filter((card) => card.state === state).length;
           return count > 0 && <StateWord key={state} state={state} count={count} />;
         })}
-        {said !== undefined && (
-          <span>
-            {said}
-            {among !== undefined && ` (of the ${among} started last)`}
-          </span>
-        )}
+        {summary}
       </summary>
       <ul className="cards">
         {cards.map((card) => (
