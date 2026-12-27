@@ -1092,17 +1092,55 @@ test("setup keeps both Codex profiles when an update drops one model", async () 
   assert.deepEqual(await rows(projectId), before);
 });
 
-// The owner needs to know which profile to repair, even when no role uses it.
-test("setup explains how to repair a missing program or a changed provider", async () => {
-  const { file, write, run, refused } = project("repair");
+// A ticket can start on the remaining profiles and must still be reachable on the next start.
+test("setup leaves out an unreadable unused profile and remembers its provider", async (t) => {
+  const { projectId, file, write, run, refused } = project("repair");
   appendFileSync(file, "profiles:\n  extra: { provider: codex, model: test, effort: high, modelClass: coding }\n");
   const env = installCodex("1.2.3", ["test"]);
   await run({ env });
-  const missing = await refused({ env: { FACTORY_CODEX_PROGRAM: join(root, "missing") } });
-  assert.match(missing, /profile extra.*codex --version.*remove.*unused.*stays active/i);
+  const absent = { env: { FACTORY_CODEX_PROGRAM: join(root, "missing") } };
+  const missing = await run(absent);
+  assert.equal(missing.match(/profile extra/gi)?.length, 1);
+  assert.match(missing, /skipped profile extra.*codex --version.*model.*effort/i);
+  const { db, scope } = await open("worker", projectId);
+  t.after(() => db.close());
+  assert.ok(scope.ok);
+  assert.deepEqual(
+    (await readRuntimeRelease(scope.value))?.manifest.profiles.map((p) => p.profileId),
+    ["main"],
+  );
+  await within(
+    projectId,
+    `insert into public.items_projection values ('${projectId}','item','ticket_without_validation','running',0,'{"variant":"stable"}','manifest','[]',1,'origin')`,
+  );
+  const before = await rows(projectId);
+  assert.doesNotMatch(await run(absent), /machine has changed/);
+  assert.doesNotMatch(await run({ env }), /machine has changed/);
+  assert.deepEqual(await rows(projectId), before);
+  await within(projectId, "update public.items_projection set status='closed' where item_id='item'");
   write();
   appendFileSync(file, "profiles:\n  extra: { provider: claude, model: test, effort: high, modelClass: coding }\n");
   assert.match(await refused(), /capacity.*profile name keeps its provider.*new name/i);
+});
+
+// A successful primary read must not hide a failure to pin the validator.
+test("setup refuses an unreadable profile used by the review role", async () => {
+  const { write, refused } = project("validator");
+  write(
+    '"project.bindings.{role}": { lead: { chain: [main] }, validator: { chain: [main-review] } }',
+    "ticket_with_review",
+  );
+  const once = join(root, "once");
+  writeFileSync(
+    once,
+    `#!/bin/sh
+test ! -f "$0.seen" || exit 1
+touch "$0.seen"
+echo '2.0.0 (Claude Code)'
+`,
+    { mode: 0o755 },
+  );
+  assert.match(await refused({ env: { FACTORY_CLAUDE_PROGRAM: once } }), /runtime_release.*profile main-review/);
 });
 
 // Two successful reads of different versions cannot describe one installation.

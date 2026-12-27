@@ -195,6 +195,7 @@ test("the runner refuses malformed extra profiles and requires the configured pr
     '{"second":null}',
     JSON.stringify({ profile }),
     JSON.stringify({ second: { ...profile, provider: "agy" } }),
+    JSON.stringify({ second: { ...profile, model: "a b" } }),
     JSON.stringify({ second: { ...profile, token: "canary" } }),
   ]) {
     assert.equal(start({ ...env, FACTORY_PROFILES: value }), "Runner stopped: Invalid FACTORY_PROFILES\n");

@@ -86,6 +86,10 @@ test("setup refuses an effort that Claude doesn't have before it reads or change
   assert.match(command(["setup", file], settings), /Only Claude and Codex/);
   writeFileSync(file, second);
   assert.match(command(["setup", file], settings), /Set FACTORY_CODEX_PROGRAM for profile second/);
+  assert.equal(
+    command(["setup", file], { ...settings, FACTORY_CODEX_PROGRAM: "codex" }),
+    "FACTORY_CODEX_PROGRAM must be an absolute path",
+  );
 });
 
 // Why: a wrong ID was found only at the first ticket, or after minutes of starting, and the file couldn't be repaired.

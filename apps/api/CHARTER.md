@@ -153,7 +153,7 @@ node apps/api/src/main.ts project setup project.yaml
 | `FACTORY_WORKFLOW_BUILD`                  | The same as the worker's. The release names this build.                                                            |
 | `FACTORY_ACCOUNT_FILE`                    | One Claude address or one `provider: address` line per provider. Setup refuses a match in files or history.        |
 | `FACTORY_CLAUDE_PROGRAM`                  | The installed Claude program. Setup asks for its version only.                                                     |
-| `FACTORY_CODEX_PROGRAM`                   | Required for a Codex profile. Setup asks for the version and bundled model list.                                   |
+| `FACTORY_CODEX_PROGRAM`                   | Absolute path required for a Codex profile. Setup asks for the version and bundled model list.                     |
 | `FACTORY_SANDBOX_IMAGE`                   | `<name>@sha256:<digest>`.                                                                                          |
 | `FACTORY_LINEAR_PLUGIN`                   | The folder of the Claude plugin with Linear. Needed when the file names a `work-source` connector.                 |
 
@@ -163,7 +163,7 @@ A `work-source` connector has the `connectorInstanceId` `linear:agent:<organizat
 
 `project check <file>` says whether the file is well formed and names a work type that can run. It needs no login, no database and no network. It checks the model and effort syntax of every profile with its connector. An optional `profiles` map adds named Claude or Codex profiles with `provider`, `model`, `effort` and `modelClass`. A choice in `settings` under `project.bindings.{role}` needs a one-profile `chain` for each active role. The check can validate choices that the runner cannot serve yet.
 
-Setup pins all configured profiles and requires an account address for each provider. Until the runner can switch profiles, setup refuses role choices other than the primary Claude profile for lead and its generated review profile for validator. Omit the bindings to use those defaults.
+Setup requires an account address for each provider. When no ticket is open, setup skips an unreadable profile only if no role uses it. The warning names the profile and how to check the program. Until the runner can switch profiles, setup refuses role choices other than the primary Claude profile for lead and its generated review profile for validator. Omit the bindings to use those defaults.
 
 While tickets are open, a project keeps the release they started with, also when a program, the image or the factory changed, or when a program cannot confirm its settings. The command then succeeds, writes nothing and says what is different, what still works and how to go back.
 
