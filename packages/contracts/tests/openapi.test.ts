@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { parse } from "yaml";
+import instanceApi from "../documents/openapi.instance.v1.json" with { type: "json" };
 import publicApi from "../documents/openapi.public.v1.json" with { type: "json" };
 import type { ToolCatalogueEntry } from "../generated/index.ts";
 import { HTTP_DOCUMENTS, type Operation } from "../scripts/http.ts";
@@ -171,6 +172,7 @@ test("the gate reports each missing schema and only ready operations are publish
       instance,
       [
         "/v1/instance/commands/{commandId}",
+        "/v1/instance/project-requests",
         "/v1/instance/projects",
         "/v1/instance/settings/user",
         "/v1/instance/machines/{machineId}/settings",
@@ -195,6 +197,63 @@ test("the gate reports each missing schema and only ready operations are publish
     assert.match(doc, /"503": *\{\s*"description": "POLICY_STORE_UNAVAILABLE, login_unavailable"/);
   const ids = (text: string) => [...text.matchAll(/"operationId": "(\w+)"/g)].map((m) => m[1]).sort();
   assert.deepEqual(ids(read("catalogue.json")), ids(pub + instance));
+});
+
+test("instance project requests use a draft plain JSON contract and the list is a draft read", () => {
+  const projectRequests = instanceApi.paths["/v1/instance/project-requests"].post;
+  const projects = instanceApi.paths["/v1/instance/projects"];
+  for (const operation of [projectRequests, projects.get]) {
+    assert.equal(operation["x-factory-lifecycle"], "draft");
+    assert.equal(operation["x-factory-scope"], "instance");
+    assert.deepEqual(operation["x-factory-actors"], ["human_owner", "chat"]);
+  }
+  assert.deepEqual(projectRequests.requestBody.content["application/json"].schema, {
+    $ref: "#/components/schemas/RequestProjectInput_v1",
+  });
+  assert.deepEqual(projectRequests.responses["202"].content["application/json"].schema, {
+    $ref: "#/components/schemas/RequestProjectResult_v1",
+  });
+  assert.match(projectRequests.responses["409"].description, /IDEMPOTENCY_CONFLICT/);
+  assert.deepEqual(projects.get.responses["200"].content["application/json"].schema, {
+    $ref: "#/components/schemas/InstanceProjects_v1",
+  });
+  assert.deepEqual(projects.post.requestBody.content["application/json"].schema, {
+    $ref: "#/components/schemas/MachineCommandOfCreateProjectRequest_v1",
+  });
+});
+
+test("a new baseline leaves project drafts and their exclusive components out", () => {
+  const dir = mkdtempSync(join(tmpdir(), "contracts-draft-http-"));
+  try {
+    for (const part of ["schemas", "settings", "documents"]) symlinkSync(join(PACKAGE, part), join(dir, part), "dir");
+    const r = spawnSync(process.execPath, [CLI, "baseline", "--root", dir], { encoding: "utf8" });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    const baseline = readFileSync(join(dir, "published/http/v1/openapi.instance.v1.json"), "utf8");
+    assert.match(baseline, /"operationId": "CreateProject"/);
+    assert.doesNotMatch(
+      baseline,
+      /"(?:operationId": "(?:RequestProject|ListInstanceProjects)|RequestProjectInput_v1|InstanceProjects_v1)"/,
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("plain JSON writes require status 202 and a result carrying the request ID", () => {
+  assert.deepEqual(
+    check(
+      "status: 202\n    inputSchemaId: urn:factory:projects:RequestProjectInput:1",
+      "status: 200\n    inputSchemaId: urn:factory:projects:RequestProjectInput:1",
+    ),
+    ["plain-json"],
+  );
+  assert.deepEqual(
+    check(
+      "outputSchemaId: urn:factory:projects:RequestProjectResult:1",
+      "outputSchemaId: urn:factory:projects:InstanceProjects:1",
+    ),
+    ["plain-json"],
+  );
 });
 
 // Why: a parameter reference into the wrong result would silently publish a dangling JSON pointer.

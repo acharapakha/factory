@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { runInNewContext } from "node:vm";
 import { SLIDE_RULES_ID, slideRulesCss } from "../node_modules/@astryxdesign/core/dist/Layer/layerSlideRules.js";

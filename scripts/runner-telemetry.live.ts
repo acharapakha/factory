@@ -1,4 +1,4 @@
-// Run with the private Jaeger and trace gate in packages/platform-db/tests/postgres.sh.
+// Run with the private Jaeger and trace gate in packages/platform-db/tests/postgres.sh storage.
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { createServer } from "node:http";

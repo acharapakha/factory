@@ -1,13 +1,16 @@
 // The factory's start and stop, with small programs in place of the real ones and private folders in a temporary home.
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { once } from "node:events";
 import {
   chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
+  readlinkSync,
   realpathSync,
   rmSync,
   statSync,
@@ -21,9 +24,11 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { type TestContext, test } from "node:test";
 import { setTimeout as pause } from "node:timers/promises";
+import { gzipSync } from "node:zlib";
 import { parseHostSettings, parseRunnerConfig } from "../../../apps/runner/src/bindings/runner.ts";
 import { machineDefaults, parseProjectFile } from "../../../packages/features/projects/src/api/index.ts";
 import { loadPacks } from "../../../packages/platform/packs/src/index.ts";
+import { findBoard, installBoard } from "../board.ts";
 import {
   accountProblem,
   type Machine,
@@ -36,7 +41,7 @@ import {
   stackState,
   startLogins,
 } from "../factory.ts";
-import { type Program, type Supervision, supervise } from "../supervisor.ts";
+import { type Program, type Projects, type Supervision, supervise } from "../supervisor.ts";
 import { reopen, waitForUpdate } from "../update.ts";
 
 const repository = realpathSync(join(import.meta.dirname, "../../.."));
@@ -411,6 +416,427 @@ for (const failure of ["readiness timeout", "PID record failure"]) {
   });
 }
 
+async function bounded<T>(answer: Promise<T>, what: string): Promise<T> {
+  const deadline = Promise.withResolvers<never>();
+  using _timer = setTimeout(() => deadline.reject(new Error(`Timed out waiting for ${what}`)), 20_000);
+  return await Promise.race([answer, deadline.promise]);
+}
+
+/**
+ * Serves an API and one project without a name, and then lets `act` start and end others. `said` resolves once a line
+ * was reported. Everything stops when `act` is done.
+ */
+async function serving(
+  t: TestContext,
+  act: (projects: Projects, the: { log: string; said(line: string): Promise<void>; stop(): void }) => Promise<void>,
+  more: Partial<Supervision> = {},
+) {
+  const stop = new AbortController();
+  const lines: string[] = [];
+  const waiting = new Map<string, () => void>();
+  const said = (line: string) =>
+    bounded(new Promise<void>((resolve) => (lines.includes(line) ? resolve() : waiting.set(line, resolve))), line);
+  let log = "";
+  let acted: Promise<void> | undefined;
+  const outcome = await run(
+    t,
+    (file) => {
+      log = file;
+      return [lasting("api", log), lasting("worker", log)];
+    },
+    {
+      ...more,
+      signal: stop.signal,
+      report: (line) => {
+        lines.push(line);
+        waiting.get(line)?.();
+        more.report?.(line);
+      },
+      onReady: (_without, _off, projects) => {
+        acted = act(projects, { log, said, stop: () => stop.abort() }).finally(() => stop.abort());
+        // It is awaited below, once everything has stopped.
+        acted.catch(() => {});
+      },
+    },
+  );
+  await acted;
+  return { ...outcome, reported: lines };
+}
+const pair = (log: string, id: string) => [lasting(`worker-${id}`, log), lasting(`runner-${id}`, log)];
+/** Prints `ready`, which isn't what it is waited for. */
+const never = (name: string, log: string): Program => ({ ...lasting(name, log), ready: /^never$/ });
+/** Needs a moment to end. */
+const slow = (name: string, log: string): Program =>
+  lasting(
+    name,
+    log,
+    `process.removeAllListeners("SIGTERM");
+     process.on("SIGTERM", () => setTimeout(() => { say("stop ${name}"); process.exit(0); }, 200))`,
+  );
+const both = (id: string) => ({
+  is: "ready",
+  lines: [
+    { name: `worker-${id}`, line: "ready" },
+    { name: `runner-${id}`, line: "ready" },
+  ],
+});
+
+// A missing report must fail the action so its cleanup can stop the programs.
+test("a missing report ends the wait and stops supervision", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  await assert.rejects(
+    serving(t, async (_projects, { said }) => {
+      const missing = said("never reported");
+      t.mock.timers.tick(30_000);
+      await Promise.race([missing, pause(0)]);
+    }),
+    /Timed out/,
+  );
+});
+
+// Recovery needs both programs even while the runner is handling its stop signal.
+test("a new PID record includes the project still stopping", async (t) => {
+  let names: string[] = [];
+  await serving(
+    t,
+    async (projects, { log }) => {
+      await projects.start("b", [lasting("worker-b", log), slow("runner-b", log)]);
+      const ending = projects.end("b");
+      await projects.start("c", [lasting("worker-c", log)]);
+      await ending;
+      assert.deepEqual(names, ["api", "worker", "worker-b", "runner-b", "worker-c"]);
+    },
+    {
+      running: (all) => {
+        names = all.map(({ name }) => name);
+      },
+    },
+  );
+});
+
+// The readiness line arrives before exit, but output is still draining when the PID record finishes.
+function exitsWhileRecording() {
+  const exited = Promise.withResolvers<void>();
+  const worker = step(
+    "worker-b",
+    `
+    require("node:child_process").spawn("sleep", ["0.3"], { detached: true, stdio: "inherit" }).unref();
+    console.log("ready"); process.exitCode = 4;`,
+  );
+  const running: Supervision["running"] = (all) =>
+    all.some(({ name }) => name === worker.name) ? bounded(exited.promise, "worker exit") : undefined;
+  return { worker: { ...worker, ready: /^ready$/, onExit: exited.resolve }, running };
+}
+
+test("a worker that exited during PID recording cannot make the factory ready", async (t) => {
+  const { worker, running } = exitsWhileRecording();
+  const { result } = await run(t, () => [worker], { running });
+  assert.equal(result, "worker-b ended with exit code 4");
+});
+
+test("a worker that exited during PID recording cannot start its runner or make its project ready", async (t) => {
+  const { worker, running } = exitsWhileRecording();
+  const { result, reported } = await serving(
+    t,
+    async (projects, { log }) => {
+      const answer = await projects.start("b", [worker, lasting("runner-b", log)]);
+      assert.deepEqual(answer, { is: "failed", reason: "worker-b ended with exit code 4" });
+    },
+    {
+      running,
+      onProjectFailure: () => assert.fail("the project never served"),
+    },
+  );
+  assert.equal(result, "stopped");
+  assert.ok(!reported.includes("Starting runner-b"));
+});
+
+test("ending a starting project from its own running callback is refused", async (t) => {
+  let projects: Projects;
+  const { result } = await serving(
+    t,
+    async (current, { log }) => {
+      projects = current;
+      assert.deepEqual(await current.start("b", pair(log, "b")), both("b"));
+      assert.equal(await current.end("b"), true);
+    },
+    {
+      running: async (all) => {
+        if (all.at(-1)?.name !== "worker-b") return;
+        await Promise.resolve();
+        await assert.rejects(bounded(projects.end("b"), "end during recording"), /running callback/);
+      },
+    },
+  );
+  assert.equal(result, "stopped");
+});
+
+test("ending a project from a starting report prevents the spawn", async (t) => {
+  let projects: Projects;
+  let ending: Promise<boolean> | undefined;
+  let spawned = false;
+  await serving(
+    t,
+    async (current, { log }) => {
+      projects = current;
+      assert.equal((await current.start("b", pair(log, "b"))).is, "failed");
+      assert.equal(await ending, true);
+      assert.equal(spawned, false);
+      assert.deepEqual(await current.start("b", []), { is: "ready", lines: [] });
+    },
+    {
+      report: (line) => {
+        if (line === "Starting runner-b") ending = projects.end("b");
+      },
+      running: (all) => {
+        spawned ||= all.some(({ name }) => name === "runner-b");
+      },
+    },
+  );
+});
+
+test("an empty project name is rejected before it can affect other programs", async (t) => {
+  await serving(t, async (projects, { log }) => {
+    await assert.rejects(projects.start("", pair(log, "b")), /project name/i);
+    await assert.rejects(projects.end(""), /project name/i);
+  });
+});
+
+// Even without programs, ending an accepted start must agree with the start's answer.
+test("ending at the readiness decision cannot cancel a start that returns ready", async (t) => {
+  await serving(t, async (projects) => {
+    const started = projects.start("b", []);
+    await Promise.resolve();
+    const ended = await projects.end("b");
+    assert.equal((await started).is, ended ? "failed" : "ready");
+  });
+});
+
+test("ending a ready project during shutdown waits for its programs", async (t) => {
+  await serving(t, async (projects, { log, stop }) => {
+    const onExit = t.mock.fn();
+    await projects.start("b", [{ ...lasting("worker-b", log), onExit }]);
+    stop();
+    assert.equal(await projects.end("b"), false);
+    assert.equal(onExit.mock.callCount(), 1);
+  });
+});
+
+test("the stopping hook can wait for a ready project to end", async (t) => {
+  let projects: Projects;
+  const onExit = t.mock.fn();
+  const { result } = await serving(
+    t,
+    async (current, { log }) => {
+      projects = current;
+      await current.start("b", [{ ...lasting("worker-b", log), onExit }]);
+    },
+    {
+      onStopping: async () => {
+        assert.equal(await bounded(projects.end("b"), "end during shutdown"), false);
+        assert.equal(onExit.mock.callCount(), 1);
+      },
+    },
+  );
+  assert.equal(result, "stopped");
+});
+
+test("a restart waits for the partner being stopped by the project failure callback", async (t) => {
+  let projects: Projects;
+  let worker = 0;
+  const onExit = t.mock.fn();
+  const { result } = await serving(
+    t,
+    async (current, { log, said }) => {
+      projects = current;
+      const runner = { ...slow("runner-b", log), onExit };
+      assert.deepEqual(await current.start("b", [lasting("worker-b", log), runner]), both("b"));
+      assert.ok(worker > 0);
+      process.kill(worker, "SIGKILL");
+      await said("Stopping project b");
+      assert.equal((await current.start("b", [lasting("replacement", log)])).is, "ready");
+    },
+    {
+      running: (all) => {
+        worker = all.find(({ name }) => name === "worker-b")?.pid ?? worker;
+      },
+      report: (line) => {
+        if (line === "Starting replacement") assert.equal(onExit.mock.callCount(), 1);
+      },
+      onProjectFailure: (id) => {
+        void projects.end(id);
+        return true;
+      },
+    },
+  );
+  assert.equal(result, "stopped");
+});
+
+// Why: with one project at the start its programs have no project. One added later must still fail alone, and a repair
+// may not need a restart of the others. Its new worker must not meet the old runner.
+test("a project added while the factory runs fails alone and starts again once its old programs are gone", async (t) => {
+  const failed = Promise.withResolvers<string>();
+  const { result, noted, reported } = await serving(
+    t,
+    async (projects, { log }) => {
+      const dies = join(home(t), "die");
+      const worker = lasting(
+        "worker-b",
+        log,
+        `setInterval(() => { if (require("node:fs").existsSync(${JSON.stringify(dies)})) process.exit(4); }, 5)`,
+      );
+      assert.deepEqual(await projects.start("b", [worker, slow("runner-b", log)]), both("b"));
+      writeFileSync(dies, "");
+      assert.equal(await bounded(failed.promise, "project failure"), "b");
+      assert.deepEqual(await projects.start("b", pair(log, "b")), both("b"));
+    },
+    {
+      onProjectFailure: (id) => {
+        failed.resolve(id);
+        return true;
+      },
+    },
+  );
+  assert.equal(result, "stopped");
+  assert.ok(reported.includes("worker-b ended with exit code 4. Project b stopped."));
+  assert.deepEqual(noted, [
+    ...["start api", "start worker", "start worker-b", "start runner-b"],
+    ...["stop runner-b", "start worker-b", "start runner-b"],
+    ...["stop runner-b", "stop worker-b", "stop worker", "stop api"],
+  ]);
+});
+
+// Why: whatever goes wrong with a new project, those that work must not notice it, and the caller has to hear why.
+test("a project that can't start is taken back with the reason, and the others go on", async (t) => {
+  let unwritable = false;
+  const { result, noted } = await serving(
+    t,
+    async (projects, { log }) => {
+      const start = async (last: Program) => projects.start("b", [lasting("worker-b", log), last]);
+      const optsOut: Program = { ...lasting("runner-b", log, "process.exit(75)"), maySitOut: "continue" };
+      assert.deepEqual(await start(optsOut), { is: "failed", reason: "runner-b ended with exit code 75" });
+      assert.deepEqual(await start({ ...slow("slow runner", log), ready: /^never$/, withinMs: 300 }), {
+        is: "failed",
+        reason: "slow runner was not ready in 0.3 s",
+      });
+      unwritable = true;
+      assert.deepEqual(await start(lasting("runner-b", log)), { is: "failed", reason: "could not save the ID" });
+      unwritable = false;
+      await assert.rejects(start({ ...step("runner-b", ""), aside: "Start it again." }), /can't be an aside/);
+      writeFileSync(log, "all failed\n", { flag: "a" });
+      assert.deepEqual(await projects.start("b", pair(log, "b")), both("b"));
+    },
+    {
+      onProjectFailure: () => assert.fail("asked about a project that never served"),
+      running: (all) => {
+        if (unwritable && all.some(({ name }) => name === "runner-b")) throw new Error("could not save the ID");
+      },
+    },
+  );
+  assert.equal(result, "stopped");
+  const before = noted.slice(0, noted.indexOf("all failed"));
+  // Even on a timeout the worker stays until the runner has finished stopping.
+  const slowStart = before.indexOf("start slow runner");
+  assert.deepEqual(before.slice(slowStart + 1, slowStart + 3), ["stop slow runner", "stop worker-b"]);
+  assert.equal(before.filter((line) => line === "start worker-b").length, 3);
+  assert.equal(before.filter((line) => line === "stop worker-b").length, 3);
+  assert.ok(!before.includes("stop worker") && !before.includes("stop api"));
+});
+
+// Why: setup has to end before the project's file is saved, so it runs alone and leaves the project free to start.
+test("one project ends and starts again beside another, also after a start of steps only", async (t) => {
+  let restart: () => void;
+  const { result, noted } = await serving(
+    t,
+    async (projects, { log }) => {
+      assert.deepEqual(await projects.start("b", [step("setup", "")]), { is: "ready", lines: [] });
+      assert.equal(await projects.end("b"), false);
+      await projects.start("b", pair(log, "b"));
+      await projects.start("c", [lasting("worker-c", log)]);
+      // A restart requested immediately must not let end return before the old programs are gone.
+      let next: ReturnType<Projects["start"]> | undefined;
+      restart = () => {
+        next = projects.start("b", pair(log, "b"));
+      };
+      assert.equal(await projects.end("b"), true);
+      writeFileSync(log, "b is gone\n", { flag: "a" });
+      assert.deepEqual(await next, both("b"));
+    },
+    {
+      report: (line) => {
+        if (line === "Stopping project b") restart();
+      },
+      onProjectFailure: () => assert.fail("a project that was ended has not failed"),
+    },
+  );
+  assert.equal(result, "stopped");
+  assert.deepEqual(noted, [
+    ...["start api", "start worker", "start worker-b", "start runner-b", "start worker-c"],
+    ...["stop runner-b", "stop worker-b", "b is gone", "start worker-b", "start runner-b"],
+    ...["stop runner-b", "stop worker-b", "stop worker-c", "stop worker", "stop api"],
+  ]);
+});
+
+// Why: Ctrl-C can come at any moment. A program still starting is on nobody's list of ready programs.
+test("a stop while a project starts ends its programs first, in the opposite order", async (t) => {
+  const { result, noted } = await serving(t, async (projects, { log, said, stop }) => {
+    // It takes its time to end, and those it relies on have to wait for it.
+    const runner: Program = { ...slow("runner-b", log), ready: /^never$/ };
+    const onExit = t.mock.fn();
+    const worker = { ...lasting("worker-b", log), onExit };
+    const started = projects.start("b", [worker, runner, lasting("late-b", log)]);
+    await said("[runner-b] ready");
+    stop();
+    const ended = projects.end("b").then((answer) => [answer, onExit.mock.callCount()]);
+    assert.deepEqual(await started, { is: "stopped" });
+    assert.equal(onExit.mock.callCount(), 1);
+    assert.deepEqual(await ended, [false, 1]);
+    assert.deepEqual(await projects.start("c", pair(log, "c")), { is: "stopped" });
+  });
+  assert.equal(result, "stopped");
+  assert.deepEqual(noted, [
+    ...["start api", "start worker", "start worker-b", "start runner-b"],
+    ...["stop runner-b", "stop worker-b", "stop worker", "stop api"],
+  ]);
+});
+
+// Why: a start under way must not hide that a program everything needs is gone.
+test("a required program that ends while a project starts still ends everything", async (t) => {
+  let api = 0;
+  const { result, noted } = await serving(
+    t,
+    async (projects, { log, said }) => {
+      const started = projects.start("b", [never("runner-b", log)]);
+      await said("[runner-b] ready");
+      process.kill(api, "SIGKILL");
+      assert.deepEqual(await started, { is: "stopped" });
+    },
+    {
+      running: (all) => {
+        api = all.find(({ name }) => name === "api")?.pid ?? api;
+      },
+    },
+  );
+  assert.equal(result, "api was stopped by SIGKILL");
+  assert.deepEqual(noted, ["start api", "start worker", "start runner-b", "stop runner-b", "stop worker"]);
+});
+
+// Why: a second start would run a project's worker twice. An owner who ends a project must not wait for its start.
+test("only one project starts at a time, and it can be ended meanwhile", async (t) => {
+  const { result, reported } = await serving(t, async (projects, { log, said }) => {
+    const started = projects.start("b", [lasting("worker-b", log), never("runner-b", log)]);
+    assert.deepEqual(await projects.start("c", pair(log, "c")), { is: "refused", because: "busy" });
+    assert.deepEqual(await projects.start("b", pair(log, "b")), { is: "refused", because: "running" });
+    await said("[runner-b] ready");
+    assert.equal(await projects.end("b"), true);
+    assert.deepEqual(await started, { is: "failed", reason: "The project was ended." });
+    assert.deepEqual(await projects.start("c", pair(log, "c")), both("c"));
+    assert.deepEqual(await projects.start("c", pair(log, "c")), { is: "refused", because: "running" });
+  });
+  assert.equal(result, "stopped");
+  assert.equal(reported.filter((line) => line === "Starting worker-c").length, 1);
+});
+
 // Why: a program that is gone while its child holds the output open would count as running for as long as that child lives.
 test("a program that ends is noticed although something it started keeps its output open", {
   timeout: 20_000,
@@ -654,6 +1080,11 @@ test("the runner gets no secret, every address is loopback and no port is used t
     programs.map(({ name }) => name),
     ["local stack", "database migration", "project setup", "API", "board", "proxy", "worker", "runner"],
   );
+  const ready = programs.find(({ name }) => name === "proxy")?.ready;
+  assert.ok(ready);
+  assert.ok(!ready.test('{"settings":"refused","runs":0,"closed":0}'));
+  assert.ok(!ready.test('{"settings":"applied","runs":0,"closed":0}'));
+  assert.ok(ready.test('{"settings":"applied","runs":0,"closed":0,"ready":true}'));
   // Only the board may be gone while the others go on.
   assert.deepEqual(
     programs.flatMap(({ name, aside }) => (aside === undefined ? [] : [name])),
@@ -1501,6 +1932,115 @@ test("a start goes on when another program uses the board's port, and only then"
   assert.doesNotMatch(without, /Another program uses port/);
   await once(api.listen(18_790, "127.0.0.1"), "listening");
   assert.match(problems(), /Another program uses port 18790/);
+});
+
+function releases(t: TestContext, home: string) {
+  const web = join(home, "clients/web");
+  const current = () => readlinkSync(join(web, "current"));
+  const app = join(home, "app");
+  mkdirSync(join(app, "page"), { recursive: true });
+  writeFileSync(join(app, "page/index.html"), "board");
+  const archive = (version: string, changes = {}) => {
+    const manifest = { client: "web", version, start: 1, contract: "1.0.0", program: "main.js", ...changes };
+    writeFileSync(join(app, "factory-client.json"), JSON.stringify(manifest));
+    writeFileSync(join(app, "main.js"), `console.log("${version}")`);
+    return execFileSync("tar", ["--format=ustar", "-cf", "-", "-C", app, "main.js", "factory-client.json", "page"]);
+  };
+  const publish = (version: string, tar: Buffer, correct = true) => {
+    const bytes = gzipSync(tar);
+    const digest = `sha256:${createHash("sha256")
+      .update(correct ? bytes : "other")
+      .digest("hex")}`;
+    const name = `factory-web-${version}.tgz`;
+    const tag = `v${version}`;
+    t.mock.method(globalThis, "fetch", async (url: string) => {
+      if (url === `https://api.github.com/repos/acharapakha/factory-web/releases/tags/${tag}`)
+        return Response.json({ tag_name: tag, assets: [{ name, digest }] });
+      assert.equal(url, `https://github.com/acharapakha/factory-web/releases/download/${tag}/${name}`);
+      return new Response(bytes);
+    });
+    return installBoard(home, version);
+  };
+  return { web, app, archive, current, publish };
+}
+
+// A failed update must leave the working version selected and no partial install to pick up later.
+test("a broken download or incompatible release keeps the previous board", async (t) => {
+  const folder = home(t);
+  const { web, archive, current, publish } = releases(t, folder);
+  const old = archive("1.0.0");
+  await publish("1.0.0", old);
+  const next = archive("1.1.0");
+  await assert.rejects(publish("1.1.0", next, false), /checksum/);
+  await assert.rejects(publish("1.1.0", archive("1.1.0", { contract: "2.0.0" })), /contract 2\.0\.0/);
+  await assert.rejects(publish("1.1.0", old), /does not match/);
+  assert.deepEqual(readdirSync(web).sort(), ["1.0.0", "current"]);
+  assert.deepEqual(findBoard(folder, {}), { program: join(web, "1.0.0/main.js") });
+  await publish("1.1.0", next);
+  assert.equal(current(), "1.1.0");
+  await publish("1.0.0", old);
+  assert.equal(current(), "1.0.0");
+  await assert.rejects(publish("1.1.0", archive("1.1.0", { extra: true })), /differs/);
+  assert.equal(current(), "1.0.0");
+});
+
+// A damaged board tells the owner to install it again, so that has to work for the same version.
+test("installing again repairs a damaged board", async (t) => {
+  const folder = home(t);
+  const { web, archive, publish } = releases(t, folder);
+  const release = archive("1.0.0");
+  await publish("1.0.0", release);
+  const installed = join(web, "1.0.0");
+  const damage = [
+    () => rmSync(join(installed, ".checked")),
+    () => writeFileSync(join(installed, "main.js"), "changed"),
+    () => writeFileSync(join(installed, "factory-client.json"), "{"),
+    // Changed after the installation, so its own words about what it needs count for nothing.
+    () =>
+      writeFileSync(
+        join(installed, "factory-client.json"),
+        JSON.stringify({ client: "web", version: "1.0.0", start: 1, contract: "2.0.0", program: "main.js" }),
+      ),
+  ];
+  for (const change of damage) {
+    change();
+    assert.match(JSON.stringify(findBoard(folder, {})), /cannot check the installed board, so run/);
+    await publish("1.0.0", release);
+    assert.deepEqual(findBoard(folder, {}), { program: join(installed, "main.js") });
+    assert.deepEqual(readdirSync(web).sort(), ["1.0.0", "current"]);
+  }
+});
+
+test("a board for an earlier factory asks for a newer one, and an odd answer from GitHub is said plainly", async (t) => {
+  const folder = home(t);
+  const { archive, publish } = releases(t, folder);
+  await assert.rejects(
+    publish("1.0.0", archive("1.0.0", { contract: "0.9.0" })),
+    /so run pnpm factory:board install\.$/,
+  );
+  await assert.rejects(publish("1.0.0", archive("1.0.0", { contract: "2.0.0" })), /with an earlier version\.$/);
+  for (const answer of [null, {}, { tag_name: "v1.0.0" }]) {
+    t.mock.method(globalThis, "fetch", async () => Response.json(answer));
+    await assert.rejects(installBoard(folder), /names no board release/);
+  }
+});
+
+// Even a release matching GitHub's checksum must not write through links or outside its folder.
+test("the installer refuses links and paths outside the release", async (t) => {
+  const { archive, publish, app, web } = releases(t, home(t));
+  const version = "1.0.0";
+  const tar = archive(version);
+  symlinkSync("../main.js", join(app, "page/link"));
+  await assert.rejects(publish(version, archive(version)), /unsafe/);
+  // Change the last file name, keeping the header checksum valid.
+  const at = tar.indexOf("page/index.html");
+  assert.ok(at > 0 && at % 512 === 0);
+  tar.write("../outside.html", at);
+  tar.fill(32, at + 148, at + 156);
+  const sum = tar.subarray(at, at + 512).reduce((n, byte) => n + byte, 0);
+  tar.write(`${sum.toString(8).padStart(6, "0")}\0 `, at + 148);
+  await assert.rejects(publish(version, tar), /unsafe/);
+  assert.deepEqual(readdirSync(web), []);
 });
 
 // Why: a code opens the board. Entered while another program holds the board's address, it is given away.

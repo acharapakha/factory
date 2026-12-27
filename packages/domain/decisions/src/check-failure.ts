@@ -52,8 +52,7 @@ export function classifyCheckFailure(head: readonly CheckResult[], base: readonl
 
   const before = executions(base);
   if (
-    !before ||
-    before.jobs.size !== 1 ||
+    before?.jobs.size !== 1 ||
     !sameJob(current.first, before.first) ||
     current.first.runId === before.first.runId ||
     current.jobs.has(before.first.jobId)

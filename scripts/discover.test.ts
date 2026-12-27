@@ -50,3 +50,40 @@ test("discover expands the test shard count and defaults to one test job", (t) =
   assert.notEqual(invalid.status, 0);
   assert.match(invalid.stderr, /ci\.testShards must be an integer/);
 });
+
+// Why: a pull request must test each package that it changes, and every package when a file outside of them all changed.
+test("discover selects what a pull request changes", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "discover-change-"));
+  const output = `${root}.output`;
+  t.after(() => {
+    for (const path of [root, output]) rmSync(path, { recursive: true, force: true });
+  });
+  const git = (...args: string[]) => {
+    const result = spawnSync("git", ["-c", "user.name=CI", "-c", "user.email=ci@example.com", ...args], { cwd: root });
+    assert.equal(result.status, 0, String(result.stderr));
+  };
+  const change = (path: string, text: string) => {
+    mkdirSync(join(root, path, ".."), { recursive: true });
+    writeFileSync(join(root, path), text);
+  };
+  change("package.json", JSON.stringify({ name: "root", private: true }));
+  change("pnpm-workspace.yaml", "packages: [packages/*]\n");
+  for (const name of ["one", "other"]) change(`packages/${name}/package.json`, JSON.stringify({ name }));
+  git("init", "-q");
+  git("add", ".");
+  git("commit", "-qm", "first");
+  const selected = (path: string) => {
+    change(path, "changed\n");
+    git("add", ".");
+    git("commit", "-qm", path);
+    writeFileSync(output, "");
+    const env = { ...process.env, GITHUB_OUTPUT: output, SINCE: "HEAD~1" };
+    const result = spawnSync("bash", ["-c", run.replace(/^ {8}/gm, "")], { cwd: root, encoding: "utf8", env });
+    assert.equal(result.status, 0, result.stderr);
+    const packages = readFileSync(output, "utf8").match(/^packages=(.*)$/m)?.[1] ?? "";
+    return (JSON.parse(packages) as { name: string }[]).map(({ name }) => name);
+  };
+  assert.deepEqual(selected("docs/page.md"), []);
+  assert.deepEqual(selected("packages/one/cases.json"), ["one"]);
+  assert.deepEqual(selected("scripts/tool.ts"), ["one", "other"]);
+});

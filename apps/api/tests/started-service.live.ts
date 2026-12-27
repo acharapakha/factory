@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -227,7 +227,7 @@ describe("started service", { concurrency: 2 }, () => {
   test("secret patterns in stored command identifiers are quarantined", protectedIdentifiers);
   test("a program's login opens approvals and no work, and nothing with the mode off", programLogin);
   test("the API serves only FACTORY_PROJECTS and drains each project separately", separateDrains);
-  test("a missing readiness file explains the refused start in the terminal", missingReadiness);
+  test("the API follows only the current boot’s published projects for reads and commands", publishedProjects);
   test("the terminal drains, reads and reopens without changing the manual policy", terminalDrain);
 });
 
@@ -270,14 +270,56 @@ async function ownerCommands(t: TestContext) {
   assert.deepEqual(await stop(), [0, null]);
 }
 
-// A running API can still be waiting for this project's worker and runner.
-async function missingReadiness(t: TestContext) {
-  const { env } = boot(t);
-  const { factory, grant, stop } = await setup(t, () => env);
+// A running API can still be waiting for a project's worker and runner, or have lost the list altogether.
+async function publishedProjects(t: TestContext) {
+  const { env, publish } = boot(t);
+  const { factory, projectId, owner, ownerFor, grant, stop } = await setup(t, () => env);
   await grant(1);
+  const denied = (error: unknown) => error instanceof ApiError && error.problem.code === "access_denied";
+  const choices = async () => (await owner.getCapabilities()).authorizedChoices;
+  const closed = async () => {
+    assert.deepEqual(await choices(), []);
+    await assert.rejects(owner.getAdmission(), denied);
+  };
+  await closed();
+  publish([], undefined, [projectId]);
   const result = await factory("start", "EX-1", "--command-id", "early");
   assert.equal(result.code, 1);
   assert.match(result.output, /worker and runner.*\(project_not_ready\)/);
+
+  const other = await openProject(t);
+  const added = ownerFor(other.projectId);
+  const both = [projectId, other.projectId].sort();
+  publish(both);
+  assert.deepEqual(await choices(), [projectId]);
+  await grant(1, other);
+  assert.deepEqual(await choices(), both);
+  assert.deepEqual((await added.getTicket("EX-1")).answer, { variant: "refusal", reason: "project_not_set_up" });
+  const commandId = "close";
+  assert.ok(validateCommandId(commandId));
+  const drain = {
+    commandId,
+    schemaId: "urn:factory:intake:DrainAdmission:1",
+    payload: { draining: true },
+  } as const;
+  assert.equal((await added.drainAdmission(drain)).disposition, "applied");
+  publish([projectId]);
+  await assert.rejects(added.getAdmission(), denied);
+  await assert.rejects(added.drainAdmission(drain), denied);
+  assert.deepEqual(await choices(), [projectId]);
+  assert.equal((await owner.getAdmission()).draining, false);
+
+  publish([projectId], crypto.randomUUID());
+  await closed();
+  publish([projectId]);
+  chmodSync(env.FACTORY_READINESS_FILE, 0o644);
+  await closed();
+  publish([projectId]);
+  writeFileSync(env.FACTORY_READINESS_FILE, "{");
+  await closed();
+  publish([other.projectId]);
+  assert.equal((await added.getAdmission()).draining, true);
+  await assert.rejects(owner.getAdmission(), denied);
   assert.deepEqual(await stop(), [0, null]);
 }
 

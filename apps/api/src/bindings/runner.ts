@@ -6,14 +6,14 @@ import {
 } from "@acharapakha/factory-features/session/api";
 import { openRepositories } from "@acharapakha/factory-platform-db";
 import { databaseLogin, gateway, openDatabase, optionalPort, StartError } from "./database.ts";
-import { parseRunnerProjects } from "./readiness.ts";
+import type { ProjectReadiness } from "./readiness.ts";
 import { runnerKey } from "./scan.ts";
 
-/** Both HTTP addresses use the same project list and the same window of live activity. */
+/** Both HTTP addresses use the same window of live activity. */
 export function runnerSettings(env: NodeJS.ProcessEnv) {
   const port = optionalPort(env, "FACTORY_RUNNER_PORT");
   if (port === undefined) return undefined;
-  return { port, projectIds: parseRunnerProjects(env.FACTORY_PROJECTS), activity: activityBuffer() };
+  return { port, activity: activityBuffer() };
 }
 
 /**
@@ -23,15 +23,18 @@ export function runnerSettings(env: NodeJS.ProcessEnv) {
  */
 export async function startRunnerAnswers(
   env: NodeJS.ProcessEnv,
+  { configured, served }: ProjectReadiness,
   checked?: HostQuestions["checked"],
   settings = runnerSettings(env),
 ) {
   if (!settings) return undefined;
-  const { port, projectIds, activity } = settings;
+  if (!served) throw new StartError("FACTORY_PROJECTS must name at least one project");
+  const { port, activity } = settings;
+  const projectIds = new Set([...configured, ...served()]);
   const key = await runnerKey(env);
   const principal = gateway(env);
   const login = await databaseLogin(env);
-  const { db, ready, close } = await openDatabase(login, Math.min(8, Math.max(2, projectIds.length * 2)));
+  const { db, ready, close } = await openDatabase(login, 8);
   const observations = openRepositories({ ...login, ready, max: 2 });
   try {
     for (const projectId of projectIds) {
@@ -40,12 +43,13 @@ export async function startRunnerAnswers(
           `The API cannot open project ${projectId}. Check FACTORY_PROJECTS and the project's setup.`,
         );
     }
-    const stores = new Map(
-      projectIds.map((projectId) => [
-        projectId,
-        { ...hostStore({ db, principal, projectId, activity, observations }), ...(checked && { checked }) },
-      ]),
-    );
+    const stores = () =>
+      new Map<string, HostQuestions>(
+        served().map((projectId) => [
+          projectId,
+          hostStore({ db, principal, projectId, checked, activity, observations }),
+        ]),
+      );
     const server = await serveHostQuestions(stores, key, port);
     return {
       url: server.url,

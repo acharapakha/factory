@@ -5,6 +5,9 @@
   "license": "PolyForm-Noncommercial-1.0.0",
   "type": "module",
   "description": "Every connector, one folder each, behind the port it implements.",
+  "ci": {
+    "testShards": 2
+  },
   "exports": {
     "./artifacts-fs": "./artifacts-fs/src/index.ts",
     "./attach-tmux": "./attach-tmux/src/index.ts",
