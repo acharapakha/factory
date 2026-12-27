@@ -130,8 +130,8 @@ export function additionEffects({
     if (!(await unchanged())) throw new FactoryChanged("The checkout changed.");
   }
   async function stored(signal: AbortSignal, ticketOf?: string) {
-    await sameBuild();
     const { command, ...job } = rehearse(jobs.inventory);
+    await sameBuild();
     return inventory({ ...job, command: ticketOf ? [...command, ticketOf] : command }, signal);
   }
   /** Runs a step as this project's only program, so a stop ends it like every other one. */
