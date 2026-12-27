@@ -110,6 +110,7 @@ export function fixtureHost(t: TestContext, existingRoot?: string) {
     interrupted?: () => void;
   } = {};
   const exit = { exitCode: 0, oomKillSeen: false, error: null };
+  const firstProfile = () => Object.keys(options.profiles)[0] ?? "";
   const options: SessionHostOptions = {
     root,
     hostId: "host-one",
@@ -284,7 +285,7 @@ export function fixtureHost(t: TestContext, existingRoot?: string) {
     },
     repository: async () => ({ path: workspace, hosts: [] }),
     skill: async () => [],
-    readLaunch: async () => ({ ...pins, receipt, profileId: "profile", content: launch }),
+    readLaunch: async () => ({ ...pins, receipt, profileId: firstProfile(), content: launch }),
     readTurn: async (input) => ({ execution: input, content: text }),
     original: async ({ originalAttemptId }) => {
       assert.equal(originalAttemptId, fence.attemptId, "another attempt held the turn");
@@ -331,7 +332,7 @@ export function fixtureHost(t: TestContext, existingRoot?: string) {
     receipt.launchContentDigest = digest({ ...launch });
     const host = await createSessionHost(options);
     const calls = registerActivities(host.activities);
-    async function check(probeGeneration = 1, profileId = "profile", before = () => {}) {
+    async function check(probeGeneration = 1, profileId = firstProfile(), before = () => {}) {
       const read = await host.pins(profileId);
       before();
       return calls["session.probe.v1"]({

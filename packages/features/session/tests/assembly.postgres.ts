@@ -460,8 +460,14 @@ test("a code researcher commits one sealed brief with its source and labels", as
   Object.assign(f.receipt, receipt);
   Object.assign(f.launch, content);
   f.options.projectId = projectId;
-  f.options.profileId = request.profileId;
-  f.options.profile = { model: "claude-haiku-5-5", effort: "high" };
+  f.options.profiles = {
+    [request.profileId]: {
+      provider: "claude",
+      providerAccountRef: "account",
+      model: "claude-haiku-5-5",
+      effort: "high",
+    },
+  };
   f.options.repository = async () => ({ path: f.workspace, hosts: ["example.org"] });
   f.state.head = workspace.baseRevision;
   f.state.reply = content.rules.split("\n").at(-1) ?? "";
