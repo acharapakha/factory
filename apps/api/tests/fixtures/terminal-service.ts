@@ -111,7 +111,7 @@ export function terminalFixture(scenario: string) {
   }
   delete pending.voidCause;
   delete pending.successorApprovalId;
-  const writes: { operationName: string; payload: object; stepUp: unknown }[] = [];
+  const writes: { operationName: string; payload: object; stepUp: unknown; expectedRevision?: string }[] = [];
   let applied = 0;
   let changed = false;
   let answered = false;
@@ -147,8 +147,13 @@ export function terminalFixture(scenario: string) {
     return [
       operationName,
       (_principal, input, _params, stepUp) => {
-        const { commandId, schemaId, payload } = input as { commandId: string; schemaId: string; payload: object };
-        writes.push({ operationName, payload, stepUp });
+        const { commandId, schemaId, payload, expectedRevision } = input as {
+          commandId: string;
+          schemaId: string;
+          payload: object;
+          expectedRevision?: string;
+        };
+        writes.push({ operationName, payload, stepUp, ...(expectedRevision !== undefined && { expectedRevision }) });
         if (
           operationName === "SubmitApprovalDecision" &&
           (!("expectedDigest" in payload) || payload.expectedDigest !== scope.scopeDigest)
@@ -156,7 +161,10 @@ export function terminalFixture(scenario: string) {
           throw new Error("Decision does not match the reviewed scope");
         const stored = receipts.get(commandId);
         if (stored) return stored;
-        const code = decide(stepUp);
+        const code =
+          operationName === "CancelWork" && scenario === "agent-at-work" && expectedRevision !== "3"
+            ? "stale_revision"
+            : decide(stepUp);
         const reason = { "closed-ticket": "closed_ticket", "open-item": "open_item:item-9" }[scenario];
         const intake = operationName === "SubmitIntake";
         const accepted = intake && scenario === "intake-pending";
@@ -273,6 +281,7 @@ export function terminalFixture(scenario: string) {
           "one-asks": { ...stage("implement"), tasks: tasks(run, { runId: "run-2", phase: "awaiting_input" }) },
           "agent-not-there": { ...stage("implement"), tasks: none },
           "agent-at-work": {
+            revision: "3",
             ...stage("implement"),
             tasks: tasks(run),
             lastTransitionAt: ago(125),

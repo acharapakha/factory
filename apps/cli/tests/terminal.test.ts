@@ -79,7 +79,7 @@ for (const [scenario, told] of [
   // A stopped relay and a slow worker look the same here.
   [
     "not-taken-up",
-    "The ticket is accepted. No progress is recorded.\nNext: check that the factory's worker runs. The factory may have stopped trying to start the item. If the workflow is missing and the start was never confirmed, cancel can end the item seven days after the last start attempt.\n  Request cancellation: node apps/cli/src/main.ts cancel item-1\nLast change: ",
+    "The ticket is accepted. No progress is recorded.\nNext: check that the factory's worker runs. The factory may have stopped trying to start the item. If the workflow is missing and the start was never confirmed, cancel can end the item seven days after the last start attempt.\n  Request cancellation: node apps/cli/src/main.ts cancel item-1 --revision rev-4\nLast change: ",
   ],
   [
     "received-before",
@@ -87,7 +87,7 @@ for (const [scenario, told] of [
   ],
   [
     "run-stopped",
-    "The agent's run on the change was stopped. It doesn't go on by itself.\nNext: somebody has to let it go on or end the item. If the agent hadn't finished this step, it starts the step again and its work so far is lost.\n  Let it go on: node apps/cli/src/main.ts resume item-1\n  End the item now: node apps/cli/src/main.ts cancel item-1\n",
+    "The agent's run on the change was stopped. It doesn't go on by itself.\nNext: somebody has to let it go on or end the item. If the agent hadn't finished this step, it starts the step again and its work so far is lost.\n  Let it go on: node apps/cli/src/main.ts resume item-1\n  End the item now: node apps/cli/src/main.ts cancel item-1 --revision rev-4\n",
   ],
   ["one-asks", "The agent has a question.\nNext: somebody has to answer it."],
   [
@@ -116,7 +116,7 @@ for (const [scenario, told] of [
   ],
   [
     "red-wait",
-    "A check on the pull request failed: unit_test, ci-ok.\nNext: somebody has to run the failed check again at the code host. The factory waits until 2099-01-02 05:04 UTC for a new run to begin. Without one, nothing is merged and the item ends. The change is merged when all checks are green.\n  End the item now: node apps/cli/src/main.ts cancel item-1\n",
+    "A check on the pull request failed: unit_test, ci-ok.\nNext: somebody has to run the failed check again at the code host. The factory waits until 2099-01-02 05:04 UTC for a new run to begin. Without one, nothing is merged and the item ends. The change is merged when all checks are green.\n  End the item now: node apps/cli/src/main.ts cancel item-1 --revision rev-4\n",
   ],
   // The end after a failure and the end of the whole wait come from different moments, an hour or more apart.
   [
@@ -350,6 +350,7 @@ test("stop names the open run and cancel the revision that the status showed", a
     assert.equal(result.status, 0, result.stderr);
   }
   const { writes } = await observed();
+  assert.equal(writes[1]?.expectedRevision, "rev-4");
   assert.deepEqual(
     writes.map(({ operationName, payload }) => [operationName, payload]),
     [
@@ -357,6 +358,20 @@ test("stop names the open run and cancel the revision that the status showed", a
       ["CancelWork", { target: { variant: "item" }, reason: "not needed" }],
     ],
   );
+});
+
+// Why: a copied command must not take up a newer revision on its own, even after a refusal.
+test("cancel sends the revision that was shown and shows the new status once refused", async (t) => {
+  const { run, observed } = await setup(t, "agent-at-work");
+  const result = await run("--project", "proj-1", "cancel", "item-1", "--revision", "2");
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /stale_revision/);
+  assert.match(result.stderr, /The item has changed since you saw it. Nothing was cancelled./);
+  assert.match(result.stderr, /^An agent is working on the change\./m);
+  assert.match(result.stderr, /--project proj-1 cancel item-1 --revision 3$/m);
+  assert.deepEqual((await observed()).writes, [
+    { operationName: "CancelWork", expectedRevision: "2", payload: { target: { variant: "item" } } },
+  ]);
 });
 
 // Why: a stop with no way back costs the ticket. What a resume can't bring back must be said, not found out later.
@@ -367,7 +382,7 @@ test("resume lets the stopped run go on and says what is lost, and refuses witho
   assert.match(nothing.stderr, /no such stopped run/);
   assert.match(
     (await working.run("stop", "item-1")).stdout,
-    /Let the run go on with: .* resume item-1 or end .* cancel item-1$/m,
+    /Let the run go on with: .* resume item-1 or see how to cancel it with: .* status item-1$/m,
   );
   const { run, observed } = await setup(t, "run-stopped");
   assert.equal((await run("resume", "item-1", "run-other")).status, 1);

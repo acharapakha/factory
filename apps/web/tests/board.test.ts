@@ -658,8 +658,8 @@ test("an item shows the exact change its approval is about, and no command once 
   await board.answers("stopped");
   await page.goto(`${board.address}/#/items/item-2`);
   await page.getByText("its work so far is lost.").waitFor();
-  const [resume, cancel] = ["resume", "cancel"].map((verb) =>
-    page.getByText(`node apps/cli/src/main.ts --project proj-1 ${verb} item-2`, { exact: true }),
+  const [resume, cancel] = ["resume item-2", "cancel item-2 --revision 1"].map((verb) =>
+    page.getByText(`node apps/cli/src/main.ts --project proj-1 ${verb}`, { exact: true }),
   );
   await resume?.waitFor();
   assert.equal(await cancel?.count(), 1);
@@ -675,7 +675,9 @@ test("an item shows the exact change its approval is about, and no command once 
   await board.answers("usual");
   await page.goto(`${board.address}/#/items/item-4`);
   await page.getByText("It can't be answered here or in the terminal yet.").waitFor();
-  await page.getByText("node apps/cli/src/main.ts --project proj-1 cancel item-4", { exact: true }).waitFor();
+  await page
+    .getByText("node apps/cli/src/main.ts --project proj-1 cancel item-4 --revision 1", { exact: true })
+    .waitFor();
 
   // A change that is too long says so above and below, and never that it ends.
   await board.answers("usual");
