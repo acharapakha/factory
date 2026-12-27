@@ -63,11 +63,12 @@ DEFAULT_BUDGET; reconcileBackoffMs(missedProbes: number): number;
 - An owner retry fails closed: it emits `request_authorization` with what the last invocation holds (`released`, `reserved` or `consumed`) and releases nothing. Unmatched probes back off from 30 s, doubling, to at most 10 min.
 - Authority: a definite failure, an attempt that ended without effect, or an authoritative absence of a reserved invocation emits `release_authority`; an authoritative absence after `observed` and every owner retry emit `request_authorization`.
 - A conflicting or inconclusive probe preserves the dispatch time for an owner check. Only `owner_abandon` with `absenceProved` on a reserved invocation records a new proof of absence and releases that use.
+- `found_after_release` takes a released or denied step to the owner once its effect is there after all. The caller sends it only together with the owner's answer. `owner_abandon` with `handled: "by_hand"` keeps the effect unknown and unresolved, and marks that nobody waits for it.
 - An absence is authoritative only when the probe says so, the class declares a settle time other than `never`, and that time has passed since the last dispatch. Anything else is `probe_absent_nonauth_or_unavailable` and never leads to another dispatch.
 
 ## State
 
-Machines `effect_operation` (`planned → in_progress → complete`; `refused`, `superseded_by_route`, `needs_owner → in_progress | abandoned | compensating → compensated`) and `effect_step` (`proposed → authorized → dispatching → observed → verified`; `denied`; `uncertain → reconciling → proposed | verified | needs_owner`; `needs_owner → verified | proposed | abandoned`). The files are in `machines/`; `src/machines/*.generated.ts` is generated from them by `sim gen`.
+Machines `effect_operation` (`planned → in_progress → complete`; `refused`, `superseded_by_route`, `needs_owner → in_progress | abandoned | compensating → compensated`) and `effect_step` (`proposed → authorized → dispatching → observed → verified`; `denied`; `uncertain → reconciling → proposed | verified | needs_owner`; `needs_owner → verified | proposed | abandoned`; `proposed | denied → needs_owner` for an effect found after its release). The files are in `machines/`; `src/machines/*.generated.ts` is generated from them by `sim gen`.
 
 ## Language
 
