@@ -1140,6 +1140,25 @@ test("only the runner gets the normalized project profiles and its startup limit
   const missing = start({ PATH: bin });
   for (const program of ["project setup", "runner"])
     assert.equal(missing.find(({ name }) => name === program)?.env.FACTORY_CODEX_PROGRAM, join(bin, "codex"));
+  // Why: an owner without this provider never hears of it, also when its program is installed.
+  writeFileSync(join(user, "agy"), "");
+  assert.ok(!JSON.stringify(start(caller)).includes("FACTORY_AGY_PROGRAM"));
+  writeFileSync(join(user, "project.yaml"), text.replace("codex, model: test", "agy, model: gemini-test"));
+  const withAgy = readProject(at);
+  assert.ok(!Array.isArray(withAgy), String(withAgy));
+  const chosenAgy = plan(at, readStack(config), { ...local, project: withAgy }, caller, {
+    stackRuns: true,
+    token: "secret",
+    boardToken: "board",
+  });
+  assert.deepEqual(
+    chosenAgy.filter(({ env }) => env.FACTORY_AGY_PROGRAM === join(user, "agy")).map(({ name }) => name),
+    ["project setup", "runner"],
+  );
+  assert.equal(
+    parseHostSettings(chosenAgy.find(({ name }) => name === "runner")?.env ?? {}).agyProgram,
+    join(user, "agy"),
+  );
 });
 
 // Why: setup must be able to keep an open ticket's pins even after Codex disappears from PATH.

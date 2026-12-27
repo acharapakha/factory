@@ -94,6 +94,28 @@ for (const [name, state, code] of causes)
     assert.equal(f.advice[0]?.includes("Code: program_changed."), name === "another code");
   });
 
+// Why: the owner has to remove a file of their own. "The check failed" would let them search in the factory.
+for (const [reason, said] of [
+  ["user_hooks_present", /hooks.*~\/\.gemini\/config/],
+  ["user_tool_servers_present", /tool servers.*~\/\.gemini\/config/],
+  ["user_plugins_present", /plugins.*~\/\.gemini\/config/],
+  ["user_programs_unknown", /agy mcp list/],
+  ["login_missing", /`agy`/],
+] as const)
+  test(`Antigravity's ${reason} says what to do`, async (t) => {
+    const f = fixtureHost(t);
+    const create = f.options.createRuntime;
+    f.pins.provider = "agy";
+    f.options.profiles = {
+      profile: { model: "test-model", effort: "high", provider: "agy", providerAccountRef: "agy" },
+    };
+    f.options.createRuntime = (options) => ({ ...create(options), provider: "agy" });
+    Object.assign(f.state, fault(reason));
+    await (await f.open(false)).check();
+    assert.match(f.advice[0] ?? "", said);
+    assert.match(f.advice[0] ?? "", /start again/);
+  });
+
 // The program is read before the first check, so a missing one is met there.
 test("reading a missing program reports the cause", async (t) => {
   const f = fixtureHost(t);
@@ -247,66 +269,69 @@ test("worker status withdraws a changed check and gives no program output", asyn
 });
 
 // Two profile pools still have just one host, and a failed check of one can't withdraw the other's pass.
-test("the assembly selects Codex even when Claude is unavailable", async (t) => {
-  const f = fixtureHost(t);
-  const codex = fixtureHost(t);
-  const profile = { model: "test-model", effort: "high" };
-  const providerAccountRef = "other-login";
-  f.options.profiles = { ...f.options.profiles, second: { ...profile, provider: "codex", providerAccountRef } };
-  const create = f.options.createRuntime;
-  codex.pins.provider = "codex";
-  codex.pins.configDigest = hash("codex");
-  f.options.createRuntime = (options) =>
-    options.provider === "claude"
-      ? create(options)
-      : {
-          ...codex.options.createRuntime(options),
-          pollQuota: async () => null,
-          provider: "codex",
-          capabilities: () => ({ runsOn: "host", resume: false }),
-        };
-  Object.assign(f.launch, profile);
-  f.receipt.provider = "codex";
-  const read = f.options.readLaunch;
-  let profileId = "second";
-  f.options.readLaunch = async (receipt) => ({ ...(await read(receipt)), ...codex.pins, profileId, receipt });
-  const a = await f.open(false);
-  assert.equal((await a.check(1, "second")).outcome, "isolated");
-  f.state.check = "timeout";
-  assert.equal((await a.check()).outcome, "timeout");
-  const poll = a.calls["session.pollQuota.v1"];
-  const { profiles } = await a.calls["session.workerStatus.v1"]({
-    projectId: scope.projectId,
-    hostId: f.options.hostId,
+for (const provider of ["codex", "agy"])
+  test(`the assembly selects ${provider} even when Claude is unavailable`, async (t) => {
+    const f = fixtureHost(t);
+    const other = fixtureHost(t);
+    const profile = { model: "test-model", effort: "high" };
+    const providerAccountRef = "other-login";
+    f.options.profiles = { ...f.options.profiles, second: { ...profile, provider, providerAccountRef } };
+    const create = f.options.createRuntime;
+    other.pins.provider = provider;
+    other.pins.configDigest = hash(provider);
+    f.options.createRuntime = (options) =>
+      options.provider === "claude"
+        ? create(options)
+        : {
+            ...other.options.createRuntime(options),
+            pollQuota: async () => null,
+            provider,
+            capabilities: () => ({ runsOn: "host", resume: false }),
+          };
+    Object.assign(f.launch, profile);
+    f.receipt.provider = provider;
+    const read = f.options.readLaunch;
+    let profileId = "second";
+    f.options.readLaunch = async (receipt) => ({ ...(await read(receipt)), ...other.pins, profileId, receipt });
+    const a = await f.open(false);
+    assert.equal((await a.check(1, "second")).outcome, "isolated");
+    f.state.check = "timeout";
+    assert.equal((await a.check()).outcome, "timeout");
+    const poll = a.calls["session.pollQuota.v1"];
+    const { profiles } = await a.calls["session.workerStatus.v1"]({
+      projectId: scope.projectId,
+      hostId: f.options.hostId,
+    });
+    assert.equal(profiles[0]?.variant, "refused");
+    assert.ok(
+      profiles[1]?.variant === "ready" &&
+        profiles[1].pollQuota &&
+        profiles[1].providerAccountRef === providerAccountRef,
+    );
+    const query = { projectId: scope.projectId, provider, providerAccountRef };
+    assert.equal((await poll(query)).variant, "unavailable");
+    await assert.rejects(poll({ ...query, providerAccountRef: "account" }), /access_denied/);
+    const provision = a.calls["session.provision.v1"];
+    assert.equal((await provision({ ...f.receipt, provider: "claude" })).variant, "provision_failed");
+    profileId = "unknown";
+    assert.equal((await provision(f.receipt)).variant, "provision_failed");
+    profileId = "second";
+    assert.equal((await a.ready()).nativeResume, false);
+    const launch = { ...f.receipt, runId: "another", provider: "claude" };
+    assert.ok(validateAssemblyReceipt(launch));
+    const result = await provision(launch);
+    assert.equal(result.variant === "provision_failed" && result.failingCheck, "host_busy");
+    assert.equal((await a.run(execution)).variant, "completed");
+    assert.deepEqual(
+      other.specs.map((s) => s.profile),
+      [profile],
+    );
+    assert.deepEqual(f.specs, []);
+    assert.deepEqual(
+      f.sandboxes.map((s) => s.provider),
+      [provider, provider],
+    );
   });
-  assert.equal(profiles[0]?.variant, "refused");
-  assert.ok(
-    profiles[1]?.variant === "ready" && profiles[1].pollQuota && profiles[1].providerAccountRef === providerAccountRef,
-  );
-  const query = { projectId: scope.projectId, provider: "codex", providerAccountRef };
-  assert.equal((await poll(query)).variant, "unavailable");
-  await assert.rejects(poll({ ...query, providerAccountRef: "account" }), /access_denied/);
-  const provision = a.calls["session.provision.v1"];
-  assert.equal((await provision({ ...f.receipt, provider: "claude" })).variant, "provision_failed");
-  profileId = "unknown";
-  assert.equal((await provision(f.receipt)).variant, "provision_failed");
-  profileId = "second";
-  assert.equal((await a.ready()).nativeResume, false);
-  const other = { ...f.receipt, runId: "another", provider: "claude" };
-  assert.ok(validateAssemblyReceipt(other));
-  const result = await provision(other);
-  assert.equal(result.variant === "provision_failed" && result.failingCheck, "host_busy");
-  assert.equal((await a.run(execution)).variant, "completed");
-  assert.deepEqual(
-    codex.specs.map((s) => s.profile),
-    [profile],
-  );
-  assert.deepEqual(f.specs, []);
-  assert.deepEqual(
-    f.sandboxes.map((s) => s.provider),
-    ["codex", "codex"],
-  );
-});
 
 // Even identical configurations can have different check outcomes.
 test("a second profile on the same login cannot borrow a pass", async (t) => {

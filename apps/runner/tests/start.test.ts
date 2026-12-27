@@ -31,10 +31,13 @@ test("the runner checks the program before it connects", (t) => {
 });
 
 // A failed check must leave the other program available. Reaching the closed Temporal port proves it did.
-for (const missing of ["claude", "codex"])
+for (const missing of ["claude", "codex", "agy"])
   test(`the runner still connects when only ${missing} fails its check`, (t) => {
     const { env, home } = machine(t, { loggedOut: missing === "claude" });
-    writeFileSync(join(home, "account"), `claude: ${ACCOUNT}\ncodex: worker@example.invalid\n`);
+    writeFileSync(
+      join(home, "account"),
+      `claude: ${ACCOUNT}\ncodex: worker@example.invalid\nagy: worker@example.invalid\n`,
+    );
     const program = join(home, "codex");
     // The stand-in recognizes check turns by this folder name.
     const checks = join(home, "checks");
@@ -56,15 +59,17 @@ for (const missing of ["claude", "codex"])
       writeFileSync(control, JSON.stringify({ version: "0.179.0", models: { models: [entry] }, leaks: [] }));
       writeFileSync(program, `#!/bin/sh\nexec '${process.execPath}' '${fake}' '${control}' "$@"\n`, { mode: 0o700 });
     }
+    const agy = missing === "agy";
+    const other = { provider: agy ? "agy" : "codex", model: agy ? "gemini-test" : model };
     const output = start({
       ...env,
       TMPDIR: checks,
-      FACTORY_CODEX_PROGRAM: program,
-      FACTORY_PROFILES: JSON.stringify({ second: { provider: "codex", model, effort: "low", modelClass: "review" } }),
+      [agy ? "FACTORY_AGY_PROGRAM" : "FACTORY_CODEX_PROGRAM"]: program,
+      FACTORY_PROFILES: JSON.stringify({ second: { ...other, effort: "low", modelClass: "review" } }),
     });
     assert.match(output, /Runner stopped: .*(connect|transport)/i);
     assert.ok(output.includes(`(${missing}) did not pass`), output);
-    assert.ok(output.includes(missing === "claude" ? "Claude is not logged in" : "codex --version"), output);
+    assert.ok(output.includes(missing === "claude" ? "Claude is not logged in" : `${missing} --version`), output);
   });
 
 // Why: a session's own listener and a worker that can't stop outlive a failure. The start would wait for this program.
@@ -233,16 +238,21 @@ test("the runner refuses malformed extra profiles and requires the configured pr
     "[]",
     '{"second":null}',
     JSON.stringify({ profile }),
-    JSON.stringify({ second: { ...profile, provider: "agy" } }),
+    JSON.stringify({ second: { ...profile, provider: "other" } }),
     JSON.stringify({ second: { ...profile, model: "a b" } }),
     JSON.stringify({ second: { ...profile, token: "canary" } }),
   ]) {
     assert.equal(start({ ...env, FACTORY_PROFILES: value }), "Runner stopped: Invalid FACTORY_PROFILES\n");
   }
-  const both = { ...env, FACTORY_PROFILES: JSON.stringify({ second: profile }) };
-  assert.match(start(both), /Set FACTORY_CODEX_PROGRAM/);
-  assert.match(start({ ...both, FACTORY_CODEX_PROGRAM: "relative" }), /must be an absolute path/);
-  assert.match(start({ ...both, FACTORY_CODEX_PROGRAM: join(home, "codex") }), /one e-mail address per provider/);
+  for (const [provider, name] of [
+    ["codex", "FACTORY_CODEX_PROGRAM"],
+    ["agy", "FACTORY_AGY_PROGRAM"],
+  ] as const) {
+    const both = { ...env, FACTORY_PROFILES: JSON.stringify({ second: { ...profile, provider } }) };
+    assert.match(start(both), new RegExp(`Set ${name}`));
+    assert.match(start({ ...both, [name]: "relative" }), /must be an absolute path/);
+    assert.match(start({ ...both, [name]: join(home, provider) }), /one e-mail address per provider/);
+  }
 });
 
 // The first version question precedes the connection. Even a runner that can't handle a signal must end it.

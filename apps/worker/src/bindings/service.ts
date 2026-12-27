@@ -73,14 +73,15 @@ async function readSetup(context: ProjectContext, { projectId, hostId, buildId }
   if (!repo || !place || others.length > 0) throw new Error(`Project ${projectId} must name one repository on GitHub`);
   const providers = release.manifest.profiles.map(({ provider }) => provider);
   const reader = stepReader(place, repo.repoId, stored);
-  const codex = stored.snapshot?.values["machine.providers.codex"].adapter === "codex";
+  const values = stored.snapshot?.values;
+  const used = new Set((["codex", "agy"] as const).filter((id) => values?.[`machine.providers.${id}`].adapter === id));
   return {
     reader,
     repoId: repo.repoId,
     baseRef: repo.baseRef,
     connectorInstanceId: repo.codeHostInstanceId,
     place,
-    codex,
+    used,
     providers,
   };
 }
@@ -132,7 +133,7 @@ export async function serve(config: WorkerConfig, report: (line: string) => void
       passthrough,
       build: buildId,
       packs,
-      defaults: machineDefaults({ image, dataRoot, codex: repository.codex }, packs),
+      defaults: machineDefaults({ image, dataRoot, used: repository.used }, packs),
       files,
       scanner: scanner.value,
       report,

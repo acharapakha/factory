@@ -5,6 +5,7 @@ import { setTimeout as pause } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { fsArtifactStore } from "@acharapakha/factory-connectors/artifacts-fs";
 import { dockerRuntime } from "@acharapakha/factory-connectors/container-docker";
+import { agyRuntime } from "@acharapakha/factory-connectors/runtime-agy";
 import { claudeRuntime } from "@acharapakha/factory-connectors/runtime-claude";
 import { codexRuntime } from "@acharapakha/factory-connectors/runtime-codex";
 import { workspaceClone } from "@acharapakha/factory-connectors/workspace-clone";
@@ -162,7 +163,10 @@ export async function openSessionHost(
       ([id, profile]) =>
         [
           id,
-          { ...profile, providerAccountRef: profile.provider === "codex" ? "codex-host-login" : "host-login" },
+          {
+            ...profile,
+            providerAccountRef: profile.provider === "claude" ? "host-login" : `${profile.provider}-host-login`,
+          },
         ] as const,
     ),
   );
@@ -184,6 +188,8 @@ export async function openSessionHost(
       if (options.provider === "claude") return claudeRuntime({ ...options, program: claude.program });
       if (options.provider === "codex" && settings.codexProgram)
         return codexRuntime({ ...options, program: settings.codexProgram });
+      if (options.provider === "agy" && settings.agyProgram)
+        return agyRuntime({ ...options, program: settings.agyProgram });
       throw new Error("No program configured");
     },
     containers: {

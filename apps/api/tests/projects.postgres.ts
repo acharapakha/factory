@@ -65,7 +65,11 @@ const program = join(root, "claude");
 writeFileSync(program, "#!/bin/sh\necho '2.0.0 (Claude Code)'\n", { mode: 0o755 });
 
 const accountFile = join(root, "account");
-writeFileSync(accountFile, "claude: first@example.invalid\ncodex: owner@example.invalid\n", { mode: 0o600 });
+writeFileSync(
+  accountFile,
+  "claude: first@example.invalid\ncodex: owner@example.invalid\nagy: third@example.invalid\n",
+  { mode: 0o600 },
+);
 
 /** The real command with a stand-in for GitHub, and for Temporal unless it runs. One of them can fail or wait. */
 const command = `
@@ -1004,7 +1008,7 @@ test("a run of the small ticket type is admitted, gets its profile and is assemb
   const at = new Date().toISOString();
   const labels = { sensitive: false, untrusted: false, sSources: [], uSources: [] };
   const defaults = machineDefaults(
-    { image: environment().FACTORY_SANDBOX_IMAGE, dataRoot: data, codex: false },
+    { image: environment().FACTORY_SANDBOX_IMAGE, dataRoot: data, used: new Set() },
     { common, presets },
   );
   // As the worker does it: a service can't open the reserved project that holds the owner's settings.
@@ -1187,13 +1191,16 @@ test("a run of the small ticket type is admitted, gets its profile and is assemb
 });
 
 // A ticket's stored start must name both programs. No failed check can be covered by another profile's pass.
-for (const [writer, reviewer, type] of [
-  ["main", "second", "ticket_with_review"],
-  ["second", "main-review", "ticket_with_review"],
-  ["second", "main", "ticket_without_validation"],
-  ["main", "main", "ticket_with_review"],
+for (const [writer, reviewer, type, second] of [
+  ["main", "second", "ticket_with_review", "codex"],
+  ["second", "main-review", "ticket_with_review", "codex"],
+  ["second", "main", "ticket_without_validation", "codex"],
+  ["main", "main", "ticket_with_review", "codex"],
+  ["main", "second", "ticket_with_review", "agy"],
+  ["second", "main-review", "ticket_with_review", "agy"],
+  ["main", "main", "ticket_with_review", "agy"],
 ] as const) {
-  test(`start with ${writer} writing and ${reviewer} reviewing`, async (t) => {
+  test(`start with ${writer} writing and ${reviewer} reviewing beside ${second}`, async (t) => {
     const { projectId, file, write, run, refused } = project("choice");
     const explicit = writer !== reviewer;
     const bindings = {
@@ -1206,18 +1213,29 @@ for (const [writer, reviewer, type] of [
     appendFileSync(
       file,
       `profiles:
-  second: { provider: codex, model: test, effort: high, modelClass: ${modelClass} }
+  second: { provider: ${second}, model: gemini-test, effort: high, modelClass: ${modelClass} }
 `,
     );
-    if (explicit) assert.match(await refused({ env: { FACTORY_CODEX_PROGRAM: "" } }), /FACTORY_CODEX_PROGRAM.*second/);
-    await run({ env: installCodex("1.2.3", ["test"]) });
+    const variable = second === "agy" ? "FACTORY_AGY_PROGRAM" : "FACTORY_CODEX_PROGRAM";
+    if (explicit) assert.match(await refused({ env: { [variable]: "" } }), new RegExp(`${variable}.*second`));
+    await run({ env: second === "agy" ? installAgy("1.6.1") : installCodex("1.2.3", ["gemini-test"]) });
     const { db, scope } = await open("worker", projectId);
     t.after(() => db.close());
     assert.ok(scope.ok);
     const release = await readRuntimeRelease(scope.value);
     assert.ok(release);
     const setup = await readProjectSetup(scope.value);
-    assert.equal(setup?.snapshot?.values["machine.providers.codex"].adapter, explicit ? "codex" : "disabled");
+    // A provider that no role uses leaves no trace in the settings of a project.
+    for (const id of ["codex", "agy"] as const)
+      assert.equal(
+        setup?.snapshot?.values[`machine.providers.${id}`].adapter,
+        explicit && id === second ? id : "disabled",
+      );
+    const pools = await readCapacityPools(scope.value, "second");
+    assert.deepEqual(
+      pools.map(({ providerAccountRef }) => providerAccountRef),
+      [`${second}-host-login`],
+    );
     const checks = release.manifest.profiles.map(({ profileId, provider, adapter, cli }) => [
       profileId,
       digest([profileId, provider, adapter.version, adapter.digest, cli.version, cli.digest]),
@@ -1280,13 +1298,21 @@ for (const [writer, reviewer, type] of [
       {
         writer,
         reviewer,
-        writing: writer === "second" ? "codex" : "claude",
-        reviewing: reviewer === "second" ? "codex" : "claude",
+        writing: writer === "second" ? second : "claude",
+        reviewing: reviewer === "second" ? second : "claude",
         deadline: 30 * 60_000,
         shipping: [],
       },
     ]);
   });
+}
+
+/** As the package manager installs it: a small script before the program. */
+function installAgy(version: string) {
+  const agy = join(root, "agy");
+  writeFileSync(`${agy}.real`, `#!/bin/sh\n[ "$*" = --version ] && echo '${version}'\n`, { mode: 0o755 });
+  writeFileSync(agy, `#!/bin/bash\nexec "${agy}.real" "$@"\n`, { mode: 0o755 });
+  return { FACTORY_AGY_PROGRAM: agy };
 }
 
 function installCodex(version: string, names: string[], instructions = version) {
@@ -1332,6 +1358,25 @@ test("setup warns about a changed program or model list used by the validator", 
   );
   assert.match(await run({ env: installCodex("1.1.0", ["test"]) }), /next turn is refused/);
   assert.match(await run({ env: installCodex("1.0.0", ["test"], "changed") }), /next turn is refused/);
+});
+
+// Why: the owner must learn which program to put back, and by which name.
+test("setup names Antigravity when an open ticket needs its earlier version", async () => {
+  const { projectId, file, write, run } = project("antigravity");
+  write('"project.bindings.{role}": { lead: { chain: [second] } }');
+  appendFileSync(
+    file,
+    "profiles:\n  second: { provider: agy, model: gemini-test, effort: high, modelClass: coding }\n",
+  );
+  await run({ env: installAgy("1.6.1") });
+  await within(
+    projectId,
+    `insert into public.items_projection values ('${projectId}','item','ticket_without_validation','running',0,'{"variant":"stable"}','manifest','[]',1,'origin')`,
+  );
+  const changed = await run({ env: installAgy("1.7.0") });
+  assert.match(changed, /Antigravity is version 1\.7\.0.*1\.6\.1/);
+  assert.match(changed, /next turn is refused/);
+  assert.match(await run({ env: { FACTORY_AGY_PROGRAM: join(root, "missing") } }), /Antigravity could not.*1\.6\.1/);
 });
 
 // An unused program may change or lose one model. Neither should prevent access to a running ticket.

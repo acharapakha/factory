@@ -7,12 +7,15 @@ import {
   sessionPreparationStep,
 } from "@acharapakha/factory-domain/runs";
 import type { ViewHandle } from "@acharapakha/factory-ports/attach-view";
-import type { NetworkHandle, SandboxCreateSpec } from "@acharapakha/factory-ports/container-runtime";
+import type { NetworkHandle, ProviderKind, SandboxCreateSpec } from "@acharapakha/factory-ports/container-runtime";
 import type { SessionHostOptions } from "./bindings.ts";
 import { hash, read, replace, requireHost, take } from "./private.ts";
 import { publish } from "./proxy.ts";
 import { EMPTY_FOLDERS } from "./workspace-tools/empty.ts";
 import { emptyRunFolders, type WorkspaceToolsServer } from "./workspace-tools/index.ts";
+
+const PROVIDERS: readonly string[] = ["claude", "codex", "agy"] satisfies ProviderKind[];
+export const isHostProvider = (provider: string): provider is ProviderKind => PROVIDERS.includes(provider);
 
 interface Plan {
   receipt: AssemblyReceipt;
@@ -51,7 +54,7 @@ export class Resources {
   get base() {
     const { scope, operationId, plan } = this;
     const { provider } = plan.receipt;
-    requireHost(provider === "claude" || provider === "codex", "provider_unsupported");
+    requireHost(isHostProvider(provider), "provider_unsupported");
     return {
       operationId,
       scope,

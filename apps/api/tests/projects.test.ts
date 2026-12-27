@@ -100,13 +100,15 @@ test("setup refuses an effort that Claude doesn't have before it reads or change
   };
   assert.equal(command(["setup", file], settings), "The profile ID, its model or its effort isn't valid.");
   writeFileSync(file, second.replace("provider: codex", "provider: hidden"));
-  assert.match(command(["setup", file], settings), /Only Claude and Codex/);
+  assert.match(command(["setup", file], settings), /Only Claude, Codex and Antigravity/);
   writeFileSync(file, second);
   assert.match(command(["setup", file], settings), /Set FACTORY_CODEX_PROGRAM for profile second/);
   assert.equal(
     command(["setup", file], { ...settings, FACTORY_CODEX_PROGRAM: "codex" }),
     "FACTORY_CODEX_PROGRAM must be an absolute path",
   );
+  writeFileSync(file, second.replace("codex, model: test", "agy, model: gemini-test"));
+  assert.match(command(["setup", file], settings), /Set FACTORY_AGY_PROGRAM for profile second/);
 });
 
 // Why: a wrong ID was found only at the first ticket, or after minutes of starting, and the file couldn't be repaired.
@@ -125,7 +127,7 @@ test("a project file is checked by itself, before anything starts", (t) => {
     });
   };
   assert.deepEqual([check(text).status, check(text).stderr], [0, ""]);
-  for (const text of [second, bound, `${review}\nprofiles:`]) {
+  for (const text of [second, bound, withAgy, `${review}\nprofiles:`]) {
     const { status, stderr } = check(text);
     assert.equal(status, 0, stderr);
   }
@@ -166,6 +168,7 @@ const bound = second.replace(
   "profiles:",
   '  "project.bindings.{role}": { lead: { chain: [main] }, validator: { chain: [second] } }\nprofiles:',
 );
+const withAgy = bound.replace("codex, model: test", "agy, model: gemini-test");
 const invalid = /model or its effort isn't valid/;
 for (const [name, text, reason] of [
   ["primary model", review.replace(/^model: .*/m, "model: NOT_A_MODEL"), invalid],
@@ -176,6 +179,8 @@ for (const [name, text, reason] of [
     second.replace("test, effort: high", "test, effort: bogus"),
     new RegExp(`line ${line + 1}: .*effort`),
   ],
+  // Its other models draw on an allowance of their own, which nothing here reads.
+  ["Antigravity model of another maker", withAgy.replace("gemini-test", "claude-test"), invalid],
   ["unknown class without a binding", second.replace("modelClass: review", "modelClass: made_up"), /model class/],
   ["empty binding beside profiles", bound.replace("[main]", "[]").replace("[second]", "[]"), /one profile/],
   ["wrong model class", bound.replace("modelClass: review", "modelClass: coding"), /model class/],

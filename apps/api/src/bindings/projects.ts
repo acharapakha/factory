@@ -3,6 +3,7 @@ import { lstat, mkdir, readFile, realpath, rm } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { LoginError } from "@acharapakha/factory-connectors/client-auth-file";
 import { githubCodeHost } from "@acharapakha/factory-connectors/github";
+import { agyRuntime } from "@acharapakha/factory-connectors/runtime-agy";
 import { claudeRuntime } from "@acharapakha/factory-connectors/runtime-claude";
 import { codexRuntime } from "@acharapakha/factory-connectors/runtime-codex";
 import { showsText } from "@acharapakha/factory-connectors/workspace-clone";
@@ -113,6 +114,15 @@ const mergeRules = {
     "Look at the rules of that branch on GitHub.",
 };
 
+/** Each program that can run an agent: how its owner knows it, who starts it and where its path is set. */
+const PROGRAMS = {
+  claude: { title: "Claude", runtime: claudeRuntime, variable: "FACTORY_CLAUDE_PROGRAM" },
+  codex: { title: "Codex", runtime: codexRuntime, variable: "FACTORY_CODEX_PROGRAM" },
+  agy: { title: "Antigravity", runtime: agyRuntime, variable: "FACTORY_AGY_PROGRAM" },
+} as const;
+const programOf = (provider: string) =>
+  provider === "codex" || provider === "agy" ? PROGRAMS[provider] : PROGRAMS.claude;
+
 /** Construction checks the arguments offline. Only the returned reader asks the program for its pins. */
 function programReader(program: string, profile: { provider: string; model: string; effort: string }, line?: number) {
   const tools = [
@@ -120,7 +130,7 @@ function programReader(program: string, profile: { provider: string; model: stri
     ...WORKSPACE_TOOL_NAMES.map((name) => `mcp__sandbox__${name}`),
   ];
   const runToken = () => Promise.reject(new Error("No session starts during setup"));
-  const runtime = profile.provider === "codex" ? codexRuntime : claudeRuntime;
+  const { runtime } = programOf(profile.provider);
   try {
     const reader = runtime({ program, profile, tools, checkFolder: "/nonexistent", runToken });
     return () => reader.pins().catch(() => null);
@@ -190,10 +200,10 @@ function readProject(text: string, defaults: Defaults, { roles, workTypes }: Pac
   const required = new Set<string>();
   const readers = Object.entries(project.storedProfiles).map(([id, profile]) => {
     required.add(profile.provider);
-    const name = profile.provider === "codex" ? "FACTORY_CODEX_PROGRAM" : "FACTORY_CLAUDE_PROGRAM";
+    const { variable: name } = programOf(profile.provider);
     const program = env ? env[name]?.trim() : "/nonexistent";
     if (!program) throw new SetupProblem(`Set ${name} for profile ${id}, or remove the profile if unused.`);
-    if (profile.provider === "codex" && !isAbsolute(program))
+    if (profile.provider !== "claude" && !isAbsolute(program))
       throw new SetupProblem(`${name} must be an absolute path`);
     const read = programReader(program, profile, project.profileLines[id]);
     return { id, read };
@@ -232,11 +242,11 @@ async function setUp(file: string, env: Env, { namespace, copy, mergeRule, track
   const machine = { image, dataRoot: folder };
   const pack = { common: packs.common, presets };
   const { project, tracker: linear, pins, required } = readProject(text, machineDefaults(machine, pack), packs, env);
-  // Only projects choosing Codex need different defaults. These values identify stored snapshots.
-  const codex = Object.values(project.bindings).some(
-    ({ chain: [id] }) => id && project.profiles[id]?.provider === "codex",
+  // Only projects choosing another program need different defaults. These values identify stored snapshots.
+  const used = new Set(
+    Object.values(project.bindings).flatMap(({ chain: [id] }) => listed(id && project.profiles[id]?.provider)),
   );
-  const defaults = machineDefaults({ ...machine, codex }, pack);
+  const defaults = machineDefaults({ ...machine, used }, pack);
   const addresses = await accountEmails(accountFile, required);
 
   await using closing = new AsyncDisposableStack();
@@ -301,7 +311,7 @@ const fileProblems: Record<string, string> = {
   project_secrets:
     "configuration.connectors names a secret-store. The agent's container can't get project secrets yet, so remove it.",
   invalid_profile: "Check the profile name, provider, model, effort and model class.",
-  unsupported_profile_provider: "Only Claude and Codex profiles are supported.",
+  unsupported_profile_provider: "Only Claude, Codex and Antigravity (agy) profiles are supported.",
   duplicate_profile: "This ID already names the primary profile.",
   invalid_model_class: "Choose a model class used by a role in the installed packs.",
   model_class_mismatch: "The profile's model class doesn't match this role.",
@@ -377,6 +387,10 @@ const goBack: Record<ReleaseChange["part"], (change: ReleaseChange, image: strin
     installed === null
       ? `Codex could not confirm its settings. Check the model, effort and version ${needed}.`
       : `Codex is version ${installed}. The tickets started with ${needed}.`,
+  agy: ({ needed, installed }) =>
+    installed === null
+      ? `Antigravity could not confirm its settings. Check the model, effort and version ${needed}.`
+      : `Antigravity is version ${installed}. The tickets started with ${needed}.`,
   sandbox_image: ({ needed }, image) =>
     "The sandbox image is another one. To let their agents go on, set " +
     `FACTORY_SANDBOX_IMAGE=${image.slice(0, image.indexOf("@"))}@${needed}, if Docker still has it.`,
@@ -386,7 +400,7 @@ const goBack: Record<ReleaseChange["part"], (change: ReleaseChange, image: strin
       ? "A required session configuration is missing. Restore the earlier profiles."
       : needed === installed
         ? "The model, its effort or the tools are different. Check the earlier model and effort and the program's model list."
-        : `This factory starts ${needed.startsWith("codex-") ? "Codex" : "Claude"} in another way (${installed}) than they began with (${needed}). ` +
+        : `This factory starts ${programOf(needed.split("-")[0] ?? "").title} in another way (${installed}) than they began with (${needed}). ` +
           "Go back to the earlier build of the factory to restore those settings.",
   factory: ({ needed, installed }) =>
     `The factory is build ${installed}, and only build ${needed} can go on with them. The worker doesn't start. To let ` +
@@ -411,7 +425,7 @@ function stepAdvice({ step, cause }: SetupStepFailed) {
   if (cause instanceof SetupProblem) return [cause.message];
   if (cause instanceof ProgramFailure) {
     const { provider, profileId } = cause;
-    const program = provider === "codex" ? "Codex" : "Claude";
+    const program = programOf(provider).title;
     if (!profileId) return [`${program} changed during setup. Wait for the update to finish.`];
     return [
       `For profile ${profileId}, run ${provider} --version and check the model and effort. Remove the profile if unused.`,

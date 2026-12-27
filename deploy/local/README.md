@@ -31,6 +31,7 @@ For more than one provider, edit the same private file. Give each provider one l
 ```text
 claude: you@example.com
 codex: other@example.com
+agy: third@example.com
 ```
 
 Use plain ASCII addresses of at least eight characters. Restart after changing the file. The factory checks every listed address, ignoring letter case, even when another provider runs the ticket. Listing an address does not enable that provider.
@@ -43,7 +44,9 @@ cp deploy/local/project.example.yaml ~/.factory/project.yaml
 
 Open the copy and replace every value in angle brackets. The comments say what each one is. Linear's teams and organization are named by their IDs, not by their short keys. Linear doesn't show the organization's ID. Write `linear:agent:unknown:unknown`: the first start then stops at step `ticket_tracker` and names the right value. Put it into the file and start again. The file holds no password. The first start asks Linear whether the organization and the teams are right.
 
-If the project lists a Codex profile, put `codex` in `PATH` or set `FACTORY_CODEX_PROGRAM` to its absolute path. Setup and the runner use the same path. Include both account addresses in step 1. If setup cannot read a program for an unused profile, it skips that profile and warns you. Open tickets keep their original pins. The runner still runs the primary Claude profile.
+If the project lists a Codex profile, put `codex` in `PATH` or set `FACTORY_CODEX_PROGRAM` to its absolute path. For an Antigravity profile (`provider: agy`) it is `agy` or `FACTORY_AGY_PROGRAM`. Setup and the runner use the same path. Include the account address of each provider in step 1. If setup cannot read a program for an unused profile, it skips that profile and warns you. Open tickets keep their original pins. The runner still runs the primary Claude profile.
+
+An Antigravity profile takes only a model whose name begins with `gemini-`. Antigravity runs your own hooks and tool servers in every session, and no setting stops that. So the factory starts it only when `~/.gemini/config` has none. Each start of the factory checks the program first, and a ticket can use the profile only after that check passed.
 
 You can always change the lines `approvalCode`, `criticalPaths` and `passthrough`, and the rest of the file while no ticket is open. Once a first ticket was started, `configuration` and `profileId` stay as they are, and no setting that protects can be taken out or made looser. Each change counts from the next start.
 
@@ -136,6 +139,7 @@ Each line under `The factory can't start yet:` is one thing to do. Then run `pnp
 | `Docker gives images built here no digest`                                                | Turn on the containerd image store in Docker's settings, then build the image again. |
 | `The Claude program is not installed`                                                     | Install Claude Code, run `claude` and enter `/login`.                                |
 | `Skipped profile …` or `Codex could not confirm its settings`                             | Check the named program, model and effort. For the Codex path see step 2.            |
+| `Antigravity runs your …`                                                                 | Remove what the line names from `~/.gemini/config`, or remove the `agy` profile.     |
 | `GitHub's program gh is not installed`                                                    | Install it and run `gh auth login`.                                                  |
 | `No Claude plugin brings Linear`                                                          | Install a plugin with Linear's server in Claude Code and log in to it.               |
 | `The secret scanner can't be fetched`                                                     | Check the network, then run the command in the line to see why.                      |

@@ -179,12 +179,17 @@ export function plan(
   const mount = (from: string, to: string) => ["--mount", `type=bind,src=${from},dst=${to},readonly`];
   const { projectId, profileId, model, effort, extraProfiles, approvalCode, criticalPaths, passthrough } =
     machine.project;
-  const needsCodex = Object.values(extraProfiles).some(({ provider }) => provider === "codex");
-  // If Codex has gone from PATH, let setup check beside Claude and keep an open ticket's pins.
-  const codex = needsCodex
-    ? env.FACTORY_CODEX_PROGRAM?.trim() || installed(env, "codex") || join(dirname(machine.claudeProgram), "codex")
-    : env.FACTORY_CODEX_PROGRAM;
-  const codexEnv = codex ? { FACTORY_CODEX_PROGRAM: codex } : {};
+  const providers = new Set<string>(Object.values(extraProfiles).map(({ provider }) => provider));
+  // If a program has gone from PATH, let setup check beside Claude and keep an open ticket's pins.
+  const programs = (["codex", "agy"] as const).flatMap((id) => {
+    const name = `FACTORY_${id.toUpperCase()}_PROGRAM`;
+    const needed = providers.has(id);
+    const path = needed
+      ? env[name]?.trim() || installed(env, id) || join(dirname(machine.claudeProgram), id)
+      : env[name];
+    return path ? [{ name, path, needed }] : [];
+  });
+  const paths = (list: typeof programs) => Object.fromEntries(list.map(({ name, path }) => [name, path]));
   const projects = env.FACTORY_PROJECTS ?? projectId;
   if (!projects.split(",").some((id) => id.trim() === projectId))
     throw new Error("FACTORY_PROJECTS must include the project in the project file.");
@@ -253,7 +258,7 @@ export function plan(
         ...database,
         ...temporal,
         ...same,
-        ...codexEnv,
+        ...paths(programs),
         FACTORY_ACCOUNT_FILE: accountFile(at),
         FACTORY_CLAUDE_PROGRAM: machine.claudeProgram,
         FACTORY_LINEAR_PLUGIN: machine.linearPlugin,
@@ -363,7 +368,7 @@ export function plan(
         FACTORY_HOST_ID: own.host,
         FACTORY_PROFILE_ID: profileId,
         ...(Object.keys(extraProfiles).length > 0 && { FACTORY_PROFILES: JSON.stringify(extraProfiles) }),
-        ...(needsCodex && codexEnv),
+        ...paths(programs.filter(({ needed }) => needed)),
         FACTORY_CLAUDE_MODEL: model,
         FACTORY_CLAUDE_EFFORT: effort,
         FACTORY_ACCOUNT_FILE: accountFile(at),

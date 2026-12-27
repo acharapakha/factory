@@ -171,7 +171,7 @@ export function runtimeManifest(
 
 /** One part of the release that open tickets started with and this machine no longer has. */
 export interface ReleaseChange {
-  readonly part: "claude" | "codex" | "sandbox_image" | "session" | "factory";
+  readonly part: "claude" | "codex" | "agy" | "sandbox_image" | "session" | "factory";
   /** What the open tickets need: a version, an image's digest or a build. */
   readonly needed: string;
   /** Null when the required component is missing or unreadable. */
@@ -191,7 +191,8 @@ export function releaseChanges(
   const active = needed.profiles.filter(({ profileId }) => selected.has(profileId));
   const changes = needed.components.flatMap(({ kind, family, version, digest: bytes }) => {
     if (!named(kind)) return [];
-    const part: ReleaseChange["part"] = kind === "cli" && family === "codex" ? "codex" : parts[kind];
+    const part: ReleaseChange["part"] =
+      kind === "cli" && (family === "codex" || family === "agy") ? family : parts[kind];
     const missing = kind === "cli" && needed.profiles.some((p) => p.provider === family && !facts.pins[p.profileId]);
     const now = installed.components.find((c) => c.kind === kind && c.family === family);
     if (!missing && now && now.version === version && now.digest === bytes) return [];
@@ -217,17 +218,17 @@ export function releaseChanges(
 
 /**
  * What this machine sets below every stored layer. Setup and the worker resolve with the same values, so a run gets
- * what setup has checked.
+ * what setup has checked. `used` names the providers that a role selects beside Claude; without it, every one is on.
  */
 export const machineDefaults = (
-  { image, dataRoot, codex = true }: { readonly image: string; readonly dataRoot: string; readonly codex?: boolean },
+  { image, dataRoot, used }: { readonly image: string; readonly dataRoot: string; readonly used?: ReadonlySet<string> },
   pack: ResolutionInputs["pack"],
 ): ResolutionInputs => ({
   host: {
     providers: {
       claude: { adapter: "claude", image },
-      codex: codex ? { adapter: "codex", image } : { adapter: "disabled", image: "disabled" },
-      agy: { adapter: "disabled", image: "disabled" },
+      codex: !used || used.has("codex") ? { adapter: "codex", image } : { adapter: "disabled", image: "disabled" },
+      agy: !used || used.has("agy") ? { adapter: "agy", image } : { adapter: "disabled", image: "disabled" },
     },
     capabilities: [],
     artifactsRoot: join(dataRoot, "artifacts"),

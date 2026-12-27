@@ -25,6 +25,7 @@ const ALLOWED_ENV: ReadonlySet<string> = new Set([
   "FACTORY_CLAUDE_MODEL",
   "FACTORY_CLAUDE_PROGRAM",
   "FACTORY_CODEX_PROGRAM",
+  "FACTORY_AGY_PROGRAM",
   "FACTORY_DATA_ROOT",
   "FACTORY_DOCKER_SOCKET",
   "FACTORY_HOST_ID",
@@ -78,6 +79,7 @@ export interface HostSettings {
   readonly profileId: string;
   readonly profiles: SettingsValues["user.model_profiles.{id}"];
   readonly codexProgram?: string;
+  readonly agyProgram?: string;
   readonly claude: { readonly program: string; readonly model: string; readonly effort: string };
   /** The factory tools of the agents. */
   readonly toolsUrl: string;
@@ -135,8 +137,7 @@ function workerProfiles(profileId: string, model: string, effort: string, extra?
   if (!validateSettingsPatchForUser(patch)) throw invalid;
   const result: HostSettings["profiles"] = {};
   for (const [id, profile] of Object.entries(patch[key] ?? {})) {
-    if (!profile || (profile.provider !== "claude" && profile.provider !== "codex") || !validateId(profile.model))
-      throw invalid;
+    if (!profile || !["claude", "codex", "agy"].includes(profile.provider) || !validateId(profile.model)) throw invalid;
     result[id] = profile;
   }
   return result;
@@ -162,7 +163,7 @@ export function parseHostSettings(env: Readonly<Record<string, string | undefine
   const model = setting("FACTORY_CLAUDE_MODEL");
   const effort = setting("FACTORY_CLAUDE_EFFORT");
   const profiles = workerProfiles(profileId, model, effort, env.FACTORY_PROFILES);
-  const needsCodex = Object.values(profiles).some(({ provider }) => provider === "codex");
+  const needs = (name: string) => Object.values(profiles).some(({ provider }) => provider === name);
   return {
     dataRoot,
     dockerSocket: path("FACTORY_DOCKER_SOCKET"),
@@ -171,7 +172,8 @@ export function parseHostSettings(env: Readonly<Record<string, string | undefine
     profileId,
     profiles,
     claude: { program: claudeProgram(env), model, effort },
-    ...(needsCodex && { codexProgram: path("FACTORY_CODEX_PROGRAM") }),
+    ...(needs("codex") && { codexProgram: path("FACTORY_CODEX_PROGRAM") }),
+    ...(needs("agy") && { agyProgram: path("FACTORY_AGY_PROGRAM") }),
     toolsUrl: setting("FACTORY_MCP_URL"),
     live: { url: setting("FACTORY_RUNNER_URL"), keyFile: path("FACTORY_RUNNER_KEY_FILE") },
     accountFile: path("FACTORY_ACCOUNT_FILE"),

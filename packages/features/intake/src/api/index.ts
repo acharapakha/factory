@@ -239,8 +239,7 @@ export function buildWorkItemStart(
         if (chain?.length !== 1 || !chain[0]) return err(`one_profile:${primaryRole}`);
         id = chain[0];
         const profile = choices.profiles[id];
-        if (!profile || (profile.provider !== "claude" && profile.provider !== "codex"))
-          return err(`unknown_profile:${id}`);
+        if (!profile || !["claude", "codex", "agy"].includes(profile.provider)) return err(`unknown_profile:${id}`);
         selected = profile.provider;
       }
       tasks.push({ taskId, provider: selected, profileId: id, roleMode: "default" as const });
