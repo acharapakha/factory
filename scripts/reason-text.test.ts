@@ -23,6 +23,25 @@ test("every reason an item can end with has words for the owner", () => {
   );
 });
 
+// Why: a newer factory may send a detail or a whole code that the clients have never seen.
+test("the terminal and board explain known beginnings and keep the full reason code", () => {
+  for (const [code, text] of [
+    ["ci_failed:unit:linux", "CI failed. Nothing was merged."],
+    ["dispatch_new", "The factory does not know whether a step of shipping was sent. Check the repository."],
+    ["operation_new", "A step of shipping was refused, or its result could not be proved. Check the repository."],
+    ["ship_plan_new", "The plan for shipping was not usable."],
+    ["plan_rejected_new:detail", "The plan for the work was not usable."],
+    ["route_to_new", "The plan leads to something that is not supported yet."],
+  ] as const) {
+    assert.equal(reasonText(code), `${text} (${code})`);
+    assert.equal(boardReasonText(code), reasonText(code));
+  }
+  for (const code of ["unknown_reason", "new:dispatch_new", "constructor"]) {
+    assert.equal(reasonText(code), code);
+    assert.equal(boardReasonText(code), code);
+  }
+});
+
 // Why: the owner needs to know which part of the run the factory could not check.
 test("a journal outage explains the missing end of the last turn", () => {
   const words = reasonText("journal_unread");
