@@ -144,6 +144,8 @@ export function agyRuntime(options: AgyRuntimeOptions): AgyRuntime {
       if (outcome === "isolated") {
         await confirmProgram(program, signal);
         if (!sameProgram(await readProgram(signal), program)) throw new HostProblem("fatal", "program_changed");
+        // The last look at the files doesn't stop at the time limit.
+        signal.throwIfAborted();
       }
       // A newer request came meanwhile, or a session showed that the check no longer holds.
       if (own !== generation) return { ...answer, outcome: "inconclusive" };
