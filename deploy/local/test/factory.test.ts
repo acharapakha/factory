@@ -439,7 +439,13 @@ test("a program that fails or ends by itself stops the others and is named", asy
 test("a program that the others don't need can fail or end, and the others go on", async (t) => {
   const back = "Start all of it again.";
   const aside = (log: string, more: string): Program => ({ ...lasting("board", log, more), aside: back });
-  const dies = "setTimeout(() => { console.error('lost'); process.exit(4); }, 50)";
+  // It waits until all have started, however slow the computer is.
+  const started = join(home(t), "started");
+  const dies = `setInterval(() => {
+    if (!require("node:fs").existsSync(${JSON.stringify(started)})) return;
+    console.error('lost');
+    process.exit(4);
+  }, 5)`;
   /** Stops everything as soon as this was reported. */
   const until = (last: RegExp) => {
     const stop = new AbortController();
@@ -449,7 +455,10 @@ test("a program that the others don't need can fail or end, and the others go on
       reported.push(line);
       if (last.test(line)) stop.abort();
     };
-    const onReady = (_: string | undefined, off: readonly string[]) => void offs.push(off);
+    const onReady = (_: string | undefined, off: readonly string[]) => {
+      offs.push(off);
+      writeFileSync(started, "");
+    };
     return { more: { signal: stop.signal, report, onReady, againAfterMs: [10, 10] }, reported, offs };
   };
 
@@ -485,7 +494,8 @@ test("a program that the others don't need can fail or end, and the others go on
     const { result, noted } = await run(
       t,
       (log) => [{ ...aside(log, ""), ...change }, lasting("worker", log)],
-      never.more,
+      // No second start, which could fall into the stop and be noted after it.
+      { ...never.more, againAfterMs: [60_000] },
     );
     assert.equal(result, "stopped");
     assert.ok(noted.includes("start worker") && noted.at(-1) === "stop worker");
