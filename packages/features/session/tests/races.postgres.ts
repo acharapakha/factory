@@ -1,4 +1,4 @@
-// Many real races on a real PostgreSQL, run by packages/platform-db/tests/postgres.sh with the other feature proofs.
+// Many real races on a real PostgreSQL, run by packages/platform-db/tests/postgres.sh in a part of their own.
 // Every choice comes from the printed seed: RACE_SEED repeats them, RACES sets how many races each test runs.
 // The order in which the database serves concurrent calls is its own, so a repeat need not meet the same interleaving.
 import assert from "node:assert/strict";
