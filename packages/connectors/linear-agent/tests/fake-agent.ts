@@ -109,6 +109,7 @@ function pickItem(item: { readonly [key: string]: Json }, select: { readonly [ke
 
 export class FakeLinear {
   readonly commands: AgentCommand[] = [];
+  readonly admitted: Call[] = [];
   readonly issues = new Map<string, Issue>();
   readonly relations: { source: string; target: string; type: string }[] = [];
   readonly states = new Map<string, { id: string; name: string; stateType: string }[]>();
@@ -228,6 +229,15 @@ export class FakeLinear {
     switch (tool) {
       case "GetCurrentUser":
         return { user: pick({ id: "acct-owner", role: "admin", organization: { ...ORG } }, obj(args.select)) };
+      case "ListTeams": {
+        const team = {
+          id: TEAM,
+          key: "DOC",
+          name: "Team Docs",
+          url: `https://linear.app/${ORG.slug}/team/DOC/overview`,
+        };
+        return { page: { offset: 0, count: 1, hasMore: false }, teams: [pick(team, obj(args.select))] };
+      }
       case "ListTeamMembers": {
         const all = this.members.get(text(obj(args.team).id))?.members ?? [];
         const cut = this.fault === "truncated";
@@ -351,7 +361,10 @@ export class FakeLinear {
     let refused = false;
     for (const attempt of this.attempts?.({ tool, args }) ?? [{ tool, args }]) {
       if (!passes(command, attempt, this.attempts !== null)) refused = true;
-      else exchange.answer = partial ? { entities: [{}], issues: [{}] } : this.#tool(attempt.tool, obj(attempt.args));
+      else {
+        this.admitted.push(attempt);
+        exchange.answer = partial ? { entities: [{}], issues: [{}] } : this.#tool(attempt.tool, obj(attempt.args));
+      }
     }
     if (write && this.fault === "post_commit_ambiguous") return { code: null, stdout: "" };
     Object.assign(exchange, this.tamper(exchange));

@@ -11,12 +11,14 @@ import { type AgentSettings, type Arguments, linearAgent, type linearAgentCalls 
 import {
   category,
   decodeMembers,
+  decodeTeamSearch,
   decodeTeamStates,
   decodeTeams,
   decodeUser,
   ID,
   MEMBER_FIELDS,
   TEAM_FIELDS,
+  TEAM_SEARCH_FIELDS,
   TEAM_STATE_FIELDS,
   USER_FIELDS,
 } from "./answers.ts";
@@ -78,6 +80,47 @@ const DECLARATIONS: readonly WorkSourceEffectDeclaration[] = [
   declare("work_source_comment", "find_comment_by_marker", ["body"]),
   declare("work_source_create_relation", "find_blocking_relation", []),
 ];
+
+const teamName = (name: string) => name.trim() === name && /^[^\p{Cc}\p{Cs}\p{Zl}\p{Zp}]{1,100}$/u.test(name);
+
+/** Discover a workspace before there is a project or a team allowlist. No ticket reads are available here. */
+export async function findLinearTeam(
+  query: string,
+  { agent: settings, run = runAgentProcess }: Pick<LinearAgentOptions, "agent" | "run">,
+) {
+  const failed = { ok: false, code: "linear_login" } as const;
+  if (!teamName(query) || !ID.test(settings.plugin) || !ID.test(settings.server)) return failed;
+  const agent = linearAgent({ ...settings }, 60_000, Date.now, run);
+  try {
+    const { organization } = decodeUser(await agent.read("GetCurrentUser", { select: USER_FIELDS }));
+    if (!ID.test(organization.id) || !ID.test(organization.slug)) return failed;
+    const teams = decodeTeamSearch(await agent.read("ListTeams", { query, select: TEAM_SEARCH_FIELDS }));
+    const candidates = teams.map(({ id, key, name, url }) => {
+      const address = URL.parse(url);
+      if (
+        address?.origin !== "https://linear.app" ||
+        address.pathname.split("/")[1] !== organization.slug ||
+        !ID.test(key) ||
+        !teamName(name)
+      )
+        throw malformed("invalid team");
+      return { id, key, name };
+    });
+    const wanted = query.toLowerCase();
+    const matches = candidates.filter(({ key, name }) => key.toLowerCase() === wanted || name.toLowerCase() === wanted);
+    const [team] = matches;
+    if (team && matches.length === 1) return { ok: true, organization, team } as const;
+    return {
+      ok: false,
+      code: team ? "team_ambiguous" : "team_not_found",
+      matches: (team ? matches : candidates).map(({ key, name }) => ({ key, name })),
+    } as const;
+  } catch {
+    return failed;
+  } finally {
+    await agent.dispose();
+  }
+}
 
 /** Creates a work source bound to one workspace and its allowed teams. */
 export function linearAgentWorkSource(

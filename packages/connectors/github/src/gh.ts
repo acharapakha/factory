@@ -27,13 +27,27 @@ export interface GhLogin {
   readonly exec?: GhExec;
 }
 
-const run: GhExec = ({ file, args, options }) =>
+export const run: GhExec = ({ file, args, options }) =>
   new Promise((resolve, reject) => {
     execFile(file, args, options, (error, stdout, stderr) => {
-      if (error) reject({ code: error.code, stderr });
+      if (error && args.includes("--include")) {
+        reject({ status: /^HTTP\/\d+\.\d+ (\d{3})\b/.exec(stdout)?.[1] });
+      } else if (error) reject({ code: error.code, stderr });
       else resolve(stdout);
     });
   });
+
+export function ghOptions(signal: AbortSignal, timeout: number, maxBuffer: number): Parameters<GhExec>[0]["options"] {
+  return {
+    cwd: "/",
+    shell: false,
+    env: { PATH: "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin", HOME: homedir(), GH_PROMPT_DISABLED: "1" },
+    timeout,
+    maxBuffer,
+    killSignal: "SIGKILL",
+    signal,
+  };
+}
 
 const lifetime = 60_000;
 const denied = () =>
@@ -59,6 +73,12 @@ export function ghBase({ hostname, account, allowedRepos }: GhLogin) {
   )
     return invalid("gh.allowedRepos");
   return ok(hostname === "github.com" ? "https://api.github.com" : `https://${hostname}/api/v3`);
+}
+
+export function pushScope(oauthScopes: string | null, visibility: unknown) {
+  if (oauthScopes === null) return true;
+  const scopes = oauthScopes.split(",").map((scope) => scope.trim());
+  return scopes.includes("repo") || (visibility === "public" && scopes.includes("public_repo"));
 }
 
 interface LoginToken {
@@ -100,15 +120,7 @@ export function ghCredentials(
       const stdout = await exec({
         file: "gh",
         args: ["auth", "token", "--hostname", hostname, "--user", account],
-        options: {
-          cwd: "/",
-          shell: false,
-          env: { PATH: "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin", HOME: homedir(), GH_PROMPT_DISABLED: "1" },
-          timeout: Math.min(timeoutMs, 5000),
-          maxBuffer,
-          killSignal: "SIGKILL",
-          signal,
-        },
+        options: ghOptions(signal, Math.min(timeoutMs, 5000), maxBuffer),
       });
       if (signal.aborted || stdout.length > maxBuffer || !/^[A-Za-z0-9._-]+(?:\r?\n)?$/.test(stdout))
         return authFailed(rejected.gh.error.reason);
@@ -210,11 +222,7 @@ export function ghCredentials(
       )
         return diagnose ? unavailable("Invalid repository response") : denied();
       if (body.permissions.pull !== true || (permission !== "read" && body.permissions.push !== true)) return denied();
-      if (permission !== "read" && oauthScopes !== null) {
-        const scopes = oauthScopes.split(",").map((scope) => scope.trim());
-        if (!scopes.includes("repo") && !(body.visibility === "public" && scopes.includes("public_repo")))
-          return denied();
-      }
+      if (permission !== "read" && !pushScope(oauthScopes, body.visibility)) return denied();
       // Repository roles do not prove hook, administration or workflow scopes.
       return ok(
         Object.freeze({

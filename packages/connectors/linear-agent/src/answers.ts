@@ -220,6 +220,7 @@ const QUEUE_TICKET = {
 /** Only enough to count tickets of the allowed teams. */
 export const COUNT_FIELDS = SCOPE_FIELDS;
 
+export const TEAM_SEARCH_FIELDS = { key: true, name: true, url: true };
 export const TEAM_FIELDS = { url: true, private: true };
 export const TEAM_STATE_FIELDS = { url: true, issueStates: { limit: LIMIT, select: { name: true, stateType: true } } };
 export const USER_FIELDS = { role: true, organization: { select: { slug: true } } };
@@ -254,6 +255,13 @@ export const decodeQueuePage = page(QUEUE_TICKET);
 export const decodeCountPage = page(SCOPE);
 export const decodeTeams = entities("Team", { id: text, url: text, private: flag });
 export const decodeTeamStates = entities("Team", { id: text, url: text, issueStates: whole(STATE) });
+export function decodeTeamSearch(value: unknown) {
+  const team = object({ id: ticketId, key: text, name: text, url: text });
+  const { page, teams } = object({ page: PAGE, teams: array(team) })(value, "result");
+  checkPage(page, teams, "result");
+  if (page.hasMore || page.offset !== 0) throw malformed("cut team list");
+  return teams;
+}
 export const decodeMembers = (value: unknown) => {
   const shape = {
     teamId: text,
