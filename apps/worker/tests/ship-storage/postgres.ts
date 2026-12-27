@@ -1046,8 +1046,13 @@ test("the owner can end a ticket whose last write was refused and can't be prove
 test("a refused last attempt does not hide an earlier merge that landed late", async (t) => {
   const f = await factory(t, "refused-last", merged);
   await shipToMerge(f);
-  const { probeMerge } = f.host;
+  const { probeMerge, mergePr } = f.host;
   f.host.probeMerge = unmerged;
+  const calls: Parameters<typeof mergePr>[0][] = [];
+  f.host.mergePr = async (input) => {
+    calls.push(input);
+    throw new Error("connection reset");
+  };
   for (const _ of [1, 2]) {
     assert.equal((await f.dispatch("merge")).receiptState, "uncertain");
     f.after.waited += 6 * MINUTE;
@@ -1074,7 +1079,10 @@ test("a refused last attempt does not hide an earlier merge that landed late", a
     throw new Error("offline");
   };
   assert.equal(await f.recover(f.desk), "needs_owner");
-  // The merge did happen, so the owner's answer records it.
+  // The first call lands now, so the owner's answer records the merge.
+  const [first] = calls;
+  assert.ok(first);
+  await assert.rejects(mergePr(first), /connection reset/);
   f.host.probeMerge = probeMerge;
   assert.equal(await f.recover(f.desk), "settled");
   const steps = await asOperator(
