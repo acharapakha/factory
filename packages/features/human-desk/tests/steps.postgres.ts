@@ -11,6 +11,7 @@ import {
 import { digest } from "@acharapakha/factory-contracts/digest";
 import { ok } from "@acharapakha/factory-contracts/kernel";
 import { openProject } from "@acharapakha/factory-platform-db/live-run";
+import { temporalLog } from "@acharapakha/factory-testkit/temporal-log";
 import { TestWorkflowEnvironment } from "@temporalio/testing";
 import { bundleWorkflowCode, Worker } from "@temporalio/worker";
 import { type StepOptions, stepActivities } from "../src/activities/index.ts";
@@ -197,6 +198,7 @@ test("the child resumes its wait on another worker and closes once after a chang
   t.after(() => env.teardown());
   const taskQueue = "control";
   const workflowBundle = await bundleWorkflowCode({
+    logger: temporalLog,
     workflowsPath: fileURLToPath(new URL("../src/workflows/index.ts", import.meta.url)),
   });
   const worker = async (activities: ReturnType<typeof handlers>) =>

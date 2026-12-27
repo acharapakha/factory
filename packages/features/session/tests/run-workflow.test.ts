@@ -2766,6 +2766,17 @@ test("fails before requesting a slot when no profile is eligible", async () => {
   assert.equal(f.releases.length, 0);
 });
 
+// A host outage before the first turn must leave the parent a proved failure.
+for (const activity of ["session.workerStatus.v1", "session.provision.v1"] as const)
+  test(`an unreachable host at ${activity} ends the run safely`, async () => {
+    const f = fixture();
+    f.fakes[activity] = async () => {
+      throw ApplicationFailure.nonRetryable("host unavailable", "unavailable");
+    };
+    assert.deepEqual((await lab.run(f)).result, { variant: "failed", cause: "provision_failed", runId: f.start.runId });
+    assert.equal(f.executions.length, 0);
+  });
+
 // A review can continue only after the parent learns that this run ended safely.
 for (const stage of ["setup", "admission", "resume"])
   test(`a busy slot at the deadline ends ${stage} safely`, async () => {
@@ -3096,7 +3107,12 @@ test("ends non-retryably when a reported reset would take more than eight days",
     fence,
     resetsAt: new Date((await lab.env.currentTimeMs()) + 9 * 24 * 60 * 60 * 1000).toISOString(),
   });
-  await assert.rejects(lab.run(f), endedWith("quota_reset_too_far", /more than eight days away/, true));
+  await assert.rejects(lab.run(f), (error: unknown) => {
+    assert.ok(endedWith("quota_reset_too_far", /more than eight days away/, true)(error));
+    assert.ok(error instanceof Error && error.cause instanceof ApplicationFailure);
+    assert.deepEqual(error.cause.details?.[1], { safe: true });
+    return true;
+  });
   assert.ok(f.releases.some((release) => release.reason === "limit"));
 });
 

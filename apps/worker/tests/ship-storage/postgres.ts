@@ -64,6 +64,7 @@ import {
   recoverStageTurns,
   takeStageTurn,
 } from "@acharapakha/factory-platform-db";
+import { startRun } from "@acharapakha/factory-platform-db/live-run";
 import { approvalPolicy, resolveTestSettings } from "@acharapakha/factory-testkit";
 import { operatorClient } from "@acharapakha/factory-testkit/postgres";
 
@@ -337,6 +338,13 @@ async function asOperator(text: string, values: readonly unknown[]) {
 before(async () => {
   for (const table of ["items_projection", "change_summaries"])
     for (const itemId of [
+      "item-not-started",
+      "item-no-turn",
+      "item-resumed",
+      "item-spend-limit",
+      "item-spend-unknown",
+      "item-objection",
+      "item-favourable",
       "red",
       "returned",
       "twice",
@@ -493,6 +501,9 @@ async function factory(t: TestContext, itemId: string, lateMerge?: string, looku
         destination: "inside",
         title: "Title",
         body: "Body",
+        ...(itemId.startsWith("item-") && {
+          published: { commits: [{ id: tip.head, message: "Change" }], ticketNamed: [] },
+        }),
         requiredChecks: ["test"],
         labels,
         provenanceDigest: digest("origin"),
@@ -616,6 +627,7 @@ async function factory(t: TestContext, itemId: string, lateMerge?: string, looku
   return {
     ...{
       appear,
+      db,
       landPush,
       after,
       approvalId,
@@ -1669,6 +1681,162 @@ function asking(f: Awaited<ReturnType<typeof factory>>) {
     };
   };
 }
+
+// Why: the same decision has to reach the owner and refuse the delegated login, even on an otherwise ordinary change.
+for (const [name, reason] of [
+  ["not-started", /reviewer could not start/],
+  ["no-turn", /reviewer could not start/],
+  ["resumed", /reviewer could not start/],
+  ["spend-limit", /spending limit stopped the review/],
+  ["spend-unknown", /review stopped because usage is unknown/],
+  ["objection", /reviewer raised an objection/],
+  ["favourable", /raised no objection/],
+] as const)
+  test(`the approval covers the review of this change: ${name}`, async (t) => {
+    const itemId = `item-${name}`;
+    const f = await factory(t, itemId);
+    const diffDigest = digestBytes(Buffer.from("diff"));
+    if (name !== "not-started") {
+      const { runId, logicalTurn, replace } = await startRun(
+        { projectId: f.service.projectId, context: f.service, asOwner: asOperator },
+        name,
+        { reviews: head, diffDigest },
+      );
+      if (name === "no-turn") {
+        await asOperator("delete from public.turn_reservations where project_id=$1 and assignment_id=$2", [
+          f.service.projectId,
+          name,
+        ]);
+        await asOperator("delete from public.turns where run_id=$1", [runId]);
+      } else if (name === "spend-limit" || name === "spend-unknown" || name === "resumed") {
+        await asOperator(
+          `insert into public.turn_meter select project_id,run_id,generation,attempt_id,$2,snapshot_id,now(),$3,null
+           from public.session_assemblies where run_id=$1`,
+          [runId, logicalTurn.logicalTurnSeq, name === "resumed" ? "spend_limit" : name.replace("-", "_")],
+        );
+        if (name === "resumed") await replace();
+        // Closing advances the fence even when there was no later attempt.
+        await asOperator("update public.run_fences set generation=generation+1,attempt_id=null where run_id=$1", [
+          runId,
+        ]);
+      } else {
+        const objection = name === "objection";
+        const review = {
+          schemaVersion: 1,
+          headRevision: head,
+          diffDigest,
+          answer: objection ? "ask_owner" : "approve",
+          summary: "Read.",
+          reasons: objection ? [{ code: "unsure", text: "Check it.", paths: [] }] : [],
+          lookedAt: [],
+        };
+        await asOperator(
+          `update public.turns set reserved=false,checkpoint_id='checkpoint-'||run_id,command_digest=$2,checkpoint=$3
+          where run_id=$1`,
+          [runId, Buffer.alloc(32), { review }],
+        );
+      }
+      await asOperator("update public.run_fences set run_state=$2 where run_id=$1", [
+        runId,
+        { tag: name === "objection" || name === "favourable" ? "completed" : "failed" },
+      ]);
+    }
+    const route = (pass: string) =>
+      asOperator("update public.items_projection set route=$2 where item_id=$1", [
+        itemId,
+        JSON.stringify([
+          { stageId: "review", traversalId: `traversal-${name}` },
+          { stageId: "ship", traversalId: pass },
+        ]),
+      ]);
+    await route("pass");
+    const assess = asking(f);
+    const approval = await assess(f.tip);
+    await approval.ask();
+    const api = approvalApi({
+      resolve: (principal, ref) =>
+        ref === "_instance"
+          ? Promise.resolve({ ok: true, value: f.desk })
+          : f.db.resolveScope(principal, ref, owner.actor),
+      owner: owner.actor,
+      passthrough: true,
+      approvalCode: () => false,
+      stepUp: async () => null,
+      servingBuild: "test",
+    });
+    const projectId = f.service.projectId;
+    const person = { principal: owner, projectId };
+    const principal: ClientPrincipal = {
+      kind: "client",
+      actor: { instanceId: "local", actorId: "helper", kind: "client", via: "helper", onBehalfOf: owner.actor.actorId },
+      origin: "connector",
+      verifiedOwnerChannel: false,
+      principalScopeId: "helper",
+      accountId: "account",
+      sessionId: "session",
+      clientId: "helper",
+    };
+    const program = { principal, projectId };
+    const card = await api.get(person, approval.id);
+    assert.ok(card.ok);
+    assert.match(card.value.consequences.approve, reason);
+    assert.equal(card.value.actions.length, 2);
+    const delegated = await api.get(program, approval.id);
+    assert.ok(delegated.ok);
+    assert.equal(delegated.value.actions.length, name === "favourable" ? 1 : 0);
+    const commandId = `decision-${name}`;
+    assert.ok(validateCommandId(commandId));
+    const decision = {
+      commandId,
+      schemaId: "urn:factory:human-desk:SubmitApprovalDecision:1",
+      payload: { expectedDigest: card.value.scope.scopeDigest, decision: "approve" as const },
+    };
+    if (name !== "favourable")
+      assert.deepEqual(await api.decide(program, approval.id, decision), { ok: false, error: "access_denied" });
+    // Neither a join within this pass nor a different pass can keep using the open approval.
+    const joins = name === "favourable" || name === "objection" || name === "spend-limit";
+    if (joins) {
+      await keepShipRecord(f.service, "joined", itemId, async () => ({
+        subjectId: itemId,
+        body: {
+          request: { traversalId: "pass", number: 1 },
+          result: { variant: "joined", headRevision: merged, baseRevision: base },
+          joined: { from: head, previousBase: base, baseRevision: base, headRevision: merged },
+        },
+      }));
+    } else await route("another");
+    if (name === "favourable")
+      assert.deepEqual(await api.decide(program, approval.id, decision), { ok: false, error: "stale_revision" });
+    const stale = await api.get(person, approval.id);
+    assert.ok(stale.ok);
+    assert.deepEqual(stale.value.actions, []);
+    assert.deepEqual(await api.decide(person, approval.id, decision, { challengeId: "unused", proof: "yes" }), {
+      ok: false,
+      error: "stale_revision",
+    });
+    if (joins) {
+      const tip = { head: merged, base };
+      await summaryOn(itemId, tip);
+      const next = await assess(tip, approval.id);
+      await next.ask();
+      const joined = await api.get(person, next.id);
+      assert.ok(joined.ok);
+      assert.equal(joined.value.actions.length, 2);
+      assert.equal(
+        joined.value.bundle.items.some(({ ref }) => ref.kind === "agent_review"),
+        false,
+      );
+      assert.match(
+        joined.value.consequences.approve,
+        name === "favourable" ? /joined with the target branch after its review/ : reason,
+      );
+      const payload = { ...decision.payload, expectedDigest: joined.value.scope.scopeDigest };
+      assert.deepEqual(await api.decide(program, next.id, { ...decision, payload }), {
+        ok: false,
+        error: "access_denied",
+      });
+    }
+  });
 
 // Why: a revoked runtime makes the workflow forget an open approval, and main can go to another commit and back. The owner
 // must never find two questions about one ticket, and an answer to the old one must not count.

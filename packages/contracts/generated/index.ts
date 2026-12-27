@@ -233,12 +233,20 @@ export type { TransitionRecordReceipt } from "./types/pipeline/TransitionRecordR
 export type { TransitionRecordRequest } from "./types/pipeline/TransitionRecordRequest.ts";
 export type { Capabilities } from "./types/projects/Capabilities.ts";
 export type { CreateProjectRequest } from "./types/projects/CreateProjectRequest.ts";
+export type { InstanceProjectState } from "./types/projects/InstanceProjectState.ts";
+export type { InstanceProjects } from "./types/projects/InstanceProjects.ts";
 export type { NonProjectOperationId } from "./types/projects/NonProjectOperationId.ts";
 export type { ProjectCapabilities } from "./types/projects/ProjectCapabilities.ts";
 export type { ProjectCreated } from "./types/projects/ProjectCreated.ts";
 export type { ProjectLifecycleCommand } from "./types/projects/ProjectLifecycleCommand.ts";
 export type { ProjectName } from "./types/projects/ProjectName.ts";
 export type { ProjectOperationId } from "./types/projects/ProjectOperationId.ts";
+export type { ProjectRepository } from "./types/projects/ProjectRepository.ts";
+export type { ProjectRequestProblemCode } from "./types/projects/ProjectRequestProblemCode.ts";
+export type { ProjectTeamMatch } from "./types/projects/ProjectTeamMatch.ts";
+export type { ProjectTeamName } from "./types/projects/ProjectTeamName.ts";
+export type { RequestProjectInput } from "./types/projects/RequestProjectInput.ts";
+export type { RequestProjectResult } from "./types/projects/RequestProjectResult.ts";
 export type { Publication } from "./types/publication/Publication.ts";
 export type { PublicationDisposition } from "./types/publication/PublicationDisposition.ts";
 export type { PublicationRef } from "./types/publication/PublicationRef.ts";
@@ -792,12 +800,20 @@ export {
 export {
   validateCapabilities,
   validateCreateProjectRequest,
+  validateInstanceProjectState,
+  validateInstanceProjects,
   validateNonProjectOperationId,
   validateProjectCapabilities,
   validateProjectCreated,
   validateProjectLifecycleCommand,
   validateProjectName,
   validateProjectOperationId,
+  validateProjectRepository,
+  validateProjectRequestProblemCode,
+  validateProjectTeamMatch,
+  validateProjectTeamName,
+  validateRequestProjectInput,
+  validateRequestProjectResult,
 } from "./validators/projects.js";
 export {
   validatePublication,

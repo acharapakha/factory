@@ -1,0 +1,15 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:projects:RequestProjectInput:1
+title: RequestProjectInput
+$comment: "lifecycle: draft."
+description: >-
+  Request a project from a GitHub repository and a Linear team. Reusing the client-generated requestId with the
+  same content returns the same request. Reusing it with different content gives IDEMPOTENCY_CONFLICT.
+type: object
+additionalProperties: false
+required: [requestId, repository, linearTeam]
+properties:
+  requestId: { type: string, format: uuid }
+  repository: { $ref: "urn:factory:projects:ProjectRepository:1" }
+  linearTeam: { $ref: "urn:factory:projects:ProjectTeamName:1" }
+  name: { $ref: "urn:factory:projects:ProjectName:1" }

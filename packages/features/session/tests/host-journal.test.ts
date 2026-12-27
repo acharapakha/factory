@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { setTimeout } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import "@acharapakha/factory-testkit/temporal-log";
 import { err, ok } from "@acharapakha/factory-contracts/kernel";
 import { Context } from "@temporalio/activity";
 import { MockActivityEnvironment, TestWorkflowEnvironment } from "@temporalio/testing";

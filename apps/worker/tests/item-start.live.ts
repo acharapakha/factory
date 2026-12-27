@@ -37,6 +37,7 @@ import {
   submitIntake,
 } from "@acharapakha/factory-platform-db";
 import { openProject } from "@acharapakha/factory-platform-db/live-run";
+import "@acharapakha/factory-testkit/temporal-log";
 import { TestWorkflowEnvironment } from "@temporalio/testing";
 import { ticketSource } from "./whole-path/intake-start.ts";
 import { resolveItemManifest } from "./whole-path/item-stand-ins.ts";

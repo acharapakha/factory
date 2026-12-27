@@ -19,6 +19,7 @@ export async function openApprovals(
           ? [
               {
                 approvalId: value.data.view.scope.approvalId,
+                scopeDigest: value.data.view.scope.scopeDigest,
                 createdAt,
                 commit: value.data.view.scope.steps.find((step) => step.artifactRevision !== undefined)
                   ?.artifactRevision,

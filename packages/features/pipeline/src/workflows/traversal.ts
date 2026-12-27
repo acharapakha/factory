@@ -68,7 +68,9 @@ export async function traverse(run: ItemRun, def: ValidWorkType): Promise<NextSt
         if (plan.timeLimitMs !== undefined) limit.until = Date.now() + plan.timeLimitMs;
       }
       for (const { tag, assignmentId } of run.taskStates()) {
-        if (tag === "cancelled") state.tasks[assignmentId] = { tag: "pending", assignmentId };
+        // Even a finished review belongs to the revoked runtime.
+        if (tag === "cancelled" || (stageId === "review" && (tag === "done" || tag === "failed")))
+          state.tasks[assignmentId] = { tag: "pending", assignmentId };
       }
       exit = await passThrough(run, def, plan, scope, runtime, limit);
     } catch (error) {

@@ -13,6 +13,7 @@ test("inputs_unbound fails closed on malformed or unbound sources and never lead
 
   const cases: readonly (readonly [string, decisions.GateFacts])[] = [
     ["facts", null as unknown as decisions.GateFacts],
+    ["review", bad({ review: "passed" })],
     ["gateKind", bad({ gateKind: "unknown" })],
     ["headRevision", bad({ headRevision: "  " })],
     ["policy", bad({ policy: "auto" })],
