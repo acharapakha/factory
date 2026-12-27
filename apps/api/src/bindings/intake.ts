@@ -10,7 +10,12 @@ import {
   type WorkTypePackEntry,
 } from "@acharapakha/factory-contracts";
 import type { Digest } from "@acharapakha/factory-contracts/digest";
-import { buildWorkItemStart, chooseWorkType, readTicket } from "@acharapakha/factory-features/intake/api";
+import {
+  buildWorkItemStart,
+  chooseWorkType,
+  type ReadyTicket,
+  readTicket,
+} from "@acharapakha/factory-features/intake/api";
 import { checkActiveBindings } from "@acharapakha/factory-features/projects/api";
 import { profileCheck } from "@acharapakha/factory-features/session/api";
 import {
@@ -29,6 +34,7 @@ import {
 import { commandRequest, openForOwnerOrChat, type Repositories, readCommand, storeCommand } from "./commands.ts";
 import { type Binding, OperationProblem } from "./http.ts";
 import type { ProjectReady } from "./readiness.ts";
+import { trackerAccount, trackerDeadlines } from "./tracker-quota.ts";
 
 export interface IntakeSource {
   /** Reads this project's tracker, and no other. */
@@ -98,6 +104,77 @@ function checkStart(
   }
   const error = choices && checkActiveBindings(choices, roles, refusalFor);
   return error ? { ok: false, error } : start;
+}
+
+async function matchingRelease(context: ProjectContext, shippedPacks: IntakeSource["shippedPacks"]) {
+  const release = await readRuntimeRelease(context);
+  if (
+    !release ||
+    release.revoked ||
+    !shippedPacks.every(({ packId, digest }) => {
+      const [pack, ...others] = release.manifest.components.filter(
+        ({ kind, family }) => kind === "work_type_pack" && family === packId,
+      );
+      return pack?.digest === digest && others.length === 0;
+    })
+  )
+    return undefined;
+  return release;
+}
+
+function prepare(
+  context: ProjectContext,
+  project: IntakeSource["project"],
+  chosen: WorkTypePackEntry,
+  ticket: Extract<Awaited<ReturnType<typeof readTicket>>, { ok: true }>["value"],
+  release: { releaseId: string; manifest: RuntimeManifest },
+  passed: Options["passed"],
+) {
+  const { connectorInstanceId, id, identifier, objective, title, teamId, stateId } = ticket;
+  const workType = chosen.definition.typeId;
+  return {
+    source: {
+      connectorInstanceId,
+      sourceObjectId: id,
+      ticket: { identifier, objective, tracker: { teamId, stateId }, ...(title !== undefined && { title }) },
+      workType,
+      releaseId: release.releaseId,
+    },
+    build(tryNumber: number) {
+      const start = buildWorkItemStart({ ...project, workType }, chosen, ticket, tryNumber);
+      return project.choices || passed
+        ? checkStart(start, project.choices, chosen, release.manifest, passed?.(context.projectId))
+        : start;
+    },
+  };
+}
+
+/** Internal only. The gateway supplies the same setup used for selection and the current runner checks. */
+export async function admitAuto(
+  context: ProjectContext,
+  { project, reader, workTypes, setupDigest, shippedPacks }: IntakeSource,
+  selected: ReadyTicket,
+  ready: ProjectReady,
+  passed: NonNullable<Options["passed"]>,
+) {
+  const refused = (reason: string) => ({ variant: "refused", reason }) as const;
+  if (!setupDigest || context.projectId !== project.projectId || !ready(context.projectId))
+    return refused("project_not_ready");
+  const chosen = chooseWorkType(project.workType, workTypes);
+  if (!chosen.ok) return refused(chosen.error);
+  const release = await matchingRelease(context, shippedPacks);
+  if (!release) return refused(WORK_TYPE_RELEASE_MISMATCH);
+  const ticket = await readTicket(reader, project, selected.identifier, project.workType, selected);
+  if (!ticket.ok) return refused(ticket.error);
+  const prepared = prepare(context, project, chosen.value, ticket.value, release, passed);
+  return submitIntake(context, {
+    source: { ...prepared.source, setupDigest },
+    build: prepared.build,
+    ready: () => ready(context.projectId),
+    blockerIds: selected.blockerIds,
+    account: trackerAccount,
+    deadlines: trackerDeadlines,
+  });
 }
 
 /** Starts a ticket. The receipt is stored with the start, and the relay hands the start to the workflow. */
@@ -180,18 +257,8 @@ export function intakeBindings({
           return decline(chosen.error);
         }
         if (chosen.value.definition.typeId === "research" && !researchAvailable) return decline("result_unavailable");
-        const release = await readRuntimeRelease(context);
-        if (
-          !release ||
-          release.revoked ||
-          !shippedPacks.every(({ packId, digest }) => {
-            const [pack, ...others] = release.manifest.components.filter(
-              ({ kind, family }) => kind === "work_type_pack" && family === packId,
-            );
-            return pack?.digest === digest && others.length === 0;
-          })
-        )
-          return decline(WORK_TYPE_RELEASE_MISMATCH);
+        const release = await matchingRelease(context, shippedPacks);
+        if (!release) return decline(WORK_TYPE_RELEASE_MISMATCH);
         const trackerVersion = await readTrackerVersion(context);
         const ticket = await readTicket(reader, project, ticketRef, chosen.value.definition.typeId);
         if (!ticket.ok) {
@@ -200,8 +267,7 @@ export function intakeBindings({
         }
         if (expectedRevision !== undefined && expectedRevision !== ticket.value.revision)
           return decline("ticket_changed", "stale_revision");
-        const { connectorInstanceId, id, identifier, objective, title, teamId, stateId } = ticket.value;
-        const selectedType = chosen.value.definition.typeId;
+        const prepared = prepare(context, project, chosen.value, ticket.value, release, passed);
         // The tracker can take a minute to answer. A login that ended meanwhile starts nothing.
         await checkLogin?.();
         return store(
@@ -209,25 +275,11 @@ export function intakeBindings({
             context,
             request,
             {
-              connectorInstanceId,
-              sourceObjectId: id,
+              ...prepared.source,
               trackerVersion,
-              ticket: { identifier, objective, tracker: { teamId, stateId }, ...(title !== undefined && { title }) },
-              workType: selectedType,
-              releaseId: release.releaseId,
               ...(setupDigest === undefined ? {} : { setupDigest }),
             },
-            (tryNumber) => {
-              const start = buildWorkItemStart(
-                { ...project, workType: selectedType },
-                chosen.value,
-                ticket.value,
-                tryNumber,
-              );
-              return project.choices || passed
-                ? checkStart(start, project.choices, chosen.value, release.manifest, passed?.(context.projectId))
-                : start;
-            },
+            prepared.build,
             (reason) => refusal(reason, reason === "ticket_changed" ? "stale_revision" : "invalid_request"),
             () => ready(context.projectId),
           ),
