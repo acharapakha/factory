@@ -17,10 +17,12 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { type TestContext, test } from "node:test";
+import { parseHosts, parseRunnerConfig } from "../../../apps/runner/src/bindings/runner.ts";
 import { places } from "../factory.ts";
 
 const repository = realpathSync(join(import.meta.dirname, "../../.."));
 const PROJECT = "11111111-aaaa-4111-8111-111111111111";
+const id = (n: number) => PROJECT.slice(0, -1) + n;
 const IMAGE = `sandbox-base@sha256:${"a".repeat(64)}`;
 const config = execFileSync("docker", ["compose", "-f", "deploy/local/compose.yaml", "config", "--format", "json"], {
   cwd: repository,
@@ -40,13 +42,14 @@ function recoveryHome(t: TestContext) {
   };
   const put = (name: string, text: string) => writeFileSync(file(name), text, { mode: 0o700 });
   const putJson = (name: string, value: unknown) => put(name, JSON.stringify(value));
-  for (const name of ["factory.ts", "recovery.ts", "supervisor.ts"])
+  for (const name of ["factory.ts", "recovery.ts", "supervisor.ts", "launch.ts", "projects.ts"])
     copyFileSync(join(import.meta.dirname, "..", name), file(`deploy/local/${name}`));
   for (const path of [
     "packages/features",
     "packages/contracts",
     "packages/domain",
     "packages/platform/temporal/src/routes.ts",
+    "packages/platform/packs",
   ])
     symlinkSync(join(repository, path), file(path));
   put("packages/platform/scan/scripts/fetch-gitleaks.ts", 'console.log("/scanner")');
@@ -84,12 +87,24 @@ function recoveryHome(t: TestContext) {
   put(
     "apps/api/src/main.ts",
     `
-    import { appendFileSync } from "node:fs";
+    import { appendFileSync, readFileSync, writeFileSync, existsSync } from "node:fs";
     const [, , command, verb] = process.argv;
+    const env = process.env;
     if (command) {
       appendFileSync(process.env.HOME + "/checkout/calls", command + " " + verb + "\\n");
-      console.log(verb === "list" ? "[]" : "ok");
-    } else { ${ready("Listening on loopback")} }`,
+      if (verb === "inventory") {
+        if (!env.FACTORY_TOKEN || !env.PGHOST || !env.FACTORY_LOGIN_ROOT) process.exit(1);
+        console.log(readFileSync("inventory", "utf8"));
+      } else {
+        if (verb === "setup" && existsSync("fail-" + env.FACTORY_PROJECTS)) process.exit(1);
+        console.log(verb === "list" ? "[]" : "ok");
+      }
+    } else {
+      const current = () => JSON.parse(readFileSync(env.FACTORY_READINESS_FILE));
+      writeFileSync("api", JSON.stringify({env, initial: current()}));
+      process.on("SIGTERM", () => { writeFileSync("stop", JSON.stringify(current())); process.exit(); });
+      ${ready("Listening on loopback")}
+    }`,
   );
   put("apps/web/src/main.ts", ready("Board ready: loopback"));
   put("apps/worker/src/main.ts", ready("Worker ready here"));
@@ -175,16 +190,28 @@ esac
     FACTORY_SANDBOX_IMAGE: IMAGE,
     FACTORY_LINEAR_PLUGIN: "/plugin",
     FACTORY_PORT: "29560",
+    FACTORY_ALLOWED_HOSTS: "legacy.example.org",
   };
   const command = (verb: string) => [file("deploy/local/factory.ts"), verb];
   const run = (verb: string) =>
     spawnSync(process.execPath, command(verb), { cwd: root, env, encoding: "utf8", timeout: 15_000 });
   assert.equal(run("secrets").status, 0);
   writeFileSync(join(at.runner, "account"), "owner@example.com", { mode: 0o600 });
-  writeFileSync(
-    join(at.home, "project.yaml"),
-    `projectId: ${PROJECT}\nprofileId: main\nmodel: model\neffort: high\napprovalCode: false\n`,
-  );
+  const projectFile = (n: number, change = (text: string) => text) => {
+    const folder = join(at.home, "projects");
+    if (n !== 1 && !existsSync(folder)) mkdirSync(folder, { mode: 0o700 });
+    const text = readFileSync(join(repository, "deploy/local/project.example.yaml"), "utf8")
+      .replace("<uuid>", id(n))
+      .replace(/<a model[^>]*>/, "claude-test")
+      .replaceAll(/<account[^>]*>/g, "octo")
+      .replace("<owner>:<repository>", `octo:repo${n}`)
+      .replace("<organization ID>:<organization name>", "org:address")
+      .replace("<team ID>", `team${n}`);
+    writeFileSync(n === 1 ? join(at.home, "project.yaml") : join(folder, `repo${n}.yaml`), change(text), {
+      mode: 0o600,
+    });
+  };
+  projectFile(1);
   const project = {
     projectId: PROJECT,
     lifecycle: "active",
@@ -210,7 +237,10 @@ esac
     });
     child.stdout.on("data", (chunk) => {
       text += chunk;
-      if (String(chunk).includes("The factory runs")) child.kill("SIGINT");
+      if (String(chunk).includes("The factory runs")) {
+        put("admission", readFileSync(join(at.home, "readiness.json"), "utf8"));
+        child.kill("SIGINT");
+      }
     });
     const [code] = await once(child, "close");
     assert.equal(code, 0, text);
@@ -224,7 +254,8 @@ esac
       encoding: "utf8",
       timeout: 15_000,
     });
-  return { at, run, start, check, put, putJson, snapshot, volumes, containers, healthy, compose };
+  const read = (name: string) => JSON.parse(readFileSync(file(name), "utf8"));
+  return { at, run, start, check, put, putJson, snapshot, volumes, containers, healthy, compose, projectFile, read };
 }
 
 // Why: an ordinary start can change open work. A recovery must wait for Postgres, skip setup and let the
@@ -233,7 +264,7 @@ test("resume checks the saved installation and starts only the existing services
   const { at, start, put, putJson, run, volumes } = recoveryHome(t);
   assert.match(run("resume").stderr, /No readable record/);
   const setup = await start("up");
-  assert.match(setup.calls, /migrate\nproject setup/);
+  assert.match(setup.calls, /migrate\nproject inventory\nproject setup/);
   const key = () => readFileSync(join(at.runner, "key"), "utf8");
   const first = key();
   const record = join(at.home, "installation.json");
@@ -572,5 +603,140 @@ test("recovery distinguishes an unresolved continuation from an unknown workflow
     assert.equal(result.status, 75, result.stdout);
     const prefix = status === "CONTINUED_AS_NEW" ? "Waiting" : "Needs owner";
     assert.match(result.stdout, new RegExp(`${prefix}: .*run/r.*${status}`));
+  }
+});
+
+const capture = (name: string, line: string) => `
+  import {writeFileSync} from "node:fs";
+  writeFileSync(${name}, JSON.stringify(process.env));
+  console.log('${line}');
+  setInterval(() => {}, 1000);`;
+
+// A failed setup, a worker of another build and a skipped host affect different sets of projects.
+test("only a project with setup, worker and registered host is admitted", async (t) => {
+  const { at, start, put, putJson, projectFile, read, run } = recoveryHome(t);
+  projectFile(2);
+  projectFile(3);
+  projectFile(
+    4,
+    (text) =>
+      `${text
+        .replace("profileId: main", "profileId: other")
+        .replace("model: claude-test", "model: other-model")
+        .replace("criticalPaths: []", "criticalPaths: [docs/**]")}\nallowedHosts: [docs.example.org]\n`,
+  );
+  putJson("inventory", { projects: [{ projectId: id(5), lifecycle: "active" }] });
+  put(`fail-${id(2)}`, "");
+  put(
+    "apps/worker/src/main.ts",
+    `if(process.env.FACTORY_PROJECTS === "${id(3)}") process.exit(75);
+    ${capture('"worker-" + process.env.FACTORY_PROJECTS', "Worker ready here")}`,
+  );
+  put("apps/runner/src/main.ts", capture('"runner"', `Runner ready for ${id(4)} on host local-29560`));
+  const { calls, text } = await start("up");
+  assert.match(calls, /migrate\nproject inventory\n(project setup\n){4}/);
+  assert.ok(text.includes(`repo4: ${id(4)}`) && text.includes(`${id(5)} has no project file`));
+  assert.match(text, /inherits .*FACTORY_ALLOWED_HOSTS/);
+  for (const name of ["API", "board", "proxy", "runner"]) assert.equal(text.split(`Starting ${name}\n`).length, 2);
+  const { env, initial } = read("api");
+  assert.equal(env.FACTORY_PROJECTS, [PROJECT, id(3), id(4)].join(","));
+  assert.equal(env.FACTORY_TOKEN, undefined);
+  const runner = read("runner");
+  assert.equal(runner.FACTORY_PROJECTS, [PROJECT, id(4)].join(","));
+  assert.equal(runner.FACTORY_ALLOWED_HOSTS, undefined);
+  assert.equal(runner.FACTORY_TOKEN, undefined);
+  assert.equal(runner.PGHOST, undefined);
+  const hosts = parseHosts(runner, parseRunnerConfig(runner));
+  assert.ok("projects" in hosts);
+  assert.deepEqual([...hosts.projects.keys()], [PROJECT, id(4)]);
+  const [first, other] = hosts.projects.values();
+  assert.deepEqual(first?.proxy?.hosts, ["legacy.example.org"]);
+  assert.deepEqual(other?.proxy?.hosts, ["docs.example.org"]);
+  assert.equal(other?.profileId, "other");
+  assert.equal(other?.claude.model, "other-model");
+  for (const n of [1, 4]) {
+    const worker = read(`worker-${id(n)}`);
+    assert.equal(worker.FACTORY_HOST_ID, runner.FACTORY_HOST_ID);
+    assert.deepEqual(JSON.parse(worker.FACTORY_CRITICAL_PATHS), n === 1 ? [] : ["docs/**"]);
+  }
+  const bootId = env.FACTORY_BOOT_ID;
+  assert.match(bootId, /^[a-f0-9-]{36}$/);
+  assert.equal(statSync(join(at.home, "readiness.json")).mode & 0o777, 0o600);
+  assert.deepEqual(initial, { bootId, ready: [] });
+  assert.deepEqual(read("admission"), { bootId, ready: [id(4)] });
+  assert.deepEqual(read("stop"), initial);
+  projectFile(4);
+  put("mounted", "");
+  assert.match(run("resume").stderr, /differ from the last successful setup/);
+});
+
+// A stored project without a worker remains readable, even without an enrolled approval code.
+test("archived projects leave only the read API", async (t) => {
+  const { start, putJson, projectFile, read } = recoveryHome(t);
+  projectFile(2, (text) => text.replace("approvalCode: false", "approvalCode: true"));
+  putJson("inventory", { projects: [1, 2].map((n) => ({ projectId: id(n), lifecycle: "archived" })) });
+  const { text } = await start("up");
+  assert.match(text, /Starting API/);
+  assert.doesNotMatch(text, /Starting (board|worker|runner|proxy|project setup)/);
+  const { env } = read("api");
+  for (const key of ["FACTORY_PROJECTS", "FACTORY_RUNNER_PORT", "FACTORY_MCP_PORT", "FACTORY_APPROVAL_CODE"])
+    assert.equal(env[key], undefined);
+  assert.deepEqual(read("admission").ready, []);
+});
+
+test("incompatible approval switches stop the start before setup", (t) => {
+  const { projectFile, run, put } = recoveryHome(t);
+  put("apps/worker/src/main.ts", "process.exit(1)");
+  for (const field of ["approvalCode", "passthrough"]) {
+    projectFile(2, (text) => text.replace(`${field}: false`, `${field}: true`));
+    const { status, stdout, stderr } = run("up");
+    assert.equal(status, 1);
+    assert.match(stderr, field === "approvalCode" ? /same approvalCode/ : /passthrough: false/);
+    assert.doesNotMatch(stdout, /Starting project setup/);
+  }
+});
+
+test("a single project keeps its runner settings and messages with a fresh boot on resume", async (t) => {
+  const { start, put, read } = recoveryHome(t);
+  put("apps/runner/src/main.ts", capture('"runner"', `Runner ready for ${PROJECT} on host local-29560`));
+  const { text } = await start("up");
+  assert.doesNotMatch(text, /inherits|factory: 1111|Starting project inventory/);
+  assert.match(text, /Starting worker\n.*Starting runner\n.*The factory runs\./s);
+  assert.equal(read("runner").FACTORY_ALLOWED_HOSTS, "legacy.example.org");
+  assert.equal(read("runner").FACTORY_PROJECT_HOSTS, undefined);
+  const first = read("admission");
+  assert.deepEqual(first.ready, [PROJECT]);
+  put("mounted", "");
+  await start("resume");
+  const second = read("admission");
+  assert.deepEqual(second.ready, [PROJECT]);
+  assert.notEqual(first.bootId, second.bootId);
+});
+
+// Both registrations in the runner's line count, including after a restart without setup.
+test("two named projects admit tickets together and resume without inheriting legacy hosts", async (t) => {
+  const { at, start, put, projectFile, putJson, read, snapshot } = recoveryHome(t);
+  rmSync(join(at.home, "project.yaml"));
+  projectFile(2);
+  projectFile(3);
+  const projects = [id(2), id(3)];
+  putJson("inventory", {
+    state: "complete",
+    projects: projects.flatMap((projectId) => snapshot({ projectId }).projects),
+  });
+  put("apps/runner/src/main.ts", capture('"runner"', `Runner ready for ${projects.join(", ")} on host local-29560`));
+  for (const verb of ["up", "resume"]) {
+    if (verb === "resume") put("mounted", "");
+    const { calls, text } = await start(verb);
+    assert.equal(calls.includes("project setup"), verb === "up");
+    assert.equal(read("api").env.FACTORY_PROJECTS, projects.join(","));
+    const runner = read("runner");
+    const hosts = parseHosts(runner, parseRunnerConfig(runner));
+    assert.ok("projects" in hosts);
+    assert.deepEqual(
+      Array.from(hosts.projects.values(), (h) => h.proxy?.hosts),
+      [[], []],
+    );
+    assert.deepEqual(read("admission").ready, projects, text);
   }
 });

@@ -943,7 +943,7 @@ test("a missing Codex program is left to setup but the second account address is
   assert.equal(factory("secrets", user).status, 0);
   const at = places(join(user, ".factory"));
   writeFileSync(join(at.runner, "account"), "owner@example.com", { mode: 0o600 });
-  writeFileSync(join(at.home, "project.yaml"), reviewWithCodex());
+  writeFileSync(join(at.home, "project.yaml"), reviewWithCodex(), { mode: 0o600 });
   const { stderr } = factory("up", user, "/bin:/usr/bin");
   assert.match(stderr, /one e-mail address per provider/);
   assert.doesNotMatch(stderr, /FACTORY_CODEX_PROGRAM/);
@@ -1087,7 +1087,7 @@ test("a start asks for the code's setup only where the project file wants a code
   assert.equal(factory("secrets", user).status, 0);
   const example = readFileSync(join(repository, "deploy/local/project.example.yaml"), "utf8").replace(/<[^>]*>/g, "x");
   const said = (text: string) => {
-    writeFileSync(join(user, ".factory/project.yaml"), text);
+    writeFileSync(join(user, ".factory/project.yaml"), text, { mode: 0o600 });
     return factory("up", user, "/bin:/usr/bin").stderr;
   };
   assert.doesNotMatch(said(example), /stepup enroll/);
@@ -1123,7 +1123,7 @@ test("the update check reports missing prerequisites while the installed factory
     .replace("<uuid>", PROJECT)
     .replace(/<[^>]*>/g, "value")
     .replace("effort: high", "effort: bogus");
-  writeFileSync(join(at.home, "project.yaml"), project);
+  writeFileSync(join(at.home, "project.yaml"), project, { mode: 0o600 });
   const tools = join(user, "tools");
   mkdirSync(tools);
   writeFileSync(join(tools, "docker"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });

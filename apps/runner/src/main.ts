@@ -1,9 +1,9 @@
-import { parseHostSettings, parseRunnerConfig, runRunner } from "./bindings/runner.ts";
+import { parseHosts, parseRunnerConfig, runRunner } from "./bindings/runner.ts";
 import { NoAgent } from "./bindings/session.ts";
 
 try {
   const config = parseRunnerConfig(process.env);
-  const settings = parseHostSettings(process.env);
+  const settings = parseHosts(process.env, config);
   const report = (line: string) => process.stderr.write(`${line}\n`);
   await runRunner(config, settings, report, (line) => process.stdout.write(`${line}\n`));
 } catch (error) {

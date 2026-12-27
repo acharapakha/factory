@@ -12,7 +12,7 @@ import { APPROVAL_STATES } from "../../packages/domain/policy/src/machines/appro
 import { RUN_STATES } from "../../packages/domain/runs/src/machines/run.generated.ts";
 import { buildRoute, WORKFLOW_TYPE } from "../../packages/platform/temporal/src/routes.ts";
 import type { migrationPlan } from "../../packages/platform-db/src/migrate.ts";
-import type { Machine, Places, Stack } from "./factory.ts";
+import type { LocalProject, Machine, Places, Programs, Stack } from "./factory.ts";
 import type { Program, ProgramStage } from "./supervisor.ts";
 
 const digest = (data: string | Buffer) => createHash("sha256").update(data).digest("hex");
@@ -148,7 +148,11 @@ export function installation(
   at: Places,
   config: string,
   env: NodeJS.ProcessEnv,
-  { machine, commit }: { machine: Machine; commit: string },
+  {
+    machine,
+    projects,
+    commit,
+  }: { machine: Omit<Machine, "project">; projects: readonly LocalProject[]; commit: string },
   hostId: string,
   proxyImage: string,
   write: (path: string, text: string) => void,
@@ -156,23 +160,25 @@ export function installation(
 ) {
   const resolved: Compose = JSON.parse(config);
   const path = join(at.home, "installation.json");
-  const { build, project, image } = machine;
+  const { build, image } = machine;
+  const files = () =>
+    digest(JSON.stringify(projects.map(({ file, projectId }) => [file, projectId, digest(readFileSync(file))])));
   let projectDigest: string | undefined;
   try {
-    projectDigest = digest(readFileSync(project.file));
+    projectDigest = files();
   } catch {
     // Setup can still succeed. Defer the warning until it finishes.
   }
   const images = Object.fromEntries(Object.entries(resolved.services).map(([name, spec]) => [name, spec.image]));
-  const record = async (state: "save" | "running" | "down") => {
+  const record = async (state: "save" | "running" | "down", selected: readonly LocalProject[]) => {
     const storage = volumes(resolved, env, state);
-    if (!(await unchanged()) || !projectDigest || digest(readFileSync(project.file)) !== projectDigest)
+    if (!(await unchanged()) || !projectDigest || files() !== projectDigest)
       throw new Error("The checkout, project file or stack settings changed during startup.");
     return {
       commit,
       build,
       projectDigest,
-      projectId: project.projectId,
+      projectId: selected.map((p) => p.projectId).join(","),
       hostId,
       image,
       proxyImage,
@@ -184,9 +190,9 @@ export function installation(
     };
   };
   return {
-    async save() {
+    async save(selected: readonly LocalProject[]) {
       try {
-        write(path, JSON.stringify(await record("save")));
+        write(path, JSON.stringify(await record("save", selected)));
       } catch {
         let warning = "Warning: Setup was not recorded. Run up successfully again before using resume.";
         try {
@@ -201,8 +207,10 @@ export function installation(
       const saved = readRecord(path);
       checkSettings(resolved);
       if (![image, proxyImage].every(pinned)) throw new Error("Recovery needs images pinned by digest.");
-      if (!isDeepStrictEqual(saved, await record(running ? "running" : "down")))
+      const selected = projects.filter((p) => saved.projectId.split(",").includes(p.projectId));
+      if (!isDeepStrictEqual(saved, await record(running ? "running" : "down", selected)))
         throw new Error("The build, project, stack or volumes differ from the last successful setup.");
+      return selected;
     },
   };
 }
@@ -260,15 +268,17 @@ async function compare(snapshot: Inventory, address: string, projectId: string) 
     for (const unread of snapshot.unread) waiting.push(`${unread.projectId} database ${unread.reason}`);
   }
   const requests = snapshot.projects.map(request);
-  if (snapshot.state === "complete" && !requests.some((r) => r.projectId === projectId))
-    blocked.push(`${projectId} is absent from the database`);
+  const configured = projectId.split(",").filter(Boolean);
+  for (const id of configured)
+    if (snapshot.state === "complete" && !requests.some((r) => r.projectId === id))
+      blocked.push(`${id} is absent from the database`);
   const results = await inspectTemporal(address, requests, {
     limit: { deadline: Date.now() + 30_000, signal: AbortSignal.timeout(30_000) },
   }).catch(() => []);
   for (const [index, project] of snapshot.projects.entries()) {
     const routes = requests[index]?.routes ?? [];
     const { projectId: id, deliveries } = project;
-    if (id === projectId && project.lifecycle !== "active") blocked.push(`${id} is ${project.lifecycle}`);
+    if (configured.includes(id) && project.lifecycle !== "active") blocked.push(`${id} is ${project.lifecycle}`);
     for (const row of deliveries) {
       const delivery = `${id} ${row.kind} ${row.id} for ${row.target ?? "a wake"}`;
       if (row.state === "dead") owner.push(`${delivery} is dead`);
@@ -437,33 +447,20 @@ function resumeStack(stack: Program): Program[] {
   );
 }
 
-export function startup(
-  programs: Program[],
+export function resumeChecks(
+  programs: Programs,
+  projects: readonly LocalProject[],
   binding: ReturnType<typeof installation>,
-  resume: boolean,
   rehearse: (program: Program) => Program,
 ): (Program | ProgramStage)[] {
-  if (!resume) {
-    const save: ProgramStage = async () => {
-      await binding.save();
-      return [];
-    };
-    return programs.flatMap((p) => (p.name === "project setup" ? [rehearse(p), save] : [rehearse(p)]));
-  }
-  const stack = programs.find((p) => p.name === "local stack");
-  const program = (name: string) => {
-    const found = programs.find((p) => p.name === name);
-    if (!found) throw new Error(`Missing program: ${name}`);
-    return found;
-  };
-  const proxy = program("proxy");
-  const runner = program("runner");
+  const [stack] = programs.stack;
+  const runner = programs.runner(projects);
   const check: Program = {
     name: "recovery check",
     command: [process.execPath, import.meta.filename],
     cwd: repository,
     env: {
-      ...program("database migration").env,
+      ...programs.migration.env,
       TEMPORAL_ADDRESS: runner.env.TEMPORAL_ADDRESS ?? "",
       FACTORY_PROJECTS: runner.env.FACTORY_PROJECTS ?? "",
     },
@@ -475,18 +472,6 @@ export function startup(
     async () => {
       if (stack) await binding.check(true);
       return [rehearse(check)];
-    },
-    rehearse(program("API")),
-    rehearse(program("board")),
-    ({ satOut }) => {
-      if (satOut.includes(check.name)) return [];
-      const [docker, run, ...args] = proxy.command;
-      if (run !== "run") throw new Error("Unrecognized proxy command.");
-      return [
-        rehearse({ ...proxy, command: [docker, run, "--pull=never", ...args] }),
-        rehearse({ ...runner, maySitOut: "continue" }),
-        rehearse(program("worker")),
-      ];
     },
   ];
 }

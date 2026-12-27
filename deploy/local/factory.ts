@@ -21,11 +21,15 @@ import { createServer } from "node:net";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { machineDefaults } from "../../packages/features/projects/src/api/index.ts";
 import { readProfiles, type WorkerProfiles } from "../../packages/features/projects/src/profiles.ts";
 import { mapping, readProjectYaml } from "../../packages/features/projects/src/project-yaml.ts";
 import { criticalPathsOf, passthroughOf } from "../../packages/features/projects/src/switches.ts";
 import { parseAccountEmails } from "../../packages/features/session/src/activities/host/accounts.ts";
-import { installation, localReport, startup } from "./recovery.ts";
+import { loadPacks } from "../../packages/platform/packs/src/index.ts";
+import { launch } from "./launch.ts";
+import { readProjects } from "./projects.ts";
+import { installation, localReport } from "./recovery.ts";
 import { type Program, supervise } from "./supervisor.ts";
 
 const REPOSITORY = realpathSync(join(import.meta.dirname, "../.."));
@@ -105,6 +109,7 @@ export interface Project {
   readonly model: string;
   readonly effort: string;
   readonly extraProfiles: WorkerProfiles;
+  readonly allowedHosts?: readonly string[];
   /** Whether the owner confirms a merge with a code from their authenticator, or with a plain yes. */
   readonly approvalCode: boolean;
   /** Paths whose change always waits for the owner, besides what the factory's own rules find. */
@@ -142,21 +147,37 @@ export function databaseEnv({ secrets }: Places, stack: Stack) {
   };
 }
 
-/**
- * Everything the factory consists of, in the order in which it starts. `token` is a login of the owner. Only the setup
- * of the project gets it. `boardToken` is another one, for the board alone.
- */
-export function plan(
+interface Start {
+  readonly stackRuns: boolean;
+  readonly token: string;
+  readonly boardToken: string;
+}
+
+type Computer = Omit<Machine, "project">;
+
+/** The single project rehearsal uses the same programs as a normal start. */
+export function plan(at: Places, stack: Stack, machine: Machine, env: NodeJS.ProcessEnv, start: Start): Program[] {
+  const p = programs(at, stack, machine, env, start);
+  const { project } = machine;
+  return [
+    ...p.stack,
+    p.migration,
+    p.setup(project),
+    p.api([project]),
+    p.board(project),
+    p.proxy,
+    p.worker(project),
+    p.runner([project]),
+  ];
+}
+
+function programs(
   at: Places,
   stack: Stack,
-  machine: Machine,
+  machine: Computer,
   env: NodeJS.ProcessEnv,
-  {
-    stackRuns,
-    token,
-    boardToken,
-  }: { readonly stackRuns: boolean; readonly token: string; readonly boardToken: string },
-): Program[] {
+  { stackRuns, token, boardToken }: Start,
+) {
   const { logins, proxy, runner, data } = at;
   const cwd = REPOSITORY;
   const plain = pick(env, PLAIN);
@@ -164,20 +185,24 @@ export function plan(
   const database = databaseEnv(at, stack);
   const script = join(REPOSITORY, "deploy/local/stack.sh");
   const mount = (from: string, to: string) => ["--mount", `type=bind,src=${from},dst=${to},readonly`];
-  const { projectId, profileId, model, effort, extraProfiles, approvalCode, criticalPaths, passthrough } =
-    machine.project;
-  const needsCodex = Object.values(extraProfiles).some(({ provider }) => provider === "codex");
+  const needsCodex = ({ extraProfiles }: Project) =>
+    Object.values(extraProfiles).some(({ provider }) => provider === "codex");
   // If Codex has gone from PATH, let setup check beside Claude and keep an open ticket's pins.
-  const codex = needsCodex
-    ? env.FACTORY_CODEX_PROGRAM?.trim() || installed(env, "codex") || join(dirname(machine.claudeProgram), "codex")
-    : env.FACTORY_CODEX_PROGRAM;
-  const codexEnv = codex ? { FACTORY_CODEX_PROGRAM: codex } : {};
-  const mode = {
+  const codexEnv = (needed: boolean) => {
+    const codex = needed
+      ? env.FACTORY_CODEX_PROGRAM?.trim() || installed(env, "codex") || join(dirname(machine.claudeProgram), "codex")
+      : env.FACTORY_CODEX_PROGRAM;
+    return codex ? { FACTORY_CODEX_PROGRAM: codex } : {};
+  };
+  const mode = ({ approvalCode, passthrough, projectId }: Project) => ({
     FACTORY_APPROVAL_CODE: String(approvalCode),
     FACTORY_PASSTHROUGH: passthrough ? projectId : "false",
-  };
+  });
   const own = addresses(env);
-  const temporal = { TEMPORAL_ADDRESS: `${LOOPBACK}:${stack.temporalPort}`, FACTORY_PROJECTS: projectId };
+  const temporal = (projects: readonly Project[]) => ({
+    TEMPORAL_ADDRESS: `${LOOPBACK}:${stack.temporalPort}`,
+    FACTORY_PROJECTS: projects.map((p) => p.projectId).join(","),
+  });
   // Setup records these, and every other program must be started with the same ones.
   const same = {
     FACTORY_INSTANCE_ID: INSTANCE_ID,
@@ -199,24 +224,30 @@ export function plan(
           withinMs: 600_000,
         },
       ];
-  return [
-    ...ownStack,
-    {
+  return {
+    stack: ownStack,
+    inventory: {
+      name: "project inventory",
+      command: [node, "apps/api/src/main.ts", "project", "inventory"],
+      cwd,
+      env: { ...plain, ...database, FACTORY_LOGIN_ROOT: logins, FACTORY_TOKEN: token },
+    } satisfies Program,
+    migration: {
       name: "database migration",
       command: [node, "apps/migrate/src/main.ts"],
       cwd,
       env: { ...plain, ...database },
-    },
-    {
+    } satisfies Program,
+    setup: (project: Project): Program => ({
       name: "project setup",
-      command: [node, "apps/api/src/main.ts", "project", "setup", machine.project.file],
+      command: [node, "apps/api/src/main.ts", "project", "setup", project.file],
       cwd,
       env: {
         ...plain,
         ...database,
-        ...temporal,
+        ...temporal([project]),
         ...same,
-        ...codexEnv,
+        ...codexEnv(needsCodex(project)),
         FACTORY_ACCOUNT_FILE: accountFile(at),
         FACTORY_CLAUDE_PROGRAM: machine.claudeProgram,
         FACTORY_LINEAR_PLUGIN: machine.linearPlugin,
@@ -225,8 +256,8 @@ export function plan(
       },
       // The first time it copies the repository.
       withinMs: 900_000,
-    },
-    {
+    }),
+    api: (projects: readonly Project[]): Program => ({
       name: "API",
       command: [node, "apps/api/src/main.ts"],
       cwd,
@@ -234,22 +265,24 @@ export function plan(
         ...plain,
         FACTORY_API_HOST: LOOPBACK,
         FACTORY_API_PORT: String(own.api),
-        ...mode,
+        ...(projects[0] && mode(projects[0])),
         FACTORY_DATA_ROOT: data,
         FACTORY_LOGIN_ROOT: logins,
         ...database,
         FACTORY_INSTANCE_ID: INSTANCE_ID,
-        FACTORY_PROJECTS: projectId,
-        FACTORY_MCP_PORT: String(own.tools),
-        FACTORY_RUNNER_PORT: String(own.runner),
+        ...(projects.length && {
+          FACTORY_PROJECTS: temporal(projects).FACTORY_PROJECTS,
+          FACTORY_MCP_PORT: String(own.tools),
+          FACTORY_RUNNER_PORT: String(own.runner),
+        }),
         FACTORY_SCANNER: machine.scanner,
         FACTORY_ACCOUNT_FILE: accountFile(at),
         FACTORY_CLAUDE_PROGRAM: machine.claudeProgram,
         FACTORY_LINEAR_PLUGIN: machine.linearPlugin,
       },
       ready: /^Listening on /,
-    },
-    {
+    }),
+    board: ({ projectId }: Project): Program => ({
       // Before the programs that may sit out: then the owner needs it most.
       name: "board",
       command: [node, "apps/web/src/main.ts"],
@@ -264,8 +297,8 @@ export function plan(
       ready: /^Board ready: /,
       // It only shows things, so it may never end a ticket.
       aside: `To get it back, stop the factory and start it again. If another program uses port ${own.board}, stop that first, and enter no code at the board's address until then.`,
-    },
-    {
+    }),
+    proxy: {
       name: "proxy",
       // The charter of the proxy gives these switches. It publishes no port: only containers reach it.
       command: [
@@ -293,18 +326,18 @@ export function plan(
       env: forDocker(env),
       ready: /"runs":/,
       withinMs: 300_000,
-    },
-    {
+    } satisfies Program,
+    worker: (project: Project): Program => ({
       name: "worker",
       command: [node, "apps/worker/src/main.ts"],
       cwd,
       env: {
         ...plain,
         ...database,
-        ...temporal,
+        ...temporal([project]),
         ...same,
-        ...mode,
-        FACTORY_CRITICAL_PATHS: JSON.stringify(criticalPaths),
+        ...mode(project),
+        FACTORY_CRITICAL_PATHS: JSON.stringify(project.criticalPaths),
         FACTORY_SCANNER: machine.scanner,
       },
       ready: /^Worker ready /,
@@ -312,21 +345,17 @@ export function plan(
       maySitOut: true,
       // It first bundles the workflows.
       withinMs: 180_000,
-    },
-    {
+    }),
+    runner: (projects: readonly Project[]): Program => ({
       name: "runner",
       command: [node, "apps/runner/src/main.ts"],
       cwd,
       env: {
         ...plain,
-        ...temporal,
-        ...pick(env, ["FACTORY_ALLOWED_HOSTS"]),
+        ...temporal(projects),
         FACTORY_HOST_ID: own.host,
-        FACTORY_PROFILE_ID: profileId,
-        ...(Object.keys(extraProfiles).length > 0 && { FACTORY_PROFILES: JSON.stringify(extraProfiles) }),
-        ...(needsCodex && codexEnv),
-        FACTORY_CLAUDE_MODEL: model,
-        FACTORY_CLAUDE_EFFORT: effort,
+        ...runnerProfiles(projects, env),
+        ...(projects.some(needsCodex) && codexEnv(true)),
         FACTORY_ACCOUNT_FILE: accountFile(at),
         FACTORY_DATA_ROOT: data,
         FACTORY_DOCKER_SOCKET: machine.dockerSocket,
@@ -341,10 +370,30 @@ export function plan(
       ready: /^Runner ready /,
       // While a ticket is open and Claude can't be used, the owner can still see, decide and cancel.
       maySitOut: true,
-      // It first checks the Claude program, which can take three minutes.
-      withinMs: 300_000,
-    },
-  ];
+      // Each host checks its program in turn.
+      withinMs: 300_000 + 180_000 * (projects.length - 1),
+    }),
+  };
+}
+
+export type Programs = ReturnType<typeof programs>;
+
+function runnerProfiles(projects: readonly Project[], env: NodeJS.ProcessEnv): Env {
+  if (projects.length === 1 && projects[0]) {
+    const { profileId, model, effort, extraProfiles, allowedHosts } = projects[0];
+    return {
+      FACTORY_PROFILE_ID: profileId,
+      FACTORY_CLAUDE_MODEL: model,
+      FACTORY_CLAUDE_EFFORT: effort,
+      ...(Object.keys(extraProfiles).length > 0 && { FACTORY_PROFILES: JSON.stringify(extraProfiles) }),
+      ...(allowedHosts ? { FACTORY_ALLOWED_HOSTS: allowedHosts.join(",") } : pick(env, ["FACTORY_ALLOWED_HOSTS"])),
+    };
+  }
+  const hosts = projects.map(({ projectId, profileId, model, effort, extraProfiles, allowedHosts }) => [
+    projectId,
+    { profileId, model, effort, extraProfiles, allowedHosts },
+  ]);
+  return { FACTORY_PROJECT_HOSTS: JSON.stringify(Object.fromEntries(hosts)) };
 }
 
 const forBoard = ({ home }: Places, own: ReturnType<typeof addresses>): Env => ({
@@ -682,23 +731,82 @@ const installed = (env: NodeJS.ProcessEnv, name: string) =>
     .map((folder) => join(folder, name))
     .find((path) => isAbsolute(path) && existsSync(path));
 
-type Found = { readonly machine: Machine; readonly commit: string } | { readonly missing: string[] };
+export interface LocalProject extends Project {
+  readonly label: string;
+  readonly allowedHosts: readonly string[];
+  checkFile(): void;
+}
 
-/** What this machine has for the project, and in words that say what to do, everything that is missing. */
-async function lookAtMachine(at: Places, env: NodeJS.ProcessEnv, docker: boolean): Promise<Found> {
-  const missing = OWNER_STEPS.flatMap(({ file, how }) => (existsSync(file(at)) ? [] : [how(at)]));
-  const project = existsSync(projectFile(at)) ? readProject(at) : [];
-  const providers = Array.isArray(project) ? [] : Object.values(project.extraProfiles).map(({ provider }) => provider);
-  const account = existsSync(accountFile(at)) ? accountProblem(at, ["claude", ...providers]) : undefined;
-  if (account !== undefined) missing.push(account);
-  if (Array.isArray(project)) missing.push(...project);
-  else {
-    if (project.approvalCode && !existsSync(approvalCodeFile(at)))
-      missing.push(
-        `${enrolment(at)}\n     Or approve with a plain yes: write the line approvalCode: false into ${project.file}.`,
-      );
-    missing.push(...(await checkProject(project, env)));
+type Found =
+  | {
+      readonly machine: Computer;
+      readonly projects: LocalProject[];
+      readonly notices: string[];
+      readonly commit: string;
+    }
+  | { readonly missing: string[] };
+
+/** Use setup's parser for the whole set. Keep the more detailed diagnostics of the original project check. */
+async function configured(at: Places, env: NodeJS.ProcessEnv, missing: string[]) {
+  const projects: LocalProject[] = [];
+  const notices: string[] = [];
+  const legacy = projectFile(at);
+  if (!existsSync(at.home)) return { projects, notices };
+  try {
+    const defaults = machineDefaults({ image: "none", dataRoot: "/" }, await loadPacks());
+    const files = readProjects(at.home, defaults, env.FACTORY_ALLOWED_HOSTS);
+    notices.push(...files.notices);
+    for (const { project, ...launch } of files.projects) {
+      const {
+        projectId,
+        profileId,
+        model,
+        profiles: { [profileId]: _, ...extraProfiles },
+      } = project;
+      projects.push({ ...launch, projectId, profileId, ...model, extraProfiles });
+    }
+  } catch (error) {
+    const info = lstatSync(legacy, { throwIfNoEntry: false });
+    if (info?.isFile() && !fileProblem(legacy, info) && info.size <= 65536 && !folderProblem(at.home)) {
+      const old = readProject(at);
+      if (Array.isArray(old)) missing.push(...old);
+      else {
+        if (old.approvalCode && !existsSync(approvalCodeFile(at))) missing.push(codeAdvice(at, old));
+        missing.push(...(await checkProject(old, env)));
+      }
+    }
+    if (!missing.length) missing.push(error instanceof Error ? error.message : "Cannot read project files.");
   }
+  return { projects, notices };
+}
+
+const codeAdvice = (at: Places, project: Project) =>
+  `${enrolment(at)}\n     Or approve with a plain yes: write the line approvalCode: false into ${project.file}.`;
+
+function projectProblems(at: Places, projects: readonly LocalProject[]) {
+  const providers = projects.flatMap((p) => Object.values(p.extraProfiles).map(({ provider }) => provider));
+  const account = existsSync(accountFile(at)) ? accountProblem(at, ["claude", ...providers]) : undefined;
+  const code = projects.find((p) => p.approvalCode);
+  return [...listed(account), ...listed(code && !existsSync(approvalCodeFile(at)) ? codeAdvice(at, code) : undefined)];
+}
+
+/** What this machine has for the projects, and in words that say what to do, everything that is missing. */
+async function lookAtMachine(at: Places, env: NodeJS.ProcessEnv, docker: boolean): Promise<Found> {
+  const missing: string[] = [];
+  const { projects, notices } = await configured(at, env, missing);
+  const needsFile = !projects.length && !missing.length && !existsSync(join(at.home, "installation.json"));
+  for (const { file, how } of OWNER_STEPS) {
+    if (file === projectFile && !needsFile) continue;
+    if (!existsSync(file(at))) missing.push(how(at));
+  }
+  if (projects.length === 1 && projects[0]?.file === projectFile(at)) {
+    const original = readProject(at);
+    if (Array.isArray(original)) missing.push(...original);
+  }
+  // With the stack available, inventory decides which projects still need accounts and a code.
+  if (!docker) missing.push(...projectProblems(at, projects));
+  else if (existsSync(accountFile(at))) missing.push(...listed(accountProblem(at)));
+  for (const project of projects) missing.push(...(await checkProject(project, env)));
 
   const inspect = ["image", "inspect", "sandbox-base:local", "--format", "{{range .RepoDigests}}{{println .}}{{end}}"];
   const built = docker && !env.FACTORY_SANDBOX_IMAGE ? await ask("docker", inspect, forDocker(env)) : undefined;
@@ -723,11 +831,13 @@ async function lookAtMachine(at: Places, env: NodeJS.ProcessEnv, docker: boolean
   if (!scanner) missing.push(`The secret scanner can't be fetched. Run: node ${relative(REPOSITORY, fetchScanner)}`);
   const checkout = await readBuild(env);
   if (!checkout?.build) missing.push("The factory runs from its Git repository, and Git gives no commit here.");
-  if (missing.length > 0 || Array.isArray(project)) return { missing };
+  if (missing.length > 0) return { missing };
   return image && dockerSocket && claudeProgram && scanner && plugin && checkout?.build
     ? {
         commit: checkout.commit,
-        machine: { project, build: checkout.build, dockerSocket, image, scanner, claudeProgram, linearPlugin: plugin },
+        projects,
+        notices,
+        machine: { build: checkout.build, dockerSocket, image, scanner, claudeProgram, linearPlugin: plugin },
       }
     : { missing };
 }
@@ -843,10 +953,13 @@ export async function prerequisites(
         (resume ? "pnpm stack:down, then resume again." : "pnpm stack:up or pnpm stack:down"),
     );
   const stack = readStack(config);
-  if (mode === "update")
+  if (mode === "update") {
     for (const [role, password] of Object.entries(stack.passwords))
       checkPassword(join(at.secrets, "postgres", role), password);
-  return { stack, state, machine: found.machine, commit: found.commit, config, settings };
+    const problems = projectProblems(at, found.projects);
+    if (problems.length) throw new Error(problems.join("\n"));
+  }
+  return { stack, state, ...found, config, settings };
 }
 
 /** Starts everything and stops it on a signal. A rehearsal changes how a program reaches the outside world. */
@@ -862,13 +975,28 @@ export async function up(
   const homeProblem = folderProblem(at.home);
   using _held = homeProblem === undefined ? onlyStart(at) : undefined;
   const mode = resume ? "resume" : "start";
-  const { stack, state, machine, commit, config, settings } = await prerequisites(at, env, mode, homeProblem);
+  const { stack, state, machine, projects, notices, commit, config, settings } = await prerequisites(
+    at,
+    env,
+    mode,
+    homeProblem,
+  );
   const unchanged = async () => {
     const [current, resolved] = await Promise.all([readBuild(env), settings()]);
     return current?.commit === commit && current.build === machine.build && resolved === config;
   };
-  const binding = installation(at, config, env, { machine, commit }, own.host, PROXY_IMAGE, writePrivate, unchanged);
-  if (resume) await binding.check(state === "up");
+  const binding = installation(
+    at,
+    config,
+    env,
+    { machine, projects, commit },
+    own.host,
+    PROXY_IMAGE,
+    writePrivate,
+    unchanged,
+  );
+  const restored = resume ? await binding.check(state === "up") : undefined;
+  if (projects.length > 1) for (const notice of notices) say(notice);
   prepare(at, stack);
   const { token, boardToken } = await startLogins(at, env, say, !resume);
 
@@ -879,19 +1007,33 @@ export async function up(
     const known = await Promise.all(all.map(async (each) => ({ ...each, since: await startOf(each.pid) })));
     writePrivate(at.running, JSON.stringify(known));
   };
+  const boot = launch(
+    at.home,
+    projects,
+    programs(at, stack, machine, env, { stackRuns: state === "up", token, boardToken }),
+    binding,
+    restored,
+    rehearse,
+    writePrivate,
+    say,
+    (selected) => {
+      const missing = projectProblems(at, selected);
+      if (missing.length) throw new Error(`The factory can't start yet:\n${missing.map((m) => `  - ${m}`).join("\n")}`);
+    },
+  );
   await save([]);
   try {
     await supervise({
-      programs: startup(
-        plan(at, stack, machine, env, { stackRuns: state === "up", token, boardToken }),
-        binding,
-        resume,
-        rehearse,
-      ),
+      programs: boot.programs,
+      onStopping: boot.clear,
       signal: stop.signal,
       report: say,
       running: save,
       onReady: (without, off) => {
+        if (boot.apiOnly()) {
+          say(`\nThe factory runs for reads and recovery. API: http://${LOOPBACK}:${own.api}. Stop it with Ctrl-C.\n`);
+          return;
+        }
         if (off.includes("recovery check")) without = "proxy, runner and worker";
         else if (off.includes("runner")) without = without ? `runner and ${without}` : "runner";
         say(

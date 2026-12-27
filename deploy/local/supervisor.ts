@@ -20,6 +20,8 @@ export interface Program {
    * With "continue", go on to the next program. In both cases the programs already running stay up.
    */
   readonly maySitOut?: boolean | "continue";
+  /** A failed setup command uses exit 1. Its peers can still start. */
+  readonly sitOutCode?: 1;
   /**
    * For a lasting program that the others don't need: how to get it back. When it fails or ends, the others go on. It is
    * started again a few times, and then this is said.
@@ -211,7 +213,7 @@ export async function supervise(options: Supervision): Promise<void> {
       await end(started);
       return first;
     }
-    if (first !== "late" && program.maySitOut && started.child.exitCode === SITS_OUT) {
+    if (first !== "late" && program.maySitOut && started.child.exitCode === (program.sitOutCode ?? SITS_OUT)) {
       await end(started);
       satOut.push(name);
       if (program.maySitOut === "continue") report(`${name} ${first}. Startup continues.`);

@@ -66,7 +66,8 @@ export function readProjects(
   const profiles = new Map<string, { file: string; definition: string }>();
   const notices: string[] = [];
   const projects = files.map(({ file, label }) => {
-    const parsed = parseProjectFileWithLaunch(readPrivateFile(file), defaults);
+    const text = readPrivateFile(file);
+    const parsed = parseProjectFileWithLaunch(text, defaults);
     if (!parsed.ok) throw new Error(`${file}, line ${parsed.error.line}: ${parsed.error.code}`);
     const { project, launch } = parsed.value;
     const conflict = (field: string, earlier: string) => {
@@ -116,7 +117,11 @@ export function readProjects(
         throw new Error(`${file}: FACTORY_ALLOWED_HOSTS contains an invalid hostname.`);
       if (allowedHosts.length) notices.push(`${file} inherits its allowed hosts from FACTORY_ALLOWED_HOSTS.`);
     }
-    return { file, label, project, ...launch, allowedHosts };
+    // Setup opens this file again. Never serve a different set of switches than the one we checked.
+    const checkFile = () => {
+      if (text !== readPrivateFile(file)) throw new Error(`${file} changed during startup. Start again.`);
+    };
+    return { file, label, project, ...launch, allowedHosts, checkFile };
   });
   return { projects, notices };
 }

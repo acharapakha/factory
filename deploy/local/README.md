@@ -39,6 +39,7 @@ Use plain ASCII addresses of at least eight characters. Restart after changing t
 
 ```sh
 cp deploy/local/project.example.yaml ~/.factory/project.yaml
+chmod 600 ~/.factory/project.yaml
 ```
 
 Open the copy and replace every value in angle brackets. The comments say what each one is. Linear's teams and organization are named by their IDs, not by their short keys. Linear doesn't show the organization's ID. Write `linear:agent:unknown:unknown`: the first start then stops at step `ticket_tracker` and names the right value. Put it into the file and start again. The file holds no password. The first start asks Linear whether the organization and the teams are right.
@@ -46,6 +47,12 @@ Open the copy and replace every value in angle brackets. The comments say what e
 If the project lists a Codex profile, put `codex` in `PATH` or set `FACTORY_CODEX_PROGRAM` to its absolute path. Setup and the runner use the same path. Include both account addresses in step 1. If setup cannot read a program for an unused profile, it skips that profile and warns you. Open tickets keep their original pins. The runner still runs the primary Claude profile.
 
 You can always change the lines `approvalCode`, `criticalPaths` and `passthrough`, and the rest of the file while no ticket is open. Once a first ticket was started, `configuration` and `profileId` stay as they are, and no setting that protects can be taken out or made looser. Each change counts from the next start.
+
+### More than one project
+
+Keep `project.yaml` or put all the files in `~/.factory/projects/`. Give that folder mode 0700 and each YAML file mode 0600. For example, to add a project named `docs`, copy the example to `~/.factory/projects/docs.yaml` and fill it in. Give each project its own UUID, GitHub repository and Linear teams. A shared profile ID must name the same provider, model and effort. Use the same `approvalCode` setting and set `passthrough: false` for all projects that run together.
+
+Startup prints the names and UUIDs. Use `--project <UUID>` in the terminal. The board shows the first project set up successfully, starting with `project.yaml` and then taking files in filename order. A ticket can start only once its worker and runner are both ready. If all projects are archived, only the API starts.
 
 ## 3. Start
 
@@ -258,10 +265,10 @@ For a separate owner login, run `login create desk --channel macos` or `login cr
 
 ## Good to know
 
-- `FACTORY_ALLOWED_HOSTS` lists the hosts that sandboxes may reach, separated by commas. Without it they reach none. Don't list an address of an agent's provider: the agents' programs run on your machine, and a sandbox never needs one.
+- Set `allowedHosts: [registry.npmjs.org]` in a project file to allow that project's sandboxes to reach that host. An empty list allows no network. If the list is absent, only `project.yaml` inherits the comma-separated `FACTORY_ALLOWED_HOSTS`. Don't list an address of an agent's provider: the agents' programs run on your machine, and a sandbox never needs one.
 - A stack that already ran before the start keeps running after it.
 - `FACTORY_PORT` is the first of the four ports that the factory uses (default `8090`). Choose it before the first start and keep it: open tickets stay with it, and so does the address of the API.
-- One project with one repository runs at a time.
+- Each project runs with one repository and its own worker.
 - Finished turns leave files in `~/.factory/data`. Only the Git copies of ended tickets are removed.
 
 `scripts/factory-up.live.ts` proves this page from an empty home, with stand-ins for Claude, GitHub and Linear.
