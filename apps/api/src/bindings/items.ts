@@ -107,5 +107,16 @@ export async function openItems(
   // Clients choose among these. A project has no stored name, so its ID stands in for one.
   const visibleProjects: VisibleProjects = async (caller) =>
     (await approving.listProjects(caller)).map((projectId) => ({ projectId, name: `project-${projectId}` }));
-  return { bindings, checks, checked, visibleProjects, delivery, close };
+  return {
+    bindings,
+    checks,
+    checked,
+    visibleProjects,
+    delivery,
+    stopReads: source.stopReads,
+    async close() {
+      await source.dispose();
+      await close();
+    },
+  };
 }

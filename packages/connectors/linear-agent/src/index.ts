@@ -37,6 +37,7 @@ export interface StatusSync {
   syncIssueStatus(
     issueId: string,
     claim: (current: IssueStatus) => Promise<string | undefined>,
+    writeFailed?: () => void,
   ): Promise<WorkSourceResult<IssueStatus | undefined>>;
 }
 
@@ -172,7 +173,7 @@ export async function findLinearTeam(
 /** Creates a work source bound to one workspace and its allowed teams. */
 export function linearAgentWorkSource(
   given: LinearAgentOptions,
-): WorkSource & QueueReader & StatusSync & { dispose(): Promise<void> } {
+): WorkSource & QueueReader & StatusSync & { stopReads(): void; dispose(): Promise<void> } {
   // Everything a caller hands in is copied once at the entry, so changing it later changes nothing here.
   const { now = Date.now, run = runAgentProcess, calls, ...settings } = given;
   const options = structuredClone(settings);
@@ -194,11 +195,15 @@ export function linearAgentWorkSource(
     return result.ok ? result.value : "unknown";
   }
 
-  const retrieveTeams = (teams: readonly string[], select: Arguments) =>
-    agent.read("RetrieveEntities", {
-      entities: teams.map((team) => ({ type: "Team", id: team })),
-      selectByType: { Team: select },
-    });
+  const retrieveTeams = (teams: readonly string[], select: Arguments, mode?: "status") =>
+    agent.read(
+      "RetrieveEntities",
+      {
+        entities: teams.map((team) => ({ type: "Team", id: team })),
+        selectByType: { Team: select },
+      },
+      mode,
+    );
 
   const noWebhooks = async () => {
     const reason = "this connector only polls";
@@ -305,7 +310,7 @@ export function linearAgentWorkSource(
     listWorkflowStates: (teamId) =>
       attempt(async () => {
         if (!allowedTeamIds.includes(teamId)) throw notFound("team", teamId);
-        const [team, ...rest] = decodeTeamStates(await retrieveTeams([teamId], TEAM_STATE_FIELDS));
+        const [team, ...rest] = decodeTeamStates(await retrieveTeams([teamId], TEAM_STATE_FIELDS, "status"));
         if (team === undefined) throw notFound("team", teamId);
         if (rest.length > 0 || team.id !== teamId) throw malformed("the answer is for another team");
         reader.checkWorkspace(team.url);
@@ -326,12 +331,13 @@ export function linearAgentWorkSource(
       attempt(async () => writer.createIssue(approved(rendered, "create_issue"), clientIssueId)),
     updateIssue: ({ rendered }) => attempt(async () => writer.updateIssue(approved(rendered, "update_issue"))),
     updateIssueStatus: ({ issueId, stateId }) => attempt(() => writer.updateIssueStatus(issueId, stateId)),
-    syncIssueStatus: (issueId, claim) => attempt(() => writer.syncIssueStatus(issueId, claim)),
+    syncIssueStatus: (...args) => attempt(() => writer.syncIssueStatus(...args)),
     createComment: ({ rendered }) => attempt(async () => writer.createComment(approved(rendered, "comment"))),
     createBlockingRelation: ({ issueId, relatedIssueId, clientRelationId }) =>
       attempt(() => writer.createRelation(issueId, relatedIssueId, clientRelationId)),
     probe: (query) => attempt(async () => probe(reader, allowedTeamIds, now, structuredClone(query))),
 
+    stopReads: agent.stopReads,
     dispose: () => agent.dispose(),
   };
 }

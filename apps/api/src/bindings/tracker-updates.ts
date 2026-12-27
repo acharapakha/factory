@@ -2,6 +2,7 @@ import { setTimeout as pause } from "node:timers/promises";
 import { formats, type ProjectId, validateId, validateProjectId } from "@acharapakha/factory-contracts";
 import { observeTrackerUpdate, trackerUpdates } from "@acharapakha/factory-features/intake/api";
 import { isProjectActive, type ProjectContext, type TrackerUpdate } from "@acharapakha/factory-platform-db";
+import type { WorkflowStateInfo } from "@acharapakha/factory-ports/work-source";
 import type { Repositories } from "./commands.ts";
 import { gateway, StartError } from "./database.ts";
 import { namesLinear, type TicketReader, type Tracker } from "./project-source.ts";
@@ -40,41 +41,84 @@ function permissions(raw: string | undefined): Permission[] {
 
 type Source = (context: ProjectContext) => Promise<{ reader: TicketReader; project: Tracker } | undefined>;
 
+type Teams = Map<string, readonly WorkflowStateInfo[] | null>;
+
 async function deliver(
   context: ProjectContext,
   update: TrackerUpdate,
   reader: TicketReader,
+  teams: Teams,
   current: () => Promise<boolean>,
   signal: AbortSignal,
 ) {
-  if (!reader.listWorkflowStates || !reader.syncIssueStatus) return;
-  const { connectorInstanceId, teamId, issueId } = update;
-  const states = await reader.listWorkflowStates(teamId);
-  if (!states.ok) throw new Error("Cannot read team states");
+  const { listWorkflowStates, syncIssueStatus } = reader;
+  if (!listWorkflowStates || !syncIssueStatus) return;
+  const { connectorInstanceId, teamId, issueId, itemId } = update;
+  const observe = async (seen: TrackerUpdate, read: Parameters<typeof observeTrackerUpdate>[2]) => {
+    const result = await observeTrackerUpdate(context, seen, read);
+    if (!result || !("reason" in result)) return result;
+    process.stderr.write(
+      `Tracker status for ${context.projectId} item ${itemId} should be ${result.desired}. Check Linear (${result.reason}).\n`,
+    );
+  };
+
+  let states = teams.get(teamId);
+  const workflow = async () => {
+    if (states === undefined) {
+      const result = await listWorkflowStates(teamId);
+      if (result.ok) states = result.value;
+      else if (result.error.kind === "not_found" && result.error.resource === "team" && result.error.id === teamId)
+        states = null;
+      else throw new Error("Cannot read team states");
+      teams.set(teamId, states);
+    }
+    if (states === null) await observe(update, "team_not_found");
+    return states;
+  };
+
+  // A read-back can confirm the stored target without planning another write.
+  if ((!update.targetStateId || states === null) && !(await workflow())) return;
   if (signal.aborted) return;
-  const scope = { connectorInstanceId, states: states.value, authorized: true };
+  const scope = { connectorInstanceId, authorized: true };
   let sent: TrackerUpdate | undefined;
-  const result = await reader.syncIssueStatus(issueId, async (before) => {
-    if (!(await current()) || signal.aborted) return;
-    const claim = await observeTrackerUpdate(context, update, { ...scope, ...before });
-    if (!claim) return;
-    sent = { ...update, state: "sending", targetStateId: claim.stateId, claims: update.claims + 1 };
-    if (!signal.aborted) return claim.stateId;
-  });
+  let failed = false;
+  const result = await syncIssueStatus(
+    issueId,
+    async (before) => {
+      if (signal.aborted) return;
+      if (
+        !update.verifyOnly &&
+        !before.archived &&
+        before.teamId === teamId &&
+        before.stateId === update.expectedStateId &&
+        !(await workflow())
+      )
+        return;
+      if (!(await current()) || signal.aborted) return;
+      const claim = await observe(update, { ...scope, ...before, ...(states && { states }) });
+      if (!claim) return;
+      sent = { ...update, state: "sending", targetStateId: claim.stateId, claims: update.claims + 1 };
+      return claim.stateId;
+    },
+    () => {
+      failed = true;
+    },
+  );
   if (
     !result.ok &&
     result.error.kind === "not_found" &&
     result.error.resource === "issue" &&
     result.error.id === issueId
   ) {
-    await observeTrackerUpdate(context, sent ?? update, "not_found");
+    await observe(sent ?? update, "not_found");
+    if (!failed) return;
   } else if (sent) {
     // An unchanged state permits another claim only on the next poll, after another fresh read.
     const after = result.ok ? result.value : undefined;
     const unchanged = after && !after.archived && after.teamId === teamId && after.stateId === update.expectedStateId;
-    await observeTrackerUpdate(context, sent, after && !unchanged ? { ...scope, ...after } : null);
+    await observe(sent, after && !unchanged ? { ...scope, ...after, ...(states && { states }) } : null);
   }
-  if (!result.ok) throw new Error("Cannot read ticket status");
+  if (failed || !result.ok) throw new Error("Cannot sync ticket status");
 }
 
 /** One pass at a time per project, using the same account queue as intake and the board. */
@@ -99,23 +143,26 @@ export function trackerDelivery(env: NodeJS.ProcessEnv, db: Repositories, source
       source.connectorInstanceId === connectorInstanceId &&
       teamIds.includes(source.teamId) &&
       setup.project.allowedTeamIds.includes(source.teamId);
+    const teams: Teams = new Map();
     for (const update of await trackerUpdates(context, enabled)) {
       if (signal.aborted) return;
-      if (!enabled(update)) continue;
-      const item = `Tracker status for ${projectId} item ${update.itemId} should be ${update.desired}`;
-      if (update.state === "needs_owner") process.stderr.write(`${item}. Check Linear (${update.reason}).\n`);
-      await deliver(context, update, setup.reader, current, signal).catch(() => {
-        process.stderr.write(`${item}. Could not verify it.\n`);
-      });
+      if (!enabled(update) || update.state === "needs_owner") continue;
+      await deliver(context, update, setup.reader, teams, current, signal);
     }
   }
 
   async function run(project: Permission) {
+    let minutes = 1;
     while (!signal.aborted) {
-      await scan(project).catch(() => {
+      try {
+        await scan(project);
+        minutes = 1;
+      } catch {
+        if (signal.aborted) return;
         process.stderr.write(`Cannot check tracker updates for ${project.projectId}.\n`);
-      });
-      await pause(60_000, undefined, { signal, ref: false }).catch(() => {});
+        minutes = Math.min(minutes * 2, 30);
+      }
+      await pause(minutes * 60_000, undefined, { signal, ref: false }).catch(() => {});
     }
   }
 

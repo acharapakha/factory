@@ -314,6 +314,61 @@ describe("how a write is confirmed", () => {
     assert.doesNotMatch(calls[0] ?? "", /"comments"/);
   });
 
+  test("a trashed ticket with another ID cannot settle a status write", async () => {
+    const { fake, source, issue } = open();
+    fake.tamper = ({ answer }) =>
+      fake.mutations
+        ? {
+            answer: JSON.parse(
+              JSON.stringify(answer).replace(issue.id, "another").replace('"trashed":false', '"trashed":true'),
+            ),
+          }
+        : {};
+    assert.equal(errorKind(await source.syncIssueStatus(issue.id, async () => STARTED)), "malformed_payload");
+  });
+
+  test("stopping reads during a claim cancels an owner read but finishes the write and read-back", async () => {
+    const fake = new FakeLinear();
+    const issue = fake.addIssue({ teamId: TEAM, title: "Ticket" });
+    const started = Promise.withResolvers<void>();
+    const source = linearAgentWorkSource(
+      agentOptions(fake, {
+        async run(command) {
+          if (!command.input.includes("ListIssues")) return fake.run(command);
+          started.resolve();
+          await once(command.signal, "abort");
+          return { code: null, stdout: "", stopped: "aborted" };
+        },
+      }),
+    );
+    const result = await source.syncIssueStatus(issue.id, async () => {
+      const reading = source.listQueue();
+      await started.promise;
+      source.stopReads();
+      assert.equal(errorKind(await reading), "unavailable");
+      return STARTED;
+    });
+    assert.equal(value(result)?.stateId, STARTED);
+    assert.equal(fake.mutations, 1);
+    assert.equal(errorKind(await source.listWorkflowStates(TEAM)), "unavailable");
+  });
+
+  test("a failed write reports the interruption even when read-back succeeds", async () => {
+    const { fake, source, issue } = open();
+    fake.tamper = ({ tool }) =>
+      tool === "UpdateIssue" ? { reply: { code: null, stdout: "", stopped: "timeout" } } : {};
+    let failed = false;
+    const result = await source.syncIssueStatus(
+      issue.id,
+      async () => STARTED,
+      () => {
+        failed = true;
+      },
+    );
+    assert.equal(value(result)?.stateId, STARTED);
+    assert.ok(failed);
+  });
+
   test("a person's status edit during the write is returned even after a successful reply", async () => {
     const { fake, source, issue } = open();
     const changed = `${TEAM.slice(-2)}-canceled`;
@@ -704,6 +759,26 @@ test("dispose waits for the active program and closes the queue", async () => {
 function promptly<T>(result: Promise<T>) {
   return Promise.race([result, nextTurn().then(() => assert.fail("the call is still waiting"))]);
 }
+
+test("queued status calls yield to the owner and a ticket start", async () => {
+  const calls = linearAgentCalls();
+  const fake = new FakeLinear();
+  const source = linearAgentWorkSource(agentOptions(fake, { calls }));
+  const issue = fake.addIssue({ teamId: TEAM, title: "Ticket" });
+  const held = Promise.withResolvers<void>();
+  const first = calls.schedule(Date.now, new AbortController().signal, () => held.promise);
+  const team = source.listWorkflowStates(TEAM);
+  const status = source.syncIssueStatus(issue.id, async () => undefined);
+  await nextTurn();
+  const queue = source.listQueue();
+  const start = source.getIssue({ kind: "id", id: issue.id });
+  held.resolve();
+  await first;
+  for (const result of await Promise.all([team, status, queue, start])) assert.ok(result.ok);
+  assert.equal(fake.admitted[0]?.tool, "ListIssues");
+  assert.equal(fake.admitted[1]?.tool, "ListIssues");
+  assert.match(JSON.stringify(fake.admitted[2]?.args), /comments/);
+});
 
 // A reader can be replaced while another reader still owns the queue.
 test("closing a waiting reader releases its callers without letting the next reader jump ahead", async () => {

@@ -44,6 +44,7 @@ export async function serve(env: NodeJS.ProcessEnv, outside: Outside = { tracker
     if (stopping) return;
     stopping = true;
     const settled = items?.delivery.stop();
+    items?.stopReads();
     server.close(async () => {
       await settled;
       await items?.close().catch(() => {});

@@ -20,6 +20,7 @@ export interface Tracker {
 export type TicketReader = IntakeSource["reader"] &
   Partial<StatusSync & Pick<WorkSource, "listWorkflowStates">> &
   Pick<WorkSource, "health" | "listQueue"> & {
+    stopReads?(): void;
     dispose?(): Promise<void>;
   };
 /** The reader of a project's tickets, or undefined when nothing on this machine can read them. */
@@ -67,8 +68,10 @@ export async function projectSource(tracker: OpenTracker, db: Repositories, env:
     string,
     { calls: ReturnType<typeof linearAgentCalls>; current?: { digest: string; reader: TicketReader } }
   >();
-  return async (context: ProjectContext): Promise<(IntakeSource & { reader: TicketReader }) | undefined> => {
+  let stopping = false;
+  const source = async (context: ProjectContext): Promise<(IntakeSource & { reader: TicketReader }) | undefined> => {
     const stored = await readProjectSetup(context);
+    if (stopping) return;
     const { projectId } = context;
     const known = readers.get(projectId);
     // A changed file may remove the tracker or allow other teams. Keep the queue across replacements.
@@ -126,4 +129,13 @@ export async function projectSource(tracker: OpenTracker, db: Repositories, env:
       },
     };
   };
+  return Object.assign(source, {
+    stopReads() {
+      stopping = true;
+      for (const { current } of readers.values()) current?.reader.stopReads?.();
+    },
+    async dispose() {
+      await Promise.allSettled(Array.from(readers.values(), ({ current }) => current?.reader.dispose?.()));
+    },
+  });
 }

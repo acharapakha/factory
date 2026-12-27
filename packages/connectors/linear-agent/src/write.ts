@@ -205,15 +205,19 @@ export function ticketWriter(agent: LinearAgent, reader: TicketReader) {
     ),
 
     // Let the durable claim decide on the last read inside the ticket's turn. A lost reply still needs a read.
-    syncIssueStatus: (issueId: string, claim: (current: IssueStatus) => Promise<string | undefined>) =>
+    syncIssueStatus: (
+      issueId: string,
+      claim: (current: IssueStatus) => Promise<string | undefined>,
+      writeFailed?: () => void,
+    ) =>
       inTurn([id(issueId, "issueId")], async () => {
         const before = await reader.readStatus(issueId);
         const stateId = await claim(before);
         if (stateId === undefined) return;
         if (before.archived || before.stateId === stateId) return before;
         const args = { issue: { id: issueId }, state: { id: id(stateId, "stateId") } };
-        await agent.write("UpdateIssue", args).catch(() => {});
-        return reader.readStatus(issueId);
+        await agent.write("UpdateIssue", args, "claimed").catch(() => writeFailed?.());
+        return reader.readStatus(issueId, "claimed");
       }),
 
     createComment: shared(async (fields: RenderedCommentFields) => {

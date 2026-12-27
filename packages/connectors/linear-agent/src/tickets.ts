@@ -166,15 +166,20 @@ export function ticketReader(agent: LinearAgent, { instanceId, organization, all
   }
 
   /** One read even for tickets with many pages of comments. */
-  async function readStatus(issueId: string) {
+  async function readStatus(issueId: string, mode: "status" | "claimed" = "status") {
     const [item, ...rest] = decodeStatus(
-      await agent.read("RetrieveEntities", {
-        entities: [{ type: "Issue", id: id(issueId, "issueId") }],
-        selectByType: { Issue: STATUS_FIELDS },
-      }),
+      await agent.read(
+        "RetrieveEntities",
+        {
+          entities: [{ type: "Issue", id: id(issueId, "issueId") }],
+          selectByType: { Issue: STATUS_FIELDS },
+        },
+        mode,
+      ),
     );
-    if (!item || !inScope(item)) throw notFound("issue", issueId);
+    if (!item) throw notFound("issue", issueId);
     if (rest.length || item.id !== issueId) throw malformed("the answer is for another ticket");
+    if (!inScope(item)) throw notFound("issue", issueId);
     return {
       issueId,
       teamId: item.team.id,

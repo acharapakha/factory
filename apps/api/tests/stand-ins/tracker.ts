@@ -1,6 +1,6 @@
 // Run the service with a synthetic tracker and the rows it would find after a restart.
 import { mock } from "node:test";
-import { setImmediate } from "node:timers/promises";
+import * as timers from "node:timers/promises";
 import * as auth from "@acharapakha/factory-connectors/client-auth-file";
 import * as linear from "@acharapakha/factory-connectors/linear-agent";
 import * as scan from "@acharapakha/factory-platform/scan";
@@ -24,6 +24,35 @@ const update = (issueId: string, fields: Partial<database.TrackerUpdate> = {}): 
   ...fields,
 });
 
+const mode = process.env.MODE;
+let pass = 0;
+const stopped = Promise.withResolvers<void>();
+const stop = () => process.emit("SIGTERM", "SIGTERM");
+async function waitForStop() {
+  stop();
+  await Promise.race([
+    stopped.promise,
+    timers.setImmediate().then(() => {
+      if (!cancelled) record("still waiting");
+    }),
+  ]);
+}
+let cancelled = false;
+
+mock.module("node:timers/promises", {
+  exports: {
+    ...timers,
+    setTimeout: async (ms: number) => {
+      if (ms < 60_000) return timers.setTimeout(ms);
+      if (cancelled) return;
+      if (mode === "retry") record(`wait ${ms / 60_000}`);
+      if (pass >= (mode === "retry" ? 9 : 3)) stop();
+      await timers.setImmediate();
+    },
+  },
+});
+
+const owner = update("corrected", { state: "needs_owner", reason: "state_conflict" });
 const rows = [
   update("other-team", { teamId: "other" }),
   update("other-connector", { connectorInstanceId: "linear:agent:other:address" }),
@@ -33,8 +62,7 @@ const rows = [
   update("missing"),
   update("gone", { state: "verifying", claims: 1, targetStateId: "working" }),
   update("removed"),
-  update("corrected", { state: "needs_owner", reason: "state_conflict" }),
-  update("uncertain"),
+  owner,
   update("unchanged"),
   update("active"),
   update("later"),
@@ -53,23 +81,42 @@ mock.module("@acharapakha/factory-platform-db", {
       digest: "setup",
       snapshot: { values: { "project.bindings.{role}": {} } },
       setup: {
-        allowedTeamIds: [teamId, "other"],
+        allowedTeamIds: [teamId, "other", "lost"],
         configuration: { connectors: [{ port: "work-source", connectorInstanceId }] },
       },
     }),
     reconcileTrackerUpdates: async (...args: Parameters<typeof database.reconcileTrackerUpdates>) => {
+      pass++;
       record("scan");
+      if (mode === "idle") return pass === 2 ? [] : [owner];
+      if (mode === "repeat")
+        return pass === 1
+          ? [update("missing"), update("edited"), update("a", { teamId: "lost" }), update("b", { teamId: "lost" })]
+          : [owner];
+      if (mode === "retry") return pass === 8 ? [update("edited")] : [update("uncertain"), update("later")];
+      if (mode === "verify")
+        return pass === 1
+          ? [
+              update("interrupted", { state: "verifying", claims: 1, targetStateId: "working" }),
+              update("exhausted", { state: "verifying", claims: 3, targetStateId: "working" }),
+              update("stopping", { state: "sending", claims: 1, targetStateId: "working", verifyOnly: true }),
+            ]
+          : [];
+      if (mode !== "on") return [update("active")];
       return args[2] ? rows.filter(args[2]) : rows;
     },
     advanceTrackerUpdate: async (...args: Parameters<typeof database.advanceTrackerUpdate>) => {
       const [, seen, , observe] = args;
-      const decision = observe(seen);
+      const decision =
+        typeof observe === "function" ? observe(seen) : ({ state: "needs_owner", reason: observe.missing } as const);
       if (!decision) return;
       record(
         [seen.issueId, seen.state, seen.claims, decision.state, "reason" in decision && decision.reason]
           .filter(Boolean)
           .join(" "),
       );
+      if (decision.state === "needs_owner") return { desired: seen.desired, reason: decision.reason };
+      if (decision.state === "sending" && mode === "commit") stop();
       if (decision.state === "sending") return { issueId: seen.issueId, stateId: decision.targetStateId };
     },
   },
@@ -94,13 +141,16 @@ Object.assign(process.env, {
   FACTORY_INSTANCE_ID: "instance",
   FACTORY_API_PORT: "0",
   FACTORY_CLAUDE_PROGRAM: "/unused",
-  ...(process.env.MODE === "on" && {
-    FACTORY_TRACKER_STATUS: JSON.stringify([{ projectId, connectorInstanceId, teamIds: [teamId] }]),
+  ...(mode !== "off" && {
+    FACTORY_TRACKER_STATUS: JSON.stringify([{ projectId, connectorInstanceId, teamIds: [teamId, "lost"] }]),
   }),
 });
 
 const tracker: linear.StatusSync = {
-  async syncIssueStatus(issueId, claim) {
+  async syncIssueStatus(issueId, claim, writeFailed) {
+    if (mode !== "on") record(`read ${issueId}`);
+    if (mode === "issue") await waitForStop();
+    if (mode === "retry" && pass === 2) return { ok: false, error: { kind: "unauthenticated", reason: "login" } };
     const missing = { ok: false, error: { kind: "not_found", resource: "issue", id: issueId } } as const;
     if (issueId === "missing" || issueId === "gone") return missing;
     const stateId = ["interrupted", "corrected"].includes(issueId) ? "working" : issueId === "edited" ? "done" : "todo";
@@ -109,12 +159,13 @@ const tracker: linear.StatusSync = {
     if (!target) return { ok: true, value: undefined };
     record(`write ${issueId} ${target}`);
     if (issueId === "removed") return missing;
-    if (issueId === "uncertain")
+    if (mode === "retry" && pass === 3) writeFailed?.();
+    else if (issueId === "uncertain")
       return { ok: false, error: { kind: "unavailable", statusCode: null, reason: "no read" } };
     if (issueId === "unchanged") return { ok: true, value: before };
     if (issueId === "active") {
-      process.emit("SIGTERM", "SIGTERM");
-      await setImmediate();
+      if (mode === "on") stop();
+      await timers.setImmediate();
       record("read back");
     }
     return { ok: true, value: { ...before, stateId: target } };
@@ -125,14 +176,25 @@ mock.module("@acharapakha/factory-connectors/linear-agent", {
     ...linear,
     linearAgentWorkSource: () => ({
       ...tracker,
-      listWorkflowStates: async () => ({
-        ok: true,
-        value: [
-          { teamId, id: "todo", name: "To Do", category: "unstarted" },
-          { teamId, id: "working", name: "In Progress", category: "started" },
-          { teamId, id: "done", name: "Done", category: "completed" },
-        ],
-      }),
+      stopReads() {
+        cancelled = true;
+        stopped.resolve();
+      },
+      dispose: async () => record("disposed"),
+      listWorkflowStates: async (id: string) => {
+        record(`states ${id}`);
+        if (mode === "team") await waitForStop();
+        if (mode === "retry" && pass === 1) return { ok: false, error: { kind: "rate_limited", retryAfterMs: 2000 } };
+        if (id === "lost") return { ok: false, error: { kind: "not_found", resource: "team", id } };
+        return {
+          ok: true,
+          value: [
+            { teamId, id: "todo", name: "To Do", category: "unstarted" },
+            { teamId, id: "working", name: "In Progress", category: "started" },
+            { teamId, id: "done", name: "Done", category: "completed" },
+          ],
+        };
+      },
     }),
   },
 });
