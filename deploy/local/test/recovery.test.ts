@@ -718,11 +718,19 @@ test("drain waits for its hold, freezes a just-added project, and abort releases
   assert.deepEqual([existsSync(hold), closed.size], [false, 0]);
   served = projects;
 
-  // A pre-additions launcher has no acknowledgement to send.
+  // An idle queue that waits for a restart still takes requests, until it has seen the hold.
   writePrivate(at.running, JSON.stringify([{ name: "factory:up", pid: process.pid, since: "today" }]));
+  writePrivate(readiness, JSON.stringify({ additions: { open: false, because: "restart_needed", busy: false } }));
+  discovered = false;
+  const waiting = update("drain");
+  const next = await newHold(at.home);
+  await pause(350);
+  assert.equal(discovered, false, "a record from before the hold must not allow enumeration");
+  publish(next, false);
+  assert.deepEqual(await waiting, { code: 0, stderr: "" });
+
+  // A pre-additions launcher has no acknowledgement to send.
   writePrivate(readiness, JSON.stringify({ ready: projects }));
-  assert.deepEqual(await update("drain"), { code: 0, stderr: "" });
-  writePrivate(readiness, JSON.stringify({ additions: { open: false, because: "restart_needed" } }));
   assert.deepEqual(await update("drain"), { code: 0, stderr: "" });
   crash = true;
   assert.match((await update("drain")).stderr, /Cannot identify the running launcher/);
@@ -1041,10 +1049,12 @@ async function pausedBackup(t: TestContext, change?: (home: Awaited<ReturnType<t
   const launcher = { name: "factory:up", pid: process.pid, since: "today", maintenance: id };
   writeFileSync(at.running, JSON.stringify([launcher]));
   // What a launcher after a resume says while it runs. The file has the last word of the one that stopped.
-  writePrivate(
-    join(at.home, "readiness.json"),
-    JSON.stringify({ served: [], ready: [], additions: { open: false, because: "restart_needed" } }),
-  );
+  const additions = (state: object) =>
+    writePrivate(
+      join(at.home, "readiness.json"),
+      JSON.stringify({ served: [], ready: [], additions: { open: false, ...state } }),
+    );
+  additions({ because: "restart_needed" });
   using lock = new DatabaseSync(join(at.home, "start.lock"));
   lock.exec("BEGIN EXCLUSIVE");
   const child = spawn(process.execPath, ["deploy/local/maintenance.ts", "backup", "true"], {
@@ -1057,6 +1067,7 @@ async function pausedBackup(t: TestContext, change?: (home: Awaited<ReturnType<t
     stderr += chunk;
   });
   const result = once(child, "close");
+  additions({ because: "maintenance", busy: false, holdSince: await newHold(at.home) });
   const until = Date.now() + 10_000;
   while (!existsSync(path(id)) && Date.now() < until && child.exitCode === null) await pause(25);
   change?.(home);
@@ -1617,13 +1628,14 @@ test("two named projects serve open work together and resume without inheriting 
 
 // Why: one gate covers the installation. A project left out must keep it closed, or the owner would never learn of it.
 test("an update closes the served projects before the API and reopens them only when all can serve", async (t) => {
-  const { at, start, put, projectFile } = recoveryHome(t);
+  const { at, start, put, putJson, projectFile } = recoveryHome(t);
   projectFile(2);
   const projects = `${PROJECT},${id(2)}`;
+  const hold = holdPath(at.home);
   const gate = (name: string) =>
     `import { appendFileSync } from "node:fs"; appendFileSync("calls", "${name} " + process.env.FACTORY_PROJECTS + "\\n");`;
   put("deploy/local/close.ts", gate("close"));
-  put("deploy/local/update.ts", gate("reopen"));
+  put("deploy/local/update.ts", `${gate("reopen")} import { rmSync } from "node:fs"; rmSync(${JSON.stringify(hold)});`);
   put(
     "apps/runner/src/main.ts",
     `console.log("Runner ready for " + process.env.FACTORY_PROJECTS + " on host local-29560"); setInterval(() => {}, 1000);`,
@@ -1632,9 +1644,7 @@ test("an update closes the served projects before the API and reopens them only 
   assert.match(complete.calls, new RegExp(`close ${projects}\ndata [^]*reopen ${projects}\n`));
   assert.doesNotMatch(complete.text, /New starts remain closed/);
   put(`fail-${id(2)}`, "");
-  const hold = holdPath(at.home);
-  const update = { kind: "update", since: new Date().toISOString(), projects: projects.split(",") };
-  writePrivate(hold, JSON.stringify(update));
+  assert.ok(!existsSync(hold));
   const partial = await start("up", undefined, "--after-update");
   assert.match(partial.calls, new RegExp(`close ${PROJECT}\ndata `));
   assert.doesNotMatch(partial.calls, /reopen/);
@@ -1642,7 +1652,27 @@ test("an update closes the served projects before the API and reopens them only 
   // The owner reads which project it is and how to go on without it. The test of the drain runs that command.
   assert.ok(partial.text.includes(`Not running: repo2 (${id(2)}).`), partial.text);
   assert.ok(partial.text.includes(`run: FACTORY_PROJECTS=${PROJECT} node deploy/local/update.ts abort`), partial.text);
-  assert.deepEqual(JSON.parse(readFileSync(hold, "utf8")), update);
+  // No drain came before this start. It closed admission, so additions stay closed with it.
+  const update = readFileSync(hold, "utf8");
+  assert.deepEqual(JSON.parse(update).projects, projects.split(","));
+
+  // The project's file is gone. Those that are left must not end the update without the owner.
+  rmSync(join(at.home, "projects/repo2.yaml"));
+  const stored = (lifecycle: string) =>
+    putJson("inventory", {
+      projects: [
+        { projectId: PROJECT, lifecycle: "active" },
+        { projectId: id(2), lifecycle },
+      ],
+    });
+  stored("active");
+  const lost = await start("up", undefined, "--after-update");
+  assert.doesNotMatch(lost.calls, /reopen/);
+  assert.ok(lost.text.includes(`Projects of the update without a project file: ${id(2)}.`), lost.text);
+  assert.match(lost.text, /New starts remain closed/);
+  assert.equal(readFileSync(hold, "utf8"), update);
+  stored("archived");
+  assert.match((await start("up", undefined, "--after-update")).calls, /reopen/);
 });
 
 test("a failed setup of every project preserves the previous installation", async (t) => {

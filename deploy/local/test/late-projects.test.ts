@@ -375,6 +375,15 @@ suite("projects that are asked for later", { concurrency: 4 }, () => {
     const waiting = await leave({ name: "later" });
     await pause(700);
     assert.equal(waiting.read(), undefined);
+    // It has no queue, and maintenance still waits for an answer to its own hold.
+    const since = new Date().toISOString();
+    const hold = join(at.home, "project-requests/hold.json");
+    writePrivate(hold, JSON.stringify({ kind: "update", since, projects: [PROJECT] }));
+    const held = JSON.stringify({ open: false, because: "maintenance", busy: false, holdSince: since });
+    await until(() => JSON.stringify(readiness().additions) === held, resumed.text);
+    rmSync(hold);
+    await until(() => readiness().additions.open === false && !("holdSince" in readiness().additions), resumed.text);
+    assert.deepEqual(readiness().additions, { open: false, because: "restart_needed" });
     await resumed.stop();
     assert.deepEqual(lines("setups"), [projectId]);
   });
