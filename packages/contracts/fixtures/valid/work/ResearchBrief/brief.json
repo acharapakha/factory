@@ -1,0 +1,15 @@
+{
+  "value": {
+    "itemId": "item-1",
+    "projectId": "proj-1",
+    "kind": "brief",
+    "traversalId": "visit",
+    "runId": "run-1",
+    "sourceRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "body": {
+      "summary": "Two readers.",
+      "questions": ["Which one runs first?"],
+      "directions": ["Trace reads.", "Check the logs."]
+    }
+  }
+}

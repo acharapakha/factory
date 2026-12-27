@@ -286,7 +286,7 @@ export function fixtureHost(t: TestContext, existingRoot?: string) {
     },
     repository: async () => ({ path: workspace, hosts: [] }),
     skill: async () => [],
-    readLaunch: async () => ({ receipt, profileId: "profile", content: launch }),
+    readLaunch: async () => ({ receipt, profileId: options.profileId, content: launch }),
     readTurn: async (input) => ({ execution: input, content: text }),
     original: async ({ originalAttemptId }) => {
       assert.equal(originalAttemptId, fence.attemptId, "another attempt held the turn");
@@ -320,7 +320,7 @@ export function fixtureHost(t: TestContext, existingRoot?: string) {
     stage: async () => {
       steps.push("stage");
     },
-    keepAnswer: async (bytes) => {
+    keepArtifact: async (bytes) => {
       kept.push(Buffer.from(bytes).toString());
     },
     progress: () => {},
@@ -338,8 +338,8 @@ export function fixtureHost(t: TestContext, existingRoot?: string) {
       before();
       return calls["session.probe.v1"]({
         ...read,
-        projectId: scope.projectId,
-        profileId: "profile",
+        projectId: receipt.projectId,
+        profileId: options.profileId,
         requestId: "probe",
         probeGeneration,
         trigger: probeGeneration === 1 ? "probe_started" : "material_change",
@@ -350,7 +350,7 @@ export function fixtureHost(t: TestContext, existingRoot?: string) {
       const result = await calls["session.provision.v1"](receipt);
       assert.equal(result.variant, "ready", JSON.stringify(result));
       state.bound = {
-        projectId: scope.projectId,
+        projectId: receipt.projectId,
         fence: result.fence,
         assemblyDigest: receipt.assemblyDigest,
         tokenHash: result.tokenHash,

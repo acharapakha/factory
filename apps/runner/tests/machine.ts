@@ -18,7 +18,14 @@ const SERVED = ["evidence_read", "get_work_context", "pipeline_read", "record_ev
  * The other stand-in plays the version and the check. A real turn commits a file through the sandbox and then says
  * what `says` returns, a JavaScript expression that can use the run's `token`.
  */
-function program(folder: string, says: string, leaks: readonly string[], version: string, loggedOut: boolean) {
+function program(
+  folder: string,
+  says: string,
+  leaks: readonly string[],
+  version: string,
+  loggedOut: boolean,
+  research: boolean,
+) {
   const control = join(folder, "control.json");
   const path = join(folder, "claude.mjs");
   writeFileSync(control, JSON.stringify({ version, scenario: "completed", leaks }));
@@ -48,18 +55,30 @@ if (${loggedOut} && !args.includes("--version") && !process.env.ANTHROPIC_BASE_U
   for await (const _ of process.stdin);
   const { sandbox } = JSON.parse(readFileSync(args[args.indexOf("--mcp-config") + 1], "utf8")).mcpServers;
   const token = sandbox.headers.Authorization.slice("Bearer ".length);
-  const command = "echo done > done.txt && git add done.txt && git commit -qm done";
-  const reply = await fetch(sandbox.url, {
-    method: "POST",
-    headers: { ...sandbox.headers, "content-type": "application/json" },
-    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "run", arguments: { command } } }),
-  });
-  if ((await reply.json()).result?.isError !== false) process.exit(3);
+  async function call(name, args) {
+    const reply = await fetch(sandbox.url, {
+      method: "POST", headers: { ...sandbox.headers, "content-type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
+    });
+    return reply.json();
+  }
+  if (${research}) {
+    if ((await call("read_file", {path: "notes"})).result?.isError !== false ||
+        (await call("write_file", {path: "notes", content: "changed"})).error?.code !== -32602 ||
+        (await call("run", {command: "pwd"})).error?.code !== -32602) process.exit(3);
+  } else {
+    const command = "echo done > done.txt && git add done.txt && git commit -qm done";
+    if ((await call("run", {command})).result?.isError !== false) process.exit(3);
+  }
   const session = args[args.indexOf("--session-id") + 1];
   for (const line of ${JSON.stringify(frames)}) {
     const frame = JSON.parse(line.replaceAll("{{session}}", session));
     if (frame.subtype === "init") frame.tools = ${JSON.stringify(tools)};
     const [part] = frame.message?.content ?? [];
+    if (${research}) {
+      if (frame.subtype === "init") frame.tools = ["mcp__sandbox__read_file", "mcp__sandbox__search"];
+      if (part?.type === "tool_use") part.name = "mcp__sandbox__read_file";
+    }
     if (part?.type === "text") part.text = ${says};
     console.log(JSON.stringify(frame));
   }
@@ -72,7 +91,13 @@ if (${loggedOut} && !args.includes("--version") && !process.env.ANTHROPIC_BASE_U
 
 export function machine(
   t: TestContext,
-  { says = '"finished"', leaks = [] as readonly string[], version = "2.1.356", loggedOut = false } = {},
+  {
+    says = '"finished"',
+    leaks = [] as readonly string[],
+    version = "2.1.356",
+    loggedOut = false,
+    research = false,
+  } = {},
 ) {
   const home = realpathSync(mkdtempSync(join(tmpdir(), "runner-")));
   t.after(() => rmSync(home, { recursive: true, force: true }));
@@ -95,7 +120,7 @@ export function machine(
     FACTORY_ACCOUNT_FILE: file("account", `${ACCOUNT}\n`),
     FACTORY_CLAUDE_EFFORT: "low",
     FACTORY_CLAUDE_MODEL: "claude-haiku-5-5",
-    FACTORY_CLAUDE_PROGRAM: program(home, says, leaks, version, loggedOut),
+    FACTORY_CLAUDE_PROGRAM: program(home, says, leaks, version, loggedOut, research),
     FACTORY_DATA_ROOT: data,
     FACTORY_DOCKER_SOCKET: join(home, "no-docker"),
     FACTORY_MCP_URL: "http://127.0.0.1:1/mcp/v1",

@@ -51,7 +51,7 @@ export async function prepare(
   requireHost(isDeepStrictEqual(receipt, binding.receipt) && binding.profileId === host.profileId, "receipt_mismatch");
   const content = verifyLaunchContent(receipt, binding.content);
   requireHost(content, "launch_content_mismatch");
-  const { model, effort, sandboxImageDigest, skills, workspace, review } = content;
+  const { model, effort, sandboxImageDigest, skills, workspace, review, research } = content;
   requireHost(workspace || !review, "launch_content_mismatch");
   requireHost(model === host.profile.model && effort === host.profile.effort, "profile_mismatch");
   const { pins, evidence } = await check.passed();
@@ -69,7 +69,7 @@ export async function prepare(
   const resources = new Resources(host, {
     receipt,
     image,
-    workspace: !workspace ? "none" : review ? "read_only_clone" : "isolated_clone",
+    workspace: !workspace ? "none" : review || research ? "read_only_clone" : "isolated_clone",
     ...(proxyToken && { proxyHash: hash(proxyToken).slice(7) }),
   });
   const { scope, operationId } = resources;
@@ -140,7 +140,8 @@ export async function prepare(
         // The bytes stay here. Only the containment reason goes back to the runner.
       },
       contain: sink.contain.bind(sink),
-      release: sink.release.bind(sink),
+      // Keep only the checked brief. A raw transcript can contain secrets encoded as JSON escapes.
+      release: research ? async () => {} : sink.release.bind(sink),
       projectId,
       activeValues: () => values(true),
     };
@@ -149,6 +150,7 @@ export async function prepare(
       await serveWorkspaceTools({
         ...box,
         token,
+        ...(research && { research: true }),
         ...(review &&
           workspace && { review: { baseRevision: review.baseRevision, headRevision: workspace.baseRevision } }),
         scan: async (bytes) => {

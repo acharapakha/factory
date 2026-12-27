@@ -45,6 +45,7 @@ export async function execute(
   usage: ReturnType<typeof attemptUsage>,
 ) {
   const { receipt, content, tools, resources, output } = p;
+  const readsOnly = content.review || content.research;
   const writes = resources.plan.workspace === "isolated_clone";
   const runDir = join(host.root, "turns", randomUUID());
   const spec: SessionSpec<Values> = {
@@ -58,14 +59,13 @@ export async function execute(
     gatewayUrl: host.gatewayUrl,
     workspaceToolsUrl: tools.url,
     profile: host.profile,
-    // The gateway gives a reviewer none of the factory's tools.
-    ...(content.review && { tools: tools.names.map(sandboxTool) }),
+    ...(readsOnly && { tools: tools.names.map(sandboxTool) }),
     prompt: [
       content.rules,
       "Use /workspace for work. Ignore the host folder.",
       ...(writes ? ["Commit your work with Git. Only commits are kept."] : []),
       // Every commit and file may end up in a public repository, and the tracker is private.
-      ...(content.review
+      ...(readsOnly
         ? []
         : [
             "Never put the ticket's code, a link to it or any of its text into a commit message, a branch name or a file.",

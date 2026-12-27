@@ -202,7 +202,7 @@ export async function openSessionHost(
       await put(Buffer.from(canonicalJson(value)));
       await put(diff);
     },
-    keepAnswer: put,
+    keepArtifact: put,
     progress: report,
     report(code, next) {
       if (next && !checked) advice.push(next);

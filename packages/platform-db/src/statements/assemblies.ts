@@ -57,6 +57,37 @@ export const launchOf = declare<Execution, C.LaunchContent>(
     return content;
   },
 );
+/** Read only a committed result on the current visit. A repeated stage cannot inherit an old brief. */
+export const researchBrief = declare<
+  [string],
+  {
+    artifactId: string;
+    runId: C.RunId;
+    traversalId: string;
+    resultDigest: C.Digest;
+    labels: C.Labels;
+  }
+>(
+  "callback",
+  `select t.checkpoint_id, r.run_id, r.traversal_id, t.checkpoint->>'resultDigest' as digest,
+    t.checkpoint->'disposition'->'labels' as labels
+   from public.items_projection i join public.runs r using(project_id,item_id)
+   join public.turns t using(project_id,run_id)
+   where i.item_id=$1 and r.traversal_id=i.route->-1->>'traversalId' and t.checkpoint->>'resultDigest' is not null
+   order by public.run_began_at(r.run_id) desc, r.run_id, t.logical_turn_seq desc limit 1`,
+  ({ checkpoint_id: artifactId, run_id: runId, traversal_id: traversalId, digest: resultDigest, labels }) => {
+    if (
+      !C.validateId(artifactId) ||
+      !C.validateRunId(runId) ||
+      !C.validateId(traversalId) ||
+      !C.validateDigest(resultDigest) ||
+      !C.validateLabels(labels) ||
+      !labels.untrusted
+    )
+      throw new Error("Invalid stored research result");
+    return { artifactId, runId, traversalId, resultDigest, labels };
+  },
+);
 export interface StoredReview {
   readonly runId: C.RunId;
   /** The visit of the review stage. Once the item is elsewhere, the review is over. */

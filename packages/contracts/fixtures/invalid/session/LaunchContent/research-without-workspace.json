@@ -1,0 +1,15 @@
+{
+  "value": {
+    "model": "model-a",
+    "effort": "medium",
+    "sandboxImageDigest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+    "skills": [],
+    "rules": "Run the project checks.",
+    "research": {
+      "kind": "brief",
+      "itemId": "item-1",
+      "traversalId": "visit"
+    }
+  },
+  "rejectedBy": "research-workspace"
+}

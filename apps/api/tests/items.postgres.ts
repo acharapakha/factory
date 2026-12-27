@@ -12,7 +12,7 @@ import {
   validateItemId,
   validateRunId,
 } from "@acharapakha/factory-contracts";
-import { digest } from "@acharapakha/factory-contracts/digest";
+import { canonicalJson, digest } from "@acharapakha/factory-contracts/digest";
 import { ApiError, createClient } from "@acharapakha/factory-contracts/sdk";
 import { loadPacks } from "@acharapakha/factory-platform/packs";
 import {
@@ -66,6 +66,7 @@ async function setup(t: TestContext, { defaultWorkType = "ticket_without_validat
     import { commandBindings } from "./src/bindings/commands.ts";
     import { startHttp } from "./src/bindings/http.ts";
     import { intakeBindings } from "./src/bindings/intake.ts";
+    import { resultBindings } from "./src/bindings/result.ts";
     import { spendBindings } from "./src/bindings/spend.ts";
     import { ticketBindings } from "./src/bindings/tickets.ts";
     import { workBindings } from "./src/bindings/work.ts";
@@ -88,6 +89,7 @@ async function setup(t: TestContext, { defaultWorkType = "ticket_without_validat
       ...intakeBindings({ db, servingBuild: "test", source: async () => source }),
       ...workBindings(db, "test"),
       ...spendBindings(db),
+      ...resultBindings(db, { get: async () => ({ ok: true, value: Buffer.from(process.env.RESULT) }) }),
       ...commandBindings(db),
       ...ticketBindings(db, async () => source),
     ]);
@@ -95,7 +97,7 @@ async function setup(t: TestContext, { defaultWorkType = "ticket_without_validat
   `;
   const child = spawn(process.execPath, ["--input-type=module", "--eval", code], {
     cwd: new URL("../", import.meta.url),
-    env: { ...process.env, PROJECT: projectId, WORK_TYPE: defaultWorkType },
+    env: { ...process.env, PROJECT: projectId, WORK_TYPE: defaultWorkType, RESULT: canonicalJson(briefOf(projectId)) },
     stdio: ["ignore", "pipe", "inherit", "ipc"],
   });
   const closed = once(child, "close");
@@ -131,6 +133,7 @@ async function setup(t: TestContext, { defaultWorkType = "ticket_without_validat
   return {
     ...project,
     release,
+    unverified: client("unverified"),
     owner: client("owner"),
     member: client("member"),
     stranger: client("stranger"),
@@ -538,6 +541,41 @@ for (const over of ["ends", "goes on to another stage"] as const)
     await (over === "ends" ? one.become("failed") : at("next-stage"));
     assert.equal((await next()).variant, "granted");
   });
+
+const briefOf = (projectId: string) => ({
+  kind: "brief",
+  projectId,
+  itemId: "item-brief",
+  runId: "run-brief",
+  traversalId: "traversal-brief",
+  sourceRevision: "a".repeat(40),
+  body: { summary: "A question", questions: ["Which source?"], directions: ["Trace calls", "Read logs"] },
+});
+
+// Why: even a valid file in the store must stay private and must belong to this visit.
+test("only the verified owner can read a matching research artifact on the active traversal", async (t) => {
+  const { owner, member, stranger, unverified, ...project } = await setup(t);
+  const { projectId, asOwner } = project;
+  const { itemId, runId } = await startRun(project, "brief");
+  const read = async () => (await owner.getResult(itemId)).result;
+  const labels = { untrusted: true, sensitive: false, uSources: ["agent"], sSources: [] };
+  const brief = briefOf(projectId);
+  const checkpoint = async (resultDigest: string) =>
+    asOwner(
+      `update public.turns set reserved=false,checkpoint_id='checkpoint',command_digest=$3,checkpoint=$4
+     where project_id=$1 and run_id=$2`,
+      [projectId, runId, Buffer.alloc(32), JSON.stringify({ resultDigest, disposition: { labels } })],
+    );
+  await checkpoint(digest("different"));
+  assert.deepEqual(await read(), { variant: "unavailable" });
+  const resultDigest = digest(brief);
+  await checkpoint(resultDigest);
+  assert.deepEqual(await read(), { variant: "brief", brief, labels, resultDigest });
+  for (const who of [member, stranger, unverified])
+    await assert.rejects(who.getResult(itemId), problem("access_denied"));
+  await startRun(project, "next", { item: "brief" });
+  assert.deepEqual(await read(), { variant: "none" });
+});
 
 // Why: a reviewer that broke keeps its last state. The owner would wait for an answer that never comes.
 test("a review is under way only while its item is in that stage", async (t) => {

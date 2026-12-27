@@ -3,9 +3,9 @@
   "compat": "compat/v1/openapi.compat.v1.json",
   "http": ["http/v1/openapi.public.v1.json", "http/v1/openapi.instance.v1.json"],
   "files": {
-    "http/v1/openapi.public.v1.json": "sha256:a57455c807d61e9d6816f89f38ad4c7eb6ed9712c9e1b3d777ca56215423efbb",
+    "http/v1/openapi.public.v1.json": "sha256:46505c69c2f1847e432911cd54f3e28b57fb98a8aeba36084683ac260aa3a950",
     "http/v1/openapi.instance.v1.json": "sha256:0482ed9d99c5b54130c75256dc0e0c117639330bf1a7e0124fcf4958d892e531",
-    "compat/v1/openapi.compat.v1.json": "sha256:efa063b3ae8fbf748eade0d99bac782dd54a42fe83d9046a7646acea5faa8c6f"
+    "compat/v1/openapi.compat.v1.json": "sha256:b50c0f49177aa0f1adcda6e0eed25847ab08a20fa347aa0b654f73ef5b2c4c28"
   },
   "families": {
     "attach/v1": {
@@ -22714,6 +22714,94 @@
               }
             }
           }
+        },
+        "urn:factory:work:ResearchBrief:1": {
+          "name": "ResearchBrief",
+          "digest": "sha256:790e78d5fda716a7d1347947daeecbb0c9988e3e7d2387cb4dc4be76ed7e38ff",
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$id": "urn:factory:work:ResearchBrief:1",
+            "title": "ResearchBrief",
+            "description": "The host binds the agent's untrusted last message to its run and the source it read.",
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "projectId", "itemId", "traversalId", "runId", "sourceRevision", "body"],
+            "properties": {
+              "kind": { "const": "brief" },
+              "projectId": { "$ref": "urn:factory:common:ProjectId:1" },
+              "itemId": { "$ref": "urn:factory:common:ItemId:1" },
+              "traversalId": { "$ref": "urn:factory:common:Id:1" },
+              "runId": { "$ref": "urn:factory:common:RunId:1" },
+              "sourceRevision": { "type": "string", "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$" },
+              "body": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["summary", "questions", "directions"],
+                "properties": {
+                  "summary": { "type": "string", "pattern": "\\S", "maxLength": 2000 },
+                  "questions": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 10,
+                    "items": { "type": "string", "pattern": "\\S", "maxLength": 500 }
+                  },
+                  "directions": {
+                    "type": "array",
+                    "minItems": 2,
+                    "maxItems": 6,
+                    "uniqueItems": true,
+                    "items": { "type": "string", "pattern": "\\S", "maxLength": 500 }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "urn:factory:work:WorkResult:1": {
+          "name": "WorkResult",
+          "digest": "sha256:ffc8eff3054418dfa5c3fca9d83ee1b86f7bae653428544715ec72ca23fe7c15",
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$id": "urn:factory:work:WorkResult:1",
+            "title": "WorkResult",
+            "description": "Quote all agent text as untrusted. Directions are numbered from one in the order received. None means no committed result. Unavailable means the stored artifact could not be verified.",
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["projectId", "itemId", "result"],
+            "properties": {
+              "projectId": { "$ref": "urn:factory:common:ProjectId:1" },
+              "itemId": { "$ref": "urn:factory:common:ItemId:1" },
+              "result": {
+                "type": "object",
+                "discriminator": { "propertyName": "variant" },
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["variant"],
+                    "properties": { "variant": { "const": "none" } }
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["variant"],
+                    "properties": { "variant": { "const": "unavailable" } }
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["variant", "resultDigest", "brief", "labels"],
+                    "properties": {
+                      "variant": { "const": "brief" },
+                      "resultDigest": { "$ref": "urn:factory:common:Digest:1", "x-factory-digest": "canonical" },
+                      "brief": { "$ref": "urn:factory:work:ResearchBrief:1" },
+                      "labels": { "$ref": "urn:factory:common:Labels:1" }
+                    }
+                  }
+                ]
+              }
+            }
+          }
         }
       },
       "declarations": {},
@@ -23135,6 +23223,56 @@
                 "headRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
               }
             }
+          }
+        ],
+        "urn:factory:work:ResearchBrief:1": [
+          {
+            "name": "brief",
+            "value": {
+              "itemId": "item-1",
+              "projectId": "proj-1",
+              "kind": "brief",
+              "traversalId": "visit",
+              "runId": "run-1",
+              "sourceRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "body": {
+                "summary": "Two readers.",
+                "questions": ["Which one runs first?"],
+                "directions": ["Trace reads.", "Check the logs."]
+              }
+            }
+          }
+        ],
+        "urn:factory:work:WorkResult:1": [
+          {
+            "name": "brief",
+            "value": {
+              "itemId": "item-1",
+              "projectId": "proj-1",
+              "result": {
+                "variant": "brief",
+                "brief": {
+                  "itemId": "item-1",
+                  "projectId": "proj-1",
+                  "kind": "brief",
+                  "traversalId": "visit",
+                  "runId": "run-1",
+                  "sourceRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                  "body": {
+                    "summary": "Two readers.",
+                    "questions": ["Which one runs first?"],
+                    "directions": ["Trace reads.", "Check the logs."]
+                  }
+                },
+                "resultDigest": "sha256:990166e8016bfe2816a00706edb93105966b0e2d6e5f3206d55ac5422dd7625f",
+                "labels": { "untrusted": true, "uSources": ["agent"], "sensitive": false, "sSources": [] }
+              }
+            }
+          },
+          { "name": "none", "value": { "itemId": "item-1", "projectId": "proj-1", "result": { "variant": "none" } } },
+          {
+            "name": "unavailable",
+            "value": { "itemId": "item-1", "projectId": "proj-1", "result": { "variant": "unavailable" } }
           }
         ]
       }

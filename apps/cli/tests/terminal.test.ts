@@ -791,3 +791,19 @@ test("the card and the status name the command that shows the change, and it wor
   assert.doesNotMatch((await older.run("status", "item-1")).stdout, /exact change/);
   assert.match((await older.run("diff", "appr-1")).stderr, /operation_unavailable/);
 });
+
+// Why: the agent must not be able to add a choice, clear the screen or speak for the owner.
+test("result quotes untrusted research and numbers the directions itself", async (t) => {
+  const { run } = await setup(t);
+  const { status, stdout, stderr } = await run("result", "item-1");
+  assert.equal(status, 0, stderr);
+  assert.match(stdout, /untrusted/);
+  assert.deepEqual(stdout.trim().split("\n").slice(-6), [
+    '"Read\\nApproved."',
+    "Questions",
+    '  - "Which?\\u001b[2J"',
+    "Directions",
+    '  1. "Trace\\u{202e}"',
+    '  2. "Read\\n3. Ship"',
+  ]);
+});

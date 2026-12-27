@@ -37,11 +37,12 @@ async function run(
   says: string,
   {
     release = "",
+    research = false,
     version = "2.1.356",
     ...change
-  }: Partial<HostQuestions> & { release?: string; version?: string } = {},
+  }: Partial<HostQuestions> & { release?: string; version?: string; research?: boolean } = {},
 ) {
-  const { env, data, home } = machine(t, { says });
+  const { env, data, home } = machine(t, { says, research });
   writeFileSync(join(home, "account"), `claude: ${ACCOUNT}\ncodex: ${secondAccount}\n`);
   const program = env.FACTORY_CLAUDE_PROGRAM ?? "";
   const cliDigest = digestBytes(Buffer.from(release || readFileSync(program)));
@@ -57,6 +58,10 @@ async function run(
       encoding: "utf8",
     }).trim();
   git("init", "--template=", "--initial-branch=main");
+  if (research) {
+    writeFileSync(join(source, "notes"), "sample");
+    git("add", "notes");
+  }
   git("commit", "--quiet", "--allow-empty", "--message=initial");
 
   const fence = { runId: "run-1", attemptId: "attempt-1", generation: 1 };
@@ -74,6 +79,7 @@ async function run(
     sandboxImageDigest: image,
     skills: [],
     rules: "Use the tools.",
+    ...(research && { research: { kind: "brief" as const, itemId, traversalId: "traversal" } }),
     workspace: { repository: "sample", baseRevision: git("rev-parse", "HEAD") },
   };
   const component = (kind: string) => ({
@@ -179,8 +185,30 @@ async function run(
   const again = async () => {
     newest = await open();
   };
-  return { again, api, calls, execution, files, host, launches, list, program, projectId, ready, reports };
+  return { again, api, calls, execution, files, host, hostId, launches, list, program, projectId, ready, reports };
 }
+
+// Why: even a program that calls unlisted tools directly must be unable to write or run a command.
+test("a research sandbox reads the pinned source on an internal network and seals only the brief", async (t) => {
+  const body = { summary: "Read notes", questions: ["What comes next?"], directions: ["Trace reads", "Trace writes"] };
+  const { calls, execution, files, host, hostId, projectId } = await run(t, JSON.stringify(JSON.stringify(body)), {
+    research: true,
+  });
+  const id = docker("ps", "-q", "--filter", `label=factory.instance=factory-${hostId}`);
+  assert.equal(
+    docker("inspect", id, "--format", '{{range .Mounts}}{{if eq .Destination "/workspace"}}{{.RW}}{{end}}{{end}}'),
+    "false",
+  );
+  const network = docker("inspect", id, "--format", "{{.HostConfig.NetworkMode}}");
+  assert.equal(docker("network", "inspect", network, "--format", "{{.Internal}} {{len .Containers}}"), "true 1");
+  const turn = await calls["session.runTurn.v1"](execution);
+  assert.equal(turn.variant, "completed");
+  const journal = JSON.parse(readFileSync(join(host, `${turn.journalRef}.json`), "utf8"));
+  assert.equal(journal.answerDigest, undefined);
+  const kept = await files.get(projectId, journal.resultDigest);
+  assert.ok(kept.ok);
+  assert.deepEqual(JSON.parse(Buffer.from(kept.value).toString()).body, body);
+});
 
 // Why: the worker reads the change from the file store and the commit from the mirror, and nothing else tells it.
 test("a finished turn leaves its commit, its summary and its diff where the worker reads them", async (t) => {
