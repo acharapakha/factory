@@ -18,6 +18,7 @@ private actor Held: FactorySource {
   private var cardProblem: SourceProblem?
   private var sendProblem: SourceProblem?
   private var hasNewTitle = false
+  private var listed: ApprovalSummary?
   /// The approved request has been acted on.
   private var isUsed = false
 
@@ -26,6 +27,7 @@ private actor Held: FactorySource {
   func failCard(_ problem: SourceProblem?) { cardProblem = problem }
   func failSend(_ problem: SourceProblem?) { sendProblem = problem }
   func rename() { hasNewTitle = true }
+  func list(_ approval: ApprovalSummary) { listed = approval }
   func use() { isUsed = true }
   func hold(_ call: Call) { held.insert(call) }
   /// Lets the oldest one go on.
@@ -44,7 +46,7 @@ private actor Held: FactorySource {
         facts: old.facts, version: old.version)
     }
     return Board(
-      project: board.project, asOf: board.asOf, records: records, hasOlder: board.hasOlder, approvals: board.approvals,
+      project: board.project, asOf: board.asOf, records: records, hasOlder: board.hasOlder, approvals: listed.map { [$0] } ?? board.approvals,
       knowsAllApprovals: board.knowsAllApprovals)
   }
   func approval(_ id: ApprovalID) async throws(SourceProblem) -> ApprovalCard {
@@ -200,6 +202,24 @@ private let item = FactoryDesk.Subject.item("item-35")
   desk.command(item)?.dismiss()
   await desk.follow()
   #expect(desk.outstanding.isEmpty && desk.command(item) == nil)
+}
+
+/// Why: how the first one ended would else stand under a request that asks for something else.
+@MainActor @Test func aResultThatWasNotReadIsNotReplaced() async throws {
+  let source = Held()
+  let desk = try await desk(source)
+  let old = try #require(desk.approval(Fixtures.critical)?.listed)
+  try await yes(desk, .reject)
+  await source.list(
+    ApprovalSummary(
+      id: old.id, item: old.item, title: old.title, askedAt: old.askedAt, critical: old.critical, digest: "changed",
+      isDecidable: true))
+  await desk.board.refresh()
+  desk.close(subject)
+  #expect(desk.open(subject))
+  #expect(desk.approval(old.id)?.digest == old.digest && desk.approval(old.id)?.standing == .decided)
+  desk.approval(old.id)?.command.dismiss()
+  #expect(desk.open(subject) && desk.approval(old.id)?.digest == "changed")
 }
 
 /// Why: the factory no longer lists what is approved, and an older card must not hide what was done since.
