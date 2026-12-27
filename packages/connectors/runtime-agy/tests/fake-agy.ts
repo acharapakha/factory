@@ -119,7 +119,8 @@ async function session(): Promise<number> {
   const closed = args.includes("--agent");
   const on = (leak: string) => !closed || leaks(leak);
   const work = join(process.cwd(), ".agents");
-  const { message } = JSON.parse(read("/dev/stdin"));
+  // By its number: Linux can't open a socket by its path.
+  const { message } = JSON.parse(readFileSync(0, "utf8"));
   const entries = Object.entries(json(join(work, "mcp_config.json")).mcpServers) as [string, never][];
   const agent = read(join(work, "agents", `${after("--agent")}.md`));
   const context = [String(message.content), ...(closed ? [agent.replace(/^---[\s\S]*?\n---\n/, "")] : [])];

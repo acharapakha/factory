@@ -1,5 +1,6 @@
 import {
   type ApprovalEvidenceBundle,
+  type ChangeSummary,
   type Digest,
   type GateAssessmentInput,
   type Labels,
@@ -7,6 +8,7 @@ import {
   validateContract,
   validateDigest,
   validateId,
+  validateReviewAnswer,
 } from "@acharapakha/factory-contracts";
 import type { GateFacts } from "@acharapakha/factory-domain/decisions";
 import { joinLabels, matchProtected, outsideScope, STORED_DATA } from "@acharapakha/factory-domain/policy";
@@ -101,6 +103,47 @@ async function observe(
   };
 }
 
+/** A return can produce the same bytes. A join can keep the diff but change the commit. Neither inherits a vote. */
+function reviewOf(
+  { traversalId, run }: NonNullable<ShipSnapshot["reviewer"]>,
+  { headRevision, diffDigest }: ChangeSummary,
+  bundle: ApprovalEvidenceBundle,
+  projectId: GateAssessmentInput["scope"]["projectId"],
+): Pick<AssessmentFacts, "reviewedChange" | "review"> {
+  const current = run?.traversalId === traversalId ? run : null;
+  const reviewedChange = { traversalId, runId: current?.runId ?? null, headRevision, diffDigest };
+  if (!current) return { reviewedChange, review: "not_started" };
+  const { answer, phase, refusal, runId } = current;
+  if (current.headRevision !== headRevision) {
+    // A join keeps the warning about the earlier commit, never its approval evidence.
+    const objected =
+      phase === "completed" && answer?.answer === "ask_owner" && answer.headRevision === current.headRevision;
+    return { reviewedChange, review: objected ? "ask_owner" : (refusal?.decision ?? "joined") };
+  }
+  if (
+    phase === "completed" &&
+    validateReviewAnswer(answer) &&
+    answer.headRevision === headRevision &&
+    answer.diffDigest === diffDigest &&
+    (answer.answer === "approve") === (answer.reasons.length === 0)
+  ) {
+    bundle.items.push({
+      variant: "other",
+      digest: fingerprint(answer),
+      ref: {
+        projectId,
+        kind: "agent_review",
+        id: runId,
+        labels: bundle.labels,
+        schemaId: "urn:factory:session:ReviewAnswer:1",
+        provenanceRef: traversalId,
+      },
+    });
+    return { reviewedChange, review: answer.answer };
+  }
+  return { reviewedChange, review: refusal?.diffDigest === diffDigest ? refusal.decision : "unanswered" };
+}
+
 /** A named source is returned instead of a partial set of facts. */
 export async function bind(
   input: GateAssessmentInput,
@@ -177,7 +220,7 @@ export async function bind(
     return "evidence";
   const bundle = {
     operationKey,
-    items: evidence,
+    items: [...evidence],
     labels: evidence.reduce((all, item) => joinLabels(all, item.ref.labels), labels),
   };
   if (
@@ -186,6 +229,8 @@ export async function bind(
   )
     return "evidence";
 
+  if (data.reviewer !== null && !validateId(data.reviewer?.traversalId)) return "reviewer";
+  const review = data.reviewer && reviewOf(data.reviewer, summary, bundle, scope.projectId);
   const ownerInput = ownerFacts(data.ownerInput);
   if (!ownerInput) return "ownerInput";
   const observed = await observe(host, data, diagnosis);
@@ -217,9 +262,10 @@ export async function bind(
         }
       : { status: "missing" },
     ...ownerInput,
+    ...review,
     amendments: data.amendments,
     justifications: data.justifications,
-    evidenceRefs: [...new Set(evidence.map((e) => e.ref.id))],
+    evidenceRefs: [...new Set(bundle.items.map((e) => e.ref.id))],
   };
   for (const [name, value] of Object.entries(facts)) {
     if (value === undefined) return name;
