@@ -8,6 +8,7 @@ export type Report = Awaited<ReturnType<Client["getProjectSpend"]>>;
 // Only the server can sum before rounding. Limits and warnings apply to the entire start.
 function forMonth(report: Report, month: string) {
   const subtotal = ({ months }: Pick<Report, "months">) => months.find((entry) => entry.month === month)?.total;
+  const undated = report.months.find((entry) => entry.month === null)?.total;
   const startsInMonth = (starts: Report["unlinked"]) =>
     starts.flatMap((start) => {
       const total = subtotal(start);
@@ -18,6 +19,7 @@ function forMonth(report: Report, month: string) {
     priceListDate: report.priceListDate,
     month,
     total: subtotal(report) ?? null,
+    ...(undated && { undated }),
     tickets: report.tickets.flatMap((ticket) => {
       const total = subtotal(ticket);
       if (!total) return [];

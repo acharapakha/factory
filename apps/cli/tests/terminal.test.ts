@@ -1008,8 +1008,8 @@ test("spend distinguishes pending, missing, undated and unpriced usage from zero
     total,
     months,
     limit: null,
-    state: "unknown",
-    crossed: [],
+    state: "near_limit",
+    crossed: [0.8],
   };
   const priced = { ...restart, itemId: "item-other", tryNumber: null };
   const combined = { ...total, reports: 2, tokens: "200000", pricedUsd: "1.25", atMost: true, receiptDatedReports: 1 };
@@ -1027,9 +1027,40 @@ test("spend distinguishes pending, missing, undated and unpriced usage from zero
   const selected = (await run("spend", "--month", "2026-03")).stdout;
   assert.match(selected, /Unlinked.*no usage reported.*1 pending.*2 missing/);
   assert.doesNotMatch(selected, /Unlinked.*(\$|\b0 tokens)/);
+  const undated = /^ *Month unknown \(excluded from this month\): .*100,000 tokens.*1 unpriced.*3 older turns/m;
+  assert.match(selected, undated);
+  const empty = (await run("spend", "--month", "2026-04")).stdout;
+  assert.match(empty, /No usage recorded/);
+  assert.match(empty, undated);
+  const data = JSON.parse((await run("spend", "--month", "2026-03", "--json")).stdout);
+  assert.deepEqual(data.total, gap);
+  assert.deepEqual(data.undated, unknown);
   const status = (await run("status", "item-1")).stdout;
   assert.match(status, /This start.*cost unavailable.*1 unpriced/);
+  assert.match(status, /Limit unavailable\.\n *Warning: .*80%.*"near_limit"/);
   assert.doesNotMatch(status, /Whole ticket|\$/);
+});
+
+test("status and spend accept decimal token limits and show a single token in the singular", async (t) => {
+  const single = { ...first, limit: { ...first.limit, amount: "01" } };
+  const decimal = { ...restart, limit: { unit: "tokens", amount: "200000.0", hard: true } };
+  const { run } = await setup(t, "closed", { ...costs, tickets: [{ ...ticket, starts: [single, decimal] }] });
+  const spend = await run("spend");
+  assert.equal(spend.status, 0);
+  assert.match(spend.stdout, /soft limit 1 token\b/);
+  assert.match(spend.stdout, /hard limit 200000\.0 tokens/);
+  const status = await run("status", "item-1");
+  assert.equal(status.status, 0);
+  assert.match(status.stdout, /hard limit 200000\.0 tokens/);
+});
+
+test("spend distinguishes a reached soft limit from a warning without thresholds", async (t) => {
+  const reached = { ...first, state: "reached", crossed: [1] };
+  const warning = { ...restart, state: "warning", crossed: [] };
+  const { run } = await setup(t, "closed", { ...costs, tickets: [{ ...ticket, starts: [reached, warning] }] });
+  const { stdout } = await run("spend");
+  assert.match(stdout, /soft limit .*\n *Warning: soft limit reached, thresholds reached at 100%/);
+  assert.match(stdout, /hard limit .*\n *Warning: limit warning\./);
 });
 
 // A newer factory can answer with a currency or a state that this program has never heard of.

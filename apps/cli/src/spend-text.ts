@@ -4,8 +4,13 @@ type Start = Report["unlinked"][number];
 const percent = new Intl.NumberFormat("en-US", { style: "percent", maximumSignificantDigits: 17 });
 
 const prices = (date: string) => `Estimates in USD at Claude list prices on ${date} (subscription equivalent).`;
-const tokens = (count: string) => `${BigInt(count).toLocaleString("en-US")} ${count === "1" ? "token" : "tokens"}`;
 const countOf = (count: number, name: string, many = `${name}s`) => `${count} ${count === 1 ? name : many}`;
+
+function tokens(count: string): string {
+  if (count.includes(".")) return `${count} tokens`;
+  const value = BigInt(count);
+  return `${value.toLocaleString("en-US")} ${value === 1n ? "token" : "tokens"}`;
+}
 
 /** The upper bound covers only the reports that could be priced. */
 function subtotal(value: Report["total"]): string {
@@ -33,26 +38,25 @@ function subtotal(value: Report["total"]): string {
   return parts.join(", ");
 }
 
+function limitAmount({ unit, amount }: NonNullable<Start["limit"]>): string {
+  if (unit === "USD") return `$${amount}`;
+  if (unit === "tokens") return tokens(amount);
+  return `${amount} ${unit}`;
+}
+
 function startLines(label: string, start: Start | MonthlyReport["unlinked"][number]): string[] {
   const line = `${label}: ${subtotal(start.total)}`;
   if (!("limit" in start)) return [line];
   const { limit, state, crossed } = start;
-  if (!limit) return [`${line}. Limit unavailable.`];
-  const name = limit.hard ? "hard limit" : "soft limit";
-  // A newer factory can name a unit that this program doesn't know.
-  const amount =
-    limit.unit === "USD"
-      ? `$${limit.amount}`
-      : limit.unit === "tokens"
-        ? tokens(limit.amount)
-        : `${limit.amount} ${limit.unit}`;
-  const lines = [`${line}, ${name} ${amount}`];
+  const name = !limit ? "limit" : limit.hard ? "hard limit" : "soft limit";
+  const lines = [limit ? `${line}, ${name} ${limitAmount(limit)}` : `${line}. Limit unavailable.`];
   const warnings = [];
-  if (state === "reached") warnings.push("hard limit reached");
+  if (state === "reached") warnings.push(`${name} reached`);
   if (crossed.length)
     warnings.push(`thresholds reached at ${crossed.map((fraction) => percent.format(fraction)).join(", ")}`);
-  if (state === "unknown") warnings.push("usage against the limit is unknown");
-  else if (!["below", "warning", "reached"].includes(state)) warnings.push(`the factory reports "${state}"`);
+  else if (state === "warning") warnings.push("limit warning");
+  if (state === "unknown" && limit) warnings.push("usage against the limit is unknown");
+  else if (!["below", "warning", "reached", "unknown"].includes(state)) warnings.push(`the factory reports "${state}"`);
   if (warnings.length) lines.push(`  Warning: ${warnings.join(", ")}.`);
   return lines;
 }
@@ -82,7 +86,7 @@ export function spendText(report: Report | MonthlyReport): string {
   if ("months" in report) {
     for (const { month, total } of report.months)
       lines.push(`  ${month ? `${month} UTC` : "Month unknown"}: ${subtotal(total)}`);
-  }
+  } else if (report.undated) lines.push(`  Month unknown (excluded from this month): ${subtotal(report.undated)}`);
   for (const ticket of report.tickets) {
     lines.push(`Ticket ${ticket.ticketIdentifier}: ${subtotal(ticket.total)}`);
     for (const start of ticket.starts) lines.push(...startLines(`  Start ${start.tryNumber} (${start.itemId})`, start));
