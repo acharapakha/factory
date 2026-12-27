@@ -31,6 +31,7 @@ export class Turn {
   batchId?: string;
   objectiveRef?: string;
   adopted = false;
+  stagedPlan = false;
   // A fresh reservation has no host invocation until handoff.
   notLaunched = true;
   constructor(turn: LogicalTurn, fence: Fence) {

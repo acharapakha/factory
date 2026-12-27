@@ -24,6 +24,7 @@ function validHead(value: unknown): value is Head {
 }
 
 interface Request {
+  profileId: C.Id | null;
   runId: C.RunId;
   itemId: C.ItemId;
   traversalId: string;
@@ -33,18 +34,38 @@ interface Request {
   head: Head;
   plan: C.DelegateInput;
   completed: boolean;
+  replaced: boolean;
 }
 
 export const published = declare<[string], Request>(
   "callback",
   `select r.run_id,r.item_id,r.traversal_id,s.request,t.checkpoint->'delegationHead' as head,
     t.checkpoint->'disposition'->'labels' as labels,f.run_state->>'tag' as phase,
+    a.assembly->>'profileId' as profile_id,
+    exists(select from public.stage_runtime_pins p
+      where (p.project_id,p.item_id,p.traversal_id)=(r.project_id,r.item_id,r.traversal_id)
+      and (p.runtime->'selectionRevision',p.runtime->'runtimeManifestRef') <>
+          (ar.request->'selectionRevision',ar.request->'runtimeManifestRef')) as replaced,
     public.published_delegation(s.assignment_id,s.logical_turn_seq,s.publication_slot) as plan
    from public.runs r join public.run_fences f using(project_id,run_id)
    join public.turns t using(project_id,run_id,assignment_id)
    join public.staged_messages s using(project_id,assignment_id,logical_turn_seq)
+   left join public.assembly_results ar on (ar.project_id,ar.run_id,ar.generation,ar.attempt_id)=
+     (t.project_id,t.run_id,(t.checkpoint#>>'{completion,fence,generation}')::bigint,t.checkpoint#>>'{completion,fence,attemptId}')
+   left join public.session_assemblies a on (a.project_id,a.session_id)=(ar.project_id,ar.session_id)
    where r.run_id=$1 and s.tool='delegate' and s.request->>'state'='posted'`,
-  ({ run_id: runId, item_id: itemId, traversal_id: traversalId, request, head, labels, phase, plan }) => {
+  ({
+    run_id: runId,
+    item_id: itemId,
+    traversal_id: traversalId,
+    profile_id: profileId,
+    request,
+    head,
+    labels,
+    phase,
+    replaced,
+    plan,
+  }) => {
     if (
       !C.validateRunId(runId) ||
       !C.validateItemId(itemId) ||
@@ -59,12 +80,14 @@ export const published = declare<[string], Request>(
       runId,
       itemId,
       traversalId,
+      profileId: C.validateId(profileId) ? profileId : null,
       identity: request.requestIdentity,
       inputDigest: request.inputDigest,
       head,
       labels,
       plan,
       completed: phase === "completed",
+      replaced: replaced === true,
     };
   },
 );

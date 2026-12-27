@@ -112,6 +112,7 @@ test("the API gets only its own secrets while project setup keeps the operator l
     FACTORY_API_PORT: "8090",
     FACTORY_MCP_PORT: "8091",
     FACTORY_RUNNER_PORT: "8092",
+    FACTORY_TRACKER_STATUS: "[]",
     FACTORY_APPROVAL_CODE: "false",
     FACTORY_PASSTHROUGH: "false",
     FACTORY_SCANNER: "/scanner",
@@ -219,12 +220,13 @@ test("status permission names one project's tracker and only teams the project c
     return programs.flatMap(({ name, env, stopWithinMs }) => {
       if (!env.FACTORY_TRACKER_STATUS) return [];
       assert.equal(name, "API");
-      assert.ok(stopWithinMs && stopWithinMs > 120_000);
       const entries: unknown = JSON.parse(env.FACTORY_TRACKER_STATUS);
+      if (Array.isArray(entries) && entries.length) assert.ok(stopWithinMs && stopWithinMs > 120_000);
       return [entries];
     });
   });
   assert.deepEqual(permissions, [
+    [],
     [
       {
         projectId: "11111111-aaaa-4111-8111-111111111112",

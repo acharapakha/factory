@@ -82,6 +82,7 @@ const ACTIVITIES: Readonly<Record<ActivityName, ContractPlaces>> = {
     project: ["projectId?", "logicalTurn.projectId?"],
     run: ["runId?", "fence.runId?"],
   },
+  "pipeline.advanceDelegation.v1": { ...itemOnly, project: PROJECT, item: ITEM },
   "pipeline.assessStage.v1": { ...itemOnly, project: PROJECT, item: ITEM },
   "pipeline.readOperationDecision.v1": { ...itemOnly, project: PROJECT, item: ITEM },
   "pipeline.recordTransition.v1": {

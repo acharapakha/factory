@@ -21,6 +21,7 @@ properties:
       properties:
         name: { $ref: "urn:factory:projects:ProjectName:1" }
         projectId: { $ref: "urn:factory:common:ProjectId:1" }
+        revision: { $ref: "urn:factory:common:Id:1" }
         requestId:
           description: The client-generated request ID, visible only to the caller who submitted it.
           type: string

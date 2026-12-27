@@ -308,6 +308,19 @@ function programs(
       cwd,
       env: { ...plain, ...database, FACTORY_LOGIN_ROOT: logins, FACTORY_TOKEN: token },
     } satisfies Program,
+    control: (project: LocalProject, file: string, bootId: string): Program => ({
+      name: "project control",
+      command: [node, "apps/api/src/main.ts", "project", "control", file],
+      cwd,
+      env: {
+        ...plain,
+        ...database,
+        FACTORY_LOGIN_ROOT: logins,
+        FACTORY_TOKEN: token,
+        FACTORY_PROJECTS: project.projectId,
+        FACTORY_BOOT_ID: bootId,
+      },
+    }),
     abandon: (projectId: string): Program => ({
       name: "project abandon",
       command: [node, "apps/api/src/main.ts", "project", "abandon", projectId],
@@ -386,7 +399,8 @@ function programs(
             !recoveryOnly && {
               FACTORY_MCP_PORT: String(own.tools),
               FACTORY_RUNNER_PORT: String(own.runner),
-              ...(permissions.length && { FACTORY_TRACKER_STATUS: JSON.stringify(permissions) }),
+              // An empty list switches off outstanding updates. Recovery omits the setting.
+              FACTORY_TRACKER_STATUS: JSON.stringify(permissions),
             }),
           FACTORY_SCANNER: machine.scanner,
           FACTORY_ACCOUNT_FILE: accountFile(at),
@@ -768,6 +782,9 @@ export function prepare(at: Places, { passwords }: Pick<Stack, "passwords">): vo
   for (const name of readdirSync(proxy))
     if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.json$/.test(name)) rmSync(join(proxy, name));
   clearProxy(join(proxy, "settings.json"));
+  // A command belongs to the start that it was given to. A new one for its project would find its place taken.
+  for (const name of readdirSync(requestFolder(at)))
+    if (name.endsWith(".control.json")) rmSync(join(requestFolder(at), name));
 }
 
 /** One project that can't start must not keep the others closed, so the owner can end the update without it. */

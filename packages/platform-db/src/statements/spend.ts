@@ -6,7 +6,7 @@ import {
   validateSettingsPatchForProject,
 } from "@acharapakha/factory-contracts";
 import { declare } from "./declare.ts";
-import { type AttemptUsage, attemptRows, decodeAttempt } from "./runs.ts";
+import { type AttemptUsage, attemptRows, decodeAttempt, itemAttempts, itemAttemptUsage } from "./runs.ts";
 
 interface SpendStart {
   itemId: ItemId;
@@ -93,6 +93,12 @@ export const spendRows = `select a.*,m.decided_at,
  where a.new_input_tokens is not null
    or (m.decision is null and a.abandon_reason is distinct from 'nothing_presented')
    or (m.decision='allow' and m.not_launched is not true)`;
+
+export const itemSpendAttempts: typeof itemAttemptUsage = declare(
+  "callback",
+  itemAttempts(spendRows),
+  itemAttemptUsage.decode,
+);
 
 export const spendAttempts = declare<[], SpendAttempt>(
   "callback",

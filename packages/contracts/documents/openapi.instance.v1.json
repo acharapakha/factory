@@ -1533,6 +1533,7 @@
               "properties": {
                 "name": { "$ref": "#/components/schemas/ProjectName_v1" },
                 "projectId": { "$ref": "#/components/schemas/ProjectId_v1" },
+                "revision": { "$ref": "#/components/schemas/Id_v1" },
                 "requestId": {
                   "description": "The client-generated request ID, visible only to the caller who submitted it.",
                   "type": "string",

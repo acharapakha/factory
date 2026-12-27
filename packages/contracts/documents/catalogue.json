@@ -1285,6 +1285,18 @@
       "major": 1,
       "digest": "sha256:ed68503bbb280920a335321af110d04204d3feb34bbef7b10dda0d77d9dfc468"
     },
+    "urn:factory:pipeline:DelegationNext:1": {
+      "family": "pipeline",
+      "name": "DelegationNext",
+      "major": 1,
+      "digest": "sha256:bc63e7fdb03b3fcbee285f3bb95b4ee46437ba91a2fd1de84d9500ece6c0d323"
+    },
+    "urn:factory:pipeline:DelegationProgress:1": {
+      "family": "pipeline",
+      "name": "DelegationProgress",
+      "major": 1,
+      "digest": "sha256:7979ca9e4c9690e6724d6d87f47838f9eacab3abd36453bf22f3c0b032d5f269"
+    },
     "urn:factory:pipeline:DirectionReceived:1": {
       "family": "pipeline",
       "name": "DirectionReceived",
@@ -1421,7 +1433,7 @@
       "family": "projects",
       "name": "InstanceProjects",
       "major": 1,
-      "digest": "sha256:38883bd7b9d68c5eb355280b0db31793eb75dabe64252a10e8cecfac1c9edbea"
+      "digest": "sha256:d0b8f2591c92d45ad8360155e72d7725c4512f7f049622a5ff477151383a184a"
     },
     "urn:factory:projects:NonProjectOperationId:1": {
       "family": "projects",
@@ -4073,6 +4085,26 @@
       "authority": "workflowControl",
       "evidence": [],
       "failures": ["invalid_request", "attempt_superseded"],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "pipeline.advanceDelegation.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "pipeline",
+      "callers": ["pipeline.WorkItemWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:pipeline:DelegationProgress:1",
+      "inputDigest": "sha256:7979ca9e4c9690e6724d6d87f47838f9eacab3abd36453bf22f3c0b032d5f269",
+      "output": ["urn:factory:pipeline:DelegationNext:1"],
+      "outputDigests": {
+        "urn:factory:pipeline:DelegationNext:1": "sha256:bc63e7fdb03b3fcbee285f3bb95b4ee46437ba91a2fd1de84d9500ece6c0d323"
+      },
+      "identity": "requestIdentity",
+      "authority": "workflowControl",
+      "evidence": ["DelegationProgress"],
+      "failures": ["invalid_request", "access_denied", "IDEMPOTENCY_CONFLICT", "stale_revision"],
       "lifecycle": "draft",
       "version": "1.0.0"
     },
@@ -7503,7 +7535,7 @@
       ],
       "status": 200,
       "outputSchemaId": "urn:factory:projects:InstanceProjects:1",
-      "outputDigest": "sha256:38883bd7b9d68c5eb355280b0db31793eb75dabe64252a10e8cecfac1c9edbea"
+      "outputDigest": "sha256:d0b8f2591c92d45ad8360155e72d7725c4512f7f049622a5ff477151383a184a"
     },
     {
       "operationId": "ListLeases",

@@ -212,6 +212,8 @@ export type { BoundIntakeSignal } from "./types/pipeline/BoundIntakeSignal.ts";
 export type { CheckInAdviceAcceptedSignal } from "./types/pipeline/CheckInAdviceAcceptedSignal.ts";
 export type { CheckInAnsweredSignal } from "./types/pipeline/CheckInAnsweredSignal.ts";
 export type { CheckInTurnClosedSignal } from "./types/pipeline/CheckInTurnClosedSignal.ts";
+export type { DelegationNext } from "./types/pipeline/DelegationNext.ts";
+export type { DelegationProgress } from "./types/pipeline/DelegationProgress.ts";
 export type { DirectionReceived } from "./types/pipeline/DirectionReceived.ts";
 export type { ItemState } from "./types/pipeline/ItemState.ts";
 export type { LinkedOutcomeSignal } from "./types/pipeline/LinkedOutcomeSignal.ts";
@@ -785,6 +787,8 @@ export {
   validateCheckInAdviceAcceptedSignal,
   validateCheckInAnsweredSignal,
   validateCheckInTurnClosedSignal,
+  validateDelegationNext,
+  validateDelegationProgress,
   validateDirectionReceived,
   validateItemState,
   validateLinkedOutcomeSignal,

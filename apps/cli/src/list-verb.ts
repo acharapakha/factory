@@ -32,7 +32,9 @@ export function listVerb(commands: ReturnType<typeof createCommands>): Verb {
         return { status: "usage", message: `use ${PROGRAM} list [--after <cursor>]` };
       return commands.read(project, ["ListWork"], async (scope, call) => {
         const page = await scope.client.listWork(after === undefined ? {} : { cursor: after }, call);
-        const approvalsOf = await openApprovals(scope, call);
+        // Only an open ticket shows approvals, and a failed read of the inbox would lose the whole list.
+        const anyOpen = page.items.some((row) => endWord(row.status) === undefined);
+        const approvalsOf = anyOpen ? await openApprovals(scope, call) : () => null;
         const readable = scope.operations.includes(READ_CHANGE);
         const open: string[] = [];
         const ended: string[] = [];
@@ -59,7 +61,11 @@ export function listVerb(commands: ReturnType<typeof createCommands>): Verb {
           const { now, next } = summary({ work, reason, progress, openApprovals }, Date.now());
           return { ...row, now, next };
         });
-        const nothing = `No ticket of this project was started yet. Start one: ${commandLine(project, "start", "<ticket>")}`;
+        // A cursor comes from an earlier ticket, so an empty page behind it doesn't mean that none was started.
+        const nothing =
+          after === undefined
+            ? `No ticket of this project was started yet. Start one: ${commandLine(project, "start", "<ticket>")}`
+            : "There are no older items.";
         return { status: "ok", data: { ...page, items }, text: parts.length ? parts.join("\n\n") : nothing };
       });
     },
