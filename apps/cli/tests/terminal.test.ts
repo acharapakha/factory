@@ -104,7 +104,15 @@ for (const [scenario, told] of [
     "run-stopped",
     "The agent's run on the change was stopped. It doesn't go on by itself.\nNext: somebody has to let it go on or end the item. If the agent hadn't finished this step, it starts the step again and its work so far is lost.\n  Let it go on: node apps/cli/src/main.ts resume item-1\n  End the item now: node apps/cli/src/main.ts cancel item-1 --revision rev-4\n",
   ],
-  ["one-asks", "The agent has a question.\nNext: somebody has to answer it."],
+  // The apps take their own way to end the item from the last line, so it has to be there.
+  [
+    "one-asks",
+    "The agent has a question.\nNext: it can't be answered in the terminal, on the board or in an app yet. You can wait or end the item.\n  End the item now: node apps/cli/src/main.ts cancel item-1 --revision rev-4\n",
+  ],
+  [
+    "one-asks-permission",
+    "The agent asks for permission.\nNext: it can't be answered in the terminal, on the board or in an app yet. You can wait or end the item.\n  End the item now: node apps/cli/src/main.ts cancel item-1 --revision rev-4\n",
+  ],
   [
     "agent-at-work",
     "An agent is working on the change.\nNext: the factory checks the change and asks for an approval. Nobody has to do anything now.",
@@ -119,7 +127,10 @@ for (const [scenario, told] of [
     "step-under-way",
     "The factory is preparing or shipping the change.\nNext: an approval is asked for if there is none yet.",
   ],
-  ["other-item", "The agent has a question.\nNext: somebody has to answer it. Then the agent goes on.\n"],
+  [
+    "other-item",
+    "The agent has a question.\nNext: it can't be answered in the terminal, on the board or in an app yet. You can wait or end the item.\n  End the item now: node apps/cli/src/main.ts cancel item-1 --revision rev-4\n",
+  ],
   [
     "reviewing",
     "An agent is working on the review of the change.\nNext: an approval is asked for, whatever the review says. Nobody has to do anything now.\n",
@@ -1170,4 +1181,24 @@ test("an older factory explains the missing report and a refusal leaves status r
   assert.equal(status.status, 0);
   assert.match(status.stdout, /Cost unavailable/);
   assert.match((await denied.run("spend")).stderr, /access_denied/);
+});
+
+// Why: only a numbered choice, never the text behind it, should cross the command boundary.
+test("direction names the visit, digest and item revision", async (t) => {
+  const { run, observed } = await setup(t, "choose");
+  const result = await run("direction", "item-1", "2");
+  assert.equal(result.status, 0, result.stderr);
+  const { writes } = await observed();
+  assert.equal(writes[0]?.expectedRevision, "7");
+  assert.deepEqual(Object.keys(writes[0]?.payload ?? {}).sort(), ["choice", "resultDigest", "traversalId"]);
+  assert.match(JSON.stringify(writes[0]?.payload), /"choice":"2"/);
+});
+
+test("result keeps untrusted report headings quoted", async (t) => {
+  const { run } = await setup(t, "report");
+  const { stdout, status, stderr } = await run("result", "item-1");
+  assert.equal(status, 0, stderr);
+  assert.match(stdout, /"A\\n# Ship"/);
+  assert.match(stdout, /"notes" line 1/);
+  assert.match(stdout, /## UNVERIFIED\n"Order"/);
 });

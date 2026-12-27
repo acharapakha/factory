@@ -2,16 +2,21 @@ import {
   type Cohort,
   checkRules,
   type ItemLink,
+  type Labels,
   type TransitionRecordRequest,
+  type UntrustedReproduction,
   validateCohort,
   validateId,
   validateItemLink,
+  validateSubmitDirection,
   validateTransitionRecordReceipt,
   validateTransitionRecordRequest,
+  validateUntrustedReproduction,
 } from "@acharapakha/factory-contracts";
 import { canonicalJson, digest, type JsonValue } from "@acharapakha/factory-contracts/digest";
 import type { Result } from "@acharapakha/factory-contracts/kernel";
 import type { ProjectContext } from "../bindings.ts";
+import { direction, researchResult, saveDirection } from "../statements/assemblies.ts";
 import * as steps from "../statements/human-steps.ts";
 import { dismissObserved } from "../statements/intakes.ts";
 import * as sql from "../statements/items.ts";
@@ -20,7 +25,8 @@ import type { Tx } from "../transaction.ts";
 import { recordActivityWith, repository } from "./activity.ts";
 import { type LedgerEntry, labelCursor } from "./evidence.ts";
 import { intakeOf } from "./intakes.ts";
-import type { Intent } from "./outbox.ts";
+import { enqueueIntent, type Intent } from "./outbox.ts";
+import { type CommandRequest, disposeCommand } from "./receipts.ts";
 import { conflict, invalid, stale } from "./refusal.ts";
 
 type AddWaitForEdge = (
@@ -162,6 +168,51 @@ export const itemArea = (tx: Tx, project: string) => ({
     }
     const route = prior?.route ?? [];
     const active = route.at(-1);
+    let outputLabels: Labels | undefined;
+    if (prior?.workType === "bug" && (stageEvidence || toState === "delivered")) {
+      const [current] = await tx.query(researchResult, itemId, null);
+      const output = stageEvidence?.outputs[0];
+      if (
+        !current ||
+        fromState !== "running" ||
+        toState !== "running" ||
+        stageEvidence?.outputs.length !== 1 ||
+        stageEvidence.acceptedRevisionRef ||
+        output?.outputRef !== current.artifactId
+      )
+        invalid("Missing bug evidence");
+      if (stageEvidence.stageId === "reproduce" && output.outputId === "test") {
+        if (!(await untrustedRed(tx, itemId, current)) || !(await bugInput(tx, itemId, "reproduce")))
+          invalid("Missing untrusted red report or triage");
+      } else if (stageEvidence.stageId !== "triage" || output.outputId !== "triage") invalid("Unknown bug output");
+      outputLabels = current.labels;
+    }
+    if (prior?.workType === "research" && (stageEvidence || toState === "delivered")) {
+      const [decision] = await tx.query(direction, itemId);
+      const [current] = await tx.query(researchResult, itemId, null);
+      const output = stageEvidence?.outputs[0];
+      if (
+        !decision ||
+        decision.choice === "decline" ||
+        !current ||
+        stageEvidence?.outputs.length !== 1 ||
+        output?.outputRef !== current.artifactId ||
+        fromState !== "running"
+      )
+        invalid("Missing research evidence");
+      outputLabels = current.labels;
+      if (toState === "delivered") {
+        if (stageEvidence.stageId !== "investigate" || output.outputId !== "report" || !(await chosenBrief(tx, itemId)))
+          invalid("Research delivery requires the chosen brief and report");
+      } else if (
+        stageEvidence.stageId !== "brief" ||
+        output.outputId !== "brief" ||
+        current.traversalId !== decision.traversalId ||
+        current.resultDigest !== decision.resultDigest ||
+        !stageEvidence.checkpoints.some((c) => c.checkpointId === "direction" && c.evidenceRef === decision.commandKey)
+      )
+        invalid("The direction does not match the brief");
+    }
     if (stageEvidence) {
       const { traversalId, stageId, outputs } = stageEvidence;
       if (active?.traversalId !== traversalId || active.stageId !== stageId) stale("STALE_TRAVERSAL");
@@ -250,7 +301,7 @@ export const itemArea = (tx: Tx, project: string) => ({
       const [count] = await tx.query(sql.takeEdge, project, itemId, edge.edgeId, edge.cap ?? null, revision);
       if (!count || (edge.cap !== undefined && count > edge.cap)) throw new Error("EDGE_CAP_EXCEEDED");
     }
-    return { revision, stageId: route.at(-1)?.stageId, endReason };
+    return { revision, stageId: route.at(-1)?.stageId, endReason, outputLabels };
   },
 });
 const activity = recordActivityWith(itemArea);
@@ -278,6 +329,9 @@ const OUTLINE_REASONS = new Set([
   "approval_voided_repeatedly",
   "approvals_exhausted",
   "base_moved",
+  "brief_withheld",
+  "bug_result_withheld",
+  "bug_shipping_unavailable",
   "cancelled_after_merge",
   "cancelled_with_ship_operation_in_progress",
   "ci_check_missing",
@@ -289,10 +343,14 @@ const OUTLINE_REASONS = new Set([
   "cleared_false_positive",
   "conflicting_findings",
   "contract_unamended",
+  "direction_declined",
   "gate_not_assessed",
   "head_moved",
   "host_unreadable",
   "inputs_unbound",
+  "invalid_brief",
+  "invalid_bug_result",
+  "invalid_report",
   "journal_unread",
   "local_fix",
   "max_transitions",
@@ -313,10 +371,13 @@ const OUTLINE_REASONS = new Set([
   "rejected",
   "remediation_closed",
   "remediation_unresolved",
+  "report_withheld",
+  "reproduction_refused",
   "route_needs_a_choice",
   "run_end_unproven",
   "run_needs_another_provider",
   "run_not_resumed",
+  "runtime_revoked",
   "ship_condition_unmet",
   "ship_not_planned",
   "ship_refused",
@@ -327,6 +388,11 @@ const OUTLINE_REASONS = new Set([
   "successful_end_without_a_pass",
   "systemic_redesign",
   "task_failed_after_retries",
+  "triage_duplicate",
+  "triage_feature_request",
+  "triage_insufficient_information",
+  "triage_non_bug",
+  "triage_systemic_cause",
   "unclassified_finding",
   "unknown_frame",
   "unsupported_gate_kind",
@@ -461,6 +527,10 @@ export async function recordItemTransition(
       // The project label lock also serializes first inserts, where there is no item row to lock yet.
       const cursor = await labelCursor();
       const projected = await area.projectTransition(request, change, fact.eventId, addWaitForEdge);
+      if (projected.outputLabels) {
+        fact.labels = projected.outputLabels;
+        fact.provenance.labels = projected.outputLabels;
+      }
       const entries = transitionEntries(request, fact, statement, cursor, projected);
       return {
         result: { itemId, revision: projected.revision, recordedAt: fact.provenance.observedAt },
@@ -472,4 +542,132 @@ export async function recordItemTransition(
   if (!validateTransitionRecordReceipt(result) || result.itemId !== itemId)
     throw new Error("Invalid stored transition");
   return result;
+}
+
+/** A brief counts in a later stage only while it is a committed output on the active route. */
+export async function chosenBrief(tx: Tx, itemId: string) {
+  const [decision] = await tx.query(direction, itemId);
+  if (!decision || decision.choice === "decline") return null;
+  const [brief] = await tx.query(researchResult, itemId, decision.traversalId);
+  if (!brief || brief.resultDigest !== decision.resultDigest) return null;
+  const outputs = await tx.query(sql.outputs, itemId);
+  return outputs.some(
+    (o) => o.outputId === "brief" && o.outputRef === brief.artifactId && o.traversalId === decision.traversalId,
+  )
+    ? { ...brief, choice: decision.choice }
+    : null;
+}
+
+/** Check the same visit under the transition lock. The signal carries no authority or research text. */
+export function submitDirection(ctx: ProjectContext, request: CommandRequest, choices: number) {
+  const { projectId } = ctx;
+  const { target: itemId, payload, preconditions } = structuredClone(request);
+  if (
+    !validateSubmitDirection(payload) ||
+    !preconditions ||
+    typeof preconditions !== "object" ||
+    !("expectedRevision" in preconditions)
+  )
+    invalid("Expected the brief and its revision");
+  const { traversalId, resultDigest, choice } = payload;
+  return disposeCommand(ctx, request, async (tx, key) => {
+    await labelCursor(tx);
+    const [item] = await tx.query(sql.item, itemId);
+    const [brief] = await tx.query(researchResult, itemId, null);
+    if (
+      item?.workType !== "research" ||
+      item.status !== "running" ||
+      item.route.at(-1)?.stageId !== "brief" ||
+      String(item.revision) !== preconditions.expectedRevision ||
+      brief?.traversalId !== traversalId ||
+      brief.resultDigest !== resultDigest ||
+      (await tx.query(direction, itemId)).length
+    )
+      return { variant: "declined", decline: { code: "stale_revision", recovery: { variant: "none" } } };
+    if (choice !== "decline" && (!choices || Number(choice) > choices))
+      return { variant: "declined", decline: { code: "invalid_request", recovery: { variant: "none" } } };
+    await tx.query(saveDirection, projectId, itemId, traversalId, resultDigest, choice, key);
+    await enqueueIntent(tx, projectId, {
+      kind: "dispatch",
+      dedupeKey: key,
+      target: itemId,
+      contract: "urn:factory:pipeline:DirectionReceived:1",
+      payload: { projectId, itemId, traversalId },
+      preconditions: {},
+    });
+    return {
+      variant: "applied",
+      resultingRef: {
+        projectId,
+        kind: "item",
+        id: itemId,
+        schemaId: "urn:factory:work:WorkStatus:1",
+        labels: brief.labels,
+        provenanceRef: brief.artifactId,
+      },
+    };
+  });
+}
+
+/** The first answer wins, even when it refused the test. A replacement run cannot reuse the answer. */
+export function recordReproduction(
+  ctx: ProjectContext,
+  itemId: string,
+  traversalId: string,
+  input: UntrustedReproduction,
+) {
+  const report = structuredClone(input);
+  if (!validateUntrustedReproduction(report)) invalid("Invalid untrusted report");
+  return repository(ctx).run(async (tx) => {
+    await labelCursor(tx);
+    const [item] = await tx.query(sql.item, itemId);
+    const [current] = await tx.query(researchResult, itemId, null);
+    if (
+      item?.workType !== "bug" ||
+      !["running", "paused"].includes(item.status) ||
+      item.route.at(-1)?.stageId !== "reproduce" ||
+      current?.traversalId !== traversalId ||
+      current.resultDigest !== report.resultDigest ||
+      (report.outcome.variant === "red" && report.outcome.baseRevision !== (await intakeOf(tx, itemId))?.baseRevision)
+    )
+      stale("STALE_TRAVERSAL");
+    const [saved] = await tx.query(sql.reproduction, itemId, traversalId);
+    if (saved) return saved;
+    await tx.query(sql.saveReproduction, ctx.projectId, itemId, traversalId, JSON.stringify(report));
+    return report;
+  });
+}
+
+async function untrustedRed(tx: Tx, itemId: string, result: { traversalId: string; resultDigest: string }) {
+  const [report] = await tx.query(sql.reproduction, itemId, result.traversalId);
+  return report?.outcome.variant === "red" &&
+    report.resultDigest === result.resultDigest &&
+    report.outcome.baseRevision === (await intakeOf(tx, itemId))?.baseRevision
+    ? report.outcome
+    : null;
+}
+
+/** Only an active, completed producer whose output was recorded can supply the next session. */
+export async function bugInput(tx: Tx, itemId: string, stage: "reproduce" | "implement") {
+  const [item] = await tx.query(sql.item, itemId);
+  const outputId = stage === "reproduce" ? "triage" : "test";
+  const previous = item?.route.at(-2);
+  if (
+    item?.workType !== "bug" ||
+    item.route.at(-1)?.stageId !== stage ||
+    previous?.stageId !== (stage === "reproduce" ? "triage" : "reproduce")
+  )
+    return null;
+  const { traversalId } = previous;
+  const [stored] = await tx.query(researchResult, itemId, traversalId);
+  if (
+    !stored ||
+    !(await tx.query(sql.outputs, itemId)).some(
+      (o) => o.outputId === outputId && o.traversalId === traversalId && o.outputRef === stored.artifactId,
+    )
+  )
+    return null;
+  if (stage === "reproduce") return { ...stored, untrustedRed: null };
+  const red = await untrustedRed(tx, itemId, stored);
+  return red ? { ...stored, untrustedRed: red } : null;
 }

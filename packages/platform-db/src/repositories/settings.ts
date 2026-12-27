@@ -73,18 +73,41 @@ export function checkedLayer({ layer, subjectId }: Source, row: sql.StoredLayer)
   if (!C.validateDigest(hash) || digest(values as JsonValue) !== hash) invalid("Invalid layer hash");
   return { layer, subjectId, values, revision, hash };
 }
-export function readSettingsLayer(ctx: ProjectContext, source: Source) {
-  return repository(ctx).run((tx) => latest(tx, ctx.projectId, source));
+export async function readSettingsLayer(ctx: ProjectContext, source: Source, revision?: number) {
+  if (revision === undefined) return repository(ctx).run((tx) => latest(tx, ctx.projectId, source));
+  const { layer, subjectId } = source;
+  if (
+    !Number.isSafeInteger(revision) ||
+    revision < 1 ||
+    !C.validateId(subjectId) ||
+    (layer !== "project" && layer !== "machine") ||
+    (layer === "machine") !== (ctx.projectId === instanceProject)
+  )
+    invalid("Invalid settings revision");
+  return repository(ctx).run(async (tx) => {
+    const [row] = await tx.query(layer === "project" ? sql.projectRevision : sql.machineRevision, subjectId, revision);
+    return row && checkedLayer({ layer, subjectId }, row);
+  });
+}
+
+export function readSettingsHistory(ctx: ProjectContext, key: C.SettingsKey) {
+  if (!C.validateSettingsKey(key) || ctx.projectId === instanceProject) invalid("Invalid project setting");
+  return repository(ctx).run((tx) => tx.query(sql.projectHistory, ctx.projectId, key));
 }
 type LayerChange = Source & { expectedRevision: number; values: Partial<C.SettingsValues>; effectiveFrom: string };
 
-async function lockSettings(tx: Tx, project: string, machine?: string) {
+export async function lockSettings(tx: Tx, project: string, machine?: string) {
   await tx.query(sql.lockSettings, `settings:${project}`);
   if (machine) await tx.query(sql.lockSettings, `machine:${machine}`);
 }
 
+export async function machinePointer(tx: Tx, machineId: string) {
+  return (await tx.query(sql.machinePointer, machineKey(machineId)))[0];
+}
+
 /** Write a validated layer change in the caller's transaction. */
 export async function recordSettingsLayerWithin(tx: Tx, project: string, change: LayerChange, writer: C.ActorRef) {
+  checkLayer(change.layer, change.values);
   await lockSettings(tx, project, change.layer === "machine" ? change.subjectId : undefined);
   const previous = await latest(tx, project, change);
   const revision = previous?.revision ?? 0;
@@ -226,7 +249,7 @@ export async function recordSnapshotWithin(
   resolve: ResolveSettings,
 ): Promise<C.SettingsSnapshotResult> {
   await lockSettings(tx, projectId, machineId);
-  const [pointer] = await tx.query(sql.machinePointer, machineKey(machineId));
+  const pointer = await machinePointer(tx, machineId);
   if (pointer && machine === null) invalid("this machine has settings the caller can't read");
   if (
     pointer?.revision !== machine?.revision ||

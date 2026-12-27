@@ -2,6 +2,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { Client, Pool } from "pg";
 import { checkCatalog, checkRoles } from "./catalog.ts";
+import { setupLock } from "./directory.ts";
 import { type Service, type Steps, services } from "./schema.ts";
 import { OPEN_WORK } from "./statements/releases.ts";
 
@@ -58,7 +59,7 @@ export async function claimSetup(login: Login) {
   client.on("error", () => {});
   try {
     await client.connect();
-    const { rows } = await client.query("select pg_try_advisory_lock(761478834) as held");
+    const { rows } = await client.query(`select pg_try_advisory_lock(${setupLock}) as held`);
     if (rows[0]?.held === true)
       return {
         /** Rejects when the connection is gone, because the lock went with it. */

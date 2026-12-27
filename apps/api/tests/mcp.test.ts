@@ -86,6 +86,23 @@ test("the service stops and names the setting its tool server or its runner addr
     assert.deepEqual(start({ ...env, ...change }), [1, "", `API stopped. ${cause}\n`]);
 });
 
+// Invalid settings would leave a listening API that can never admit a start.
+test("the API refuses empty projects and incomplete or invalid readiness settings", () => {
+  const boot = { FACTORY_BOOT_ID: "11111111-aaaa-4111-8111-111111111111" };
+  const file = { FACTORY_READINESS_FILE: "/ready" };
+  const env = { PGHOST: "x", FACTORY_SECRETS_ROOT: "/missing" };
+  assert.deepEqual(start({ ...env, FACTORY_PROJECTS: "" }), [
+    1,
+    "",
+    "API stopped. FACTORY_PROJECTS must name at least one project\n",
+  ]);
+  for (const change of [boot, file, { ...boot, FACTORY_READINESS_FILE: "ready" }, { ...file, FACTORY_BOOT_ID: "x" }]) {
+    const [status, out, said] = start({ ...env, ...change });
+    assert.deepEqual([status, out], [1, ""]);
+    assert.match(String(said), /FACTORY_BOOT_ID.*UUID.*FACTORY_READINESS_FILE.*absolute/);
+  }
+});
+
 // Why: a value too short to match would otherwise refuse every command and tool call.
 test("startup names unusable scan settings without printing their values", (t) => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "factory-scan-")));
@@ -226,6 +243,12 @@ test("the service stops unless the approval code is set up, or switched off on t
     { FACTORY_APPROVAL_CODE: "false", FACTORY_PASSTHROUGH: project, PGHOST: "x" },
     /The database credential is not available/,
   );
+  const rootProject = "22222222-bbbb-4222-8222-222222222222";
+  for (const projects of [rootProject, `${project},${rootProject}`])
+    refused(
+      { FACTORY_APPROVAL_CODE: "false", FACTORY_PASSTHROUGH: project, FACTORY_PROJECTS: projects, PGHOST: "x" },
+      /FACTORY_PASSTHROUGH needs exactly its own project/,
+    );
   // Switched off it asks for no such file and goes on to the next thing.
   refused({ FACTORY_APPROVAL_CODE: "false", PGHOST: "x" }, /The database credential is not available/);
 });

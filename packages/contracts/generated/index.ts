@@ -212,6 +212,7 @@ export type { BoundIntakeSignal } from "./types/pipeline/BoundIntakeSignal.ts";
 export type { CheckInAdviceAcceptedSignal } from "./types/pipeline/CheckInAdviceAcceptedSignal.ts";
 export type { CheckInAnsweredSignal } from "./types/pipeline/CheckInAnsweredSignal.ts";
 export type { CheckInTurnClosedSignal } from "./types/pipeline/CheckInTurnClosedSignal.ts";
+export type { DirectionReceived } from "./types/pipeline/DirectionReceived.ts";
 export type { ItemState } from "./types/pipeline/ItemState.ts";
 export type { LinkedOutcomeSignal } from "./types/pipeline/LinkedOutcomeSignal.ts";
 export type { MigrationRequiredSignal } from "./types/pipeline/MigrationRequiredSignal.ts";
@@ -366,6 +367,7 @@ export type { PrepareCommitRequest } from "./types/session/PrepareCommitRequest.
 export type { ProvisionDisposition } from "./types/session/ProvisionDisposition.ts";
 export type { QuotaPollRequest } from "./types/session/QuotaPollRequest.ts";
 export type { ReadTurnRequest } from "./types/session/ReadTurnRequest.ts";
+export type { ReproductionRequest } from "./types/session/ReproductionRequest.ts";
 export type { ReviewAnswer } from "./types/session/ReviewAnswer.ts";
 export type { RunCommandSignal } from "./types/session/RunCommandSignal.ts";
 export type { RunFence } from "./types/session/RunFence.ts";
@@ -388,6 +390,7 @@ export type { TurnExecution } from "./types/session/TurnExecution.ts";
 export type { TurnExecutionResult } from "./types/session/TurnExecutionResult.ts";
 export type { TurnLoss } from "./types/session/TurnLoss.ts";
 export type { TurnReservationRequest } from "./types/session/TurnReservationRequest.ts";
+export type { UntrustedReproduction } from "./types/session/UntrustedReproduction.ts";
 export type { WorkerStatus } from "./types/session/WorkerStatus.ts";
 export type { WorkerStatusRequest } from "./types/session/WorkerStatusRequest.ts";
 export type { EffectiveSettings } from "./types/settings/EffectiveSettings.ts";
@@ -497,6 +500,8 @@ export type { UsageEntry } from "./types/usage/UsageEntry.ts";
 export type { UsageQuantity } from "./types/usage/UsageQuantity.ts";
 export type { ArchitectureOutcome } from "./types/work/ArchitectureOutcome.ts";
 export type { ArchitectureOutcomeRef } from "./types/work/ArchitectureOutcomeRef.ts";
+export type { BugTest } from "./types/work/BugTest.ts";
+export type { BugTriage } from "./types/work/BugTriage.ts";
 export type { CancelWork } from "./types/work/CancelWork.ts";
 export type { Dissent } from "./types/work/Dissent.ts";
 export type { ItemLink } from "./types/work/ItemLink.ts";
@@ -506,10 +511,13 @@ export type { LinkedOutcome } from "./types/work/LinkedOutcome.ts";
 export type { OutcomeInputs } from "./types/work/OutcomeInputs.ts";
 export type { PauseWork } from "./types/work/PauseWork.ts";
 export type { ResearchBrief } from "./types/work/ResearchBrief.ts";
+export type { ResearchReport } from "./types/work/ResearchReport.ts";
+export type { ResearchResult } from "./types/work/ResearchResult.ts";
 export type { ResumeWork } from "./types/work/ResumeWork.ts";
 export type { RunPhase } from "./types/work/RunPhase.ts";
 export type { StageStatus } from "./types/work/StageStatus.ts";
 export type { StopWork } from "./types/work/StopWork.ts";
+export type { SubmitDirection } from "./types/work/SubmitDirection.ts";
 export type { SubmitSteer } from "./types/work/SubmitSteer.ts";
 export type { TaskStatus } from "./types/work/TaskStatus.ts";
 export type { WorkDefinition } from "./types/work/WorkDefinition.ts";
@@ -759,6 +767,7 @@ export {
   validateCheckInAdviceAcceptedSignal,
   validateCheckInAnsweredSignal,
   validateCheckInTurnClosedSignal,
+  validateDirectionReceived,
   validateItemState,
   validateLinkedOutcomeSignal,
   validateMigrationRequiredSignal,
@@ -931,6 +940,7 @@ export {
   validateProvisionDisposition,
   validateQuotaPollRequest,
   validateReadTurnRequest,
+  validateReproductionRequest,
   validateReviewAnswer,
   validateRunCommandSignal,
   validateRunFence,
@@ -953,6 +963,7 @@ export {
   validateTurnExecutionResult,
   validateTurnLoss,
   validateTurnReservationRequest,
+  validateUntrustedReproduction,
   validateWorkerStatus,
   validateWorkerStatusRequest,
 } from "./validators/session.js";
@@ -1078,6 +1089,8 @@ export {
 export {
   validateArchitectureOutcome,
   validateArchitectureOutcomeRef,
+  validateBugTest,
+  validateBugTriage,
   validateCancelWork,
   validateDissent,
   validateItemLink,
@@ -1087,10 +1100,13 @@ export {
   validateOutcomeInputs,
   validatePauseWork,
   validateResearchBrief,
+  validateResearchReport,
+  validateResearchResult,
   validateResumeWork,
   validateRunPhase,
   validateStageStatus,
   validateStopWork,
+  validateSubmitDirection,
   validateSubmitSteer,
   validateTaskStatus,
   validateWorkDefinition,

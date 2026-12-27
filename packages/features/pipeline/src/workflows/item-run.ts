@@ -90,6 +90,7 @@ function accepted<S>(
 export class ItemRun {
   readonly state: WorkItemState;
   readonly call: ReturnType<typeof declaredCalls>;
+  directionVisit: string | null = null;
   /** The last intake signal not yet assessed. */
   intakeSignal: BoundIntakeSignal | null = null;
   readonly #inbox: { readonly rank: Rank; readonly job: () => Promise<void> }[] = [];
@@ -258,6 +259,13 @@ export class ItemRun {
       ...(ciWaitUntil === null || isOver(to) ? {} : { ciWaitUntil: new Date(ciWaitUntil).toISOString() }),
     });
     state.revision = receipt.revision;
+  }
+
+  recordOutputs(stageEvidence: StageEvidence) {
+    return this.#record(this.state.item, {
+      causation: { variant: "root", correlationId: this.state.correlationId },
+      stageEvidence,
+    });
   }
 
   /** The running item goes into a stage. Its owner sees which, and the stage's evidence is checked against it. */
@@ -485,7 +493,15 @@ export class ItemRun {
     this.#notStopped(runId);
     // The owner has to find out how the value got there, so the item says it. `follow` has noted it.
     if (endedBy(error, SHOWN)) return;
-    if (endedBy(error, "brief_withheld")) return this.#endsWith("brief_withheld");
+    for (const reason of [
+      "brief_withheld",
+      "report_withheld",
+      "invalid_brief",
+      "invalid_report",
+      "invalid_bug_result",
+      "bug_result_withheld",
+    ] as const)
+      if (endedBy(error, reason)) return this.#endsWith(reason);
     if (endedBy(error, "journal_unread")) return this.#endsWith("journal_unread");
     if (own && !this.#mayFail()) {
       // The run cannot switch, or the item has used its last replacement.

@@ -66,7 +66,9 @@ function withBindings(code: string): string[] {
 // The process must bind a real listener and release it on termination.
 test("starts and shuts down cleanly", { timeout: PROGRAM_LIMIT_MS }, async (t) => {
   const { child, closed, baseUrl } = await listening(t);
+  const warning = child.stderr.setEncoding("utf8").toArray();
   await stop(child, closed);
+  assert.match((await warning).join(""), /^FACTORY_PROJECTS .*accepts no starts\.\n$/);
   await assert.rejects(fetch(`${baseUrl}/versions`));
 });
 

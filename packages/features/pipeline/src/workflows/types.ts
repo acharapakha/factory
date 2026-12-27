@@ -130,6 +130,7 @@ export interface WorkItemState extends ItemConfig {
   stage: StageState | null;
   /** The evidence the stage's assessment waits for. */
   awaitedEvidence: Id | null;
+  committedOutputs?: string[];
   /** The current traversal's tasks. Slots, leases and human-step waiters follow from their states. */
   tasks: Record<AssignmentId, TaskState>;
   /** The open run children, each owned by one assignment. */

@@ -24,7 +24,7 @@ export type Entry =
   | { readonly settings: "applied" | "refused"; readonly runs: number; readonly closed: number };
 
 export interface ProxyOptions {
-  readonly settingsFile: string;
+  readonly settingsFile: string | readonly string[];
   readonly host: string;
   readonly port: number;
   readonly log: (entry: Entry) => void;
@@ -58,24 +58,30 @@ const dialTls = (address: string) => connect({ host: address, port: 443 });
 export async function startProxy(options: ProxyOptions) {
   const { settingsFile, log, resolve = publicDns, dial = dialTls, openingMs = 15_000 } = options;
   const tunnels = new Set<Tunnel>();
-  let text: string | null | undefined;
+  const files = typeof settingsFile === "string" ? [settingsFile] : settingsFile;
+  let previous: readonly (string | undefined)[] = [];
   let runs: readonly Run[] = [];
 
   /** Takes over changed settings and closes what they no longer allow. Unreadable settings allow nothing. */
   function refresh() {
-    let next: string | null = null;
-    try {
-      next = readFileSync(settingsFile, "utf8");
-    } catch {}
-    if (next === text) return;
-    text = next;
+    const next = files.map((file) => {
+      try {
+        return readFileSync(file, "utf8");
+      } catch {
+        return undefined;
+      }
+    });
+    if (next.length === previous.length && next.every((text, i) => text === previous[i])) return;
+    previous = next;
     let settings: "applied" | "refused" = "applied";
-    try {
-      runs = readSettings(next ?? "");
-    } catch {
-      runs = [];
-      settings = "refused";
-    }
+    runs = next.flatMap((text) => {
+      try {
+        return readSettings(text ?? "");
+      } catch {
+        settings = "refused";
+        return [];
+      }
+    });
     const removed = [...tunnels].filter(
       ({ digest, localAddress, host }) => !findRun(runs, digest, localAddress)?.hosts.has(host),
     );

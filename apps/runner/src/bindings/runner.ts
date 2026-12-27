@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { delimiter, isAbsolute, join } from "node:path";
 import {
+  formats,
   type ProjectId,
   type SettingsValues,
   validateId,
@@ -32,6 +33,7 @@ const ALLOWED_ENV: ReadonlySet<string> = new Set([
   "FACTORY_NAMESPACE_MODE",
   "FACTORY_PROFILE_ID",
   "FACTORY_PROFILES",
+  "FACTORY_PROJECT_HOSTS",
   "FACTORY_PROJECTS",
   "FACTORY_PROXY_ID_FILE",
   "FACTORY_PROXY_SETTINGS",
@@ -181,6 +183,62 @@ export function parseHostSettings(env: Readonly<Record<string, string | undefine
   };
 }
 
+type Hosts = HostSettings | { live: HostSettings["live"]; projects: ReadonlyMap<ProjectId, HostSettings> };
+
+const record = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+/** Project files can choose profiles and destinations, never a program, key or socket. */
+export function parseHosts(env: NodeJS.ProcessEnv, { projectIds }: RunnerShellConfig): Hosts {
+  const raw = env.FACTORY_PROJECT_HOSTS;
+  if (raw === undefined) return parseHostSettings(env);
+  const invalid = new Error("Invalid FACTORY_PROJECT_HOSTS");
+  const shared = [
+    "FACTORY_PROFILE_ID",
+    "FACTORY_CLAUDE_MODEL",
+    "FACTORY_CLAUDE_EFFORT",
+    "FACTORY_PROFILES",
+    "FACTORY_ALLOWED_HOSTS",
+  ];
+  if (shared.some((name) => env[name] !== undefined)) throw invalid;
+  let input: unknown;
+  try {
+    input = JSON.parse(raw);
+  } catch {
+    throw invalid;
+  }
+  if (!record(input) || Object.keys(input).length !== projectIds.length) throw invalid;
+  const projects = new Map<ProjectId, HostSettings>();
+  for (const id of projectIds) {
+    const entry = input[id];
+    if (!formats.uuid(id) || !record(entry) || Object.keys(entry).length !== 5) throw invalid;
+    const { profileId, model, effort, extraProfiles, allowedHosts } = entry;
+    if (
+      typeof profileId !== "string" ||
+      typeof model !== "string" ||
+      typeof effort !== "string" ||
+      !record(extraProfiles) ||
+      !Array.isArray(allowedHosts) ||
+      !allowedHosts.every((host: unknown) => typeof host === "string" && isHostName(host))
+    )
+      throw invalid;
+    projects.set(
+      id,
+      parseHostSettings({
+        ...env,
+        FACTORY_PROFILE_ID: profileId,
+        FACTORY_CLAUDE_MODEL: model,
+        FACTORY_CLAUDE_EFFORT: effort,
+        FACTORY_PROFILES: JSON.stringify(extraProfiles),
+        FACTORY_ALLOWED_HOSTS: allowedHosts.join(","),
+      }),
+    );
+  }
+  const first = projects.values().next().value;
+  if (!first) throw invalid;
+  return { live: first.live, projects };
+}
+
 const HOST_ID = /^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$/;
 
 /** Parses and validates host-runner config. Refuses any variable that isn't on the allowlist, by name only. */
@@ -222,15 +280,18 @@ const calls = Object.keys(declared)
 /** One unversioned host worker per recovered project on `run.<hostId>`, with no workflows. */
 export async function hostRegistrations(
   config: RunnerShellConfig,
-  settings: HostSettings,
+  settings: Hosts,
   report: (line: string) => void,
   checks?: CheckReports,
 ) {
   const registrations = [];
+  let failure: string | undefined;
   const recover = "Check access to the project's host folder and Docker, then stop the factory and start it again.";
   for (const projectId of config.projectIds) {
     try {
-      const activities = await openSessionHost(settings, projectId, config.hostId, report, checks);
+      const host = "projects" in settings ? settings.projects.get(projectId) : settings;
+      if (!host) throw new Error("Missing project host settings");
+      const activities = await openSessionHost(host, projectId, config.hostId, report, checks);
       registrations.push({
         role: "host",
         projectId,
@@ -239,27 +300,31 @@ export async function hostRegistrations(
         calls,
       } satisfies WorkerRegistration);
     } catch (error) {
-      if (error instanceof ProgramCheckFailed)
-        throw await runnerStopped(settings.live, config.projectIds, error.message);
+      if (error instanceof ProgramCheckFailed) {
+        if (!("projects" in settings)) throw await runnerStopped(settings.live, config.projectIds, error.message);
+        failure ??= error.message;
+        report(`Runner skipped project ${projectId}. ${error.message}`);
+        continue;
+      }
       if (!(error instanceof Error && "type" in error && error.type === "host_recovery_failed")) throw error;
+      failure = `No project host could recover. ${recover}`;
       report(`Runner skipped project ${projectId} because its host could not recover. ${recover}`);
     }
   }
-  if (!registrations.length)
-    throw await runnerStopped(settings.live, config.projectIds, `No project host could recover. ${recover}`);
+  if (!registrations.length) throw await runnerStopped(settings.live, config.projectIds, failure ?? recover);
   return registrations;
 }
 
 /** Only connected workers may advertise their checks. A failed start must clear even projects it never opened. */
 export async function runRunner(
   config: RunnerShellConfig,
-  settings: HostSettings,
+  settings: Hosts,
   report: (line: string) => void,
   ready: (line: string) => void,
   workers = runWorkers,
 ) {
-  // The local launcher waits five minutes for the ready line, including all the program checks.
-  const deadline = performance.now() + 300_000;
+  // Allow each additional host three more minutes to check its programs.
+  const deadline = performance.now() + 300_000 + 180_000 * (config.projectIds.length - 1);
   const checks = await checkReports(settings.live, config.projectIds, report);
   const clear = () => Promise.all(Array.from(checks.values(), (check) => check.clear()));
   let stopped = false;

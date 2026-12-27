@@ -1,0 +1,15 @@
+{
+  "value": {
+    "projectId": "proj-1",
+    "itemId": "item-1",
+    "traversalId": "visit",
+    "kind": "triage",
+    "runId": "run-1",
+    "sourceRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "body": {
+      "verdict": "non_bug",
+      "severity": "low",
+      "finding": "The empty list has no last entry."
+    }
+  }
+}

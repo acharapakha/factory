@@ -12,12 +12,12 @@ import {
   ADMISSION_WARNING,
   addresses,
   databaseEnv,
+  localProjects,
   onlyStart,
   type Places,
   places,
   previousStart,
   Refused,
-  readProject,
   readStack,
   type Stack,
 } from "./factory.ts";
@@ -165,16 +165,16 @@ export async function waitForUpdate(
   }
 }
 
-export function servedProjects(at: Places, env: NodeJS.ProcessEnv) {
-  const project = readProject(at);
-  if (Array.isArray(project)) throw new Refused(project.join("\n"));
-  const projects = (env.FACTORY_PROJECTS ?? project.projectId).split(",").map((id) => id.trim());
+/** The installed API can serve fewer projects than have files. Name them in FACTORY_PROJECTS then. */
+export async function servedProjects(at: Places, env: NodeJS.ProcessEnv) {
+  const local = (await localProjects(at, env)).map(({ projectId }) => projectId);
+  const projects = env.FACTORY_PROJECTS?.split(",").map((id) => id.trim()) ?? local;
   if (
-    !projects.includes(project.projectId) ||
+    !projects.some((id) => local.includes(id)) ||
     !projects.every(validateProjectId) ||
     new Set(projects).size !== projects.length
   )
-    throw new Refused("Check FACTORY_PROJECTS and the project file.");
+    throw new Refused("Check FACTORY_PROJECTS and the project files.");
   return projects;
 }
 
@@ -184,14 +184,18 @@ async function main(env: NodeJS.ProcessEnv) {
     throw new Refused("Usage: update.ts drain|legacy|stopped [COMMAND [ARG...]]|abort");
   const home = places();
   if (command.length) return offline(home, env, command, "update");
-  const projects = servedProjects(home, env);
+  const projects = await servedProjects(home, env);
   let owner: Owner | undefined;
   if (action === "abort" || action === "drain") {
     requireClear(home);
     owner = { baseUrl: `http://127.0.0.1:${addresses(env).api}`, token: env.FACTORY_TOKEN ?? "" };
     const { authorizedChoices } = await createClient(owner).getCapabilities(call);
     if (authorizedChoices.length !== projects.length || !authorizedChoices.every((id) => projects.includes(id)))
-      throw new Refused("The owner's visible projects differ from FACTORY_PROJECTS.");
+      throw new Refused(
+        `This login sees these projects in the running factory: ${authorizedChoices.join(", ") || "none"}. ` +
+          `Expected were: ${projects.join(", ")}. If only an archived or suspended project is missing, run this again ` +
+          `with FACTORY_PROJECTS=${authorizedChoices.join(",")}. Otherwise use the login of an owner who sees all.`,
+      );
     if (action === "abort") {
       requireClear(home);
       await reopen(owner, projects);

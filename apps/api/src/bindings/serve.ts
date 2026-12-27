@@ -49,5 +49,7 @@ export async function serve(env: NodeJS.ProcessEnv, outside: Outside = { tracker
   };
   process.on("SIGINT", stop);
   process.on("SIGTERM", stop);
+  if (env.FACTORY_PROJECTS === undefined && passthrough === undefined)
+    process.stderr.write("FACTORY_PROJECTS is unset. The API accepts no starts.\n");
   process.stdout.write(`Listening on http://${boundHost}:${address.port}\n`);
 }

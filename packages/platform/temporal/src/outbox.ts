@@ -26,6 +26,7 @@ const signals: ReadonlyMap<string, SignalName> = new Map<RegisteredSchemaId, Sig
   ["urn:factory:check-in:CheckInOccurrence:1", "pipeline.checkInDue.v1"],
   ["urn:factory:human-desk:HumanStepClosedSignal:1", "pipeline.humanStepClosed.v1"],
   ["urn:factory:human-desk:HumanStepRequestedSignal:1", "pipeline.humanStepRequested.v1"],
+  ["urn:factory:pipeline:DirectionReceived:1", "pipeline.directionReceived.v1"],
   ["urn:factory:pipeline:BoundIntakeSignal:1", "pipeline.intakeReceived.v1"],
   ["urn:factory:resources:LeaseDeniedSignal:1", "pipeline.leaseDenied.v1"],
   ["urn:factory:resources:LeaseGrantedSignal:1", "pipeline.leaseGranted.v1"],

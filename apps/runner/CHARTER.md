@@ -15,6 +15,7 @@ imports:
     kernel,
     platform-scan,
     platform-temporal,
+    ports/test-runner,
   ]
 external: []
 ---
@@ -33,7 +34,8 @@ Owns host-runner process startup, the check of its environment, and binding host
 
 - **Environment:** the runner starts only when every variable is on its allowlist: the settings above and what a plain login shell sets. Any other name is refused and named, never its value. Start it with a clean environment (`env -i`). A package-manager script adds variables of its own, so there is no `start` script.
 - **Activities:** each project has its own session host and registers its activities only in that project's namespace. A host that cannot recover is named and left out. The ready line lists only the projects being served. The runner refuses to start when an activity that the contracts place on a host has no answer.
-- **Program checks** run at each start, before work is taken. The host checks each Claude and Codex profile separately and keeps each pass in memory. A failed check rules out only that profile. If no profile passes or no host recovers, the runner asks about open work in every configured project. It exits with 1 only when all say no. An open ticket or three unanswered attempts for a project give exit code 75, so the factory stays up without the runner. Without a pass, the last line says what the owner can do.
+- **Project settings.** For separate hosts, `FACTORY_PROJECT_HOSTS` is a JSON object with exactly the UUIDs in `FACTORY_PROJECTS`. Each entry supplies `profileId`, `model`, `effort`, `extraProfiles` and `allowedHosts` in place of the shared profile and host variables. If every profile of one project fails its check, other projects can still register.
+- **Program checks** run at each start, before work is taken. The host checks each Claude and Codex profile separately and keeps each pass in memory. A failed check rules out only that profile. If no profile passes across the projects or no host recovers, the runner asks about open work in every configured project. It exits with 1 only when all say no. An open ticket or three unanswered attempts for a project give exit code 75, so the factory stays up without the runner. Without a pass, the last line says what the owner can do.
 - **Checks for new tickets with role choices.** The runner clears earlier passes at the API for all configured projects before probing, on a failed start and on shutdown. It reports passes only after opening the projects and connecting the workers. When the host invalidates a check it immediately withdraws that profile’s pass at the API. A failed report gets one short retry within the startup time limit. A second failure is logged and the runner continues. Projects without choices need no report to start a ticket.
 - **Program updates.** The host compares the installed program and settings with the check and the project's release directly before each launch. A difference refuses the launch and says to start the factory again. The runner does not poll while idle, so a ticket can be admitted before the host detects a self-update.
 - If the runner dies, a separate watcher ends each host program's process group, including those started during the check.
@@ -53,6 +55,12 @@ Owns host-runner process startup, the check of its environment, and binding host
 | `FACTORY_SANDBOX_IMAGE`, `FACTORY_DOCKER_SOCKET`                           | The image by digest, and the engine. Containers carry the name `factory-<host ID>`, so a restarted runner finds those of the one before.                                                                                            |
 | `FACTORY_SCANNER`                                                          | The pinned scanner.                                                                                                                                                                                                                 |
 | `FACTORY_ALLOWED_HOSTS`, `FACTORY_PROXY_ID_FILE`, `FACTORY_PROXY_SETTINGS` | The hosts a sandbox may reach, and the proxy that lets it. Without hosts a sandbox reaches nothing. The other two belong together and count without hosts, too: a run that a crash left behind may still be connected to the proxy. |
+
+The host can bind one local repository and a pinned sandbox image to `openTestRunner`. It runs a single Node test in a fresh read-only clone with no outgoing access and a 16 MiB temporary home. The caller supplies the protected values for scanning and keeps the reports. The unreleased bug route calls it through the session host. Run `node --test scripts/runner-reproduction.live.ts` with the local sandbox image.
+
+- A report comes from untrusted code that can fabricate a pass or failure. Red may let the writer begin. Neither report replaces review of the whole diff or approval.
+- Only the test is sealed. A changed helper can change the expected value. Green lists every other changed path below the nearest package.json on the base, or in the repository if there is none. A helper outside that package can still affect the test. The host scans these untrusted paths and withholds unsafe text. A list too large to read in full (64 KiB) stops the run.
+- A reproduction has no session. Before cloning, the host records each run ID under `host/reproductions-<host ID>`. On startup it uses the same Docker instance and these IDs to remove leftover sandboxes, networks and clones. A failed cleanup leaves its marker for the next start.
 
 `scripts/runner-session.live.ts` runs one turn on real containers.
 
