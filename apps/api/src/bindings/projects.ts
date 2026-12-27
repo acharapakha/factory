@@ -8,7 +8,6 @@ import { fileSecretStore } from "@acharapakha/factory-connectors/secrets-file";
 import { showsText } from "@acharapakha/factory-connectors/workspace-clone";
 import { type ActorRef, type Digest, validateDigest, validateId } from "@acharapakha/factory-contracts";
 import {
-  checkProjectBindings,
   checkWorkType,
   githubRepository,
   machineDefaults,
@@ -209,12 +208,8 @@ function readProject(text: string, defaults: Defaults, program = "/nonexistent")
         "with the name as it stands in Linear's addresses.",
     );
   // Constructing the reader checks the runtime arguments. Only calling it touches the program.
-  const project = parsed.value;
-  const claude = claudeReader(program, project.model);
-  for (const [id, profile] of Object.entries(project.profiles))
-    if (id !== project.profileId && profile.provider === "claude") claudeReader(program, profile);
-  checkProjectBindings(project);
-  return { project, tracker: tracker?.connectorInstanceId, claude };
+  const claude = claudeReader(program, parsed.value.model);
+  return { project: parsed.value, tracker: tracker?.connectorInstanceId, claude };
 }
 
 /** The outside world of the command. A test replaces the parts it can't reach. */
@@ -317,13 +312,11 @@ async function setUp(file: string, env: Env, { namespace, copy, mergeRule, track
 const fileProblems: Record<string, string> = {
   project_secrets:
     "configuration.connectors names a secret-store. The agent's container can't get project secrets yet, so remove it.",
-  missing_lead_binding: "Add a nonempty profile chain for lead.",
-  missing_validator_binding: "Add a nonempty profile chain for validator.",
-  inactive_distinction: "Set distinct_provider_from to a role in this work type.",
-  unsatisfiable_diversity: "Choose profiles from different providers or remove distinct_provider_from.",
+  unsupported_profiles:
+    "Setup can't store additional profiles or explicit role bindings yet. Remove them from the file.",
+  reserved_review_profile: "This name is taken by the generated review profile. Remove the additional profile.",
 };
 const refusals: Record<SetupRefused["code"], string> = {
-  unsupported_bindings: "Explicit role bindings require a later version. Omit project.bindings.{role} for now.",
   owner_proof: "This setting loosens a protection and needs the owner's proof. Setup doesn't support that yet.",
   unknown_work_type: "No shipped pack has this workType.",
   needs_validator:

@@ -6,28 +6,18 @@ import {
   validateSettingsPatchForProject,
   validateSettingsPatchForUser,
 } from "@acharapakha/factory-contracts";
+import { digest } from "@acharapakha/factory-contracts/digest";
 import { err, ok } from "@acharapakha/factory-contracts/kernel";
-import { applyLayerPatch, type ResolutionInputs, resolve } from "@acharapakha/factory-domain/settings";
-import { isMap, isNode, isScalar } from "yaml";
 import {
-  bindingFailure,
-  DEFAULT_ROLES,
-  type ProfileProvider,
-  parseDeclaredProfiles,
-  resolveProjectProfiles,
-} from "../profiles.ts";
+  type ModelProfileMap,
+  type ResolutionInputs,
+  type RoleBindingMap,
+  resolve,
+} from "@acharapakha/factory-domain/settings";
+import { isMap, isNode, isScalar } from "yaml";
 import { mapping, readProjectYaml } from "../project-yaml.ts";
 import { gatedChanges } from "../store.ts";
 import { criticalPathsOf, passthroughOf } from "../switches.ts";
-
-export {
-  type ProfileCheckOptions,
-  type ProfileFailure,
-  type ProfileProvider,
-  type ProjectProfile,
-  type ProjectProfiles,
-  readProjectProfiles,
-} from "../profiles.ts";
 
 export {
   githubRepository,
@@ -39,7 +29,6 @@ export {
   SERVED_TOOLS,
 } from "../release.ts";
 export {
-  checkProjectBindings,
   checkWorkType,
   type SetupHost,
   type SetupInput,
@@ -65,25 +54,13 @@ const fields = [
   "criticalPaths",
   "passthrough",
 ];
+const bindingsKey = "project.bindings.{role}";
+const profilesKey = "user.model_profiles.{id}";
 
-function checkDefaults(defaults: ResolutionInputs, requiredRoles: readonly string[]): ResolutionInputs {
-  const { host, pack } = defaults;
-  const provider = (name: ProfileProvider) =>
-    host.providers[name].adapter === "disabled" ? { adapter: name, image: "check" } : host.providers[name];
-  const promotedProviders = { ...host.promotedProviders };
-  for (const name of ["claude", "codex"] as const)
-    if (host.providers[name].adapter === "disabled") delete promotedProviders[name];
-  return {
-    ...defaults,
-    requiredRoles,
-    host: {
-      ...host,
-      promotedProviders,
-      providers: { ...host.providers, claude: provider("claude"), codex: provider("codex") },
-    },
-    pack: { ...pack, roles: pack.roles ?? DEFAULT_ROLES },
-  };
+function reviewProfileId(id: string) {
+  return id.length <= 57 ? `${id}-review` : `review-${digest(id).slice(7, 39)}`;
 }
+
 export function parseProjectFile(text: string, defaults: ResolutionInputs) {
   const read = readProjectYaml(text);
   if (!read.ok) return read;
@@ -108,14 +85,33 @@ export function parseProjectFile(text: string, defaults: ResolutionInputs) {
   }
   const input: unknown = doc.toJS();
   if (!mapping(input)) return fail("expected_project");
-  for (const key of Object.keys(input)) if (!fields.includes(key)) return fail("unknown_key", key);
-  const { projectId, allowedTeamIds, configuration } = input;
+  const { projectId, provider, profileId, model, effort, workType, allowedTeamIds, configuration } = input;
   // The start of the factory reads these three lines each time. The project stores nothing of them, so they can change.
   const { settings = {}, approvalCode = true } = input;
+  // Setup stores only the primary profile. Older files may name roles without choosing a profile.
+  const reviewId =
+    workType === "ticket_with_review" && typeof profileId === "string" ? reviewProfileId(profileId) : undefined;
+  if (input.profiles !== undefined) {
+    if (!mapping(input.profiles)) return fail("unsupported_profiles", "profiles");
+    if (reviewId && Object.hasOwn(input.profiles, reviewId))
+      return fail("reserved_review_profile", "profiles", reviewId);
+    if (Object.keys(input.profiles).length) return fail("unsupported_profiles", "profiles");
+  }
+  const explicit = mapping(settings) ? settings[bindingsKey] : undefined;
+  if (explicit !== undefined) {
+    const empty = (entry: unknown) => mapping(entry) && Array.isArray(entry.chain) && !entry.chain.length;
+    if (!mapping(explicit) || !Object.values(explicit).every(empty))
+      return fail("unsupported_profiles", "settings", bindingsKey);
+  }
+  for (const key of Object.keys(input)) if (!fields.includes(key)) return fail("unknown_key", key);
   // The contract allows any text without spaces. The database knows a project by this exact form only.
   if (!validateProjectId(projectId) || !UUID.test(projectId)) return fail("invalid_project", "projectId");
-  const declared = parseDeclaredProfiles(input);
-  if (!declared.ok) return fail(declared.error.code, ...declared.error.path);
+  if (provider !== "claude") return fail("unsupported_provider", "provider");
+  if (!validateId(profileId) || !validateSettingsPatchForUser({ [profilesKey]: { [profileId]: null } }))
+    return fail("invalid_profile", "profileId");
+  if (!validateId(model)) return fail("invalid_model", "model");
+  if (!validateId(effort) || !/^[a-z][a-z0-9_-]{0,63}$/.test(effort)) return fail("invalid_effort", "effort");
+  if (!validateId(workType)) return fail("invalid_work_type", "workType");
   if (typeof approvalCode !== "boolean") return fail("invalid_approval_code", "approvalCode");
   const passthrough = passthroughOf(input);
   if (passthrough === undefined || (passthrough && approvalCode)) return fail("invalid_passthrough", "passthrough");
@@ -137,21 +133,19 @@ export function parseProjectFile(text: string, defaults: ResolutionInputs) {
     return fail("configuration_mismatch", "settings", key);
   const before = resolve(defaults);
   if (!before.ok) return fail("invalid_defaults");
-  const resolvedProfiles = resolveProjectProfiles(declared.value, settings, defaults.pack);
-  if (!resolvedProfiles.ok) return fail(resolvedProfiles.error.code, ...resolvedProfiles.error.path);
-  const { profileId, model, workType, profiles, bindings, requiredRoles } = resolvedProfiles.value;
   const patch = { ...settings, [key]: configuration.configId };
-  const priorUser = defaults.layers?.user;
-  const prior = applyLayerPatch("user", {}, priorUser?.values ?? {});
-  if (!prior.ok) return fail("invalid_defaults");
-  const merged = applyLayerPatch("user", prior.value, { "user.model_profiles.{id}": profiles });
-  if (!merged.ok || !validateSettingsPatchForUser(merged.value)) return fail("invalid_profile", "profileId");
-  const user = { revision: 1, ...priorUser, values: merged.value };
-  const project = { revision: 1, values: { ...patch, "project.bindings.{role}": bindings } };
-  const after = resolve({
-    ...checkDefaults(defaults, requiredRoles),
-    layers: { ...defaults.layers, user, project },
-  });
+  const primary = { provider, model, effort, modelClass: "coding" } as const;
+  const profiles: ModelProfileMap = { [profileId]: primary };
+  const bindings: RoleBindingMap = { lead: { chain: [profileId] } };
+  if (reviewId) {
+    profiles[reviewId] = { ...primary, modelClass: "review" };
+    bindings.validator = { chain: [reviewId] };
+  }
+  const prior = defaults.layers?.user;
+  const values = { ...prior?.values, [profilesKey]: { ...prior?.values[profilesKey], ...profiles } };
+  const user = { revision: 1, ...prior, values };
+  const project = { revision: 1, values: { ...patch, [bindingsKey]: bindings } };
+  const after = resolve({ ...defaults, layers: { ...defaults.layers, user, project } });
   function location(k: string) {
     if (k === key) return ["configuration", "configId"];
     const widen = "policy.widen.{ruleId}";
@@ -161,10 +155,6 @@ export function parseProjectFile(text: string, defaults: ResolutionInputs) {
   }
   if (!after.ok) {
     const reason = after.error[0];
-    if (reason?.code === "binding_invalid") {
-      const { code, path } = bindingFailure(reason.error, settings);
-      return fail(code, ...path);
-    }
     return fail(
       reason?.code ?? "invalid_settings",
       ...(reason && "key" in reason ? location(reason.key) : ["settings"]),
@@ -174,25 +164,20 @@ export function parseProjectFile(text: string, defaults: ResolutionInputs) {
     const source = "member" in path ? ["settings", path.key, path.member] : location(path.key);
     return { ...path, gate, line: line(...source) };
   });
-  const values = Object.freeze({
-    ...after.value.values,
-    "machine.providers.claude": before.value.values["machine.providers.claude"],
-    "machine.providers.codex": before.value.values["machine.providers.codex"],
-    "machine.providers.agy": before.value.values["machine.providers.agy"],
-  });
   return ok({
     projectId,
     provider: "claude" as const,
     profileId,
     /** What the profile runs. It belongs to the owner's settings, so it is not part of the project's own. */
-    model,
+    model: { model, effort },
     profiles,
+    profileRevision: after.value.provenance[profilesKey][profileId]?.revision,
     bindings,
     workType,
     allowedTeamIds,
     configuration,
     settings: patch,
-    values,
+    values: after.value.values,
     ownerProof,
   });
 }

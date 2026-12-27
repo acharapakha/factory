@@ -1,31 +1,16 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import {
-  validateCommonPackDefaults,
-  validatePolicyPreset,
-  validateRoleDefinition,
-  validateWorkTypePackEntry,
-} from "@acharapakha/factory-contracts";
+import { validateCommonPackDefaults, validatePolicyPreset } from "@acharapakha/factory-contracts";
 import type { ResolutionInputs } from "@acharapakha/factory-domain/settings";
 import { parse } from "yaml";
-import { machineDefaults, parseProjectFile, readProjectProfiles, setUpProject } from "../src/api/index.ts";
+import { parseProjectFile } from "../src/api/index.ts";
 
 function fixture<T>(path: string, check: (input: unknown) => input is T) {
-  const input: unknown = parse(readFileSync(new URL(`../../../packs/${path}.yaml`, import.meta.url), "utf8"));
+  const input: unknown = parse(readFileSync(new URL(`../../../packs/pack-core/${path}.yaml`, import.meta.url), "utf8"));
   assert(check(input));
   return input;
 }
-const common = fixture("pack-core/defaults/common", validateCommonPackDefaults);
-const presets = ["observe", "restricted", "supervised", "standard"].map((id) =>
-  fixture(`pack-core/policy/presets/${id}`, validatePolicyPreset),
-);
-const roles = ["architect", "communicator", "lead", "researcher", "validator"].map((id) =>
-  fixture(`pack-core/roles/${id}`, validateRoleDefinition),
-);
-const workTypes = ["ticket-first", "ticket-with-review", "ticket"].map((id) =>
-  fixture(`pack-ticket/work-types/${id}`, validateWorkTypePackEntry),
-);
 const defaults: ResolutionInputs = {
   host: {
     providers: {
@@ -38,9 +23,13 @@ const defaults: ResolutionInputs = {
     localDecisionEndpoint: "http://localhost:8080",
     localDecisionModel: "local",
   },
-  pack: { common, presets },
+  pack: {
+    common: fixture("defaults/common", validateCommonPackDefaults),
+    presets: ["observe", "restricted", "supervised", "standard"].map((id) =>
+      fixture(`policy/presets/${id}`, validatePolicyPreset),
+    ),
+  },
 };
-const packedDefaults = machineDefaults({ image: "none", dataRoot: "/" }, { common, presets, roles, workTypes });
 const file = `projectId: 0f0e0d0c-0b0a-4908-8706-050403020100
 provider: claude
 profileId: default
@@ -87,6 +76,8 @@ for (const [name, text, line] of [
   // The database keeps projects by this exact form only.
   ["short project ID", file.replace(/projectId: .*/, "projectId: example"), 1],
   ["uppercase project ID", file.replace(/projectId: .*/, (line) => `projectId: ${line.slice(11).toUpperCase()}`), 1],
+  ["profile ID", file.replace("profileId: default", "profileId: Default"), 3],
+  ["effort", file.replace("effort: high", "effort: HIGH"), 5],
   ["provider", file.replace("claude", "codex"), 2],
   ["unknown", `${file}\nsecret: hidden`, 19],
   ["approval code in words", `${file}\napprovalCode: "false"`, 19],
@@ -177,7 +168,7 @@ test("locate individual threshold changes", () => {
 
 const reviewFile = file.replace("workType: change", "workType: ticket_with_review");
 
-function parseProject(text: string, inputs = packedDefaults) {
+function parseProject(text: string, inputs = defaults) {
   const result = parseProjectFile(text, inputs);
   assert(result.ok, JSON.stringify(result.ok ? null : result.error));
   return result.value;
@@ -202,82 +193,9 @@ test("normalize legacy single-profile and review project files", () => {
   }
 });
 
-// Why: checking a project file must accept well-formed Codex profiles and chains before a Codex worker is enabled on the host, without claiming in resolved machine settings that Codex is enabled.
-test("accept Codex profiles and chains while keeping host Codex provider disabled", () => {
-  const configured = `${reviewFile}
-  "project.bindings.{role}":
-    lead: { chain: [default, sol] }
-    validator: { chain: [astra, second], distinct_provider_from: lead }
-profiles:
-  sol: { provider: codex, model: gpt-6.2-sol, effort: low, modelClass: coding }
-  astra: { provider: codex, model: gpt-6.3-astra, effort: high, modelClass: review }
-  second: { provider: claude, model: claude-test-2, effort: high, modelClass: review }`;
-
-  for (const checkInputs of [packedDefaults, machineDefaults({ image: "none", dataRoot: "/" }, { common, presets })]) {
-    const parsed = parseProject(configured, checkInputs);
-    assert.deepEqual(parsed.profiles, {
-      default: { provider: "claude", model: "claude-test-1", effort: "high", modelClass: "coding" },
-      sol: { provider: "codex", model: "gpt-6.2-sol", effort: "low", modelClass: "coding" },
-      astra: { provider: "codex", model: "gpt-6.3-astra", effort: "high", modelClass: "review" },
-      second: { provider: "claude", model: "claude-test-2", effort: "high", modelClass: "review" },
-    });
-    assert.deepEqual(parsed.bindings, {
-      lead: { chain: ["default", "sol"] },
-      validator: { chain: ["astra", "second"], distinct_provider_from: "lead" },
-    });
-    assert.deepEqual(parsed.values["user.model_profiles.{id}"], parsed.profiles);
-    assert.deepEqual(parsed.values["project.bindings.{role}"], parsed.bindings);
-    assert.deepEqual(parsed.values["machine.providers.codex"], { adapter: "disabled", image: "disabled" });
-  }
-
-  const standalone = readProjectProfiles(parse(configured), { roles, workTypes });
-  assert(standalone.ok);
-  assert.deepEqual(standalone.value.profiles, parseProject(configured).profiles);
-});
-
-const bound = `${reviewFile}
-  "project.bindings.{role}":
-    lead: { chain: [default] }
-    validator:
-      chain: [astra]
-      distinct_provider_from: lead
-profiles:
-  astra: { provider: codex, model: test, effort: high, modelClass: review }`;
-
-// Why: the release has just the primary profile. Refuse before even taking the setup lock.
-test("a valid Codex reviewer cannot start provisioning yet", async () => {
-  const project = parseProject(bound);
-  const unexpected = () => assert.fail("setup reached the host");
-  await assert.rejects(
-    setUpProject(
-      {
-        project,
-        model: project.model,
-        owner: { kind: "human", actorId: "owner", instanceId: "local" },
-        instanceId: "local",
-        machineId: "host",
-        defaults: packedDefaults,
-        packs: { common, roles, workTypes },
-        catalogue: [],
-      },
-      {
-        directory: { exclusively: unexpected, claim: unexpected, move: unexpected },
-        repositories: { resolveScope: unexpected },
-        ensureNamespace: unexpected,
-        ensureFolders: unexpected,
-        copyRepository: unexpected,
-        checkTracker: unexpected,
-        runtimeFacts: unexpected,
-        now: unexpected,
-      },
-    ),
-    { code: "unsupported_bindings" },
-  );
-});
-
 // Why: the primary ID is fixed after the first ticket. A review must still start with that ID.
-test("derive a stable review profile for a full-length primary ID and reject collisions", () => {
-  const id = "a".repeat(64);
+test("derive a stable review profile for a primary ID too long for the suffix and reject collisions", () => {
+  const id = "a".repeat(58);
   const text = reviewFile.replace("profileId: default", `profileId: ${id}`);
   const project = parseProject(text);
   const reviewer = project.bindings.validator?.chain[0];
@@ -287,77 +205,33 @@ test("derive a stable review profile for a full-length primary ID and reject col
   assert.deepEqual(
     parseProjectFile(
       `${text}\nprofiles:\n  ${reviewer}: { provider: claude, model: test, effort: high, modelClass: review }`,
-      packedDefaults,
+      defaults,
     ),
-    { ok: false, error: { code: "duplicate_profile", line: 20 } },
+    { ok: false, error: { code: "reserved_review_profile", line: 20 } },
   );
 });
 
-// Why: the stored patch and its digest must stay unchanged, even for an empty map.
-test("a legacy empty map uses the same review defaults without rewriting the patch", () => {
-  const empty = parseProject(`${reviewFile}\n  "project.bindings.{role}": {}`);
-  assert.deepEqual(empty.bindings, parseProject(reviewFile).bindings);
-  assert.deepEqual(empty.settings["project.bindings.{role}"], {});
+// Why: even a distinction on an empty chain belongs to the stored patch and its digest.
+test("empty chains keep the original settings and use the same review defaults", () => {
+  const bindings = { validator: { chain: [], distinct_provider_from: "lead" } };
+  const legacy = parseProject(`${reviewFile}\n  "project.bindings.{role}": ${JSON.stringify(bindings)}`);
+  const review = parseProject(reviewFile);
+  assert.deepEqual(legacy.bindings, review.bindings);
+  assert.deepEqual(legacy.settings, { ...review.settings, "project.bindings.{role}": bindings });
+  assert.deepEqual(legacy.ownerProof, review.ownerProof);
 });
 
 // Why: projects share the owner's layer and setup patches it by ID.
 test("keep another project's profile when resolving the file", () => {
   const other = { provider: "claude", model: "other", effort: "low", modelClass: "coding" } as const;
   const user = { revision: 3, values: { "user.model_profiles.{id}": { other } } };
-  const project = parseProject(reviewFile, { ...packedDefaults, layers: { user } });
+  const project = parseProject(reviewFile, { ...defaults, layers: { user } });
   assert.deepEqual(project.values["user.model_profiles.{id}"], { other, ...project.profiles });
 });
 
-for (const [name, text, code, line] of [
-  ["non-mapping profiles", `${reviewFile}\nprofiles: []`, "invalid_profiles", 19],
-  ["invalid profile identifier", `${reviewFile}\nprofiles:\n  /hidden: {}`, "invalid_profile", 20],
-  ["primary ID collision", `${reviewFile}\nprofiles:\n  default: {}`, "duplicate_profile", 20],
-  [
-    "review ID collision",
-    `${reviewFile}\nprofiles:\n  default-review: { provider: codex, model: test, effort: high, modelClass: review }`,
-    "duplicate_profile",
-    20,
-  ],
-  [
-    "unknown field inside a profile",
-    `${reviewFile}\nprofiles:\n  sol:\n    provider: codex\n    model: gpt-6.2-sol\n    effort: low\n    modelClass: coding\n    extra: hidden`,
-    "unknown_key",
-    25,
-  ],
-  [
-    "unsupported provider in profiles",
-    `${reviewFile}\nprofiles:\n  sol:\n    provider: agy\n    model: gemini-test\n    effort: low\n    modelClass: coding`,
-    "unsupported_provider",
-    21,
-  ],
-  [
-    "invalid modelClass in profiles",
-    `${reviewFile}\nprofiles:\n  sol:\n    provider: codex\n    model: gpt-6.2-sol\n    effort: low\n    modelClass: wrong`,
-    "invalid_model_class",
-    24,
-  ],
-  ["role modelClass mismatch", bound.replace("[astra]", "[default]"), "model_class_mismatch", 22],
-  ["duplicate in chain", bound.replace("[default]", "[default, default]"), "duplicate_profile", 20],
-  ["unknown profile in chain", bound.replace("[default]", "[missing]"), "unknown_profile", 20],
-  [
-    "missing active role in binding map",
-    `${reviewFile}\n  "project.bindings.{role}":\n    lead: { chain: [default] }`,
-    "missing_validator_binding",
-    19,
-  ],
-  [
-    "unsatisfiable provider diversity",
-    bound.replace("provider: codex", "provider: claude"),
-    "unsatisfiable_diversity",
-    23,
-  ],
-  ["distinction from an inactive role", bound.replace("from: lead", "from: researcher"), "inactive_distinction", 23],
-] as const) {
-  // Why: malformed profiles, colliding or repeated profile IDs, bad model classes, unbound active roles and impossible diversity must fail at their source line without echoing file values.
-  test(`reject ${name}`, () => {
-    const parsed = parseProjectFile(text, packedDefaults);
-    assert.deepEqual(parsed, { ok: false, error: { code, line } });
-    // Unlike the YAML reader, the standalone reader has no line numbers. Raw keys must stay private.
-    assert.deepEqual(readProjectProfiles(parse(text), { roles, workTypes }), { ok: false, error: { code } });
-  });
-}
+// Why: resolving the file must not reset an existing owner's settings to their first revision.
+test("use the existing owner layer revision when resolving the primary profile", () => {
+  const user = { revision: 3, values: {} };
+  const project = parseProject(reviewFile, { ...defaults, layers: { user } });
+  assert.equal(project.profileRevision, user.revision);
+});

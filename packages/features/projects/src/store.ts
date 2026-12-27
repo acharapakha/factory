@@ -65,13 +65,7 @@ type Parsed = Extract<ReturnType<typeof parseProjectFile>, { ok: true }>["value"
 
 /** The file or the host's settings can't be used. Nothing was written. */
 export class SetupRefused extends Error {
-  readonly code:
-    | "owner_proof"
-    | "unknown_work_type"
-    | "needs_validator"
-    | "repository_ids"
-    | "model_profile"
-    | "unsupported_bindings";
+  readonly code: "owner_proof" | "unknown_work_type" | "needs_validator" | "repository_ids" | "model_profile";
   readonly line: number | undefined;
   /** The work types that a project can have, if the file names another one. */
   readonly workTypes: readonly string[];
@@ -165,12 +159,6 @@ export function checkWorkType(name: string, workTypes: WorkTypes): void {
   if (found && !needsValidator(found)) return;
   const usable = workTypes.filter((entry) => !needsValidator(entry)).map(({ definition }) => definition.typeId);
   throw new SetupRefused(found ? "needs_validator" : "unknown_work_type", undefined, usable);
-}
-
-/** Setup stores only the primary profile and compares project layers on retry without the owner's profiles. */
-export function checkProjectBindings({ settings }: Parsed) {
-  for (const entry of Object.values(settings["project.bindings.{role}"] ?? {}))
-    if (entry?.chain.length) throw new SetupRefused("unsupported_bindings");
 }
 
 function check({ project, packs, model }: SetupInput) {
@@ -376,7 +364,6 @@ async function planSlot({ project, machineId: hostId }: SetupInput, ctx: Project
  * says what this machine has now instead. It is undefined when the project has what is installed.
  */
 export async function setUpProject(input: SetupInput, host: SetupHost): Promise<readonly ReleaseChange[] | undefined> {
-  checkProjectBindings(input.project);
   return host.directory.exclusively((held) => runSteps(input, host, held));
 }
 
