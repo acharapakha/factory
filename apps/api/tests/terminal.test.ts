@@ -7,6 +7,7 @@ import { type TestContext, test } from "node:test";
 import { validateCommandId } from "@acharapakha/factory-contracts";
 import { operations } from "@acharapakha/factory-contracts/operations";
 import { ApiError, createClient } from "@acharapakha/factory-contracts/sdk";
+import "@acharapakha/factory-testkit/leftovers";
 
 async function open(t: TestContext, routes: string) {
   const child = spawn(

@@ -5,6 +5,9 @@
   "description": "Give each run's container a way out to its listed hosts and to nothing else.",
   "license": "PolyForm-Noncommercial-1.0.0",
   "type": "module",
+  "devDependencies": {
+    "@acharapakha/factory-testkit": "workspace:*"
+  },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",
     "test": "node --test --test-timeout=600000 --test-force-exit 'tests/**/*.test.ts'",

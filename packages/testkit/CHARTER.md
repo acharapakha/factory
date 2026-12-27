@@ -17,7 +17,7 @@ domains: [domain-runs, domain-channel, domain-policy]
 external:
   - { name: "@temporalio/worker", verdict: direct, reason: Keep what Temporal logs in a test process }
   - { name: pg, verdict: direct, reason: Seed a project for the live storage proofs of a feature }
-entries: [".", "./isolation-manifest", "./postgres", "./replay", "./temporal-log"]
+entries: [".", "./isolation-manifest", "./leftovers", "./postgres", "./replay", "./temporal-log"]
 ---
 
 # testkit (testkit)
@@ -41,6 +41,7 @@ Test support for the run lifecycle: arming one fault point of `platform-fault-ho
   - `aRelease(options?)` builds a valid runtime release for the live proofs, with the profiles, image, skills and tools named.
   - `aProjectPair()` builds turns with matching local IDs, distinct project IDs, and distinct canaries for isolation tests.
   - `FakeResourceProvider` keeps test targets and live handles in memory. A test registers project targets, probes a live handle with `use()`, and can lose the reply to revocation or reset on either side of the effect.
+- `./leftovers`: import it in a test, or in a fixture that its tests share, that starts lasting programs. Whatever the test process starts then ends with it, even if the process or its runner is killed. A guard outside the process stops only what this process told it, by process ID. `endsWithTest` is a statement for a stand-in that something else starts, because the guard can't see that one. Not covered: a program started with `spawnSync`, and what a program leaves behind after the test saw it end.
 - `./postgres` exports `liveProject(name, options?)`. It adds a project and a service identity to the database of the live proofs and returns both with the options for `openRepositories`. Run it only after the migrations. `operatorClient()` connects as the login that owns the schema, to inspect or prepare what a service can't.
 - `./replay` exports `forReplay(bundle)`. Give its result to every replay that a suite repeats: a replay keeps the parsed source map, and some 70 whole ones end the process. An error of such a replay names no file or line.
 - `./temporal-log` prints unexpected Temporal messages as they arrive. It saves known routine messages for failures and keeps them through test teardown. It sets the options of Temporal's runtime, so import it before anything starts a worker. `temporalLog` is the logger, for a call that takes its own.

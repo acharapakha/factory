@@ -72,6 +72,7 @@ import {
 import { openSetupRepositories } from "@acharapakha/factory-platform-db/provision";
 import { aFence, aLogicalTurn, aRelease, testRunRules } from "@acharapakha/factory-testkit";
 import { operatorClient } from "@acharapakha/factory-testkit/postgres";
+import "@acharapakha/factory-testkit/leftovers";
 
 const root = realpathSync(mkdtempSync(join(tmpdir(), "project-setup-")));
 const data = join(root, "data");

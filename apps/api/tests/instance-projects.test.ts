@@ -18,6 +18,7 @@ import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import type { InstanceProjects } from "@acharapakha/factory-contracts";
 import { ApiError, createClient } from "@acharapakha/factory-contracts/sdk";
+import { endsWithTest } from "@acharapakha/factory-testkit/leftovers";
 import { PROGRAM_LIMIT_MS } from "./fixtures/programs.ts";
 import { boot } from "./fixtures/readiness.ts";
 
@@ -39,6 +40,7 @@ const found = {
 };
 
 const SERVICE = `
+  ${endsWithTest}
   import { readdirSync, renameSync } from "node:fs";
   import { dirname, join } from "node:path";
   import { startHttp } from "./src/bindings/http.ts";

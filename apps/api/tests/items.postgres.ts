@@ -54,6 +54,7 @@ import { chatOf, principal } from "./fixtures/client-sessions.ts";
 import { callHandlers } from "./fixtures/handlers.ts";
 import { ownSpendOnly, workPages } from "./fixtures/read-pages.ts";
 import { boot, waiting } from "./fixtures/readiness.ts";
+import "@acharapakha/factory-testkit/leftovers";
 
 async function setup(t: TestContext, { defaultWorkType = "ticket_without_validation", scan = false, env = {} } = {}) {
   const project = await openProject(t);
