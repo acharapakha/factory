@@ -73,7 +73,7 @@ export async function checkReports(
 ) {
   const runnerStart = Number(process.hrtime.bigint() / 1000n);
   const key = await runnerKey(live.keyFile);
-  function project(projectId: ProjectId) {
+  async function project(projectId: ProjectId) {
     const passed = new Map<string, Digest>();
     let sequence = 0;
     let connected = false;
@@ -84,7 +84,7 @@ export async function checkReports(
       pending.abort();
       pending = new AbortController();
       const { signal } = pending;
-      const answers = liveAnswers({ url: live.url, key, projectId, signal, timeoutMs: stopping ? 1_000 : 10_000 });
+      const answers = liveAnswers({ url: live.url, key, projectId, signal, timeoutMs: connected ? 10_000 : 1_000 });
       let confirmed: boolean | undefined;
       async function send() {
         try {
@@ -101,7 +101,8 @@ export async function checkReports(
           if (pins.length) timer = setTimeout(send, 60_000).unref();
         } catch {
           if (signal.aborted || stopping) return;
-          if (confirmed !== false) report(`Waiting for the API to confirm program checks for ${projectId}. Retrying.`);
+          if (connected && confirmed !== false)
+            report(`Waiting for the API to confirm program checks for ${projectId}. Retrying.`);
           confirmed = false;
           timer = setTimeout(send, 5_000).unref();
         }
@@ -109,7 +110,7 @@ export async function checkReports(
       return send();
     }
     // Withdraw the previous runner's checks before probing. Never publish partial probe results.
-    void replace([]);
+    await replace([]);
     return {
       passed,
       connect() {
@@ -125,7 +126,7 @@ export async function checkReports(
       },
     };
   }
-  return new Map(ids.map((id) => [id, project(id)]));
+  return new Map(await Promise.all(ids.map(async (id) => [id, await project(id)] as const)));
 }
 
 export type CheckReports = Awaited<ReturnType<typeof checkReports>>;

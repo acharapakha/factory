@@ -26,6 +26,7 @@ import {
 
 const run = promisify(execFile);
 const only = (part: string) => ({
+  // biome-ignore lint/suspicious/noUndeclaredEnvVars: This live test starts outside Turborepo.
   skip: ![undefined, "", part].includes(process.env.PROJECTS_PART),
   timeout: 1_100_000,
 });
@@ -85,6 +86,7 @@ async function machine(t: TestContext) {
     for (const stream of [child.stdout, child.stderr])
       createInterface({ input: stream }).on("line", (line) => {
         said.push(line);
+        // biome-ignore lint/suspicious/noUndeclaredEnvVars: This live test starts outside Turborepo.
         if (process.env.FIRST_TICKET_LOG) console.error(line);
         if (line.startsWith("The factory runs")) ready.resolve("runs");
       });

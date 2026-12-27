@@ -7237,12 +7237,12 @@ test("a project is set up by the operator alone and opens for its services only 
   const a = project();
   const b = project();
   const absent = project();
-  const rows = async () =>
-    Promise.all(
-      ["projects", "principals", "project_grants"].map(
-        async (table) => (await raw.query(`select xmin::text,t::text as row from public.${table} t order by 2`)).rows,
-      ),
-    );
+  const rows = async () => {
+    const all: unknown[][] = [];
+    for (const table of ["projects", "principals", "project_grants"])
+      all.push((await raw.query(`select xmin::text,t::text as row from public.${table} t order by 2`)).rows);
+    return all;
+  };
 
   // Two setups at once wait for each other and find one project.
   assert.deepEqual(

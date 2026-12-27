@@ -420,7 +420,15 @@ function programs(
     }),
     runner: (project: Project): Program => ({
       name: "runner",
-      onExit: () => clearProxy(join(proxy, settings(project.projectId))),
+      onExit: () => {
+        const file = join(proxy, settings(project.projectId));
+        try {
+          clearProxy(file);
+        } catch {
+          // Without its file a run has no grants either. Only if that fails too, everything has to stop.
+          rmSync(file, { force: true });
+        }
+      },
       command: [node, "apps/runner/src/main.ts"],
       cwd,
       env: {
@@ -659,6 +667,15 @@ export function prepare(at: Places, { passwords }: Pick<Stack, "passwords">): vo
   for (const name of readdirSync(proxy))
     if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.json$/.test(name)) rmSync(join(proxy, name));
   clearProxy(join(proxy, "settings.json"));
+}
+
+/** One project that can't start must not keep the others closed, so the owner can end the update without it. */
+function unfinishedUpdate(missing: readonly LocalProject[], served: readonly LocalProject[]) {
+  const names = missing.map(({ label, projectId }) => `${label} (${projectId})`).join(", ");
+  const repair = names && ` Not running: ${names}. Repair that and start with --after-update again`;
+  const command = `FACTORY_PROJECTS=${served.map((p) => p.projectId).join(",")} node deploy/local/update.ts abort`;
+  const end = `end the update with the projects that are served. Set FACTORY_TOKEN to your login and run: ${command}`;
+  return `The update is not finished, so no project can be added.${repair}${served.length ? `${repair ? ", or" : " To open it,"} ${end}` : repair && "."}`;
 }
 
 function clearProxy(file: string) {
@@ -1179,6 +1196,7 @@ export async function up(
       instanceId: owner.instanceId,
       signal: stop.signal,
       hold: () => readAdditionHold(join(requestFolder(at), "hold.json")),
+      until: closesAt,
       report: say,
       effects: additionEffects({
         home: at.home,
@@ -1196,7 +1214,7 @@ export async function up(
     let failed = false;
     const show = () => {
       try {
-        added.show(Date.now() < closesAt ? queue.status() : { open: false, because: "restart_needed" });
+        added.show(queue.status());
         failed = false;
       } catch (error) {
         if (!failed) console.error(`Cannot publish readiness: ${error instanceof Error ? error.message : error}`);
@@ -1206,7 +1224,7 @@ export async function up(
     const look = async () => {
       if (stop.signal.aborted) return;
       show();
-      if (Date.now() < closesAt) await queue.poll();
+      await queue.poll();
       show();
     };
     const timer = setInterval(() => {
@@ -1239,9 +1257,17 @@ export async function up(
         }
       },
       onReady: (without, off, programs) => {
-        if (existsSync(join(at.home, "project-requests", "hold.json"))) {
-          using _command = onlyMaintenance(at);
-          clearAdditionHold(at);
+        // A hold that must stay closes the queue for additions. It is no reason to stop a factory that works.
+        try {
+          const held = readAdditionHold(join(requestFolder(at), "hold.json"));
+          // The update is over once admission is open again. What opens it clears this hold too.
+          if (held?.kind === "update") say(unfinishedUpdate(boot.added.missing(), boot.added.served()));
+          else if (held) {
+            using _command = onlyMaintenance(at);
+            clearAdditionHold(at);
+          }
+        } catch (error) {
+          say(`Project additions stay closed. ${error instanceof Error ? error.message : String(error)}`);
         }
         if (maintenance) cancelResume(at);
         if (maintenance && !off.includes("recovery check")) {

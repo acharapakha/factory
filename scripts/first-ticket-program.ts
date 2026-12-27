@@ -19,6 +19,7 @@ import { findLinearTeam } from "../packages/connectors/linear-agent/src/index.ts
 import { FakeLinear, ORG } from "../packages/connectors/linear-agent/tests/fake-agent.ts";
 
 /** The other side of the network: the repository, its pull requests and the tickets. */
+// biome-ignore lint/suspicious/noUndeclaredEnvVars: The live proof sets this for its child process.
 const outside = process.env.FIRST_TICKET_OUTSIDE ?? "";
 const first = { owner: "octo", name: "widget", defaultBranch: "main" };
 type Repo = Pick<typeof first, "owner" | "name">;
@@ -184,6 +185,7 @@ try {
         worker: ["worker"],
       };
       const own = ["local stack", "database migration", "board", "proxy", "runner"];
+      // biome-ignore lint/suspicious/noUndeclaredEnvVars: The live proof sets this for its child process.
       const build = process.env.FIRST_TICKET_BUILD;
       const other = build && "FACTORY_WORKFLOW_BUILD" in program.env ? { FACTORY_WORKFLOW_BUILD: build } : {};
       // With more than one project the name ends with the project's ID.

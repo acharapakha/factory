@@ -489,7 +489,7 @@ test("runner answers follow publication and still require the gateway grant", as
       return true;
     });
     const host = id => liveAnswers({ projectId: id, key: "k".repeat(43), url: server.url });
-    const ask = id => host(id).checked({ projectId: id, passed: [] });
+    const ask = id => host(id).checked({ projectId: id, runnerStart: 1, sequence: 1, passed: [] });
     try {
       await assert.rejects(ask(projectId));
       publish([projectId]);
@@ -514,7 +514,7 @@ test("runner answers follow publication and still require the gateway grant", as
       const refused = await fetch(server.url + "/host/v1/projects/" + unknown + "/checked", {
         method: "POST",
         headers: { authorization: "Bearer " + "k".repeat(43) },
-        body: JSON.stringify({ projectId: unknown, passed: [] }),
+        body: JSON.stringify({ projectId: unknown, runnerStart: 1, sequence: 1, passed: [] }),
       });
       assert.equal(refused.status, 409);
       assert.deepEqual(await refused.json(), { code: "scope_mismatch" });
@@ -1370,6 +1370,7 @@ for (const [writer, reviewer, type] of [
       import { itemSource } from "./tests/fixtures/items-service.ts";
       const { projectId, caller, checks, explicit, writer, reviewer } = JSON.parse(process.argv[1]);
       const { reader } = await itemSource(projectId);
+      let now = 0;
       const readiness = projectReadiness(process.env);
       const items = await openItems(process.env, ({ connectorInstanceId, allowedTeamIds: [teamId] }) => ({
         async getIssue(ref) {
@@ -1377,7 +1378,7 @@ for (const [writer, reviewer, type] of [
           const { state, authorship } = value;
           return { ok: true, value: { ...value, teamId, state: { ...state, teamId }, authorship: { ...authorship, connectorInstanceId } } };
         }
-      }), { approvalCode: true }, readiness);
+      }), { approvalCode: true }, readiness, () => now);
       const server = await startRunnerAnswers(process.env, readiness, items.checked);
       const live = liveAnswers({ projectId, key: "k".repeat(43), url: server.url });
       const [, submit] = items.bindings.find(([name]) => name === "SubmitIntake");
@@ -1387,7 +1388,7 @@ for (const [writer, reviewer, type] of [
         const report = (runnerStart, sequence, passed) => live.checked({ projectId, runnerStart, sequence, passed });
         const all = checks.map(([, check]) => check);
         const blocked = async (commandId, profile) =>
-          assert.equal((await start(commandId)).decline.recovery.recoveryRef, "profile_not_checked:" + profile);
+          assert.equal((await start(commandId)).decline?.recovery.recoveryRef, "profile_not_checked:" + profile);
         await blocked("before", writer);
         if (explicit) {
           await report(1, 1, checks.filter(([id]) => id !== reviewer).map(([, check]) => check));
@@ -1400,8 +1401,14 @@ for (const [writer, reviewer, type] of [
         await report(1, 4, all);
         await blocked("restarted", writer);
         await report(2, 2, all);
+        if (!explicit) {
+          now = 150_000;
+          await report(2, 2, all);
+          await blocked("expired", writer);
+          await report(2, 3, all);
+        }
         assert.equal((await start("ready")).disposition, "applied");
-        await report(2, 3, []);
+        await report(2, 4, []);
         assert.equal((await start("repeat")).resultingRef.kind, "running_item");
       } finally {
         await server.close();
