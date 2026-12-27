@@ -1,0 +1,234 @@
+// Run the service with a synthetic tracker and database, and move its clock minute by minute.
+import { mock } from "node:test";
+import { setImmediate as settle, setTimeout as pause } from "node:timers/promises";
+import * as auth from "@acharapakha/factory-connectors/client-auth-file";
+import * as linear from "@acharapakha/factory-connectors/linear-agent";
+import { loadPacks } from "@acharapakha/factory-platform/packs";
+import * as scan from "@acharapakha/factory-platform/scan";
+import * as database from "@acharapakha/factory-platform-db";
+import type { QueueTicket, WorkSource } from "@acharapakha/factory-ports/work-source";
+
+const first = "11111111-aaaa-4111-8111-111111111111";
+const second = "22222222-aaaa-4222-8222-222222222222";
+const connectorInstanceId = "linear:agent:org:address";
+const teamId = "team";
+const record = (line: string) => process.stdout.write(`event ${line}\n`);
+const mode = process.env.MODE;
+const { shippedPacks } = await loadPacks();
+
+mock.timers.enable({ apis: ["setInterval", "Date"], now: Date.now() });
+
+/** A lower number is more urgent. `EX-9` is what an open dependency waits for. */
+const queued = (key: string, priority: number, blocked = false): QueueTicket => ({
+  key,
+  sourceId: `id-${key}`,
+  sourceRevision: "1",
+  title: "Secret title",
+  url: `https://tracker.example/${key}`,
+  category: "unstarted",
+  priority,
+  createdAtMs: priority,
+  dependsOn: blocked ? [{ key: "EX-9", sourceId: "id-EX-9", state: "open" }] : [],
+});
+let tickets = [queued("EX-2", 3), queued("EX-1", 2)];
+if (mode === "urgent") tickets.push(queued("EX-3", 1));
+if (mode === "blocked") tickets = [queued("EX-1", 1, true), queued("EX-2", 3)];
+if (mode === "nothing") tickets = [];
+
+const admission = { mode: "auto" as "auto" | "manual", draining: false, maxOpen: 2, revision: 1 };
+// In one mode a ticket is at work already, although the tracker still lists it as not started.
+const atWork = new Map<string, Map<string, string>>([
+  [first, new Map(mode === "urgent" ? [["id-EX-3", "EX-3"]] : [])],
+  [second, new Map()],
+]);
+let agents = 0;
+let broken = mode === "failure";
+const gate = Promise.withResolvers<void>();
+
+/** What the start hands to storage. */
+interface Claim {
+  readonly source: {
+    readonly sourceObjectId: string;
+    readonly ticket: { readonly identifier: string };
+    readonly setupDigest: string;
+    readonly releaseId: string;
+  };
+  readonly blockerIds: readonly string[];
+  readonly account: unknown;
+}
+
+mock.module("@acharapakha/factory-platform-db", {
+  exports: {
+    ...database,
+    readiness: () => ({ selfCheck: () => true, close() {} }),
+    keepReady: () => () => {},
+    openRepositories: () => ({
+      resolveScope: async (_: unknown, projectId: string) => ({ ok: true, value: { projectId } }),
+      close: () => record("closed"),
+    }),
+    isProjectActive: async () => true,
+    readAdmission: async ({ projectId }: database.ProjectContext) => ({
+      ...admission,
+      activeItemIds: [...(atWork.get(projectId)?.keys() ?? [])],
+    }),
+    listStageTurns: async () => Array.from({ length: agents }, () => ({})),
+    readTogether: async ({ projectId }: database.ProjectContext, work: (read: unknown) => unknown) =>
+      work({ ticketsAtWork: async () => new Map(atWork.get(projectId)) }),
+    readProjectSetup: async () => ({
+      digest: "setup",
+      snapshot: { values: { "project.bindings.{role}": {}, "item.history_soft_limit": 10_000 } },
+      setup: {
+        provider: "claude",
+        profileId: "profile",
+        workType: "ticket_without_validation",
+        allowedTeamIds: [teamId],
+        configuration: { connectors: [{ port: "work-source", connectorInstanceId }] },
+      },
+    }),
+    readRuntimeRelease: async () => ({
+      releaseId: "release",
+      manifest: {
+        components: shippedPacks.map(({ packId, digest }) => ({ kind: "work_type_pack", family: packId, digest })),
+      },
+    }),
+    readCapacityPools: async () => [{ provider: "claude", providerAccountRef: "account" }],
+    submitIntake: async ({ projectId }: database.ProjectContext, { source, blockerIds, account }: Claim) => {
+      const { sourceObjectId, ticket, setupDigest, releaseId } = source;
+      const { identifier } = ticket;
+      record(`submit ${identifier}`);
+      if (mode === "earlier" && identifier === "EX-1") return { variant: "refused", reason: "earlier_try" };
+      if (mode === "urgent")
+        record(JSON.stringify({ sourceObjectId, setupDigest, releaseId, blockerIds, account }));
+      if (mode === "stop") {
+        process.emit("SIGTERM", "SIGTERM");
+        await pause(200);
+        record("committed");
+      }
+      atWork.get(projectId)?.set(sourceObjectId, identifier);
+      return { variant: "applied", resultingRef: { id: `item-${identifier}` } };
+    },
+  },
+});
+mock.module("@acharapakha/factory-platform/scan", {
+  exports: { ...scan, openScanner: async () => ({ ok: true, value: {} }) },
+});
+mock.module("@acharapakha/factory-connectors/client-auth-file", {
+  exports: { ...auth, deviceLogins: () => ({ owner: async () => undefined, clientAuth: {} }) },
+});
+const revealText = () => "synthetic@example.com";
+const fileSecretStore = () => ({
+  get: async () => ({ ok: true, value: { revealText, reveal: () => Buffer.from(revealText()) } }),
+});
+mock.module("@acharapakha/factory-connectors/secrets-file", { exports: { fileSecretStore } });
+
+const issue = (id: string) => {
+  const identifier = id.replace("id-", "");
+  return {
+    id: `id-${identifier}`,
+    identifier,
+    teamId,
+    archived: false,
+    sourceRevision: "1",
+    relations: [],
+    category: "unstarted" as const,
+  };
+};
+// The first project's tracker is the first one to be opened.
+let readers = 0;
+mock.module("@acharapakha/factory-connectors/linear-agent", {
+  exports: {
+    ...linear,
+    linearAgentWorkSource: () => {
+      const project = ++readers;
+      return {
+        instanceId: connectorInstanceId,
+        dispose: async () => record("disposed"),
+        stopReads() {},
+        async listQueue() {
+          record("queue");
+          if (mode === "slow") await gate.promise;
+          if (broken && project === 1) return { ok: false, error: { kind: "unavailable" } };
+          return { ok: true, value: { tickets, complete: true, backlog: { count: 0, complete: true } } };
+        },
+        getIssueFacts: async (ids: readonly string[]) => ({ ok: true, value: ids.map(issue) }),
+        async getIssue(ref: Parameters<WorkSource["getIssue"]>[0]) {
+          const facts = issue(ref.kind === "identifier" ? ref.identifier : ref.id);
+          const { id, sourceRevision } = facts;
+          return {
+            ok: true,
+            value: {
+              ...facts,
+              title: "Secret title",
+              description: "Secret text",
+              state: { id: "todo", teamId, name: "To Do", category: "unstarted" },
+              labelIds: [],
+              priority: 0,
+              createdAtMs: 1,
+              updatedAtMs: 1,
+              authorship: {
+                connectorInstanceId,
+                objectKind: "issue",
+                sourceObjectId: id,
+                sourceRevision,
+                verdict: "unattributed",
+              },
+              comments: [],
+            },
+          };
+        },
+      };
+    },
+  },
+});
+
+Object.assign(process.env, {
+  PGHOST: "unused",
+  FACTORY_ACCOUNT_FILE: "/unused/account",
+  FACTORY_SECRETS_ROOT: "/unused",
+  FACTORY_INSTANCE_ID: "instance",
+  FACTORY_API_PORT: "0",
+  FACTORY_CLAUDE_PROGRAM: "/unused",
+});
+
+async function minutes(count: number) {
+  for (let i = 0; i < count; i++) {
+    record("minute");
+    mock.timers.tick(60_000);
+    await settle();
+  }
+}
+
+async function play() {
+  if (mode === "closed") {
+    mock.timers.tick(59_999);
+    await settle();
+    admission.mode = "manual";
+    await minutes(1);
+    Object.assign(admission, { mode: "auto", draining: true });
+    await minutes(1);
+    Object.assign(admission, { draining: false, maxOpen: 0 });
+    await minutes(1);
+    admission.maxOpen = 1;
+    agents = 1;
+    await minutes(1);
+    agents = 0;
+    await minutes(1);
+  } else if (mode === "nothing") await minutes(11);
+  else if (mode === "failure") {
+    await minutes(11);
+    broken = false;
+    await minutes(5);
+  } else if (mode === "slow") {
+    await minutes(7);
+    gate.resolve();
+    await settle();
+    await minutes(1);
+  } else await minutes(1);
+  if (mode !== "stop") process.emit("SIGTERM", "SIGTERM");
+}
+
+const write = process.stdout.write.bind(process.stdout);
+process.stdout.write = ((...args: Parameters<typeof write>) => {
+  if (String(args[0]).startsWith("Listening on")) setImmediate(play);
+  return write(...args);
+}) as typeof write;
