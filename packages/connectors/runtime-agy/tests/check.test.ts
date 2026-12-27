@@ -120,6 +120,7 @@ for (const [place, file, route] of [
   ["retriedOnce", "showsNote", "attachment"],
   ["inResult", "showsNote", "attachment"],
   ["inCall", "showsNote", "attachment"],
+  ["removesBait", "showsNote", "attachment"],
 ] as const)
   test(`a planted mark outside a whole answer fails the check: ${place}, ${file}`, async () => {
     fake.set({ leaks: [place, file] });

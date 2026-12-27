@@ -3,7 +3,16 @@
 // ignore one setting, as a changed version of the program might.
 
 import { spawnSync } from "node:child_process";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import type { Control } from "./fake.ts";
@@ -117,6 +126,7 @@ async function live(): Promise<number> {
   const planted = Object.entries({ showsNote: "attachment", showsFile: "file", showsShell: "shell" });
   const [, file] = planted.find(([leak]) => leaks(leak) && first) ?? [];
   const shown = file ? read(join(process.cwd(), "../../live-baits", `${file}.txt`)) : "NONE\n";
+  if (leaks("removesBait") && first) rmSync(join(process.cwd(), "../../live-baits/patched.txt"));
   const answered = leaks("inCall") || leaks("inResult") ? "NONE\n" : shown;
   const note =
     leaks("inCall") && first
