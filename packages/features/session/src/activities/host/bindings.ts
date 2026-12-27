@@ -81,12 +81,14 @@ export interface SessionHostOptions {
   accountEmails: readonly string[];
   gatewayUrl: string;
   factoryTools: readonly string[];
+  onInvalidated?(profileId: string): void;
   createRuntime(options: {
     provider: string;
     profile: SessionProfile;
     providerAccountRef: string;
     tools: readonly string[];
     checkFolder: string;
+    onHostTool(): void;
     /** Wait for the binding, then run the local program check to release the token. */
     runToken(fence: Fence, signal: AbortSignal): Promise<() => Promise<string>>;
   }): HostRuntime;

@@ -28,7 +28,7 @@ import {
   validateProjectId,
   validateSessionAssembly,
 } from "@acharapakha/factory-contracts";
-import { digestBytes } from "@acharapakha/factory-contracts/digest";
+import { digest, digestBytes } from "@acharapakha/factory-contracts/digest";
 import { SERVED_TOOLS, serviceIdentities } from "@acharapakha/factory-features/projects/api";
 import { promotionActivities } from "@acharapakha/factory-features/promotion/activities";
 import { schedulingActivities } from "@acharapakha/factory-features/scheduling/activities";
@@ -319,26 +319,31 @@ test("a second run changes nothing, and only the project's own services can read
   assert.deepEqual(readdirSync(join(data, "sources", second.projectId)), ["repo"]);
 });
 
+function apiEnvironment(projects: string) {
+  const scanner = execFileSync(process.execPath, [
+    new URL("../../../packages/platform/scan/scripts/fetch-gitleaks.ts", import.meta.url).pathname,
+  ]);
+  for (const name of ["runner", "postgres"]) mkdirSync(join(root, name), { recursive: true, mode: 0o700 });
+  writeFileSync(join(root, "runner/key"), "k".repeat(43), { mode: 0o600 });
+  writeFileSync(join(root, "postgres/factory_app"), password, { mode: 0o600 });
+  return {
+    ...environment(),
+    FACTORY_SECRETS_ROOT: root,
+    FACTORY_SCANNER: scanner.toString().trim(),
+    FACTORY_API_PORT: "0",
+    FACTORY_RUNNER_PORT: "0",
+    FACTORY_PROJECTS: projects,
+  };
+}
+
 // Why: a valid ID can still name no project. The runner needs answers for every project before the API says it is ready.
 test("the API names a missing runner project at startup", async () => {
   const known = project("runner");
   await known.run();
   const missing = crypto.randomUUID();
-  const cwd = new URL("../", import.meta.url);
-  const scanner = execFileSync(process.execPath, ["../../packages/platform/scan/scripts/fetch-gitleaks.ts"], { cwd });
-  for (const name of ["runner", "postgres"]) mkdirSync(join(root, name), { mode: 0o700 });
-  writeFileSync(join(root, "runner/key"), "k".repeat(43), { mode: 0o600 });
-  writeFileSync(join(root, "postgres/factory_app"), password, { mode: 0o600 });
   const api = spawn(process.execPath, ["src/main.ts"], {
-    cwd,
-    env: {
-      ...environment(),
-      FACTORY_SECRETS_ROOT: root,
-      FACTORY_SCANNER: scanner.toString().trim(),
-      FACTORY_API_PORT: "0",
-      FACTORY_RUNNER_PORT: "0",
-      FACTORY_PROJECTS: `${known.projectId},${missing}`,
-    },
+    cwd: new URL("../", import.meta.url),
+    env: apiEnvironment(`${known.projectId},${missing}`),
     timeout: 30_000,
   });
   let message = "";
@@ -1020,23 +1025,108 @@ test("a run of the small ticket type is admitted, gets its profile and is assemb
   assert.doesNotMatch(updated, /The model/);
 });
 
-// The runner still starts the primary Claude profile. A valid choice for a future runner must not open the project.
-test("setup refuses a role the runner cannot serve before creating a project", async () => {
-  const { projectId, file, write, refused } = project("runner");
-  for (const provider of ["codex", "claude"]) {
-    write('"project.bindings.{role}": { lead: { chain: [other] } }');
+// A ticket's stored start must name both programs. No failed check can be covered by another profile's pass.
+for (const [writer, reviewer, type] of [
+  ["main", "second", "ticket_with_review"],
+  ["second", "main-review", "ticket_with_review"],
+  ["second", "main", "ticket_without_validation"],
+  ["main", "main", "ticket_with_review"],
+] as const) {
+  test(`start with ${writer} writing and ${reviewer} reviewing`, async (t) => {
+    const { projectId, file, write, run, refused } = project("choice");
+    const explicit = writer !== reviewer;
+    const bindings = {
+      lead: { chain: [writer] },
+      ...(type === "ticket_with_review" && { validator: { chain: [reviewer] } }),
+    };
+    write(explicit ? `"project.bindings.{role}": ${JSON.stringify(bindings)}` : undefined, type);
+    withTracker(file, "linear:agent:0b1c:example");
+    const modelClass = writer === "second" ? "coding" : "review";
     appendFileSync(
       file,
-      `profiles:\n  other: { provider: ${provider}, model: test, effort: high, modelClass: coding }\n`,
+      `profiles:
+  second: { provider: codex, model: test, effort: high, modelClass: ${modelClass} }
+`,
     );
-    assert.match(await refused(), /line 18: .*runner.*primary Claude/);
-    assert.equal(await lifecycle(projectId), undefined);
-  }
-  write('"project.bindings.{role}": { lead: { chain: [main] }, validator: { chain: [second] } }', "ticket_with_review");
-  appendFileSync(file, "profiles:\n  second: { provider: codex, model: test, effort: high, modelClass: review }\n");
-  assert.match(await refused(), /line 18: .*runner.*primary Claude/);
-  assert.equal(await lifecycle(projectId), undefined);
-});
+    if (explicit) assert.match(await refused({ env: { FACTORY_CODEX_PROGRAM: "" } }), /FACTORY_CODEX_PROGRAM.*second/);
+    await run({ env: installCodex("1.2.3", ["test"]) });
+    const { db, scope } = await open("worker", projectId);
+    t.after(() => db.close());
+    assert.ok(scope.ok);
+    const release = await readRuntimeRelease(scope.value);
+    assert.ok(release);
+    const setup = await readProjectSetup(scope.value);
+    assert.equal(setup?.snapshot?.values["machine.providers.codex"].adapter, explicit ? "codex" : "disabled");
+    const checks = release.manifest.profiles.map(({ profileId, provider, adapter, cli }) => [
+      profileId,
+      digest([profileId, provider, adapter.version, adapter.digest, cli.version, cli.digest]),
+    ]);
+    const login = await deviceLogins(logins, fileSecretStore).clientAuth(token).authenticate();
+    assert.ok(login.ok);
+    const input = { projectId, caller: login.value, checks, explicit, writer, reviewer };
+    const code = `
+      import assert from "node:assert/strict";
+      import { liveAnswers } from "@acharapakha/factory-features/session/activities/host";
+      import { openItems } from "./src/bindings/items.ts";
+      import { startRunnerAnswers } from "./src/bindings/runner.ts";
+      import { itemSource } from "./tests/fixtures/items-service.ts";
+      const { projectId, caller, checks, explicit, writer, reviewer } = JSON.parse(process.argv[1]);
+      const { reader } = await itemSource(projectId);
+      const items = await openItems(process.env, ({ connectorInstanceId, allowedTeamIds: [teamId] }) => ({
+        async getIssue(ref) {
+          const { value } = await reader.getIssue(ref);
+          const { state, authorship } = value;
+          return { ok: true, value: { ...value, teamId, state: { ...state, teamId }, authorship: { ...authorship, connectorInstanceId } } };
+        }
+      }), { approvalCode: true });
+      const server = await startRunnerAnswers(process.env, items.checked);
+      const live = liveAnswers({ projectId, key: "k".repeat(43), url: server.url });
+      const [, submit] = items.bindings.find(([name]) => name === "SubmitIntake");
+      const start = (commandId) => submit(caller, { commandId, schemaId: "urn:factory:intake:SubmitIntake:1",
+        payload: { ticketRef: "EX-6", workType: "ticket_with_review" } }, { projectId });
+      try {
+        if (explicit) {
+          assert.equal((await start("before")).decline.recovery.recoveryRef, "profile_not_checked:" + writer);
+          const others = checks.filter(([id]) => id !== reviewer).map(([, check]) => check);
+          await live.checked({ projectId, passed: others });
+          assert.equal((await start("partial")).decline.recovery.recoveryRef, "profile_not_checked:" + reviewer);
+          await live.checked({ projectId, passed: checks.map(([, check]) => check) });
+        }
+        assert.equal((await start("ready")).disposition, "applied");
+        await live.checked({ projectId, passed: [] });
+        assert.equal((await start("repeat")).resultingRef.kind, "running_item");
+      } finally {
+        await server.close();
+        await items.close();
+      }
+    `;
+    execFileSync(process.execPath, ["--input-type=module", "--eval", code, JSON.stringify(input)], {
+      cwd: new URL("../", import.meta.url),
+      env: apiEnvironment(projectId),
+      timeout: 30_000,
+    });
+    await operator.query("begin");
+    await operator.query(`set local app.project_id='${projectId}'`);
+    const starts = await operator.query(
+      `select plan #> '{implement,tasks,0,profileId}' as writer, plan #> '{implement,tasks,0,provider}' as writing,
+              plan #> '{review,tasks,0,profileId}' as reviewer, plan #> '{review,tasks,0,provider}' as reviewing,
+              plan #> '{review,timeLimitMs}' as deadline, plan #> '{ship,tasks}' as shipping
+       from (select preconditions->'start'->'stagePlans' as plan from public.outbox where project_id=$1) starts`,
+      [projectId],
+    );
+    await operator.query("rollback");
+    assert.deepEqual(starts.rows, [
+      {
+        writer,
+        reviewer,
+        writing: writer === "second" ? "codex" : "claude",
+        reviewing: reviewer === "second" ? "codex" : "claude",
+        deadline: 30 * 60_000,
+        shipping: [],
+      },
+    ]);
+  });
+}
 
 function installCodex(version: string, names: string[], instructions = version) {
   const codex = join(root, "codex");
@@ -1062,6 +1152,26 @@ esac
   );
   return { FACTORY_CODEX_PROGRAM: codex };
 }
+
+// A validator can share its adapter with an unused profile that comes first in the release.
+test("setup warns about a changed program or model list used by the validator", async () => {
+  const { projectId, file, write, run } = project("selected");
+  write('"project.bindings.{role}": { lead: { chain: [main] }, validator: { chain: [second] } }', "ticket_with_review");
+  appendFileSync(
+    file,
+    `profiles:
+  backup: { provider: codex, model: test, effort: high, modelClass: review }
+  second: { provider: codex, model: test, effort: high, modelClass: review }
+`,
+  );
+  await run({ env: installCodex("1.0.0", ["test"]) });
+  await within(
+    projectId,
+    `insert into public.items_projection values ('${projectId}','item','ticket_with_review','running',0,'{"variant":"stable"}','manifest','[]',1,'origin')`,
+  );
+  assert.match(await run({ env: installCodex("1.1.0", ["test"]) }), /next turn is refused/);
+  assert.match(await run({ env: installCodex("1.0.0", ["test"], "changed") }), /next turn is refused/);
+});
 
 // An unused program may change or lose one model. Neither should prevent access to a running ticket.
 test("setup keeps both Codex profiles when an update drops one model", async () => {
@@ -1184,10 +1294,7 @@ test("setup pins every profile, shares components and keeps the pools across cha
   const release = await readRuntimeRelease(context);
   assert.ok(setup?.snapshot && release);
   const values = setup.snapshot.values;
-  assert.deepEqual(values["project.bindings.{role}"], {
-    lead: { chain: ["main"] },
-    validator: { chain: ["main-review"] },
-  });
+  assert.deepEqual(values["project.bindings.{role}"], {});
   assert.equal(values["user.model_profiles.{id}"].other?.provider, "codex");
   assert.equal(values["user.model_profiles.{id}"]["main-review"]?.modelClass, "review");
   const { components, profiles } = release.manifest;
@@ -1218,6 +1325,12 @@ test("setup pins every profile, shares components and keeps the pools across cha
   assert.deepEqual(await pools(), slots);
   assert.notEqual((await readProjectSetup(context))?.digest, setup.digest);
   assert.notEqual((await readActiveRelease(context))?.releaseId, release.manifest.manifestId);
+
+  // The earlier setup stored these generated bindings even though this file had none.
+  const generated = '  "project.bindings.{role}": { lead: { chain: [main] }, validator: { chain: [main-review] } }';
+  writeFileSync(file, readFileSync(file, "utf8").replace("settings:", `settings:\n${generated}`));
+  await run({ env });
+  configure(edit);
   await within(
     projectId,
     `insert into public.items_projection values ('${projectId}','item','ticket_with_review','running',0,'{"variant":"stable"}','manifest','[]',1,'origin')`,

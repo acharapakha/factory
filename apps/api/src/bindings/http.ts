@@ -18,7 +18,7 @@ import { readInput, readStepUp, type StepUp } from "./http-input.ts";
 import { isLocalCall } from "./local-call.ts";
 
 /** Called only after target authorization, before the first effect. The bearer stays in this binding. */
-export type CheckCommand = (...text: (string | undefined)[]) => Promise<void>;
+export type CheckCommand = () => Promise<void>;
 export type Handler = (
   principal: ClientPrincipal,
   input: unknown,
@@ -285,19 +285,17 @@ export async function startHttp(
     const input = await readInput(route, params, query, request, response, bodyTimeout, security.stepUp);
     if (response.destroyed) return;
     if (!input) return problem(request, response, "invalid_request");
-    const scan = async (value: unknown, text?: string[]) => {
+    const scan = async (value: unknown) => {
       if (!checks || response.destroyed) return "scan_timeout";
       const controller = new AbortController();
       response.once("close", () => controller.abort());
       const token = request.headers.authorization?.slice("Bearer ".length);
       if (!token) throw new OperationProblem("unauthenticated");
-      return scanJson(value, checks, { token, signal: controller.signal, ...(text && { text }) });
+      return scanJson(value, checks, { token, signal: controller.signal });
     };
-    const check: CheckCommand = async (...text) => {
-      const result = await scan(
-        { params, command: input.value },
-        [input.commandId, ...text].filter((part) => part !== undefined),
-      );
+    const check: CheckCommand = async () => {
+      if (!checks) return;
+      const result = await scan({ params, command: input.value });
       if (result !== "clean") throw new OperationProblem(result);
     };
     const cleanResult = async (value: unknown) => (await scan(value)) === "clean";

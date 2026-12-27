@@ -3170,6 +3170,14 @@
    "text": "The project got another file while the ticket was read. Start the ticket again. (project_changed)"
   },
   {
+   "code": "profile_missing",
+   "text": "The release lacks the chosen profile. Check the program and run project setup again. (profile_missing)"
+  },
+  {
+   "code": "profile_not_checked",
+   "text": "The runner has no matching check for the chosen profile. Check the runner log and restart the factory. (profile_not_checked)"
+  },
+  {
    "code": "project_not_set_up",
    "text": "This project is not set up for tickets. (project_not_set_up)"
   },

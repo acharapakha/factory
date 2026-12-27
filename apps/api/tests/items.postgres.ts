@@ -83,7 +83,7 @@ async function setup(t: TestContext, { defaultWorkType = "ticket_without_validat
       async scan(bytes) {
         const lines = Buffer.from(bytes).toString().split("\\n");
         if (lines.includes("new pattern")) return {ok:true,value:[{kind:"rule"}]};
-        return lines.includes("pause")
+        return lines.filter((line) => line === "pause").length === 1
           ? {ok:false,error:{kind:"timeout",limitMs:10}}
           : {ok:true,value:[]};
       }

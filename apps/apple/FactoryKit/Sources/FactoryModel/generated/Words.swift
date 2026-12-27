@@ -192,6 +192,8 @@ enum Words {
     "start_not_delivered": "The start could not be delivered. Start the ticket again.",
     "open_item": "Another ticket of this project is still at work. Wait for its end or cancel it.",
     "project_changed": "The project got another file while the ticket was read. Start the ticket again.",
+    "profile_missing": "The release lacks the chosen profile. Check the program and run project setup again.",
+    "profile_not_checked": "The runner has no matching check for the chosen profile. Check the runner log and restart the factory.",
     "project_not_set_up": "This project is not set up for tickets.",
     "closed_ticket": "The ticket is closed or archived.",
     "outside_project": "The ticket belongs to a team outside this project.",
