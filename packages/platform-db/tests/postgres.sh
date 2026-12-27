@@ -19,7 +19,11 @@ setup=(
   # Uses the ticket left by project setup and changes the schema, so it must run last here.
   packages/platform-db/tests/open-tickets.postgres.ts
 )
-isolation=(packages/platform-db/tests/postgres.ts packages/platform/bus/tests/nats.ts)
+isolation=(
+  packages/platform-db/tests/postgres.ts
+  packages/platform/bus/tests/nats.ts
+  scripts/runner-telemetry.live.ts
+)
 temporal=(apps/worker/tests/item-start.live.ts packages/platform/temporal/tests/temporal.live.ts)
 ship=(apps/worker/tests/ship-storage/postgres.ts)
 features=()
@@ -50,6 +54,7 @@ esac
 
 # A private Compose project ensures the drift probes never touch a developer's stack.
 export NATS_PORT=0 POSTGRES_PORT=0 TEMPORAL_PORT=0 POSTGRES_USER=factory POSTGRES_DB=factory PGHOST=127.0.0.1 PGDATABASE=factory
+export OTLP_GRPC_PORT=0 OTLP_HTTP_PORT=0 JAEGER_UI_PORT=0
 export POSTGRES_PASSWORD FACTORY_PASSWORD TEMPORAL_DB_PASSWORD
 POSTGRES_PASSWORD="$(openssl rand -hex 24)"
 FACTORY_PASSWORD="$POSTGRES_PASSWORD"
@@ -83,7 +88,7 @@ for role in factory_migrator factory_app factory_proxy factory_ingress factory_s
   export "$name=$password"
 done
 services=(postgres)
-if [[ $part == storage ]]; then services+=(nats); fi
+if [[ $part == storage ]]; then services+=(nats jaeger trace-gate); fi
 "${compose[@]}" up -d --quiet-pull --wait --wait-timeout 120 "${services[@]}"
 "${compose[@]}" run --rm --no-deps -T postgres-bootstrap
 address="$("${compose[@]}" port postgres 5432)"
@@ -111,6 +116,10 @@ if [[ $part == storage ]]; then
   NATS_ANONYMOUS_PORT="${address##*:}"
   address="$("${compose[@]}" port nats 4222)"
   export NATS_PORT="${address##*:}"
+  address="$("${compose[@]}" port jaeger 4318)"
+  OTLP_HTTP_PORT="${address##*:}"
+  address="$("${compose[@]}" port jaeger 16686)"
+  JAEGER_UI_PORT="${address##*:}"
   # These proofs need an empty database and leave it migrated for the others.
   node --test --test-reporter=./scripts/isolation-reporter.ts "${isolation[@]}"
   # Temporal takes the starts from the relay and runs the worker proofs.

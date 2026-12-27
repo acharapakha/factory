@@ -2297,12 +2297,12 @@ echo '{"services":{"postgres":{"environment":{"POSTGRES_DB":"factory"},"ports":[
   // Waiting may not help with this one, so the refusal has to say it.
   await within(
     projectId,
-    `insert into public.intakes values
-       ('${projectId}','start','tracker','ticket',1,'finished','task','{"disposition":"dismissed"}','{}',null,null,now());
-     insert into public.tracker_updates values ('${projectId}','finished','start','completed','old','new','verifying',null,1,null)`,
+    `insert into public.runs values ('${projectId}','ended','finished','stage','assignment','provider',null);
+     insert into public.attempts values ('${projectId}','ended',1,'attempt');
+     insert into public.turns values ('${projectId}','assignment',1,'ended',1,'attempt','[]',true)`,
   );
-  assert.match((await attempt()).output, /tracker_update finished\..*can't be settled yet/);
-  await within(projectId, "delete from public.tracker_updates; delete from public.intakes");
+  assert.match((await attempt()).output, /turn ended\..*can't be settled yet/);
+  await within(projectId, "delete from public.turns; delete from public.attempts; delete from public.runs");
   assert.equal(await lifecycle(projectId), 2);
   await within(projectId, "update public.approvals set state='denied'");
   const next = start(args, { env, terminal: true });

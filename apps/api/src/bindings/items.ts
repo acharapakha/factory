@@ -2,7 +2,7 @@ import { isAbsolute, join } from "node:path";
 import { fsArtifactStore } from "@acharapakha/factory-connectors/artifacts-fs";
 import type { Digest, ProjectId } from "@acharapakha/factory-contracts";
 import type { HostQuestions } from "@acharapakha/factory-features/session/api";
-import { isOwner, type openRepositories } from "@acharapakha/factory-platform-db";
+import { isOwner, type openRepositories, type ProjectContext } from "@acharapakha/factory-platform-db";
 import { admissionBindings } from "./admission.ts";
 import { approvalBindings } from "./approvals.ts";
 import type { VisibleProjects } from "./capabilities.ts";
@@ -23,6 +23,7 @@ import { readApprovalCode } from "./step-up.ts";
 import { stepBindings } from "./steps.ts";
 import { talkBindings } from "./talk.ts";
 import { ticketBindings } from "./tickets.ts";
+import { trackerDelivery } from "./tracker-updates.ts";
 import { watchBindings } from "./watch.ts";
 import { workBindings } from "./work.ts";
 
@@ -97,12 +98,13 @@ export async function openItems(
   const { db: opened, close } = await openDatabase(login, 8);
   const database = chatReach(opened, logins.owner);
   const db = servedProjects(database, () => [...(served?.() ?? []), ...archived]);
-  const configuredSource = await projectSource(tracker, db, env).catch(async (error: unknown) => {
-    await close();
-    throw error;
-  });
-  const source: typeof configuredSource = async (context) =>
-    archived.has(context.projectId) ? undefined : configuredSource(context);
+  const { tickets, delivery } = await projectSource(tracker, db, env)
+    .then((tickets) => ({ tickets, delivery: trackerDelivery(env, db, tickets) }))
+    .catch(async (error: unknown) => {
+      await close();
+      throw error;
+    });
+  const source = async (context: ProjectContext) => (archived.has(context.projectId) ? undefined : tickets(context));
   // Only approvals and a program's own receipts go through this.
   const approving = programReach(db, owner, passthrough, ready);
   const files = data === undefined ? undefined : fsArtifactStore({ root: join(data, "artifacts") });
@@ -152,5 +154,18 @@ export async function openItems(
       name: `project-${projectId}`,
       archived: archived.has(projectId),
     }));
-  return { bindings, checks, checked, runner, visibleProjects, archived, close };
+  return {
+    bindings,
+    checks,
+    checked,
+    runner,
+    visibleProjects,
+    archived,
+    delivery,
+    stopReads: tickets.stopReads,
+    async close() {
+      await tickets.dispose();
+      await close();
+    },
+  };
 }

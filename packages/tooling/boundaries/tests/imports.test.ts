@@ -103,6 +103,29 @@ test("a workflow may import contracts types from . and names from ./temporal", (
   });
 });
 
+test("a client may import the HTTP operation metadata when its charter names the entry", () => {
+  withTree("fx-client-to-core", (dir) => {
+    const contracts = join(dir, "packages/contracts");
+    const manifest = join(contracts, "package.json");
+    const pkg = JSON.parse(readFileSync(manifest, "utf8")) as { exports: Record<string, string> };
+    pkg.exports["./operations"] = "./src/operations.ts";
+    writeFileSync(manifest, JSON.stringify(pkg));
+    mkdirSync(join(contracts, "src"));
+    writeFileSync(join(contracts, "src/operations.ts"), "export const operations = [];\n");
+    const cli = join(dir, "apps/cli");
+    writeFileSync(join(cli, "src/main.ts"), 'export { operations } from "@fixture/contracts/operations";\n');
+    const check = () => boundaries("check", "--only", "C3", "--root", dir);
+    const denied = check();
+    assert.equal(denied.status, 1);
+    assert.match(denied.stdout, /C3 client-contracts-only apps\/cli\/src\/main.ts/);
+
+    const charter = join(cli, "CHARTER.md");
+    writeFileSync(charter, readFileSync(charter, "utf8").replace("[kernel]", "[contracts/operations]"));
+    const allowed = check();
+    assert.equal(allowed.status, 0, allowed.stdout);
+  });
+});
+
 // Why: a package folder of its own inside a unit (here a symlink, as a stray install or a
 // hand-made link would leave) must not become a back door past another unit's exports:
 // a cross-unit import counts only by the target's package name, to one of its entry files.

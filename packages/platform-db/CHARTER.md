@@ -137,8 +137,8 @@ The machine definitions live in `machines/` and their generated tables live in `
 ### Tracker updates
 
 - Take `readTrackerVersion(context)` before reading the ticket and pass it to `submitIntake` as `source.trackerVersion`. A later confirmation for that issue declines a new try with `ticket_changed`. Without a version every confirmation counts as later.
-- `reconcileTrackerUpdates(context, decide)` scans the latest admitted tries with a recorded team and initial state. The intake rule selects the desired status from the item and its ship records. The scan persists each change once and returns the outstanding updates. It takes the project start lock.
-- `advanceTrackerUpdate(context, seen, decide, observe)` checks that the try, desired status, phase and claim count still match after the caller's read. Only a new claim returns the issue and state IDs. A send awaiting read-back prevents a new try of that issue (`tracker_write_unsettled`). A new try pauses unsent updates and reported conflicts until admission supersedes them. A dismissal or failed delivery lets the earlier try resume. Tracker updates do not count as open work for a drain. A permanent archive waits for updates that are pending, being sent or being verified. One that needs the owner is never sent again and does not block it.
+- `reconcileTrackerUpdates(context, decide, include?)` scans the latest admitted tries with a recorded team and initial state. The optional predicate excludes sources before queuing work. The intake rule selects the desired status from the item and its ship records. The scan persists each change once and returns pending, sending and verifying updates. It takes the project start lock.
+- `advanceTrackerUpdate(context, seen, decide, observe)` checks that the try, desired status, phase and claim count still match after the caller's read. An explicit miss on the same ticket or team can also settle a replacement pending update or a paused update. Only a new claim returns the issue and state IDs. Only a transition to `needs_owner` returns the desired status and reason. A send awaiting read-back prevents a new try of that issue (`tracker_write_unsettled`). A new try pauses unsent updates and reported conflicts until admission supersedes them. A dismissal or failed delivery lets the earlier try resume. Tracker updates do not count as open work for a drain. A permanent archive waits for updates that are pending, being sent or being verified. One that needs the owner is never sent again and does not block it.
 
 ### Human steps
 
@@ -247,7 +247,7 @@ Transactions use the five-second lock timeout. Retry the whole activity on a loc
 
 ### Run evidence
 
-`item_evidence(text, integer)` returns the entries and artifacts of one item in the open project, with bodies and labels. An item holds 5,000 of them, including citations. Past that the tool check receives a null snapshot so it can refuse access. Without a check, a read gets a final `invalid_request`. Ticket text, findings and turn content are refused before they pass the limit. An agent's records stop at 4,500, so that the item's own facts and its next turns still fit.
+`item_evidence(text, integer)` returns the entries and artifacts of one item in the open project, with bodies and labels. An item holds 5,000 of them, including citations. Past that the tool check receives a null snapshot so it can refuse access. Without a check, a read gets a final `invalid_request`. Ticket text, findings and turn content stop at 4,900 so the factory can still record transitions and outlines. An agent's records stop at 4,500, so that the item's own facts and its next turns still fit.
 
 - `readRunEvidence(ctx, fence, select, check?)` gives the feature everything stored for the run's own item. It raises the run's labels to those `select` returns and answers after the commit.
 - `recordRunEvidence(ctx, fence, input, servingBuild, derive, check)` appends an agent's record to its open turn. The key comes from the turn and the call. A repeat gets the stored answer and other content gets `conflict`.
@@ -256,6 +256,8 @@ Transactions use the five-second lock timeout. Retry the whole activity on a loc
 - `countUnreadMail(ctx, fence, check)` counts the mail of the run's assignment that no turn was shown.
 
 These take the fence, then the turn, then the project label lock. Tool calls use the supplied `check` under the label lock before selection, counting mail or looking up a receipt. A new recording checks again in its write transaction.
+
+`recordRunOutline(context, request, servingBuild, describe)` claims `summary/<runId>` at sequence zero with the entire request. A new recording checks the stored end under a shared fence lock. It gives the feature the confirmed outcome and, for a linked run, the role identified by the launch, head under review, committed turn count and last committed turn's workspace head. For a completed run only the stored head revision counts. The `run.outline` fact names the run as subject and belongs to the item with only the item's context and labels. Before a link exists it belongs only to the run. The receipt and fact commit together. An identical retry returns the saved fact ID and a changed request conflicts.
 
 ### Provider quota
 

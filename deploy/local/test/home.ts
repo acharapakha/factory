@@ -17,9 +17,12 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, type TestContext } from "node:test";
 import { places } from "../factory.ts";
+import { freePorts } from "./free-ports.ts";
 
 export const repository = realpathSync(join(import.meta.dirname, "../../.."));
 export const PROJECT = "11111111-aaaa-4111-8111-111111111111";
+// The factory takes four ports from here on.
+export const PORT = await freePorts(4);
 export const id = (n: number) => PROJECT.slice(0, -1) + n;
 export const IMAGE = `sandbox-base@sha256:${"a".repeat(64)}`;
 export const config = execFileSync(
@@ -225,7 +228,7 @@ esac
     NODE_COMPILE_CACHE: compiled,
     FACTORY_SANDBOX_IMAGE: IMAGE,
     FACTORY_LINEAR_PLUGIN: "/plugin",
-    FACTORY_PORT: "29560",
+    FACTORY_PORT: String(PORT),
     FACTORY_ALLOWED_HOSTS: "legacy.example.org",
   };
   const command = (verb: string) => [file("deploy/local/factory.ts"), verb];

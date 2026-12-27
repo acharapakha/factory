@@ -14,7 +14,7 @@ import { parseHostSettings, parseRunnerConfig } from "../../../apps/runner/src/b
 import { installBoard } from "../board.ts";
 import { writePrivate } from "../factory.ts";
 import { onlyMaintenance, readAdditionHold } from "../maintenance.ts";
-import { config, IMAGE, id, PROJECT, recoveryHome, repository } from "./home.ts";
+import { config, IMAGE, id, PORT, PROJECT, recoveryHome, repository } from "./home.ts";
 
 const openRegister = (identity = { installation: randomUUID(), generation: 0 }) =>
   JSON.stringify({ ...identity, incident: "open", cases: [detection([PROJECT, randomUUID(), "empty"], randomUUID())] });
@@ -1523,7 +1523,7 @@ test("only a project with setup, worker and registered host is admitted", async 
       writeFileSync(process.env.FACTORY_PROXY_SETTINGS, '{"version":1,"runs":[{}]}');
       process.exit(1);
     }
-    ${capture('"runner"', `Runner ready for ${id(4)} on host local-29560`)}`,
+    ${capture('"runner"', `Runner ready for ${id(4)} on host local-${PORT}`)}`,
   );
   const { calls, text } = await start("up");
   assert.match(calls, /migrate\nproject inventory\n(project setup\n){5}/);
@@ -1717,17 +1717,17 @@ test("the installed board gets the settings, prints codes and takes precedence o
   );
   await installBoard(at.home);
   const { text } = await start("up");
-  assert.match(text, /Board ready: http:\/\/factory.localhost:29563/);
-  assert.match(run("board").stdout, /Stand-in code for port 29563/);
+  assert.match(text, new RegExp(`Board ready: http://factory.localhost:${PORT + 3}`));
+  assert.match(run("board").stdout, new RegExp(`Stand-in code for port ${PORT + 3}`));
   writeFileSync(join(at.home, "clients/web/1.0.0/main.js"), 'console.log("unexpected board")');
   assert.match(run("board").stderr, /cannot check the installed board/);
   Object.assign(env, { FACTORY_BOARD_APP: app });
-  assert.match(run("board").stdout, /Stand-in code for port 29563/);
+  assert.match(run("board").stdout, new RegExp(`Stand-in code for port ${PORT + 3}`));
 });
 
 test("a single project keeps its runner settings and messages with a fresh boot on resume", async (t) => {
   const { start, put, read } = recoveryHome(t);
-  put("apps/runner/src/main.ts", capture('"runner"', `Runner ready for ${PROJECT} on host local-29560`));
+  put("apps/runner/src/main.ts", capture('"runner"', `Runner ready for ${PROJECT} on host local-${PORT}`));
   const { text } = await start("up");
   assert.doesNotMatch(text, /inherits|factory: 1111|Starting project inventory/);
   const order = (out: string) =>
@@ -1741,8 +1741,7 @@ test("a single project keeps its runner settings and messages with a fresh boot 
     order(text),
     `Starting local stack\nStarting database migration\nStarting project setup\n${services}\nStarting worker\nStarting runner\nStopping runner\nStopping worker\n${shutdown}`,
   );
-  const message =
-    "The factory runs. API: http://127.0.0.1:29560. Stop it with Ctrl-C.\nBoard: http://factory.localhost:29563. A new browser needs a code. Get one with: pnpm factory:board\n";
+  const message = `The factory runs. API: http://127.0.0.1:${PORT}. Stop it with Ctrl-C.\nBoard: http://factory.localhost:${PORT + 3}. A new browser needs a code. Get one with: pnpm factory:board\n`;
   const waiting = `New tickets for ${PROJECT} are closed until the API confirms program checks. `;
   assert.ok(text.includes(message.replace("API:", `${waiting}API:`)), text);
   assert.equal(read("runner").FACTORY_ALLOWED_HOSTS, "legacy.example.org");
@@ -1752,7 +1751,7 @@ test("a single project keeps its runner settings and messages with a fresh boot 
   put(
     "apps/runner/src/main.ts",
     `
-    console.log("Runner ready for ${PROJECT} on host local-29560");
+    console.log("Runner ready for ${PROJECT} on host local-${PORT}");
     console.log("API confirmed program checks for ${PROJECT}: 1 passed.");
     setInterval(() => {}, 1000);`,
   );
@@ -1787,7 +1786,7 @@ test("two named projects serve open work together and resume without inheriting 
     import { readFileSync, writeFileSync } from "node:fs";
     const id = process.env.FACTORY_PROJECTS;
     writeFileSync("runner-" + id, JSON.stringify(process.env));
-    console.log("Runner ready for " + id + " on host local-29560");
+    console.log("Runner ready for " + id + " on host local-${PORT}");
     if (id === "${id(2)}") {
       const check = setInterval(() => {
         const { ready } = JSON.parse(readFileSync(${JSON.stringify(join(at.home, "readiness.json"))}, "utf8"));
@@ -1841,7 +1840,7 @@ test("an update closes the served projects before the API and reopens them only 
   );
   put(
     "apps/runner/src/main.ts",
-    `console.log("Runner ready for " + process.env.FACTORY_PROJECTS + " on host local-29560"); setInterval(() => {}, 1000);`,
+    `console.log("Runner ready for " + process.env.FACTORY_PROJECTS + " on host local-${PORT}"); setInterval(() => {}, 1000);`,
   );
   const complete = await start("up", undefined, "--after-update");
   assert.match(complete.calls, new RegExp(`close ${projects}\ndata [^]*reopen ${projects}\n`));
@@ -2005,7 +2004,7 @@ test("a worker or runner crash stops its partner and withdraws only their projec
       if (id === "${PROJECT}" && "${role}" === "worker" && existsSync("crash")) process.exit(1);
       if (id !== "${PROJECT}" && "${role}" === "runner" && existsSync("last")) process.exit(2);
     }, 20);
-    console.log("${role === "worker" ? "Worker" : "Runner"} ready for " + id + " on host local-29560");`;
+    console.log("${role === "worker" ? "Worker" : "Runner"} ready for " + id + " on host local-${PORT}");`;
   for (const role of ["worker", "runner"]) put(`apps/${role}/src/main.ts`, program(role));
   const { text } = await start("up", () => "crash");
   assert.deepEqual(read("admission").ready, [PROJECT, id(2)]);

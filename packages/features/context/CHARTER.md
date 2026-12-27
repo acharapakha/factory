@@ -1,7 +1,7 @@
 ---
 kind: feature
 name: context
-purpose: Record run completion summaries from final run outcomes without storage.
+purpose: Record a factual outline of a finished run in the ledger.
 owner: core
 imports: []
 external:
@@ -13,28 +13,28 @@ entries:
 activities:
   imports:
     - contracts
+    - platform-db
   implements:
     - context.recordSummary.v1
 ---
 
 # feature-context (feature)
 
-Control activity for accepting a finished run's summary reference from its final `RunOutcome` while durable summary storage is absent.
+Record how a run ended so the item keeps a short account even when the run produced no result.
 
 ## Boundary
 
-- **Owns:** control activity answer and registration for `context.recordSummary.v1`.
-- **Does not own:** run lifecycle state transitions or durable ledger and summary tables.
-- **May import:** `contracts` and `@temporalio/activity`.
+- **Owns** the words of a run outline and the control activity that records it.
+- **Does not own** run transitions, checkpoints or ledger storage.
+- **May import** `contracts`, `platform-db` and `@temporalio/activity`.
 
 ## Interface
 
-`./activities` exports:
+`./activities` exports `contextActivities({ context, build })` for one project's control worker.
+`context.recordSummary.v1` returns the stored fact ID as `summaryId`. Its statement gives the outcome, stored cause when present, committed turn count and last recorded commit or head under review. An unidentified role is called `Run`. A completed review says nothing about acceptance. No result text or journal reference enters the statement.
 
-- `recordSummary(input: RecordSummaryRequest): RecordSummaryResult` — returns `{ summaryId: input.outcome.resultRef }` for a completed run, and a deterministic `{ summaryId }` derived from `(projectId, runId, outcome.variant)` for cancelled, failed, or superseded runs so retries return the same identifier. Refuses invalid requests (including mismatched `runId` and `outcome.runId`) with non-retryable `invalid_request`.
-- `recordSummaryActivity: ImplementedActivity<"context.recordSummary.v1">`.
-- `contextActivities`: registered activity map keyed by declared Temporal activity name.
+Malformed requests, a different project, a mismatch with the stored end and a changed retry are final refusals. A storage outage can be retried.
 
 ## State
 
-none
+One `run.outline` fact per recorded run, kept with the activity receipt by `platform-db`.

@@ -347,8 +347,8 @@ function provisionMessage({ code, subject }: ProvisionError): string {
   if (code === "archive_blocked")
     return (
       `Cannot archive while these remain unresolved: ${subject}.` +
-      (/\b(operation|turn|tracker_update) /.test(subject ?? "")
-        ? " An operation, turn or tracker_update that stays here after its ticket has ended can't be settled yet. " +
+      (/\b(operation|turn) /.test(subject ?? "")
+        ? " An operation or turn that stays here after its ticket has ended can't be settled yet. " +
           "The project then can't be archived. Nothing is lost."
         : "")
     );

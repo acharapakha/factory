@@ -43,7 +43,12 @@ export async function serve(env: NodeJS.ProcessEnv, outside: Outside = { tracker
   const stop = () => {
     if (stopping) return;
     stopping = true;
-    server.close(() => items?.close().catch(() => {}));
+    const settled = items?.delivery.stop();
+    items?.stopReads();
+    server.close(async () => {
+      await settled;
+      await items?.close().catch(() => {});
+    });
     tools?.close().catch(() => {});
     answers?.close().catch(() => {});
     server.closeIdleConnections();
@@ -51,6 +56,7 @@ export async function serve(env: NodeJS.ProcessEnv, outside: Outside = { tracker
   };
   process.on("SIGINT", stop);
   process.on("SIGTERM", stop);
+  items?.delivery.start();
   if (!items && env.FACTORY_PROJECTS === undefined && passthrough === undefined)
     process.stderr.write("FACTORY_PROJECTS is unset. The API accepts no starts.\n");
   process.stdout.write(`Listening on http://${boundHost}:${address.port}\n`);

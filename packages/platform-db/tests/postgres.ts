@@ -642,6 +642,17 @@ async function inventoryProof(t: TestContext) {
   }
 }
 
+// A finished run needs its latest launch while the fence is locked.
+test("the newest assembly can be looked up by project and run in generation order", async (t) => {
+  const owner = await login("factory_migrator");
+  t.after(() => owner.end());
+  const { rows } = await owner.query(
+    `select indexdef from pg_indexes where schemaname='public' and tablename='session_assemblies'
+     and indexdef like '% USING btree (project_id, run_id, generation)'`,
+  );
+  assert.equal(rows.length, 1);
+});
+
 // A new owner channel needs a database change before its commands can be recorded.
 test("command channels admit exactly the verified owner channels", async (t) => {
   const owner = await login("factory_migrator");
