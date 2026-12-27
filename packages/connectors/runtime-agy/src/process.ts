@@ -116,25 +116,28 @@ async function checkServers(urls: ServerUrls, token: string, signal: AbortSignal
 }
 
 /**
- * The tokens of one turn. The program tells them after each answer of the model and again as a sum at the end. That sum
- * can be missing after a failure, and after a stop it can know more than the answers did.
+ * The tokens of one turn. The program tells them after each answer of the model and again as a sum at the end. After a
+ * stop the sum can know more than the answers did. Without it nobody knows what the last answer used, so there is no
+ * total: a spending limit would take a part for the whole.
  */
 function meter() {
   const NAMES = ["inputTokens", "outputTokens", "cachedTokens"] as const;
   /** By answer: a report that comes again replaces the one before. */
   const answers = new Map<string, Usage>();
-  let sum: Usage = {};
+  let sum: Usage | undefined;
   return {
     read(frame: Frame): void {
       if (frame.kind === "text") answers.set(frame.id, { ...answers.get(frame.id), ...frame.usage });
       else if (frame.kind === "completed" || frame.kind === "failed") sum = frame.usage;
     },
-    total(): Usage {
+    total(): Usage | undefined {
+      if (sum === undefined) return undefined;
+      const said = sum;
       const known = NAMES.flatMap((name) => {
-        const told = [...answers.values()].flatMap((usage) => usage[name] ?? []);
-        const all = told.length > 0 ? told.reduce((one, other) => one + other) : undefined;
-        const counts = [all, sum[name]].filter((count) => count !== undefined);
-        return counts.length > 0 ? [[name, Math.max(...counts)] as const] : [];
+        const count = said[name];
+        if (count === undefined) return [];
+        const told = [...answers.values()].reduce((all, usage) => all + (usage[name] ?? 0), 0);
+        return [[name, Math.max(told, count)] as const];
       });
       return Object.fromEntries(known);
     },
@@ -362,8 +365,7 @@ async function* readTurn(plan: SessionPlan, reading: Reading, program: Program):
       fail(error);
     }
   const usage = tokens.total();
-  if (end?.type === "turn.completed" || Object.values(usage).some(Boolean))
-    yield { type: "usage", ...usage, quality: "exact" };
+  if (usage) yield { type: "usage", ...usage, quality: "exact" };
   if (problem !== undefined) throw problem;
   return end ?? failure("transient", "output_ended_early");
 }

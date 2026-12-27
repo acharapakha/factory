@@ -92,8 +92,8 @@ const step = (step_index: number, step_type: string, state: string, more: object
 const tool = (at: number, name: string, state: string, more: object = {}) =>
   step(at, "tool", state, { tool_name: name, tool_info: { name, parameters: {}, ...more } });
 const answer = step(9, "agent_response", "DONE", { text_delta: "Done.\n" });
-const end = (more: object = {}) =>
-  line("result", { status: "SUCCESS", response: "Done.\n", usage: { input_tokens: 0, output_tokens: 0 }, ...more });
+const NOTHING = { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0 };
+const end = (more: object = {}) => line("result", { status: "SUCCESS", response: "Done.\n", usage: NOTHING, ...more });
 
 describe("recordings of the real program", () => {
   // Why: the pieces of one answer are one text, and the model's input is the cached and the other part together.
@@ -130,14 +130,14 @@ describe("recordings of the real program", () => {
 
   // Why: the host waits, asks for a login or starts again by these. One taken for another wastes a run or a day.
   for (const [scenario, last, used] of [
-    ["rate-limit", { type: "turn.limit", kind: "rate", resetsAt: null, detail: "provider_limit" }],
-    ["login-refused", error("auth", "login_refused")],
-    ["no-login", error("auth", "login_refused")],
-    ["wrong-model", error("adapter_incompatible", "start_settings_refused")],
+    ["rate-limit", { type: "turn.limit", kind: "rate", resetsAt: null, detail: "provider_limit" }, usage(0)],
+    ["login-refused", error("auth", "login_refused"), usage(0)],
+    ["no-login", error("auth", "login_refused"), usage(0)],
+    ["wrong-model", error("adapter_incompatible", "start_settings_refused"), usage(0)],
     // The program would let the model go on without its tools and call that a success.
     ["no-server", error("transient", "tool_server_unavailable"), usage(2)],
-    // The program would ask again without end. Each of these answers was paid for.
-    ["empty-answers", error("transient", "empty_answers"), usage(6)],
+    // The program would ask again without end. This recording stops before its sum, so what it used is unknown.
+    ["empty-answers", error("transient", "empty_answers")],
   ] as const)
     test(`${scenario} ends with its own cause`, async () => {
       const events = await play({ scenario });
@@ -278,6 +278,16 @@ describe("a success that is none", () => {
       step(9, "agent_response", "DONE", { ...counts, text_delta: "Done." }),
     ];
     assert.deepEqual((await play({ lines: [...lines, end()] })).at(-2), usage(1));
+  });
+
+  // Why: a spending limit takes a report as the whole. The answer that was cut off may have used the rest of it.
+  test("a program that ends without its sum reports no counts", async () => {
+    const counts = { usage: { input_tokens: 40, output_tokens: 15, cache_read_tokens: 60 } };
+    const told = step(9, "agent_response", "DONE", { ...counts, text_delta: "Done." });
+    const used = async (...lines: string[]) =>
+      (await play({ lines: [init, told, ...lines], exit: 0 })).filter(({ type }) => type === "usage");
+    assert.deepEqual(await used(), []);
+    assert.deepEqual(await used(end({ status: "ERROR", error: "said" })), [usage(1)]);
   });
 
   test("a call without an answer", async () => {
