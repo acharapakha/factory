@@ -1,343 +1,23 @@
 // The start after an outage: the real launcher in a disposable checkout, with small programs in place of the real ones.
 import assert from "node:assert/strict";
-import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import {
-  chmodSync,
-  copyFileSync,
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  realpathSync,
-  renameSync,
-  rmSync,
-  statSync,
-  symlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
-import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { after, type TestContext, test } from "node:test";
+import { type TestContext, test } from "node:test";
 import { setTimeout as pause } from "node:timers/promises";
 import { detection } from "../../../apps/api/src/bindings/incident-case.ts";
 import { parseHostSettings, parseRunnerConfig } from "../../../apps/runner/src/bindings/runner.ts";
 import { installBoard } from "../board.ts";
-import { places, writePrivate } from "../factory.ts";
+import { writePrivate } from "../factory.ts";
 import { onlyMaintenance, readAdditionHold } from "../maintenance.ts";
+import { config, IMAGE, id, PORT, PROJECT, recoveryHome, repository } from "./home.ts";
 
-const repository = realpathSync(join(import.meta.dirname, "../../.."));
-const PROJECT = "11111111-aaaa-4111-8111-111111111111";
 const openRegister = (identity = { installation: randomUUID(), generation: 0 }) =>
   JSON.stringify({ ...identity, incident: "open", cases: [detection([PROJECT, randomUUID(), "empty"], randomUUID())] });
-const id = (n: number) => PROJECT.slice(0, -1) + n;
-const IMAGE = `sandbox-base@sha256:${"a".repeat(64)}`;
-const config = execFileSync("docker", ["compose", "-f", "deploy/local/compose.yaml", "config", "--format", "json"], {
-  cwd: repository,
-  encoding: "utf8",
-});
-
-// Each test starts Node many times with the same modules. Without a cache they are compiled anew each time.
-const compiled = mkdtempSync(join(tmpdir(), "factory-recovery-compiled-"));
-after(() => rmSync(compiled, { recursive: true, force: true }));
-
-// A disposable checkout runs the real launcher and supervisor. Only the programs they call are stand-ins.
-function recoveryHome(t: TestContext) {
-  const user = realpathSync(mkdtempSync(join(tmpdir(), "factory-recovery-")));
-  t.after(() => rmSync(user, { recursive: true, force: true }));
-  const at = places(join(user, ".factory"));
-  const root = join(user, "checkout");
-  const file = (name: string) => {
-    const path = join(root, name);
-    mkdirSync(dirname(path), { recursive: true });
-    return path;
-  };
-  const put = (name: string, text: string) => writeFileSync(file(name), text, { mode: 0o700 });
-  const putJson = (name: string, value: unknown) => put(name, JSON.stringify(value));
-  for (const name of [
-    "factory.ts",
-    "board.ts",
-    "recovery.ts",
-    "supervisor.ts",
-    "maintenance.ts",
-    "update.ts",
-    "incident.ts",
-    "launch.ts",
-    "projects.ts",
-  ])
-    copyFileSync(join(import.meta.dirname, "..", name), file(`deploy/local/${name}`));
-  for (const path of [
-    "apps/api/src/bindings/incident-case.ts",
-    "apps/api/src/bindings/project-requests.ts",
-    "packages/features",
-    "packages/contracts",
-    "packages/domain",
-    "packages/platform/temporal/src/routes.ts",
-    "packages/platform/packs",
-  ])
-    symlinkSync(join(repository, path), file(path));
-  put("packages/platform/scan/scripts/fetch-gitleaks.ts", 'console.log("/scanner")');
-  put(
-    "packages/platform/temporal/src/inspection.ts",
-    `
-    import { readFileSync } from "node:fs";
-    import { parseWorkflowId, WORKFLOW_TYPE } from "./routes.ts";
-    export async function inspectTemporal(address, requests) {
-      const states = JSON.parse(readFileSync("temporal", "utf8"));
-      return requests.map(({projectId, routes = []}) => {
-        const namespace = "proj-" + projectId;
-        if (states[namespace]) return {projectId, namespace, state: states[namespace]};
-        return {projectId, namespace, state: "registered", running: states.running ?? [], workflows: routes.map(route => {
-          const target = parseWorkflowId(route.workflowId);
-          const state = states[route.workflowId] ?? "missing";
-          const type = WORKFLOW_TYPE[target.kind];
-          return {route, target,
-            presence: {state, status: states.status ?? "RUNNING", type, taskQueue: "control"}};
-        })};
-      });
-    }`,
-  );
-  put(
-    "apps/migrate/src/main.ts",
-    `
-    import { readFileSync, existsSync, renameSync, appendFileSync } from "node:fs";
-    appendFileSync("calls", (process.argv[2] ?? "migrate") + "\\n");
-    if (process.argv[2] === "inventory") {
-      console.log(readFileSync("inventory", "utf8"));
-      if (existsSync("next")) renameSync("next", "inventory");
-      if (existsSync("fail")) { console.error(readFileSync("fail", "utf8")); renameSync("fail", "failed"); process.exitCode = 1; }
-    }`,
-  );
-  const ready = (line: string) => `console.log('${line}'); setInterval(() => {}, 1000);`;
-  put(
-    "apps/api/src/main.ts",
-    `
-    import { appendFileSync, readFileSync, writeFileSync, existsSync } from "node:fs";
-    const [, , command, verb] = process.argv;
-    const env = process.env;
-    if (command) {
-      appendFileSync(process.env.HOME + "/checkout/calls", command + " " + verb + "\\n");
-      if (verb === "inventory") {
-        if (!env.FACTORY_TOKEN || !env.PGHOST || !env.FACTORY_LOGIN_ROOT) process.exit(1);
-        console.log(readFileSync("inventory", "utf8"));
-      } else {
-        if (verb === "setup" && existsSync("fail-" + env.FACTORY_PROJECTS)) process.exit(1);
-        console.log(verb === "list" ? "[]" : "ok");
-      }
-    } else {
-      appendFileSync("calls", "data " + env.FACTORY_DATA_ROOT + "\\n");
-      const current = () => JSON.parse(readFileSync(env.FACTORY_READINESS_FILE));
-      writeFileSync("api", JSON.stringify({env, initial: current()}));
-      process.on("SIGTERM", () => { writeFileSync("stop", JSON.stringify(current())); process.exit(); });
-      ${ready("Listening on loopback")}
-    }`,
-  );
-  put("apps/web/src/main.ts", ready("Board ready: loopback"));
-  put("apps/worker/src/main.ts", ready("Worker ready here"));
-  put("apps/runner/src/main.ts", 'console.log("No agent"); process.exitCode = 75');
-  put("deploy/local/stack.sh", '#!/bin/sh\necho stack-"$1" >> calls\n');
-  put("bin/claude", "");
-  put("bin/gh", "");
-  put(
-    "bin/git",
-    `#!/bin/sh
-cd "$HOME/checkout" || exit 1
-case "$*" in
-  *rev-parse*) cat head ;;
-  *diff*) if test -f dirty; then cat dirty; fi ;;
-  *ls-files*) if test -f new; then printf 'new\\0'; fi ;;
-esac`,
-  );
-  put("head", "a".repeat(40));
-  put("bin/ps", "#!/bin/sh\necho today\n");
-  put("config", config);
-  const compose = JSON.parse(config);
-  const volumes = Object.values<{ name: string }>(compose.volumes).map(({ name }) => ({
-    Name: name,
-    CreatedAt: "yesterday",
-    Labels: { "com.docker.compose.project": compose.name },
-  }));
-  const containers = Object.keys(compose.services)
-    .filter((name) => compose.services[name].healthcheck)
-    .map((name) => {
-      const { image, networks, ports = [] } = compose.services[name];
-      const mode = networks ? compose.networks[Object.keys(networks)[0] ?? ""].name : "container:jaeger";
-      return {
-        Id: name === "postgres" ? "db" : name,
-        Config: {
-          Image: image,
-          Labels: { "com.docker.compose.service": name, "com.docker.compose.project": compose.name },
-        },
-        State: { Running: true, Health: { Status: "healthy" } },
-        HostConfig: { NetworkMode: mode },
-        NetworkSettings: {
-          Ports: Object.fromEntries(
-            ports.map(({ target, published }: { target: number; published: string }) => [
-              `${target}/tcp`,
-              [{ HostIp: "127.0.0.1", HostPort: published }],
-            ]),
-          ),
-        },
-        Mounts: [{ Destination: "/var/lib/postgresql", Name: compose.volumes["postgres-data"].name }],
-      };
-    });
-  const healthy = containers
-    .map(({ Config }) => JSON.stringify({ Service: Config.Labels["com.docker.compose.service"], Health: "healthy" }))
-    .join("\n");
-  putJson("containers", containers);
-  putJson("volumes", volumes);
-  put(
-    "bin/docker",
-    `#!/bin/sh
-cd "$HOME/checkout" || exit 1
-echo "$*" >> calls
-case "$*" in
-  "compose config --environment") echo COMPOSE_FILE=compose.yaml:overlay.yaml ;;
-  "compose config "*) if test "$COMPOSE_FILE" = "compose.yaml:overlay.yaml:$HOME/.factory/maintenance/selection.json"; then cat managed; else cat config; fi ;;
-  "compose down")
-    if test -f closing; then kill -TERM "$PPID"; sleep 1; fi
-    : > mounted; : > partial; : > inspecting ;;
-  "compose ps -q postgres") echo db ;;
-  "compose ps -q") echo '${containers.map(({ Id }) => Id).join("\n")}' ;;
-  "ps -aq "*) if test -f noProxyInfo; then exit 1; fi ;;
-  "ps -q --no-trunc --filter volume="*) if test -f mounted; then cat mounted; else echo db; fi ;;
-  "compose up "*) echo db > mounted
-    if test -f interrupt; then kill -INT "$PPID"; exec sleep 2; fi
-    case "$*" in *" temporal") echo yes > inspecting ;; *) : > inspecting ;; esac
-    if test -f changed; then mv changed config; fi
-    if test -f edit; then mv edit dirty; fi ;;
-  "compose stop "*) : > mounted ;;
-  "compose ps "*) if test -f partial; then cat partial; fi ;;
-  "context inspect "*) echo unix:///socket ;;
-  "volume inspect "*) cat volumes ;;
-  "inspect --format "*) if test -f volume; then cat volume; else echo '${compose.volumes["postgres-data"].name}'; fi ;;
-  "inspect "*) if test -s inspecting; then cat inspection; else cat containers; fi ;;
-  "run "*) grep -l stale "$HOME"/.factory/proxy/*.json >> calls
-    echo '{"settings":"applied","runs":0,"closed":0,"ready":true}'; exec sleep 60 ;;
-esac
-`,
-  );
-  const env = {
-    PATH: `${root}/bin:/bin:/usr/bin`,
-    HOME: user,
-    NODE_COMPILE_CACHE: compiled,
-    FACTORY_SANDBOX_IMAGE: IMAGE,
-    FACTORY_LINEAR_PLUGIN: "/plugin",
-    FACTORY_PORT: "29560",
-    FACTORY_ALLOWED_HOSTS: "legacy.example.org",
-  };
-  const command = (verb: string) => [file("deploy/local/factory.ts"), verb];
-  const run = (verb: string, ...args: string[]) =>
-    spawnSync(process.execPath, [...command(verb), ...args], { cwd: root, env, encoding: "utf8", timeout: 15_000 });
-  assert.equal(run("secrets").status, 0);
-  writeFileSync(join(at.runner, "account"), "owner@example.com", { mode: 0o600 });
-  const projectFile = (n: number, change = (text: string) => text) => {
-    const folder = join(at.home, "projects");
-    if (n !== 1 && !existsSync(folder)) mkdirSync(folder, { mode: 0o700 });
-    const text = readFileSync(join(repository, "deploy/local/project.example.yaml"), "utf8")
-      .replace("<uuid>", id(n))
-      .replace(/<a model[^>]*>/, "claude-test")
-      .replaceAll(/<account[^>]*>/g, "octo")
-      .replace("<owner>:<repository>", `octo:repo${n}`)
-      .replace("<organization ID>:<organization name>", "org:address")
-      .replace("<team ID>", `team${n}`);
-    writeFileSync(n === 1 ? join(at.home, "project.yaml") : join(folder, `repo${n}.yaml`), change(text), {
-      mode: 0o600,
-    });
-  };
-  projectFile(1);
-  const project = {
-    projectId: PROJECT,
-    lifecycle: "active",
-    endedItemIds: [],
-    endedRunIds: [],
-    stepIds: [],
-    endedStepIds: [],
-    intakes: [],
-    items: [],
-    runs: [],
-    deliveries: [],
-    approvals: [],
-    turns: [],
-    effects: [],
-  };
-  const snapshot = (changes: object) => ({ state: "complete", projects: [{ ...project, ...changes }] });
-  putJson("inventory", snapshot({}));
-  putJson("temporal", {});
-  async function start(verb: string, onReady?: () => undefined | "incident" | "crash", ...args: string[]) {
-    let crash = false;
-    put("calls", "");
-    const child = spawn(process.execPath, [...command(verb), ...args], {
-      cwd: root,
-      env,
-      timeout: onReady ? 60_000 : 15_000,
-    });
-    let text = "";
-    let incident = false;
-    child.stderr.on("data", (chunk) => {
-      text += chunk;
-    });
-    child.stdout.on("data", (chunk) => {
-      text += chunk;
-      if (String(chunk).includes("The factory runs")) {
-        put("admission", readFileSync(join(at.home, "readiness.json"), "utf8"));
-        let next: ReturnType<NonNullable<typeof onReady>>;
-        try {
-          next = onReady?.();
-        } finally {
-          incident = next === "incident";
-          crash = next === "crash";
-          if (crash) put("crash", "");
-          else if (!incident) child.kill("SIGINT");
-        }
-      }
-      if (crash && !existsSync(file("last")) && String(chunk).includes("partner stopped")) {
-        put("survivors", readFileSync(join(at.home, "readiness.json"), "utf8"));
-        put("last", "");
-      }
-    });
-    const [code] = await once(child, "close");
-    assert.equal(code, incident || crash ? 1 : 0, text);
-    assert.match(text, /The factory runs/);
-    return { text, calls: readFileSync(file("calls"), "utf8") };
-  }
-  const check = () =>
-    spawnSync(process.execPath, [file("deploy/local/recovery.ts")], {
-      cwd: root,
-      env: { ...env, FACTORY_SECRETS_ROOT: at.secrets, FACTORY_PROJECTS: PROJECT },
-      encoding: "utf8",
-      timeout: 15_000,
-    });
-  const local = (program: string, ...args: string[]) =>
-    spawnSync(process.execPath, [file(`deploy/local/${program}.ts`), ...args], {
-      cwd: root,
-      env,
-      encoding: "utf8",
-      timeout: 30_000,
-    });
-  const read = (name: string) => JSON.parse(readFileSync(file(name), "utf8"));
-  return {
-    at,
-    root,
-    env,
-    run,
-    start,
-    local,
-    check,
-    put,
-    putJson,
-    snapshot,
-    volumes,
-    containers,
-    healthy,
-    compose,
-    projectFile,
-    read,
-  };
-}
 
 // Why: an ordinary start can change open work. A recovery must wait for Postgres, skip setup and let the
 // relay deliver owner commands even if the runner has no agent.
@@ -928,10 +608,11 @@ test("drain waits for its hold, freezes a just-added project, and abort releases
   const readiness = join(at.home, "readiness.json");
   const hold = holdPath(at.home);
   const earlier = "2020-01-01T00:00:00.000Z";
-  mkdirSync(dirname(hold), { mode: 0o700 });
+  mkdirSync(dirname(hold), { mode: 0o700, recursive: true });
   writePrivate(hold, JSON.stringify({ kind: "update", since: earlier, projects: [PROJECT] }));
   const closed = new Set<string>();
   const projects = [PROJECT, id(2)];
+  let served = projects;
   let discovered = false;
   let crash = false;
   const server = createServer(async (request, response) => {
@@ -940,7 +621,7 @@ test("drain waits for its hold, freezes a just-added project, and abort releases
       discovered = true;
       if (crash) put("bin/ps", "#!/bin/sh\nexit 1\n");
       return response.end(
-        JSON.stringify({ versions: { bootstrap: 1, families: [] }, authorizedChoices: projects, operations: [] }),
+        JSON.stringify({ versions: { bootstrap: 1, families: [] }, authorizedChoices: served, operations: [] }),
       );
     }
     const projectId = request.url?.split("/")[3] ?? "";
@@ -966,10 +647,10 @@ test("drain waits for its hold, freezes a just-added project, and abort releases
   await once(server.listen(0, "127.0.0.1"), "listening");
   const address = server.address();
   assert.ok(address && typeof address === "object");
-  const update = (action: string) => {
+  const update = (action: string, more = {}) => {
     const child = spawn(process.execPath, ["deploy/local/update.ts", action], {
       cwd: root,
-      env: { ...env, FACTORY_PORT: String(address.port), FACTORY_TOKEN: "owner" },
+      env: { ...env, FACTORY_PORT: String(address.port), FACTORY_TOKEN: "owner", ...more },
       timeout: 10_000,
     });
     let stderr = "";
@@ -1027,11 +708,29 @@ test("drain waits for its hold, freezes a just-added project, and abort releases
   assert.equal(existsSync(hold), false);
   assert.equal(closed.size, 0);
 
-  // A pre-additions launcher has no acknowledgement to send.
+  // One of the two can't start after the update. It must not keep the other one closed.
+  writePrivate(hold, JSON.stringify(frozen));
+  closed.add(PROJECT);
+  served = [PROJECT];
+  assert.equal((await update("abort")).code, 1);
+  assert.ok(existsSync(hold));
+  assert.deepEqual(await update("abort", { FACTORY_PROJECTS: PROJECT }), { code: 0, stderr: "" });
+  assert.deepEqual([existsSync(hold), closed.size], [false, 0]);
+  served = projects;
+
+  // An idle queue that waits for a restart still takes requests, until it has seen the hold.
   writePrivate(at.running, JSON.stringify([{ name: "factory:up", pid: process.pid, since: "today" }]));
+  writePrivate(readiness, JSON.stringify({ additions: { open: false, because: "restart_needed", busy: false } }));
+  discovered = false;
+  const waiting = update("drain");
+  const next = await newHold(at.home);
+  await pause(350);
+  assert.equal(discovered, false, "a record from before the hold must not allow enumeration");
+  publish(next, false);
+  assert.deepEqual(await waiting, { code: 0, stderr: "" });
+
+  // A pre-additions launcher has no acknowledgement to send.
   writePrivate(readiness, JSON.stringify({ ready: projects }));
-  assert.deepEqual(await update("drain"), { code: 0, stderr: "" });
-  writePrivate(readiness, JSON.stringify({ additions: { open: false, because: "restart_needed" } }));
   assert.deepEqual(await update("drain"), { code: 0, stderr: "" });
   crash = true;
   assert.match((await update("drain")).stderr, /Cannot identify the running launcher/);
@@ -1100,7 +799,8 @@ test("backup defers a busy addition before requesting a stop", async (t) => {
   assert.doesNotMatch(readFileSync(join(root, "calls"), "utf8"), /compose down|inventory/);
 });
 
-test("only a finished start clears a frozen update", async (t) => {
+// Why: until admission is open again, the update may go on with exactly the projects that it froze.
+test("no start clears a frozen update", async (t) => {
   const { at, root, start, run, put } = recoveryHome(t);
   const hold = holdPath(at.home);
   mkdirSync(dirname(hold), { mode: 0o700 });
@@ -1110,8 +810,11 @@ test("only a finished start clears a frozen update", async (t) => {
   assert.equal(run("up").status, 1);
   assert.equal(readFileSync(hold, "utf8"), update);
   rmSync(join(root, `fail-${PROJECT}`));
-  await start("up");
-  assert.ok(!existsSync(hold));
+  assert.match(
+    (await start("up")).text,
+    /The update is not finished, so no project can be added\. Not running: factory/,
+  );
+  assert.equal(readFileSync(hold, "utf8"), update);
 });
 
 test("a start that ends during a maintenance command keeps its hold and runs", async (t) => {
@@ -1121,7 +824,7 @@ test("a start that ends during a maintenance command keeps its hold and runs", a
   writePrivate(hold, JSON.stringify({ kind: "update", since: new Date().toISOString(), projects: [PROJECT] }));
   using _command = onlyMaintenance(at);
   const { text } = await start("up");
-  assert.match(text, /Project additions stay closed. Another maintenance command is running/);
+  assert.match(text, /The update is not finished/);
   assert.ok(existsSync(hold));
 });
 
@@ -1169,7 +872,7 @@ test("unfinished additions block update, backup and recovery even outside the se
   const { at, start, put, putJson, snapshot, check, local } = await managedHome(t);
   await start("up");
   const file = join(dirname(holdPath(at.home)), `${"a".repeat(64)}.state.json`);
-  mkdirSync(dirname(file), { mode: 0o700 });
+  mkdirSync(dirname(file), { mode: 0o700, recursive: true });
   const request = { projectId: id(2), since: new Date().toISOString(), draftDigest: `sha256:${"f".repeat(64)}` };
   for (const state of ["provisioning", "setting_up", "starting", "invalid"]) {
     const lifecycle = state === "provisioning" ? state : "active";
@@ -1357,6 +1060,13 @@ async function pausedBackup(t: TestContext, change?: (home: Awaited<ReturnType<t
   const id = randomUUID();
   const launcher = { name: "factory:up", pid: process.pid, since: "today", maintenance: id };
   writeFileSync(at.running, JSON.stringify([launcher]));
+  // What a launcher after a resume says while it runs. The file has the last word of the one that stopped.
+  const additions = (state: object) =>
+    writePrivate(
+      join(at.home, "readiness.json"),
+      JSON.stringify({ served: [], ready: [], additions: { open: false, ...state } }),
+    );
+  additions({ because: "restart_needed" });
   using lock = new DatabaseSync(join(at.home, "start.lock"));
   lock.exec("BEGIN EXCLUSIVE");
   const child = spawn(process.execPath, ["deploy/local/maintenance.ts", "backup", "true"], {
@@ -1369,6 +1079,7 @@ async function pausedBackup(t: TestContext, change?: (home: Awaited<ReturnType<t
     stderr += chunk;
   });
   const result = once(child, "close");
+  additions({ because: "maintenance", busy: false, holdSince: await newHold(at.home) });
   const until = Date.now() + 10_000;
   while (!existsSync(path(id)) && Date.now() < until && child.exitCode === null) await pause(25);
   change?.(home);
@@ -1714,7 +1425,7 @@ test("only a project with setup, worker and registered host is admitted", async 
       writeFileSync(process.env.FACTORY_PROXY_SETTINGS, '{"version":1,"runs":[{}]}');
       process.exit(1);
     }
-    ${capture('"runner"', `Runner ready for ${id(4)} on host local-29560`)}`,
+    ${capture('"runner"', `Runner ready for ${id(4)} on host local-${PORT}`)}`,
   );
   const { calls, text } = await start("up");
   assert.match(calls, /migrate\nproject inventory\n(project setup\n){5}/);
@@ -1744,8 +1455,12 @@ test("only a project with setup, worker and registered host is admitted", async 
   assert.match(bootId, /^[a-f0-9-]{36}$/);
   assert.equal(statSync(join(at.home, "readiness.json")).mode & 0o777, 0o600);
   const served = [PROJECT, id(3), id(4), id(6)];
-  assert.deepEqual(initial, { bootId, served, ready: [] });
-  assert.deepEqual(read("admission"), { bootId, served, ready: [id(4)] });
+  const names = { [PROJECT]: "factory", [id(3)]: "repo3", [id(4)]: "repo4", [id(6)]: "repo6" };
+  const additions = { open: false, because: "maintenance" };
+  assert.deepEqual(initial, { bootId, served, ready: [], names, additions });
+  // Whether the queue is open by then depends on when the stand-in looks. Other tests wait for that.
+  const { additions: _, ...admission } = read("admission");
+  assert.deepEqual(admission, { bootId, served, ready: [id(4)], names });
   assert.deepEqual(read("stop"), initial);
   projectFile(4);
   put("mounted", "");
@@ -1817,17 +1532,17 @@ test("the installed board gets the settings, prints codes and takes precedence o
   );
   await installBoard(at.home);
   const { text } = await start("up");
-  assert.match(text, /Board ready: http:\/\/factory.localhost:29563/);
-  assert.match(run("board").stdout, /Stand-in code for port 29563/);
+  assert.match(text, new RegExp(`Board ready: http://factory.localhost:${PORT + 3}`));
+  assert.match(run("board").stdout, new RegExp(`Stand-in code for port ${PORT + 3}`));
   writeFileSync(join(at.home, "clients/web/1.0.0/main.js"), 'console.log("unexpected board")');
   assert.match(run("board").stderr, /cannot check the installed board/);
   Object.assign(env, { FACTORY_BOARD_APP: app });
-  assert.match(run("board").stdout, /Stand-in code for port 29563/);
+  assert.match(run("board").stdout, new RegExp(`Stand-in code for port ${PORT + 3}`));
 });
 
 test("a single project keeps its runner settings and messages with a fresh boot on resume", async (t) => {
   const { start, put, read } = recoveryHome(t);
-  put("apps/runner/src/main.ts", capture('"runner"', `Runner ready for ${PROJECT} on host local-29560`));
+  put("apps/runner/src/main.ts", capture('"runner"', `Runner ready for ${PROJECT} on host local-${PORT}`));
   const { text } = await start("up");
   assert.doesNotMatch(text, /inherits|factory: 1111|Starting project inventory/);
   const order = (out: string) =>
@@ -1841,8 +1556,7 @@ test("a single project keeps its runner settings and messages with a fresh boot 
     order(text),
     `Starting local stack\nStarting database migration\nStarting project setup\n${services}\nStarting worker\nStarting runner\nStopping runner\nStopping worker\n${shutdown}`,
   );
-  const message =
-    "The factory runs. API: http://127.0.0.1:29560. Stop it with Ctrl-C.\nBoard: http://factory.localhost:29563. A new browser needs a code. Get one with: pnpm factory:board\n";
+  const message = `The factory runs. API: http://127.0.0.1:${PORT}. Stop it with Ctrl-C.\nBoard: http://factory.localhost:${PORT + 3}. A new browser needs a code. Get one with: pnpm factory:board\n`;
   const waiting = `New tickets for ${PROJECT} are closed until the API confirms program checks. `;
   assert.ok(text.includes(message.replace("API:", `${waiting}API:`)), text);
   assert.equal(read("runner").FACTORY_ALLOWED_HOSTS, "legacy.example.org");
@@ -1852,7 +1566,7 @@ test("a single project keeps its runner settings and messages with a fresh boot 
   put(
     "apps/runner/src/main.ts",
     `
-    console.log("Runner ready for ${PROJECT} on host local-29560");
+    console.log("Runner ready for ${PROJECT} on host local-${PORT}");
     console.log("API confirmed program checks for ${PROJECT}: 1 passed.");
     setInterval(() => {}, 1000);`,
   );
@@ -1887,7 +1601,7 @@ test("two named projects serve open work together and resume without inheriting 
     import { readFileSync, writeFileSync } from "node:fs";
     const id = process.env.FACTORY_PROJECTS;
     writeFileSync("runner-" + id, JSON.stringify(process.env));
-    console.log("Runner ready for " + id + " on host local-29560");
+    console.log("Runner ready for " + id + " on host local-${PORT}");
     if (id === "${id(2)}") {
       const check = setInterval(() => {
         const { ready } = JSON.parse(readFileSync(${JSON.stringify(join(at.home, "readiness.json"))}, "utf8"));
@@ -1925,25 +1639,51 @@ test("two named projects serve open work together and resume without inheriting 
 
 // Why: one gate covers the installation. A project left out must keep it closed, or the owner would never learn of it.
 test("an update closes the served projects before the API and reopens them only when all can serve", async (t) => {
-  const { start, put, projectFile } = recoveryHome(t);
+  const { at, start, put, putJson, projectFile } = recoveryHome(t);
   projectFile(2);
   const projects = `${PROJECT},${id(2)}`;
+  const hold = holdPath(at.home);
   const gate = (name: string) =>
     `import { appendFileSync } from "node:fs"; appendFileSync("calls", "${name} " + process.env.FACTORY_PROJECTS + "\\n");`;
   put("deploy/local/close.ts", gate("close"));
-  put("deploy/local/update.ts", gate("reopen"));
+  put("deploy/local/update.ts", `${gate("reopen")} import { rmSync } from "node:fs"; rmSync(${JSON.stringify(hold)});`);
   put(
     "apps/runner/src/main.ts",
-    `console.log("Runner ready for " + process.env.FACTORY_PROJECTS + " on host local-29560"); setInterval(() => {}, 1000);`,
+    `console.log("Runner ready for " + process.env.FACTORY_PROJECTS + " on host local-${PORT}"); setInterval(() => {}, 1000);`,
   );
   const complete = await start("up", undefined, "--after-update");
   assert.match(complete.calls, new RegExp(`close ${projects}\ndata [^]*reopen ${projects}\n`));
   assert.doesNotMatch(complete.text, /New starts remain closed/);
   put(`fail-${id(2)}`, "");
+  assert.ok(!existsSync(hold));
   const partial = await start("up", undefined, "--after-update");
   assert.match(partial.calls, new RegExp(`close ${PROJECT}\ndata `));
   assert.doesNotMatch(partial.calls, /reopen/);
   assert.match(partial.text, /The factory runs.*New starts remain closed/s);
+  // The owner reads which project it is and how to go on without it. The test of the drain runs that command.
+  assert.ok(partial.text.includes(`Not running: repo2 (${id(2)}).`), partial.text);
+  assert.ok(partial.text.includes(`run: FACTORY_PROJECTS=${PROJECT} node deploy/local/update.ts abort`), partial.text);
+  // No drain came before this start. It closed admission, so additions stay closed with it.
+  const update = readFileSync(hold, "utf8");
+  assert.deepEqual(JSON.parse(update).projects, projects.split(","));
+
+  // The project's file is gone. Those that are left must not end the update without the owner.
+  rmSync(join(at.home, "projects/repo2.yaml"));
+  const stored = (lifecycle: string) =>
+    putJson("inventory", {
+      projects: [
+        { projectId: PROJECT, lifecycle: "active" },
+        { projectId: id(2), lifecycle },
+      ],
+    });
+  stored("active");
+  const lost = await start("up", undefined, "--after-update");
+  assert.doesNotMatch(lost.calls, /reopen/);
+  assert.ok(lost.text.includes(`Projects of the update without a project file: ${id(2)}.`), lost.text);
+  assert.match(lost.text, /New starts remain closed/);
+  assert.equal(readFileSync(hold, "utf8"), update);
+  stored("archived");
+  assert.match((await start("up", undefined, "--after-update")).calls, /reopen/);
 });
 
 test("a failed setup of every project preserves the previous installation", async (t) => {
@@ -2051,7 +1791,7 @@ test("a worker or runner crash stops its partner and withdraws only their projec
       if (id === "${PROJECT}" && "${role}" === "worker" && existsSync("crash")) process.exit(1);
       if (id !== "${PROJECT}" && "${role}" === "runner" && existsSync("last")) process.exit(2);
     }, 20);
-    console.log("${role === "worker" ? "Worker" : "Runner"} ready for " + id + " on host local-29560");`;
+    console.log("${role === "worker" ? "Worker" : "Runner"} ready for " + id + " on host local-${PORT}");`;
   for (const role of ["worker", "runner"]) put(`apps/${role}/src/main.ts`, program(role));
   const { text } = await start("up", () => "crash");
   assert.deepEqual(read("admission").ready, [PROJECT, id(2)]);

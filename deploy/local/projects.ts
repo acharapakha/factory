@@ -1,7 +1,7 @@
 import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { validateProjectName } from "../../packages/contracts/src/index.ts";
-import { githubRepository, parseProjectFileWithLaunch } from "../../packages/features/projects/src/api/index.ts";
+import { claimsOf, parseProjectFileWithLaunch } from "../../packages/features/projects/src/api/index.ts";
 import { isAllowedHost } from "../../packages/features/projects/src/switches.ts";
 
 const MAX_FILE = 64 * 1024;
@@ -128,24 +128,11 @@ export function readProjects(
       seen.set(key, file);
     };
     unique(ids, project.projectId, "projectId");
-    for (const entry of project.configuration.repos) {
-      const remote = githubRepository(entry);
-      if (!remote) throw new Error(`${file}: configuration.repos must name GitHub repositories.`);
-      const {
-        hostname,
-        repo: { owner, name },
-      } = remote;
-      unique(repositories, `${hostname}/${owner}/${name}`.toLowerCase(), "repository");
-    }
-    // Setup uses the first work-source binding. Its organization ID also survives a change of Linear address.
-    const tracker = project.configuration.connectors.find(({ port }) => port === "work-source");
-    if (tracker) {
-      const organization = /^linear:agent:([A-Za-z0-9_-]{1,64}):[A-Za-z0-9_-]{1,64}$/.exec(
-        tracker.connectorInstanceId,
-      )?.[1];
-      if (!organization) throw new Error(`${file}: configuration.connectors must name a Linear organization.`);
-      for (const team of project.allowedTeamIds) unique(teams, JSON.stringify([organization, team]), "team");
-    }
+    const claims = claimsOf(project);
+    if (!claims.repositories) throw new Error(`${file}: configuration.repos must name GitHub repositories.`);
+    for (const name of claims.repositories) unique(repositories, name, "repository");
+    if (!claims.teams) throw new Error(`${file}: configuration.connectors must name a Linear organization.`);
+    for (const team of claims.teams) unique(teams, team, "team");
     for (const [id, { provider, model, effort, modelClass }] of Object.entries(project.profiles)) {
       const definition = JSON.stringify([provider, model, effort, modelClass]);
       const earlier = profiles.get(id);
@@ -165,7 +152,8 @@ export function readProjects(
     const checkFile = () => {
       if (text !== readProjectFile(source, single)) throw new Error(`${file} changed during startup. Start again.`);
     };
-    return { file, label, project, ...launch, allowedHosts, checkFile };
+    const found = { file, label, project, claims: { repositories: claims.repositories, teams: claims.teams } };
+    return { ...found, ...launch, allowedHosts, checkFile };
   });
   return { projects, notices };
 }

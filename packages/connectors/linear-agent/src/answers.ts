@@ -248,6 +248,12 @@ export const decodeFacts = entities("Issue", {
   relations: ISSUE.relations,
 });
 export const decodeIssues = entities("Issue", ISSUE);
+export const STATUS_FIELDS = { ...SCOPE_FIELDS, archivedAt: true, stateHistory: true };
+export const decodeStatus = entities("Issue", {
+  ...SCOPE,
+  archivedAt: ISSUE.archivedAt,
+  stateHistory: ISSUE.stateHistory,
+});
 export const decodeIssuePage = page(ISSUE);
 export const decodeComments = entities("Issue", { ...SCOPE, comments: COMMENTS });
 export const decodeCommentTimes = page(COMMENT_TIMES);
@@ -255,10 +261,8 @@ export const decodeQueuePage = page(QUEUE_TICKET);
 export const decodeCountPage = page(SCOPE);
 export const decodeTeams = entities("Team", { id: text, url: text, private: flag });
 export const decodeTeamStates = entities("Team", { id: text, url: text, issueStates: whole(STATE) });
-const FOUND_TEAM = { id: ticketId, key: text, name: text, url: text };
-export const decodeFoundTeams = entities("Team", FOUND_TEAM);
 export function decodeTeamSearch(value: unknown) {
-  const team = object(FOUND_TEAM);
+  const team = object({ id: ticketId, key: text, name: text, url: text });
   // Linear puts the total beside the page here, unlike in its other lists.
   const found = object({ totalCount: optional(count), page: PAGE, teams: array(team) })(value, "result");
   const page = { ...found.page, totalCount: found.totalCount ?? found.page.totalCount };

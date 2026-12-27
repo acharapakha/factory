@@ -37,6 +37,8 @@ export interface Program {
   readonly undo?: readonly [file: string, ...args: string[]];
   /** How long it may take to be ready, or done. Default: a minute. */
   readonly withinMs?: number;
+  /** Grace period for a lasting program that must finish an external write. */
+  readonly stopWithinMs?: number;
 }
 
 export interface StartupProgress {
@@ -119,6 +121,11 @@ type Stopped = Error | "stop";
 
 const done = "ended with exit code 0";
 const SITS_OUT = 75;
+/**
+ * Holds a program back until its PID is on record. If this process dies before that, the pipe closes and the shell
+ * ends without starting anything. Then the program replaces the shell, so the PID stays.
+ */
+const HELD = ["/bin/sh", "-c", 'read -r go && exec "$@" </dev/null', "held"] as const;
 /** For the last lines of a program that has ended. */
 const DRAIN_MS = 2_000;
 
@@ -146,7 +153,7 @@ function timer(ms: number): { readonly done: Promise<"late">; clear(): void } {
  */
 export async function supervise(options: Supervision): Promise<void> {
   const { programs, signal, report, againAfterMs = [5_000, 30_000, 120_000] } = options;
-  const { stopWithinMs = 20_000, undoWithinMs = 120_000 } = options;
+  const { undoWithinMs = 120_000 } = options;
   // A program leaves active when teardown takes charge of it, but stays in the PID record until it exits.
   const active = new Set<Running>();
   const inventory = new Map<ChildProcess, { name: string; pid: number }>();
@@ -168,11 +175,17 @@ export async function supervise(options: Supervision): Promise<void> {
   if (signal.aborted) stop();
   signal.addEventListener("abort", stop, { once: true });
 
-  const start = (program: Program): Running & { readonly ready: Promise<Pick<Ready, "line">> } => {
-    const [file, ...args] = program.command;
+  const start = (program: Program): Running & { readonly ready: Promise<Pick<Ready, "line">>; letGo(): void } => {
     const { cwd, env } = program;
     // A group of its own: Ctrl-C in the terminal reaches only this process, which then stops the others in order.
-    const child = spawn(file, args, { cwd, env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(HELD[0], [...HELD.slice(1), ...program.command], {
+      cwd,
+      env,
+      detached: true,
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    // It can end before it is let go.
+    child.stdin.on("error", () => {});
     if (child.pid !== undefined) inventory.set(child, { name: program.name, pid: child.pid });
     const ready = Promise.withResolvers<Pick<Ready, "line">>();
     let message = "";
@@ -209,6 +222,8 @@ export async function supervise(options: Supervision): Promise<void> {
         if (code === 0) return done;
         // The reason is usually the last thing a program says, and may be far up among the others' lines by now.
         const reason = message || other;
+        // What the shell answers if there is no such program, or none that it may run.
+        if (code === 127 || code === 126) return `could not start: ${reason}`;
         return `${code === null ? `was stopped by ${by}` : `ended with exit code ${code}`}${reason && `: ${reason}`}`;
       },
       (error: Error) => {
@@ -216,7 +231,7 @@ export async function supervise(options: Supervision): Promise<void> {
         return `could not start: ${error.message}`;
       },
     );
-    return { program, child, ended, ready: ready.promise };
+    return { program, child, ended, ready: ready.promise, letGo: () => child.stdin.end("go\n") };
   };
 
   const end = async ({ program, child, ended }: Running): Promise<void> => {
@@ -225,9 +240,10 @@ export async function supervise(options: Supervision): Promise<void> {
       return;
     }
     send(child, "SIGTERM");
-    const limit = timer(stopWithinMs);
+    const grace = options.stopWithinMs ?? program.stopWithinMs ?? 20_000;
+    const limit = timer(grace);
     if ((await Promise.race([ended, limit.done])) === "late") {
-      report(`${program.name} did not stop in ${stopWithinMs / 1000} s and is killed`);
+      report(`${program.name} did not stop in ${grace / 1000} s and is killed`);
       send(child, "SIGKILL");
       await ended;
     }
@@ -303,6 +319,7 @@ export async function supervise(options: Supervision): Promise<void> {
       if (!lines) stop();
       throw error;
     }
+    started.letGo();
     const limit = timer(withinMs);
     const first = await Promise.race([over.promise, outcome, limit.done]);
     limit.clear();
@@ -345,7 +362,10 @@ export async function supervise(options: Supervision): Promise<void> {
     const limit = timer(withinMs);
     const stopped = over.promise.then(() => "stop" as const);
     const told = record().then(
-      () => started.ready,
+      () => {
+        started.letGo();
+        return started.ready;
+      },
       (error: unknown) => `could not be recorded: ${error instanceof Error ? error.message : String(error)}`,
     );
     const first = await Promise.race([started.ended, told, limit.done, stopped]);
@@ -499,7 +519,8 @@ export async function supervise(options: Supervision): Promise<void> {
     for (const { name, cwd, env, undo: command } of undo.toReversed()) {
       if (command === undefined) continue;
       report(`Undoing ${name}`);
-      const { child, ended } = start({ name, cwd, env, command });
+      const { child, ended, letGo } = start({ name, cwd, env, command });
+      letGo();
       const limit = timer(undoWithinMs);
       let result = await Promise.race([ended, limit.done]);
       limit.clear();

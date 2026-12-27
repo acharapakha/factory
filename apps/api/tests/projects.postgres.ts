@@ -348,7 +348,15 @@ test("project commands distinguish idle, open work and an incomplete check", asy
   };
   assert.match(read("idle", 0, "Client"), /idle.*closes nothing.*admission/);
   const { rows } = await operator.query("select version from public.projects where id=$1", [projectId]);
-  const stored = { projectId, lifecycle: "active", version: rows[0]?.version, openWork: false, openKinds: [] };
+  const claims = { repositories: ["github.com/octo/widget"], teams: [] };
+  const stored = {
+    projectId,
+    lifecycle: "active",
+    version: rows[0]?.version,
+    openWork: false,
+    openKinds: [],
+    claims,
+  };
   assert.deepEqual(JSON.parse(read("inventory", 0)), { projects: [stored], idle: true, openKinds: [] });
 
   await within(
@@ -555,7 +563,7 @@ test("a failed step is named, keeps the project closed and can be repeated", asy
     const inventory = await start(["inventory"]).ended;
     assert.ok(inventory.ok, inventory.output);
     assert.partialDeepStrictEqual(JSON.parse(inventory.output).projects, [
-      { projectId, lifecycle: "provisioning_failed", step },
+      { projectId, lifecycle: "provisioning_failed", step, unused: true },
     ]);
     const { db, scope } = await open("worker", projectId);
     assert.equal(scope.ok, false);
@@ -577,6 +585,40 @@ test("a failed step is named, keeps the project closed and can be repeated", asy
     assert.equal(scope.ok, opens);
     await db.close();
   }
+});
+
+// Another project may take the repository of one that never came to life, but not of one that has worked.
+test("an interrupted setup can be given up, and one that was active before still counts", async () => {
+  const { projectId, write, run, refused } = project("given-up");
+  const command = async (...args: string[]) => {
+    const { ok, output } = await start(args).ended;
+    assert.ok(ok, output);
+    return output;
+  };
+  const inventory = async () => {
+    const { projects }: { projects: { projectId: string; version: number }[] } = JSON.parse(await command("inventory"));
+    const found = projects.find((each) => each.projectId === projectId);
+    assert.ok(found);
+    const { version: _, ...row } = found;
+    return row;
+  };
+  await refused({ fail: "copy" });
+  await operator.query("update public.projects set lifecycle=1 where id=$1", [projectId]);
+  await within(projectId, "update public.project_setups set failed_step=null");
+  const claims = { repositories: ["github.com/octo/widget"], teams: [] };
+  const row = { projectId, openWork: false, openKinds: [], claims };
+  assert.deepEqual(await inventory(), { ...row, lifecycle: "provisioning" });
+  for (let again = 0; again < 2; again++) {
+    await command("abandon", projectId);
+    assert.deepEqual(await inventory(), { ...row, lifecycle: "provisioning_failed", step: "access", unused: true });
+  }
+  // The owner can still finish it.
+  await run();
+  await command("abandon", projectId);
+  assert.deepEqual(await inventory(), { ...row, lifecycle: "active" });
+  write("project.parallelism.max_sessions: 2");
+  await refused({ fail: "copy" });
+  assert.deepEqual(await inventory(), { ...row, lifecycle: "provisioning_failed", step: "repository_copy" });
 });
 
 // A crash leaves the rows without the rest, and an impatient operator starts the command twice.
@@ -1742,6 +1784,7 @@ test("setup pins every profile, shares components and keeps the pools across cha
   );
   const before = await rows(projectId);
   assert.doesNotMatch(await run({ env }), /machine has changed/);
+  assert.equal((await find(file)).found.ok, true, "a new project can still be drafted from it");
   assert.match(await run({ env: { FACTORY_CODEX_PROGRAM: join(root, "missing") } }), /Codex.*1\.2\.3/);
   configure(extras);
   assert.match(await refused({ env }), /ticket is still open/);
@@ -2285,7 +2328,9 @@ test("suspended and archived projects cannot supply drafts", async () => {
 test("a list of skipped paths must fit in the stored answer even after JSON escaping", async () => {
   const { file, run } = project("long-path");
   await run();
-  appendFileSync(file, `criticalPaths: ['${"\\".repeat(33000)}']\n`);
+  // Each path is valid, and the file is small enough. Only the escaped answer is too long.
+  const paths = Array.from({ length: 40 }, (_, index) => `'${index}${"\\".repeat(1000)}'`);
+  appendFileSync(file, `criticalPaths: [${paths.join(", ")}]\n`);
   const refused = await find(file);
   assert.deepEqual(refused.found, { ok: false, code: "project_files_invalid" });
   assert.ok(!existsSync(refused.draft));

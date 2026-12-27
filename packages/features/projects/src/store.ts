@@ -11,6 +11,7 @@ import {
   validateSettingsPatchForUser,
 } from "@acharapakha/factory-contracts";
 import { digest, type JsonValue } from "@acharapakha/factory-contracts/digest";
+import type { ProjectId } from "@acharapakha/factory-contracts/kernel";
 import {
   applyLayerPatch,
   diff,
@@ -454,6 +455,24 @@ export async function setUpProject(input: SetupInput, host: SetupHost): Promise<
   return host.directory.exclusively((held) => runSteps(input, host, held));
 }
 
+/**
+ * Marks an interrupted setup as failed once nobody will finish it. A project left in provisioning would hold up every
+ * update and recovery. One in any other state stays as it is.
+ */
+export async function abandonSetup(
+  { projectId, owner, instanceId }: { projectId: ProjectId; owner: ActorRef; instanceId: string },
+  directory: SetupHost["directory"],
+) {
+  await directory.exclusively(async (held) => {
+    await held();
+    const identities = { projectId, owner, services: Object.values(serviceIdentities(instanceId)) };
+    // Nobody knows how far it came. The last step is the one that it surely didn't finish.
+    await directory.move(identities, (position) =>
+      position.tag === "provisioning" ? advance({ type: "self_check_failed", step: "access" })(position) : position,
+    );
+  });
+}
+
 /** The project when it has an open ticket. A project that isn't open yet has none. */
 async function openWork({ project, owner }: SetupInput, { repositories }: SetupHost) {
   const scope = await repositories.resolveScope(owner, project.projectId);
@@ -465,7 +484,12 @@ export function fileIdentity(project: Parsed) {
   const setup: ProjectSetup = { provider, profileId, workType, allowedTeamIds, configuration };
   const fileDigest = (settings: Parsed["settings"]) =>
     digest(json({ setup, settings, ...(!project.legacy && { profiles: project.profiles }) }));
-  return { setup, fileDigest };
+  // Earlier setups with extra profiles wrote the generated defaults as if the owner had chosen them.
+  const earlier =
+    project.legacy || project.explicit
+      ? undefined
+      : fileDigest({ ...project.settings, "project.bindings.{role}": project.bindings });
+  return { setup, fileDigest, earlier };
 }
 
 async function runSteps(
@@ -475,19 +499,15 @@ async function runSteps(
 ): Promise<readonly ReleaseChange[] | undefined> {
   const { project, owner } = input;
   const { configuration, projectId } = project;
-  const { setup, fileDigest } = fileIdentity(project);
+  const { setup, fileDigest, earlier } = fileIdentity(project);
   const identities = { projectId, owner, services: Object.values(serviceIdentities(input.instanceId)) };
   const { directory } = host;
   // The owner must always reach an open ticket. So what is new here is only judged once none is open.
   const busy = await openWork(input, host);
   const profile = busy ? undefined : check(input);
   let file = fileDigest(project.settings);
-  // Earlier setups with extra profiles wrote the generated defaults as if the owner had chosen them.
-  // Leave their open tickets alone. The next idle setup can record that the file made no choice.
-  if (busy && !project.legacy && !project.explicit) {
-    const earlier = fileDigest({ ...project.settings, "project.bindings.{role}": project.bindings });
-    if ((await readProjectSetup(busy))?.digest === earlier) file = earlier;
-  }
+  // Leave open tickets of an earlier setup alone. The next idle setup can record that the file made no choice.
+  if (busy && earlier && (await readProjectSetup(busy))?.digest === earlier) file = earlier;
   const loosened = profile && (await loosenedSetting(input, host));
   const claimed = await directory.claim({
     ...identities,
