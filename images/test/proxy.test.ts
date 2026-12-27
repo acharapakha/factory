@@ -131,13 +131,18 @@ before(async () => {
   for (const path of [dataRoot, settings]) mkdirSync(path, { mode: path === settings ? 0o755 : 0o700 });
   // As in the proxy's charter.
   proxyId = docker(
-    ...["run", "--detach", "--label", `factory.proxy-live=${instanceId}`, "--user", "10001:10001", "--read-only"],
+    ...["run", "--detach", "--label", `factory.proxy-live=${instanceId}`, "--user", "10002:10002", "--read-only"],
     ...["--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--sysctl", "net.ipv4.ip_forward=0"],
     ...["--memory", "256m", "--pids-limit", "64"],
     ...["--mount", `type=bind,src=${join(root, "apps/proxy")},dst=/app,readonly`],
     ...["--mount", `type=bind,src=${settings},dst=/settings,readonly`],
     ...["--env", "FACTORY_PROXY_SETTINGS=/settings", nodeImage, "node", "/app/src/main.ts"],
   );
+  // Before that, a run's network would count as the default one.
+  for (let i = 0; !docker("logs", proxyId).includes('"ready":true'); i++) {
+    assert.ok(i < 100, "The proxy is not ready");
+    await pause(100);
+  }
   runtime = value(
     dockerRuntime({
       socketPath,
@@ -212,6 +217,27 @@ test("no other host, no direct connection and no outside name", async () => {
       console.log(await resolve4(name).then(String, (error) => error.code)); })()`;
   const answers = await one.inside("node", "-e", resolve, proxyName, registry, "example.com");
   assert.deepEqual(answers.out.trim().split("\n"), [at, "ESERVFAIL", "ESERVFAIL"]);
+});
+
+// Why: every container without a network of its own is on the default one, and could take the places of new runs.
+test("a caller on the default network gets no answer while a run still gets through", async () => {
+  const address = docker("inspect", "--format", "{{.NetworkSettings.Networks.bridge.IPAddress}}", proxyId);
+  assert.match(address, /^\d+\.\d+\.\d+\.\d+$/);
+  const call = `const socket = require("net").connect(8080, process.argv[1], () => {
+      console.log("connected"); socket.write("CONNECT ${registry}:443 HTTP/1.1\\r\\n\\r\\n"); });
+    let got = 0; socket.on("data", (part) => { got += part.length; }).on("error", () => {});
+    socket.on("close", () => { console.log("closed", got); process.exit(); });
+    socket.setTimeout(3000, () => { console.log("open", got); process.exit(); });`;
+  assert.equal(docker("run", "--rm", nodeImage, "node", "-e", call, address), "connected\nclosed 0");
+  assert.equal(await asked(one, one.proxyAddress, one.token, registry), "open true");
+});
+
+test("the proxy runs as a user of its own without capabilities", () => {
+  const status = docker("exec", proxyId, "cat", "/proc/1/status");
+  assert.match(status, /^Uid:(\s+10002){4}$/m);
+  assert.match(status, /^Gid:(\s+10002){4}$/m);
+  for (const set of ["CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb"])
+    assert.match(status, new RegExp(`^${set}:\\s+0+$`, "m"));
 });
 
 // Why: the networks and tokens are all that separates two runs at the one proxy they share.

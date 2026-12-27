@@ -53,23 +53,49 @@ function labels(uSources: string[]): Labels {
   return { untrusted: true, sensitive: false, uSources, sSources: [] };
 }
 
+/** The identity and incoming edges verified by selectReadyTicket, before fetching the text. */
+export interface ReadyTicket
+  extends Pick<Ticket, "projectId" | "connectorInstanceId" | "id" | "identifier" | "teamId"> {
+  readonly sourceRevision: string;
+  readonly blockerIds: readonly string[];
+}
+
 export async function readTicket(
   reader: Pick<WorkSource, "getIssue">,
   scope: Scope,
   identifier: string,
   workType?: string,
+  selected?: ReadyTicket,
 ) {
   if (!validateId(identifier)) return err("invalid_identifier");
   const { projectId, connectorInstanceId, allowedTeamIds } = scope;
   if (!validateProjectId(projectId)) return err("invalid_project");
   if (!validateId(connectorInstanceId)) return err("invalid_source");
   if (!allowedTeamIds.length || !allowedTeamIds.every(validateId)) return err("outside_project");
+  if (
+    selected &&
+    (selected.projectId !== projectId ||
+      selected.connectorInstanceId !== connectorInstanceId ||
+      selected.identifier !== identifier)
+  )
+    return err("ticket_changed");
   const result = await reader.getIssue({ kind: "identifier", identifier });
   if (!result.ok) return err(result.error.kind);
   const issue = result.value;
   if (issue.identifier !== identifier) return err("identifier_mismatch");
   const { id, teamId, state } = issue;
   if (!allowedTeamIds.includes(teamId) || state.teamId !== teamId) return err("outside_project");
+  if (selected) {
+    if (
+      selected.id !== id ||
+      selected.teamId !== teamId ||
+      selected.sourceRevision !== issue.sourceRevision ||
+      state.category !== "unstarted" ||
+      issue.archived
+    )
+      return err("ticket_changed");
+    if (!sameBlockers(issue, new Set(selected.blockerIds))) return err("blocker_unknown");
+  }
   if (!validateId(state.id)) return err("invalid_source");
   if (issue.archived || !["triage", "backlog", "unstarted", "started"].includes(state.category))
     return err("closed_ticket");
@@ -288,7 +314,7 @@ export interface ReadyTicketQuery {
 }
 
 /** Require the same incoming dependency IDs in the final answer as in the queue. */
-function sameBlockers(issue: IssueFacts, expected: ReadonlySet<string>): boolean {
+function sameBlockers(issue: Pick<IssueFacts, "id" | "relations">, expected: ReadonlySet<string>): boolean {
   const found = new Set<string>();
   for (const { direction, type, issueId, relatedIssueId } of issue.relations) {
     if (type === "unknown" || !validateId(issueId) || !validateId(relatedIssueId)) return false;
@@ -351,6 +377,7 @@ export async function selectReadyTicket({ reader, project, workType, local }: Re
       identifier: key,
       teamId: issue.teamId,
       sourceRevision: issue.sourceRevision,
+      blockerIds: [...refs.keys()],
     };
     const start = buildWorkItemStart(project, workType, ticket);
     if (!start.ok) return start;

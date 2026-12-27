@@ -92,7 +92,8 @@ export function applyChange(
   )
     invalid("Invalid project change request");
   return disposeWithin(tx, ctx, request, async (_, key) => {
-    if (row.tag !== "active") throw new ProvisionError("not_available");
+    if (row.tag !== "active" && !(row.tag === "suspended" && request.operationName === "archive"))
+      throw new ProvisionError("not_available");
     if (request.operationName === "archive") {
       const pending = await tx.query(blockers);
       if (pending.length)

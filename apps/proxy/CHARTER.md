@@ -54,13 +54,17 @@ Not supported, and refused: plain HTTP, other ports, addresses in place of names
 The proxy runs as a container, because a run's network has no way to the host. It needs no image of its own. Create the settings folder first and mount the folder, not the file:
 
 ```sh
-docker run --detach --user 10001:10001 --read-only --cap-drop ALL --security-opt no-new-privileges \
+docker run --detach --user 10002:10002 --read-only --cap-drop ALL --security-opt no-new-privileges \
   --sysctl net.ipv4.ip_forward=0 --memory 256m --pids-limit 64 \
   --mount type=bind,src="$PWD/apps/proxy",dst=/app,readonly \
   --mount type=bind,src=/path/to/settings,dst=/settings,readonly \
   --env FACTORY_PROXY_SETTINGS=/settings \
   node:26-trixie-slim node /app/src/main.ts
 ```
+
+The user is one that no sandbox has. At its start the container has only the runtime's default network. The proxy closes every connection that arrives there without an answer, so other containers can't take the places of runs.
+
+Wait for the line with `"ready":true` before you attach a run's network. The proxy would take an earlier one for the default network and close its connections. For the same reason replace the container instead of restarting it.
 
 Then attach it to each run's network, read its address there and write the settings. `images/test/proxy.test.ts` does all of this with the container runtime and checks it from inside sandbox containers.
 

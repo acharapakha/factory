@@ -20,6 +20,8 @@ import { retained, unsent } from "./work.ts";
 /** The ticket as it was read at the start. Its text is untrusted, and its labels must go wherever the text goes. */
 export interface IntakeTicket {
   readonly identifier: string;
+  /** Only a start made automatically records the admission policy that allowed it. */
+  readonly automaticRevision?: number;
   readonly objective: { readonly text: string; readonly labels: Labels };
   /** Under the objective's labels. Absent for a start from before titles were kept. */
   readonly title?: string;
@@ -40,6 +42,11 @@ export interface Intake {
 function isTicket(v: unknown): v is IntakeTicket {
   if (!v || typeof v !== "object" || !("identifier" in v) || !("objective" in v)) return false;
   const { identifier, objective } = v;
+  if (
+    "automaticRevision" in v &&
+    (typeof v.automaticRevision !== "number" || !Number.isSafeInteger(v.automaticRevision) || v.automaticRevision < 1)
+  )
+    return false;
   if ("tracker" in v) {
     const { tracker } = v;
     if (
@@ -159,6 +166,29 @@ export const openTries = declare<[], LatestTry>(
    and not (p.status is null and i.record->>'disposition'='dismissed') order by i.received_at,i.intake_id`,
   decodeTry,
 );
+// A start occupies the agent before its first traversal. The intake itself holds that place,
+// so a dismissal or proved non-delivery frees it without a separate cleanup step.
+export const agentBusy = declare<[readonly string[]], boolean>(
+  "callback",
+  `select from public.stage_turns where active and kind='agent'
+   union all select from unnest($1::varchar[]) as pending(id)
+   where not exists(select from public.stage_turns where active and kind='delivery' and item_id=pending.id)
+   limit 1`,
+  () => true,
+);
+
+// A closed dependency with no local history needs only the tracker's proof. For a local
+// predecessor, require confirmation for the latest try, never a previous one.
+export const unconfirmedBlocker = declare<[string, readonly string[]], boolean>(
+  "callback",
+  `select from (select distinct on (source_object_id) intake_id from public.intakes
+     where connector_id=$1 and source_object_id=any($2) and try_number is not null
+     order by source_object_id,try_number desc) latest
+   where not exists(select from public.tracker_updates u
+     where u.intake_id=latest.intake_id and u.desired='completed' and u.state='confirmed') limit 1`,
+  () => true,
+);
+
 export const triesOfItems = declare<[readonly string[]], LatestTry>(
   "callback",
   `${latest} i.item_id=any($1)`,

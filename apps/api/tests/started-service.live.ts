@@ -25,6 +25,15 @@ const file = (path: string) => fileURLToPath(new URL(path, import.meta.url));
 const run = promisify(execFile);
 const runnerKey = "synthetic-runner-key".padEnd(43, "-");
 
+async function freePort(): Promise<string> {
+  const listener = createServer().listen(0, "127.0.0.1");
+  await once(listener, "listening");
+  const address = listener.address();
+  assert.ok(address && typeof address !== "string");
+  await new Promise<void>((resolve) => listener.close(() => resolve()));
+  return String(address.port);
+}
+
 type Project = Awaited<ReturnType<typeof openProject>>;
 
 async function setup(
@@ -44,7 +53,7 @@ async function setup(
   writeFileSync(join(home, "account"), "claude: owner@example.invalid\ncodex: other@example.invalid\n", {
     mode: 0o600,
   });
-  const env = {
+  const env: NodeJS.ProcessEnv = {
     ...process.env,
     FACTORY_API_PORT: "0",
     FACTORY_INSTANCE_ID: "local-1",
@@ -77,11 +86,21 @@ async function setup(
     for (const { asOwner, projectId } of [project, ...others])
       await asOwner("insert into public.project_grants values (decode($1,'hex'),$2,2,1,1)", [gateway, projectId]);
   }
-  const launch = async () => {
-    const service = spawn(process.execPath, [file("../src/main.ts")], { env, stdio: ["ignore", "pipe", "inherit"] });
+  const launch = async (tries = 3) => {
+    const service = spawn(process.execPath, [file("../src/main.ts")], { env, stdio: ["ignore", "pipe", "pipe"] });
+    let stderr = "";
+    service.stderr.on("data", (chunk) => {
+      stderr += chunk;
+      process.stderr.write(chunk);
+    });
     const closed = once(service, "close");
     t.after(() => service.kill("SIGKILL"));
     const [line]: unknown[] = await Promise.race([once(createInterface({ input: service.stdout }), "line"), closed]);
+    // The API names only its own port, so the runner's is picked before. Another program can be faster at that one.
+    if (tries > 1 && stderr === `API stopped. Port ${env.FACTORY_RUNNER_PORT} is already in use.\n`) {
+      env.FACTORY_RUNNER_PORT = await freePort();
+      return launch(tries - 1);
+    }
     const address = /^Listening on (http:\S+)$/.exec(String(line))?.[1];
     assert.ok(address, String(line));
 
@@ -145,6 +164,8 @@ async function setup(
         "00000000-0000-4000-8000-000000000000",
       ]),
     address,
+    /** The runner's address. A new start can move it. */
+    runnerUrl: () => `http://127.0.0.1:${env.FACTORY_RUNNER_PORT}`,
     factory,
     factoryStreams,
     owner,
@@ -635,15 +656,11 @@ async function programLogin(t: TestContext) {
 }
 
 async function watchService(t: TestContext, other?: Project) {
-  const listener = createServer().listen(0, "127.0.0.1");
-  await once(listener, "listening");
-  const address = listener.address();
-  assert.ok(address && typeof address !== "string");
-  await new Promise<void>((resolve) => listener.close(() => resolve()));
+  const port = await freePort();
   const project = await setup(
     t,
     (id) => ({
-      FACTORY_RUNNER_PORT: String(address.port),
+      FACTORY_RUNNER_PORT: port,
       FACTORY_INSTANCE_ID: id,
       ...(other
         ? { FACTORY_PROJECTS: `${id},${other.projectId}` }
@@ -651,8 +668,8 @@ async function watchService(t: TestContext, other?: Project) {
     }),
     other && [other],
   );
-  const { projectId, asOwner } = project;
-  const live = liveAnswers({ projectId, key: runnerKey, url: `http://127.0.0.1:${address.port}` });
+  const { projectId, asOwner, runnerUrl } = project;
+  const live = () => liveAnswers({ projectId, key: runnerKey, url: runnerUrl() });
   const { fence, logicalTurn, runId, replace } = await startRun(project, "watch");
   const phase = (tag: string, logicalTurnSeq: number = logicalTurn.logicalTurnSeq) =>
     asOwner("update public.run_fences set run_state=$2 where run_id=$1", [
@@ -667,7 +684,7 @@ async function watchService(t: TestContext, other?: Project) {
     { sequence: 1, elapsedMs: 42, phase: "tool", tool: "search", call: 1, callCount: 1, status: "working" } as const,
   ];
   const startedAtMs = Date.now();
-  const publish = () => live.activity({ fence, logicalTurn, role: "writer", startedAtMs, batch: 1, rows });
+  const publish = () => live().activity({ fence, logicalTurn, role: "writer", startedAtMs, batch: 1, rows });
   return { ...project, phase, publish, rows, startedAtMs, fence, runId, logicalTurn, replace };
 }
 

@@ -177,6 +177,49 @@ export const completedLabels = declare<[string, string], C.Labels>(
     return labels;
   },
 );
+export interface HelperReport {
+  readonly partIndex: number;
+  readonly runId: C.RunId;
+  readonly checkpointId: string;
+  readonly reportDigest: C.Digest;
+}
+/** Completed helper checkpoints that sealed a report for this parent delegation in this traversal. */
+export const helperReports = declare<[string, string, string], HelperReport>(
+  "callback",
+  `select distinct on ((v.launch_content->'delegation'->>'partIndex')::int)
+     (v.launch_content->'delegation'->>'partIndex')::int as part_index,
+     r.run_id,
+     t.checkpoint_id,
+     t.checkpoint->>'reportDigest' as report_digest
+   from public.runs r
+   join public.run_fences f using(project_id,run_id)
+   join public.turns t using(project_id,run_id,assignment_id)
+   join public.assembly_results ar on (ar.project_id,ar.run_id,ar.generation,ar.attempt_id)
+     = (t.project_id,t.run_id,(t.checkpoint->'completion'->'fence'->>'generation')::bigint,t.checkpoint->'completion'->'fence'->>'attemptId')
+   join public.visible_launch_content v on (v.project_id,v.session_id)=(ar.project_id,ar.session_id)
+   where r.item_id=$1 and r.traversal_id=$2
+     and f.run_state->>'tag'='completed'
+     and t.checkpoint_id is not null
+     and t.checkpoint->'outcome'->>'turnOutcome'='result'
+     and t.checkpoint->>'reportDigest' is not null
+     and v.launch_content->'delegation'->>'variant'='helper'
+     and v.launch_content->'delegation'->>'parentRunId'=$3
+   order by (v.launch_content->'delegation'->>'partIndex')::int,
+     public.run_began_at(r.run_id) desc nulls last, r.run_id desc, t.logical_turn_seq desc`,
+  ({ part_index: partIndex, run_id: runId, checkpoint_id: checkpointId, report_digest: reportDigest }) => {
+    if (
+      typeof partIndex !== "number" ||
+      !Number.isSafeInteger(partIndex) ||
+      partIndex < 0 ||
+      !C.validateRunId(runId) ||
+      !C.validateId(checkpointId) ||
+      !C.validateDigest(reportDigest)
+    )
+      throw new Error("Invalid helper report checkpoint");
+    return { partIndex, runId, checkpointId, reportDigest };
+  },
+);
+
 export const saveFinal = declare<[string, string, string, string, string], void>(
   "callback",
   `insert into public.stage_finals
