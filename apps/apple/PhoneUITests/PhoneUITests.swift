@@ -20,18 +20,6 @@ nonisolated final class PhoneUITests: XCTestCase {
     app.activate()
   }
 
-  /// The way of somebody who can't scroll by sight: the same button until all was on the screen.
-  @MainActor private func readOn(_ app: XCUIApplication) {
-    let more = app.buttons["Read on"]
-    tap(more)
-    // It goes a moment after the last page has come to rest, so it must not be looked for and tapped in between.
-    for _ in 0..<30 {
-      if more.waitForNonExistence(timeout: 1) { break }
-      more.tap()
-    }
-    XCTAssertFalse(more.exists)
-  }
-
   @MainActor func testCodeConfirmsTheDisplayedMergeAndBothMenusLeadBackToIt() {
     let app = launch("-textSize", "ax5")
     tap(app.buttons["Go to decision"])
@@ -42,16 +30,23 @@ nonisolated final class PhoneUITests: XCTestCase {
     readOn(app)
     XCTAssertTrue(code.waitForExistence(timeout: 10))
     XCTAssertEqual(code.label, "One-time authenticator code")
+    tap(app.buttons["Go to the code"])
     // Only the sheet's lines count. The page underneath also names this merge.
     let merge = app.staticTexts.matching(identifier: "confirmation-line")
       .matching(NSPredicate(format: "label CONTAINS 'method: squash'")).firstMatch
     XCTAssertTrue(merge.exists)
+    // The page is still on its way there, and a tap now would land beside the field.
+    checkCodeIsInSight(app, "largest text")
     code.tap()
+    XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
+    checkCodeIsInSight(app, "largest text with the keyboard")
     code.typeText("6529317")
     // Why: the keyboard covered the button, and a seventh digit went out with the code.
     let confirm = app.buttons["Confirm approval"]
-    XCTAssertEqual((code.value as? String)?.count, 6)
-    XCTAssertTrue(confirm.isHittable && confirm.isEnabled)
+    waitForValue(of: code, "six digits") { $0.count == 6 }
+    // The page goes up a moment after the keyboard, and on a slow machine that is late.
+    XCTAssertTrue(confirm.wait(for: \.isHittable, toEqual: true, timeout: 10))
+    XCTAssertTrue(confirm.isEnabled)
     XCTAssertLessThanOrEqual(confirm.frame.maxY, app.keyboards.firstMatch.frame.minY)
     leaveAndReturn(app)
     // The connection is gone. The sheet says so instead of checking without an end.
@@ -84,6 +79,24 @@ nonisolated final class PhoneUITests: XCTestCase {
     XCTAssertTrue(result.waitForExistence(timeout: 10))
   }
 
+  /// Why: a short request was all in sight at once, and then the page went down to the field for the code by itself. Its
+  /// title was gone before anybody could have read it.
+  @MainActor func testNothingTakesTheTitleOfAShortRequestAway() {
+    // Larger than usual: the request has room on this screen, and the field below it has none.
+    let app = launch("-scenario", "code", "-open", "approval:approval-42", "-textSize", "xxl")
+    tap(app.buttons["Go to decision"])
+    tap(app.buttons["Approve…"])
+    let code = app.secureTextFields.firstMatch
+    XCTAssertTrue(code.waitForExistence(timeout: 10))
+    // The page would move now, if it did. Only the title on the sheet can be hit: that of the page lies under it.
+    _ = code.waitForNonExistence(timeout: 2)
+    let titles = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Pull request title'")).allElementsBoundByIndex
+    let bar = app.navigationBars["Confirm approval"].frame
+    XCTAssertTrue(titles.contains { $0.isHittable && $0.frame.minY >= bar.maxY - 1 }, "\(bar), \(titles.map(\.frame))")
+    tap(app.buttons["Go to the code"])
+    checkCodeIsInSight(app, "short request")
+  }
+
   @MainActor func testChangedRequestClosesTheSheetAndLeavesTheExplanation() {
     let app = launch()
     tap(app.buttons["Go to decision"])
@@ -99,7 +112,7 @@ nonisolated final class PhoneUITests: XCTestCase {
     XCTAssertTrue(alert.waitForExistence(timeout: 10))
     XCTAssertTrue(alert.staticTexts["The request has changed. Read it again. Nothing was sent."].exists)
     tap(alert.buttons["OK"])
-    XCTAssertFalse(reason.exists)
+    XCTAssertTrue(reason.waitForNonExistence(timeout: 10))
   }
 
   /// Why: the refusal stood at the top of the page while the owner was at its end, so it looked as if nothing had happened.
@@ -114,7 +127,7 @@ nonisolated final class PhoneUITests: XCTestCase {
     XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS ' of '")).firstMatch.waitForExistence(timeout: 10))
     XCTAssertTrue(app.keyboards.firstMatch.exists)
     search.typeText("otp")
-    XCTAssertEqual(search.value as? String, "totp")
+    waitForValue(of: search, "totp") { $0 == "totp" }
     tap(app.buttons["Close"])
     tap(app.buttons["Back to request"])
     tap(app.buttons["Approve…"])
@@ -124,13 +137,15 @@ nonisolated final class PhoneUITests: XCTestCase {
     let code = app.secureTextFields.firstMatch
     for _ in 0..<6 where !(code.exists && code.isHittable) { app.swipeUp() }
     tap(code)
+    XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
+    checkCodeIsInSight(app, "normal text with the keyboard")
     code.typeText("111111")
     tap(confirm)
     let ok = app.buttons["OK"]
     XCTAssertTrue(ok.waitForExistence(timeout: 10))
     XCTAssertTrue(ok.isHittable)
     let refusal = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'The code was refused'")).firstMatch
-    XCTAssertTrue(refusal.exists && refusal.isHittable)
+    XCTAssertTrue(refusal.waitForExistence(timeout: 10) && refusal.isHittable)
   }
 
   /// Why: the answer had worked, and its page then said in red that the request can't be read.
@@ -166,5 +181,40 @@ nonisolated final class PhoneUITests: XCTestCase {
     let dependency = app.staticTexts.matching(
       NSPredicate(format: "label == 'LIB-12' AND value CONTAINS 'State unknown'")).firstMatch
     XCTAssertTrue(dependency.waitForExistence(timeout: 10))
+  }
+}
+
+extension XCTestCase {
+  /// Typed text reaches the field a moment later, on a busy simulator sign by sign.
+  @MainActor func waitForValue(of field: XCUIElement, _ expected: String, _ matches: @escaping (String) -> Bool) {
+    let arrived = NSPredicate { _, _ in MainActor.assumeIsolated { matches(field.value as? String ?? "") } }
+    let result = XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: arrived, object: nil)], timeout: 10)
+    XCTAssertEqual(result, .completed, "\(expected), but it has \((field.value as? String)?.count ?? 0) signs")
+  }
+
+  /// The way of somebody who can't scroll by sight: the same button until all was on the screen.
+  @MainActor func readOn(_ app: XCUIApplication) {
+    let more = app.buttons["Read on"]
+    XCTAssertTrue(more.waitForExistence(timeout: 10))
+    more.tap()
+    // It goes a moment after the last page has come to rest, so it must not be looked for and tapped in between.
+    for _ in 0..<30 {
+      if more.waitForNonExistence(timeout: 1) { break }
+      more.tap()
+    }
+    XCTAssertFalse(more.exists)
+  }
+
+  /// The box to fill in stands whole between the bars. Why: it came up under the lower one, and nothing led to it.
+  @MainActor func checkCodeIsInSight(_ app: XCUIApplication, _ look: String) {
+    let code = app.secureTextFields.firstMatch, confirm = app.buttons["Confirm approval"], top = app.navigationBars["Confirm approval"]
+    let padding: CGFloat = 12
+    // Until the box is whole in sight, the button that leads to it stands there instead.
+    guard confirm.waitForExistence(timeout: 10) else { return XCTFail("\(look): the page doesn't get to the code") }
+    func isInSight() -> Bool {
+      code.frame.maxY + padding <= confirm.frame.minY - padding + 1 && code.frame.minY - padding >= top.frame.maxY - 1
+    }
+    for _ in 0..<10 where !isInSight() { _ = code.waitForNonExistence(timeout: 0.3) }
+    XCTAssertTrue(isInSight() && code.isHittable, "\(look): code \(code.frame), bars \(top.frame), \(confirm.frame)")
   }
 }

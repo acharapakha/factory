@@ -16,6 +16,16 @@
       return value
     }
 
+    /// A busy simulator has no room to draw in for a moment, and then there is no picture at all.
+    private static func picture(_ content: some View, _ label: String) async throws -> Data {
+      var drawn: Data?
+      try await waitUntil(label) {
+        drawn = ImageRenderer(content: content.frame(width: 8, height: 8)).uiImage?.pngData()
+        return drawn != nil
+      }
+      return try expectSome(drawn, label)
+    }
+
     private static func waitUntil(_ label: String, _ predicate: () async -> Bool) async throws {
       let deadline = ContinuousClock.now + .seconds(20)
       while await !predicate() {
@@ -167,8 +177,11 @@
                 source.boardProblem = .gone
                 await desk.refresh()
                 source.boardProblem = nil
+                return
               }
             }
+            // As from a real factory. A slow machine needs more than a minute for a test, and by then the page would be old.
+            while (try? await Task.sleep(for: .seconds(5))) != nil { source.emitChange() }
           }
           .onChange(of: phase) {
             guard phase == .background, let source = desk.source as? RecordingSource,
@@ -552,10 +565,8 @@
           desk.goBack()
           for theme in [FactoryTheme.solarizedDark, .paper] {
             let closing = ConfirmationSheet(desk: desk, id: sheet.id).factoryTheme(theme)
-            let expected = ImageRenderer(content: theme.background.frame(width: 8, height: 8))
-            let actual = ImageRenderer(content: closing.frame(width: 8, height: 8))
-            let color = try expectSome(expected.uiImage?.pngData(), "theme color")
-            try expect(actual.uiImage?.pngData() == color, "a closing confirmation stays on the theme")
+            let color = try await picture(theme.background, "theme color")
+            try expect(try await picture(closing, "closing confirmation") == color, "a closing confirmation stays on the theme")
           }
         }),
 
@@ -742,13 +753,15 @@
         }),
       ]
 
+      // Each line goes out at once. `print` holds lines back, so a crash also took the results before it.
+      func say(_ line: String) { FileHandle.standardOutput.write(Data("\(line)\n".utf8)) }
       var failed: [String] = []
       for (name, run) in checks {
-        FileHandle.standardOutput.write(Data("RUN \(name)\n".utf8))
-        do { try await run(); print("PASS \(name)") }
-        catch { let msg = "\(name): \(error)"; print("FAIL \(msg)"); failed.append(msg) }
+        say("RUN \(name)")
+        do { try await run(); say("PASS \(name)") }
+        catch { let msg = "\(name): \(error)"; say("FAIL \(msg)"); failed.append(msg) }
       }
-      print("PhoneBehaviorTests: \(checks.count - failed.count)/\(checks.count) passed")
+      say("PhoneBehaviorTests: \(checks.count - failed.count)/\(checks.count) passed")
       return failed
     }
   }
