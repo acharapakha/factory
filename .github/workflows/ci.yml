@@ -427,7 +427,8 @@ jobs:
 
   ios-ui-tests:
     # Taps through the app as a person does. The approval with a code takes as long as all other tests together, so it
-    # has a machine of its own. A new test runs with the others.
+    # has a machine of its own. A new test runs with the others. The scheme's shared tests belong to apple-shared-tests.
+    # Each test has a limit, so one that hangs is named.
     name: ios-ui-tests (${{ matrix.screens }})
     needs: [prepare, ios-build]
     if: needs.prepare.outputs.apple == 'true'
@@ -438,29 +439,28 @@ jobs:
       matrix:
         include:
           - screens: approval with a code
-            tests: -only-testing
+            tests: -only-testing:PhoneUITests/PhoneUITests/testCodeConfirmsTheDisplayedMergeAndBothMenusLeadBackToIt
           - screens: all others
-            tests: -skip-testing
+            tests: -only-testing:PhoneUITests -skip-testing:PhoneUITests/PhoneUITests/testCodeConfirmsTheDisplayedMergeAndBothMenusLeadBackToIt
     steps:
-      - name: Start a simulator
-        run: |
-          phone=$(xcrun simctl create ci "iPhone 17")
-          echo "PHONE=$phone" >> "$GITHUB_ENV"
-          xcrun simctl boot "$phone"
+      # A starting simulator takes the whole machine: beside it, this download took up to four minutes.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ios-build
       - run: tar -xzf ios-build.tar.gz
-      - name: Wait for the simulator
-        run: xcrun simctl bootstatus "$PHONE" -b
+      - name: Start a simulator
+        run: |
+          phone=$(xcrun simctl create ci "iPhone 17")
+          echo "PHONE=$phone" >> "$GITHUB_ENV"
+          xcrun simctl bootstatus "$phone" -b
         timeout-minutes: 8
       # Parallel tests would run on a copy of the simulator, which has to start as well.
       - name: Tap through the app
         run: >-
           xcodebuild test-without-building -xctestrun Products/*.xctestrun
           -destination "id=$PHONE" -parallel-testing-enabled NO
-          ${{ matrix.tests }}:PhoneUITests/PhoneUITests/testCodeConfirmsTheDisplayedMergeAndBothMenusLeadBackToIt
-        timeout-minutes: 15
+          -test-timeouts-enabled YES -maximum-test-execution-time-allowance 300 ${{ matrix.tests }}
+        timeout-minutes: 12
 
   ios-behavior-tests:
     # The app's own checks of its screens and state, run inside the app.
@@ -469,17 +469,16 @@ jobs:
     runs-on: xcode-27
     timeout-minutes: 18
     steps:
-      - name: Start a simulator
-        run: |
-          phone=$(xcrun simctl create ci "iPhone 17")
-          echo "PHONE=$phone" >> "$GITHUB_ENV"
-          xcrun simctl boot "$phone"
+      # A starting simulator takes the whole machine: beside it, this download took up to four minutes.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ios-build
       - run: tar -xzf ios-build.tar.gz
-      - name: Wait for the simulator
-        run: xcrun simctl bootstatus "$PHONE" -b
+      - name: Start a simulator
+        run: |
+          phone=$(xcrun simctl create ci "iPhone 17")
+          echo "PHONE=$phone" >> "$GITHUB_ENV"
+          xcrun simctl bootstatus "$phone" -b
         timeout-minutes: 8
       - name: Run the checks inside the app
         run: |

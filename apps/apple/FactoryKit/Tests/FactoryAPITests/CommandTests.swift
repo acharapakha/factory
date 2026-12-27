@@ -364,7 +364,7 @@ extension LocalServer {
 }
 
 /// Why: a page and the desk ask for the same receipt, and what the owner has put away since came back as a new result.
-@Test func aLateReceiptBringsNothingBack() async throws {
+@Test(.timeLimit(.minutes(1))) func aLateReceiptBringsNothingBack() async throws {
   let desk = Desk()
   let server = try await desk.serve()
   desk.world.withLock { $0.losesReplies = true }
@@ -500,7 +500,7 @@ extension LocalServer {
 }
 
 /// Why: without its note, nobody could ask what became of a command whose answer is still to come.
-@MainActor @Test func aCommandOnItsWayCanNotBeGivenUp() async throws {
+@MainActor @Test(.timeLimit(.minutes(1))) func aCommandOnItsWayCanNotBeGivenUp() async throws {
   let folder = CommandTestsFolder()
   let mayAnswer = Mutex(false)
   let slow = try await LocalServer(whole: true) { question in
