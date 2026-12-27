@@ -377,6 +377,7 @@ before(async () => {
       "waiting-merge",
       "planned-only",
       "early-absence",
+      "refused-write",
       "first-owner",
     ])
       await asOperator(
@@ -992,6 +993,36 @@ async function abandonedMerge(t: TestContext) {
     assert.deepEqual(f.sent, ["push", "pr", "merge"]);
   }
 }
+
+// Why: an update of a pull request can't be proved absent. After a refusal the ended ticket would keep its turn for ever.
+test("the owner can end a ticket whose last write was refused and can't be proved absent", async (t) => {
+  const item = "refused-write";
+  const f = await factory(t, item);
+  await f.approve();
+  await f.dispatch("push");
+  await f.probe("push", "observed");
+  const { manifest } = f.host;
+  f.host.manifest = () => manifest().map((effect) => ({ ...effect, absenceAuthoritativeAfter: "never" }));
+  f.host.openPr = async () => ({
+    ok: false,
+    error: { kind: "precondition_failed", expected: "open", actual: "closed" },
+  });
+  assert.equal((await f.dispatch("pr")).receiptState, "denied");
+  const { pipeline, commandKey, itemId } = await cancel(f, item);
+  await pipeline["pipeline.recordTransition.v1"]({
+    projectId: f.service.projectId,
+    itemId,
+    workflowId: `wi/${item}`,
+    effectSeq: 2,
+    fromState: "stopping",
+    toState: "cancelled",
+    expectedRevision: 2,
+    commandKey,
+  });
+  assert.equal(await f.recover(), "needs_owner");
+  assert.equal(await f.recover(f.desk), "settled");
+  assert.deepEqual(f.sent, ["push"]);
+});
 
 // A moved base or closed pull request conflicts with the approval but proves the merge absent.
 const unmerged = async () =>

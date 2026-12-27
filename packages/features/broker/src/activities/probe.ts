@@ -327,6 +327,15 @@ export async function recoverShipment(deps: Probes & { context: ProjectContext }
         op.resolution = { owner, decisionRef };
         continue;
       }
+      // Where an absence is never proof, only a definite refusal can have released the write. No probe can add to that.
+      if (
+        owner &&
+        (state.tag === "proposed" || state.tag === "denied") &&
+        state.applied === "not_applied" &&
+        settleTime(deps, op, stepKey, state).absenceAuthoritativeAfter === "never" &&
+        !answered(op, stepKey)
+      )
+        continue;
       if (!owner && !["dispatching", "observed", "uncertain", "reconciling"].includes(state.tag)) continue;
       probes.push(await readProbe(deps, op, stepKey, beginProbe(op, stepKey)));
     }
