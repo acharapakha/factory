@@ -317,8 +317,11 @@ export async function recoverShipment(deps: Probes & { context: ProjectContext }
     const probes = [];
     for (const { stepKey, receipt: state } of op.plan.steps) {
       if (!state.attempts || state.tag === "verified" || state.tag === "abandoned") continue;
+      // A write that a probe judged absent may still land, even if a later attempt was refused.
+      const probed = op.observations.some((o) => o.stepId === stepKey);
       if (
         owner &&
+        !probed &&
         state.tag === "needs_owner" &&
         state.cause === "retry_budget_spent" &&
         state.applied === "not_applied"
@@ -328,14 +331,14 @@ export async function recoverShipment(deps: Probes & { context: ProjectContext }
         continue;
       }
       // Without any probe, only a definite refusal can have released the write. Where an absence is never proof, no probe
-      // can add to that. A write that a probe released may still land, so it is looked for again.
+      // can add to that.
       if (
         owner &&
         (state.tag === "proposed" || state.tag === "denied") &&
         state.applied === "not_applied" &&
         settleTime(deps, op, stepKey, state).absenceAuthoritativeAfter === "never" &&
         !answered(op, stepKey) &&
-        !op.observations.some((o) => o.stepId === stepKey)
+        !probed
       )
         continue;
       if (!owner && !["dispatching", "observed", "uncertain", "reconciling"].includes(state.tag)) continue;

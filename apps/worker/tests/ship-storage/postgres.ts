@@ -386,6 +386,7 @@ before(async () => {
       "planned-only",
       "early-absence",
       "refused-write",
+      "refused-last",
       "first-owner",
     ])
       await asOperator(
@@ -1039,6 +1040,48 @@ test("the owner can end a ticket whose last write was refused and can't be prove
   assert.equal(await f.recover(), "needs_owner");
   assert.equal(await f.recover(f.desk), "settled");
   assert.deepEqual(f.sent, ["push"]);
+});
+
+// Why: two calls got no answer and were judged absent. The refusal of the third says nothing about them.
+test("a refused last attempt does not hide an earlier merge that landed late", async (t) => {
+  const f = await factory(t, "refused-last", merged);
+  await shipToMerge(f);
+  const { probeMerge } = f.host;
+  f.host.probeMerge = unmerged;
+  for (const _ of [1, 2]) {
+    assert.equal((await f.dispatch("merge")).receiptState, "uncertain");
+    f.after.waited += 6 * MINUTE;
+    const { operationId, proposal } = f;
+    await f.broker["effect.probe.v1"]({ operationId, stepId: "merge", scope: proposal.scope, from: "reconciling" });
+  }
+  f.host.mergePr = async () => ({
+    ok: false,
+    error: { kind: "precondition_failed", expected: "open", actual: "closed" },
+  });
+  assert.equal((await f.dispatch("merge")).receiptState, "denied");
+  const { pipeline, commandKey, itemId } = await cancel(f, "refused-last");
+  await pipeline["pipeline.recordTransition.v1"]({
+    projectId: f.service.projectId,
+    itemId,
+    workflowId: "wi/refused-last",
+    effectSeq: 2,
+    fromState: "stopping",
+    toState: "cancelled",
+    expectedRevision: 2,
+    commandKey,
+  });
+  f.host.probeMerge = async () => {
+    throw new Error("offline");
+  };
+  assert.equal(await f.recover(f.desk), "needs_owner");
+  // The merge did happen, so the owner's answer records it.
+  f.host.probeMerge = probeMerge;
+  assert.equal(await f.recover(f.desk), "settled");
+  const steps = await asOperator(
+    "select receipt->>'tag' as tag from public.steps where operation_id=$1 and step_id='merge'",
+    [f.operationId],
+  );
+  assert.deepEqual(steps, [{ tag: "verified" }]);
 });
 
 // A moved base or closed pull request conflicts with the approval but proves the merge absent.
