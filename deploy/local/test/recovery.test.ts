@@ -723,7 +723,8 @@ test("drain waits for its hold, freezes a just-added project, and abort releases
   writePrivate(readiness, JSON.stringify({ additions: { open: false, because: "restart_needed", busy: false } }));
   discovered = false;
   const waiting = update("drain");
-  const next = await newHold(at.home);
+  // The command takes its lock before it writes its hold, and the one of the earlier drain is still there.
+  const next = await newHold(at.home, since);
   await pause(350);
   assert.equal(discovered, false, "a record from before the hold must not allow enumeration");
   publish(next, false);
