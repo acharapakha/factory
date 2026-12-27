@@ -1,9 +1,9 @@
 $schema: https://json-schema.org/draft/2020-12/schema
 $id: urn:factory:projects:ProjectRequestProblemCode:1
 title: ProjectRequestProblemCode
-$comment: "lifecycle: draft."
 description: A problem while checking or setting up a project request.
 type: string
+x-factory-open: true
 enum:
   - repository_not_found
   - repository_empty

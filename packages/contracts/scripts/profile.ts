@@ -241,11 +241,12 @@ function lintNode(
       );
     }
   } else if ((isObjectType || node.properties !== undefined) && !isUnion) {
-    if (node.additionalProperties !== false) {
+    // An open object lets a later server add a field. Its marker stands in the place of the keyword.
+    if (node.additionalProperties !== (node["x-factory-open"] === true ? undefined : false)) {
       report(
         "closed-objects",
-        `${where} is an object without additionalProperties: false`,
-        "Close the object with additionalProperties: false, or declare a map with x-factory-map",
+        `${where} is an object that is neither closed nor marked open`,
+        "Close the object with additionalProperties: false, mark an answer that may grow with x-factory-open alone, or declare a map with x-factory-map",
       );
     }
   } else if (node.additionalProperties !== undefined && node.additionalProperties !== false && !isMap) {
@@ -334,9 +335,10 @@ function lintPlacement(
   }
   const stringEnum =
     node.type === "string" && Array.isArray(node.enum) && node.enum.every((v) => typeof v === "string");
-  if (node["x-factory-open"] !== undefined && !stringEnum) {
+  const fields = node.type === "object" && isObject(node.properties);
+  if (node["x-factory-open"] !== undefined && !stringEnum && !fields) {
     // An open enum loses its enum in the published form, so type: string is what still constrains it.
-    misplaced("x-factory-open", "type: string with a string enum");
+    misplaced("x-factory-open", "type: string with a string enum, or type: object with properties");
   }
   if (node["x-factory-map"] !== undefined && node.type !== "object") {
     misplaced("x-factory-map", "type: object");

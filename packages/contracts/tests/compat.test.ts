@@ -552,6 +552,103 @@ test("compat rejects new fields in published closed objects independently of oas
   );
 });
 
+// Why: an answer that may grow is worth its marker only if a new field passes, and only as long as nothing that a client
+// or an earlier factory relies on changes with it. oasdiff alone judges removed fields and changed types.
+for (const [label, rule, needsOasdiff, edit] of [
+  ["a new optional field", undefined, false, (text: string) => `${text}  extra: { type: string }\n`],
+  [
+    "a new required field",
+    "open-object-field-required",
+    false,
+    (text: string) => `${text.replace("required: [", "required: [extra, ")}  extra: { type: string }\n`,
+  ],
+  [
+    "a field that becomes required",
+    "open-object-field-required",
+    false,
+    (text: string) => text.replace("required: [", "required: [note, "),
+  ],
+  ["a removed field", "breaking", true, (text: string) => text.replace(/ {2}note:.*\n/, "")],
+  ["a changed type", "breaking", true, (text: string) => text.replace(/ {2}note:.*\n/, "  note: { type: boolean }\n")],
+] as const) {
+  test(`an answer that may grow: ${label}`, { skip: needsOasdiff && SKIP_REAL_OASDIFF }, () => {
+    withMiniRepo(
+      ({ dir, stub }) => {
+        const item = join(dir, "schemas", "demo", "Item.schema.yaml");
+        const open = readFileSync(item, "utf8").replace("additionalProperties: false", "x-factory-open: true");
+        writeFileSync(item, open);
+        assert.equal(run(["baseline", "--root", dir]).code, 0);
+        commitAll(dir, "publish an item that may grow");
+        const changed = edit(open);
+        assert.notEqual(changed, open);
+        writeFileSync(item, changed);
+        const activity = join(dir, "temporal", "activities", "demo.getItem.v1.yaml");
+        writeFileSync(activity, readFileSync(activity, "utf8").replace("version: 1.0.0", "version: 1.1.0"));
+        assert.equal(run(["baseline", "--root", dir]).code, 0);
+        const { findings } = compatJson(["--root", dir, "--base", "HEAD", "--oasdiff", OASDIFF_BIN ?? stub]);
+        if (rule === undefined) assert.deepEqual(findings, []);
+        else
+          assert.ok(
+            findings.some((finding) => finding.rule === rule),
+            JSON.stringify(findings),
+          );
+      },
+      { commitBaseline: false },
+    );
+  });
+}
+
+// Why: a field that a client reads since the second version is as much of a promise as one of the first.
+for (const [label, rule, edit] of [
+  ["removed", "breaking", (text: string) => text.replace(/ {2}extra:.*\n/, "")],
+  ["of another type", "breaking", (text: string) => text.replace(/extra:.*/, "extra: { type: boolean }")],
+  [
+    "given a field of its own",
+    "closed-object-field-added",
+    (text: string) => text.replace("{ a: {", "{ b: { type: string }, a: {"),
+  ],
+  ["unchanged", undefined, (text: string) => text],
+] as const) {
+  test(`a field that a growing answer gained is then ${label}`, {
+    skip: rule === "breaking" && SKIP_REAL_OASDIFF,
+  }, () => {
+    withMiniRepo(
+      ({ dir, stub }) => {
+        const item = join(dir, "schemas", "demo", "Item.schema.yaml");
+        const activity = join(dir, "temporal", "activities", "demo.getItem.v1.yaml");
+        const judge = () => compatJson(["--root", dir, "--base", "HEAD", "--oasdiff", OASDIFF_BIN ?? stub]).findings;
+        const publish = (text: string, version: string) => {
+          writeFileSync(item, text);
+          writeFileSync(activity, readFileSync(activity, "utf8").replace(/version: 1\.\d\.0/, `version: ${version}`));
+          assert.equal(run(["baseline", "--root", dir]).code, 0);
+        };
+        const open = readFileSync(item, "utf8").replace("additionalProperties: false", "x-factory-open: true");
+        publish(open, "1.0.0");
+        commitAll(dir, "publish an item that may grow");
+        const extra = "{ type: object, additionalProperties: false, properties: { a: { type: string } } }";
+        const second = `${open}  extra: ${extra}\n`;
+        writeFileSync(item, second);
+        assert.ok(
+          judge().some((finding) => finding.rule === "baseline-modified"),
+          "the new field has to be published",
+        );
+        publish(second, "1.1.0");
+        assert.deepEqual(judge(), []);
+        commitAll(dir, "publish the new field");
+        publish(edit(second), rule ? "1.2.0" : "1.1.0");
+        const findings = judge();
+        if (rule === undefined) assert.deepEqual(findings, []);
+        else
+          assert.ok(
+            findings.some((finding) => finding.rule === rule),
+            JSON.stringify(findings),
+          );
+      },
+      { commitBaseline: false },
+    );
+  });
+}
+
 test("compat checks the authored target when a response field switches references", () => {
   withMiniRepo(
     ({ dir, stub }) => {

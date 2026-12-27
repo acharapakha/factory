@@ -7,6 +7,6 @@ import type { ProjectName } from "../projects/ProjectName.ts";
 export interface RequestProjectResult {
   requestId: string;
   name: ProjectName;
-  state: "checking" | "setting_up" | "starting" | "ready" | "down" | "refused";
+  state: "checking" | "setting_up" | "starting" | "ready" | "down" | "refused" | (string & {});
   since: Instant;
 }
