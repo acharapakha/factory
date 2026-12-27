@@ -55,6 +55,15 @@ function signalGroup(id: number, signal: NodeJS.Signals | 0): boolean {
 /** Names Node copies into every child from its own environment. Named here as unset, they stay behind. */
 const NOT_PASSED_ON = { NODE_V8_COVERAGE: undefined, NODE_OPTIONS: undefined };
 
+/**
+ * How the program ended. Null: by a signal, or `signal` came first. It then doesn't wait: a process that nothing ends
+ * never settles `ended`, and `stop` says so.
+ */
+export async function exitCode(running: Running, signal: AbortSignal): Promise<number | null> {
+  if (signal.aborted) return null;
+  return await Promise.race([running.ended, once(signal, "abort").then(() => null)]);
+}
+
 /** Runs a short command to its end and gives what it printed. Undefined: it failed, or was stopped by the signal. */
 export async function runBriefly(command: Command, signal: AbortSignal): Promise<string | undefined> {
   if (signal.aborted) return undefined;
@@ -70,7 +79,7 @@ export async function runBriefly(command: Command, signal: AbortSignal): Promise
       if (size > BRIEF_BYTES) return undefined;
       parts.push(part);
     }
-    return (await running.ended) === 0 && !signal.aborted ? Buffer.concat(parts).toString("utf8") : undefined;
+    return (await exitCode(running, signal)) === 0 ? Buffer.concat(parts).toString("utf8") : undefined;
   } finally {
     signal.removeEventListener("abort", abort);
     await running.stop();

@@ -27,7 +27,7 @@ import {
 } from "./check-script.ts";
 import { type CheckServer, openCheckServer } from "./check-server.ts";
 import { isFields, isUnknownFrame, OutputProblem, RESOURCE_READERS, readFrames, readLines } from "./frames.ts";
-import { type Command, launch } from "./process.ts";
+import { type Command, exitCode, launch } from "./process.ts";
 import { confirmProgram, type Program } from "./program.ts";
 import { openSession } from "./session.ts";
 import {
@@ -225,7 +225,7 @@ async function runToEnd(
   if (signal.aborted) abort();
   try {
     for await (const line of readLines(running.output)) known(line);
-    const code = await running.ended;
+    const code = await exitCode(running, signal);
     signal.throwIfAborted();
     return code === 0;
   } finally {

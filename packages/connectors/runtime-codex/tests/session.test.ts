@@ -13,7 +13,6 @@ import {
   type TurnInput,
 } from "@acharapakha/factory-ports/worker-runtime";
 import { DECEPTIVE_TEXT, workerRuntimeConformance } from "@acharapakha/factory-ports/worker-runtime/conformance";
-import { openSession } from "../src/session.ts";
 import { alive, type Control, type Installed, input, install, MODEL, PROFILE, TOKEN, TOOLS, until } from "./fake.ts";
 
 type Events = RuntimeEvent<CodexValues>[];
@@ -429,20 +428,18 @@ describe("stopping", () => {
     assert.deepEqual(await events, [{ type: "error", errorClass: "fatal", detail: "run_folder_left_behind" }]);
   });
 
-  // No signal leaves a process alive here, so this one goes in below the port, with a question that ends as it would.
-  test("doesn't hide a process that a short question left", async () => {
-    const handle = openSession<CodexValues>({
-      ...{ profile: PROFILE, tools: TOOLS, refusedNames: [], runDir: fake.spec.runDir, rules: "Rules." },
-      urls: { factory: fake.spec.gatewayUrl, sandbox: fake.spec.workspaceToolsUrl },
-      token: async () => TOKEN,
-      program: async (signal) => {
-        await new Promise((done) => signal.addEventListener("abort", done));
-        throw new RuntimeFault("fatal", "process_left_behind");
-      },
-    });
+  // A process that no signal ends can't be made here, so the system's signals to a group do nothing for a while.
+  test("doesn't hide a process that a short question left", { timeout: 30_000 }, async () => {
+    const handle = await fake.runtime.start(fake.spec);
+    const asked = fake.children().length;
+    fake.set({ leaks: ["versionHangs"] });
     const events = read(handle);
-    await assert.rejects(handle.interrupt("stop"), refusal("process_left_behind"));
-    assert.deepEqual(await events, [{ type: "error", errorClass: "fatal", detail: "process_left_behind" }]);
+    await until(() => fake.children().length > asked, "the question");
+    await fake.withoutSignals(async () => {
+      await assert.rejects(handle.interrupt("stop"), refusal("process_left_behind"));
+      assert.deepEqual(await events, [{ type: "error", errorClass: "fatal", detail: "process_left_behind" }]);
+    });
+    fake.set({ leaks: [] });
   });
 
   test("a process outside the group can't keep the turn open", async () => {

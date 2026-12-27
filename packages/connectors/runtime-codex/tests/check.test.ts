@@ -162,6 +162,15 @@ describe("what is not proven closed is no pass", () => {
   });
 
   for (const leak of ["hangs", "versionHangs"])
+    test(`a process that stays is told, also when the time is over: ${leak}`, { timeout: 40_000 }, async () => {
+      const request = await fake.request();
+      fake.set({ leaks: [leak] });
+      await fake.withoutSignals(() =>
+        assert.rejects(fake.open({ checkTimeoutMs: 700 }).probe(request), refusal("process_left_behind")),
+      );
+    });
+
+  for (const leak of ["hangs", "versionHangs"])
     test(`a check that takes too long says so and ends the program: ${leak}`, async () => {
       const request = await fake.request();
       fake.set({ leaks: [leak] });

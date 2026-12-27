@@ -12,6 +12,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { mock } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import {
   type CodexRuntime,
@@ -102,6 +103,8 @@ export interface Installed {
   given(): { readonly input: string; readonly instructions: string; readonly catalogue: string };
   /** Processes the program started and left running. */
   children(): readonly number[];
+  /** Does `work` while no signal ends a process of the program, and then ends them. */
+  withoutSignals(work: () => Promise<void>): Promise<void>;
   /** Removes what `versionLocks` left. */
   unlock(): void;
   dispose(): void;
@@ -204,6 +207,21 @@ export function install(): Installed {
     launches: () => allLaunches().filter((launch) => launch.args[0] === "exec" && !launch.checking),
     given: () => JSON.parse(readFileSync(`${file}.last`, "utf8")),
     children: () => lines(`${file}.children`).map(Number),
+    withoutSignals: async (work) => {
+      const kill = process.kill.bind(process);
+      const deaf = mock.method(process, "kill", (pid: number, signal?: NodeJS.Signals | 0) =>
+        kill(pid, pid < 0 ? 0 : signal),
+      );
+      try {
+        await work();
+      } finally {
+        deaf.mock.restore();
+        const left = () =>
+          [...lines(`${file}.children`).map(Number), ...allLaunches().map(({ pid }) => pid)].filter(alive);
+        for (const pid of left()) kill(pid, "SIGKILL");
+        await until(() => left().length === 0, "the end of what stayed");
+      }
+    },
     unlock: () => {
       const homes = allLaunches().flatMap(({ args, env }) => (args[0] === "--version" && env.HOME ? [env.HOME] : []));
       for (const left of homes.filter((path) => existsSync(join(path, "locked")))) {
