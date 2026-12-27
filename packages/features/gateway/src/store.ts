@@ -9,7 +9,7 @@ import {
   StorageRefusal,
 } from "@acharapakha/factory-platform-db";
 import type { Admission, GatewayOptions } from "./api/tools.ts";
-import { deriveRecord, Refused, selectContext, selectEntries } from "./evidence.ts";
+import { checkEvidence, deriveRecord, Refused, selectContext, selectEntries } from "./evidence.ts";
 
 export interface GatewayStoreOptions {
   readonly db: Pick<ReturnType<typeof openRepositories>, "lookupRunToken" | "resolveScope">;
@@ -65,26 +65,37 @@ export function gatewayStore({
     handlers: {
       get_work_context: (run, input) =>
         answer(async () =>
-          readRunEvidence(await scopeOf(run), run.fence, (evidence) =>
-            selectContext(evidence, run.assembly.projectId, input),
+          readRunEvidence(
+            await scopeOf(run),
+            run.fence,
+            (evidence) => selectContext(evidence, run.assembly.projectId, input),
+            checkEvidence,
           ),
         ),
       evidence_read: (run, input) =>
         answer(async () =>
-          readRunEvidence(await scopeOf(run), run.fence, (evidence) =>
-            selectEntries(evidence, run.assembly.projectId, input),
+          readRunEvidence(
+            await scopeOf(run),
+            run.fence,
+            (evidence) => selectEntries(evidence, run.assembly.projectId, input),
+            checkEvidence,
           ),
         ),
       record_evidence: (run, input) =>
         answer(async () =>
-          recordRunEvidence(await scopeOf(run), run.fence, input, servingBuild, (evidence) =>
-            deriveRecord(evidence, run.assembly.projectId, input),
+          recordRunEvidence(
+            await scopeOf(run),
+            run.fence,
+            input,
+            servingBuild,
+            (evidence) => deriveRecord(evidence, run.assembly.projectId, input),
+            checkEvidence,
           ),
         ),
       pipeline_read: (run) =>
         answer(async () => {
           // Messages can't be shown yet, and trying again won't help. An empty page is only true while there are none.
-          if (await countUnreadMail(await scopeOf(run), run.fence)) throw new Refused("invalid_request");
+          if (await countUnreadMail(await scopeOf(run), run.fence, checkEvidence)) throw new Refused("invalid_request");
           return { items: [] };
         }),
     },

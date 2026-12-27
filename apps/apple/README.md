@@ -7,6 +7,7 @@ Native apps in Swift 6 and SwiftUI, for macOS 26 and iOS 26 and later. They use 
 - `FactoryKit/Sources/FactoryStandIn`: a made-up factory with a scenario for each state that is hard to reach. A release build has nothing of it.
 - `FactoryKit/Sources/FactoryAPI`: the real factory over HTTP. Each command is noted on the device before it is sent, once, and the note goes when the owner has seen its end. A note holds the ID, the operation, the subject and digests. A direct refusal adds only a known problem code or an unknown marker. No authenticator code or private reason is saved. `FactorySession` leads from the start of an app to a source: sign-in, project, and a command from before. An app has one, shared by all its windows. The login is behind `LoginStore`.
 - `FactoryKit/Sources/FactoryEntry`: `FactoryGate`, the page that stands before the screens while there is no desk, and `SignOutButton`. On the iPhone it also covers everything while the app is not active. That was checked by hand: with a sheet open, the picture that the system keeps of the app showed only the cover.
+- `FactoryKit/Sources/FactoryDiff`: a stored change to read before a decision, with `DiffView(bytes:)`. Its `CHARTER.md` says what it promises.
 - `generated/`: words and types that `node scripts/apple-generate.ts` takes from the terminal, the board and the HTTP contract. `scripts/apple-generate.test.ts` fails when they are out of date.
 
 Both apps link the one product `FactoryKit`. A new target is added to its list in `Package.swift`.

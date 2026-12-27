@@ -61,6 +61,17 @@
                ReferencedContainer = "container:FactoryKit">
             </BuildableReference>
          </TestableReference>
+         <TestableReference
+            skipped = "NO"
+            parallelizable = "YES">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "FactoryDiffTests"
+               BuildableName = "FactoryDiffTests"
+               BlueprintName = "FactoryDiffTests"
+               ReferencedContainer = "container:FactoryKit">
+            </BuildableReference>
+         </TestableReference>
       </Testables>
    </TestAction>
    <LaunchAction

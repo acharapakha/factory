@@ -36,8 +36,8 @@ function fails(name: ActivityName, how: "for good" | "for ever" = "for good", wh
 }
 const has = (input: unknown, key: string, value: string) =>
   typeof input === "object" && input !== null && Reflect.get(input, key) === value;
-/** Between its turns a run gives its slot back, too, and can't go on without that. */
-const atEnd = (input: unknown) => !has(input, "reason", "wait");
+/** Between its turns a run gives its slot back and reads its mail, too, and can't go on without that. */
+const atEnd = (input: unknown) => !has(input, "reason", "wait") && !has(input, "variant", "turn_start");
 const refusedFence = fails("session.fenceAttempt.v1", "for good", (input) => !has(input, "variant", "new_attempt"));
 const refusedEnd = fails("session.recordTransition.v1", "for good", (input) => has(input, "toState", "cancelled"));
 
@@ -218,7 +218,9 @@ const ROWS: readonly Row[] = [
 /** The run has to wait for its own limits here. */
 const ENDLESS: readonly Row[] = [
   // Clearing up proves nothing, so its failure stops nothing, and it has a limit on every way out.
-  ...(["scheduling.release.v1", "session.teardown.v1", "context.recordSummary.v1"] as const).flatMap((name): Row[] => [
+  ...(
+    ["scheduling.release.v1", "session.teardown.v1", "messaging.scanMailbox.v1", "context.recordSummary.v1"] as const
+  ).flatMap((name): Row[] => [
     [`${name} failing at the end`, [fails(name, "for good", atEnd)], IN_TIME],
     [`${name} without an end`, [fails(name, "for ever", atEnd)], IN_TIME],
     [`${name} without an end after a cancel`, [...turn(["lost"]), fails(name, "for ever", atEnd)], WITHOUT],
@@ -352,6 +354,8 @@ for (const [title, rows] of [
             if (end === IN_TIME || end === WITHOUT) {
               const approval = await ticket.askedAfterLimits(4 * LIMIT_MS);
               assert.equal(ticket.world.answered(ticket.itemId), end === IN_TIME ? "ask_owner" : undefined);
+              if (rows === ENDLESS && !name.startsWith("context.recordSummary.v1"))
+                assert.equal(ticket.world.count("context.recordSummary.v1"), 2);
               await ticket.resolve(approval, "approved");
               const { item: ended, edgeCounters } = await ticket.end();
               assert.deepEqual([ended.tag, edgeCounters[end]], ["closed", 1]);
@@ -359,6 +363,7 @@ for (const [title, rows] of [
               const { item: ended, lastEscalation } = await ticket.end();
               assert.deepEqual([ended.tag, lastEscalation], ["failed", end]);
               assert.equal(ticket.world.count("gate.planShip.v1"), 0);
+              if (name.endsWith(" failing")) assert.equal(ticket.world.count("context.recordSummary.v1"), 1);
             }
           },
           start,

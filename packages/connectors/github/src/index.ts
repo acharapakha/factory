@@ -1,5 +1,7 @@
 import { createPrivateKey, createSign } from "node:crypto";
 import type {
+  CheckEvidence,
+  CheckEvidenceReader,
   CodeHost,
   CodeHostGrantedPermissions,
   CodeHostHealth,
@@ -8,7 +10,8 @@ import type {
   CodeHostUnknownFact,
 } from "@acharapakha/factory-ports/code-host";
 import { type Access, type PermissionSet, renewOnce } from "./access.ts";
-import { fetchMergeRule, gatherLiveFacts, type MergeRule, type ReadSession } from "./facts.ts";
+import { type CheckLogs, readEvidence } from "./check-evidence.ts";
+import { fetchMergeRule, fetchRepoVisibility, gatherLiveFacts, type MergeRule, type ReadSession } from "./facts.ts";
 import { type GhLogin, ghBase, ghCredentials } from "./gh.ts";
 import { gitOperations } from "./git.ts";
 import { type GitExec, gitRunner } from "./git-runner.ts";
@@ -20,11 +23,15 @@ import {
   type HttpTransport,
   invalid,
   ok,
+  outsideRead,
   pages,
   type Reply,
+  readCheckpoint,
   record,
+  stepLog,
   unavailable,
   validRepo,
+  withinRead,
 } from "./http.ts";
 import { MAX_REQUEST_MS } from "./limits.ts";
 import { mirrorRepository, type RepositoryMirror } from "./mirror.ts";
@@ -36,6 +43,7 @@ import type { OpenWriter } from "./write.ts";
 /** For a stand-in of this host, which has to judge its checks in the same way. */
 export { judgeChecks } from "@acharapakha/factory-ports/code-host";
 export { type ChangedFile, changedFiles } from "./changed-files.ts";
+export type { CheckLogs } from "./check-evidence.ts";
 export type { MergeRule } from "./facts.ts";
 export type { GhExec, GhLogin } from "./gh.ts";
 export { NON_FAST_FORWARD } from "./git.ts";
@@ -54,6 +62,7 @@ export interface GitHubAuthProvider {
   getWebhookSecret?(): Promise<Credential>;
 }
 interface CommonOptions {
+  readonly checkLogs?: CheckLogs;
   readonly timeoutMs?: number;
   /** Longest one Git step of `mirrorRepository` may take. Default: 10 minutes. */
   readonly mirrorTimeoutMs?: number;
@@ -99,7 +108,7 @@ interface Scope {
   readonly permissionSet: PermissionSet;
 }
 
-interface GitHubCodeHost extends CodeHost {
+interface GitHubCodeHost extends CodeHost, CheckEvidenceReader {
   checkAccess(repo: CodeHostRepo, permissionSet: PermissionSet): Promise<CodeHostResult<CodeHostGrantedPermissions>>;
   /** Makes or updates a bare copy of one branch on this host and gives the commit GitHub has now. */
   mirrorRepository(mirror: RepositoryMirror): Promise<CodeHostResult<{ readonly revision: string }>>;
@@ -214,7 +223,8 @@ function appCredentials(
   async function revoke(entry: Token | Rejected) {
     entry.state = "invalidated";
     if (!base.ok) return;
-    const result = await request(`${base.value}/installation/token`, "DELETE", entry.token.reveal());
+    const url = `${base.value}/installation/token`;
+    const result = await outsideRead(() => request(url, "DELETE", entry.token.reveal()));
     if (result.ok) tokens.delete(entry);
     else tokens.add(entry);
   }
@@ -255,6 +265,7 @@ function appCredentials(
   }
 
   async function acquire(scope: Scope): Promise<CodeHostResult<Token>> {
+    readCheckpoint();
     if (disposed) return authFailed("Installation disposed");
     const time = now();
     for (const entry of tokens) {
@@ -270,7 +281,7 @@ function appCredentials(
     }
 
     // Publish the in-flight request before calling the credential provider.
-    const pending = Promise.resolve().then(() => mint(scope));
+    const pending = outsideRead(() => Promise.resolve().then(() => mint(scope)));
     const entry: Minting = { state: "minting", key: scope.key, pending };
     tokens.add(entry);
     try {
@@ -369,7 +380,10 @@ function appCredentials(
     const entry = initial.value;
     const invalidated = () => disposed || entry.state === "invalidated";
     const send: Access["send"] = async (url, method, body) => {
-      if (invalidated() || (method !== "GET" && (entry.state !== "active" || entry.expiresAtMs <= now())))
+      if (
+        invalidated() ||
+        (method !== "GET" && method !== "GET_LOG" && (entry.state !== "active" || entry.expiresAtMs <= now()))
+      )
         return authFailed("Installation token invalidated");
       const result = await request(url, method, entry.token.reveal(), body);
       if (!result.ok && result.error.kind === "auth_failed" && !invalidated()) await revoke(entry);
@@ -399,7 +413,11 @@ function appCredentials(
 export function githubCodeHost(options: GitHubCodeHostOptions | GitHubCliOptions): GitHubCodeHost {
   const { auth = {}, now = Date.now, maxPages = 20, timeoutMs = 15000, mirrorTimeoutMs = 600_000 } = options;
   const base = configuration(options);
-  const request = client(options.transport ?? fetch, timeoutMs, now);
+  const transport = options.transport ?? fetch;
+  const request = client(transport, timeoutMs, now);
+  const logs = options.checkLogs;
+  if (logs && base.ok && base.value !== "https://api.github.com")
+    throw new Error("The logs of failed steps can be read only on github.com");
   const runner = gitRunner(timeoutMs, options.gitExec);
   const mirrorRunner = gitRunner(mirrorTimeoutMs, options.gitExec);
   const gh = "gh" in options ? options.gh : undefined;
@@ -491,6 +509,45 @@ export function githubCodeHost(options: GitHubCodeHostOptions | GitHubCliOptions
     render: renderPr,
     liveFacts: (target) => gatherLiveFacts(openReadSession, now, target, runner),
     checkAccess,
+    async readCheckEvidence(input) {
+      if (!logs) return { kind: "unavailable", reason: "log_withheld" };
+      const unknown = { kind: "unavailable", reason: "identity_unknown" } as const;
+      try {
+        const repo = { ...input.repo };
+        const target = { ...input, checks: structuredClone(input.checks) };
+        const read = async (signal: AbortSignal, again: boolean): Promise<CheckEvidence> => {
+          readCheckpoint();
+          const token = await verifiedToken(repo, "read");
+          if (!token.ok) return unknown;
+          let loginRejected = false;
+          const login: Access = {
+            ...token.value,
+            async send(url, method, body) {
+              const result = await token.value.send(url, method, body);
+              if (!result.ok && result.error.kind === "auth_failed") loginRejected = true;
+              return result;
+            },
+          };
+          const opened = await openReadSession(repo, login);
+          if (!opened.ok) return unknown;
+          const session = opened.value;
+          const visibility = await fetchRepoVisibility(session, repo.owner, repo.name);
+          const evidence =
+            visibility.status === "known"
+              ? await readEvidence(session, target, logs, (job, step) =>
+                  stepLog(transport, signal, login, session, job, step),
+                )
+              : unknown;
+          // A refused or expired login has to prove everything again, once.
+          return evidence.kind === "unavailable" && again && !signal.aborted && loginRejected
+            ? read(signal, false)
+            : evidence;
+        };
+        return await withinRead(4 * timeoutMs, (signal) => read(signal, true));
+      } catch {
+        return { kind: "unavailable", reason: "log_unavailable" };
+      }
+    },
     async mirrorRepository(mirror) {
       if (!base.ok) return base;
       return mirrorRepository(verifiedToken, mirrorRunner, hostname, { ...mirror, repo: { ...mirror.repo } });

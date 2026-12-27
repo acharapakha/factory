@@ -6,7 +6,7 @@ let package = Package(
   platforms: [.macOS(.v26), .iOS(.v26)],
   products: [
     // Both apps link this one product. A new target is added to this list, and no Xcode project changes.
-    .library(name: "FactoryKit", targets: ["FactoryModel", "FactoryStandIn", "FactoryAPI", "FactoryEntry", "FactoryTheme"])
+    .library(name: "FactoryKit", targets: ["FactoryModel", "FactoryStandIn", "FactoryAPI", "FactoryEntry", "FactoryTheme", "FactoryDiff"])
   ],
   targets: [
     .target(name: "FactoryModel"),
@@ -14,6 +14,9 @@ let package = Package(
     .target(name: "FactoryAPI", dependencies: ["FactoryModel"]),
     .target(name: "FactoryEntry", dependencies: ["FactoryAPI", "FactoryModel", "FactoryTheme"]),
     .target(name: "FactoryTheme", swiftSettings: [.treatAllWarnings(as: .error)]),
+    .target(
+      name: "FactoryDiff", dependencies: ["FactoryTheme"], exclude: ["CHARTER.md"],
+      swiftSettings: [.treatAllWarnings(as: .error)]),
     .testTarget(
       name: "FactoryModelTests",
       dependencies: ["FactoryModel", "FactoryStandIn"],
@@ -21,6 +24,7 @@ let package = Package(
     ),
     .testTarget(name: "FactoryAPITests", dependencies: ["FactoryAPI", "FactoryEntry"]),
     .testTarget(name: "FactoryThemeTests", dependencies: ["FactoryTheme"]),
+    .testTarget(name: "FactoryDiffTests", dependencies: ["FactoryDiff"]),
   ],
   swiftLanguageModes: [.v6]
 )

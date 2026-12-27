@@ -3085,7 +3085,7 @@
   },
   {
    "code": "workflow_missing",
-   "text": "The workflow server does not know this item, though it was at work less than seven days ago. Nothing was ended. Check that the factory uses the right server, and that the server's data was not deleted. (workflow_missing)"
+   "text": "The workflow server does not know this item. Nothing was ended. Check that the factory uses the right server and that its data is intact. Try to cancel again seven days after the last sign of work or, for an unconfirmed start, the last start attempt. (workflow_missing)"
   },
   {
    "code": "source_update_failed",
@@ -3128,12 +3128,20 @@
    "text": "The ticket and its comments are too long. (ticket_too_large)"
   },
   {
+   "code": "work_type_release_mismatch",
+   "text": "Let any open ticket finish or cancel it. Then stop the factory and run pnpm factory:up again so setup can activate the installed version. (work_type_release_mismatch)"
+  },
+  {
+   "code": "review_weakened",
+   "text": "This work type weakens the review that the project requires for a change. (review_weakened)"
+  },
+  {
    "code": "work_type_mismatch",
-   "text": "This project uses another work type. (work_type_mismatch)"
+   "text": "This ticket is already at work under another work type. Wait for its end or cancel it. (work_type_mismatch)"
   },
   {
    "code": "unsupported_work_type",
-   "text": "The project's work type needs steps that are not supported yet. (unsupported_work_type)"
+   "text": "Choose a ticket type with or without a validator. (unsupported_work_type)"
   },
   {
    "code": "plan_rejected_x",
@@ -3201,11 +3209,18 @@
    "binaryFiles": 0
   },
   {
-   "bytes": "ZGlmZiAtLWdpdCBhL2IucG5nIGIvYi5wbmcKR0lUIGJpbmFyeSBwYXRjaApsaXRlcmFsIDMKS2NtWlF6VQoKbGl0ZXJhbCAwCkhjbVY/ZDAwMDAxCgpkaWZmIC0tZ2l0IGEvYyBiL2MKK2MK",
+   "bytes": "ZGlmZiAtLWdpdCBhL2IucG5nIGIvYi5wbmcKbmV3IGZpbGUgbW9kZSAxMDA2NDQKaW5kZXggMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMC4uZGViYWVjZDI0MzhjYjA4OGZiZjVmNDc0MGM1YjQxNmEwZWFlY2ViY2QzMmRhOWJhNDM4MjgxMzFhNjMwMGE3MgpHSVQgYmluYXJ5IHBhdGNoCmxpdGVyYWwgMwpLY21aUWJPYWNHX0NqaTYlCgpsaXRlcmFsIDAKSGNtVj9kMDAwMDEKCmRpZmYgLS1naXQgYS9jIGIvYwpuZXcgZmlsZSBtb2RlIDEwMDY0NAppbmRleCAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwLi4yYWJlMTA3ZTNiMWI2MThlZmFmYTBkZjVlNWYxMTE4ZTViZjg2Njk0ZWI4YzE4NTc0MWU2Nzc5NWFlMzE0YWE0Ci0tLSAvZGV2L251bGwKKysrIGIvYwpAQCAtMCwwICsxIEBACitjCg==",
    "lines": [
     "diff --git a/b.png b/b.png",
+    "new file mode 100644",
+    "index 0000000000000000000000000000000000000000000000000000000000000000..debaecd2438cb088fbf5f4740c5b416a0eaecebcd32da9ba43828131a6300a72",
     "BINARY FILE: Git takes this file as binary. ITS CONTENT IS NOT SHOWN.",
     "diff --git a/c b/c",
+    "new file mode 100644",
+    "index 0000000000000000000000000000000000000000000000000000000000000000..2abe107e3b1b618efafa0df5e5f1118e5bf86694eb8c185741e67795ae314aa4",
+    "--- /dev/null",
+    "+++ b/c",
+    "@@ -0,0 +1 @@",
     "+c"
    ],
    "writtenOut": 0,
