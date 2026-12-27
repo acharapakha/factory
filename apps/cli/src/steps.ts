@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { Client, createCommands } from "./commands.ts";
 import type { Verb } from "./index.ts";
 import { commandLine, PROGRAM } from "./program.ts";
@@ -31,7 +32,26 @@ function diagnosis(check: Step["view"]["lastObservation"]) {
   }
 }
 
-export function stepText({ view, latestNotice }: Step) {
+export function stepText(step: Step, canReport: boolean) {
+  const { stepId, projectId } = step.view;
+  const lines = [instructionsText(step)];
+  if (canReport && step.view.state === "with_human")
+    lines.push(
+      "You can report done, failed or unsure. Only a check can confirm access.",
+      commandLine(projectId, "steps", "report", stepId, "done"),
+    );
+  return [...lines, ...history(step.view)].join("\n");
+}
+
+function history({ projectId, stepId, reports }: Step["view"]) {
+  const lines: string[] = [];
+  for (const { outcome, disposition, receivedAt } of reports.items)
+    lines.push(`Report at ${receivedAt}: ${outcome} (${disposition}).`);
+  if (reports.nextCursor) lines.push(commandLine(projectId, "steps", "show", stepId, "--after", reports.nextCursor));
+  return lines;
+}
+
+function instructionsText({ view, latestNotice }: Step) {
   const { stepId, state, instructions, nextCheckAt, lastObservation } = view;
   if (state === "cancelled") return `Step ${stepId} was cancelled.`;
   if (state === "done") return `Step ${stepId} is done. Read access confirmed.`;
@@ -60,10 +80,48 @@ export function stepText({ view, latestNotice }: Step) {
 export function stepsVerb(commands: ReturnType<typeof createCommands>): Verb {
   return {
     name: "steps",
-    summary: "List open steps with steps list or read one with steps show <step>.",
-    async run({ args, project }) {
-      const [action, id] = args;
-      if (action === "list" && args.length === 1)
+    summary: "Use steps list, steps show <step> or steps report <step> done|failed|unsure.",
+    options: { after: { type: "string" } },
+    async run({ args, project, options }) {
+      const [action, id, outcome] = args;
+      const cursor = options.after;
+      if (
+        action === "report" &&
+        cursor === undefined &&
+        args.length === 3 &&
+        id &&
+        ID.test(id) &&
+        (outcome === "done" || outcome === "failed" || outcome === "unsure")
+      )
+        return commands.read(project, ["GetHumanStepDetails", "HumanReport"], async (scope, call) => {
+          const { revision } = await scope.client.getHumanStepDetails(id, call);
+          const result = await commands.submit({
+            project: scope.project,
+            operation: "HumanReport",
+            commandId: randomUUID(),
+            input: { stepId: id, expectedRevision: revision, outcome } as const,
+            send: (client, commandId, input, request) =>
+              client.humanReport(
+                input.stepId,
+                {
+                  commandId,
+                  schemaId: "urn:factory:human-desk:HumanReportRequest:1",
+                  expectedRevision: input.expectedRevision,
+                  payload: { commandId, outcome: input.outcome },
+                },
+                request,
+              ),
+          });
+          const show = commandLine(scope.project, "steps", "show", id);
+          if (result.status === "refused" && result.code === "stale_revision") return { ...result, refreshStep: show };
+          return result.status === "applied"
+            ? {
+                ...result,
+                note: `Report recorded. See the latest check with ${show}`,
+              }
+            : result;
+        });
+      if (action === "list" && args.length === 1 && cursor === undefined)
         return commands.read(project, ["ListHumanSteps"], async (scope, call) => {
           const data = await scope.client.listHumanSteps({}, call);
           const text = data.items
@@ -71,14 +129,27 @@ export function stepsVerb(commands: ReturnType<typeof createCommands>): Verb {
             .join("\n");
           return { status: "ok", data, text: text || "No open steps." };
         });
-      if (action === "show" && args.length === 2 && id && ID.test(id))
-        return commands.read(project, ["GetHumanStepDetails"], async (scope, call) => {
+      if (
+        action === "show" &&
+        args.length === 2 &&
+        id &&
+        ID.test(id) &&
+        (cursor === undefined || (typeof cursor === "string" && /^[1-9][0-9]{0,15}$/.test(cursor)))
+      )
+        return commands.read(project, [cursor ? "GetHumanStep" : "GetHumanStepDetails"], async (scope, call) => {
+          if (cursor) {
+            const data = await scope.client.getHumanStep(id, { cursor }, call);
+            return { status: "ok", data, text: history(data).join("\n") || "No older reports." };
+          }
           const data = await scope.client.getHumanStepDetails(id, call);
           const waiter = data.view.waiters.items.find((w) => !w.endedAs);
           const cancel = waiter ? `\nRequest cancellation: ${commandLine(scope.project, "cancel", waiter.itemId)}` : "";
-          return { status: "ok", data, text: stepText(data) + cancel };
+          return { status: "ok", data, text: stepText(data, scope.operations.includes("HumanReport")) + cancel };
         });
-      return { status: "usage", message: `use ${PROGRAM} steps list or ${PROGRAM} steps show <step>` };
+      return {
+        status: "usage",
+        message: `use ${PROGRAM} steps list, steps show <step> or steps report <step> done|failed|unsure`,
+      };
     },
   };
 }

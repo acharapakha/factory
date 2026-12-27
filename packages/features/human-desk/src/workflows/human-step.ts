@@ -134,14 +134,13 @@ export async function HumanStepWorkflow(
   }
 
   async function report(signal: HumanReportRef) {
-    const { projectId, reportId, outcome, commandKey, intentRef, messageId } = signal;
+    const { projectId, reportId, outcome } = signal;
     const result = stepTransition(state.machine, { type: "report_received", report: { outcome } });
     if (!result.ok && result.error.rejected !== "report_while_checking") return invalidTransition();
     const disposition = result.ok ? "accepted" : "report_while_checking";
     const receipt = await io.judge({ projectId, stepId, reportId, disposition });
     if (receipt.reportSeq <= state.reportSeq) return;
     if (receipt.reportSeq !== state.reportSeq + 1 || receipt.disposition !== disposition) io.invalidReply();
-    await io.publish({ projectId, commandKey, intentRef, messageId });
     state.reportSeq = receipt.reportSeq;
     if (result.ok) {
       state.machine = result.value.state;

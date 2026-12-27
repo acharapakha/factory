@@ -363,7 +363,7 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     id: "messaging.publishOwner.v1",
     kind: "activity",
     execution: "control",
-    callers: ["pipeline.WorkItemWorkflow", "humanDesk.HumanStepWorkflow"],
+    callers: ["pipeline.WorkItemWorkflow"],
     identity: "commandKey",
   },
   {

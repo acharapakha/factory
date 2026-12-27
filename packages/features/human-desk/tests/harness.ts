@@ -8,8 +8,6 @@ import {
   type HumanStepStart,
   implementActivity,
   type OpenStepResult,
-  type PublishOwnerDisposition,
-  type PublishOwnerRequest,
   type RecordReportReceipt,
   type RecordReportRequest,
   type RecordStepReceipt,
@@ -74,7 +72,6 @@ export class Desk {
   events: string[] = [];
   notices: StepNotificationRequest[] = [];
   reports: RecordReportRequest[] = [];
-  posts: PublishOwnerRequest[] = [];
   records: RecordStepRequest[] = [];
   progress = 0;
   checks: unknown[] = [];
@@ -86,7 +83,6 @@ export class Desk {
   cancelled = new Set<string>();
   declined = false;
   resumeReport?: HumanReportRef;
-  publication?: PublishOwnerDisposition;
   recordedStep = stepId;
   onEvent?: (event: string, signal: (name: string, ...args: unknown[]) => Promise<void>) => Promise<void>;
   runs: string[][] = [];
@@ -100,15 +96,13 @@ export class Desk {
   observe = cache<ExternalObservation>();
   notify = cache<StepNotificationReceipt>();
   judge = cache<RecordReportReceipt>();
-  publish = cache<PublishOwnerDisposition>();
   withdraw = cache<WithdrawWaiterResult>();
   record = cache<RecordStepReceipt>();
   observed: ExternalObservation[] = [];
   reserved = false;
-  intents = new Map<string, PublishOwnerRequest>();
+  stored = new Set<string>();
   store(report: HumanReportRef) {
-    const { projectId, reportId, commandKey, messageId, intentRef } = report;
-    this.intents.set(reportId, { projectId, commandKey, messageId, intentRef });
+    this.stored.add(report.reportId);
     return report;
   }
 }
@@ -168,18 +162,10 @@ const activities = registerActivities([
     const { reportId, projectId, stepId, disposition } = input;
     // A redelivery can propose a different disposition in a later state.
     const receipt = desk.judge(reportId, { projectId, stepId }, (reportSeq) => {
-      requireValid(!desk.records.length && !desk.reserved && desk.intents.has(reportId));
+      requireValid(!desk.records.length && !desk.reserved && desk.stored.has(reportId));
       return { reportSeq, disposition };
     });
     return reply(`judge ${reportId}`, desk.badJudgment?.reportId === reportId ? desk.badJudgment.receipt : receipt);
-  }),
-  implementActivity("messaging.publishOwner.v1", async (input) => {
-    const answer = desk.publish(input.commandKey, input, (sequence) => {
-      requireValid(desk.reports.some(({ reportId }) => isDeepStrictEqual(input, desk.intents.get(reportId))));
-      desk.posts.push(input);
-      return desk.publication ?? { variant: "posted", messageId: input.messageId, sequence };
-    });
-    return reply(`post ${input.messageId}`, answer);
   }),
   implementActivity("humanDesk.withdrawWaiter.v1", async (input) => {
     const answer = desk.withdraw(input.assignmentId, input, () => {

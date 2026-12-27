@@ -6,7 +6,7 @@ import * as workflow from "@temporalio/workflow";
 type Call = (...args: unknown[]) => Promise<unknown>;
 
 /** The activities the charter declares in workflow.calls.activities. */
-export type ActivityName = "humanDesk.notifyStep.v1" | "humanDesk.observeStep.v1" | "humanDesk.openStep.v1" | "humanDesk.progressStep.v1" | "humanDesk.recordReport.v1" | "humanDesk.recordStep.v1" | "humanDesk.withdrawWaiter.v1" | "messaging.publishOwner.v1";
+export type ActivityName = "humanDesk.notifyStep.v1" | "humanDesk.observeStep.v1" | "humanDesk.openStep.v1" | "humanDesk.progressStep.v1" | "humanDesk.recordReport.v1" | "humanDesk.recordStep.v1" | "humanDesk.withdrawWaiter.v1";
 
 /** Runs a declared activity. */
 export function callActivity(name: ActivityName, options: workflow.ActivityOptions, ...args: unknown[]): Promise<unknown> {

@@ -28,9 +28,6 @@ function claim(n: number): HumanReportRef {
     ...scoped,
     reportId: `r${n}`,
     outcome: n === 1 ? "failed" : "done",
-    commandKey: `12345678-1234-4234-8234-12345678900${n}`,
-    messageId: `m${n}`,
-    intentRef: `i${n}`,
   };
 }
 function done(lastSeq: number, count: number, reports: number) {
@@ -67,7 +64,7 @@ test("a met entry check closes directly and reports racing the closing transacti
   checkClosure(desk, outcome);
 });
 
-test("a new judgment must be consecutive and match the proposal before posting", async () => {
+test("a new judgment must be consecutive and match the proposal before proceeding", async () => {
   for (const receipt of [
     { reportSeq: 3, disposition: "accepted" },
     { reportSeq: 1, disposition: "report_while_checking" },
@@ -81,10 +78,6 @@ test("a new judgment must be consecutive and match the proposal before posting",
       if (checking && event === "check 2") await send(report, desk.store(claim(2)));
     };
     await assert.rejects(run(desk), failsWith("contract_violation"));
-    assert.deepEqual(
-      desk.posts.map((post) => post.messageId),
-      checking ? ["m1"] : [],
-    );
     assert.deepEqual(desk.records, []);
   }
 });
@@ -164,11 +157,11 @@ test("only a changed finding starts verification and a final absence restarts re
   checkClosure(desk, outcome);
 });
 
-test("lost answers and redelivery across a 30-day outage post each judgment once and drain signals before continuing", async () => {
+test("lost answers and redelivery across a 30-day outage count each judgment once and drain signals before continuing", async () => {
   const desk = new Desk(outage, outage, outage, outage, outage, outage, met);
   desk.schedule.recheckAfterMs = [2 * day];
   desk.schedule.reconcileIntervalMs = 7 * day;
-  desk.loseAnswers = new Set(["judge r1", "post m1"]);
+  desk.loseAnswers = new Set(["judge r1"]);
   desk.onEvent = async (event, send) => {
     if (event === "instructions" || event === "check 4") await send(report, desk.store(claim(1)));
     if (event === "check 2") await send(report, desk.store(claim(2)));
@@ -180,15 +173,11 @@ test("lost answers and redelivery across a 30-day outage post each judgment once
     ...handover,
     "judge r1",
     "judge r1",
-    "post m1",
-    "post m1",
     "check 2",
     "judge r2",
-    "post m2",
     "check 3",
     "verification_delayed",
     "judge r3",
-    "post m3",
     "check 4",
     "judge r1",
     "check 5",
@@ -201,19 +190,12 @@ test("lost answers and redelivery across a 30-day outage post each judgment once
     desk.reports.map((r) => r.disposition),
     ["accepted", "accepted", "report_while_checking", "report_while_checking", "report_while_checking"],
   );
-  assert.deepEqual(
-    desk.posts,
-    [1, 2, 3].map((n) => {
-      const { projectId, commandKey, messageId, intentRef } = claim(n);
-      return { projectId, commandKey, messageId, intentRef };
-    }),
-  );
   assert.deepEqual(desk.notices.slice(0, -1), [
     { ...START, notice: "instructions", noticeSeq: 1, observation: outage },
     { ...START, notice: "verification_delayed", noticeSeq: 2, observation: outage },
   ]);
   assert.equal(desk.runs.length, 5);
-  assert.equal(desk.runs[0]?.at(-1), "messaging.publishOwner.v1");
+  assert.equal(desk.runs[0]?.at(-1), "humanDesk.recordReport.v1");
   assert.deepEqual(desk.runs[2], ["humanDesk.progressStep.v1", "humanDesk.observeStep.v1"]);
   assert.deepEqual(
     desk.timers.map(toMinute),
@@ -234,7 +216,6 @@ test("after a diagnosis an old accepted report cannot restart verification and t
   assert.deepEqual(desk.events, [
     ...handover,
     "judge r1",
-    "post m1",
     "check 2",
     "check 3",
     "diagnosis",
@@ -301,7 +282,6 @@ test("a withdrawal during opening leaves the other waiter to finish on a report 
     "check 1",
     "instructions",
     "judge r1",
-    "post m1",
     "check 2",
     "record",
     "outcome",
@@ -310,12 +290,11 @@ test("a withdrawal during opening leaves the other waiter to finish on a report 
 });
 
 test("an owner decline during an activity drains a judged report before cancellation", async () => {
-  const posted = [...handover, "judge r1", "post m1"];
+  const judged = [...handover, "judge r1"];
   for (const [during, expected] of [
     ["open", ["open"]],
-    ["judge r1", posted],
-    ["post m1", posted],
-    ["check 2", [...posted, "check 2"]],
+    ["judge r1", judged],
+    ["check 2", [...judged, "check 2"]],
   ] as const) {
     const desk = new Desk(absent, met);
     desk.onEvent = async (event, send) => {
@@ -343,16 +322,6 @@ test("a met observation for another step cannot be used to close this one", asyn
   const desk = new Desk({ ...met, stepId: "other" });
   await assert.rejects(run(desk), failsWith("contract_violation"));
   assert.deepEqual(desk.events, ["open", "check 1"]);
-});
-
-test("a refused publication cannot be treated as a posted report", async () => {
-  const desk = new Desk(absent, met);
-  desk.publication = { variant: "refused", rule: "invalid_intent" };
-  desk.onEvent = async (event, send) => {
-    if (event === "instructions") await send(report, desk.store(claim(1)));
-  };
-  await assert.rejects(run(desk), failsWith("publication_failed"));
-  assert.deepEqual(desk.events, [...handover, "judge r1", "post m1"]);
 });
 
 test("a receipt for another step cannot authorize an outcome notice or return", async () => {

@@ -758,6 +758,7 @@ operations:
         project_required,
       ]
     status: 200
+    inputSchemaId: urn:factory:human-desk:StepReportPageInput:1
     outputSchemaId: urn:factory:human-desk:HumanStepView:1
 
   - operationId: GetHumanStepDetails
@@ -796,6 +797,7 @@ operations:
         stale_revision,
         POLICY_STORE_UNAVAILABLE,
         project_required,
+        quarantined,
       ]
     status: 202
     requiresRevision: true

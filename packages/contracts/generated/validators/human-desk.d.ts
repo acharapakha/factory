@@ -65,6 +65,7 @@ import type { StepNotificationRequest } from "../types/human-desk/StepNotificati
 import type { StepObservation } from "../types/human-desk/StepObservation.ts";
 import type { StepObservationRef } from "../types/human-desk/StepObservationRef.ts";
 import type { StepProgress } from "../types/human-desk/StepProgress.ts";
+import type { StepReportPageInput } from "../types/human-desk/StepReportPageInput.ts";
 import type { StepReportRef } from "../types/human-desk/StepReportRef.ts";
 import type { VerifiedHumanOutcome } from "../types/human-desk/VerifiedHumanOutcome.ts";
 import type { WithdrawApproval } from "../types/human-desk/WithdrawApproval.ts";
@@ -142,6 +143,7 @@ export declare const validateStepNotificationRequest: Validator<StepNotification
 export declare const validateStepObservation: Validator<StepObservation>;
 export declare const validateStepObservationRef: Validator<StepObservationRef>;
 export declare const validateStepProgress: Validator<StepProgress>;
+export declare const validateStepReportPageInput: Validator<StepReportPageInput>;
 export declare const validateStepReportRef: Validator<StepReportRef>;
 export declare const validateVerifiedHumanOutcome: Validator<VerifiedHumanOutcome>;
 export declare const validateWithdrawApproval: Validator<WithdrawApproval>;

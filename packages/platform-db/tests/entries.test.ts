@@ -121,6 +121,7 @@ test("no package entry opens a transaction", () => {
     "scanMailbox",
     "stageMessage",
     "stepUpStore",
+    "submitHumanReport",
     "submitIntake",
   ]);
   assert.deepEqual(Object.keys(migrate), ["migrationPlan"]);

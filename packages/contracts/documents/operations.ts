@@ -322,7 +322,11 @@ export const operations = [
     path: "/v1/projects/{projectId}/human-steps/{id}",
     scope: "project",
     status: 200,
-    input: null,
+    input: {
+      kind: "fields",
+      schemaId: "urn:factory:human-desk:StepReportPageInput:1",
+      fields: [{ name: "cursor", in: "query", integer: false }],
+    },
   },
   {
     operationId: "GetHumanStepDetails",

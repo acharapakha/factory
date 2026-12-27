@@ -5,7 +5,6 @@ import type {
   HumanStepObservationRequest,
   HumanStepStart,
   HumanStepWithdrawnSignal,
-  PublishOwnerRequest,
   RecordReportReceipt,
   RecordReportRequest,
   RecordStepRequest,
@@ -93,14 +92,6 @@ export async function judge(request: RecordReportRequest): Promise<RecordReportR
   )
     invalidReply();
   return { reportSeq: result.reportSeq, disposition: result.disposition };
-}
-
-export async function publish(request: PublishOwnerRequest) {
-  const result = await callActivity("messaging.publishOwner.v1", control, request);
-  if (!object(result)) invalidReply();
-  if (result.variant !== "posted")
-    throw ApplicationFailure.nonRetryable("Human report was not posted", "publication_failed");
-  if (result.messageId !== request.messageId) invalidReply();
 }
 
 export async function withdraw(request: HumanStepWithdrawnSignal) {

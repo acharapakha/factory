@@ -67,7 +67,14 @@ async function readSetup(context: ProjectContext, { projectId, hostId, buildId }
       reminders: stored.snapshot.values["human_step.remind_schedule"],
     };
   const codex = stored.snapshot?.values["machine.providers.codex"].adapter === "codex";
-  return { reader, repoId: repo.repoId, baseRef: repo.baseRef, connectorInstanceId: repo.codeHostInstanceId, place, codex };
+  return {
+    reader,
+    repoId: repo.repoId,
+    baseRef: repo.baseRef,
+    connectorInstanceId: repo.codeHostInstanceId,
+    place,
+    codex,
+  };
 }
 
 /** Serves one project until a shutdown signal, or until something it can't work without is gone. */

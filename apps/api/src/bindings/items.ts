@@ -49,7 +49,7 @@ export async function openItems(
     ...intakeBindings({ db, servingBuild, source, passed }),
     ...workBindings(db, servingBuild),
     ...spendBindings(db),
-    ...stepBindings(db),
+    ...stepBindings(db, servingBuild),
     ...commandBindings(approving),
     ...ticketBindings(db, source),
     // Before the first login there is nobody who could approve.

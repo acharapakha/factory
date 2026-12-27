@@ -102,10 +102,7 @@ function journalFiles({ dataRoot, projectId, files }: ControlOptions): JournalFi
 }
 
 /** Nothing in this version does these. A caller gets a final answer instead of waiting for ever. */
-const UNSUPPORTED = [
-  "humanDesk.recordReport.v1",
-  "releases.checkMigration.v1",
-] as const satisfies readonly ActivityName[];
+const UNSUPPORTED = ["releases.checkMigration.v1"] as const satisfies readonly ActivityName[];
 const unsupported = UNSUPPORTED.map((name) =>
   implementActivity(name, async () => {
     throw new ActivityContractError("invalid_request", name, ["not supported in this version"]);
@@ -230,7 +227,6 @@ export const calledActivities: readonly ActivityName[] = [
   "lease.release.v1",
   "messaging.bindBatch.v1",
   "messaging.present.v1",
-  "messaging.publishOwner.v1",
   "messaging.redirect.v1",
   "messaging.resolveWait.v1",
   "messaging.scanMailbox.v1",

@@ -12,6 +12,7 @@ import {
   validateHumanStepRef,
   validateHumanStepRefusal,
   validateOpenStepResult,
+  validateRecordReportReceipt,
   validateRecordStepReceipt,
   validateStepNotificationReceipt,
   validateWithdrawWaiterResult,
@@ -277,6 +278,22 @@ export function stepActivities({ context, service, build, scanner, reader }: Ste
         },
       );
     }),
+    implementActivity("humanDesk.recordReport.v1", async ({ disposition, ...identity }) => {
+      const { projectId, stepId, reportId } = identity;
+      // A repeated signal can arrive in a different state. Replay the first judgment.
+      return write(
+        "humanDesk.recordReport.v1",
+        identity,
+        `step-report/${reportId}`,
+        0,
+        validateRecordReportReceipt,
+        async ({ area }) => {
+          if (projectId !== context.projectId) invalid();
+          const step = await area.lock(stepId);
+          return { result: await step.judge(reportId, disposition) };
+        },
+      );
+    }),
     implementActivity("humanDesk.recordStep.v1", async (input) => {
       const { stepId, workflowId, effectSeq, outcome } = input;
       return write(
@@ -296,7 +313,8 @@ export function stepActivities({ context, service, build, scanner, reader }: Ste
               !isDeepStrictEqual(step.target, target) ||
               !isDeepStrictEqual(step.latest, { variant: "met", stepId, evidenceRef, observedAt }) ||
               step.observationSeq !== outcome.observationHistory.lastSeq ||
-              outcome.reportHistory.lastSeq !== 0
+              outcome.reportHistory.lastSeq !== step.reportSeq ||
+              outcome.reportHistory.count !== step.reportSeq
             )
               throw new ActivityContractError("UNVERIFIED_CLOSING_EVIDENCE", "humanDesk.recordStep.v1", []);
           } else if (!step.withdrawn || outcome.reason !== "item_cancelled") invalid();

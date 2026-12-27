@@ -683,13 +683,13 @@
       "family": "human-desk",
       "name": "HumanReportRef",
       "major": 1,
-      "digest": "sha256:edfabff786b55e9394342fcb1bc061daf980e2bfe989972748271c894d19714c"
+      "digest": "sha256:632066295f61347d00e413527d9cf8bccb088d2ed13c64c3d35bf116426e1a15"
     },
     "urn:factory:human-desk:HumanReportRequest:1": {
       "family": "human-desk",
       "name": "HumanReportRequest",
       "major": 1,
-      "digest": "sha256:d6d4e3f5fd99769bd2755d095d036e413f37050aecfbb2277d0e705964fa74ce"
+      "digest": "sha256:3871cf2a0caf250b1ab5e6cc2e480b90de9eac8430a23457869ead6e1f8e7d60"
     },
     "urn:factory:human-desk:HumanStepCancelRequest:1": {
       "family": "human-desk",
@@ -857,7 +857,7 @@
       "family": "human-desk",
       "name": "RecordStepRequest",
       "major": 1,
-      "digest": "sha256:3281774883400ae9497a649cb25820f4896ffa5da9df1148473e40dc38c29494"
+      "digest": "sha256:bc8b4b7d213980c0ba49399589f4cfc0bab6d4918f03a388f6b62733b3159fdb"
     },
     "urn:factory:human-desk:RemindSchedule:1": {
       "family": "human-desk",
@@ -900,6 +900,12 @@
       "name": "StepProgress",
       "major": 1,
       "digest": "sha256:b5741c0f7c40fc6ba3d708d109f8b32927cee64f4880b290670ba3f4c48c4987"
+    },
+    "urn:factory:human-desk:StepReportPageInput:1": {
+      "family": "human-desk",
+      "name": "StepReportPageInput",
+      "major": 1,
+      "digest": "sha256:d9419da3d52e97ca345c953ff70b8a435dd5acfe948b93ec38639a7798801666"
     },
     "urn:factory:human-desk:StepReportRef:1": {
       "family": "human-desk",
@@ -3453,7 +3459,7 @@
       "callers": ["humanDesk.HumanStepWorkflow"],
       "receivers": [],
       "input": "urn:factory:human-desk:RecordStepRequest:1",
-      "inputDigest": "sha256:3281774883400ae9497a649cb25820f4896ffa5da9df1148473e40dc38c29494",
+      "inputDigest": "sha256:bc8b4b7d213980c0ba49399589f4cfc0bab6d4918f03a388f6b62733b3159fdb",
       "output": ["urn:factory:human-desk:RecordStepReceipt:1"],
       "outputDigests": {
         "urn:factory:human-desk:RecordStepReceipt:1": "sha256:767fd0c7a0257ddb1ce6c454d3d27d88fc928824da1d028f4604550c650df0cb"
@@ -3472,7 +3478,7 @@
       "callers": ["humanDesk.dispatcher"],
       "receivers": ["humanDesk.HumanStepWorkflow"],
       "input": "urn:factory:human-desk:HumanReportRef:1",
-      "inputDigest": "sha256:edfabff786b55e9394342fcb1bc061daf980e2bfe989972748271c894d19714c",
+      "inputDigest": "sha256:632066295f61347d00e413527d9cf8bccb088d2ed13c64c3d35bf116426e1a15",
       "output": [],
       "outputDigests": {},
       "identity": "reportId",
@@ -3729,7 +3735,7 @@
       "kind": "activity",
       "execution": "control",
       "owner": "messaging",
-      "callers": ["pipeline.WorkItemWorkflow", "humanDesk.HumanStepWorkflow"],
+      "callers": ["pipeline.WorkItemWorkflow"],
       "receivers": [],
       "input": "urn:factory:messaging:PublishOwnerRequest:1",
       "inputDigest": "sha256:24431c830d6fffb72f50ab12c011ade758bb5190abf88b68adad6d3a4c2780b0",
@@ -6385,7 +6391,9 @@
         "login_unavailable"
       ],
       "status": 200,
+      "inputSchemaId": "urn:factory:human-desk:StepReportPageInput:1",
       "outputSchemaId": "urn:factory:human-desk:HumanStepView:1",
+      "inputDigest": "sha256:d9419da3d52e97ca345c953ff70b8a435dd5acfe948b93ec38639a7798801666",
       "outputDigest": "sha256:341422d6dc5510a413c6ba2b32c502346f6f1ed1c8089882edbe11d9dade61cc"
     },
     {
@@ -6777,13 +6785,14 @@
         "stale_revision",
         "POLICY_STORE_UNAVAILABLE",
         "project_required",
+        "quarantined",
         "login_unavailable"
       ],
       "status": 202,
       "requiresRevision": true,
       "inputSchemaId": "urn:factory:human-desk:HumanReportRequest:1",
       "outputSchemaId": "urn:factory:commands:CommandReceipt:1",
-      "inputDigest": "sha256:d6d4e3f5fd99769bd2755d095d036e413f37050aecfbb2277d0e705964fa74ce",
+      "inputDigest": "sha256:3871cf2a0caf250b1ab5e6cc2e480b90de9eac8430a23457869ead6e1f8e7d60",
       "outputDigest": "sha256:1ba61c42494cce854bade8f05872776c9ef9ab532b786ddf5841450776befde6"
     },
     {
@@ -7554,6 +7563,7 @@
     "gate-question-answer",
     "gate-scope",
     "gate-verdict-findings",
+    "human-report-outcome",
     "human-step-size",
     "human-step-verified",
     "human-step-view",

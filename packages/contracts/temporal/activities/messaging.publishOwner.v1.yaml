@@ -4,7 +4,6 @@ execution: control
 owner: messaging
 callers:
   - pipeline.WorkItemWorkflow
-  - humanDesk.HumanStepWorkflow
 input: urn:factory:messaging:PublishOwnerRequest:1
 output: urn:factory:messaging:PublishOwnerDisposition:1
 identity: commandKey

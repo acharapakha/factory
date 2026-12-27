@@ -7,7 +7,6 @@ context:
 human-desk:
   implementer:
     - humanDesk.checkInQuestion.v1
-    - humanDesk.recordReport.v1
   caller:
     - effect.dispatch.v1
     - effect.propose.v1

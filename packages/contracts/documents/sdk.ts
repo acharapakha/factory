@@ -32,6 +32,7 @@ import type {
   SendBackApproval,
   SettingsExplainRequest,
   SpendRollup,
+  StepReportPageInput,
   StopWork,
   SubmitApprovalDecision,
   SubmitIntake,
@@ -78,6 +79,7 @@ import {
   validateInboxInput,
   validateIssueApprovalChallenge,
   validateSendBackApproval,
+  validateStepReportPageInput,
   validateWithdrawApproval,
 } from "../generated/validators/human-desk.js";
 import {
@@ -851,9 +853,14 @@ export function createClient(options: ClientOptions) {
         { schemaId: "urn:factory:human-desk:HumanStepList:1" },
       );
     },
-    async getHumanStep(id: string, call?: CallOptions) {
+    async getHumanStep(id: string, filters: StepReportPageInput = {}, call?: CallOptions) {
+      if (!validateStepReportPageInput(filters)) throw new TypeError("Invalid request");
+      const query = new URLSearchParams();
+      for (const [name, value] of Object.entries(filters)) {
+        if (value !== undefined) query.set(name, String(value));
+      }
       return request(
-        `/v1/projects/${segment(projectId)}/human-steps/${segment(id)}`,
+        `/v1/projects/${segment(projectId)}/human-steps/${segment(id)}${query.size ? `?${query.toString()}` : ""}`,
         "GET",
         200,
         validateHumanStepView,

@@ -48,6 +48,7 @@ export type Outcome =
       readonly status: "refused";
       readonly code: string;
       readonly ticketPreview?: true;
+      readonly refreshStep?: string;
       readonly commandId?: string;
       readonly projects?: readonly string[] | undefined;
       /** Scheme, host and port of the API, for `api_unreachable`. */
@@ -301,9 +302,11 @@ export function createRegistry(): { add(verb: Verb): void; run(argv: readonly st
             const message =
               status === "refused" && outcome.ticketPreview
                 ? ticketPreviewRefusal(code)
-                : reason === undefined
-                  ? refusal
-                  : reasonText(reason);
+                : status === "refused" && outcome.refreshStep
+                  ? `${refusal} Read the step again with ${outcome.refreshStep}`
+                  : reason === undefined
+                    ? refusal
+                    : reasonText(reason);
             const details = [commandId && `Command ${commandId}.`, projects && `Projects: ${projects.join(", ")}.`];
             const summary = [`factory: ${status}: ${code}. ${message}`, ...details].filter(Boolean).join(" ");
             if (json)

@@ -16,7 +16,9 @@ export function pathParameterNames(path: string): string[] {
 export function readFields(o: Operation, schema: JsonObject | undefined) {
   if (schema?.type !== "object" || schema.additionalProperties !== false || !isObject(schema.properties)) return;
   const path = pathParameterNames(o.path).filter(
-    (name) => name !== "projectId" && !(name === "id" && o.path.endsWith("/work/{id}/conversation")),
+    (name) =>
+      name !== "projectId" &&
+      !(name === "id" && (o.path.endsWith("/work/{id}/conversation") || o.operationId === "GetHumanStep")),
   );
   const props = Object.entries(schema.properties);
   const required = Array.isArray(schema.required) ? schema.required : [];

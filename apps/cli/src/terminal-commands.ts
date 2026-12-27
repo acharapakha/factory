@@ -344,7 +344,8 @@ function readStatus(commands: Commands, project: string | undefined, id: string,
         const [waiting] = (await client.listHumanSteps({ itemId: work.itemId }, call)).items;
         if (waiting) {
           const details = await client.getHumanStepDetails(waiting.stepId, call);
-          if (details.view.waiters.items.some((w) => w.itemId === id && !w.endedAs)) step = stepText(details);
+          if (details.view.waiters.items.some((w) => w.itemId === id && !w.endedAs))
+            step = stepText(details, operations.includes("HumanReport"));
         }
       } catch (error) {
         if (!(error instanceof ApiError && error.problem.code === "access_denied"))
