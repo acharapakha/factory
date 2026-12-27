@@ -1,7 +1,6 @@
 import { validateId } from "@acharapakha/factory-contracts";
 import { live } from "../directory.ts";
 import { declare } from "./declare.ts";
-import { unsettledTrackerUpdate } from "./intakes.ts";
 import { approvals, deliveries, humanSteps, runs, turns } from "./projects.ts";
 import { OPEN_WORK } from "./releases.ts";
 
@@ -59,7 +58,10 @@ const unresolved = `select o.operation_id from public.operations o
 const workKinds = ["item", "intake", "run", "dispatch", "wake", "turn", "human_step", "tracker_update"] as const;
 const kinds = [...workKinds, "approval", "invocation", "operation", "binding"] as const;
 
-/** Run after locking the project. Only connector bindings live outside its tenant scope. */
+/**
+ * A tracker update that needs the owner is never sent again, and its ticket may be gone. It must not block for good.
+ * Run after locking the project. Only connector bindings live outside its tenant scope.
+ */
 export const blockers = declare<[], { kind: (typeof kinds)[number]; id: string }>(
   "private",
   `select case when intake_id is null then 'item' else 'intake' end as kind,coalesce(intake_id,item_id) as id
@@ -68,7 +70,7 @@ export const blockers = declare<[], { kind: (typeof kinds)[number]; id: string }
    union all select case when kind=1 then 'dispatch' else 'wake' end,id::text from (${deliveries}) d
    union all select 'turn',run_id from (${turns}) t
    union all select 'human_step',step_id from (${humanSteps}) h where not ended
-   union all select 'tracker_update',item_id from public.tracker_updates u where ${unsettledTrackerUpdate}
+   union all select 'tracker_update',item_id from public.tracker_updates where state in ('pending','sending','verifying')
    union all select 'approval',approval_id from (${approvals}) a
    union all select 'invocation',attempt_ref from public.step_invocations where state not in ('released','consumed')
    union all select 'operation',operation_id from (${unresolved}) effects

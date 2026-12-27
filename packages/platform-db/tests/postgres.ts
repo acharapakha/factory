@@ -7313,8 +7313,13 @@ test("archive waits for the project and reports only its outstanding work and li
   ]);
   await raw.query(`update public.outbox set state=2,delivery_outcome=null;
     update public.turns set reserved=false;
-    update public.human_steps set outcome='{}';
-    update public.tracker_updates set state='confirmed'`);
+    update public.human_steps set outcome='{}'`);
+  for (const state of ["pending", "sending"]) {
+    await raw.query("update public.tracker_updates set state=$1", [state]);
+    assert.deepEqual(await inspect(), [{ kind: "tracker_update", id: "next" }], state);
+  }
+  // Its ticket may have been deleted, so this one may never settle.
+  await raw.query("update public.tracker_updates set state='needs_owner',reason='issue_changed'");
   assert.deepEqual(await inspect(), []);
   await raw.query("update public.projects set lifecycle=4 where id=$1", [projectId]);
   await assert.rejects(inspect(), { code: "not_available" });

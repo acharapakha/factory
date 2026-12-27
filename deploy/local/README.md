@@ -283,7 +283,7 @@ Stop the factory and leave PostgreSQL and Temporal running. Finish or cancel a p
 node deploy/local/factory.ts project archive "$projectId"
 ```
 
-Check the UUID and version before entering your six-digit authenticator code. If work or a binding blocks archive, the command lists its kind and ID. To recover a lost answer, repeat the command with `--command-id <id>` using the ID printed before the prompt.
+Check the UUID and version before entering your six-digit authenticator code. If work or a binding blocks archive, the command lists its kind and ID. A ticket status that the factory could not set in Linear and left to you does not block the archive and stays as it is. To recover a lost answer, repeat the command with `--command-id <id>` using the ID printed before the prompt.
 
 The UUID can never be reactivated or reused. You can remove or replace its project file and reuse its repository, teams and profile names. After the next `factory:up`, read earlier tickets and diffs with `--project <UUID>`. The launcher skips setup and starts no worker or runner for it.
 
