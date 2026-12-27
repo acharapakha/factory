@@ -46,8 +46,11 @@ const CONTROL: ActivityOptions = {
  * heartbeat tells of a killed worker within a minute.
  */
 const ADMISSION: ActivityOptions = { ...CONTROL, startToCloseTimeout: "30m", heartbeatTimeout: "1m" };
-/** The same work and then a merge. A code host that stays away for two hours ends it. */
-const JOIN: ActivityOptions = { ...ADMISSION, scheduleToCloseTimeout: "2h" };
+/**
+ * The same work and then a merge. A code host that stays away for two hours ends it. An owner may wait for it, so a
+ * killed worker is noticed sooner. No step of a join may keep the worker from its heartbeat for that long.
+ */
+const JOIN: ActivityOptions = { ...ADMISSION, heartbeatTimeout: "30s", scheduleToCloseTimeout: "2h" };
 /** Time for two whole attempts and the wait between them. The second one can recover an answer that got lost. */
 const RETURN_CI: ActivityOptions = {
   startToCloseTimeout: "90s",

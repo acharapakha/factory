@@ -2,7 +2,9 @@
 // reason that ship-stage.test.ts gives.
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import type { ApprovalScope, ReleaseRevoked } from "@acharapakha/factory-contracts";
+import { type GateHost, type ShipStore, shipActivities } from "@acharapakha/factory-features/ship/activities";
 import { ApplicationFailure } from "@temporalio/workflow";
 import { approvalPending, approve, codeHost, restless } from "./code-host.ts";
 import type { Fakes } from "./contract-checks.ts";
@@ -140,6 +142,41 @@ describe("a target branch that moved before the push", () => {
       assert.equal(item.inputs("gate.joinBase.v1").length, 1);
       assert.deepEqual(host.sent, ["op-key-1.2 push", "op-key-1.2 pr", "op-key-1.2 merge"]);
     });
+  });
+
+  // Why: a join of a large repository takes minutes, and giving it up only starts it again. The owner of a killed one
+  // waits until somebody notices. Both take real time, so they run side by side.
+  test("a join longer than its heartbeat limit goes on, and one whose worker died is taken over", async () => {
+    async function ships(tries: number, takes: number) {
+      let attempt = 0;
+      const dead = Promise.withResolvers<{ variant: "unmoved" }>();
+      const joined = Promise.withResolvers<"joined">();
+      const join: ShipStore["join"] = async () => {
+        await delay(takes);
+        joined.resolve("joined");
+        host.base = 2;
+        return { variant: "joined", headRevision: revisionOf("op-key-1.2"), baseRevision: "2".repeat(40) };
+      };
+      const gate = shipActivities({ join } as ShipStore, {} as GateHost);
+      const { host, fakes } = restless(1, "gate", (request) => {
+        attempt += 1;
+        // A dead worker sends no heartbeat and never answers.
+        return attempt < tries ? dead.promise : gate["gate.joinBase.v1"](request);
+      });
+      await lab.item(given, fakes, async (item) => {
+        try {
+          assert.equal(await Promise.race([joined.promise, delay(50_000, "still waiting", { ref: false })]), "joined");
+          await approve(item, "appr-1.2");
+          assert.equal((await item.result()).item.tag, "closed");
+          assert.equal(attempt, tries);
+          assert.equal(host.sent.length, 3);
+        } finally {
+          // The lab waits for every activity.
+          dead.resolve({ variant: "unmoved" });
+        }
+      });
+    }
+    await Promise.all([ships(1, 40_000), ships(2, 0)]);
   });
 
   // Why: a join that failed by time can still be at work and store what it made. A new pass could then ship it unseen.
