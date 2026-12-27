@@ -2057,7 +2057,7 @@ for (const automaticFirst of [true, false]) {
       resolve: async () => ({ ok: true, value: f.desk }),
       owner: owner.actor,
       passthrough: false,
-      approvalCode: false,
+      approvalCode: () => false,
       stepUp: async () => null,
       servingBuild: "test",
     });

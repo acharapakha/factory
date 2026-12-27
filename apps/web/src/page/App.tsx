@@ -35,7 +35,9 @@ function ItemCard({ card, ended, now }: { readonly card: Card; readonly ended?: 
     <li className="card" data-state={card.state}>
       <StateWord state={card.state} />
       <Heading {...card} />
-      {card.says && <p>{card.says}</p>}
+      <p>{card.says}</p>
+      {card.next && <p>Next: {card.next}</p>}
+      {card.note && <p>{card.note}</p>}
       {ended ? <Since word="Ended" at={card.at} now={now} /> : <Lasts card={card} now={now} />}
       <PullRequest {...card} />
     </li>
@@ -50,10 +52,12 @@ interface ApprovalProps {
 }
 function Approval({ approval, projectId, fresh, now }: ApprovalProps) {
   const { card, title, critical, createdAt, approvalId, itemId, decidable } = approval;
+  const state = card?.state ?? "needs_you";
   return (
-    <li className="card" data-state="needs_you">
-      <StateWord state="needs_you" />
+    <li className="card" data-state={state}>
+      <StateWord state={state} />
       {card ? <Heading {...card} /> : <Heading itemId={itemId} ticket={itemId ?? "Unknown item"} />}
+      {card?.state === "stuck" && <p>{card.says}</p>}
       <p>{title}</p>
       <CriticalWord critical={critical} />
       <Since word="Asked" at={createdAt} now={now} />
@@ -184,7 +188,7 @@ function BoardPage({
   queue,
   onRefreshQueue,
   fresh,
-  now,
+  now: live,
 }: {
   readonly board: Board;
   readonly queue: QueueState;
@@ -192,7 +196,7 @@ function BoardPage({
   readonly fresh: boolean;
   readonly now: number;
 }) {
-  const { approvals, look, underWay, unknown, ended } = viewOf(board, now);
+  const { approvals, look, underWay, unknown, ended, now } = viewOf(board, live, fresh);
   const need = approvals.length + look.length;
   // As long as the inbox isn't read to its end, there can be more.
   const needed = board.allApprovals ? String(need) : need > 0 ? `${need}+` : "?";
@@ -217,7 +221,7 @@ function BoardPage({
         </>
       )}
       {unknown.length > 0 && <Group title="State unknown" none="" cards={unknown} now={now} />}
-      <Queue board={board} queue={queue} onRefresh={onRefreshQueue} fresh={fresh} now={now} />
+      <Queue board={board} queue={queue} onRefresh={onRefreshQueue} fresh={fresh} now={live} />
       <Ended
         cards={ended}
         failedToday={look.filter((card) => card.state === "failed").length}

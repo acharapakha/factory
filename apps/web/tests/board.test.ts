@@ -639,22 +639,16 @@ test("the page shows what waits for the owner, and says so when it no longer kno
   // Two approvals, two items that need the owner for something else, and one that is stuck.
   assert.equal(await page.title(), "(5) Factory board");
   const look = region("Needs you for something else");
-  await look
-    .filter({ hasText: "EX-4" })
-    .getByText(/^The agent has a question\. It can't be answered here/)
-    .waitFor();
+  const question = look.getByRole("listitem").filter({ hasText: "EX-4" });
+  await question.getByText("The agent has a question.", { exact: true }).waitFor();
+  await question.getByText("It can't be answered here or in the terminal yet.").waitFor();
   const { items } = await answered(page);
   const until = new Date(items.find(({ ticket }) => ticket.key === "EX-6")?.reason.ciWaitUntil ?? "");
-  const [day, time] = [
-    until.toDateString() === new Date().toDateString()
-      ? ""
-      : `${until.toLocaleDateString("en-GB", { day: "numeric", month: "short" })}, `,
-    until.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" }),
-  ];
-  const last = `You can rerun it at the code host by ${day}${time}. If it still fails, the factory may send the change back to the agent. A new commit needs your approval.`;
-  await look.getByText(`A check failed: unit_test. ${last}`, { exact: true }).waitFor();
-  await look.getByText("No progress is recorded. The terminal in which pnpm factory:up runs says").waitFor();
-  await region("Under way").getByText("An agent works on the change.").waitFor();
+  const time = until.toISOString().slice(0, 16).replace("T", " ");
+  await look.getByText("A check on the pull request failed: unit_test.", { exact: true }).waitFor();
+  await look.getByText(`Next: you can rerun the check at the code host. The factory waits until ${time} UTC`).waitFor();
+  await look.getByText("The ticket is accepted. No progress is recorded.").waitFor();
+  await region("Under way").getByText("An agent is working on the change.").waitFor();
   await region("State unknown").getByText("EX-9").waitFor();
   // A title is text, whatever is in it.
   await region("Under way").getByText("<img src=x onerror=alert(1)>").waitFor();
@@ -698,6 +692,8 @@ test("the page shows what waits for the owner, and says so when it no longer kno
   assert.equal(await slept.getByText(/^This is how it was at /).count(), 0);
   await slept.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
   await slept.getByText(/^This is how it was at .*\d\d:\d\d\.$/).waitFor();
+  await slept.getByText("Started 34 min ago, last step 4 min ago", { exact: true }).waitFor();
+  await slept.getByText("A check on the pull request failed: unit_test.", { exact: true }).waitFor();
   await asleep.close();
 
   await board.answers("no-inbox");
@@ -974,7 +970,7 @@ test("an item shows the exact change its approval is about, and no command once 
   // A question can't be answered from here, so the page says that and how to end the item.
   await board.answers("usual");
   await page.goto(`${board.address}/#/items/item-4`);
-  await page.getByText("It can't be answered here or in the terminal yet.").waitFor();
+  await page.getByText("Next: it can't be answered in the terminal, on the board or in an app yet.").waitFor();
   await page
     .getByText("node apps/cli/src/main.ts --project proj-1 cancel item-4 --revision 1", { exact: true })
     .waitFor();
@@ -1131,10 +1127,12 @@ test("no command holds anything but IDs, wherever they come from", { timeout: 12
 });
 
 // Why: the terminal and the page must show the same change alike. A client app can't import the other one's file.
-test("the page has the terminal's own words for a change, a reason and what was used", () => {
+test("the page has the terminal's own words for a change, a reason, a status and what was used", () => {
   for (const [web, cli] of [
     ["../src/change-text.ts", "../../cli/src/change-text.ts"],
     ["../src/page/reason-text.ts", "../../cli/src/reason-text.ts"],
+    ["../src/page/status-sentence.ts", "../../cli/src/status-sentence.ts"],
+    ["../src/page/generated/en.json", "../../cli/src/generated/en.json"],
     ["../src/page/usage-text.ts", "../../cli/src/usage-text.ts"],
   ] as const) {
     const [ours, theirs] = [web, cli].map((path) => readFileSync(join(import.meta.dirname, path), "utf8"));

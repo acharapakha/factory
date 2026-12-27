@@ -91,10 +91,11 @@ extension ItemStatus {
     let parts = reason?.split(separator: ":", omittingEmptySubsequences: false).map(String.init) ?? []
     switch facts.waitsFor?.kind {
     case .known(.runSlot): return ("slot", .waiting, [:])
+    case .known(.checks) where isOver, .known(.codeHost) where isOver: break
     case .known(.checks) where parts.first == "ci_failed":
       let names = parts.dropFirst()
       values["names"] = names.joined(separator: ", ")
-      return ("checkFailed\(names.isEmpty ? "" : ".named")\(until)", isOver ? .stuck : .needsYou, values)
+      return ("checkFailed\(names.isEmpty ? "" : ".named")\(until)", .needsYou, values)
     case .known(.checks):
       let named = parts.dropFirst().joined(separator: ":")
       values["names"] = named
@@ -126,6 +127,8 @@ extension ItemStatus {
     let task =
       tasks.first { $0.phase.map(needsSomebody.contains) ?? false } ?? tasks.first { $0.state == "running" }
       ?? tasks.first { $0.state.hasPrefix("waiting_") } ?? tasks.last
+    // The owner chooses the direction of the research.
+    if stage == "brief", task?.phase == .known(.completed) { return ("brief", .needsYou, [:]) }
     let (does, attention): (String, Attention) =
       switch task?.phase {
       case nil: task == nil ? ("none", .waiting) : ("unknown", .unknown)

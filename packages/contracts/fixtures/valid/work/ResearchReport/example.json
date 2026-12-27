@@ -1,0 +1,22 @@
+{
+  "value": {
+    "itemId": "item-1",
+    "projectId": "proj-1",
+    "kind": "report",
+    "traversalId": "visit",
+    "runId": "run-1",
+    "sourceRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "body": {
+      "findings": "One reader",
+      "references": [
+        {
+          "path": "app.ts",
+          "line": 2
+        }
+      ],
+      "unverified": "No measurements",
+      "recommendations": "Measure",
+      "followUps": "Time reads"
+    }
+  }
+}

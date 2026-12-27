@@ -120,9 +120,14 @@ export {
 export { MAX_RETURNS } from "./returns.ts";
 export {
   checkSettingsWrite,
+  isProtectedPathAddition,
   type PrivilegedGrant,
+  type ProjectChange,
+  projectChangeId,
+  projectChangeSubject,
   type SettingsWriteContext,
   type SettingsWriteViolation,
+  verifiedProjectChange,
 } from "./settings-write.ts";
 export {
   type InvocationRow,

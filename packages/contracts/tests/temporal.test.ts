@@ -435,6 +435,12 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     identity: "logicalTurn",
   },
   {
+    id: "pipeline.directionReceived.v1",
+    kind: "signal",
+    callers: ["pipeline.dispatcher"],
+    identity: "none",
+  },
+  {
     id: "pipeline.humanStepClosed.v1",
     kind: "signal",
     callers: ["humanDesk.dispatcher"],
@@ -888,6 +894,13 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     callers: ["session.RunWorkflow"],
     authority: "workflowControl",
     identity: "workflowEffectSeq",
+  },
+  {
+    id: "session.reproduce.v1",
+    kind: "activity",
+    execution: "host",
+    callers: ["pipeline.WorkItemWorkflow"],
+    identity: "none",
   },
   {
     id: "session.reserveTurn.v1",

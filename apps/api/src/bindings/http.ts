@@ -38,10 +38,12 @@ const titles = {
   quarantined: "Remove credentials, key-like examples and repeated encoding. Try again with plain text.",
   scan_timeout: "The secret scan timed out. Try again.",
   access_denied: "Access denied",
+  approval_code_required: "An approval code is required for this project.",
   client_too_old: "Client too old",
   unsupported_version: "Unsupported version",
   IDEMPOTENCY_CONFLICT: "The command ID was already used with other input",
   stale_revision: "The target has changed",
+  unroutable: "This project is inactive and cannot start tickets.",
   cursor_expired: "The cursor has expired",
   POLICY_STORE_UNAVAILABLE: "The service could not read or save its records",
 };
@@ -57,10 +59,11 @@ export class OperationProblem extends Error {
   }
 }
 
-function problemBody(code: ProblemCode): BootstrapProblem {
+function problemBody(reason: ProblemCode): BootstrapProblem {
+  const code = reason === "approval_code_required" ? "access_denied" : reason;
   return {
     type: problemType(code),
-    title: titles[code],
+    title: titles[reason],
     status: code === "scan_timeout" ? 504 : HTTP_STATUS[code],
     code,
     retryable: code === "scan_timeout" || code === "login_unavailable" || code === "POLICY_STORE_UNAVAILABLE",
@@ -298,10 +301,16 @@ export async function startHttp(
       const result = await scan({ params, command: input.value });
       if (result !== "clean") throw new OperationProblem(result);
     };
-    const cleanResult = async (value: unknown) => (await scan(value)) === "clean";
+    const cleanResult = async (value: unknown) => {
+      const result = await scan(value);
+      if (route.operationId === "SubmitDirection" && result !== "clean" && result !== "quarantined")
+        throw new OperationProblem(result);
+      return result === "clean";
+    };
+    const researchRead = route.operationId === "GetResult" || route.operationId === "GetResearchResult";
     const result: unknown =
-      route.operationId === "GetResult"
-        ? await route.handler(principal, input.value, params, undefined, undefined, cleanResult)
+      researchRead || route.operationId === "SubmitDirection"
+        ? await route.handler(principal, input.value, params, undefined, check, cleanResult)
         : checks && route.input?.kind === "command"
           ? await route.handler(principal, input.value, params, security.stepUp, check)
           : security.stepUp
@@ -310,8 +319,7 @@ export async function startHttp(
     if (result === undefined) return problem(request, response, "access_denied");
     const talk = route.operationId === "GetWriterTalk" || route.operationId === "GetWriterConversation";
     if (talk && !(await cleanResult(result))) return problem(request, response, "POLICY_STORE_UNAVAILABLE");
-    if (talk || route.operationId === "GetTicket" || route.operationId === "GetResult")
-      response.setHeader("cache-control", "no-store");
+    if (talk || researchRead || route.operationId === "GetTicket") response.setHeader("cache-control", "no-store");
     // The contract asks for this header, so that no browser shows evidence as a page.
     sendJson(response, route.status, result, route.operationId === "GetEntryEvidence");
   }

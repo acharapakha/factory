@@ -6,7 +6,7 @@ export function readiness(role: Service) {
 }
 
 export type { ProjectContext } from "./bindings.ts";
-export { type RefusalCode, StorageError, StorageRefusal, TransactionError } from "./errors.ts";
+export { ProvisionError, type RefusalCode, StorageError, StorageRefusal, TransactionError } from "./errors.ts";
 export { keepReady } from "./lasting.ts";
 export { isOwner, listPositions, openRepositories, readLedger, recordActivity } from "./repositories/activity.ts";
 export {
@@ -65,19 +65,21 @@ export {
   readStageOutputs,
   readWork,
   recordItemTransition,
+  recordReproduction,
+  submitDirection,
   takeStageTurn,
 } from "./repositories/items.ts";
 export { readMailbox, readPresentation, redirectDelivery, scanMailbox } from "./repositories/mailbox.ts";
 export type { Intent } from "./repositories/outbox.ts";
 export {
   hasOpenItems,
+  isProjectActive,
   type OwnerLayer,
   type ProjectClaim,
   type ProjectDirectory,
   type ProjectIdentities,
   type ProjectPosition,
   type ProjectSetup,
-  ProvisionError,
   type ResolvedSettings,
   readActiveRelease,
   readProjectSetup,
@@ -137,6 +139,7 @@ export {
   reserveTurn,
 } from "./repositories/runs.ts";
 export {
+  readSettingsHistory,
   readSettingsLayer,
   recordSettingsLayer,
   recordSnapshot,

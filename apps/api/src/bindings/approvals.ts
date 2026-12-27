@@ -17,6 +17,7 @@ import { type ApprovalApiDeps, type ApprovalProblem, approvalApi } from "@achara
 import { type openRepositories, stepUpStore } from "@acharapakha/factory-platform-db";
 import type { ArtifactStore } from "@acharapakha/factory-ports/artifact-store";
 import { type Binding, type CheckCommand, OperationProblem } from "./http.ts";
+import type { ProjectReady } from "./readiness.ts";
 import type { StepUpCredentials } from "./step-up.ts";
 
 export interface ApprovalOptions {
@@ -25,6 +26,7 @@ export interface ApprovalOptions {
   readonly owner: ActorRef;
   /** Whether that person confirms a merge with a code, or with a plain yes. */
   readonly approvalCode: boolean;
+  readonly ready: ProjectReady;
   /** Whether a program with its own login may approve what no rule calls critical. */
   readonly passthrough: boolean;
   /** Read for each check, so a new setup counts at once. Null while nothing is set up. */
@@ -70,6 +72,7 @@ export function approvalBindings({
   repositories,
   owner,
   approvalCode,
+  ready,
   passthrough,
   credentials,
   files,
@@ -78,12 +81,12 @@ export function approvalBindings({
   const deps: ApprovalApiDeps = {
     resolve: (principal, ref) => repositories.resolveScope(principal, ref),
     owner,
-    approvalCode,
+    approvalCode: (projectId) => approvalCode || !ready(projectId),
     passthrough,
     async stepUp(scope, method) {
       const own: { store: StepUpStore; now(): number; monotonicNow(): number } = stepUpStore(scope);
       if (method === "yes") return localConfirmation(own);
-      const secret = await credentials();
+      const secret = await credentials().catch(() => null);
       return secret && localStepUp({ ...secret, ...own });
     },
     files,

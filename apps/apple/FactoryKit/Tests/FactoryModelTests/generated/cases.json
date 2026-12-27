@@ -540,7 +540,7 @@
     ]
    },
    "now": "The step for the change is under way. What its agent does is unknown.",
-   "next": "the factory checks the change and asks for an approval. Nobody has to do anything now.",
+   "next": "Unknown.",
    "offers": []
   },
   {
@@ -717,7 +717,7 @@
     ]
    },
    "now": "The step for the validation of the change is under way. What its agent does is unknown.",
-   "next": "an approval is asked for, or the change is fixed first. Nobody has to do anything now.",
+   "next": "Unknown.",
    "offers": []
   },
   {
@@ -894,7 +894,7 @@
     ]
    },
    "now": "The step for the review of the change is under way. What its agent does is unknown.",
-   "next": "an approval is asked for, whatever the review says. Nobody has to do anything now.",
+   "next": "Unknown.",
    "offers": []
   },
   {
@@ -1071,7 +1071,23 @@
     ]
    },
    "now": "The step for the step \"measure\" is under way. What its agent does is unknown.",
-   "next": "what follows depends on the result. Nobody has to do anything now.",
+   "next": "Unknown.",
+   "offers": []
+  },
+  {
+   "facts": {
+    "status": "running",
+    "stage": "brief",
+    "openApprovals": 0,
+    "tasks": [
+     {
+      "state": "done",
+      "phase": "completed"
+     }
+    ]
+   },
+   "now": "The research brief is ready.",
+   "next": "somebody has to read it in the terminal and choose a direction there, or decline.",
    "offers": []
   },
   {
@@ -1755,7 +1771,7 @@
     ]
    },
    "now": "The step for the change is under way. What its agent does is unknown.",
-   "next": "the factory checks the change and asks for an approval.",
+   "next": "Unknown.",
    "offers": []
   },
   {
@@ -1932,7 +1948,7 @@
     ]
    },
    "now": "The step for the validation of the change is under way. What its agent does is unknown.",
-   "next": "an approval is asked for, or the change is fixed first.",
+   "next": "Unknown.",
    "offers": []
   },
   {
@@ -2109,7 +2125,7 @@
     ]
    },
    "now": "The step for the review of the change is under way. What its agent does is unknown.",
-   "next": "an approval is asked for, whatever the review says.",
+   "next": "Unknown.",
    "offers": []
   },
   {
@@ -2286,7 +2302,23 @@
     ]
    },
    "now": "The step for the step \"measure\" is under way. What its agent does is unknown.",
-   "next": "what follows depends on the result.",
+   "next": "Unknown.",
+   "offers": []
+  },
+  {
+   "facts": {
+    "status": "running",
+    "stage": "brief",
+    "openApprovals": null,
+    "tasks": [
+     {
+      "state": "done",
+      "phase": "completed"
+     }
+    ]
+   },
+   "now": "The research brief is ready.",
+   "next": "somebody has to read it in the terminal and choose a direction there, or decline.",
    "offers": []
   },
   {
@@ -2433,6 +2465,46 @@
   },
   {
    "facts": {
+    "status": "failed",
+    "endReason": "something_new",
+    "openApprovals": 0
+   },
+   "now": "Failed. something_new",
+   "next": "nothing more happens with this item. A new start of the ticket makes a new one.",
+   "offers": []
+  },
+  {
+   "facts": {
+    "status": "failed",
+    "endReason": "something_new",
+    "openApprovals": null
+   },
+   "now": "Failed. something_new",
+   "next": "nothing more happens with this item. A new start of the ticket makes a new one.",
+   "offers": []
+  },
+  {
+   "facts": {
+    "status": "cancelled",
+    "endReason": "something_new",
+    "openApprovals": 0
+   },
+   "now": "Cancelled. something_new",
+   "next": "nothing more happens with this item. A new start of the ticket makes a new one.",
+   "offers": []
+  },
+  {
+   "facts": {
+    "status": "cancelled",
+    "endReason": "something_new",
+    "openApprovals": null
+   },
+   "now": "Cancelled. something_new",
+   "next": "nothing more happens with this item. A new start of the ticket makes a new one.",
+   "offers": []
+  },
+  {
+   "facts": {
     "status": "running",
     "stage": "implement",
     "openApprovals": 0,
@@ -2540,7 +2612,7 @@
     ]
    },
    "now": "The step for the change is under way. What its agent does is unknown.",
-   "next": "the factory checks the change and asks for an approval. Nobody has to do anything now.",
+   "next": "Unknown.",
    "offers": []
   },
   {
@@ -2556,7 +2628,7 @@
     ]
    },
    "now": "The step for the change is under way. What its agent does is unknown.",
-   "next": "the factory checks the change and asks for an approval. Nobody has to do anything now.",
+   "next": "Unknown.",
    "offers": []
   },
   {
@@ -2662,11 +2734,37 @@
     },
     "waitUntil": "2030-01-02T11:30:00.000Z"
    },
-   "now": "A check on the pull request failed: unit.",
-   "next": "you can rerun the check at the code host. The factory waits until 2030-01-02 11:30 UTC for a new run to begin. If the check still fails, the factory may send the change back to the agent. A new commit needs your approval.",
-   "offers": [
-    "cancel"
-   ]
+   "now": "The time to wait for the checks or for the code host was over at 2030-01-02 11:30 UTC. Nothing newer is recorded.",
+   "next": "the item ends by itself. If it doesn't, somebody has to check that the factory's worker runs.",
+   "offers": []
+  },
+  {
+   "facts": {
+    "status": "running",
+    "stage": "implement",
+    "openApprovals": 0,
+    "waitsFor": {
+     "kind": "checks"
+    },
+    "waitUntil": "2030-01-02T11:30:00.000Z"
+   },
+   "now": "The time to wait for the checks or for the code host was over at 2030-01-02 11:30 UTC. Nothing newer is recorded.",
+   "next": "the item ends by itself. If it doesn't, somebody has to check that the factory's worker runs.",
+   "offers": []
+  },
+  {
+   "facts": {
+    "status": "running",
+    "stage": "implement",
+    "openApprovals": 1,
+    "waitsFor": {
+     "kind": "code_host"
+    },
+    "waitUntil": "2030-01-02T11:30:00.000Z"
+   },
+   "now": "The time to wait for the checks or for the code host was over at 2030-01-02 11:30 UTC. Nothing newer is recorded.",
+   "next": "the item ends by itself. If it doesn't, somebody has to check that the factory's worker runs.",
+   "offers": []
   },
   {
    "facts": {
@@ -2799,7 +2897,7 @@
     ]
    },
    "now": "The step for the change is under way. What its agent does is unknown.",
-   "next": "the factory checks the change and asks for an approval. Nobody has to do anything now.",
+   "next": "Unknown.",
    "offers": []
   },
   {
@@ -3080,6 +3178,58 @@
    "text": "The agent met a value that must stay secret, such as a login or the address of your account. The output was withheld, and the work was stopped. Find out how the value got into the repository or the commands before you start the ticket again. (protected_value_shown)"
   },
   {
+   "code": "invalid_bug_result",
+   "text": "The triage finding or test is missing, invalid or from another run. (invalid_bug_result)"
+  },
+  {
+   "code": "bug_result_withheld",
+   "text": "The secret scan withheld the triage finding or test. (bug_result_withheld)"
+  },
+  {
+   "code": "triage_duplicate",
+   "text": "The triage agent reported a duplicate. (triage_duplicate)"
+  },
+  {
+   "code": "triage_feature_request",
+   "text": "The triage agent classified this as a feature request. (triage_feature_request)"
+  },
+  {
+   "code": "triage_insufficient_information",
+   "text": "The triage agent needs more information. (triage_insufficient_information)"
+  },
+  {
+   "code": "triage_non_bug",
+   "text": "The triage agent found no bug. (triage_non_bug)"
+  },
+  {
+   "code": "triage_systemic_cause",
+   "text": "The triage agent found a systemic cause that needs separate work. (triage_systemic_cause)"
+  },
+  {
+   "code": "reproduction_refused",
+   "text": "The test did not yield a usable failure report from untrusted code. Check the finding before retrying. (reproduction_refused)"
+  },
+  {
+   "code": "bug_shipping_unavailable",
+   "text": "The writer finished. Shipping bug fixes is unavailable. (bug_shipping_unavailable)"
+  },
+  {
+   "code": "invalid_brief",
+   "text": "The research brief is missing or invalid. (invalid_brief)"
+  },
+  {
+   "code": "invalid_report",
+   "text": "The research report is missing, incomplete or has an invalid repository reference. (invalid_report)"
+  },
+  {
+   "code": "direction_declined",
+   "text": "The owner declined further research. (direction_declined)"
+  },
+  {
+   "code": "report_withheld",
+   "text": "The factory withheld the report because the secret scan found a possible secret or could not finish. (report_withheld)"
+  },
+  {
    "code": "brief_withheld",
    "text": "The factory withheld the research brief and stopped the run. The secret scan found a possible secret or could not finish. Check the source files and the scanner before you try again. (brief_withheld)"
   },
@@ -3298,6 +3448,10 @@
   {
    "code": "project_changed",
    "text": "The project got another file while the ticket was read. Start the ticket again. (project_changed)"
+  },
+  {
+   "code": "project_not_ready",
+   "text": "Nothing started. Check the project file and wait for its worker and runner to be ready. (project_not_ready)"
   },
   {
    "code": "profile_missing",

@@ -12,6 +12,7 @@ import {
 import type { Result } from "@acharapakha/factory-contracts/kernel";
 import type { ProjectContext } from "../bindings.ts";
 import * as sql from "../statements/intakes.ts";
+import { projectActive } from "../statements/project-active.ts";
 import { readSetup } from "../statements/projects.ts";
 import type { Tx } from "../transaction.ts";
 import { rejectNul, repository } from "./activity.ts";
@@ -153,6 +154,7 @@ export async function submitIntake(
   input: Source,
   build: (tryNumber: number) => Result<Start, string>,
   refuse: (reason: string) => NonNullable<CommandReceipt["decline"]>,
+  ready: () => boolean = () => true,
 ): Promise<CommandReceipt> {
   const source = structuredClone(input);
   const { projectId } = ctx;
@@ -164,6 +166,8 @@ export async function submitIntake(
   rejectNul(ticket);
   return disposeCommand(ctx, request, async (tx, key) => {
     await tx.query(sql.lockStarts, projectId);
+    if (!(await tx.query(projectActive))[0] || !ready())
+      return { variant: "declined", decline: { ...refuse("project_not_ready"), code: "unroutable" } };
     const { draining, maxOpen } = await policy(tx);
     if (draining) return { variant: "declined", decline: refuse("admission_draining") };
     // Reading the ticket takes a while. The setup can't change any more now, because this holds the project's row.

@@ -10,11 +10,12 @@ import { span } from "../apps/cli/src/usage-text.ts";
 import { CRITICAL, FILES, fileCountPoint, HARMLESS, warningsIn } from "../apps/web/src/page/card-lines.ts";
 import { FAILURES } from "../apps/web/src/page/queue-view.ts";
 import { looks } from "../apps/web/src/page/view.ts";
+import words from "./client-words/en.json" with { type: "json" };
 
 type Facts = Parameters<typeof workText>[0];
 type Task = Extract<Facts["work"]["tasks"], { variant: "known" }>["items"][number];
 
-const NOW = Date.parse("2030-01-02T12:00:00.000Z");
+export const NOW = Date.parse("2030-01-02T12:00:00.000Z");
 const at = (minutes: number) => new Date(NOW + minutes * 60_000).toISOString();
 const SOON = at(90);
 const OVER = at(-30);
@@ -35,7 +36,7 @@ interface Case {
   readonly openApprovals: number | null;
 }
 
-function facts(known: Case): Facts {
+export function statusFacts(known: Case): Facts {
   const ids = {
     projectId: "project" as Facts["work"]["projectId"],
     itemId: "item" as Facts["work"]["itemId"],
@@ -97,21 +98,15 @@ interface Said {
   readonly offers: readonly string[];
 }
 function said(known: Case): Said {
-  const clock = Date.now;
-  Date.now = () => NOW;
-  try {
-    const [now = "", next = "", ...more] = workText(facts(known)).split("\n");
-    if (!next.startsWith("Next: ")) throw new Error(`The terminal's second line is not what comes next: ${next}`);
-    const offers = ["resume", "cancel"].filter((verb) =>
-      more.some(
-        (line) =>
-          line.startsWith("  ") && line.endsWith(verb === "cancel" ? " cancel item --revision 1" : " resume item"),
-      ),
-    );
-    return { now, next: next.slice("Next: ".length), offers };
-  } finally {
-    Date.now = clock;
-  }
+  const [now = "", next = "", ...more] = workText(statusFacts(known), NOW).split("\n");
+  if (!next.startsWith("Next: ")) throw new Error(`The terminal's second line is not what comes next: ${next}`);
+  const offers = ["resume", "cancel"].filter((verb) =>
+    more.some(
+      (line) =>
+        line.startsWith("  ") && line.endsWith(verb === "cancel" ? " cancel item --revision 1" : " resume item"),
+    ),
+  );
+  return { now, next: next.slice("Next: ".length), offers };
 }
 
 const STAGES = { implement: "implement", validate: "validate", review: "review", other: "{stage}" };
@@ -164,6 +159,7 @@ function situations(): Map<string, Case> {
     for (const [name, phase] of Object.entries(PHASES))
       all.set(`agent.${stage}.${name}`, { ...running, stage: stageId, tasks: [{ state: "running", phase }] });
   }
+  all.set("brief", { ...running, stage: "brief", tasks: [{ state: "done", phase: "completed" }] });
   all.set("begins", { status: "ready", lastChange: at(-1), openApprovals: 0 });
   all.set("begins.late", { status: "ready", lastChange: at(-6), openApprovals: 0 });
   all.set("begins.unknown", { status: "ready", openApprovals: 0 });
@@ -183,7 +179,7 @@ function situations(): Map<string, Case> {
 }
 
 /** Facts that Swift must put into the terminal's words: each sentence with real values, and what is easily mixed up. */
-function statusCases(): readonly Case[] {
+export function statusCases(): readonly Case[] {
   const filled = [...situations().values()].map(
     (known): Case =>
       JSON.parse(
@@ -202,6 +198,10 @@ function statusCases(): readonly Case[] {
   return [
     ...filled,
     ...unsure,
+    // The terminal keeps an unfamiliar reason code. The apps explain that they don't know it.
+    ...["failed", "cancelled"].flatMap((status) =>
+      [0, null].map((openApprovals) => ({ status, endReason: "something_new", openApprovals })),
+    ),
     ...phases.map((phase): Case => ({ ...running, tasks: [task("running", phase)] })),
     ...["received", "triaging", "parked_migration", "closed"].map((status): Case => ({ status, openApprovals: 0 })),
     ...["ci_failed", "program_mismatch:hook_ran", "program_mismatch:new", "dispatch_lost"].map(
@@ -209,6 +209,8 @@ function statusCases(): readonly Case[] {
     ),
     { ...running, waitsFor: { kind: "checks", reason: "ci_failed:unit:lint" } },
     { ...running, waitsFor: { kind: "checks", reason: "ci_failed:unit" }, waitUntil: OVER },
+    { ...running, waitsFor: { kind: "checks" }, waitUntil: OVER },
+    { ...running, waitsFor: { kind: "code_host" }, waitUntil: OVER, openApprovals: 1 },
     { ...running, waitsFor: { kind: "resume" }, tasks: [task("running", "stopped")] },
     { ...running, merged: true, waitUntil: OVER },
     { ...running, tasks: [task("done", "completed"), task("running", "in_turn"), task("pending")] },
@@ -292,7 +294,7 @@ const pattern = ({ source, flags }: RegExp) => {
   return literal(source.replaceAll("\\d", "[0-9]").replaceAll("\\w", "[A-Za-z0-9_]"));
 };
 
-const NOBODY = " Nobody has to do anything now.";
+const NOBODY = words.status.nobody;
 /** A sentence with a name in the place of each value. */
 function template(text: string): string {
   return text

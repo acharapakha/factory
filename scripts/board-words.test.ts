@@ -3,9 +3,12 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { reasonText } from "../apps/cli/src/reason-text.ts";
+import { FAMILIES, reasonText } from "../apps/cli/src/reason-text.ts";
+import { workText } from "../apps/cli/src/status-text.ts";
 import { filesNamed, warningsIn } from "../apps/web/src/page/card-lines.ts";
-import { itemOf } from "../apps/web/src/page/view.ts";
+import { itemOf, viewOf } from "../apps/web/src/page/view.ts";
+import { openApproval, sampleBoard } from "../apps/web/tests/examples.ts";
+import { NOW, statusCases, statusFacts } from "./apple-words.ts";
 
 const read = (path: string) => readFileSync(join(import.meta.dirname, "..", path), "utf8");
 
@@ -184,16 +187,13 @@ function saysFor(waitsFor: object | undefined, stageId = "ship"): readonly [stri
 }
 
 // Why: a wait that the board doesn't know stands there as "State unknown", although the factory knows it.
-test("the board has words of its own for every kind of wait that the factory gives", () => {
+test("the board recognises every kind of wait that the factory gives", () => {
   const words: Readonly<Record<string, readonly [string, string]>> = {
     workflow_missing: ["stuck", reasonText("workflow_missing")],
-    run_slot: ["waiting", "Waits for a free run slot."],
-    checks: ["waiting", "Waits for the checks on the pull request."],
-    resume: [
-      "needs_you",
-      "The agent's run was stopped and doesn't go on by itself. Let it go on or end the item. If the agent hadn't finished this step, it starts again from its beginning, and its work so far is lost.",
-    ],
-    code_host: ["waiting", "The code host can't be read at the moment. The factory asks again."],
+    run_slot: ["waiting", "Waiting for a free run slot."],
+    checks: ["waiting", "Waiting for the checks on the pull request."],
+    resume: ["needs_you", "The agent's run was stopped. It doesn't go on by itself."],
+    code_host: ["waiting", "Waiting for the code host, which can't be read at the moment."],
   };
   // The contract's list is open, so the server can give one that the contract doesn't name.
   const named = /^\s+enum: \[(.*)\]$/m.exec(read("packages/contracts/schemas/work/WorkProgress.schema.yaml"))?.[1];
@@ -202,7 +202,7 @@ test("the board has words of its own for every kind of wait that the factory giv
   for (const kind of new Set([...named.split(", "), ...given])) assert.deepEqual(saysFor({ kind }), words[kind], kind);
   assert.deepEqual(saysFor({ kind: "from_a_newer_server" }), [
     "unknown",
-    "Waits for something this page doesn't know: from_a_newer_server.",
+    "Waiting for something that this program doesn't know: from_a_newer_server.",
   ]);
 });
 
@@ -210,4 +210,52 @@ test("the board has words of its own for every kind of wait that the factory giv
 test("a stage can have any name", () => {
   const [, says] = saysFor(undefined, "constructor");
   assert.ok(says?.includes('the step "constructor"'), says);
+});
+
+// Why: even with identical files the two clients could pass different facts or clocks to the selector.
+test("the board and terminal tell the same status for the same item and inbox", () => {
+  const board = sampleBoard();
+  const [row] = board.items;
+  assert.ok(row);
+  const families: ReturnType<typeof statusCases> = FAMILIES.map(([prefix]) => ({
+    status: "failed",
+    endReason: `${prefix}new`,
+    openApprovals: 0,
+  }));
+  for (const known of [...statusCases(), ...families]) {
+    const facts = statusFacts(known);
+    const { work, progress, reason, approvals } = facts;
+    const answer: Board = {
+      ...board,
+      projectId: work.projectId,
+      items: [
+        { ...row, status: work, progress: { ...row.progress, ...progress }, reason: { ...row.reason, ...reason } },
+      ],
+      approvals: approvals?.map(() => openApproval({ itemId: work.itemId })) ?? null,
+      allApprovals: approvals !== null,
+    };
+    const { card, cancel } = itemOf(answer, work.itemId, NOW);
+    const view = viewOf(answer, NOW);
+    const listed = view.approvals[0]?.card ?? [...view.look, ...view.underWay, ...view.ended, ...view.unknown][0];
+    const [now, next] = workText(facts, NOW).split("\n");
+    const example = JSON.stringify(known);
+    assert.ok(card && listed, example);
+    assert.equal(listed.says, card.says, example);
+    if (listed.next !== undefined) assert.equal(listed.next, card.next, example);
+    assert.equal(card.says, now, example);
+    assert.equal(`Next: ${card.next}`, next, example);
+    // A question or permission request can't be answered here, but the owner can still end the item.
+    if (known.tasks?.some(({ phase }) => phase === "awaiting_input" || phase === "awaiting_approval")) {
+      assert.equal(cancel, "node apps/cli/src/main.ts --project project cancel item --revision 1", example);
+      assert.equal(card.note, undefined, example);
+    }
+    // Both clients share the selector, so equality alone can't catch a false reassurance.
+    if (
+      known.tasks?.length === 1 &&
+      [undefined, "a_new_phase", "unknown", "suspended"].includes(known.tasks[0]?.phase)
+    ) {
+      assert.equal(card.state, "unknown", example);
+      assert.equal(card.next, "Unknown.", example);
+    }
+  }
 });

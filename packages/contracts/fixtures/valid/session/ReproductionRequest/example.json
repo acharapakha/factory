@@ -1,0 +1,10 @@
+{
+  "value": {
+    "projectId": "proj-1",
+    "itemId": "item-1",
+    "traversalId": "visit",
+    "hostId": "host",
+    "repository": "repo",
+    "resultDigest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  }
+}

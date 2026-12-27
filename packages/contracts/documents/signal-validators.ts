@@ -21,6 +21,7 @@ export const SIGNAL_VALIDATORS: Readonly<Record<SignalName, SignalValidator>> = 
   "pipeline.checkInDue.v1": (v, ctx) => contractErrors(["urn:factory:check-in:CheckInOccurrence:1"], v, ctx),
   "pipeline.checkInTurnClosed.v1": (v, ctx) =>
     contractErrors(["urn:factory:pipeline:CheckInTurnClosedSignal:1"], v, ctx),
+  "pipeline.directionReceived.v1": (v, ctx) => contractErrors(["urn:factory:pipeline:DirectionReceived:1"], v, ctx),
   "pipeline.humanStepClosed.v1": (v, ctx) => contractErrors(["urn:factory:human-desk:HumanStepClosedSignal:1"], v, ctx),
   "pipeline.humanStepRequested.v1": (v, ctx) =>
     contractErrors(["urn:factory:human-desk:HumanStepRequestedSignal:1"], v, ctx),

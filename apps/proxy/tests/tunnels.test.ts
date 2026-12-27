@@ -70,7 +70,7 @@ interface Message {
 
 async function setup(
   t: TestContext,
-  options: { runs?: unknown; addresses?: Record<string, readonly string[]>; openingMs?: number } = {},
+  options: { second?: boolean; runs?: unknown; addresses?: Record<string, readonly string[]>; openingMs?: number } = {},
 ) {
   const folder = mkdtempSync(join(tmpdir(), "proxy-"));
   const settingsFile = join(folder, "settings.json");
@@ -79,6 +79,10 @@ async function setup(
     renameSync(`${settingsFile}.new`, settingsFile);
   };
   write(options.runs ?? [run([host])]);
+
+  const second = join(folder, "second.json");
+  if (options.second)
+    writeFileSync(second, JSON.stringify({ version: 1, runs: [run([host], { tokenSha256: sha256("other") })] }));
 
   const reached: Socket[] = [];
   const outside = createServer((socket) => {
@@ -98,7 +102,12 @@ async function setup(
       "--input-type=module",
       "--eval",
       program,
-      JSON.stringify({ settingsFile, addresses, outside: address.port, ...(openingMs && { openingMs }) }),
+      JSON.stringify({
+        settingsFile: options.second ? [settingsFile, second] : settingsFile,
+        addresses,
+        outside: address.port,
+        ...(openingMs && { openingMs }),
+      }),
     ],
     { cwd: new URL("../", import.meta.url), env: {}, stdio: ["ignore", "ignore", "inherit", "ipc"] },
   );
@@ -408,4 +417,12 @@ test("a greeting may span at most 16 TLS records", async (t) => {
   const allowed = await ask();
   allowed.socket.write(split(16));
   await once(allowed.socket, "data");
+});
+
+test("replacing one runner's settings leaves the other runner's connections available", async (t) => {
+  const { ask, write } = await setup(t, { second: true });
+  assert.equal((await ask()).status, 200);
+  write("{");
+  assert.equal((await ask()).status, 407);
+  assert.equal((await ask(undefined, "other:")).status, 200);
 });

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -8,6 +9,7 @@ import {
   type DockerRuntimeOptions,
   dockerRuntime,
   type EngineRequest,
+  runReproduction,
 } from "@acharapakha/factory-connectors/container-docker";
 import type {
   ContainerRuntime,
@@ -855,4 +857,46 @@ test("a network that took over the name of a stale probe is left alone", async (
   assert.equal((await runtime.health()).status, "ok");
   assert.ok(daemon.did(`DELETE /networks/${stale.Id}`));
   assert.ok(daemon.networks.has(Id));
+});
+
+const reproduction = {
+  scope,
+  image: "base",
+  path: "sample.test.mjs",
+  clean: async () => true,
+  timeoutMs: 10_000,
+  signal: undefined,
+};
+
+for (const body of ['console.log("unexpected")', "process.exit(0)"]) {
+  test(`the reporter refuses ${body} without crashing or printing a result`, async (t) => {
+    const { runtime, home } = setup(t);
+    const path = join(home, reproduction.path);
+    writeFileSync(
+      path,
+      `import { test } from "node:test"; test("sample", t => { ${body}; t.assert.strictEqual(1, 1) })`,
+    );
+    // Run the actual command locally with just the fixture path substituted.
+    let command: readonly string[] = [];
+    await runReproduction({
+      ...reproduction,
+      runtime: {
+        ...runtime,
+        exec(...args) {
+          command = args[2].argv;
+          return runtime.exec(...args);
+        },
+      },
+    });
+    assert.equal(command[0], "node");
+    const result = spawnSync(process.execPath, [...command.slice(1, -1), path], { env: {} });
+    assert.equal(result.status, 2);
+    assert.equal(result.stdout.length + result.stderr.length, 0);
+  });
+}
+
+test("a failed sandbox removal is reported separately", async (t) => {
+  const { daemon, runtime } = setup(t);
+  daemon.on.set("DELETE /containers/", () => [500]);
+  assert.deepEqual(await runReproduction({ ...reproduction, runtime }), { kind: "refused", reason: "cleanup_failed" });
 });

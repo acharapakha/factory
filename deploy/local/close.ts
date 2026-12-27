@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { admissionBindings } from "../../apps/api/src/bindings/admission.ts";
 import { databaseLogin, openDatabase } from "../../apps/api/src/bindings/database.ts";
 import { clientAuth } from "../../apps/api/src/bindings/logins.ts";
-import { parseRunnerProjects } from "../../apps/api/src/bindings/runner.ts";
+import { parseRunnerProjects } from "../../apps/api/src/bindings/readiness.ts";
 import { openChecks } from "../../apps/api/src/bindings/scan.ts";
 import { validateAdmission } from "../../packages/contracts/src/index.ts";
 import { scanJson } from "../../packages/features/gateway/src/api/index.ts";

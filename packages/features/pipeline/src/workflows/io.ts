@@ -1,7 +1,7 @@
 // The declared calls with their contract types, each counted in `effectSeq`. The activity side validates every
 // request and answer (`implementActivity`), so the one cast per call names a type that was checked there.
 
-import type { AllActivities } from "@acharapakha/factory-contracts/temporal";
+import { type AllActivities, hostQueue } from "@acharapakha/factory-contracts/temporal";
 import { ActivityFailure, type ActivityOptions, ApplicationFailure } from "@temporalio/workflow";
 import { type ActivityName, callActivity } from "./generated/calls.ts";
 
@@ -147,6 +147,17 @@ export function declaredCalls(workflowId: string, count: () => number) {
     dispatchStep: counted(((i) => callActivity("effect.dispatch.v1", DISPATCH, i)) as Activity<"effect.dispatch.v1">),
     probeStep: counted(((i) => callActivity("effect.probe.v1", STEP, i)) as Activity<"effect.probe.v1">),
     reconcileStep: counted(((i) => callActivity("effect.reconcile.v1", STEP, i)) as Activity<"effect.reconcile.v1">),
+    reproduce: counted(((i) =>
+      callActivity(
+        "session.reproduce.v1",
+        {
+          taskQueue: hostQueue(i.hostId),
+          scheduleToCloseTimeout: "5m",
+          heartbeatTimeout: "30s",
+          retry: { maximumAttempts: 1 },
+        },
+        i,
+      )) as Activity<"session.reproduce.v1">),
     assessStage: counted(((i) =>
       callActivity("pipeline.assessStage.v1", CONTROL, i)) as Activity<"pipeline.assessStage.v1">),
     assessGate: counted(((i) => callActivity("gate.assess.v1", CONTROL, i)) as Activity<"gate.assess.v1">),
