@@ -9,7 +9,8 @@ import { hostRegistrations, parseHostSettings, parseRunnerConfig } from "../apps
 import { openSessionHost } from "../apps/runner/src/bindings/session.ts";
 import { ACCOUNT, KEY, machine, PROJECT } from "../apps/runner/tests/machine.ts";
 import { fsArtifactStore } from "../packages/connectors/artifacts-fs/src/index.ts";
-import { canonicalJson, digest, digestBytes, type JsonValue } from "../packages/contracts/src/digest.ts";
+import { claudeRuntime } from "../packages/connectors/runtime-claude/src/index.ts";
+import { canonicalJson, digestBytes, type JsonValue } from "../packages/contracts/src/digest.ts";
 import {
   type LaunchContent,
   registerActivities,
@@ -21,6 +22,8 @@ import {
   validateItemId,
   validateLogicalTurn,
 } from "../packages/contracts/src/index.ts";
+import { SERVED_TOOLS } from "../packages/features/projects/src/api/index.ts";
+import { WORKSPACE_TOOL_NAMES } from "../packages/features/session/src/activities/host/index.ts";
 import { type HostQuestions, serveHostQuestions } from "../packages/features/session/src/api/index.ts";
 import { StorageRefusal } from "../packages/platform-db/src/index.ts";
 
@@ -36,15 +39,19 @@ async function run(
   t: TestContext,
   says: string,
   {
-    release = "",
-    version = "2.1.356",
+    release,
+    version,
+    programVersion,
     ...change
-  }: Partial<HostQuestions> & { release?: string; version?: string } = {},
+  }: Partial<HostQuestions> & {
+    release?: string;
+    version?: string;
+    programVersion?: string;
+  } = {},
 ) {
-  const { env, data, home } = machine(t, { says });
+  const { env, data, home } = machine(t, { says, ...(programVersion && { version: programVersion }) });
   writeFileSync(join(home, "account"), `claude: ${ACCOUNT}\ncodex: ${secondAccount}\n`);
   const program = env.FACTORY_CLAUDE_PROGRAM ?? "";
-  const cliDigest = digestBytes(Buffer.from(release || readFileSync(program)));
   // An image can have another ID than the digest it is named by.
   const named = docker("image", "inspect", "sandbox-base:local", "--format", "{{index .RepoDigests 0}}");
   const image = named.slice(named.indexOf("@") + 1);
@@ -76,11 +83,22 @@ async function run(
     rules: "Use the tools.",
     workspace: { repository: "sample", baseRevision: git("rev-parse", "HEAD") },
   };
-  const component = (kind: string) => ({
+  const { adapterVersion, configDigest, cliVersion, cliDigest } = await claudeRuntime({
+    program,
+    profile: launch,
+    tools: [
+      ...SERVED_TOOLS.map((name) => `mcp__factory__${name}`),
+      ...WORKSPACE_TOOL_NAMES.map((name) => `mcp__sandbox__${name}`),
+    ],
+    checkFolder: home,
+    runToken: async () => assert.fail("only reading the release"),
+  }).pins();
+  const releaseDigest = release ? digestBytes(Buffer.from(release)) : cliDigest;
+  const component = (kind: string, version: string, digest: SessionAssembly["cliDigest"]) => ({
     kind,
     family: kind,
-    version: kind === "cli" ? version : "1",
-    digest: kind === "cli" ? cliDigest : digest([kind]),
+    version,
+    digest,
     sourceRevision: "source",
     provenanceRef: "provenance",
     contractRefs: [],
@@ -95,13 +113,17 @@ async function run(
     runtimeManifestRef: "runtime",
     machineId: "machine",
     itemManifestRef: "manifest",
-    resolvedComponents: ["sandbox_image", "cli", "adapter"].map(component),
+    resolvedComponents: [
+      component("sandbox_image", "1", image),
+      component("cli", version ?? cliVersion, releaseDigest),
+      component("adapter", adapterVersion, configDigest),
+    ],
     toolSchemaRefs: [],
     toolDigests: [],
     skillDigests: [],
-    sandboxImageDigest: digest(["sandbox_image"]),
-    cliDigest,
-    adapterDigest: digest(["adapter"]),
+    sandboxImageDigest: image,
+    cliDigest: releaseDigest,
+    adapterDigest: configDigest,
     contractVersions: {},
     policyRevision: "policy",
     authorityCeilingRef: "ceiling",
@@ -162,7 +184,7 @@ async function run(
   let newest = calls;
   const launches = () => (existsSync(join(home, "launches")) ? readFileSync(join(home, "launches"), "utf8") : "");
   const ready = await calls["session.provision.v1"](receipt);
-  if (!release && version === "2.1.356") assert.equal(ready.variant, "ready", JSON.stringify(ready));
+  if (!release && version === undefined) assert.equal(ready.variant, "ready", JSON.stringify(ready));
   t.after(async () => {
     const { runId } = fence;
     // The one that "crashed" lives on in this process. It only has to close its server.
@@ -262,7 +284,7 @@ test("a program that changed since the check or the release does not start, and 
   appendFileSync(updated.program, "// newer\n");
   await assert.rejects(updated.calls["session.runTurn.v1"](updated.execution), lost);
   // A small program that starts the real one stays the same file when the real one is updated.
-  const behind = await run(t, '"finished"');
+  const behind = await run(t, '"finished"', { programVersion: "2.1.355" });
   writeFileSync(join(dirname(behind.program), "control.json"), JSON.stringify({ version: "2.1.357", leaks: [] }));
   await assert.rejects(behind.calls["session.runTurn.v1"](behind.execution), lost);
   const released = await run(t, '"finished"', { release: "another version" });
