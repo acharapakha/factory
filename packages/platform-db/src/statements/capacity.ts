@@ -139,7 +139,7 @@ export const admissionRuntime = declare<[string, string, string], string>(
    where a.workflow_id='run/'||$1 and a.operation='releases.resolveRuntime.v1'
      and a.result->>'selectionRevision'=s.runtime->>'selectionRevision'
      and a.result->>'runtimeManifestRef'=s.runtime->>'runtimeManifestRef'
-     and i.status='running' and i.route->-1->>'traversalId'=s.traversal_id
+     and i.status in ('running','paused') and i.route->-1->>'traversalId'=s.traversal_id
      and i.manifest_id=s.runtime->>'itemManifestRef'
      and (r.run_id is null or (r.item_id,r.traversal_id,r.assignment_id)=(s.item_id,s.traversal_id,$2))
      and not exists (select from public.session_assemblies where run_id=$1 and assembly->>'profileId'<>$3)

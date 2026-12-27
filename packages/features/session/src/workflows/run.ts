@@ -439,9 +439,10 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
           "contract_violation",
         );
     }
-    return { resolution, choice };
+    return { resolution, choice, checkedHostId: "workerStatus" in binding ? binding.workerStatus.hostId : undefined };
   }
-  async function admit(current: wire.Fence, profile: Selected) {
+  /** A host on grant, null at the deadline, undefined on interruption or quota wait. */
+  async function admit(current: wire.Fence, profile: Selected, checkedHostId?: string) {
     const { provider, providerAccountRef, profileId } = profile;
     const quota = await io.quotaState({ provider, providerAccountRef });
     requireValid(quota.provider === provider && quota.providerAccountRef === providerAccountRef);
@@ -457,7 +458,9 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       if (answer.variant === "granted") {
         slot = { ...slot, reservationIds: answer.reservationIds, generation: answer.generation };
         requireValid(!session || session.hostId === answer.hostId);
-        if (start.role !== undefined) requireValid(answer.hostId === settings?.effectiveScope.machineId);
+        if (checkedHostId !== undefined) requireValid(answer.hostId === checkedHostId);
+        else if (start.role && !patched("keep-session-host"))
+          requireValid(answer.hostId === settings?.effectiveScope.machineId);
         return answer.hostId;
       }
       if (answer.variant === "binding_exhausted") {
@@ -470,7 +473,11 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
         if (interrupted()) return;
         // Space out long waits for a slot so the queue cannot fill the history.
         const left = until - Date.now();
-        if (left <= 0) throw ApplicationFailure.nonRetryable("No slot became available", "provision_failed");
+        if (left <= 0) {
+          if (!patched("end-busy-run"))
+            throw ApplicationFailure.nonRetryable("No slot became available", "provision_failed");
+          return null;
+        }
         await condition(interrupted, Math.min(left, 5_000 * 2 ** Math.min(busy++, 7)));
       }
     }
@@ -529,10 +536,12 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       return receipt.errors.some((e) => e.variant === "auth_isolation_unsupported")
         ? "auth_isolation_unsupported"
         : "provision_failed";
+    // The stored assembly binds even a run stopped before it could launch.
+    if (start.role && interrupted() && !patched("pin-stopped-assembly")) return;
+    chosen = profile;
     if (interrupted()) return;
     await teardown();
     if (interrupted()) return;
-    chosen = profile;
     session = { hostId, receipt, profile, fence: current, native: false };
     let result: wire.ProvisionDisposition;
     try {
@@ -578,7 +587,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       try {
         const kept = previous?.native ? previous.receipt : undefined;
         const sessionId = kept?.sessionId ?? uuid4();
-        const { resolution, choice } = await select(current, sessionId);
+        const { resolution, choice, checkedHostId } = await select(current, sessionId);
         if (interrupted()) return;
         if (choice?.variant !== "selected") {
           if (resume) return notResumed(resume, "provision_failed");
@@ -602,12 +611,12 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
         // Recorded before the wait for a slot and a sandbox: nobody has to act for the run any more.
         if (resume && state.tag === "stopped") await move({ type: "resume_explicit", providerEligible: true }, resume);
         if (interrupted()) return;
-        const hostId = recovering ? previous?.hostId : await admit(current, choice);
+        const hostId = recovering ? previous?.hostId : await admit(current, choice, checkedHostId);
         if (interrupted()) return;
         if (!hostId) {
-          if (state.tag === "suspended") return;
-          if (state.tag === "provisioning") return move({ type: "provision_failed" });
           if (resume) return notResumed(resume, "provision_failed");
+          if (state.tag === "suspended") return hostId === null ? move({ type: "failover_decided" }) : undefined;
+          if (hostId === null || state.tag === "provisioning") return move({ type: "provision_failed" });
           return blocked();
         }
         wait = undefined;
@@ -1111,6 +1120,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     const { fence, profile } = session;
     const hostId = slot?.reservationIds ? session.hostId : await admit(fence, profile);
     if (interrupted()) return;
+    if (hostId === null) return move({ type: "provision_failed" });
     if (!hostId) return blocked();
     const prior = turn;
     const reserved = await reserve(

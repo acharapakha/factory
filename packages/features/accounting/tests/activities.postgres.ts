@@ -68,6 +68,15 @@ test("the account stays limited until reset and only a new observation can repor
   assert.equal((await state(302)).availability, "available");
 });
 
+test("a successful trial after an exhausted window leaves a clearance even without a refusal", async (t) => {
+  const { observe, record, stored, turn } = await setup(t);
+  await observe({ ...poll(0), windows: [{ ...room, remaining: 0, limitReached: true }] });
+  await record(turn(1, 20, "success"));
+  assert.equal((await stored())?.limit, null);
+  await record(turn(2, 30, "success"));
+  assert.deepEqual((await stored())?.limit, { observedAt: at(30), retryAt: null, consecutiveFailures: 0 });
+});
+
 // The live reply and its journal can report the same refusal. Neither should count it twice or restart an elapsed wait.
 test("one refusal per attempt, doubling after a failed trial and clearing after a committed trial", async (t) => {
   const { record, state, stored, turn } = await setup(t);

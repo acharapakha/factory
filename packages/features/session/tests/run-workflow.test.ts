@@ -67,15 +67,10 @@ test("runs on the granted host and returns the committed result", async () => {
   assert.equal(f.commits[0]?.journalRef, "journal");
 });
 
-// Readiness is needed only for a role, before a slot has named a host.
-test("asks the snapshot machine again when the role binding can retry", async () => {
-  const f = fixture();
+function roleRun(f: Fixture) {
   const { provider, profileId, ...base } = f.start;
-  const start = { ...base, role: "lead" };
   f.snapshot.effectiveScope.machineId = "host";
-  const asked: ProfileChoiceRequest[] = [];
   let checks = 0;
-  const times: number[] = [];
   f.fakes["session.workerStatus.v1"] = async (input) => ({
     ...input,
     profiles: [
@@ -92,6 +87,48 @@ test("asks the snapshot machine again when the role binding can retry", async ()
       },
     ],
   });
+  return { start: { ...base, role: "lead" }, fakes: f.fakes };
+}
+
+test("a role session keeps its host when the next turn has no machine settings", async () => {
+  const f = fixture();
+  const run = roleRun(f);
+  f.fakes["settings.snapshot.v1"] = async ({ applyPoint }) =>
+    applyPoint === "next_turn" ? { ...f.snapshot, effectiveScope: { projectId: f.start.projectId } } : f.snapshot;
+  assert.equal((await lab.run(run)).result.variant, "completed");
+});
+
+test("a stop during assembly pins the recorded profile for resume", async () => {
+  const f = fixture();
+  const run = roleRun(f);
+  const assemble = f.fakes["session.recordAssembly.v1"];
+  assert.ok(assemble);
+  const asked: ProfileChoiceRequest[] = [];
+  f.fakes["scheduling.chooseProfile.v1"] = async (request) => {
+    asked.push(request);
+    return { ...selected, skipped: [] };
+  };
+  f.fakes["session.recordAssembly.v1"] = async (input) => {
+    if (asked.length === 1) await command(f, "stop");
+    return assemble(input);
+  };
+  f.hooks.transition = async ({ toState }) => {
+    if (toState === "stopped") await command(f, "resume");
+  };
+  assert.equal((await lab.run(run)).result.variant, "completed");
+  assert.deepEqual(
+    asked.map((i) => i.profileId),
+    [undefined, selected.profileId],
+  );
+});
+
+// Readiness is needed only for a role, before a slot has named a host.
+test("asks the snapshot machine again when the role binding can retry", async () => {
+  const f = fixture();
+  const { start } = roleRun(f);
+  const { profileId } = f.start;
+  const asked: ProfileChoiceRequest[] = [];
+  const times: number[] = [];
   f.fakes["scheduling.chooseProfile.v1"] = async (request) => {
     asked.push(request);
     times.push(await lab.env.currentTimeMs());
@@ -141,7 +178,7 @@ test("refuses a role choice without a current check", async () => {
     profiles: [{ variant: "refused", profileId, reason: "program_changed" }],
   });
   await assert.rejects(
-    lab.run({ start: { ...base, role: "lead" }, fakes: f.fakes }),
+    lab.run({ start: { ...base, role: "lead" }, fakes: f.fakes, legacyChoice: true }),
     endedWith("contract_violation", /Invalid run data/),
   );
   assert.ok(asked);
@@ -2124,6 +2161,39 @@ test("fails before requesting a slot when no profile is eligible", async () => {
   assert.equal(f.releases.length, 0);
 });
 
+// A review can continue only after the parent learns that this run ended safely.
+for (const stage of ["setup", "admission", "resume"])
+  test(`a busy slot at the deadline ends ${stage} safely`, async () => {
+    const f = fixture(`busy-${stage}`);
+    const grant = f.fakes["scheduling.admit.v1"];
+    assert.ok(grant);
+    f.fakes["scheduling.admit.v1"] = async (request) => {
+      if (stage === "admission" && !states(f).includes("admitting")) return grant(request);
+      if (stage === "resume" && !states(f).includes("stopped")) {
+        await command(f, "stop");
+        return grant(request);
+      }
+      return { variant: "unavailable", reason: "no_slot" };
+    };
+    f.hooks.transition = async ({ toState }) => {
+      if (toState === "stopped") await command(f, "resume");
+    };
+    if (stage === "resume") {
+      await assert.rejects(lab.run(f), (error) => {
+        assert.ok(error instanceof Error && error.cause instanceof ApplicationFailure);
+        assert.equal(error.cause.type, "provision_failed");
+        assert.deepEqual(error.cause.details?.[1], { safe: true });
+        return true;
+      });
+    } else {
+      const { result, histories } = await lab.run(f);
+      assert.deepEqual(result, { variant: "failed", runId: f.start.runId, cause: "provision_failed" });
+      assert.equal(states(f).at(-1), "failed");
+      assert.equal(histories.flatMap(summarySchedules).length, 1);
+    }
+    assert.ok(f.releases.at(-1)?.requestId);
+  });
+
 // A succession of short waits can fill a history before there is a session to carry.
 test("continues an unprovisioned wait with its deadline and fence", async (t) => {
   const lab = await ownLab(t);
@@ -2245,7 +2315,10 @@ for (const other of [{ profileId: "other" }, { provider: "other" }])
       asked.push(i);
       return { ...selected, skipped: [], ...other };
     };
-    await assert.rejects(lab.run(f), endedWith("contract_violation", /The run needs profile/));
+    await assert.rejects(
+      lab.run({ ...f, legacyChoice: true }),
+      endedWith("contract_violation", /The run needs profile/),
+    );
     assert.deepEqual(
       asked.map(({ provider, profileId }) => ({ provider, profileId })),
       [{ provider: f.start.provider, profileId: f.start.profileId }],
@@ -2282,7 +2355,7 @@ test("ends when a resumed run is given another profile", async () => {
     skipped: [],
     ...(stopped ? { profileId: "other" } : {}),
   });
-  await assert.rejects(lab.run(f), endedWith("contract_violation", /The run needs profile/));
+  await assert.rejects(lab.run({ ...f, legacyChoice: true }), endedWith("contract_violation", /The run needs profile/));
 });
 
 // Why: the item would end with the reason that the provider has to change, and the owner would look in the wrong place.

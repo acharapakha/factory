@@ -434,6 +434,22 @@ test("a partial profile never becomes a wider choice", async () => {
   }
 });
 
+test("selection keeps an exact pair and uses only a ready account for a role", async () => {
+  const name = "scheduling.chooseProfile.v1";
+  const request = fixture("scheduling/ProfileChoiceRequest/base");
+  const role = fixture("scheduling/ProfileChoiceRequest/role");
+  const chosen = { ...fixture("scheduling/ProfileChoice/base"), provider: "claude" };
+  const exact = { ...request, provider: "claude", profileId: "prof-1" };
+  for (const input of [request, exact, role]) assert.deepEqual(await call(name, chosen)(input), chosen);
+  for (const change of [{ provider: "other" }, { profileId: "prof-2" }]) {
+    const choose = call(name, { ...chosen, ...change });
+    await assert.rejects(choose(exact), { code: "contract_violation" });
+    await assert.rejects(choose(role), { code: "contract_violation" });
+  }
+  for (const change of [{ profileId: "absent" }, { providerAccountRef: "other" }])
+    await assert.rejects(call(name, { ...chosen, ...change })(role), { code: "contract_violation" });
+});
+
 test("an exhausted binding gives one retry time for the whole chain", async () => {
   const request = fixture("scheduling/ProfileChoiceRequest/role");
   const result = fixture("scheduling/ProfileChoice/exhausted");

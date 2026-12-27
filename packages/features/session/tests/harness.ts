@@ -293,12 +293,18 @@ export class Lab {
     return this.env.client.workflow.getHandle(`run/${f.start.runId}`);
   }
   stopHost!: () => void;
-  async run(f: { start: wire.RunStart; fakes: Partial<AllActivities> }, act?: () => Promise<void>, pollHost?: string) {
+  async run(
+    f: { start: wire.RunStart; fakes: Partial<AllActivities>; legacyChoice?: boolean },
+    act?: () => Promise<void>,
+    pollHost?: string,
+  ) {
     const fakes = (site: "host" | "control") =>
       Object.fromEntries(
         activityNames.flatMap((name) => {
           const fn = f.fakes[name];
           if (!fn || activities[name].execution !== site) return [];
+          // Older workers could send a mismatched selection. Exercise the workflow's own checks on those replies.
+          if (f.legacyChoice && name === "scheduling.chooseProfile.v1") return [[name, fn]];
           return [[name, wire.implementActivity(name, fn).run]];
         }),
       );
@@ -323,7 +329,7 @@ export class Lab {
           taskQueue: CONTROL_QUEUE,
           workflowId,
           args: [f.start],
-          workflowExecutionTimeout: "5 days",
+          workflowExecutionTimeout: f.start.runId.startsWith("busy-") ? "9 days" : "5 days",
         });
         await act?.();
         const histories = [];

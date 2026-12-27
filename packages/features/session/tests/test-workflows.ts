@@ -33,6 +33,13 @@ export const interceptors: WorkflowInterceptorsFactory = () => ({
       scheduleActivity(input, next) {
         if (workflowInfo().workflowId === "run/unreachable" && input.options.scheduleToStartTimeout === "60s")
           return next({ ...input, options: { ...input.options, scheduleToStartTimeout: "1s" } });
+        // Reach the slot deadline without recording a thousand polls.
+        if (workflowInfo().workflowId.startsWith("run/busy-") && input.activityType === "scheduling.admit.v1")
+          return next(input).then(async (answer) => {
+            if (answer && typeof answer === "object" && "variant" in answer && answer.variant === "unavailable")
+              await sleep("8 days");
+            return answer;
+          });
         // Let the active-time check-in fire before the workflow learns of the loss.
         if (workflowInfo().workflowId === "run/slow-loss" && input.activityType === "session.runTurn.v1")
           return next(input).catch(async (error: unknown) => {

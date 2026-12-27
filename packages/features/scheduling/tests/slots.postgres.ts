@@ -80,6 +80,28 @@ async function setup(t: TestContext, profiles: readonly string[], strict = false
   const stage = { projectId, itemId, traversalId: "stage" };
   const labels = { sensitive: false, untrusted: true, uSources: ["source"], sSources: [] };
   const causation = { variant: "root", correlationId: "root" } as const;
+  const itemFact = (eventId: string): Parameters<typeof recordItemTransition>[3] => ({
+    eventId,
+    contexts: [{ kind: "item", id: itemId }],
+    labels,
+    causation,
+    servingBuild: "test",
+    provenance: {
+      provenanceId: eventId,
+      sourceKind: "unknown",
+      producer: actor,
+      parentRefs: [],
+      observedAt: now,
+      labels,
+    },
+  });
+  const pause = () =>
+    recordItemTransition(
+      context,
+      { projectId, itemId, workflowId: "wi/item", effectSeq: 2, fromState: "running", toState: "paused", causation },
+      {},
+      itemFact("pause"),
+    );
   await recordItemTransition(
     context,
     {
@@ -97,21 +119,7 @@ async function setup(t: TestContext, profiles: readonly string[], strict = false
       manifestId: "manifest",
       enter: { stageId: "review", traversalId: "stage" },
     },
-    {
-      eventId: "start",
-      contexts: [{ kind: "item", id: itemId }],
-      labels,
-      causation,
-      servingBuild: "test",
-      provenance: {
-        provenanceId: "start",
-        sourceKind: "unknown",
-        producer: actor,
-        parentRefs: [],
-        observedAt: now,
-        labels,
-      },
-    },
+    itemFact("start"),
   );
   const snapshot = (effectSeq: number, chain: string[]) =>
     recordSnapshot(
@@ -240,7 +248,7 @@ async function setup(t: TestContext, profiles: readonly string[], strict = false
     })),
   };
   const review = { ...choice, role: "validator", workerStatus };
-  return { context, pool, run, attempt, cancel, choice, call, review, writer };
+  return { context, pool, run, attempt, pause, cancel, choice, call, review, writer };
 }
 
 // One host slot is shared by every run, so a second run must neither start early nor lose its place for good.
@@ -267,6 +275,21 @@ test("a second run waits for the slot and gets it after the release", async (t) 
   assert.equal((await call["scheduling.admit.v1"](second)).variant, "granted");
   // A lasting refusal must stop the workflow's retries.
   await assert.rejects(call["scheduling.admit.v1"]({ ...second, profileId: "other" }), type("IDEMPOTENCY_CONFLICT"));
+});
+
+// The item signals its runs to resume before recording the return to running.
+test("a resumed attempt can select its profile and get a slot while the item is paused", async (t) => {
+  const { call, attempt, choice, pause } = await setup(t, ["main"]);
+  await attempt("one");
+  await pause();
+  const resumed = await attempt("one", 2);
+  const profileId = "main";
+  const [selection, slot] = await Promise.all([
+    call["scheduling.chooseProfile.v1"]({ ...choice, fence: resumed.fence, provider: "claude", profileId }),
+    call["scheduling.admit.v1"]({ ...resumed, requestId: "resume", profileId }),
+  ]);
+  assert.equal(selection.variant, "selected");
+  assert.equal(slot.variant, "granted");
 });
 
 // An attempt that lost its run must not take the slot, or the attempt that replaced it waits for ever.
@@ -419,6 +442,55 @@ test("an elapsed refusal permits one trial across profiles sharing the account, 
   await call["scheduling.release.v1"]({ projectId, runId, fence, requestId });
   assert.equal((await admit(next)).variant, "granted");
 });
+
+// Keep the trial slot held. Only a later reading or success may open the other pool.
+for (const cause of ["early reset", "reading during outage", "refusal without readings", "distant window reset"])
+  test(`the account admits a single trial before reopening both pools (${cause})`, async (t) => {
+    const { call, context, attempt, pool } = await setup(t, ["main", "spare"]);
+    await pool("spare");
+    const first = { ...(await attempt("one")), requestId: "first", profileId: "main" };
+    const next = { ...(await attempt("two")), requestId: "second", profileId: "spare" };
+    const time = Date.now();
+    const at = (seconds: number) => new Date(time + 1000 * seconds).toISOString();
+    const account = { provider: "claude", providerAccountRef: "account" };
+    const observation = {
+      ...account,
+      variant: "observed" as const,
+      observedAt: at(-90),
+      origin: "stream" as const,
+      measurementQuality: "reported" as const,
+      evidenceRef: "reading",
+      windows: [{ kind: "week", unit: "percent" as const, remaining: 80, limitReached: false }],
+    };
+    const write = (effectSeq: number) => ({ workflowId: "quota", effectSeq, operation: "test", input: {} });
+    await recordQuotaActivity(context, write(0), async ({ area }) => {
+      if (cause === "distant window reset") {
+        await area.observe({
+          ...observation,
+          windows: [{ kind: "week", unit: "unknown", limitReached: true, resetsAt: at(8 * 86_400) }],
+        });
+      } else {
+        const early = cause === "early reset";
+        await area.retry(account, cause === "reading during outage" ? "outage" : "limit", () => ({
+          observedAt: at(early ? -240 : -100),
+          retryAt: at(early ? 300 : -70),
+          consecutiveFailures: 1,
+        }));
+        if (cause !== "refusal without readings") await area.observe(observation, () => early);
+      }
+      return { result: true };
+    });
+    const admit = call["scheduling.admit.v1"];
+    assert.equal((await admit(first)).variant, "granted");
+    assert.deepEqual(await admit(next), { variant: "unavailable", reason: "no_slot", heldBy: ["one"] });
+    await recordQuotaActivity(context, write(1), async ({ area }) => {
+      if (cause === "reading during outage")
+        await area.observe({ ...observation, observedAt: at(-10), evidenceRef: "later" });
+      else await area.retry(account, "limit", () => ({ observedAt: at(-10), retryAt: null, consecutiveFailures: 0 }));
+      return { result: true };
+    });
+    assert.equal((await admit(next)).variant, "granted");
+  });
 
 // A limit can arrive after selection. Each plan waits for its last block, but either plan can reopen the binding.
 test("admission rechecks quota and revocation and choice waits for the first unblocked account", async (t) => {

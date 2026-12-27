@@ -71,7 +71,11 @@ async function readSelection(host: SchedulingHost, request: ProfileChoiceRequest
     })),
   );
   const stage = item?.route.at(-1);
-  if (item?.status !== "running" || stage?.traversalId !== traversalId || item.manifestId !== selected.itemManifestRef)
+  if (
+    (item?.status !== "running" && item?.status !== "paused") ||
+    stage?.traversalId !== traversalId ||
+    item.manifestId !== selected.itemManifestRef
+  )
     refuse("The item isn't in this stage");
   if (!snapshot || snapshot.machineId !== hostId) refuse("Missing stage settings on this host");
   if (workerStatus && (workerStatus.projectId !== projectId || workerStatus.hostId !== hostId))

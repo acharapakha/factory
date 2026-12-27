@@ -1,3 +1,4 @@
+import { MAX_REPORTED_QUOTA_WAIT_MS } from "@acharapakha/factory-contracts/temporal";
 import { parseWireInstant, profileRetryDelayMs } from "@acharapakha/factory-domain/runs";
 import type { QuotaAccount } from "@acharapakha/factory-platform-db";
 
@@ -13,19 +14,22 @@ export function allowance(account: QuotaAccount | undefined, now: string) {
     retryAt = limit.retryAt;
     reason = "rate_limited";
   }
-  let trial = !readings.length && !!(limit || outage);
+  let trial = [limit, outage].some((retry) => {
+    const deadline = retry?.retryAt;
+    return deadline && (retry.earlyTrial || !readings.length || readings.some((r) => r.observedAt < deadline));
+  });
   for (const { observedAt, window } of readings) {
-    if ([limit?.observedAt, outage?.observedAt].some((at) => at && at >= observedAt)) trial = true;
     if (!window.limitReached && window.remaining !== 0) continue;
-    trial = true;
     let reset = window.resetsAt;
-    if (!reset || reset <= observedAt) {
-      const start = parseWireInstant(observedAt);
-      if (start === null) throw new Error("Invalid quota observation time");
+    const start = parseWireInstant(observedAt);
+    if (start === null) throw new Error("Invalid quota observation time");
+    if (!reset || reset <= observedAt || Date.parse(reset) - start > MAX_REPORTED_QUOTA_WAIT_MS) {
       reset = new Date(
         start + profileRetryDelayMs({ variant: "binding_exhausted" }, { now: () => start }, 0),
       ).toISOString();
     }
+    if (limit?.retryAt === null && limit.observedAt >= reset) continue;
+    trial = true;
     if (reset > (retryAt ?? now)) {
       retryAt = reset;
       reason = "quota_exhausted";

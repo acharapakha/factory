@@ -100,10 +100,23 @@ export function createQuotaStateActivity(
   });
 }
 
-function retryAfter(turn: QuotaTurn, prior: QuotaRetry | null): QuotaRetry | undefined {
+function retryAfter(turn: QuotaTurn, account: QuotaAccount, cause: "limit" | "outage"): QuotaRetry | undefined {
+  const prior = account[cause];
   const { observedAt, outcome, resetsAt } = turn;
   if (outcome === "success") {
-    if (!prior?.retryAt || observedAt < prior.retryAt) return;
+    if (prior?.retryAt) {
+      if (observedAt < prior.retryAt) return;
+    } else {
+      // An exhausted window alone can also have opened a trial, without a refusal.
+      if (cause !== "limit") return;
+      const trial = account.readings.some(({ window, observedAt: at }) => {
+        if (!window.limitReached && window.remaining !== 0) return false;
+        const reset = usableReset(at, window.resetsAt);
+        const deadline = reset ? Date.parse(reset) : Date.parse(at) + FIRST_RETRY_MS;
+        return Date.parse(observedAt) >= deadline && (!prior || Date.parse(prior.observedAt) < deadline);
+      });
+      if (!trial) return;
+    }
     return { observedAt, retryAt: null, consecutiveFailures: 0 };
   }
   const reset = usableReset(observedAt, resetsAt);
@@ -160,7 +173,7 @@ async function record(context: ProjectContext, value: QuotaTurn | QuotaObservati
       for (const cause of causes) {
         revision = await area.retry(account, cause, (current) => {
           before ??= current.revision;
-          return retryAfter(value, current[cause]);
+          return retryAfter(value, current, cause);
         });
       }
       return {
