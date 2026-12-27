@@ -1,3 +1,6 @@
+import { chmodSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Worker } from "node:worker_threads";
 import type { SessionHostOptions } from "@acharapakha/factory-features/session/activities/host";
 import type { GenAiSpanAttrs } from "@acharapakha/factory-platform/otel";
@@ -10,18 +13,35 @@ export type TraceMessage =
   | { kind: "release"; id: number }
   | { kind: "start"; id: number; attrs: GenAiSpanAttrs }
   | { kind: "end"; id: number; failed: boolean }
-  | { kind: "close" };
+  | { kind: "close" }
+  /** A message was lost: export what has ended and nothing else. */
+  | { kind: "lost" };
 
 const claude = ["haiku", "sonnet", "opus", "claude-haiku-5-5", "claude-sonnet-5-6", "claude-opus-5-6"];
 const codex = ["gpt-6-luna", "gpt-6-sol"];
+/** How long the worker may take to export its last turns and to remove its files. */
+const CLOSE_MS = 10_000;
+
+function remove(folder: string) {
+  try {
+    // The scanner makes the folder of its program read-only.
+    for (const name of readdirSync(folder)) chmodSync(join(folder, name), 0o700);
+    rmSync(folder, { recursive: true, force: true });
+  } catch {
+    // The runner goes on, even if a file stays.
+  }
+}
 
 function connect(lifetime: AsyncDisposableStack, options: Extract<TraceMessage, { kind: "open" }>): Tracing {
-  const worker = new Worker(new URL("./telemetry.ts", import.meta.url));
+  // A terminated worker can't remove its temporary files. They are in a folder of their own, which is removed here.
+  const folder = mkdtempSync(join(tmpdir(), "factory-tracing-"));
+  const worker = new Worker(new URL("./telemetry.ts", import.meta.url), { env: { ...process.env, TMPDIR: folder } });
   let pending = 0;
   let closed = false;
   const exited = new Promise<void>((resolve) => {
     worker.once("exit", () => {
       closed = true;
+      remove(folder);
       resolve();
     });
   });
@@ -44,12 +64,20 @@ function connect(lifetime: AsyncDisposableStack, options: Extract<TraceMessage, 
       // The runner goes on without tracing.
     }
     closed = true;
-    void worker.terminate().catch(() => {});
+    try {
+      worker.postMessage({ kind: "lost" } satisfies TraceMessage);
+    } catch {
+      // The limit below ends the worker.
+    }
+    limit().unref();
+  }
+  function limit() {
+    return setTimeout(() => void worker.terminate().catch(() => {}), CLOSE_MS);
   }
   lifetime.defer(async () => {
     send({ kind: "close" });
     closed = true;
-    const timer = setTimeout(() => void worker.terminate().catch(() => {}), 10_000);
+    const timer = limit();
     await exited;
     clearTimeout(timer);
   });

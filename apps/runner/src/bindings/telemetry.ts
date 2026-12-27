@@ -42,6 +42,7 @@ async function serve(port: NonNullable<typeof parentPort>) {
     port.postMessage("ready");
     for await (const [message] of messages) {
       const event: TraceMessage = message;
+      if (event.kind === "lost") break;
       if (event.kind === "close") {
         for (const end of spans.values()) await end(true);
         break;

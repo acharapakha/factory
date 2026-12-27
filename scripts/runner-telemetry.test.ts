@@ -1,24 +1,32 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
+import { globSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { env as environment } from "node:process";
 import { type TestContext, test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { parseHostSettings, parseRunnerConfig } from "../apps/runner/src/bindings/runner.ts";
 import { runnerTracing } from "../apps/runner/src/bindings/tracing.ts";
 import { ACCOUNT, KEY, machine } from "../apps/runner/tests/machine.ts";
 import { validateFence, validateLogicalTurn } from "../packages/contracts/src/index.ts";
 import { execution, fixtureHost, raw, teardown, text } from "../packages/features/session/tests/host-fixture.ts";
 
-async function collector(t: TestContext) {
+async function collector(t: TestContext, answers = true) {
   const requests: string[] = [];
   const server = createServer(async (request, response) => {
     const bytes: Buffer[] = [];
     for await (const chunk of request) bytes.push(chunk);
     requests.push(Buffer.concat(bytes).toString());
-    response.writeHead(200, { "content-type": "application/json" }).end("{}");
+    if (answers) response.writeHead(200, { "content-type": "application/json" }).end("{}");
   }).listen(0, "127.0.0.1");
   await once(server, "listening");
-  t.after(() => server.close());
+  t.after(() => {
+    server.close();
+    server.closeAllConnections();
+  });
   const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/traces`;
   const { env } = machine(t);
   const configured = { ...env, FACTORY_WORKFLOW_BUILD: "build-1", FACTORY_OTLP_TRACES_URL: url };
@@ -115,4 +123,55 @@ test("a trace worker failure exports only turns that have already ended", async 
   const bytes = requests.join("");
   assert.match(bytes, /opus/);
   assert.doesNotMatch(bytes, /still-running/);
+});
+
+/** Everything that the runner and its trace worker leave in the temporary folder. */
+function temporary(t: TestContext) {
+  const before = environment.TMPDIR;
+  const folder = mkdtempSync(join(tmpdir(), "telemetry-test-"));
+  environment.TMPDIR = folder;
+  t.after(() => {
+    if (before === undefined) delete environment.TMPDIR;
+    else environment.TMPDIR = before;
+    rmSync(folder, { recursive: true, force: true });
+  });
+  return folder;
+}
+
+// The scanner keeps a copy of its program of about 20 MiB. Each lost worker would leave one behind.
+test("a trace worker that falls behind exports what has ended and leaves no files", async (t) => {
+  const { requests, settings } = await collector(t);
+  const folder = temporary(t);
+  {
+    await using lifetime = new AsyncDisposableStack();
+    const { tracing } = runnerTracing(settings, lifetime)(KEY, [ACCOUNT]);
+    assert.ok(tracing);
+    tracing.start(execution, "claude", "opus")(false);
+    while (!globSync(`${folder}/**/gitleaks`).length) await delay(10);
+    const logicalTurn = { ...execution.logicalTurn, projectId: "still-running" };
+    assert.ok(validateLogicalTurn(logicalTurn));
+    tracing.start({ ...execution, logicalTurn }, "claude", "sonnet");
+    // No answer of the worker can arrive before this loop ends.
+    for (let index = 0; index < 600; index++) tracing.protect(`protected-value-${index}`)();
+  }
+  const bytes = requests.join("");
+  assert.match(bytes, /opus/);
+  assert.doesNotMatch(bytes, /still-running/);
+  assert.deepEqual(readdirSync(folder), []);
+});
+
+test("a trace worker that can't close in time is ended and leaves no files", async (t) => {
+  const { requests, settings } = await collector(t, false);
+  const folder = temporary(t);
+  const lifetime = new AsyncDisposableStack();
+  const { tracing } = runnerTracing(settings, lifetime)(KEY, [ACCOUNT]);
+  assert.ok(tracing);
+  tracing.start(execution, "claude", "opus")(false);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const closed = lifetime.disposeAsync();
+  while (!requests.length) await new Promise(setImmediate);
+  assert.ok(globSync(`${folder}/**/gitleaks`).length);
+  t.mock.timers.tick(10_000);
+  await closed;
+  assert.deepEqual(readdirSync(folder), []);
 });
