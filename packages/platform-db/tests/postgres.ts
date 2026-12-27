@@ -201,7 +201,7 @@ test("fresh install and reboot through the app and service logins", async (t) =>
   // An existing pool must survive the upgrade without acquiring a made-up quota reading.
   assert.equal(await installBefore("quota_accounts", config), "ready");
   assert.equal((await client.query("select to_regclass('public.quota_accounts') as quota")).rows[0]?.quota, null);
-  const { ctx } = await freshProjects(t, "quota-upgrade");
+  const { owner, ctx, other } = await freshProjects(t, "quota-upgrade");
   const pool = await recordCapacityPool(ctx, {
     ...subscription,
     poolId: "pool",
@@ -213,6 +213,14 @@ test("fresh install and reboot through the app and service logins", async (t) =>
   assert.equal(run().status, 0);
   assert.deepEqual(await readCapacityPools(ctx, "profile"), [pool]);
   assert.equal(await readQuotaAccount(ctx, subscription), undefined);
+  // The inventory below counts every project.
+  for (const { projectId } of [ctx, other]) {
+    await owner.query(`set app.project_id='${projectId}'`);
+    await owner.query("delete from public.capacity_pools where project_id=$1", [projectId]);
+    await owner.query("delete from public.label_heads where project_id=$1", [projectId]);
+    await owner.query("delete from public.project_grants where target_project_id=$1", [projectId]);
+    await owner.query("delete from public.projects where id=$1", [projectId]);
+  }
   assert.equal(await gate.selfCheck(appConfig), true);
   const history = async () => (await client.query("select xmin::text,* from public.schema_migrations")).rows;
   const before = await history();
