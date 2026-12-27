@@ -1126,20 +1126,6 @@ test("no command holds anything but IDs, wherever they come from", { timeout: 12
   }
 });
 
-// Why: the terminal and the page must show the same change alike. A client app can't import the other one's file.
-test("the page has the terminal's own words for a change, a reason, a status and what was used", () => {
-  for (const [web, cli] of [
-    ["../src/change-text.ts", "../../cli/src/change-text.ts"],
-    ["../src/page/reason-text.ts", "../../cli/src/reason-text.ts"],
-    ["../src/page/status-sentence.ts", "../../cli/src/status-sentence.ts"],
-    ["../src/page/generated/en.json", "../../cli/src/generated/en.json"],
-    ["../src/page/usage-text.ts", "../../cli/src/usage-text.ts"],
-  ] as const) {
-    const [ours, theirs] = [web, cli].map((path) => readFileSync(join(import.meta.dirname, path), "utf8"));
-    assert.equal(ours, theirs, web);
-  }
-});
-
 /** Paint the text and its background side by side, including Astryx's solid overlays and group opacity. */
 async function checkContrast(root: Locator, label: string) {
   const result = await root.evaluate((root) => {

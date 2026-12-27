@@ -2,7 +2,7 @@
 kind: app
 name: cli
 purpose: "The factory command: a registry of verbs with safe terminal output."
-imports: [contracts/sdk]
+imports: [contracts/sdk, contracts/words]
 external: []
 entries: ["."]
 bin: [factory]
@@ -14,7 +14,7 @@ Purpose: The factory command: a registry of verbs with safe terminal output.
 
 ## Boundary
 
-The command-line client. It owns startup, command registration, terminal input and output and exit codes, never business rules or server state. Of the workspace it may import only the generated client, `contracts/sdk`; otherwise Node built-ins and declared packages for terminal output.
+The command-line client. It owns startup, command registration, terminal input and output and exit codes, never business rules or server state. Of the workspace it may import only the generated client (`contracts/sdk`) and shared text (`contracts/words`). It can also use Node built-ins and declared packages for terminal output.
 
 A token is never read from the command line. Text reaches the terminal only through the registry, which escapes control codes.
 

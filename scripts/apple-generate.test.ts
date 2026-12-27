@@ -4,9 +4,9 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { outOfDate } from "./apple-generate.ts";
 
-// Why: each client ships its own copy. A change to just one must fail even when the apps aren't built.
-test("the terminal, board and Apple apps have the current words and the apps have the current contract", async () => {
-  assert.deepEqual(await outOfDate(), [], "Run: node scripts/apple-generate.ts");
+// Why: the Apple apps build from checked-in files even when the generators have not run.
+test("the Apple apps have the current words, cases and contract", () => {
+  assert.deepEqual(outOfDate(), [], "Run: node scripts/apple-generate.ts");
 });
 
 // Why: the macOS job costs minutes, so it starts for the fixtures that the Swift tests read, and for all of those.
