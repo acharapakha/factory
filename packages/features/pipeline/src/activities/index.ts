@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import {
   type ActorRef,
   type Causation,
+  type Digest,
   type ItemId,
   implementActivity,
   type Labels,
@@ -10,9 +11,11 @@ import {
   type StageRequest,
   type TransitionRecordRequest,
 } from "@acharapakha/factory-contracts";
+import { readResearchResult } from "@acharapakha/factory-contracts/digest";
 import {
   type ProjectContext,
   readReceipt,
+  readTogether,
   readWork,
   recordItemTransition,
   StorageError,
@@ -34,6 +37,7 @@ export interface PipelineOptions {
   readonly closeApprovals: (itemId: ItemId) => Promise<void>;
   /** Whether this revision is stored as accepted for the traversal. Without it no shipped stage passes. */
   readonly isAccepted?: (request: StageRequest & { readonly acceptedRevisionRef: string }) => Promise<boolean>;
+  readonly readResult?: (digest: Digest) => Promise<Uint8Array | undefined>;
   /** Whether the agents of this stage change the repository. Those of a review don't. Default: they do. */
   readonly writes?: (workType: string | null | undefined, stageId: string) => boolean;
 }
@@ -66,6 +70,7 @@ export function pipelineActivities({
   servingBuild,
   closeApprovals,
   isAccepted,
+  readResult,
   writes = () => true,
 }: PipelineOptions) {
   /** The command whose delivery key the workflow was given. Its receipt is stored before it is delivered. */
@@ -124,6 +129,54 @@ export function pipelineActivities({
       outputs: [],
       checkpoints: [],
     };
+    if (work.item?.workType === "research") {
+      const first = stageId === "brief";
+      const reject = (reasonRef: string): StageAssessment => ({
+        variant: "finding",
+        kind: "rejected",
+        findingId: requestId,
+        reasonRef,
+      });
+      const { stored, direction, chosen } = await readTogether(context, async (read) => ({
+        stored: await read.researchBrief(itemId),
+        direction: await read.direction(itemId),
+        chosen: first ? null : await read.chosenBrief(itemId),
+      }));
+      const verify = async (ref: typeof stored, kind: "brief" | "report") => {
+        if (!ref) return false;
+        const bytes = await readResult?.(ref.resultDigest);
+        const result = bytes && readResearchResult(bytes, ref.resultDigest);
+        return (
+          result &&
+          result.kind === kind &&
+          result.itemId === itemId &&
+          result.projectId === projectId &&
+          result.runId === ref.runId &&
+          result.traversalId === ref.traversalId &&
+          result.sourceRevision === work.intake?.baseRevision
+        );
+      };
+      const outputId = first ? "brief" : "report";
+      if (acceptedRevisionRef || (!first && stageId !== "investigate") || stored?.traversalId !== traversalId)
+        return reject(first ? "invalid_brief" : "invalid_report");
+      if (first && direction) {
+        if (direction.traversalId !== traversalId) return reject("invalid_brief");
+        // A replacement run keeps the traversal, but the owner's direction belongs to the revoked run.
+        if (direction.resultDigest !== stored.resultDigest) return reject("runtime_revoked");
+        if (direction.choice === "decline") return reject("direction_declined");
+      }
+      if (!(await verify(stored, outputId))) return reject(first ? "invalid_brief" : "invalid_report");
+      if (first && !direction) return { variant: "pending", evidenceRef: stored.artifactId };
+      if (!first && !(await verify(chosen, "brief"))) return reject("invalid_brief");
+      return {
+        variant: "passed",
+        evidence: {
+          ...evidence,
+          outputs: [{ outputId, outputRef: stored.artifactId }],
+          checkpoints: first && direction ? [{ checkpointId: "direction", evidenceRef: direction.commandKey }] : [],
+        },
+      };
+    }
     if (acceptedRevisionRef !== undefined)
       // Something may have been merged. Only a person can say what follows when its acceptance is missing.
       return (await isAccepted?.({ ...request, acceptedRevisionRef }))

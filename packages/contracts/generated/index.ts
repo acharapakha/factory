@@ -212,6 +212,7 @@ export type { BoundIntakeSignal } from "./types/pipeline/BoundIntakeSignal.ts";
 export type { CheckInAdviceAcceptedSignal } from "./types/pipeline/CheckInAdviceAcceptedSignal.ts";
 export type { CheckInAnsweredSignal } from "./types/pipeline/CheckInAnsweredSignal.ts";
 export type { CheckInTurnClosedSignal } from "./types/pipeline/CheckInTurnClosedSignal.ts";
+export type { DirectionReceived } from "./types/pipeline/DirectionReceived.ts";
 export type { ItemState } from "./types/pipeline/ItemState.ts";
 export type { LinkedOutcomeSignal } from "./types/pipeline/LinkedOutcomeSignal.ts";
 export type { MigrationRequiredSignal } from "./types/pipeline/MigrationRequiredSignal.ts";
@@ -506,10 +507,13 @@ export type { LinkedOutcome } from "./types/work/LinkedOutcome.ts";
 export type { OutcomeInputs } from "./types/work/OutcomeInputs.ts";
 export type { PauseWork } from "./types/work/PauseWork.ts";
 export type { ResearchBrief } from "./types/work/ResearchBrief.ts";
+export type { ResearchReport } from "./types/work/ResearchReport.ts";
+export type { ResearchResult } from "./types/work/ResearchResult.ts";
 export type { ResumeWork } from "./types/work/ResumeWork.ts";
 export type { RunPhase } from "./types/work/RunPhase.ts";
 export type { StageStatus } from "./types/work/StageStatus.ts";
 export type { StopWork } from "./types/work/StopWork.ts";
+export type { SubmitDirection } from "./types/work/SubmitDirection.ts";
 export type { SubmitSteer } from "./types/work/SubmitSteer.ts";
 export type { TaskStatus } from "./types/work/TaskStatus.ts";
 export type { WorkDefinition } from "./types/work/WorkDefinition.ts";
@@ -759,6 +763,7 @@ export {
   validateCheckInAdviceAcceptedSignal,
   validateCheckInAnsweredSignal,
   validateCheckInTurnClosedSignal,
+  validateDirectionReceived,
   validateItemState,
   validateLinkedOutcomeSignal,
   validateMigrationRequiredSignal,
@@ -1087,10 +1092,13 @@ export {
   validateOutcomeInputs,
   validatePauseWork,
   validateResearchBrief,
+  validateResearchReport,
+  validateResearchResult,
   validateResumeWork,
   validateRunPhase,
   validateStageStatus,
   validateStopWork,
+  validateSubmitDirection,
   validateSubmitSteer,
   validateTaskStatus,
   validateWorkDefinition,

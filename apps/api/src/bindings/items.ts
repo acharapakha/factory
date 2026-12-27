@@ -66,8 +66,8 @@ export async function openItems(
   const files = data === undefined ? undefined : fsArtifactStore({ root: join(data, "artifacts") });
   const bindings = [
     ...admissionBindings(db, servingBuild),
-    ...resultBindings(db, files),
-    ...intakeBindings({ db, servingBuild, source, passed }),
+    ...resultBindings(db, files, servingBuild),
+    ...intakeBindings({ db, servingBuild, source, passed, researchAvailable: !!files }),
     ...workBindings(db, servingBuild),
     ...talkBindings(db, servingBuild),
     ...spendBindings(db),

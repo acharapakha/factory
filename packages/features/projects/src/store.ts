@@ -65,7 +65,13 @@ type Parsed = Extract<ReturnType<typeof parseProjectFile>, { ok: true }>["value"
 
 /** The file or the host's settings can't be used. Nothing was written. */
 export class SetupRefused extends Error {
-  readonly code: "owner_proof" | "unknown_work_type" | "needs_validator" | "repository_ids" | "model_profile";
+  readonly code:
+    | "owner_proof"
+    | "unknown_work_type"
+    | "needs_validator"
+    | "ticket_only"
+    | "repository_ids"
+    | "model_profile";
   readonly line: number | undefined;
   /** The work types that a project can have, if the file names another one. */
   readonly workTypes: readonly string[];
@@ -148,9 +154,13 @@ const needsValidator = ({ definition, stageBindings }: WorkTypes[number]) =>
 /** Refuses a work type that no pack has or that can't run yet. */
 export function checkWorkType(name: string, workTypes: WorkTypes): void {
   const found = workTypes.find(({ definition }) => definition.typeId === name);
-  if (found && !needsValidator(found)) return;
-  const usable = workTypes.filter((entry) => !needsValidator(entry)).map(({ definition }) => definition.typeId);
-  throw new SetupRefused(found ? "needs_validator" : "unknown_work_type", undefined, usable);
+  const usable = workTypes
+    .filter((entry) => !needsValidator(entry))
+    .map(({ definition }) => definition.typeId)
+    .filter((id) => id === "ticket_with_review" || id === "ticket_without_validation");
+  if (usable.some((id) => id === name)) return;
+  const code = !found ? "unknown_work_type" : needsValidator(found) ? "needs_validator" : "ticket_only";
+  throw new SetupRefused(code, undefined, usable);
 }
 
 function check({ project, packs }: SetupInput) {

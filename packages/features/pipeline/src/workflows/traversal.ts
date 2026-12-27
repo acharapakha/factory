@@ -62,7 +62,13 @@ export async function traverse(run: ItemRun, def: ValidWorkType): Promise<NextSt
   });
   if (exited.tag !== "exited") throw ApplicationFailure.nonRetryable("the stage did not exit", "invalid_transition");
   state.closedTraversalId = scope.traversalId;
-  return nextStage(def, exited, exit, state.edgeCounters);
+  const next = nextStage(def, exited, exit, state.edgeCounters);
+  if (next.to === "stage" && "evidence" in exit && exit.evidence?.outputs.length) {
+    await run.running();
+    await run.recordOutputs(exit.evidence);
+    state.committedOutputs = exit.evidence.outputs.map((o) => o.outputId);
+  }
+  return next;
 }
 
 /** The stage from its runtime to its gates; a revocation throws `RuntimeRevoked` out of any wait in it. */
@@ -108,7 +114,11 @@ async function assess(
       case "passed":
         return { ...exit, evidence: assessment.evidence };
       case "pending":
-        await (shipped ? run.settle : run.waitUntil).call(run, () => false, reconcileBackoffMs(misses));
+        if (state.workDefinition.typeId === "research") {
+          // The relay can give up on the signal after the owner has already answered.
+          await run.waitUntil(() => run.directionVisit === traversalId, 10 * 60_000);
+          run.directionVisit = null;
+        } else await (shipped ? run.settle : run.waitUntil).call(run, () => false, reconcileBackoffMs(misses));
         break;
       case "finding":
         return {

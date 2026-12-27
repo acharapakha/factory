@@ -1285,6 +1285,12 @@
       "major": 1,
       "digest": "sha256:ed68503bbb280920a335321af110d04204d3feb34bbef7b10dda0d77d9dfc468"
     },
+    "urn:factory:pipeline:DirectionReceived:1": {
+      "family": "pipeline",
+      "name": "DirectionReceived",
+      "major": 1,
+      "digest": "sha256:210de578c85009b30648c2402c87573ad88ac3eda4e611d097fabcdcbb63e421"
+    },
     "urn:factory:pipeline:ItemState:1": {
       "family": "pipeline",
       "name": "ItemState",
@@ -1427,7 +1433,7 @@
       "family": "projects",
       "name": "ProjectOperationId",
       "major": 1,
-      "digest": "sha256:74402b90e81272c1f142345cfd5ca28a6cb9bfc23cf358db7617903e41c7330f"
+      "digest": "sha256:954f11f87bf4256a5127cbd2ed91b7a47456f15b93f85633906fea759cdf9b76"
     },
     "urn:factory:publication:Publication:1": {
       "family": "publication",
@@ -2177,7 +2183,7 @@
       "family": "session",
       "name": "LaunchContent",
       "major": 1,
-      "digest": "sha256:c4b95867399834f7c36780d435e1cc375cf9531045514d6e6efac97bbcddc7aa"
+      "digest": "sha256:e6ab0cd435a749f5d7e735998a3443e9689086d042c82bfe5d95ca3095ee044f"
     },
     "urn:factory:session:MailboxWakeup:1": {
       "family": "session",
@@ -3049,6 +3055,18 @@
       "major": 1,
       "digest": "sha256:d8c3abc5ece8f5708e4d0540138c1467cbefc209b93a572a2cb58a329a4cf0db"
     },
+    "urn:factory:work:ResearchReport:1": {
+      "family": "work",
+      "name": "ResearchReport",
+      "major": 1,
+      "digest": "sha256:73b96b525d09b6fc9b5ec5847346fe618f36290e195e184e11c9dd9002603156"
+    },
+    "urn:factory:work:ResearchResult:1": {
+      "family": "work",
+      "name": "ResearchResult",
+      "major": 1,
+      "digest": "sha256:afc0a8801c474668d0f99b1a96fb2d4de2785e423b204d87808b1c3c0f62c30e"
+    },
     "urn:factory:work:ResumeWork:1": {
       "family": "work",
       "name": "ResumeWork",
@@ -3072,6 +3090,12 @@
       "name": "StopWork",
       "major": 1,
       "digest": "sha256:6f09ec4e51a954817172e4f073b86cdf5c041e265f7dedf8495065fd1a246e36"
+    },
+    "urn:factory:work:SubmitDirection:1": {
+      "family": "work",
+      "name": "SubmitDirection",
+      "major": 1,
+      "digest": "sha256:46c9873db145974850b5a20a89e53d02597d49f98d6c17df980e7a4a74025341"
     },
     "urn:factory:work:SubmitSteer:1": {
       "family": "work",
@@ -4020,6 +4044,23 @@
       "outputDigests": {},
       "identity": "logicalTurn",
       "authority": "workflowControl",
+      "evidence": [],
+      "failures": [],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "pipeline.directionReceived.v1",
+      "kind": "signal",
+      "owner": "pipeline",
+      "callers": ["pipeline.dispatcher"],
+      "receivers": ["pipeline.WorkItemWorkflow"],
+      "input": "urn:factory:pipeline:DirectionReceived:1",
+      "inputDigest": "sha256:210de578c85009b30648c2402c87573ad88ac3eda4e611d097fabcdcbb63e421",
+      "output": [],
+      "outputDigests": {},
+      "identity": "none",
+      "authority": "authenticatedDispatcher",
       "evidence": [],
       "failures": [],
       "lifecycle": "draft",
@@ -6786,6 +6827,26 @@
       "outputDigest": "sha256:9f82a75a9fd14f9af66e3d959db2b40c1a8f3832eff3612728ae19bae77fe1fc"
     },
     {
+      "operationId": "GetResearchResult",
+      "method": "GET",
+      "path": "/v1/projects/{projectId}/items/{id}/research",
+      "actors": ["owner"],
+      "scope": "project",
+      "idempotency": "R",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "POLICY_STORE_UNAVAILABLE",
+        "login_unavailable"
+      ],
+      "status": 200,
+      "outputSchemaId": "urn:factory:work:ResearchResult:1",
+      "outputDigest": "sha256:afc0a8801c474668d0f99b1a96fb2d4de2785e423b204d87808b1c3c0f62c30e"
+    },
+    {
       "operationId": "GetResult",
       "method": "GET",
       "path": "/v1/projects/{projectId}/items/{id}/result",
@@ -7536,6 +7597,31 @@
       "inputDigest": "sha256:6c16324c8b4c0e1dcbc70cdc874334b3181f571d951ac8fb5433e19a92ff9a4d",
       "outputDigest": "sha256:1ba61c42494cce854bade8f05872776c9ef9ab532b786ddf5841450776befde6",
       "resultDigest": "sha256:3d119e41d635342f975bde3e7395dc825d01825d2d339376f011917929f5fe9e"
+    },
+    {
+      "operationId": "SubmitDirection",
+      "method": "POST",
+      "path": "/v1/projects/{projectId}/items/{id}/direction",
+      "actors": ["owner"],
+      "scope": "project",
+      "idempotency": "C",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "IDEMPOTENCY_CONFLICT",
+        "stale_revision",
+        "POLICY_STORE_UNAVAILABLE",
+        "quarantined",
+        "login_unavailable"
+      ],
+      "status": 202,
+      "inputSchemaId": "urn:factory:work:SubmitDirection:1",
+      "outputSchemaId": "urn:factory:commands:CommandReceipt:1",
+      "inputDigest": "sha256:46c9873db145974850b5a20a89e53d02597d49f98d6c17df980e7a4a74025341",
+      "outputDigest": "sha256:1ba61c42494cce854bade8f05872776c9ef9ab532b786ddf5841450776befde6"
     },
     {
       "operationId": "SubmitIntake",

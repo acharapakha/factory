@@ -7,16 +7,19 @@ import {
   validateChangeSummary,
   validateItemId,
 } from "@acharapakha/factory-contracts";
-import { digest } from "@acharapakha/factory-contracts/digest";
+import { canonicalJson, digest } from "@acharapakha/factory-contracts/digest";
 import {
   acceptCommand,
   type RelayTargets,
+  readStageOutputs,
   readWork,
+  recordAdmission,
   recordRunTransition,
   relayOnce,
+  submitDirection,
   submitIntake,
 } from "@acharapakha/factory-platform-db";
-import { clean, openProject, startRun } from "@acharapakha/factory-platform-db/live-run";
+import { clean, openProject, sealResearch, startRun } from "@acharapakha/factory-platform-db/live-run";
 import { aFence, testRunRules } from "@acharapakha/factory-testkit";
 import { type PipelineOptions, pipelineActivities, readInterruption } from "../src/activities/index.ts";
 import { Lab, stage, task } from "./harness.ts";
@@ -428,3 +431,111 @@ test("a shipped stage passes on its stored acceptance", async (t) => {
   assert.equal(passed.evidence.acceptedRevisionRef, "rev-1");
   assert.equal((await project.assess({ ...request, acceptedRevisionRef: "rev-2" })).variant, "escalated");
 });
+
+// Why: an owner checkpoint and both readable artifacts on the same route must survive separate activity calls.
+for (const scenario of ["2", "decline", "replacement run"])
+  test(`research assessment after direction ${scenario}`, async (t) => {
+    const files = new Map<string, Buffer>();
+    const project = await setup(t, { readResult: async (hash) => files.get(hash) });
+    const { context, asOwner, projectId, openAsClient, assess, record } = project;
+    const owner = await openAsClient();
+    const itemId = "item-brief";
+    assert.ok(validateItemId(itemId));
+    const sourceRevision = "a".repeat(40);
+    const started = await submitIntake(
+      owner,
+      command("start", "SubmitIntake", "EX-1"),
+      {
+        connectorInstanceId: "tracker",
+        sourceObjectId: "issue",
+        ticket: { identifier: "EX-1", objective: { text: "Read", labels: clean } },
+        workType: "research",
+      },
+      () => ({ ok: true, value: { itemId } }),
+      () => assert.fail(),
+    );
+    assert.ok(started.resultingRef);
+    await recordAdmission(context, started.resultingRef.provenanceRef, {
+      variant: "admitted",
+      repository: "repo",
+      baseRevision: sourceRevision,
+    });
+    const route: { stageId: string; traversalId: string }[] = [];
+    const seal = async (kind: "brief" | "report", name: string = kind) => {
+      const { runId } = await startRun(project, name, { item: "brief", traversal: kind, assignment: kind });
+      const visit = { stageId: kind === "brief" ? "brief" : "investigate", traversalId: `traversal-${kind}` };
+      if (name === kind) route.push(visit);
+      await asOwner("update public.items_projection set work_type='research',route=$2 where project_id=$1", [
+        projectId,
+        JSON.stringify(route),
+      ]);
+      const body =
+        kind === "brief"
+          ? { summary: "Read", questions: ["Why?"], directions: ["A", "B"] }
+          : {
+              findings: "B",
+              references: [{ path: "notes", line: 1 }],
+              unverified: "None",
+              recommendations: "Keep",
+              followUps: "None",
+            };
+      const value = { kind, projectId, itemId, runId, sourceRevision, traversalId: visit.traversalId, body };
+      const resultDigest = digest(value);
+      const bytes = Buffer.from(canonicalJson(value));
+      files.set(resultDigest, bytes);
+      await sealResearch(project, { kind, itemId, runId, resultDigest, size: bytes.length });
+      return { ...visit, resultDigest };
+    };
+    const brief = await seal("brief");
+    const judge = (stage: typeof brief) =>
+      assess({
+        projectId,
+        itemId,
+        stageId: stage.stageId,
+        traversalId: stage.traversalId,
+        requestId: crypto.randomUUID(),
+      });
+    assert.equal((await judge(brief)).variant, "pending");
+    const choice = scenario === "decline" ? "decline" : "2";
+    const answer = await submitDirection(
+      owner,
+      {
+        ...command("direction", "SubmitDirection", itemId),
+        preconditions: { expectedRevision: "1" },
+        payload: { choice, traversalId: brief.traversalId, resultDigest: brief.resultDigest },
+      },
+      2,
+    );
+    assert.equal(answer.disposition, "applied");
+    if (scenario === "replacement run") {
+      const replacement = await seal("brief", "replacement");
+      assert.notEqual(replacement.resultDigest, brief.resultDigest);
+      const refused = await judge(replacement);
+      assert.ok(refused.variant === "finding");
+      assert.equal(refused.reasonRef, "runtime_revoked");
+      return;
+    }
+    if (choice === "decline") files.delete(brief.resultDigest);
+    const first = await judge(brief);
+    if (choice === "decline") {
+      assert.ok(first.variant === "finding" && first.reasonRef === "direction_declined");
+      return;
+    }
+    assert.ok(first.variant === "passed");
+    const move = { itemId, workflowId: `wi/${itemId}`, fromState: "running", causation: root } as const;
+    await record({ ...move, effectSeq: 2, expectedRevision: 1, stageEvidence: first.evidence });
+    const report = await seal("report");
+    const bytes = files.get(report.resultDigest);
+    assert.ok(bytes);
+    files.delete(report.resultDigest);
+    const missing = await judge(report);
+    assert.ok(missing.variant === "finding" && missing.reasonRef === "invalid_report");
+    files.set(report.resultDigest, bytes);
+    const last = await judge(report);
+    assert.ok(last.variant === "passed");
+    await record({ ...move, effectSeq: 3, expectedRevision: 2, toState: "delivered", stageEvidence: last.evidence });
+    assert.deepEqual(
+      (await readStageOutputs(context, itemId)).map((o) => o.outputId),
+      ["brief", "report"],
+    );
+  });

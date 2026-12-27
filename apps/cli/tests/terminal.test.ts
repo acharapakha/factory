@@ -1171,3 +1171,23 @@ test("an older factory explains the missing report and a refusal leaves status r
   assert.match(status.stdout, /Cost unavailable/);
   assert.match((await denied.run("spend")).stderr, /access_denied/);
 });
+
+// Why: only a numbered choice, never the text behind it, should cross the command boundary.
+test("direction names the visit, digest and item revision", async (t) => {
+  const { run, observed } = await setup(t, "choose");
+  const result = await run("direction", "item-1", "2");
+  assert.equal(result.status, 0, result.stderr);
+  const { writes } = await observed();
+  assert.equal(writes[0]?.expectedRevision, "7");
+  assert.deepEqual(Object.keys(writes[0]?.payload ?? {}).sort(), ["choice", "resultDigest", "traversalId"]);
+  assert.match(JSON.stringify(writes[0]?.payload), /"choice":"2"/);
+});
+
+test("result keeps untrusted report headings quoted", async (t) => {
+  const { run } = await setup(t, "report");
+  const { stdout, status, stderr } = await run("result", "item-1");
+  assert.equal(status, 0, stderr);
+  assert.match(stdout, /"A\\n# Ship"/);
+  assert.match(stdout, /"notes" line 1/);
+  assert.match(stdout, /## UNVERIFIED\n"Order"/);
+});

@@ -65,6 +65,7 @@ export {
   readStageOutputs,
   readWork,
   recordItemTransition,
+  submitDirection,
   takeStageTurn,
 } from "./repositories/items.ts";
 export { readMailbox, readPresentation, redirectDelivery, scanMailbox } from "./repositories/mailbox.ts";

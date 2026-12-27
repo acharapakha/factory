@@ -317,6 +317,7 @@ const fileProblems: Record<string, string> = {
 const refusals: Record<SetupRefused["code"], string> = {
   owner_proof: "This setting loosens a protection and needs the owner's proof. Setup doesn't support that yet.",
   unknown_work_type: "No shipped pack has this workType.",
+  ticket_only: "Choose a ticket type for the project. You can select research when starting an individual ticket.",
   needs_validator:
     "This work type needs a validator whose report is stored for the later stages, and that isn't supported yet.",
   repository_ids: "Two repository IDs differ only in upper and lower case.",

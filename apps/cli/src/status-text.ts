@@ -184,6 +184,11 @@ function agentTold({ work: { tasks, itemId }, project }: Facts, stageId: string,
     case "awaiting_approval":
       return ["The agent asks for permission.", "somebody has to give or refuse it. Then the agent goes on."];
     case "completed":
+      if (stageId === "brief")
+        return [
+          "The research brief is ready.",
+          `read it with ${commandLine(project, "result", itemId)} and choose with ${commandLine(project, "direction", itemId, "<number|decline>")}.`,
+        ];
       return [`The agent has finished its work on ${work}.`, then];
     case "stopping":
       return [`The agent's run on ${work} is being stopped.`, "what follows depends on why it was stopped."];

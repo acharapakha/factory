@@ -5,6 +5,7 @@ import {
   type TurnExecution,
   type TurnExecutionResult,
   validateResearchBrief,
+  validateResearchReport,
 } from "@acharapakha/factory-contracts";
 import { canonicalJson, verifyReviewAnswer } from "@acharapakha/factory-contracts/digest";
 import type { SessionHostOptions } from "./bindings.ts";
@@ -15,6 +16,7 @@ import type { Prepared } from "./prepare.ts";
 import { hash, Refusal, requireHost, take } from "./private.ts";
 import { checkPush } from "./push.ts";
 import { scan, withhold } from "./scan.ts";
+import { commandRunner } from "./workspace-tools/container.ts";
 
 /** Until the turn is about to be sealed, the mirror is with the turn's other folders, which every end removes. */
 const unsealed = (root: string, id: string) => join(root, "turns", `${id}.git`);
@@ -70,22 +72,47 @@ function lastObject(lastMessage: string): unknown {
   return undefined;
 }
 
-async function keepBrief(host: SessionHostOptions, { content, receipt, output }: Prepared, last: string) {
+async function keepResearch(host: SessionHostOptions, { content, receipt, output, box }: Prepared, last: string) {
   const { projectId, runId } = receipt;
-  const brief = {
+  const result = {
     ...content.research,
     projectId,
     runId,
     sourceRevision: content.workspace?.baseRevision,
     body: lastObject(last),
   };
+  const invalid = result.kind === "report" ? "invalid_report" : "invalid_brief";
   requireHost(
-    validateResearchBrief(brief) && texts(brief).every((s) => s.isWellFormed() && !s.includes("\0")),
-    "invalid_brief",
+    (validateResearchBrief(result) || validateResearchReport(result)) &&
+      texts(result).every((s) => s.isWellFormed() && !s.includes("\0")),
+    invalid,
   );
-  const text = canonicalJson(JSON.parse(JSON.stringify(brief)));
-  requireHost(Buffer.byteLength(text) <= MAX_ANSWER_BYTES, "invalid_brief");
-  await scanned(output, brief, "brief_withheld", true);
+  const text = canonicalJson(JSON.parse(JSON.stringify(result)));
+  requireHost(Buffer.byteLength(text) <= MAX_ANSWER_BYTES, invalid);
+  await scanned(output, result, result.kind === "report" ? "report_withheld" : "brief_withheld", true);
+  if (result.kind === "report") {
+    // Read the pinned tree itself inside the sandbox. Never follow links or read an untracked file.
+    const runner = commandRunner(box);
+    const read = async (args: string[]) => {
+      const end = await runner.run(
+        { argv: ["git", ...args], workdir: "/workspace", limitMs: 5000, keep: { head: 1048576, tail: 0 } },
+        AbortSignal.timeout(6000),
+      );
+      requireHost(end.kind === "exited" && end.exitCode === 0 && !end.output.dropped, "invalid_report");
+      return Buffer.from(end.output.head).toString();
+    };
+    for (const { path, line } of result.body.references) {
+      requireHost(
+        path.split("/").every((part) => part && part !== "." && part !== ".."),
+        "invalid_report",
+      );
+      const entry = await read(["ls-tree", result.sourceRevision, "--", path]);
+      const blob = /^100(?:644|755) blob ([a-f0-9]+)\t/.exec(entry)?.[1];
+      requireHost(blob && entry.endsWith(`\t${path}\n`), "invalid_report");
+      const file = await read(["cat-file", "blob", blob]);
+      requireHost(file && !file.includes("\0") && line <= file.replace(/\n$/, "").split("\n").length, "invalid_report");
+    }
+  }
   await host.keepArtifact(Buffer.from(text));
   return hash(text);
 }
@@ -170,10 +197,10 @@ export async function finish(
     } else if (final && resources.plan.workspace === "isolated_clone") host.report("no_commit");
   }
   if (final) {
+    if (content.research) resultDigest = await keepResearch(host, p, lastMessage);
     const stopped = take(await host.containers.stop(box.containerId, box.scope, { timeoutMs: 0 }), "stop_failed");
     requireHost(stopped.exitCode !== null, "stop_unconfirmed");
     if (wipCommit) summaryDigest = await freeze(host, p, request, journalId, wipCommit);
-    if (content.research) resultDigest = await keepBrief(host, p, lastMessage);
     if (content.review) answerDigest = await keepAnswer(host, p, lastMessage);
   }
   const common = { logicalTurn, fence, ...(wipCommit && { wipCommit }), ...(quota && { quotaObservation: quota }) };

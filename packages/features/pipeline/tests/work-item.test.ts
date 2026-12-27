@@ -13,7 +13,7 @@ import type {
   RunStart,
   TransitionRecordRequest,
 } from "@acharapakha/factory-contracts";
-import type { RunId } from "@acharapakha/factory-contracts/kernel";
+import type { AssignmentId, RunId } from "@acharapakha/factory-contracts/kernel";
 import { activityInfo } from "@temporalio/activity";
 import { ApplicationFailure } from "@temporalio/workflow";
 import { WORK_ITEM_CURSOR_QUERY, type WorkflowCursor, type WorkItemSnapshot } from "../src/workflows/index.ts";
@@ -28,6 +28,7 @@ import {
   PROJECT,
   RELEASED,
   resolved,
+  shippedType,
   stage,
   task,
 } from "./harness.ts";
@@ -56,6 +57,61 @@ describe("WorkItemWorkflow", () => {
     lab = await Lab.open();
   });
   after(() => lab.env.teardown());
+
+  // A signal only prompts a read. The stored choice must still reach the next stage if its signal is lost.
+  test("research checks on signal and recovers a lost direction signal without shipping", async () => {
+    const { entry } = shippedType("research");
+    const plan = (id: string) =>
+      stage({ taskId: id as AssignmentId, provider: "claude", profileId: "default", roleMode: "code" });
+    let pending = 0;
+    let chosen = false;
+    await lab.item(
+      {
+        workDefinition: entry.definition,
+        stagePlans: { brief: plan("one"), investigate: plan("two") },
+        historySoftLimit: 1,
+      },
+      {
+        "pipeline.assessStage.v1": async ({ requestId, ...scope }) => {
+          if (!chosen) return { variant: "pending", evidenceRef: `brief-${++pending}` };
+          const brief = scope.stageId === "brief";
+          return {
+            variant: "passed",
+            evidence: {
+              ...scope,
+              assessmentRef: requestId,
+              outputs: [{ outputId: brief ? "brief" : "report", outputRef: requestId }],
+              checkpoints: brief ? [{ checkpointId: "direction", evidenceRef: "decision" }] : [],
+            },
+          };
+        },
+      },
+      async (item) => {
+        await item.until("direction", (s) => s.awaitedEvidence === "brief-1");
+        const visit = records(item).at(-1)?.enteredStage;
+        assert.ok(visit);
+        await item.signal("pipeline.directionReceived.v1", {
+          projectId: PROJECT,
+          itemId: item.itemId,
+          traversalId: visit.traversalId,
+        });
+        await item.until("reread on signal", (s) => s.awaitedEvidence === "brief-2");
+        await lab.env.sleep("9 minutes");
+        assert.equal(item.inputs("pipeline.assessStage.v1").length, 2);
+        chosen = true;
+        await item.sleep("1 minute");
+        await item.called("pipeline.assessStage.v1", 3);
+        const result = await item.result();
+        assert.equal(result.item.tag, "closed");
+        assert.equal(result.continuedRuns, 1);
+        assert.deepEqual(
+          records(item).flatMap((r) => r.stageEvidence?.outputs.map((o) => o.outputId) ?? []),
+          ["brief", "report"],
+        );
+        assert.equal(item.inputs("gate.planShip.v1").length, 0);
+      },
+    );
+  });
 
   describe("intake", () => {
     // Why: a held record must not start work, and its next signal must be able to admit it.

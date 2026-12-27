@@ -168,6 +168,16 @@ const bound = second.replace(
 );
 const invalid = /model or its effort isn't valid/;
 for (const [name, text, reason] of [
+  [
+    "research default",
+    review.replace("workType: ticket_with_review", "workType: research"),
+    /research.*individual ticket/,
+  ],
+  [
+    "research default with profiles",
+    second.replace("workType: ticket_with_review", "workType: research"),
+    /research.*individual ticket/,
+  ],
   ["primary model", review.replace(/^model: .*/m, "model: NOT_A_MODEL"), invalid],
   ["primary effort", review.replace("effort: high", "effort: turbo"), invalid],
   ["duplicate primary", second.replace("second:", "main:"), /already names/],

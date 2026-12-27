@@ -132,6 +132,7 @@ test("no package entry opens a transaction", () => {
     "scanMailbox",
     "stageMessage",
     "stepUpStore",
+    "submitDirection",
     "submitHumanReport",
     "submitIntake",
     "takeStageTurn",

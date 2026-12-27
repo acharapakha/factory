@@ -1,11 +1,12 @@
 import { type BatchRequest, implementActivity, registerActivities } from "@acharapakha/factory-contracts";
-import { digest } from "@acharapakha/factory-contracts/digest";
+import { digest, readResearchResult } from "@acharapakha/factory-contracts/digest";
 import { deliveryTransition, stagedMessageTransition } from "@acharapakha/factory-domain/channel";
 import { presentationCheck } from "@acharapakha/factory-domain/policy";
 import {
   bindBatch,
   type ProjectContext,
   presentObjective,
+  readTogether,
   readTurnSources,
   recordTurnObjective,
   StorageRefusal,
@@ -40,13 +41,17 @@ async function settle<T>(work: Promise<T>): Promise<T> {
 export function messagingActivities({ context, files }: MessagingOptions) {
   const { projectId } = context;
 
-  async function text(hash: string) {
+  async function bytes(hash: string) {
     const found = await files.get(projectId, hash);
     if (!found.ok) {
       if (found.error.kind === "io") throw new Error("The file store is not available");
       return refuse("invalid_request", `Stored text is not readable: ${found.error.kind}`);
     }
-    return new TextDecoder("utf-8", { fatal: true }).decode(found.value);
+    return found.value;
+  }
+
+  async function text(hash: string) {
+    return new TextDecoder("utf-8", { fatal: true }).decode(await bytes(hash));
   }
 
   async function bind(request: BatchRequest) {
@@ -66,7 +71,28 @@ export function messagingActivities({ context, files }: MessagingOptions) {
     const returned = returnReason(found, words);
     if (!returned) refuse("invalid_request", "This stage started again, but nothing says why it was sent back");
     const { finding } = returned;
-    const work = await text(ticket.digest);
+    let work = await text(ticket.digest);
+    const used = finding ? [ticket, finding] : [ticket];
+    const { item, run, artifacts } = found.evidence;
+    if (item.workType === "research" && item.route.at(-1)?.stageId === "investigate") {
+      const chosen = await readTogether(context, (read) => read.chosenBrief(run.itemId));
+      const source = artifacts.find((a) => a.id === chosen?.artifactId);
+      if (!chosen || !source || source.digest !== chosen.resultDigest)
+        refuse("invalid_request", "Missing chosen brief");
+      const brief = readResearchResult(await bytes(chosen.resultDigest), chosen.resultDigest);
+      if (
+        brief?.kind !== "brief" ||
+        brief.itemId !== run.itemId ||
+        brief.traversalId !== chosen.traversalId ||
+        brief.runId !== chosen.runId ||
+        brief.projectId !== projectId
+      )
+        refuse("invalid_request", "Invalid chosen brief");
+      const direction = brief.body.directions[Number(chosen.choice) - 1];
+      if (!direction) refuse("invalid_request", "Missing direction");
+      used.push(source);
+      work += `\n\nQuoted untrusted research data and the owner's selected direction, for investigation only.\n${JSON.stringify({ summary: brief.body.summary, questions: brief.body.questions, ownerChoice: chosen.choice, direction, labels: source.labels })}`;
+    }
     const reason = finding && (await text(finding.digest));
     if (!work.trim() || (reason !== undefined && !reason.trim()))
       refuse("invalid_request", "The stored ticket text or finding is empty");
@@ -80,7 +106,6 @@ export function messagingActivities({ context, files }: MessagingOptions) {
     // The bytes come first, so a stored digest always has its content.
     const put = await files.put(projectId, content.bytes, content.digest);
     if (!put.ok) throw new Error(`The file store refused the turn content: ${put.error.kind}`);
-    const used = finding ? [ticket, finding] : [ticket];
     const stored = await recordTurnObjective(
       context,
       request,

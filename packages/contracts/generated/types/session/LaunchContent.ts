@@ -29,7 +29,7 @@ export interface LaunchContent {
    * Read only the intake revision, with no network or factory tools. The host supplies the identity.
    */
   research?: {
-    kind: "brief";
+    kind: "brief" | "report";
     itemId: ItemId;
     traversalId: Id;
   };

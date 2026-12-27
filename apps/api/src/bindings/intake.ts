@@ -38,6 +38,7 @@ export interface IntakeSource {
   readonly setupDigest?: string;
 }
 interface Options {
+  readonly researchAvailable?: boolean;
   readonly db: Repositories;
   readonly passed?: ReadonlyMap<ProjectId, ReadonlySet<Digest>>;
   readonly servingBuild: string;
@@ -79,7 +80,7 @@ function checkStart(
 }
 
 /** Starts a ticket. The receipt is stored with the start, and the relay hands the start to the workflow. */
-export function intakeBindings({ db, servingBuild, source, passed }: Options): readonly Binding[] {
+export function intakeBindings({ db, servingBuild, source, passed, researchAvailable }: Options): readonly Binding[] {
   return [
     [
       "GetTicket",
@@ -139,6 +140,7 @@ export function intakeBindings({ db, servingBuild, source, passed }: Options): r
           }
           return decline(chosen.error);
         }
+        if (chosen.value.definition.typeId === "research" && !researchAvailable) return decline("result_unavailable");
         const release = await readRuntimeRelease(context);
         if (
           !release ||
@@ -152,7 +154,7 @@ export function intakeBindings({ db, servingBuild, source, passed }: Options): r
         )
           return decline(WORK_TYPE_RELEASE_MISMATCH);
         const trackerVersion = await readTrackerVersion(context);
-        const ticket = await readTicket(reader, project, ticketRef);
+        const ticket = await readTicket(reader, project, ticketRef, chosen.value.definition.typeId);
         if (!ticket.ok) {
           if (NO_ANSWER.includes(ticket.error)) throw new OperationProblem("POLICY_STORE_UNAVAILABLE");
           return decline(ticket.error);

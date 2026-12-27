@@ -62,7 +62,7 @@ export function signalExternal(name: SignalName, workflowId: string, ...args: un
 }
 
 /** The signals the charter declares in workflow.receives.signals. */
-export type ReceivedSignalName = "pipeline.approvalResolved.v1" | "pipeline.checkInDue.v1" | "pipeline.humanStepClosed.v1" | "pipeline.humanStepRequested.v1" | "pipeline.intakeReceived.v1" | "pipeline.migrationRequired.v1" | "pipeline.runtimeRevoked.v1" | "pipeline.successorRequested.v1";
+export type ReceivedSignalName = "pipeline.approvalResolved.v1" | "pipeline.checkInDue.v1" | "pipeline.directionReceived.v1" | "pipeline.humanStepClosed.v1" | "pipeline.humanStepRequested.v1" | "pipeline.intakeReceived.v1" | "pipeline.migrationRequired.v1" | "pipeline.runtimeRevoked.v1" | "pipeline.successorRequested.v1";
 
 /** The definition of a declared signal, for setHandler. */
 export function receiveSignal(name: ReceivedSignalName) {

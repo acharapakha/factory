@@ -90,11 +90,19 @@ async function setup(t: TestContext, { defaultWorkType = "ticket_without_validat
       password: { revealText: () => FACTORY_APP_PASSWORD }, ready: { open: true },
     });
     const source = await itemSource(PROJECT, WORK_TYPE);
-    process.on("message", () => process.send([...source.asked.values()].reduce((total, count) => total + count, 0)));
+    let resultFault;
+    process.on("message", (request) => {
+      if (request !== "tracker-reads") resultFault = request;
+      process.send([...source.asked.values()].reduce((total, count) => total + count, 0));
+    });
     const results = JSON.parse(process.env.RESULT);
     const checks = ${scan} && {protectedValues:["protected-command"], scanner:{
       async scan(bytes) {
         const lines = Buffer.from(bytes).toString().split("\\n");
+        if (lines.includes("A question") && resultFault) {
+          if (resultFault === "withhold") return {ok:true,value:[{kind:"rule"}]};
+          return {ok:false,error:{kind:resultFault}};
+        }
         if (lines.includes("new pattern")) return {ok:true,value:[{kind:"rule"}]};
         return lines.filter((line) => line === "pause").length === 1
           ? {ok:false,error:{kind:"timeout",limitMs:10}}
@@ -107,14 +115,16 @@ async function setup(t: TestContext, { defaultWorkType = "ticket_without_validat
     }, [
       ...admissionBindings(db, "test"),
       ...intakeBindings({
-        db, servingBuild: "test",
+        db, servingBuild: "test", researchAvailable: true,
         // Simulate removing this setup before EX-10 returns to the preview binding.
         source: async () => source.asked.has("EX-10") ? undefined : source,
       }),
       ...workBindings(db, "test"),
       ...talkBindings(db, "test"),
       ...spendBindings(db),
-      ...resultBindings(db, { get: async (_, id) => ({ ok: true, value: Buffer.from(results[id] ?? results.original) }) }),
+      ...resultBindings(db, { get: async (_, id) => resultFault === "io"
+        ? { ok:false, error:{kind:"io"} }
+        : { ok:true, value:Buffer.from(results[id] ?? results.original) } }),
       ...stepBindings(db, "test"),
       ...commandBindings(db),
       ...ticketBindings(db, async () => source),
@@ -156,9 +166,9 @@ async function setup(t: TestContext, { defaultWorkType = "ticket_without_validat
       payload: { ticketRef, ...(workType !== undefined && { workType }) },
     });
   };
-  const trackerReads = async () => {
+  const control = async (request: string) => {
     const answer = once(child, "message");
-    child.send("tracker-reads");
+    child.send(request);
     const [reads]: unknown[] = await answer;
     assert.ok(typeof reads === "number");
     return reads;
@@ -173,7 +183,8 @@ async function setup(t: TestContext, { defaultWorkType = "ticket_without_validat
     stranger: client("stranger"),
     unverified: client("unverified"),
     start,
-    trackerReads,
+    trackerReads: () => control("tracker-reads"),
+    resultFault: control,
   };
 }
 const problem = (code: string) => (error: unknown) => error instanceof ApiError && error.problem.code === code;
@@ -833,9 +844,27 @@ const briefOf = (projectId: string, summary = "A question") => ({
   body: { summary, questions: ["Which source?"], directions: ["Trace calls", "Read logs"] },
 });
 
+const reportOf = (projectId: string) => ({
+  ...briefOf(projectId),
+  kind: "report",
+  runId: "run-report",
+  traversalId: "traversal-report",
+  body: {
+    findings: "Two readers",
+    references: [{ path: "notes", line: 1 }],
+    unverified: "Order",
+    recommendations: "Measure",
+    followUps: "Time both",
+  },
+});
+
 const withheld = ["protected-command", "token-owner", "new pattern", "pause"];
 function resultsOf(projectId: string) {
-  const results: Record<string, string> = { original: canonicalJson(briefOf(projectId)) };
+  const report = reportOf(projectId);
+  const results: Record<string, string> = {
+    [digest(report)]: canonicalJson(report),
+    original: canonicalJson(briefOf(projectId)),
+  };
   for (const summary of withheld) {
     const brief = briefOf(projectId, summary);
     results[digest(brief)] = canonicalJson(brief);
@@ -2147,4 +2176,135 @@ test("step reports replay the first receipt and judgment and stay local after cl
   assert.deepEqual((await owner.getHumanStep(stepId, { cursor: nextCursor })).reports, closed.view.reports);
   await asOwner("update public.human_steps set owner_key=sha256('another'::bytea) where step_id=$1", [stepId]);
   await assert.rejects(send(first), problem("access_denied"));
+});
+
+// Why: starting research under a reviewed project must never spend a writer run.
+test("research starts two read-only stages with a research objective", async (t) => {
+  const { start, context, asOwner, projectId } = await setup(t, { defaultWorkType: "ticket_with_review", scan: true });
+  const first = await start("read", "EX-1", "owner", "research");
+  const itemId = first.resultingRef?.id;
+  assert.ok(itemId, JSON.stringify(first.decline));
+  assert.match((await readItemIntake(context, itemId))?.ticket.objective.text ?? "", /^Research the ticket/);
+  const [dispatched] = await asOwner(
+    "select preconditions->'start'->'stagePlans' as plans from public.outbox where project_id=$1 and target_ref=$2",
+    [projectId, itemId],
+  );
+  assert.deepEqual(Object.keys(dispatched?.plans ?? {}).sort(), ["brief", "investigate"]);
+  const plans = JSON.stringify(dispatched?.plans);
+  assert.equal(plans.match(/"roleMode":"code"/g)?.length, 2);
+  assert.equal(plans.match(/"provider":"claude"/g)?.length, 2);
+});
+
+async function awaitingDirection(t: TestContext) {
+  const project = await setup(t, { scan: true });
+  const { projectId, asOwner, owner } = project;
+  const { itemId } = await startRun(project, "brief");
+  async function complete(stageId: string, result: ReturnType<typeof briefOf> | ReturnType<typeof reportOf>) {
+    const { runId, traversalId } = result;
+    await asOwner("update public.items_projection set work_type='research',route=$2 where project_id=$1", [
+      projectId,
+      JSON.stringify([{ stageId, traversalId }]),
+    ]);
+    await asOwner(
+      "update public.turns set reserved=false,checkpoint_id=$3,command_digest=$4,checkpoint=$5 where project_id=$1 and run_id=$2",
+      [
+        projectId,
+        runId,
+        stageId,
+        Buffer.alloc(32),
+        JSON.stringify({
+          resultDigest: digest(result),
+          disposition: { labels: { ...clean, untrusted: true, uSources: [runId] } },
+        }),
+      ],
+    );
+    await asOwner(`update public.run_fences set run_state='{"tag":"completed"}' where project_id=$1 and run_id=$2`, [
+      projectId,
+      runId,
+    ]);
+  }
+  await complete("brief", briefOf(projectId));
+  const { result } = await owner.getResearchResult(itemId);
+  assert.ok(result.variant === "brief" && result.expectedRevision);
+  const { expectedRevision } = result;
+  const command = (commandId: string) => {
+    assert.ok(validateCommandId(commandId));
+    return {
+      commandId,
+      schemaId: "urn:factory:work:SubmitDirection:1" as const,
+      expectedRevision,
+      payload: { traversalId: result.brief.traversalId, resultDigest: result.resultDigest, choice: "2" as const },
+    };
+  };
+  return { ...project, itemId, command, complete };
+}
+
+// A retry with the same command ID must still be able to apply the choice.
+test("research direction leaves no receipt during file and scanner outages", async (t) => {
+  const { itemId, owner, command, resultFault } = await awaitingDirection(t);
+  const submit = () => owner.submitDirection(itemId, command("choose"));
+  for (const fault of ["io", "timeout", "scan_failed"]) {
+    await resultFault(fault);
+    await assert.rejects(submit(), problem(fault === "timeout" ? "scan_timeout" : "POLICY_STORE_UNAVAILABLE"));
+    await assert.rejects(owner.getCommand("choose"), problem("access_denied"));
+  }
+  await resultFault("");
+  assert.equal((await submit()).disposition, "applied");
+});
+
+// The owner already saw the brief before the scanner started withholding it.
+test("research direction can decline a withheld brief but cannot select its text", async (t) => {
+  const { itemId, owner, command, resultFault } = await awaitingDirection(t);
+  await resultFault("withhold");
+  assert.deepEqual((await owner.getResearchResult(itemId)).result, { variant: "unavailable" });
+  assert.equal((await owner.submitDirection(itemId, command("choose"))).decline?.code, "invalid_request");
+  const decline = command("stop");
+  const answer = await owner.submitDirection(itemId, {
+    ...decline,
+    payload: { ...decline.payload, choice: "decline" },
+  });
+  assert.equal(answer.disposition, "applied");
+});
+
+// Why: only a verified owner may answer the exact brief and a lost response must survive a change of stage.
+test("research direction is bound once and the report replaces the brief", async (t) => {
+  const project = await awaitingDirection(t);
+  const { owner, member, unverified, itemId, command, complete, projectId, asOwner } = project;
+  const submit = command("choose");
+  for (const client of [member, unverified])
+    await assert.rejects(client.submitDirection(itemId, submit), problem("access_denied"));
+  assert.equal(
+    (await owner.submitDirection(itemId, { ...command("old"), expectedRevision: "0" })).decline?.code,
+    "stale_revision",
+  );
+  assert.equal(
+    (
+      await owner.submitDirection(itemId, {
+        ...command("wrong"),
+        payload: { ...submit.payload, resultDigest: digest("other") },
+      })
+    ).decline?.code,
+    "stale_revision",
+  );
+  assert.equal(
+    (await owner.submitDirection(itemId, { ...command("outside"), payload: { ...submit.payload, choice: "3" } }))
+      .decline?.code,
+    "invalid_request",
+  );
+  const applied = await owner.submitDirection(itemId, submit);
+  assert.equal(applied.disposition, "applied");
+  assert.equal((await owner.submitDirection(itemId, command("again"))).decline?.code, "stale_revision");
+  await startRun(project, "report", { item: "brief" });
+  await complete("investigate", reportOf(projectId));
+  assert.deepEqual(await owner.submitDirection(itemId, submit), applied);
+  const report = (await owner.getResearchResult(itemId)).result;
+  assert.ok(report.variant === "report");
+  assert.deepEqual(report.report, reportOf(projectId));
+  assert.deepEqual(
+    await asOwner(
+      "select payload from public.outbox where project_id=$1 and contract='urn:factory:pipeline:DirectionReceived:1'",
+      [projectId],
+    ),
+    [{ payload: { projectId, itemId, traversalId: submit.payload.traversalId } }],
+  );
 });

@@ -2,16 +2,19 @@ import {
   type Cohort,
   checkRules,
   type ItemLink,
+  type Labels,
   type TransitionRecordRequest,
   validateCohort,
   validateId,
   validateItemLink,
+  validateSubmitDirection,
   validateTransitionRecordReceipt,
   validateTransitionRecordRequest,
 } from "@acharapakha/factory-contracts";
 import { canonicalJson, digest, type JsonValue } from "@acharapakha/factory-contracts/digest";
 import type { Result } from "@acharapakha/factory-contracts/kernel";
 import type { ProjectContext } from "../bindings.ts";
+import { direction, researchResult, saveDirection } from "../statements/assemblies.ts";
 import * as steps from "../statements/human-steps.ts";
 import { dismissObserved } from "../statements/intakes.ts";
 import * as sql from "../statements/items.ts";
@@ -20,7 +23,8 @@ import type { Tx } from "../transaction.ts";
 import { recordActivityWith, repository } from "./activity.ts";
 import { type LedgerEntry, labelCursor } from "./evidence.ts";
 import { intakeOf } from "./intakes.ts";
-import type { Intent } from "./outbox.ts";
+import { enqueueIntent, type Intent } from "./outbox.ts";
+import { type CommandRequest, disposeCommand } from "./receipts.ts";
 import { conflict, invalid, stale } from "./refusal.ts";
 
 type AddWaitForEdge = (
@@ -162,6 +166,33 @@ export const itemArea = (tx: Tx, project: string) => ({
     }
     const route = prior?.route ?? [];
     const active = route.at(-1);
+    let outputLabels: Labels | undefined;
+    if (prior?.workType === "research" && (stageEvidence || toState === "delivered")) {
+      const [decision] = await tx.query(direction, itemId);
+      const [current] = await tx.query(researchResult, itemId, null);
+      const output = stageEvidence?.outputs[0];
+      if (
+        !decision ||
+        decision.choice === "decline" ||
+        !current ||
+        stageEvidence?.outputs.length !== 1 ||
+        output?.outputRef !== current.artifactId ||
+        fromState !== "running"
+      )
+        invalid("Missing research evidence");
+      outputLabels = current.labels;
+      if (toState === "delivered") {
+        if (stageEvidence.stageId !== "investigate" || output.outputId !== "report" || !(await chosenBrief(tx, itemId)))
+          invalid("Research delivery requires the chosen brief and report");
+      } else if (
+        stageEvidence.stageId !== "brief" ||
+        output.outputId !== "brief" ||
+        current.traversalId !== decision.traversalId ||
+        current.resultDigest !== decision.resultDigest ||
+        !stageEvidence.checkpoints.some((c) => c.checkpointId === "direction" && c.evidenceRef === decision.commandKey)
+      )
+        invalid("The direction does not match the brief");
+    }
     if (stageEvidence) {
       const { traversalId, stageId, outputs } = stageEvidence;
       if (active?.traversalId !== traversalId || active.stageId !== stageId) stale("STALE_TRAVERSAL");
@@ -250,7 +281,7 @@ export const itemArea = (tx: Tx, project: string) => ({
       const [count] = await tx.query(sql.takeEdge, project, itemId, edge.edgeId, edge.cap ?? null, revision);
       if (!count || (edge.cap !== undefined && count > edge.cap)) throw new Error("EDGE_CAP_EXCEEDED");
     }
-    return { revision, stageId: route.at(-1)?.stageId, endReason };
+    return { revision, stageId: route.at(-1)?.stageId, endReason, outputLabels };
   },
 });
 const activity = recordActivityWith(itemArea);
@@ -278,6 +309,7 @@ const OUTLINE_REASONS = new Set([
   "approval_voided_repeatedly",
   "approvals_exhausted",
   "base_moved",
+  "brief_withheld",
   "cancelled_after_merge",
   "cancelled_with_ship_operation_in_progress",
   "ci_check_missing",
@@ -289,10 +321,13 @@ const OUTLINE_REASONS = new Set([
   "cleared_false_positive",
   "conflicting_findings",
   "contract_unamended",
+  "direction_declined",
   "gate_not_assessed",
   "head_moved",
   "host_unreadable",
   "inputs_unbound",
+  "invalid_brief",
+  "invalid_report",
   "journal_unread",
   "local_fix",
   "max_transitions",
@@ -313,10 +348,12 @@ const OUTLINE_REASONS = new Set([
   "rejected",
   "remediation_closed",
   "remediation_unresolved",
+  "report_withheld",
   "route_needs_a_choice",
   "run_end_unproven",
   "run_needs_another_provider",
   "run_not_resumed",
+  "runtime_revoked",
   "ship_condition_unmet",
   "ship_not_planned",
   "ship_refused",
@@ -461,6 +498,10 @@ export async function recordItemTransition(
       // The project label lock also serializes first inserts, where there is no item row to lock yet.
       const cursor = await labelCursor();
       const projected = await area.projectTransition(request, change, fact.eventId, addWaitForEdge);
+      if (projected.outputLabels) {
+        fact.labels = projected.outputLabels;
+        fact.provenance.labels = projected.outputLabels;
+      }
       const entries = transitionEntries(request, fact, statement, cursor, projected);
       return {
         result: { itemId, revision: projected.revision, recordedAt: fact.provenance.observedAt },
@@ -472,4 +513,69 @@ export async function recordItemTransition(
   if (!validateTransitionRecordReceipt(result) || result.itemId !== itemId)
     throw new Error("Invalid stored transition");
   return result;
+}
+
+/** A brief counts in a later stage only while it is a committed output on the active route. */
+export async function chosenBrief(tx: Tx, itemId: string) {
+  const [decision] = await tx.query(direction, itemId);
+  if (!decision || decision.choice === "decline") return null;
+  const [brief] = await tx.query(researchResult, itemId, decision.traversalId);
+  if (!brief || brief.resultDigest !== decision.resultDigest) return null;
+  const outputs = await tx.query(sql.outputs, itemId);
+  return outputs.some(
+    (o) => o.outputId === "brief" && o.outputRef === brief.artifactId && o.traversalId === decision.traversalId,
+  )
+    ? { ...brief, choice: decision.choice }
+    : null;
+}
+
+/** Check the same visit under the transition lock. The signal carries no authority or research text. */
+export function submitDirection(ctx: ProjectContext, request: CommandRequest, choices: number) {
+  const { projectId } = ctx;
+  const { target: itemId, payload, preconditions } = structuredClone(request);
+  if (
+    !validateSubmitDirection(payload) ||
+    !preconditions ||
+    typeof preconditions !== "object" ||
+    !("expectedRevision" in preconditions)
+  )
+    invalid("Expected the brief and its revision");
+  const { traversalId, resultDigest, choice } = payload;
+  return disposeCommand(ctx, request, async (tx, key) => {
+    await labelCursor(tx);
+    const [item] = await tx.query(sql.item, itemId);
+    const [brief] = await tx.query(researchResult, itemId, null);
+    if (
+      item?.workType !== "research" ||
+      item.status !== "running" ||
+      item.route.at(-1)?.stageId !== "brief" ||
+      String(item.revision) !== preconditions.expectedRevision ||
+      brief?.traversalId !== traversalId ||
+      brief.resultDigest !== resultDigest ||
+      (await tx.query(direction, itemId)).length
+    )
+      return { variant: "declined", decline: { code: "stale_revision", recovery: { variant: "none" } } };
+    if (choice !== "decline" && (!choices || Number(choice) > choices))
+      return { variant: "declined", decline: { code: "invalid_request", recovery: { variant: "none" } } };
+    await tx.query(saveDirection, projectId, itemId, traversalId, resultDigest, choice, key);
+    await enqueueIntent(tx, projectId, {
+      kind: "dispatch",
+      dedupeKey: key,
+      target: itemId,
+      contract: "urn:factory:pipeline:DirectionReceived:1",
+      payload: { projectId, itemId, traversalId },
+      preconditions: {},
+    });
+    return {
+      variant: "applied",
+      resultingRef: {
+        projectId,
+        kind: "item",
+        id: itemId,
+        schemaId: "urn:factory:work:WorkStatus:1",
+        labels: brief.labels,
+        provenanceRef: brief.artifactId,
+      },
+    };
+  });
 }

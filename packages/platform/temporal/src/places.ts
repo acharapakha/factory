@@ -175,6 +175,7 @@ const SIGNALS: Readonly<Record<SignalName, ContractPlaces>> = {
   "pipeline.approvalResolved.v1": { ...itemOnly, project: PROJECT },
   "pipeline.checkInAdviceAccepted.v1": { ...itemOnly, project: PROJECT },
   "pipeline.checkInAnswered.v1": { ...itemOnly, project: PROJECT, item: ITEM },
+  "pipeline.directionReceived.v1": { ...itemOnly, project: PROJECT, item: ITEM },
   "pipeline.checkInDue.v1": { ...itemOnly, project: PROJECT, item: ITEM },
   "pipeline.checkInTurnClosed.v1": { ...itemOnly, project: TURN },
   "pipeline.humanStepClosed.v1": { ...itemOnly, project: PROJECT },
