@@ -13,6 +13,7 @@ imports:
     feature-messaging,
     feature-session,
     kernel,
+    platform-otel,
     platform-scan,
     platform-temporal,
     ports/test-runner,
@@ -41,6 +42,7 @@ Owns host-runner process startup, the check of its environment, and binding host
 - If the runner dies, a separate watcher ends each host program's process group, including those started during the check.
 - **Live questions:** the runner names the host's project in every request, including when it recovers pending usage. It asks the API whether a run is still the live one, what a lost attempt was told to run, what a push must respect, which messages a turn staged, which runs belong to ended items, and whether a ticket is open. Before a turn it compares the whole execution with the stored one. Without an answer the host doesn't go on. Everything else it reads from the project's file store, where it also puts a change's summary and diff.
 - **Observation.** Each project has a separate worker that sends mapped activity to the API at most four times a second and a heartbeat every two seconds in silence. It keeps up to 200 unsent rows and sends final timing separately. A slow or unreachable API loses observations after one second. The turn never waits for them.
+- **Tracing.** Tracing is off by default. Set `FACTORY_TELEMETRY=true` at local launch to give the runner `FACTORY_WORKFLOW_BUILD` and `FACTORY_OTLP_TRACES_URL` (the loopback HTTP endpoint of the trace gate). A separate worker sends only turn identities, provider and known model aliases. It uses the pinned scanner and holds the protected values for exact matching. Invalid settings, a failed worker or a full queue disable tracing. Shutdown allows a short flush.
 - **Values no output may contain:** the run's token and its digest, the runner's key and every provider account address. A sandbox gets no secret, so there is none to read or to look for. The general scanner looks for the rest.
 - When every worker is connected, the process prints `Runner ready for <project IDs> on host <host ID>`.
 

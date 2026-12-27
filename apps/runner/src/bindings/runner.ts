@@ -17,6 +17,7 @@ import {
   type WorkerRegistration,
 } from "@acharapakha/factory-platform/temporal";
 import { type CheckReports, checkReports, openSessionHost, ProgramCheckFailed, runnerStopped } from "./session.ts";
+import { runnerTracing } from "./tracing.ts";
 
 /** The only variables a runner may be started with: its own settings and what a plain login shell sets. */
 const ALLOWED_ENV: ReadonlySet<string> = new Set([
@@ -31,6 +32,7 @@ const ALLOWED_ENV: ReadonlySet<string> = new Set([
   "FACTORY_HOST_ID",
   "FACTORY_MCP_URL",
   "FACTORY_NAMESPACE_MODE",
+  "FACTORY_OTLP_TRACES_URL",
   "FACTORY_PROFILE_ID",
   "FACTORY_PROFILES",
   "FACTORY_PROJECT_HOSTS",
@@ -42,6 +44,7 @@ const ALLOWED_ENV: ReadonlySet<string> = new Set([
   "FACTORY_SANDBOX_IMAGE",
   "FACTORY_SCANNER",
   "FACTORY_TEST_STAND_INS",
+  "FACTORY_WORKFLOW_BUILD",
   "TEMPORAL_ADDRESS",
   "HOME",
   "LANG",
@@ -77,6 +80,7 @@ export interface HostSettings {
   readonly dockerSocket: string;
   readonly image: string;
   readonly scanner: string;
+  readonly traces?: { build: string; url: string };
   readonly profileId: string;
   readonly profiles: SettingsValues["user.model_profiles.{id}"];
   readonly codexProgram?: string;
@@ -159,6 +163,9 @@ export function parseHostSettings(env: Readonly<Record<string, string | undefine
   if (!/^[\w./:-]+@sha256:[a-f0-9]{64}$/.test(image))
     throw new Error("FACTORY_SANDBOX_IMAGE must name the image by digest: <name>@sha256:<digest>");
   const hosts = allowedHosts(env.FACTORY_ALLOWED_HOSTS ?? "");
+  const build = env.FACTORY_WORKFLOW_BUILD;
+  const url = env.FACTORY_OTLP_TRACES_URL;
+  const port = url && /^http:\/\/127\.0\.0\.1:([1-9]\d{0,4})\/v1\/traces$/.exec(url)?.[1];
   const dataRoot = path("FACTORY_DATA_ROOT");
   const profileId = setting("FACTORY_PROFILE_ID");
   const model = setting("FACTORY_CLAUDE_MODEL");
@@ -170,6 +177,7 @@ export function parseHostSettings(env: Readonly<Record<string, string | undefine
     dockerSocket: path("FACTORY_DOCKER_SOCKET"),
     image,
     scanner: path("FACTORY_SCANNER"),
+    ...(build && url && port && Number(port) <= 65535 && { traces: { build, url } }),
     profileId,
     profiles,
     claude: { program: claudeProgram(env), model, effort },
@@ -287,12 +295,16 @@ export async function hostRegistrations(
 ) {
   const registrations = [];
   let failure: string | undefined;
+  // The hosts of one runner share its trace address, scanner, key and account file.
+  const [shared] = "projects" in settings ? settings.projects.values() : [settings];
+  if (!shared) throw new Error("Missing project host settings");
+  const tracing = runnerTracing(shared, lifetime);
   const recover = "Check access to the project's host folder and Docker, then stop the factory and start it again.";
   for (const projectId of config.projectIds) {
     try {
       const host = "projects" in settings ? settings.projects.get(projectId) : settings;
       if (!host) throw new Error("Missing project host settings");
-      const activities = await openSessionHost(host, projectId, config.hostId, report, checks, lifetime);
+      const activities = await openSessionHost(host, projectId, config.hostId, report, checks, lifetime, tracing);
       registrations.push({
         role: "host",
         projectId,

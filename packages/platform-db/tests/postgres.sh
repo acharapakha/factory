@@ -2,6 +2,7 @@
 # A private Compose project ensures the drift probes never touch a developer's stack.
 set -euo pipefail
 export NATS_PORT=0 POSTGRES_PORT=0 TEMPORAL_PORT=0 POSTGRES_USER=factory POSTGRES_DB=factory PGHOST=127.0.0.1 PGDATABASE=factory
+export OTLP_GRPC_PORT=0 OTLP_HTTP_PORT=0 JAEGER_UI_PORT=0
 export POSTGRES_PASSWORD FACTORY_PASSWORD TEMPORAL_DB_PASSWORD
 POSTGRES_PASSWORD="$(openssl rand -hex 24)"
 FACTORY_PASSWORD="$POSTGRES_PASSWORD"
@@ -44,7 +45,7 @@ for role in factory_migrator factory_app factory_proxy factory_ingress factory_s
   name="$(printf '%s' "$role" | tr '[:lower:]' '[:upper:]')_PASSWORD"
   export "$name=$password"
 done
-"${compose[@]}" up -d --wait --wait-timeout 120 postgres setup-db nats
+"${compose[@]}" up -d --wait --wait-timeout 120 postgres setup-db nats jaeger trace-gate
 "${compose[@]}" run --rm --no-deps -T -e PGHOST=setup-db postgres-bootstrap
 "${compose[@]}" run --rm --no-deps -T postgres-bootstrap
 # Start Temporal alongside the database proofs. The limits also bound how long the cleanup waits for it.
@@ -66,6 +67,10 @@ address="$(docker port "$anonymous" 4222/tcp)"
 NATS_ANONYMOUS_PORT="${address##*:}"
 address="$("${compose[@]}" port nats 4222)"
 export NATS_PORT="${address##*:}"
+address="$("${compose[@]}" port jaeger 4318)"
+OTLP_HTTP_PORT="${address##*:}"
+address="$("${compose[@]}" port jaeger 16686)"
+JAEGER_UI_PORT="${address##*:}"
 # The API and setup proofs repeatedly start new Node processes with the same modules.
 export NODE_COMPILE_CACHE="$scratch/compile"
 
@@ -86,7 +91,8 @@ set -m
 setup=$!
 set +m
 
-node --test --test-reporter=./scripts/isolation-reporter.ts packages/platform-db/tests/postgres.ts packages/platform/bus/tests/nats.ts
+node --test --test-reporter=./scripts/isolation-reporter.ts \
+  packages/platform-db/tests/postgres.ts packages/platform/bus/tests/nats.ts scripts/runner-telemetry.live.ts
 # Keep running the other proofs after a test failure, but return the failure to CI.
 status=0
 TMPDIR="$scratch/tmp" node --test packages/platform-db/tests/ticket-outline.postgres.ts packages/features/*/tests/*.postgres.ts apps/api/tests/{items,approvals}.postgres.ts || status=$?
