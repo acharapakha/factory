@@ -19,10 +19,10 @@ function sealed(text: string) {
 /** The binding protects the literal "protected-value" as well as running the pattern scanner. */
 export function testRunnerConformance(
   label: string,
-  open: (t: TestContext) => Promise<{ runner: TestRunner; repository: string }>,
+  open: (t: TestContext, timeoutMs?: number) => Promise<{ runner: TestRunner; repository: string }>,
 ) {
-  async function fixture(t: TestContext) {
-    const { runner, repository } = await open(t);
+  async function fixture(t: TestContext, timeoutMs?: number) {
+    const { runner, repository } = await open(t, timeoutMs);
     const git = (...args: string[]) =>
       execFileSync("git", ["-c", "user.name=T", "-c", "user.email=t@example.invalid", ...args], {
         cwd: repository,
@@ -41,7 +41,7 @@ export function testRunnerConformance(
       return git("rev-parse", "HEAD");
     }
     const base = commit("a[0]");
-    return { runner, base, commit, repository };
+    return { runner, base, commit, repository, git };
   }
 
   describe(`test runner: ${label}`, () => {
@@ -54,6 +54,8 @@ import { readFileSync, writeFileSync } from "node:fs";
 const mounts = readFileSync("/proc/mounts", "utf8");
 if (!mounts.split("\\n").some(m => m.includes(" /workspace ") && m.includes(" ro,"))) throw Error();
 if (readFileSync("/proc/net/route", "utf8").split("\\n").some(r => r.split("\\t")[1] === "00000000")) throw Error();
+if (!mounts.includes(" /home/sandbox tmpfs ") || !mounts.split("\\n").some(m =>
+    m.includes(" /home/sandbox ") && m.includes("size=16384k"))) throw Error();
 writeFileSync("/home/sandbox/first-run", "", { flag: "wx" });
 `;
       const file = sealed(text);
@@ -71,7 +73,12 @@ writeFileSync("/home/sandbox/first-run", "", { flag: "wx" });
         line: 3,
         column: (text.split("\n")[2] ?? "").indexOf("strictEqual") + 1,
       });
-      assert.deepEqual(await runner.green(red, head), { ...red, kind: "green", headRevision: head });
+      assert.deepEqual(await runner.green(red, head), {
+        ...red,
+        kind: "green",
+        headRevision: head,
+        changedFiles: ["total.mjs"],
+      });
     });
 
     test("only a new file under a real tests folder with the sealed bytes may run", async (t) => {
@@ -141,8 +148,76 @@ writeFileSync("/home/sandbox/first-run", "", { flag: "wx" });
       });
     });
 
-    test("a hung test ends at the deadline", async (t) => {
+    test("a tag object is not the base commit", async (t) => {
+      const { runner, git } = await fixture(t);
+      git("tag", "-a", "base", "-m", "Base");
+      assert.deepEqual(await runner.red(git("rev-parse", "base"), sealed(source(call))), {
+        kind: "refused",
+        reason: "unavailable",
+      });
+    });
+
+    test("green lists changes beside the sealed test even when only a helper fixes the result", async (t) => {
+      const { runner, repository, git } = await fixture(t);
+      const put = (file: string, value: string) => writeFileSync(join(repository, file), value);
+      const save = () => {
+        git("add", ".");
+        git("commit", "--quiet", "-m", "Update the helper");
+        return git("rev-parse", "HEAD");
+      };
+      mkdirSync(join(repository, "pkg/tests"), { recursive: true });
+      put("pkg/package.json", "{}");
+      put("pkg/tests/helper.mjs", "export const expected = 3");
+      put("pkg/old", "");
+      const base = save();
+      const text =
+        'import { expected } from "./helper.mjs";\n' +
+        source(call.replace(", 3", ", expected")).replace("../total", "../../total");
+      const file = { ...sealed(text), path: `pkg/${path}` };
+      const red = await runner.red(base, file);
+      assert.equal(red.kind, "red");
+      put(file.path, text);
+      put("pkg/tests/helper.mjs", "export const expected = 1");
+      put("outside", "");
+      git("mv", "pkg/old", "pkg/new");
+      const head = save();
+      assert.deepEqual(await runner.green(red, head, AbortSignal.abort()), { kind: "refused", reason: "cancelled" });
+      const green = await runner.green(red, head);
+      assert.equal(green.kind, "green");
+      assert.deepEqual(green.changedFiles, ["pkg/new", "pkg/old", "pkg/tests/helper.mjs"]);
+      put("pkg/protected-value", "");
+      assert.deepEqual(await runner.green(red, save()), { kind: "refused", reason: "withheld" });
+    });
+
+    test("the assertion must come from the sealed file even at a matching position", async (t) => {
+      const { runner, repository, commit } = await fixture(t);
+      const helper = "export function check(t) { t.assert.strictEqual(1, 3) }";
+      writeFileSync(join(repository, "tests/helper.mjs"), helper);
+      const base = commit("a[0]");
+      const text = `//${helper.slice(2)}\nimport { check } from "./helper.mjs";\n${source("check(t)")}`;
+      assert.deepEqual(await runner.red(base, sealed(text)), { kind: "refused", reason: "inconclusive" });
+    });
+
+    test("the reported position must point to strictEqual in the sealed bytes", async (t) => {
       const { runner, base } = await fixture(t);
+      for (const lineOffset of [998, 0]) {
+        const text =
+          'import vm from "node:vm";\n' +
+          source(
+            `vm.runInThisContext("(t) => t.assert.strictEqual(1, 3)", {filename: import.meta.url, lineOffset: ${lineOffset}})(t)`,
+          );
+        assert.deepEqual(await runner.red(base, sealed(text)), { kind: "refused", reason: "inconclusive" });
+      }
+    });
+
+    test("two tests with the same name cannot supply a single result", async (t) => {
+      const { runner, base } = await fixture(t);
+      const text = source(call) + source(call).slice(header.length);
+      assert.deepEqual(await runner.red(base, sealed(text)), { kind: "refused", reason: "inconclusive" });
+    });
+
+    test("a hung test ends at the deadline", async (t) => {
+      const { runner, base } = await fixture(t, 1000);
       assert.deepEqual(await runner.red(base, sealed(source("while (true) {}"))), {
         kind: "refused",
         reason: "timeout",

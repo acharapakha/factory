@@ -21,7 +21,7 @@ Gives every run its own copy of the repository, an empty home and an empty skill
 ## Interface
 
 - `workspaceClone({ dataRoot })` returns the port's `Workspace`. `dataRoot` is the folder the container connector mounts from.
-- `matchesCheckout` checks the commit ID and optionally the original blob bytes before the sandbox starts. Checkout attributes can change file contents.
+- `matchesCheckout` checks the commit ID and optionally the original blob bytes before the sandbox starts. Checkout attributes can change file contents. `changedPackageFiles` compares the base and head in the fresh clone before mounting it. It lists both sides of renames under the nearest base package manifest, excluding the sealed file. Git accepts cancellation during preparation and both checks.
 - `showsText(repository, branch, textFile)` says whether the one line in that file stands in a commit or a file of the branch. Setup asks it for the address of the owner's account, which no agent may be shown.
 - `remove` also deletes the run's own folder once nothing else is in it.
 

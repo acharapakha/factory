@@ -5,7 +5,7 @@ export interface ReproductionTest {
   readonly bytes: Uint8Array;
 }
 
-export interface RedProof {
+export interface UntrustedRedReport {
   readonly kind: "red";
   readonly baseRevision: string;
   readonly path: string;
@@ -18,9 +18,11 @@ export interface RedProof {
   readonly column: number;
 }
 
-export interface GreenProof extends Omit<RedProof, "kind"> {
+export interface UntrustedGreenReport extends Omit<UntrustedRedReport, "kind"> {
   readonly kind: "green";
   readonly headRevision: string;
+  /** Other changed paths under the test's package, relative to the repository. Treat as untrusted text. */
+  readonly changedFiles: readonly string[];
 }
 
 export interface TestRefusal {
@@ -30,6 +32,8 @@ export interface TestRefusal {
     | "test_present"
     | "test_changed"
     | "withheld"
+    | "cancelled"
+    | "cleanup_failed"
     | "timeout"
     | "inconclusive"
     | "already_passes"
@@ -38,9 +42,17 @@ export interface TestRefusal {
     | "unavailable";
 }
 
+/**
+ * A report is a claim by untrusted code. It can fabricate the assertion and its outcome.
+ * A red report may let the writer begin. Neither report replaces whole-diff review or approval.
+ */
 export interface TestRunner {
   /** Overlay a new test on a clean copy of this commit. */
-  red(baseRevision: string, test: ReproductionTest): Promise<RedProof | TestRefusal>;
-  /** Supply a trusted red proof. Run only the committed copy of its test. */
-  green(red: RedProof, headRevision: string): Promise<GreenProof | TestRefusal>;
+  red(baseRevision: string, test: ReproductionTest, signal?: AbortSignal): Promise<UntrustedRedReport | TestRefusal>;
+  /** Supply the stored red report. Run only the committed copy of its test. */
+  green(
+    red: UntrustedRedReport,
+    headRevision: string,
+    signal?: AbortSignal,
+  ): Promise<UntrustedGreenReport | TestRefusal>;
 }

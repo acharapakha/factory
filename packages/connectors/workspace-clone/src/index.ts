@@ -1,7 +1,7 @@
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdir, readdir, readFile, rm, rmdir, stat } from "node:fs/promises";
-import { isAbsolute, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { createInterface } from "node:readline";
 import { promisify } from "node:util";
 import type {
@@ -61,9 +61,10 @@ async function privateFolder(path: string) {
 async function clone(
   target: string,
   { path, baseRevision: revision }: WorkspaceRepository,
+  signal?: AbortSignal,
 ): Promise<WorkspaceResult<void>> {
   const git = (...args: string[]) =>
-    run("git", [...settings, "-C", target, ...args], { env, timeout, maxBuffer: 256 * 1024 * 1024 });
+    run("git", [...settings, "-C", target, ...args], { env, timeout, signal, maxBuffer: 256 * 1024 * 1024 });
   const format = revision.length === 64 ? "sha256" : "sha1";
   try {
     await git("init", "--quiet", "--template=", "--initial-branch=work", `--object-format=${format}`);
@@ -129,7 +130,7 @@ export function workspaceClone({ dataRoot }: WorkspaceCloneOptions): Workspace {
   return {
     capabilities: () => ({ port: "workspace", connector: "workspace-clone" }),
 
-    async prepare({ scope, repository }): Promise<WorkspaceResult<WorkspaceFolders>> {
+    async prepare({ scope, repository, signal }): Promise<WorkspaceResult<WorkspaceFolders>> {
       const place = locate(scope);
       if (!place) return badScope();
       if (repository && (!isAbsolute(repository.path) || repository.path.includes("\0")))
@@ -147,7 +148,7 @@ export function workspaceClone({ dataRoot }: WorkspaceCloneOptions): Workspace {
         for (const path of [folders.home, folders.skills]) await privateFolder(path);
         if (!repository) return { ok: true, value: { ...folders, workspace: null } };
         await privateFolder(folders.workspace);
-        const cloned = await clone(folders.workspace, repository);
+        const cloned = await clone(folders.workspace, repository, signal);
         if (cloned.ok) return { ok: true, value: folders };
         failed = cloned;
       } catch (error) {
@@ -206,14 +207,38 @@ export async function matchesCheckout(
   root: string,
   revision: string,
   file?: { readonly path: string; readonly bytes: Uint8Array },
+  signal?: AbortSignal,
 ): Promise<boolean> {
   const git = (...args: string[]) =>
     run("git", [...settings, "-C", root, ...args], {
       env,
       timeout,
+      signal,
       encoding: "buffer",
       maxBuffer: Math.max(128, file?.bytes.length ?? 0),
     });
   if ((await git("rev-parse", "HEAD")).stdout.toString().trim() !== revision) return false;
   return !file || (await git("cat-file", "blob", `HEAD:${file.path}`)).stdout.equals(file.bytes);
+}
+
+/** Use the package boundary on the base so a new manifest cannot hide a changed helper. */
+export async function changedPackageFiles(root: string, base: string, path: string, signal?: AbortSignal) {
+  if (!REVISION.test(base) || isAbsolute(path)) throw new Error("Invalid package comparison");
+  const git = async (...args: string[]) => {
+    const { stdout } = await run("git", [...settings, "-C", root, ...args], {
+      env,
+      timeout,
+      signal,
+      encoding: "buffer",
+      maxBuffer: 64 * 1024,
+    });
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(stdout).split("\0").filter(Boolean);
+  };
+  const manifests = [];
+  for (let folder = dirname(path); folder !== "."; folder = dirname(folder))
+    manifests.push(join(folder, "package.json"));
+  const found = await git("ls-tree", "-z", "--name-only", base, "--", ...manifests);
+  const folder = dirname(manifests.find((name) => found.includes(name)) ?? "package.json");
+  const files = await git("diff", "--no-renames", "--name-only", "-z", base, "HEAD", "--", folder);
+  return files.filter((name) => name !== path);
 }

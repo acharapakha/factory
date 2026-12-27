@@ -36,25 +36,35 @@ afterEach(t => {
 // No log text, stack, expected or actual value is sent back. Reject noisy runs rather than parsing their text.
 const reporter = `
 export default async function* (events) {
-  let test, assertion, summary;
+  let test, assertion, summary, fileSummary, invalid;
   for await (const { type, data } of events) {
-    if (type === "test:stdout" || type === "test:stderr") return;
+    if (invalid) continue;
+    if (type === "test:stdout" || type === "test:stderr") invalid = true;
     if (type === "test:pass" || type === "test:fail") {
-      if (test || data.skip || data.todo || data.nesting || data.details.type !== "test") return;
+      if (test || data.skip || data.todo || data.nesting || data.details.type !== "test") invalid = true;
       const passed = type === "test:pass";
       const error = data.details.error;
       if (!passed && (error?.failureType !== "testCodeFailure" ||
-          error.cause?.code !== "ERR_ASSERTION" || error.cause.operator !== "strictEqual")) return;
+          error.cause?.code !== "ERR_ASSERTION" || error.cause.operator !== "strictEqual")) invalid = true;
       test = { name: data.name, file: data.file, passed };
     }
     if (type === "test:diagnostic" && data.file) {
-      if (assertion) return;
-      assertion = JSON.parse(data.message);
+      if (assertion !== undefined) invalid = true;
+      try { assertion = JSON.parse(data.message); } catch { invalid = true; }
     }
-    if (type === "test:summary" && !data.file) summary = data;
+    if (type === "test:summary") {
+      if (data.counts.tests !== 1 || (data.file ? fileSummary : summary)) invalid = true;
+      if (data.file) fileSummary = data;
+      else summary = data;
+    }
   }
-  if (!test || !assertion || summary?.counts.tests !== 1 || summary.success !== test.passed ||
-      assertion.passed !== test.passed || assertion.file !== "file://" + test.file) return;
+  // An early exit can look like a passing file. Require the child summary as well as the parent's.
+  if (invalid || !test || !assertion || fileSummary?.file !== test.file ||
+      fileSummary.success !== test.passed || summary?.success !== test.passed ||
+      assertion.passed !== test.passed || assertion.file !== "file://" + test.file) {
+    process.exitCode = 2;
+    return;
+  }
   yield JSON.stringify({ ...test, line: assertion.line, column: assertion.column });
 }`;
 
@@ -67,6 +77,7 @@ interface Options {
   readonly image: string;
   readonly path: string;
   readonly timeoutMs: number;
+  readonly signal: AbortSignal | undefined;
   readonly clean: (bytes: Uint8Array) => Promise<boolean>;
 }
 
@@ -76,11 +87,13 @@ async function observe(exec: ExecHandle, abort: AbortController, { clean, path }
   async function drain(stream: AsyncIterable<Uint8Array>, errors: boolean) {
     for await (const chunk of stream) {
       length += chunk.length;
+      // Bound the bytes retained on the host even when output bypasses the reporter.
       if (errors || length > 4096) abort.abort();
       else chunks.push(chunk);
     }
   }
   const [end] = await Promise.all([exec.wait(), drain(exec.stdout, false), drain(exec.stderr, true)]);
+  // A memory kill can interrupt the run after it has already printed a result.
   if (abort.signal.aborted || !end.ok || end.value.oomKilledDuringExec !== false) return;
   const bytes = Buffer.concat(chunks);
   if (!bytes.length) return;
@@ -88,6 +101,7 @@ async function observe(exec: ExecHandle, abort: AbortController, { clean, path }
   const result: unknown = JSON.parse(bytes.toString());
   if (!record(result)) return;
   const { name, line, column, file, passed } = result;
+  if (JSON.stringify({ name, file, passed, line, column }) !== bytes.toString()) return;
   if (
     file !== `/workspace/${path}` ||
     typeof name !== "string" ||
@@ -105,7 +119,7 @@ async function observe(exec: ExecHandle, abort: AbortController, { clean, path }
   return { name, line, column, passed };
 }
 
-const refused = (reason: "timeout" | "withheld" | "inconclusive" | "unavailable") =>
+const refused = (reason: "cleanup_failed" | "timeout" | "withheld" | "inconclusive" | "unavailable") =>
   ({ kind: "refused", reason }) as const;
 
 // Even on a lost create reply, recover the full ID for cleanup. Never use a recovered run for evidence.
@@ -114,22 +128,31 @@ async function createdId<T extends { id: string }>(
   reconcile: () => Promise<ContainerRuntimeResult<T | null>>,
 ) {
   const found = created.ok ? created : await reconcile();
-  return found.ok ? found.value?.id : undefined;
+  if (!found.ok) throw new Error("Cannot confirm cleanup");
+  return found.value?.id;
 }
 
 /** The caller prepared this run's private folders. Nothing else joins its network, including the proxy. */
 export async function runReproduction(options: Options) {
-  const { runtime, scope, image, path, timeoutMs } = options;
+  try {
+    await using cleanup = new AsyncDisposableStack();
+    return await execute(options, cleanup);
+  } catch {
+    return refused("cleanup_failed");
+  }
+}
+
+async function execute(options: Options, cleanup: AsyncDisposableStack) {
+  const { runtime, scope, image, path, timeoutMs, signal } = options;
   const { projectId, runId } = scope;
   const network = { kind: "sandbox-network", projectId, runId } as const;
   const net = await runtime.createNetwork({ scope: network, operationId: runId });
   const networkId = await createdId(net, () => runtime.reconcileNetwork(runId, network));
   if (!networkId) return refused("unavailable");
-  await using cleanup = new AsyncDisposableStack();
   cleanup.defer(async () => {
     if (!(await runtime.removeNetwork(networkId, network)).ok) throw new Error("Network removal failed");
   });
-  if (!net.ok) return refused("unavailable");
+  if (!net.ok || signal?.aborted) return refused("unavailable");
   const box = await runtime.createSandbox({
     operationId: runId,
     scope,
@@ -138,6 +161,7 @@ export async function runReproduction(options: Options) {
     profileClass: "sandbox-base",
     provider: "claude",
     workspace: "read_only_clone",
+    temporaryHome: true,
     env: {},
   });
   const id = await createdId(box, () => runtime.reconcileContainer(runId, scope));
@@ -146,18 +170,19 @@ export async function runReproduction(options: Options) {
     await runtime.stop(id, scope, { timeoutMs: 0 });
     if (!(await runtime.remove(id, scope)).ok) throw new Error("Sandbox removal failed");
   });
-  if (!box.ok || !(await runtime.start(id, scope)).ok) return refused("unavailable");
+  if (!box.ok || signal?.aborted || !(await runtime.start(id, scope)).ok || signal?.aborted)
+    return refused("unavailable");
   const abort = new AbortController();
   const timeout = AbortSignal.timeout(timeoutMs);
-  timeout.addEventListener("abort", () => abort.abort(), { once: true });
+
   const exec = await runtime.exec(id, scope, {
     argv: [...command, "--", `/workspace/${path}`],
     workdir: "/workspace",
-    signal: abort.signal,
+    signal: AbortSignal.any([abort.signal, timeout, ...(signal ? [signal] : [])]),
     stopTimeoutMs: 0,
   });
   if (!exec.ok) return refused(timeout.aborted ? "timeout" : "unavailable");
-  const seen = await observe(exec.value, abort, options);
+  const seen = await observe(exec.value, abort, options).catch(() => undefined);
   if (timeout.aborted) return refused("timeout");
   if (!seen) return refused("inconclusive");
   if (seen === "withheld") return refused(seen);

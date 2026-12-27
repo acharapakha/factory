@@ -60,3 +60,16 @@ test("a folder the host can't open is reported until it is emptied", async (t) =
   assert.deepEqual(await workspace.remove(scope), { ok: true, value: undefined });
   assert.ok(!existsSync(join(dataRoot, "projects/p/runs/r")));
 });
+
+test("cancelling the clone leaves no private copy", async (t) => {
+  const { dataRoot, scratch, dispose } = folders();
+  t.after(dispose);
+  const git = (...args: string[]) => execFileSync("git", ["-C", scratch, ...args], { encoding: "utf8" }).trim();
+  git("init", "--quiet", "--template=");
+  git("-c", "user.name=a", "-c", "user.email=a@example.invalid", "commit", "--quiet", "--allow-empty", "-m", "one");
+  const scope = { projectId: "p", runId: "r", assignmentId: "a" };
+  const repository = { path: scratch, baseRevision: git("rev-parse", "HEAD") };
+  const result = await workspaceClone({ dataRoot }).prepare({ scope, repository, signal: AbortSignal.abort() });
+  assert.equal(result.ok, false);
+  assert.ok(!existsSync(join(dataRoot, "projects/p/runs/r")));
+});
