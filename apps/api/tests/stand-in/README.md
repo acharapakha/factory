@@ -28,6 +28,32 @@ launcher terminal, enter `scenario <name>`, `now <epochMilliseconds>`,
 `advance <milliseconds>` or `drop <commandId>`, one per line. `--no-tracker`
 disables the tracker for the run. All state is in memory.
 
+## Several projects
+
+Without more arguments the world has one project and none of the calls for the
+installation's projects, as an older factory. `--projects` adds the project
+`docs` (`00000000-0000-4000-8000-000000000002`) beside `shop` (the same ID
+ending in 1, instead of `proj-1`), and `ListInstanceProjects`,
+`RequestProject` and `ControlProjectLifecycle`. `--without=<operation>` leaves
+one of these three out again.
+
+- **States.** Nothing moves by itself. A request stays `checking` until the
+  control `{project: {name, state, problem?, found?, repository?, linearTeam?}}`
+  says more. `refused` needs a problem. A name that is not in the list adds a row, as if a chat had asked
+  for the project. In the terminal, enter `project <name> <state> [problem code]`.
+  Any text can be a state or a code, for a client's answer to one it doesn't know.
+- **Closed additions.** `{additions: "maintenance"}` or `additions maintenance`
+  closes them for that reason, and `open` opens them. A stop, a start or a new
+  request is then refused with `POLICY_STORE_UNAVAILABLE`.
+- **Refused stop.** `shop` has open tickets, so it can't be stopped until the
+  scenario is `all-ended`. `docs` has none.
+- **Lost reply.** `drop <id>` takes the `requestId` of a request or the
+  `commandId` of a stop or start.
+- **Unreadable list.** In the scenario `no-project-list` the list fails and
+  everything else answers.
+
+Both projects have an `item-1`, so an answer for the wrong project shows.
+
 ## Command scenarios
 
 Run each against a fresh world and use a new command ID for each intent.
