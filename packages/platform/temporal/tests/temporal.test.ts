@@ -4,6 +4,7 @@ import { describe, test } from "node:test";
 import { type ActivityHandler, implementActivity, type ProjectId } from "@acharapakha/factory-contracts";
 import type { ActivityName } from "@acharapakha/factory-contracts/temporal";
 import { ApplicationFailure, Connection, NamespaceNotFoundError, WorkflowUpdateFailedError } from "@temporalio/client";
+import type { WorkflowInfo } from "@temporalio/workflow";
 import { parse } from "yaml";
 import {
   type ActivityContext,
@@ -25,6 +26,7 @@ import {
   verifyRoute,
   type WorkerCreateParams,
   type WorkerRegistration,
+  type WorkerSinks,
 } from "../src/index.ts";
 import { intake } from "./relay-fixture.ts";
 
@@ -443,7 +445,10 @@ describe("workers", () => {
       created.push(params);
       return { run: async () => {}, shutdown: () => {} };
     };
+    // @ts-expect-error a host worker never runs workflows
+    const hostWithSinks: WorkerRegistration = { ...host, sinks: {} };
     const wrong: Record<string, readonly WorkerRegistration[]> = {
+      "cannot register workflow sinks": [hostWithSinks],
       "at least one": [],
       duplicate: [host, host],
       "no host activity": [{ ...host, activities: [recordTransition] }],
@@ -476,6 +481,49 @@ describe("workers", () => {
         [`proj-${P1}`, "control", "build-1", ["pipeline.recordTransition.v1"]],
         [`proj-${P1}`, "run.h1", undefined, ["session.teardown.v1"]],
       ],
+    );
+  });
+
+  // Why: Temporal waits for returned promises and logs failed calls with the workflow's private details.
+  test("control sinks run immediately, return nothing and report only a fixed failure code", async (t) => {
+    const errors = t.mock.method(console, "error", () => {});
+    const seen: unknown[] = [];
+    const sinks: WorkerSinks = {
+      observations: {
+        record: {
+          callDuringReplay: true,
+          fn(info, step) {
+            seen.push([info.workflowId, step]);
+            if (step === "throw") throw new Error("private");
+            if (step === "reject") return Promise.reject(new Error("private"));
+            return new Promise<void>(() => {});
+          },
+        },
+      },
+    };
+    const created: WorkerCreateParams[] = [];
+    await createWorkers({
+      registrations: [{ ...control, sinks }, { ...control, projectId: P2 }, host],
+      workerFactory: async (params) => {
+        created.push(params);
+        return { run: async () => {}, shutdown: () => {} };
+      },
+    });
+    const record = created[0]?.sinks?.observations?.record;
+    assert.ok(record?.callDuringReplay);
+    assert.deepEqual(
+      created.slice(1).map((worker) => worker.sinks),
+      [undefined, undefined],
+    );
+    const info = { workflowId: "private workflow" } as WorkflowInfo;
+    for (const step of ["pending", "throw", "reject"]) {
+      assert.equal(record.fn(info, step), undefined);
+      assert.deepEqual(seen.pop(), [info.workflowId, step]);
+    }
+    await Promise.resolve();
+    assert.deepEqual(
+      errors.mock.calls.map((call) => call.arguments),
+      [["workflow_sink_failed"], ["workflow_sink_failed"]],
     );
   });
 

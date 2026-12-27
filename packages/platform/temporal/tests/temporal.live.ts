@@ -10,7 +10,7 @@ import { implementActivity, type ProjectId, validateProjectId } from "@acharapak
 import { hostQueue } from "@acharapakha/factory-contracts/temporal";
 import { Context } from "@temporalio/activity";
 import { Client, Connection, WorkflowExecutionAlreadyStartedError, WorkflowNotFoundError } from "@temporalio/client";
-import { NativeConnection } from "@temporalio/worker";
+import { DefaultLogger, NativeConnection } from "@temporalio/worker";
 import {
   buildRoute,
   bundleWorkflows,
@@ -19,11 +19,13 @@ import {
   DEPLOYMENT_NAME,
   ensureProjectNamespace,
   inspectTemporal,
+  type InjectedSinks,
   outboxSink,
   runWorkers,
   type WorkerRegistration,
 } from "../src/index.ts";
 import { intake } from "./relay-fixture.ts";
+import type { ObservationSinks } from "./sink-workflows.ts";
 
 const address = process.env.TEMPORAL_ADDRESS ?? "127.0.0.1:7233";
 const WAIT_MS = 30_000;
@@ -42,6 +44,7 @@ async function within<T>(what: string, work: Promise<T>): Promise<T> {
 }
 
 const workflowBundle = await bundleWorkflows(fileURLToPath(new URL("./live-workflows.ts", import.meta.url)));
+const sinkWorkflowBundle = await bundleWorkflows(fileURLToPath(new URL("./sink-workflows.ts", import.meta.url)));
 const unused = implementActivity("pipeline.recordTransition.v1", async () => {
   throw new Error("not called");
 });
@@ -51,16 +54,18 @@ async function run(
   t: TestContext,
   registrations: readonly WorkerRegistration[],
   cleanup?: (connection: Connection) => Promise<void>,
-): Promise<Connection> {
+) {
   const client = await within("connect", Connection.connect({ address }));
   let worker: NativeConnection | undefined;
   let stopWorkers = async () => {};
+  let stopping: Promise<void> | undefined;
+  const stop = () => (stopping ??= within("stop workers", stopWorkers()));
   t.after(async () => {
     try {
       try {
         if (cleanup) await within("clean up workflows", cleanup(client));
       } finally {
-        await within("stop workers", stopWorkers());
+        await stop();
       }
     } finally {
       if (worker !== undefined) await within("close worker connection", worker.close());
@@ -74,7 +79,8 @@ async function run(
   const starting = createWorkers({ connection: worker, registrations });
   // Set before the first wait on it, so workers that come late are stopped too.
   stopWorkers = async () => {
-    const group = await starting;
+    const group = await starting.catch(() => undefined);
+    if (!group) return;
     const running = group.run();
     group.shutdown();
     await running;
@@ -86,13 +92,13 @@ async function run(
     group.shutdown();
     await running;
   };
-  return client;
+  return { connection: client, stop };
 }
 
 // Why: two projects can use the same local item ID, so only the namespace keeps their workflows apart.
 test("two projects with the same item ID run in separate namespaces", { timeout: 120_000 }, async (t) => {
   const projects = [randomUUID() as ProjectId, randomUUID() as ProjectId];
-  const connection = await run(
+  const { connection } = await run(
     t,
     projects.map((projectId) => ({ role: "control", projectId, workflowBundle, activities: [unused] })),
   );
@@ -104,6 +110,17 @@ test("two projects with the same item ID run in separate namespaces", { timeout:
   for (const { client, route, input } of items) await within("start", client.start(route, "WorkItemWorkflow", input));
   for (const { client, route, input } of items) assert.deepEqual(await within("result", client.result(route)), input);
 });
+
+function runInput(projectId: ProjectId, hostId: string) {
+  const request = {
+    projectId,
+    runId: "r1",
+    assignmentId: "t1",
+    fence: { runId: "r1", attemptId: "a1", generation: 1 },
+    sessionId: "x1",
+  };
+  return { projectId, runId: "r1", stageRuntime: { projectId }, queue: hostQueue(hostId), request };
+}
 
 // Why: host workers are never versioned. If Temporal withheld a pinned workflow's activities from them, no run would start.
 test("an unversioned host worker runs an activity of a pinned workflow", { timeout: 120_000 }, async (t) => {
@@ -119,7 +136,7 @@ test("an unversioned host worker runs an activity of a pinned workflow", { timeo
     }
     return { sessionId, disposition: "removed" };
   });
-  const connection = await run(t, [
+  const { connection } = await run(t, [
     { role: "control", projectId, workflowBundle, activities: [unused], buildId },
     { role: "host", projectId, hostId, activities: [teardown] },
   ]);
@@ -145,14 +162,7 @@ test("an unversioned host worker runs an activity of a pinned workflow", { timeo
   }
 
   const route = buildRoute({ kind: "run", projectId, runId: "r1" });
-  const request = {
-    projectId,
-    runId: "r1",
-    assignmentId: "t1",
-    fence: { runId: "r1", attemptId: "a1", generation: 1 },
-    sessionId: "x1",
-  };
-  const input = { projectId, runId: "r1", stageRuntime: { projectId }, queue: hostQueue(hostId), request };
+  const input = runInput(projectId, hostId);
   await within("start", client.start(route, "session.RunWorkflow.v1", input));
   assert.deepEqual(await within("result", client.result(route)), { sessionId: "x1", disposition: "removed" });
   assert.equal(clientSeen, "refused");
@@ -220,7 +230,7 @@ test("a lost intake acknowledgement survives a client restart and neither start 
 }, async (t) => {
   const projectId = randomUUID();
   assert.ok(validateProjectId(projectId));
-  const connection = await run(t, [{ role: "control", projectId, workflowBundle, activities: [unused] }]);
+  const { connection } = await run(t, [{ role: "control", projectId, workflowBundle, activities: [unused] }]);
   const row = intake(projectId);
   const route = buildRoute({ kind: "work_item", projectId, itemId: row.target });
   const client = clientFor(connection, projectId);
@@ -276,7 +286,7 @@ test("inspectTemporal paginates live running workflows, reads running and closed
   const absentRoute = buildRoute({ kind: "work_item", projectId, itemId: "never-started" });
   const missingNsRoute = buildRoute({ kind: "work_item", projectId: missingProjectId, itemId: "never-started" });
 
-  const connection = await run(
+  const { connection } = await run(
     t,
     [{ role: "control", projectId, workflowBundle, activities: [unused] }],
     async (connection) => {
@@ -410,3 +420,74 @@ test("inspectTemporal paginates live running workflows, reads running and closed
     state: "missing_namespace",
   });
 });
+
+// Why: the SDK can refuse a sink after the worker connection has opened.
+test("a failed worker start still closes its connection", async (t) => {
+  const close = t.mock.method(NativeConnection.prototype, "close");
+  const projectId = randomUUID() as ProjectId;
+  const sinks = { __temporal_reserved: { record: { fn() {} } } };
+  await assert.rejects(
+    run(t, [{ role: "control", projectId, workflowBundle, activities: [unused], sinks }]),
+    /Cannot use sink name/,
+  );
+  t.after(() => assert.equal(close.mock.callCount(), 1));
+});
+
+// Why: replay checks commands but does not compare the returned payload. Finish real runs after takeover.
+for (const mode of ["without sinks", "disabled", "recording", "throwing"]) {
+  test(`control takeover preserves the result (${mode})`, { timeout: 120_000 }, async (t) => {
+    const log = t.mock.method(DefaultLogger.prototype, "log");
+    const projectId = randomUUID() as ProjectId;
+    const hostId = "h1";
+    const control = { role: "control", projectId, workflowBundle, activities: [unused] } as const;
+    const { connection, stop } = await run(t, [control]);
+    const client = clientFor(connection, projectId);
+    const route = buildRoute({ kind: "run", projectId, runId: "r1" });
+    const input = runInput(projectId, hostId);
+    await within("start", client.start(route, "session.RunWorkflow.v1", input));
+
+    // No host polls until the old worker has scheduled the activity and stopped.
+    const deadline = Date.now() + WAIT_MS;
+    for (;;) {
+      const { history } = await within(
+        "history",
+        connection.workflowService.getWorkflowExecutionHistory({
+          namespace: client.namespace,
+          execution: { workflowId: route.workflowId },
+        }),
+      );
+      if (history?.events?.some((event) => event.activityTaskScheduledEventAttributes)) break;
+      if (Date.now() > deadline) throw new Error("activity was not scheduled");
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    await stop();
+
+    const seen: string[] = [];
+    const sinks: InjectedSinks<ObservationSinks> = {
+      observations: {
+        record: {
+          fn(info, step) {
+            if (mode === "disabled") return;
+            seen.push(`${info.namespace}:${info.workflowId}:${step}`);
+            if (mode === "throwing") throw new Error("private");
+          },
+        },
+      },
+    };
+    const teardown = implementActivity("session.teardown.v1", async ({ sessionId }) => ({
+      sessionId,
+      disposition: "removed",
+    }));
+    await run(t, [
+      mode === "without sinks" ? control : { ...control, workflowBundle: sinkWorkflowBundle, sinks },
+      { role: "host", projectId, hostId, activities: [teardown] },
+    ]);
+    assert.deepEqual(await within("result", client.result(route)), { sessionId: "x1", disposition: "removed" });
+    const recording = mode === "recording" || mode === "throwing";
+    assert.deepEqual(seen, recording ? [`${client.namespace}:${route.workflowId}:after`] : []);
+    assert.deepEqual(
+      log.mock.calls.filter(({ arguments: [level] }) => level === "ERROR"),
+      [],
+    );
+  });
+}
