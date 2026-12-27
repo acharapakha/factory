@@ -59,6 +59,8 @@ export async function projectSource(tracker: OpenTracker) {
   return async (context: ProjectContext): Promise<(IntakeSource & { reader: TicketReader }) | undefined> => {
     const stored = await readProjectSetup(context);
     if (!stored?.snapshot) return undefined;
+    const { values } = stored.snapshot;
+    const bindings = values["project.bindings.{role}"];
     const { provider, profileId, workType: typeId, allowedTeamIds, configuration } = stored.setup;
     const connector = configuration.connectors.find(({ port }) => port === "work-source");
     if (!connector) return undefined;
@@ -81,7 +83,16 @@ export async function projectSource(tracker: OpenTracker) {
         provider,
         profileId,
         workType: typeId,
-        values: { "item.history_soft_limit": stored.snapshot.values["item.history_soft_limit"] },
+        // Old projects can have empty chains and only one released Claude profile.
+        ...(Object.values(bindings).some(({ chain }) => chain.length > 0) && {
+          choices: {
+            // The owner can add a review at start. That role had no choice in the project file.
+            bindings:
+              typeId === "ticket_without_validation" ? { ...bindings, validator: { chain: [profileId] } } : bindings,
+            profiles: values["user.model_profiles.{id}"],
+          },
+        }),
+        values: { "item.history_soft_limit": values["item.history_soft_limit"] },
         // The owner chooses the work type at the start, so there is nothing to guess or to wait for.
         riskRef: "not-assessed",
         observeWindowMs: 0,

@@ -33,7 +33,7 @@ export async function serve(env: NodeJS.ProcessEnv, outside: Outside = { tracker
   );
   // Agents and the runner get an answer only once everything before works.
   const tools = await startMcp(env, items?.checks);
-  const answers = await startRunnerAnswers(env);
+  const answers = await startRunnerAnswers(env, items?.checked);
   const address = server.address();
   if (address === null || typeof address === "string") throw new Error("No TCP listener");
   const boundHost = address.family === "IPv6" ? `[${address.address}]` : address.address;

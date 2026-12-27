@@ -39,7 +39,7 @@ export interface StartupProgress {
 }
 
 /** Plans the next group once all earlier programs are ready, done, or have opted out. */
-export type ProgramStage = (progress: StartupProgress) => readonly Program[];
+export type ProgramStage = (progress: StartupProgress) => readonly Program[] | Promise<readonly Program[]>;
 
 export interface Supervision {
   readonly programs: readonly (Program | ProgramStage)[];
@@ -48,7 +48,7 @@ export interface Supervision {
   readonly report: (line: string) => void;
   /** Called with everything that runs, as soon as a program is started. The next step waits for its answer. */
   readonly running?: (programs: readonly { readonly name: string; readonly pid: number }[]) => void | Promise<void>;
-  /** With the name of the program that cut startup short, if one did, and of the asides that are off. */
+  /** With the name of the program that cut startup short, if one did, and of the asides and opt-outs that are off. */
   readonly onReady?: (without: string | undefined, off: readonly string[]) => void;
   /** Called before tearing down the programs still running, even if startup failed. Teardown waits for its answer. */
   readonly onStopping?: () => void | Promise<void>;
@@ -279,7 +279,7 @@ export async function supervise(options: Supervision): Promise<void> {
   const run = async (): Promise<Stopped> => {
     for (const entry of programs) {
       if (stopping !== undefined) return stopping;
-      const stage = typeof entry === "function" ? entry({ ready: [...ready], satOut: [...satOut] }) : [entry];
+      const stage = typeof entry === "function" ? await entry({ ready: [...ready], satOut: [...satOut] }) : [entry];
       for (const program of stage) {
         if (stopping !== undefined) return stopping;
         report(`Starting ${program.name}`);
@@ -289,7 +289,10 @@ export async function supervise(options: Supervision): Promise<void> {
         }
         const stopped = await bring(program);
         if (stopped === "sits out") {
-          if (program.maySitOut === "continue") continue;
+          if (program.maySitOut === "continue") {
+            off.add(program.name);
+            continue;
+          }
           if (stopping !== undefined) return stopping;
           options.onReady?.(program.name, [...off]);
           return over.promise;

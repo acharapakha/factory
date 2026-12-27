@@ -43,6 +43,12 @@ export function checks(options: SessionHostOptions, profileId: string, runtime: 
   const { model, effort, provider, providerAccountRef } = configured;
   const profile = { model, effort };
   let state: CredentialProbeState | undefined;
+  function withdraw(next = state?.tuple) {
+    if (state?.tag !== "isolated" || !next) return;
+    const change = credentialProbeTransition(state, { type: "material_change", tuple: next });
+    state = change.ok ? change.value.state : undefined;
+    options.onInvalidated?.(profileId);
+  }
   async function probe(request: SessionProbeRequest): Promise<SessionProbeResult> {
     let cause: CheckCause = "check_failed";
     let fault: unknown;
@@ -79,6 +85,7 @@ export function checks(options: SessionHostOptions, profileId: string, runtime: 
     if (!reset.ok) return failed;
     const start = credentialProbeTransition(reset.value.state, { type: "probe_started", tuple: next, probeGeneration });
     if (!start.ok) return failed;
+    if (state?.tag === "isolated") options.onInvalidated?.(profileId);
     state = start.value.state;
     let answer = failed;
     try {
@@ -122,10 +129,7 @@ export function checks(options: SessionHostOptions, profileId: string, runtime: 
     const changed =
       pins.provider !== provider || !sameProbeTuple(state.tuple, tuple(pins)) || !sameTools(pins.expectedTools, tools);
     if (!changed && sameProbeTuple(tuple(approved), tuple(pins))) return { pins, evidence: state.evidenceRef };
-    if (changed) {
-      const change = credentialProbeTransition(state, { type: "material_change", tuple: tuple(pins) });
-      state = change.ok ? change.value.state : undefined;
-    }
+    if (changed) withdraw(tuple(pins));
     options.report(
       "program_changed",
       `The program or settings for ${profileId} differ from the check or release. Start the factory again.`,
@@ -140,6 +144,7 @@ export function checks(options: SessionHostOptions, profileId: string, runtime: 
     runtime,
     sessions: nativeSessions(runtime),
     probe,
+    withdraw,
     passed,
   };
 }
