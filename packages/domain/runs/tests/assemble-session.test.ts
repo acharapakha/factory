@@ -159,6 +159,41 @@ function refused(request: AssemblyInput, rejected: AssemblyError["rejected"]): v
     );
 }
 
+// Even an explicit settings list must not grant checkpoints to a helper or reviewer.
+test("only writers and code researchers receive the released checkpoint tool", () => {
+  const request = input([tool("checkpoint")]);
+  const defaultTools = { ...request, settings: { ...request.settings, "session.tools": [] } };
+  const names = (input: AssemblyInput) =>
+    assembled(input)
+      .resolvedComponents.filter(({ kind }) => kind === "tool")
+      .map(({ family }) => family);
+  assert.deepEqual(names(defaultTools), ["checkpoint"]);
+  assert.deepEqual(names({ ...request, hardDeny: ["tool:checkpoint"] }), []);
+  // A session that began without the tool keeps its own set. One that has it keeps it.
+  const without = assembled({ ...defaultTools, hardDeny: ["tool:checkpoint"] });
+  assert.deepEqual(names({ ...defaultTools, resumeFrom: without }), []);
+  assert.deepEqual(names({ ...defaultTools, resumeFrom: assembled(defaultTools) }), ["checkpoint"]);
+  assert.deepEqual(names({ ...request, delegation: { stageId: request.stageBinding.stageId, role: "helper" } }), []);
+  for (const roleId of ["validator", "researcher"] as const) {
+    const role: AssemblyInput["role"] = {
+      ...request.role,
+      roleId,
+      independentContext: true,
+      writeAccess: "none",
+      modes: ["code"],
+    };
+    assert.deepEqual(
+      names({
+        ...request,
+        role,
+        roleMode: "code",
+        stageBinding: { ...request.stageBinding, primaryRole: roleId },
+      }),
+      roleId === "researcher" ? ["checkpoint"] : [],
+    );
+  }
+});
+
 // The helper has the same branch access as the writer. Even explicit tool lists must respect its assignment.
 test("only an enabled implementation writer can delegate, and helpers cannot ask even on resume", () => {
   const request = input([tool("delegate"), tool("pipeline_ask"), tool("lookup")]);

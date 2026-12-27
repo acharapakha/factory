@@ -13,6 +13,7 @@ import {
   type OwnerCommandDisposition,
   type PipelineApprovalResolved,
   type RunStart,
+  type RuntimeResolution,
   type SettingsSnapshotResult,
   type ShipPlan,
   type StageRequest,
@@ -22,7 +23,6 @@ import {
 import { digest } from "@acharapakha/factory-contracts/digest";
 import type { AssignmentId, CommandId, ItemId, ProjectId } from "@acharapakha/factory-contracts/kernel";
 import type { ActivityName } from "@acharapakha/factory-contracts/temporal";
-import { delegationDefaults } from "@acharapakha/factory-domain/work";
 import { forReplay } from "@acharapakha/factory-testkit/replay";
 import { temporalLog } from "@acharapakha/factory-testkit/temporal-log";
 import { TestWorkflowEnvironment } from "@temporalio/testing";
@@ -216,19 +216,6 @@ export const SETTINGS: SettingsSnapshotResult = JSON.parse(
     "utf8",
   ),
 ).value;
-
-export function withHelpers(value: SettingsSnapshotResult) {
-  return {
-    ...value,
-    values: {
-      ...value.values,
-      "project.delegation": {
-        ...delegationDefaults,
-        enabled: true,
-      },
-    },
-  };
-}
 
 const COMPONENT = {
   version: "1.0.0",
@@ -447,12 +434,11 @@ export class Lab {
       },
     ]);
     const activities = contractChecked(Object.fromEntries(all) as Fakes);
-    // The pending setting is absent from the live schema. Add it only to the checked test response.
-    const snapshot = activities["settings.snapshot.v1"];
-    if (helpers && snapshot)
-      activities["settings.snapshot.v1"] = async (input) => {
-        const value = (await snapshot(input)) as SettingsSnapshotResult;
-        return helpers() ? withHelpers(value) : value;
+    const resolveRuntime = activities["releases.resolveRuntime.v1"];
+    if (helpers && resolveRuntime)
+      activities["releases.resolveRuntime.v1"] = async (input) => {
+        const value = (await resolveRuntime(input)) as RuntimeResolution;
+        return helpers() && value.variant === "resolved" ? { ...value, helpers: true } : value;
       };
     const worker = await Worker.create({
       connection: this.env.nativeConnection,

@@ -26,6 +26,22 @@
       "outageSafe": false
     },
     {
+      "name": "checkpoint",
+      "version": "1.0.0",
+      "inputSchemaId": "urn:factory:tools:CheckpointInput:1",
+      "outputSchemaId": "urn:factory:tools:CheckpointResult:1",
+      "owner": "session",
+      "requiredScope": "run.checkpoint",
+      "actors": ["run"],
+      "audience": "run",
+      "idempotency": ["H"],
+      "labels": ["L"],
+      "reach": ["local", "project_inert"],
+      "effects": [],
+      "failures": ["invalid_request", "access_denied", "attempt_superseded", "quarantined", "POLICY_STORE_UNAVAILABLE"],
+      "outageSafe": false
+    },
+    {
       "name": "delegate",
       "version": "1.0.0",
       "inputSchemaId": "urn:factory:tools:DelegateInput:1",

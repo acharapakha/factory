@@ -1,0 +1,26 @@
+{
+  "value": {
+    "projectId": "proj-1",
+    "itemId": "item-1",
+    "passes": [
+      {
+        "traversalId": "visit",
+        "stageId": "implement",
+        "startedAt": "2026-01-02T03:04:05.000Z",
+        "endedAt": null,
+        "checkpoints": [
+          {
+            "runId": "run-1",
+            "logicalTurnSeq": 1,
+            "number": 1,
+            "recordedAt": "2026-01-02T03:04:05.000Z",
+            "step": {
+              "now": "Checking the parser",
+              "next": ["Run the tests"]
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

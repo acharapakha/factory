@@ -9,13 +9,23 @@ import {
   type StepState,
 } from "@acharapakha/factory-domain/effects";
 import type { ProjectContext } from "@acharapakha/factory-platform-db";
-import type { CodeHostProbeObservation, CodeHostProbeOutcome } from "@acharapakha/factory-ports/code-host";
+import {
+  type CodeHostProbeObservation,
+  type CodeHostProbeOutcome,
+  unreadForNow,
+} from "@acharapakha/factory-ports/code-host";
 import { ApplicationFailure } from "@temporalio/activity";
 import { pushStands, settleInvocation } from "./authority.ts";
 import { listed } from "./facts.ts";
 import { answered, disposition, move, operation, Refusal, receipt, required, step } from "./records.ts";
 import { recoveryStore } from "./store.ts";
-import type { BrokerDependencies, BrokerOperation, BrokerTransaction, Observation } from "./types.ts";
+import type {
+  BrokerDependencies,
+  BrokerOperation,
+  BrokerTransaction,
+  FactoryResolution,
+  Observation,
+} from "./types.ts";
 
 export type Probes = Pick<BrokerDependencies, "clock" | "repositories" | "host" | "connectorInstanceId">;
 
@@ -307,9 +317,119 @@ export function reconcile(deps: BrokerDependencies, input: StepReconciliation) {
   });
 }
 
-/** Only for ended items. Never send or retry a write. The operator binding verifies the owner. */
-export function recoverShipment(deps: Probes & { context: ProjectContext }, operationId: string) {
-  return recoveryStore(deps.context).transaction(operationId, (tx) => recover(deps, tx));
+/** A released use alone cannot distinguish a refusal from a call that was judged absent. */
+async function checkDelivery(
+  deps: Probes,
+  tx: BrokerTransaction,
+  op: BrokerOperation,
+  decisionRef: string,
+): Promise<FactoryResolution | "pending" | "needs_owner"> {
+  const [push, pull, merge] = op.steps;
+  const { verifiedPrNumber: prNumber, approvalId } = op;
+  if (
+    op.resolution ||
+    op.pushAnswer ||
+    !approvalId ||
+    !prNumber ||
+    op.steps.length !== 3 ||
+    push?.action !== "git_push" ||
+    (pull?.action !== "open_pr" && pull?.action !== "update_pr") ||
+    merge?.action !== "merge" ||
+    !pull.rendered?.digest ||
+    receipt(op, push.facts.stepId).tag !== "verified" ||
+    receipt(op, pull.facts.stepId).tag !== "verified" ||
+    !listed(deps, op.source) ||
+    op.steps.some((s) => s.destination.connectorInstanceId !== deps.connectorInstanceId)
+  )
+    return "needs_owner";
+
+  const { stepId } = merge.facts;
+  const state = receipt(op, stepId);
+  if (
+    state.applied !== "not_applied" ||
+    !(
+      state.tag === "proposed" ||
+      state.tag === "denied" ||
+      (state.tag === "needs_owner" && state.cause === "retry_budget_spent" && state.invocation === "released")
+    ) ||
+    op.observations.some(
+      (o) =>
+        o.stepId === stepId ||
+        (o.stepId === push.facts.stepId && judgedProbe(o.result) === "probe_absent_authoritative"),
+    )
+  )
+    return "needs_owner";
+
+  // Only an allowed final check claims the invocation. A call that never left is taken out of the receipt count, so there
+  // can be more claims than counted calls. Each one must have ended before it could change anything.
+  const attempts = op.attempts.filter((a) => a.request.stepId === stepId);
+  const claims = attempts.filter((a) => a.check?.result === "allowed");
+  if (
+    claims.length < state.attempts ||
+    attempts.some((a) => a.receipt || (a.answer?.receiptState !== "denied" && a.answer?.receiptState !== "proposed")) ||
+    claims.some((a) => a.authorization?.tag !== "allowed")
+  )
+    return "needs_owner";
+
+  const { repo, branch, headRevision, baseBranch } = op.source;
+  const read = await deps.host
+    .liveFacts({ repo, branch, baseBranch, headSha: headRevision, prNumber, effectClass: "merge", skipWorkflows: true })
+    .catch(() => null);
+  // Another sweep helps only against what can be gone by then.
+  if (!read?.ok) return !read || unreadForNow(read, []) ? "pending" : "needs_owner";
+  const { checkedAtMs, ref_state: ref, pr_state: found } = read.value;
+  if (ref.status === "known" && (ref.state !== "present" || ref.sha !== headRevision)) return "needs_owner";
+  if (found.status === "not_applicable") return "needs_owner";
+  const pr = found.status === "known" ? found.pr : null;
+  if (
+    pr &&
+    (pr.prNumber !== prNumber ||
+      pr.merged !== false ||
+      (pr.state !== "open" && pr.state !== "closed") ||
+      pr.headRef !== branch ||
+      pr.headSha !== headRevision ||
+      pr.baseRef !== baseBranch ||
+      pr.representationDigest !== pull.rendered.digest)
+  )
+    return "needs_owner";
+  if (ref.status === "unknown" && !unreadForNow(read, ["ref_state"])) return "needs_owner";
+  if (found.status === "unknown" && !unreadForNow(read, ["pr_state"])) return "needs_owner";
+  if (ref.status !== "known" || !pr) return "pending";
+
+  const grant = await tx.lockApproval(approvalId);
+  const entry = grant?.state.scope.steps.find((s) => s.stepId === stepId && s.operationKey === op.plan.operationKey);
+  if (!grant || !entry) return "needs_owner";
+  const use = grant.rows.find((row) => row.stepScopeDigest === entry.stepScopeDigest);
+  if (claims.length ? use?.state !== "released" : use !== undefined) return "needs_owner";
+
+  const { state: status, merged, headRef, headSha, baseRef, representationDigest } = pr;
+  return {
+    factory: true,
+    decisionRef,
+    evidence: {
+      checkedAtMs,
+      branchSha: ref.sha,
+      prNumber,
+      state: status,
+      merged,
+      headRef,
+      headSha,
+      baseRef,
+      representationDigest,
+    },
+  };
+}
+
+/**
+ * Only for ended items. Never send or retry a write. The operator binding verifies the owner. The project's own store
+ * refuses an item that is still at work, and whoever passes another one has to do the same.
+ */
+export function recoverShipment(
+  deps: Probes & ({ context: ProjectContext } | { endedItems: BrokerDependencies["store"] }),
+  operationId: string,
+) {
+  const store = "endedItems" in deps ? deps.endedItems : recoveryStore(deps.context);
+  return store.transaction(operationId, (tx) => recover(deps, tx));
 }
 
 export async function recover(deps: Probes, tx: BrokerTransaction): Promise<"pending" | "needs_owner" | "settled"> {
@@ -385,12 +505,28 @@ export async function recover(deps: Probes, tx: BrokerTransaction): Promise<"pen
     );
     op.resolution = { owner, decisionRef, evidenceRef: observation.ref };
   }
+  const { unresolved } = partialState(op.plan.steps);
+  let automatic: FactoryResolution | undefined;
+  if (
+    !owner &&
+    op.verifiedPrNumber &&
+    !unresolved.length &&
+    (op.plan.tag === "in_progress" || op.plan.tag === "needs_owner")
+  ) {
+    const checked = await checkDelivery(deps, tx, op, decisionRef);
+    if (typeof checked === "string") return checked;
+    automatic = checked;
+    for (const { stepKey, receipt } of op.plan.steps) {
+      if (receipt.tag === "needs_owner") move(op, stepKey, { type: "owner_abandon", decisionRef });
+    }
+    op.resolution = automatic;
+  }
   if (op.plan.steps.some(({ receipt }) => receipt.tag === "needs_owner")) return "needs_owner";
   // What the owner dealt with by hand stays unknown, and nobody waits for it.
   const handled = new Set(
     op.plan.steps.flatMap(({ stepKey, receipt }) => ("handled" in receipt && receipt.handled ? [stepKey] : [])),
   );
-  if (partialState(op.plan.steps).unresolved.some((stepKey) => !handled.has(stepKey))) return "pending";
+  if (unresolved.some((stepKey) => !handled.has(stepKey))) return "pending";
   // A verified push can leave a partial operation when the item ends before the merge.
   if (op.plan.tag === "in_progress") {
     const stopped = operationTransition(op.plan, { type: "item_cancelled" });
@@ -398,12 +534,12 @@ export async function recover(deps: Probes, tx: BrokerTransaction): Promise<"pen
     op.plan = stopped.value.state;
   }
   if (op.plan.tag === "needs_owner") {
-    if (!owner) return "needs_owner";
+    if (!owner && !automatic) return "needs_owner";
     const end = operationTransition(op.plan, { type: "owner_resolved", decision: "abandon", decisionRef });
     if (!end.ok) throw new Refusal("invalid_transition");
     op.plan = end.value.state;
     const proof = probes.at(-1)?.observation ?? op.observations.at(-1);
-    op.resolution = { owner, decisionRef, ...(proof && { evidenceRef: proof.ref }) };
+    if (owner) op.resolution = { owner, decisionRef, ...(proof && { evidenceRef: proof.ref }) };
   }
   return "settled";
 }

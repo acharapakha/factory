@@ -34,7 +34,7 @@ import { type ProjectId, validateProjectId } from "../../packages/contracts/src/
 import { machineDefaults } from "../../packages/features/projects/src/api/index.ts";
 import { readProfiles, type WorkerProfiles } from "../../packages/features/projects/src/profiles.ts";
 import { mapping, readProjectYaml } from "../../packages/features/projects/src/project-yaml.ts";
-import { criticalPathsOf, passthroughOf } from "../../packages/features/projects/src/switches.ts";
+import { criticalPathsOf, helpersOf, passthroughOf } from "../../packages/features/projects/src/switches.ts";
 import { parseAccountEmails } from "../../packages/features/session/src/activities/host/accounts.ts";
 import { startLimitMs } from "../../packages/features/session/src/activities/host/start-limit.ts";
 import { loadPacks } from "../../packages/platform/packs/src/index.ts";
@@ -152,6 +152,8 @@ export interface Project {
   readonly criticalPaths: readonly string[];
   /** Whether a program with its own login may approve what no rule calls critical. */
   readonly passthrough: boolean;
+  /** Whether the agent that writes a change may split it among helpers. */
+  readonly helpers: boolean;
 }
 /** What a project needs on this machine. */
 export interface Machine {
@@ -468,6 +470,7 @@ function programs(
         ...same,
         ...mode(project),
         FACTORY_CRITICAL_PATHS: JSON.stringify(project.criticalPaths),
+        ...(project.helpers && { FACTORY_HELPERS: "on" }),
         FACTORY_ACCOUNT_FILE: accountFile(at),
         FACTORY_SCANNER: machine.scanner,
       },
@@ -524,7 +527,7 @@ function programs(
 export type Programs = ReturnType<typeof programs>;
 
 function runnerProfiles(
-  { profileId, model, effort, extraProfiles, allowedHosts }: Project,
+  { profileId, model, effort, extraProfiles, helpers, allowedHosts }: Project,
   env: NodeJS.ProcessEnv,
 ): Env {
   return {
@@ -532,6 +535,7 @@ function runnerProfiles(
     FACTORY_CLAUDE_MODEL: model,
     FACTORY_CLAUDE_EFFORT: effort,
     ...(Object.keys(extraProfiles).length > 0 && { FACTORY_PROFILES: JSON.stringify(extraProfiles) }),
+    ...(helpers && { FACTORY_HELPERS: "on" }),
     ...(allowedHosts ? { FACTORY_ALLOWED_HOSTS: allowedHosts.join(",") } : pick(env, ["FACTORY_ALLOWED_HOSTS"])),
   };
 }
@@ -619,6 +623,8 @@ export function readProject(at: Places): Project | string[] {
   if (!criticalPaths) return [`${file} must give criticalPaths as a list, like this: criticalPaths: ["infra/**"]`];
   const passthrough = passthroughOf(input);
   if (passthrough === undefined) return [`${file} must say passthrough: true or passthrough: false.`];
+  const helpers = helpersOf(input);
+  if (helpers === undefined) return [`${file} must say helpers: true or helpers: false.`];
   if (passthrough && code === "true")
     return [
       `${file} says passthrough: true, but with approvalCode: true only you can approve. Change one of the two lines.`,
@@ -650,6 +656,7 @@ export function readProject(at: Places): Project | string[] {
     approvalCode: code === "true",
     criticalPaths,
     passthrough,
+    helpers,
   };
 }
 

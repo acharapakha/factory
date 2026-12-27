@@ -4,6 +4,7 @@ import { approvals } from "./approvals.ts";
 import { assemblies } from "./assemblies.ts";
 import { capacity } from "./capacity.ts";
 import { channel } from "./channel.ts";
+import { checkpoints } from "./checkpoints.ts";
 import { citations } from "./citations.ts";
 import { commandChannels } from "./command-channels.ts";
 import { delegations } from "./delegations.ts";
@@ -79,4 +80,5 @@ export const migrations: readonly Expansion[] = [
   runOutline,
   delegations,
   handledEffects,
+  checkpoints,
 ];

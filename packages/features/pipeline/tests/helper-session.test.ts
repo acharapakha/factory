@@ -193,7 +193,7 @@ for (const exhausted of [false, true]) {
       const parts: DelegationProgress["part"][] = [];
       const given = {
         helpers: () => true,
-        stagePlans: { implement: { ...stage(task("writer")), timeLimitMs: 3600000 } },
+        stagePlans: { implement: { ...stage(task("writer")), timeLimitMs: 3600000 }, review: stage(task("review")) },
       };
       const count = exhausted ? 1 : 3;
       const pipeline: Fakes = {
@@ -207,7 +207,10 @@ for (const exhausted of [false, true]) {
       const run = () =>
         lab.item(given, pipeline, async (item) => {
           assert.equal((await item.result()).item.tag, "closed");
-          const starts = await item.runStarts();
+          // The last run is the review that lets this ticket have helpers.
+          const all = await item.runStarts();
+          const starts = all.slice(0, -1);
+          assert.equal(all.at(-1)?.assignmentId, "review");
           const parentRunId = starts[0]?.runId;
           const expected = [
             undefined,
@@ -223,19 +226,19 @@ for (const exhausted of [false, true]) {
             ["writer", ...Array.from({ length: count }, (_, i) => `helper-${parentRunId}-${i}`), "writer"],
           );
           assert.deepEqual(
-            assemblies.map((a) => a.delegation),
+            assemblies.slice(0, -1).map((a) => a.delegation),
             expected,
           );
           assert.deepEqual(
             assemblies.map((a) => a.fence.runId),
-            starts.map((s) => s.runId),
+            all.map((s) => s.runId),
           );
           assert.ok(starts.every((s) => !s.role && s.provider === exact.provider && s.profileId === exact.profileId));
           assert.deepEqual(
             parts.map((p) => p?.outcome),
             exhausted ? ["failed"] : ["done", "done", "time_up"],
           );
-          if (!exhausted) assert.deepEqual(commits, [undefined, head, undefined, head]);
+          if (!exhausted) assert.deepEqual(commits.slice(0, -1), [undefined, head, undefined, head]);
           const client = lab.env.client.workflow;
           const history = await client.getHandle(`wi/${item.itemId}`).fetchHistory();
           const order = history.events?.flatMap((e) =>
@@ -247,7 +250,7 @@ for (const exhausted of [false, true]) {
           );
           assert.deepEqual(
             order,
-            starts.flatMap(() => ["start", "end"]),
+            all.flatMap(() => ["start", "end"]),
           );
           for (const { runId } of starts) {
             const id = `run/${runId}`;

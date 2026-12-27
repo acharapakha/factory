@@ -63,6 +63,7 @@ const machine: Machine = {
     approvalCode: false,
     criticalPaths: [],
     passthrough: false,
+    helpers: false,
   },
   build: "build-1",
   linearPlugin: "/plugin",
@@ -1626,7 +1627,7 @@ test("the project file gives the runner's settings, and a missing line is named"
   const example = readFileSync(join(repository, "deploy/local/project.example.yaml"), "utf8");
   const write = (text: string) => writeFileSync(join(user, "project.yaml"), text);
   write(example);
-  assert.match(String(readProject(at)), /angle brackets, in line 5, 10, 30, /);
+  assert.match(String(readProject(at)), /angle brackets, in line 5, 10, 36, /);
   write(
     example
       .replace("<uuid>", PROJECT)
@@ -1695,6 +1696,18 @@ test("only the runner gets the normalized project profiles and has time to check
     limit(plan(at, readStack(config), alone, caller, { stackRuns: true, token: "secret", boardToken: "board" })),
     300_000,
   );
+  // Why: setup pins the runner's exact tools, and the worker decides on the plan. All three must read the same line.
+  assert.equal(host.helpers, false);
+  writeFileSync(join(user, "project.yaml"), text.replace("helpers: false", "helpers: true"));
+  const split = readProject(at);
+  assert.ok(!Array.isArray(split), String(split));
+  const helped = plan(at, readStack(config), { ...local, project: split }, caller, {
+    stackRuns: true,
+    token: "secret",
+    boardToken: "board",
+  }).filter(({ env }) => env.FACTORY_HELPERS);
+  assert.deepEqual(helped.map(({ name }) => name).toSorted(), ["runner", "worker"]);
+  assert.equal(parseHostSettings(helped.find(({ name }) => name === "runner")?.env ?? {}).helpers, true);
   const missing = start({ PATH: bin });
   for (const program of ["project setup", "runner"])
     assert.equal(missing.find(({ name }) => name === program)?.env.FACTORY_CODEX_PROGRAM, join(bin, "codex"));

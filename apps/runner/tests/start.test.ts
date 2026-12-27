@@ -316,8 +316,9 @@ exec '${env.FACTORY_CLAUDE_PROGRAM}' "$@"
   const { FACTORY_CLAUDE_MODEL: model, FACTORY_CLAUDE_EFFORT: effort, FACTORY_PROFILE_ID: profileId, ...common } = env;
   const host = { profileId, model, effort, extraProfiles: {}, allowedHosts: [] };
   const hosts = { [PROJECT]: { ...host, model: "bad-model" }, [second]: host };
-  const run = (input: object) =>
+  const run = (input: object, more = {}) =>
     start({
+      ...more,
       ...common,
       FACTORY_CLAUDE_PROGRAM: wrapper,
       FACTORY_PROJECTS: `${PROJECT},${second}`,
@@ -333,6 +334,7 @@ exec '${env.FACTORY_CLAUDE_PROGRAM}' "$@"
     { ...hosts, [second]: { ...host, allowedHosts: ["a.example,b.example"] } },
   ])
     assert.equal(run(invalid), "Runner stopped: Invalid FACTORY_PROJECT_HOSTS\n");
+  assert.equal(run(hosts, { FACTORY_HELPERS: "on" }), "Runner stopped: Invalid FACTORY_PROJECT_HOSTS\n");
 });
 
 test("when every project fails its program check the last line explains how to fix it", async (t) => {

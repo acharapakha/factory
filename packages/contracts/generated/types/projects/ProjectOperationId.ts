@@ -40,6 +40,7 @@ export type ProjectOperationId =
   | "GetTicket"
   | "GetTicketQueue"
   | "GetWorkContext"
+  | "GetWorkPath"
   | "GetWorkProgress"
   | "GetWorkReason"
   | "GetWorkReview"

@@ -81,7 +81,7 @@ async function prove(t: TestContext, scenario: Scenario) {
   const isolated = { ...env, FACTORY_ALLOWED_HOSTS: "" };
   const programs = testPrograms({ ...home, issued, env: isolated }).map((program): Program => {
     const { name, command } = program;
-    if (!["project setup", "worker", "runner"].includes(name)) return program;
+    if (name !== "worker") return program;
     return {
       ...program,
       command: [command[0], "--import", inRepository("scripts/first-ticket-helpers.ts"), ...command.slice(1)],

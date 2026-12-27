@@ -7,6 +7,7 @@ import {
   readRunAdmission,
   readRunEvidence,
   readRunState,
+  recordCheckpoint,
   recordRunEvidence,
   StorageRefusal,
   stageDelegation,
@@ -71,7 +72,10 @@ export function gatewayStore({
           if (turn && turn.logicalTurn.assignmentId === admission.assembly.assignmentId)
             return ok({ ...admission, logicalTurn: turn.logicalTurn });
         }
-        return ok(admission);
+        return ok({
+          ...admission,
+          checkpointTurn: async () => (await readRunState(scope.value, fence.runId))?.turn?.logicalTurn,
+        });
       } catch (error) {
         if (error instanceof StorageRefusal)
           return err(error.code === "attempt_superseded" ? "invalid_token" : "access_denied");
@@ -79,6 +83,11 @@ export function gatewayStore({
       }
     },
     handlers: {
+      checkpoint: (run, step) =>
+        answer(async () => {
+          if (!run.logicalTurn) throw new Refused("invalid_request");
+          return recordCheckpoint(await scopeOf(run), run.logicalTurn, run.fence, step, checkEvidence);
+        }),
       delegate: (run, plan) =>
         answer<StagedDelegation>(async () => {
           const { logicalTurn, fence } = run;

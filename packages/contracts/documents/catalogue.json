@@ -1481,7 +1481,7 @@
       "family": "projects",
       "name": "ProjectOperationId",
       "major": 1,
-      "digest": "sha256:a8ab7a26e8bc8b76fdc78d78fa5a163d0a4d4b526fd4158fd4643128afe18af3"
+      "digest": "sha256:5907bf6642074e7498b53220a90850b23c533c2460a76738399693d3d0217548"
     },
     "urn:factory:projects:ProjectRepository:1": {
       "family": "projects",
@@ -1793,7 +1793,7 @@
       "family": "releases",
       "name": "RuntimeResolution",
       "major": 1,
-      "digest": "sha256:1f2dacd220f94756c144a22f4f8dcddbc09793d7d6e9c8173967d8fa8eee98d7"
+      "digest": "sha256:f097e26c636bc6b288bfd9ef6fa9e0a559d375ed5054fde1b54501edb8245963"
     },
     "urn:factory:releases:SelectionCommit:1": {
       "family": "releases",
@@ -2195,7 +2195,7 @@
       "family": "session",
       "name": "ActivityRow",
       "major": 1,
-      "digest": "sha256:4b646d78bdc151e946943b120cda9eb1f6816cd7f9942dc805287f4c00ecc56a"
+      "digest": "sha256:e7673de084c28c7c0ff48d0f8fa535cf8edb10d8747ec59609699d95e04efe1f"
     },
     "urn:factory:session:AssemblyReceipt:1": {
       "family": "session",
@@ -2273,7 +2273,7 @@
       "family": "session",
       "name": "LaunchContent",
       "major": 1,
-      "digest": "sha256:155c2b1f29e6b4504041f9cfce5961896f8e99af728804e6fc15bc9a65abbff5"
+      "digest": "sha256:3ebabb919ac55f1d90b91239e98968c755db3a7a0d67bb2573ecc86b317875d3"
     },
     "urn:factory:session:MailboxWakeup:1": {
       "family": "session",
@@ -2797,6 +2797,18 @@
       "major": 1,
       "digest": "sha256:8364a814b31f1fac8217a67dd4534e0b9dfe83ddee1f9b2860d907ce7d75234c"
     },
+    "urn:factory:tools:CheckpointInput:1": {
+      "family": "tools",
+      "name": "CheckpointInput",
+      "major": 1,
+      "digest": "sha256:0e4cc7318e31d9428c99ccd79c59ae48af31ed25ff065add3cadd31964d97290"
+    },
+    "urn:factory:tools:CheckpointResult:1": {
+      "family": "tools",
+      "name": "CheckpointResult",
+      "major": 1,
+      "digest": "sha256:fb7a58350c40ddde95f8332110898dc63c071248a0ebfb5a703b11d9d6294ecd"
+    },
     "urn:factory:tools:DelegateInput:1": {
       "family": "tools",
       "name": "DelegateInput",
@@ -3282,6 +3294,12 @@
       "name": "WorkListInput",
       "major": 1,
       "digest": "sha256:816c38904eef36e45a3f07efad1d8fce413b852d43d4207423ef834172995b75"
+    },
+    "urn:factory:work:WorkPath:1": {
+      "family": "work",
+      "name": "WorkPath",
+      "major": 1,
+      "digest": "sha256:3650cb93cd2caea4918d7cfd02e83c83dbde620b0bebd87e9600a78e60272661"
     },
     "urn:factory:work:WorkProgress:1": {
       "family": "work",
@@ -4930,7 +4948,7 @@
       "inputDigest": "sha256:1626f477be9906f57390760575930a7f07d337686faebf0552f3ea10cb62ebe6",
       "output": ["urn:factory:releases:RuntimeResolution:1"],
       "outputDigests": {
-        "urn:factory:releases:RuntimeResolution:1": "sha256:1f2dacd220f94756c144a22f4f8dcddbc09793d7d6e9c8173967d8fa8eee98d7"
+        "urn:factory:releases:RuntimeResolution:1": "sha256:f097e26c636bc6b288bfd9ef6fa9e0a559d375ed5054fde1b54501edb8245963"
       },
       "identity": "workflowEffectSeq",
       "authority": "workflowControl",
@@ -6076,6 +6094,16 @@
       "inputDigest": "sha256:90e7a9b5dc0806d85fe9f5d594c62f5b6f86b87fc69703c22010a5c2ed79d77f",
       "outputSchemaId": "urn:factory:tools:StagedReportReceipt:1",
       "outputDigest": "sha256:0d9f0a8733661e5b60d9033ecc9eb86ca360794653279970ac519e7843a0dfa3",
+      "outageSafe": false
+    },
+    {
+      "name": "checkpoint",
+      "version": "1.0.0",
+      "owner": "session",
+      "inputSchemaId": "urn:factory:tools:CheckpointInput:1",
+      "inputDigest": "sha256:0e4cc7318e31d9428c99ccd79c59ae48af31ed25ff065add3cadd31964d97290",
+      "outputSchemaId": "urn:factory:tools:CheckpointResult:1",
+      "outputDigest": "sha256:fb7a58350c40ddde95f8332110898dc63c071248a0ebfb5a703b11d9d6294ecd",
       "outageSafe": false
     },
     {
@@ -7291,6 +7319,30 @@
       "status": 200,
       "outputSchemaId": "urn:factory:evidence:WorkContext:1",
       "outputDigest": "sha256:4d7810f3264f402105314d14938f28108312e2117c1e79f38f49fe21b4d8e62b"
+    },
+    {
+      "operationId": "GetWorkPath",
+      "draft": true,
+      "description": "Check that GetProjectCapabilities lists GetWorkPath before requesting it.",
+      "method": "GET",
+      "path": "/v1/projects/{projectId}/work/{id}/path",
+      "noStore": true,
+      "actors": ["owner"],
+      "scope": "project",
+      "idempotency": "R",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "POLICY_STORE_UNAVAILABLE",
+        "project_required",
+        "login_unavailable"
+      ],
+      "status": 200,
+      "outputSchemaId": "urn:factory:work:WorkPath:1",
+      "outputDigest": "sha256:3650cb93cd2caea4918d7cfd02e83c83dbde620b0bebd87e9600a78e60272661"
     },
     {
       "operationId": "GetWorkProgress",

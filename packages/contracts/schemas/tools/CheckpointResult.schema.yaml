@@ -1,0 +1,10 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:tools:CheckpointResult:1
+title: CheckpointResult
+$comment: "lifecycle: draft."
+description: Enough means this run already has forty checkpoints. Continue the work without further calls.
+type: object
+additionalProperties: false
+required: [disposition]
+properties:
+  disposition: { type: string, enum: [recorded, enough] }

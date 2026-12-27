@@ -80,7 +80,7 @@ test("a resolved input cannot give the caller authority", () => {
 test("the gate reports each missing schema and only ready operations are published", () => {
   const r = spawnSync(process.execPath, [CLI, "check", "--only", "http"], { encoding: "utf8" });
   assert.equal(r.status, 0, r.stdout + r.stderr);
-  assert.equal(rows.length, 94);
+  assert.equal(rows.length, 95);
   const pending = rows.filter((row) => row.includes("pending: true"));
   assert.equal(pending.length, 11);
   for (const row of pending) {
@@ -111,6 +111,7 @@ test("the gate reports each missing schema and only ready operations are publish
           "work/{id}/conversation",
           "work/{id}/drafts/{draftId}/discard",
           "work",
+          "work/{id}/path",
           "work/{id}/progress",
           "work/{id}/reason",
           "work/{id}/review",
@@ -511,8 +512,9 @@ test("resource commands bind duplicated IDs and applied receipts to the declared
   assert.match(doc, /"x-factory-result": \{\s*"\$ref": "#\/components\/schemas\/ResourceStatus_v1"/);
 });
 
-test("attach, watch and timing advertise owner access, scope isolation and no-store", () => {
-  for (const path of ["runs/{id}/attach", "runs/{id}/activity", "work/{id}/timing"] as const) {
+test("attach, watch, path and timing advertise owner access, scope isolation and no-store", () => {
+  assert.equal(publicApi.paths["/v1/projects/{projectId}/work/{id}/path"].get["x-factory-lifecycle"], "draft");
+  for (const path of ["runs/{id}/attach", "runs/{id}/activity", "work/{id}/path", "work/{id}/timing"] as const) {
     const route = publicApi.paths[`${project}/${path}`].get;
     if (path !== "runs/{id}/attach")
       assert.ok("description" in route && route.description.includes("GetProjectCapabilities"));

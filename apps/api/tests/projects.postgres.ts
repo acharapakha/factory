@@ -45,6 +45,7 @@ import {
   machineDefaults,
   parseProjectFileWithLaunch,
   SERVED_TOOLS,
+  servedTools,
   serviceIdentities,
 } from "@acharapakha/factory-features/projects/api";
 import { promotionActivities } from "@acharapakha/factory-features/promotion/activities";
@@ -1073,6 +1074,21 @@ test("a project takes a changed file once its tickets have ended, but keeps its 
   const values = (await readProjectSetup(scope.value))?.snapshot?.values;
   assert.equal(values?.["project.parallelism.max_sessions"], 2);
 
+  // Why: the owner chose that their line is enough for helpers. A project with tickets behind it must take it, too,
+  // and its stored settings stay as they are.
+  const settings = async () => (await readProjectSetup(scope.value))?.snapshot?.snapshotHash;
+  const delegates = async () =>
+    (await readRuntimeRelease(scope.value))?.manifest.tools.some(({ family }) => family === "delegate");
+  const hash = await settings();
+  assert.equal(await delegates(), false);
+  const plain = readFileSync(file, "utf8");
+  writeFileSync(file, `${plain}\nhelpers: true\n`);
+  await run();
+  assert.deepEqual([await delegates(), await settings()], [true, hash]);
+  writeFileSync(file, plain);
+  await run();
+  assert.deepEqual([await delegates(), await settings()], [false, hash]);
+
   // Stricter is always possible. Taking it out again loosens a protection, although the file names no setting then.
   write("ci.tainted_mode: deny");
   await run();
@@ -1777,16 +1793,7 @@ async function runnable(t: TestContext, type: "ticket_with_review" | "ticket_wit
   if (type === "ticket_without_validation") assert.ok(values["policy.hard_deny"].includes("skill:owner-denied"));
 
   await t.test(`delegation on ${type}`, async () => {
-    // Stand in for the pending project setting and the item's assignment decision.
-    const enabled: AssemblyHost = {
-      ...host,
-      servedTools: [...SERVED_TOOLS, "delegate"],
-      async snapshot(identity, input) {
-        const saved = await snapshot(identity, input);
-        const delegation = { enabled: true, maxDepth: 1, maxHelpers: 4, maxRounds: 2, helperTimeMs: 1800000 };
-        return { ...saved, values: { ...saved.values, "project.delegation": delegation } };
-      },
-    };
+    const enabled: AssemblyHost = { ...host, servedTools: servedTools(true), helpers: true };
     const { runId, attemptId } = aFence({ runId: "writer", attemptId: "writing" });
     const fence = await fenceAttempt(
       context,
@@ -3031,6 +3038,7 @@ test("find changes the repository and team while keeping review, profiles and ef
 allowedHosts: [docs.example.org]
 approvalCode: false
 criticalPaths: ["**/keys/**", "local/**"]
+helpers: true
 `,
     );
   };
@@ -3073,9 +3081,11 @@ criticalPaths: ["**/keys/**", "local/**"]
   assert.equal(next.settings["project.parallelism.max_sessions"], 1);
   assert.ok(next.settings["policy.hard_deny"]?.includes("effect:git_push"));
   assert.deepEqual(next.settings[protectedPaths], ["**/secrets/**"]);
+  // A chat can ask for this draft, and only the owner's own line may switch helpers on.
   assert.deepEqual(launch, {
     approvalCode: false,
     passthrough: false,
+    helpers: false,
     criticalPaths: ["**/keys/**"],
     allowedHosts: [],
   });

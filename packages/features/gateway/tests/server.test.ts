@@ -54,6 +54,45 @@ test("the MCP client lists and calls every tool with validated, scanned results"
   assert.equal(scans.length, 8);
 });
 
+// An agent can report progress, never pass authority or credentials along with it.
+test("checkpoint scans each short step and returns no agent text", async (t) => {
+  const current = run(["checkpoint"]);
+  const logicalTurn = { projectId: current.assembly.projectId, assignmentId: "writer", logicalTurnSeq: 1 };
+  assert.ok(validateLogicalTurn(logicalTurn));
+  const checkpointTurn = t.mock.fn(async () => logicalTurn);
+  const checkpoint = t.mock.fn(async ({ logicalTurn: turn }: typeof current) => {
+    assert.deepEqual(turn, logicalTurn);
+    return ok({ disposition: "recorded" } as const);
+  });
+  const client = await connect(t, {
+    ...options({ ...current, checkpointTurn }),
+    catalogue: toolCatalogue,
+    handlers: { checkpoint },
+  });
+  await client.listTools();
+  assert.equal(checkpointTurn.mock.callCount(), 0);
+  const call = (args: Record<string, unknown>) => client.callTool({ name: "checkpoint", arguments: args });
+  const now = "x".repeat(120);
+  const next = Array<string>(6).fill(now);
+  assert.deepEqual((await call({ now, next })).structuredContent, { disposition: "recorded" });
+  for (const [args, code] of [
+    [{ now: now + "x" }, "invalid_request"],
+    [{ now, next: [now + "x"] }, "invalid_request"],
+    [{ now, next: [...next, now] }, "invalid_request"],
+    [{ now, runId: "other" }, "invalid_request"],
+    [{ now: token }, "quarantined"],
+    [{ now, next: [held] }, "quarantined"],
+  ] as const) {
+    const reply = await call(args);
+    assert.ok(validateProblem(reply.structuredContent));
+    assert.equal(reply.structuredContent.code, code);
+    if (code === "quarantined") assert.match(reply.structuredContent.title, /Try again/);
+  }
+  assert.equal(checkpoint.mock.callCount(), 1);
+  // Only the three well-formed calls reached the turn check, including both refused during the scan.
+  assert.equal(checkpointTurn.mock.callCount(), 3);
+});
+
 // Disclosure and dispatch both need the pin. A plan must be checked before even an identical retry reaches storage.
 test("delegate scans closed plans, returns a staged receipt and respects a live denial", async (t) => {
   const hardDeny: string[] = [];

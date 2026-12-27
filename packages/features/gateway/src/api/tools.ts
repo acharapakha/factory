@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
 import {
+  type CheckpointInput,
+  type CheckpointResult,
   type DelegateInput,
   type DeliveryPage,
   type Digest,
@@ -16,6 +18,7 @@ import {
   type SessionAssembly,
   type StagedDelegation,
   type ToolCatalogueEntry,
+  validateCheckpointInput,
   validateContract,
   validateDelegateInput,
   validateEvidenceReadInput,
@@ -40,6 +43,8 @@ export interface Admission {
   readonly fence: Fence;
   /** Captured before input scanning so a slow request cannot stage in a later turn. */
   readonly logicalTurn?: LogicalTurn;
+  /** Read only on a checkpoint call, before scanning. */
+  checkpointTurn?(): Promise<LogicalTurn | undefined>;
   readonly hardDeny: readonly string[];
 }
 
@@ -69,6 +74,7 @@ export interface GatewayOptions {
   /** Values that no call and no answer may contain, beside the call's own token. */
   readonly protectedValues: Parameters<typeof scanExact>[1];
   readonly handlers: {
+    readonly checkpoint?: Handler<CheckpointInput, CheckpointResult>;
     readonly delegate?: Handler<DelegateInput, StagedDelegation>;
     readonly get_work_context?: Handler<GetWorkContextInput, WorkContext>;
     readonly record_evidence?: Handler<RecordEvidenceInput, EvidenceAcceptance>;
@@ -198,11 +204,21 @@ async function call(
   const { projectId } = run.assembly;
   const { handlers } = options;
   if (!validateContract(entry.inputSchemaId, input, { projectId }).ok) return failure("invalid_request");
+  if (entry.name === "checkpoint" && !run.logicalTurn) {
+    if (!run.checkpointTurn) return failure("invalid_request");
+    const turn = await within(options.timeouts.admission, run.checkpointTurn).catch(() => null);
+    if (turn === expired || turn === null) return failure("POLICY_STORE_UNAVAILABLE");
+    if (!turn) return failure("invalid_request");
+    run = { ...run, logicalTurn: turn };
+  }
   const checked = await scanJson(input, options, { token, signal });
   if (checked !== "clean") return failure(checked);
 
   async function dispatch(signal: AbortSignal) {
     switch (entry.name) {
+      case "checkpoint":
+        if (handlers.checkpoint && validateCheckpointInput(input)) return handlers.checkpoint(run, input, signal);
+        break;
       case "delegate":
         if (handlers.delegate && validateDelegateInput(input)) return handlers.delegate(run, input, signal);
         break;

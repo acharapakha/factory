@@ -98,6 +98,8 @@ export class SetupStepFailed extends Error {
 
 export interface SetupInput {
   readonly project: Parsed;
+  /** Whether the file switches helpers on. Like the other launch switches it isn't stored, but it decides the tools. */
+  readonly helpers: boolean;
   readonly owner: ActorRef;
   /** Names the instance in the identity of each of its services. */
   readonly instanceId: string;
@@ -416,7 +418,12 @@ async function planRelease(input: SetupInput, host: SetupHost, ctx: ProjectConte
     // A profile missing at ticket start stays out of the comparison even if it now works.
     if (pinned || !facts.pins[id]) delete storedProfiles[id];
   }
-  const manifest = runtimeManifest({ profileId, storedProfiles }, facts, input.catalogue, needed?.manifest);
+  const manifest = runtimeManifest(
+    { profileId, storedProfiles, helpers: input.helpers },
+    facts,
+    input.catalogue,
+    needed?.manifest,
+  );
   if ((await readRuntimeRelease(ctx, manifest.manifestId))?.revoked) throw new Error("runtime_revoked");
   const current = active?.releaseId === manifest.manifestId;
   const kept =

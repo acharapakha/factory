@@ -26,7 +26,7 @@ import type { HostSettings } from "./runner.ts";
 import { openTestRunner, recoverReproductions } from "./test-runner.ts";
 import type { runnerTracing } from "./tracing.ts";
 
-const SERVED_TOOLS = ["evidence_read", "get_work_context", "pipeline_read", "record_evidence"];
+const SERVED_TOOLS = ["checkpoint", "evidence_read", "get_work_context", "pipeline_read", "record_evidence"];
 
 export class ProgramCheckFailed extends Error {}
 
@@ -227,7 +227,9 @@ export async function openSessionHost(
     accountKind: "cli_login",
     accountEmails: accounts.value,
     gatewayUrl: settings.toolsUrl,
-    factoryTools: toolCatalogue.flatMap(({ name }) => (SERVED_TOOLS.includes(name) ? [name] : [])),
+    factoryTools: toolCatalogue.flatMap(({ name }) =>
+      SERVED_TOOLS.includes(name) || (settings.helpers && name === "delegate") ? [name] : [],
+    ),
     createRuntime(options) {
       if (options.provider === "claude") return claudeRuntime({ ...options, program: claude.program });
       if (options.provider === "codex" && settings.codexProgram)

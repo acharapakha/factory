@@ -27,7 +27,7 @@ export interface LaunchContent {
     };
   };
   /**
-   * Read only the intake revision, with no network or factory tools. The host supplies the identity.
+   * Read only the intake revision, with no network and at most the checkpoint tool. The host supplies the identity.
    */
   research?: {
     kind: "brief" | "report" | "triage" | "test";

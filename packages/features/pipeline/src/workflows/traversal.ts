@@ -58,12 +58,18 @@ export async function traverse(run: ItemRun, def: ValidWorkType): Promise<NextSt
   let exit: GateExit | null = null;
   let trigger: ResolutionScope["trigger"] = { variant: "stage_entered" };
   const limit: Limit = {};
+  const reviewed = def.definition.edges.some(
+    ({ from, onOutcome, to }) =>
+      from === stageId && onOutcome === "passed" && to.variant === "stage" && to.stageId === "review",
+  );
   run.givenUp = null;
   while (exit === null) {
     try {
       // After a revocation: its runs have to be gone, and what they left unfinished starts again.
       await run.joinRuns();
-      const { runtime, tag, helpersEnabled } = await selectRuntime(run, scope, trigger);
+      const { runtime, tag, helpersOn } = await selectRuntime(run, scope, trigger);
+      // Without a review no writer gets the tool, so its stage must not get the time limit either.
+      const helpersEnabled = helpersOn && reviewed;
       if (tag === "planning") {
         await run.stage({ type: "plan_accepted", taskIds: plan.tasks.map(({ taskId }) => taskId) });
       }
@@ -201,7 +207,7 @@ async function selectRuntime(
   run: ItemRun,
   scope: Scope & { readonly itemId: StageRuntime["itemId"]; readonly traversalId: Id },
   cause: ResolutionScope["trigger"],
-): Promise<{ readonly runtime: StageRuntime; readonly tag: StageState["tag"]; readonly helpersEnabled: boolean }> {
+): Promise<{ readonly runtime: StageRuntime; readonly tag: StageState["tag"]; readonly helpersOn: boolean }> {
   const { state } = run;
   const { itemManifestRef } = state;
   if (itemManifestRef === null) throw ApplicationFailure.nonRetryable("the item has no manifest", "invalid_request");
@@ -263,11 +269,7 @@ async function selectRuntime(
       settingsSnapshotRef: settings.snapshotRef.id,
       compatibilityEvidenceRef,
     };
-    const values = settings.values;
-    const delegation = "project.delegation" in values ? values["project.delegation"] : undefined;
-    const helpersEnabled =
-      !!delegation && typeof delegation === "object" && "enabled" in delegation && delegation.enabled === true;
-    return { runtime, tag, helpersEnabled };
+    return { runtime, tag, helpersOn: selected.helpers === true };
   }
 }
 
