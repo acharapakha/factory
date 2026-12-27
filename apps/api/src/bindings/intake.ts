@@ -205,7 +205,9 @@ export function intakeBindings({
                 ticket.value,
                 tryNumber,
               );
-              return project.choices ? checkStart(start, release.manifest, passed?.get(context.projectId)) : start;
+              return project.choices || passed
+                ? checkStart(start, release.manifest, passed?.get(context.projectId))
+                : start;
             },
             (reason) => refusal(reason, reason === "ticket_changed" ? "stale_revision" : "invalid_request"),
             () => ready(context.projectId),
