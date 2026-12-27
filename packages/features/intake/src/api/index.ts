@@ -72,6 +72,13 @@ export async function readTicket(
   if (!validateProjectId(projectId)) return err("invalid_project");
   if (!validateId(connectorInstanceId)) return err("invalid_source");
   if (!allowedTeamIds.length || !allowedTeamIds.every(validateId)) return err("outside_project");
+  if (
+    selected &&
+    (selected.projectId !== projectId ||
+      selected.connectorInstanceId !== connectorInstanceId ||
+      selected.identifier !== identifier)
+  )
+    return err("ticket_changed");
   const result = await reader.getIssue({ kind: "identifier", identifier });
   if (!result.ok) return err(result.error.kind);
   const issue = result.value;
@@ -80,10 +87,7 @@ export async function readTicket(
   if (!allowedTeamIds.includes(teamId) || state.teamId !== teamId) return err("outside_project");
   if (selected) {
     if (
-      selected.projectId !== projectId ||
-      selected.connectorInstanceId !== connectorInstanceId ||
       selected.id !== id ||
-      selected.identifier !== identifier ||
       selected.teamId !== teamId ||
       selected.sourceRevision !== issue.sourceRevision ||
       state.category !== "unstarted" ||

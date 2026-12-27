@@ -2,6 +2,7 @@ import {
   type CommandReceipt,
   type ProblemCode,
   type ProjectId,
+  type QuotaQuery,
   type RuntimeManifest,
   type TicketText,
   validateDigest,
@@ -22,6 +23,7 @@ import {
   declineCommand,
   isProjectActive,
   type ProjectContext,
+  readCapacityPools,
   readOpenIntake,
   readRuntimeRelease,
   readTrackerVersion,
@@ -34,7 +36,7 @@ import {
 import { commandRequest, openForOwnerOrChat, type Repositories, readCommand, storeCommand } from "./commands.ts";
 import { type Binding, OperationProblem } from "./http.ts";
 import type { ProjectReady } from "./readiness.ts";
-import { trackerAccount, trackerDeadlines } from "./tracker-quota.ts";
+import { trackerDeadlines } from "./tracker-quota.ts";
 
 export interface IntakeSource {
   /** Reads this project's tracker, and no other. */
@@ -149,6 +151,21 @@ function prepare(
   };
 }
 
+/** The session can choose later in the chain. Admission can lock only one account. */
+async function leadAccount(context: ProjectContext, { choices, profileId, provider }: IntakeSource["project"]) {
+  const chain = choices ? choices.bindings.lead?.chain : [profileId];
+  let account: QuotaQuery | undefined;
+  for (const id of chain ?? []) {
+    const [pool, other] = await readCapacityPools(context, id);
+    const expected = choices ? choices.profiles[id]?.provider : provider;
+    if (!pool || other || pool.provider !== expected) return undefined;
+    if (account && (account.provider !== pool.provider || account.providerAccountRef !== pool.providerAccountRef))
+      return undefined;
+    account = { provider: pool.provider, providerAccountRef: pool.providerAccountRef };
+  }
+  return account;
+}
+
 /** Internal only. The gateway supplies the same setup used for selection and the current runner checks. */
 export async function admitAuto(
   context: ProjectContext,
@@ -160,10 +177,13 @@ export async function admitAuto(
   const refused = (reason: string) => ({ variant: "refused", reason }) as const;
   if (!setupDigest || context.projectId !== project.projectId || !ready(context.projectId))
     return refused("project_not_ready");
+  if (!(await isProjectActive(context))) return refused("project_suspended");
   const chosen = chooseWorkType(project.workType, workTypes);
   if (!chosen.ok) return refused(chosen.error);
   const release = await matchingRelease(context, shippedPacks);
   if (!release) return refused(WORK_TYPE_RELEASE_MISMATCH);
+  const account = await leadAccount(context, project);
+  if (!account) return refused("provider_unavailable");
   const ticket = await readTicket(reader, project, selected.identifier, project.workType, selected);
   if (!ticket.ok) return refused(ticket.error);
   const prepared = prepare(context, project, chosen.value, ticket.value, release, passed);
@@ -172,7 +192,7 @@ export async function admitAuto(
     build: prepared.build,
     ready: () => ready(context.projectId),
     blockerIds: selected.blockerIds,
-    account: trackerAccount,
+    account,
     deadlines: trackerDeadlines,
   });
 }

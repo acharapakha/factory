@@ -8,7 +8,7 @@ import {
   recordQuotaActivity,
 } from "@acharapakha/factory-platform-db";
 
-export const trackerAccount = { provider: "claude", providerAccountRef: "host-login" };
+const trackerAccount = { provider: "claude", providerAccountRef: "host-login" };
 const instant = (ms: number) => new Date(ms).toISOString();
 
 function milliseconds(instant: string) {
@@ -17,7 +17,7 @@ function milliseconds(instant: string) {
   return ms;
 }
 
-/** The same account can reach its limit between reading the ticket and deciding the start. */
+/** Used for tracker reads and for the lead's account under the start lock. */
 export function trackerDeadlines(stored: QuotaAccount | undefined) {
   let limit = stored?.limit?.retryAt ? milliseconds(stored.limit.retryAt) : 0;
   for (const { observedAt, window } of stored?.readings ?? []) {

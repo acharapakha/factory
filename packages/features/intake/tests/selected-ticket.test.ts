@@ -1,8 +1,29 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { validateProjectId } from "@acharapakha/factory-contracts";
 import type { WorkSourceIssue } from "@acharapakha/factory-ports/work-source";
 import { readTicket, selectReadyTicket } from "../src/api/index.ts";
 import { ticketProject as project, ticketEntry as workType } from "./project.ts";
+
+test("a selection for another project, connector or ticket never reaches the tracker", async () => {
+  const projectId = "other";
+  assert.ok(validateProjectId(projectId));
+  const ticket = {
+    projectId: project.projectId,
+    connectorInstanceId: project.connectorInstanceId,
+    identifier: "EX-2",
+    id: "next",
+    teamId: "team",
+    sourceRevision: "rev",
+    blockerIds: [],
+  };
+  const reader = { getIssue: async () => assert.fail("unexpected tracker read") };
+  for (const patch of [{ projectId }, { connectorInstanceId: "other" }, { identifier: "EX-3" }])
+    assert.deepEqual(await readTicket(reader, project, ticket.identifier, project.workType, { ...ticket, ...patch }), {
+      ok: false,
+      error: "ticket_changed",
+    });
+});
 
 test("the full automatic read must still match the selected ticket and its completed blockers", async () => {
   const edge = { id: "edge", direction: "inverse", type: "blocks", issueId: "before", relatedIssueId: "next" } as const;

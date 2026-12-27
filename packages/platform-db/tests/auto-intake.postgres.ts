@@ -6,10 +6,12 @@ import { aRelease } from "@acharapakha/factory-testkit";
 import { operatorClient } from "@acharapakha/factory-testkit/postgres";
 import {
   changeAdmission,
+  type QuotaAccount,
   readAdmission,
   readItemIntake,
   recordAdmission,
   recordRuntimeRelease,
+  StorageRefusal,
   submitIntake,
 } from "../src/index.ts";
 import { openDirectory } from "../src/provision.ts";
@@ -77,15 +79,15 @@ async function setup(t: TestContext) {
     },
   });
   const build = (id: string) => (n: number) => ({ ok: true, value: { itemId: `item-${id}-${n}` } }) as const;
-  const auto = (id = "one", blockerIds: string[] = [], setup = setupDigest) =>
-    submitIntake(context, {
-      source: { ...source(id), setupDigest: setup },
-      build: build(id),
-      ready: () => true,
-      blockerIds,
-      account,
-      deadlines: ({ limit }) => ({ limit: limit?.retryAt ? Date.parse(limit.retryAt) : 0, outage: 0 }),
-    });
+  const automatic = (id = "one", blockerIds: string[] = [], setup = setupDigest) => ({
+    source: { ...source(id), setupDigest: setup },
+    build: build(id),
+    ready: () => true,
+    blockerIds,
+    account,
+    deadlines: ({ limit }: QuotaAccount) => ({ limit: limit?.retryAt ? Date.parse(limit.retryAt) : 0, outage: 0 }),
+  });
+  const auto = (...args: Parameters<typeof automatic>) => submitIntake(context, automatic(...args));
   const manual = () =>
     submitIntake(
       owner.context,
@@ -127,8 +129,17 @@ async function setup(t: TestContext) {
       await gate.query("commit");
     }
   }
-  return { ...project, owner, auto, manual, enable, drain, race, gate, waiting };
+  return { ...project, owner, automatic, auto, manual, enable, drain, race, gate, waiting };
 }
+
+test("only a service outside a client connection can start automatically", async (t) => {
+  const { enable, db, projectId, owner, openAsClient, automatic } = await setup(t);
+  await enable();
+  const human = await db.resolveScope(owner.actor, projectId);
+  assert.ok(human.ok);
+  for (const context of [owner.context, human.value, await openAsClient()])
+    await assert.rejects(submitIntake(context, automatic()), StorageRefusal);
+});
 
 test("automatic starts are off by default and a stale setup leaves the ticket free", async (t) => {
   const { context, auto, enable, projectId, asOwner } = await setup(t);
@@ -226,9 +237,10 @@ test("the first account limit during selection wins even when there was no accou
   assert.deepEqual(await result, refused("quota_limited"));
 });
 
-test("delivery frees the agent but still occupies a place", async (t) => {
-  const { auto, enable, manual, asOwner, projectId } = await setup(t);
-  await enable(1);
+async function inDelivery(t: TestContext, maxOpen: number) {
+  const project = await setup(t);
+  const { enable, manual, asOwner, projectId } = project;
+  await enable(maxOpen);
   await manual();
   await asOwner(
     `insert into public.items_projection values
@@ -240,6 +252,30 @@ test("delivery frees the agent but still occupies a place", async (t) => {
     ($1,'item-one-1','stage','delivery',1,false,true,now(),'claim',now(),null)`,
     [projectId],
   );
+  return project;
+}
+
+test("an automatic start waits for a return from delivery to the agent", async (t) => {
+  const { auto, gate, waiting, projectId } = await inDelivery(t, 2);
+  await gate.query("begin");
+  await gate.query("select from public.label_heads where project_id=$1 for update", [projectId]);
+  await gate.query("update public.stage_turns set active=false,released_at=now() where project_id=$1", [projectId]);
+  await gate.query(
+    `insert into public.stage_turns values
+    ($1,'item-one-1','return','agent',2,true,true,now(),null,null,null)`,
+    [projectId],
+  );
+  const result = auto("two");
+  try {
+    await waiting(1);
+  } finally {
+    await gate.query("commit");
+  }
+  assert.deepEqual(await result, refused("agent_busy"));
+});
+
+test("delivery frees the agent but still occupies a place", async (t) => {
+  const { auto, asOwner } = await inDelivery(t, 1);
   assert.deepEqual(await auto("two"), refused("open_item:item-one-1"));
   await asOwner("update public.admission_policy set max_open=2,revision=revision+1");
   assert.equal((await auto("two")).variant, "applied");
