@@ -309,18 +309,22 @@ export function instanceProjects({
       throw new OperationProblem("invalid_request");
     await check?.();
     const request = commandRequest("ChangeProject", projectId, command, { ...payload }, "api");
-    const prior = await storeCommand(replayCommand(context, request).then((value) => value ?? null));
+    const receipt = () => storeCommand(replayCommand(context, request).then((value) => value ?? null));
+    const prior = await receipt();
     await checkLogin?.();
     if (prior) return prior;
     if (!folder) throw unavailable();
 
     const keep = async () => {
+      // Another command with this ID can have been answered while this one stood in line.
+      const answered = await receipt();
       await checkLogin?.();
+      if (answered) return answered;
       const accept = () => storeCommand(disposeCommand(context, request, async () => undefined));
       const decline = (code: "invalid_request" | "stale_revision") =>
         storeCommand(declineCommand(context, request, { code, recovery: { variant: "none" } }));
       const identity = { instanceId, principalScopeId, requestId: commandId };
-      const wanted = { ...identity, change: { projectId, ...payload } };
+      const wanted = { ...identity, change: { projectId, expectedRevision, ...payload } };
       const known = entryAt(folder, requestKey(identity))?.request;
       if (known) {
         // The last attempt ended before its receipt was stored.
@@ -420,7 +424,9 @@ export function instanceProjects({
       const last = changes.get(id);
       // Setup closes the project for a while, also to the one who asked for the change.
       if (!visible.includes(id) && !(now && now.request.principalScopeId === caller.principalScopeId)) return [];
-      const request = last && shown(last) ? changeRow(caller, last, visible) : added;
+      // What is left of the addition doesn't say how the project is meanwhile.
+      const { problem: _problem, since: _since, ...asker } = added ?? {};
+      const request = last && shown(last) ? changeRow(caller, last, visible) : now ? asker : added;
       const runs = entry ? stateOf(entry, current) : current.ready.includes(id) ? "ready" : "down";
       const state = now ? (now.state?.state ?? "checking") : runs;
       return [{ ...request, name: current.names[id] ?? `project-${id}`, projectId: id, state }];
@@ -432,9 +438,10 @@ export function instanceProjects({
       }
     if (db)
       for (const project of projects) {
-        if (!project.projectId || !current.served.includes(project.projectId) || changing(project.projectId)) continue;
+        if (!project.projectId || !current.served.includes(project.projectId)) continue;
         const context = await open(db, caller, project.projectId);
         const status = context && (await readProjectStatus(context));
+        if (!status && changing(project.projectId)) continue;
         if (!status) throw unavailable();
         project.revision = status.revision;
         if (status.suspended) {

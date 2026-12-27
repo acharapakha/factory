@@ -492,6 +492,20 @@ test("the list follows a change, also while its setup closes the project", async
   }
 });
 
+// Why: one row that breaks the contract hides every project from the chat.
+test("a chat's own addition stays readable while the owner changes the project", async (t) => {
+  const { as, ask, progress, publish, folder } = await setup(t);
+  const { requestId } = await ask("chat");
+  const taken = { step: "checking", code: "name_in_use", subject: "docs" };
+  progress("docs", { projectId: second, state: "down", problem: taken });
+  publish({ open: true }, { served: [first, second], ready: [first] });
+  const listed = async () => row(await as("chat").listInstanceProjects(), "docs");
+  assert.deepEqual((await listed())[0]?.problem, taken);
+  changes(folder)({ state: "setting_up" });
+  const added = { name: "docs", projectId: second, requestId, ...docs };
+  assert.deepEqual(await listed(), [{ ...added, state: "setting_up" }]);
+});
+
 test("a finished change leaves its ID on the project, and a refused one is a row of its own", async (t) => {
   const { as, publish, folder } = await setup(t);
   const change = changes(folder);

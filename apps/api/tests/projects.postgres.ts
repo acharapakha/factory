@@ -1269,8 +1269,10 @@ test("a change is taken in once, whatever was stored before the answer was lost"
   const { FACTORY_BOOT_ID: bootId } = env;
   const readiness = { bootId, served: [projectId], ready: [projectId], additions: { open: true } };
   writeFileSync(env.FACTORY_READINESS_FILE, JSON.stringify(readiness), { mode: 0o600 });
-  /** Sends the commands one after the other. Each gives its receipt, or the code of the refusal. */
-  const send = (...commands: [commandId: string, revision: string, payload: object][]) => {
+  type Command = [commandId: string, revision: string, payload: object];
+  /** Sends the commands one after the other, or all at once. Each gives its receipt, or the code of the refusal. */
+  const send = (...commands: Command[]) => sendAll(false, commands);
+  const sendAll = (together: boolean, commands: Command[]) => {
     const code = `
       import { openItems } from "./src/bindings/items.ts";
       import { ownerLogin } from "./src/bindings/project-operator.ts";
@@ -1281,16 +1283,20 @@ test("a change is taken in once, whatever was stored before the answer was lost"
       const items = await openItems(env, () => { throw new Error("no tracker"); }, { approvalCode: true }, projectReadiness(env));
       const call = (name, body) => new Map(items.bindings).get(name)(owner, body, { projectId });
       try {
+        const { together, commands } = JSON.parse(process.argv[1]);
         const answers = [];
-        for (const [commandId, expectedRevision, payload] of JSON.parse(process.argv[1]))
-          answers.push(await call("ChangeProject", { commandId, expectedRevision, payload,
-            schemaId: "urn:factory:projects:ChangeProjectCommand:1" }).catch((error) => error.code ?? String(error)));
-        console.log(JSON.stringify({ answers, rows: (await call("ListInstanceProjects")).projects }));
+        for (const [commandId, expectedRevision, payload] of commands) {
+          const sent = call("ChangeProject", { commandId, expectedRevision, payload,
+            schemaId: "urn:factory:projects:ChangeProjectCommand:1" }).catch((error) => error.code ?? String(error));
+          answers.push(together ? sent : await sent);
+        }
+        console.log(JSON.stringify({ answers: await Promise.all(answers), rows: (await call("ListInstanceProjects")).projects }));
       } finally {
         await items.close();
       }
     `;
-    const output = execFileSync(process.execPath, ["--input-type=module", "--eval", code, JSON.stringify(commands)], {
+    const input = JSON.stringify({ together, commands });
+    const output = execFileSync(process.execPath, ["--input-type=module", "--eval", code, input], {
       cwd: new URL("../", import.meta.url),
       env,
       timeout: 30_000,
@@ -1304,6 +1310,17 @@ test("a change is taken in once, whatever was stored before the answer was lost"
   const { rows: before } = send();
   const revision: string = before[0].revision;
   const stale = { disposition: "declined", decline: { code: "stale_revision" } };
+
+  // Whichever of the two is answered first, a refused one may leave nothing for the launcher.
+  const both = crypto.randomUUID();
+  const { answers: raced } = sendAll(true, [
+    [both, "0", change],
+    [both, revision, change],
+  ]);
+  const kept = requests();
+  assert.equal(raced.filter((answer: unknown) => answer === "IDEMPOTENCY_CONFLICT").length, 1, JSON.stringify(raced));
+  assert.equal(kept.length, raced[1].disposition === "accepted" ? 1 : 0);
+  for (const file of kept) rmSync(join(folder, file));
 
   const { answers, rows } = send(
     ["no-uuid", revision, change],
@@ -1327,7 +1344,7 @@ test("a change is taken in once, whatever was stored before the answer was lost"
   const [file, ...more] = requests();
   assert.ok(file && !more.length);
   const request = JSON.parse(readFileSync(join(folder, file), "utf8"));
-  assert.deepEqual(request.change, { projectId, ...change });
+  assert.deepEqual(request.change, { projectId, expectedRevision: revision, ...change });
 
   // The launcher is done and has forgotten the request. A repeat of the command asks for nothing new.
   rmSync(join(folder, file));
@@ -1340,12 +1357,13 @@ test("a change is taken in once, whatever was stored before the answer was lost"
   const path = join(folder, digest({ instanceId, principalScopeId, requestId: lost }).slice(7));
   writeFileSync(`${path}.request.json`, JSON.stringify({ ...request, requestId: lost }), { mode: 0o600 });
   await operator.query("update public.projects set version=version+1 where id=$1", [projectId]);
-  const [conflict, receipt, again] = send(
+  const [conflict, newer, receipt, again] = send(
     [lost, revision, { effort: "low" }],
+    [lost, String(Number(revision) + 1), change],
     [lost, revision, change],
     [lost, revision, change],
   ).answers;
-  assert.equal(conflict, "IDEMPOTENCY_CONFLICT");
+  assert.deepEqual([conflict, newer], ["IDEMPOTENCY_CONFLICT", "IDEMPOTENCY_CONFLICT"]);
   assert.partialDeepStrictEqual(receipt, { commandId: lost, disposition: "accepted" });
   assert.deepEqual(again, receipt);
   assert.equal(requests().length, 1);

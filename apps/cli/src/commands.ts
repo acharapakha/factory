@@ -313,6 +313,7 @@ export function createCommands(
           project,
           commandId: requestId,
           operation: "ChangeProject",
+          takenIn: true,
           input: { expectedRevision: revision, payload: { ...payload } },
           send: (api, commandId, input, call) =>
             api.changeProject({ ...input, commandId, schemaId: "urn:factory:projects:ChangeProjectCommand:1" }, call),
@@ -502,6 +503,8 @@ export function createCommands(
       readonly commandId: string;
       readonly project: string | undefined;
       readonly operation: string;
+      /** Its receipt never says more than that it was taken in, so there is nothing to wait for. */
+      readonly takenIn?: true;
       /** Include the route target, preconditions and payload. The credential binding is separate. */
       readonly input: Input;
       send(client: Client, id: Receipt["commandId"], input: Input, call: CallOptions): Promise<Receipt>;
@@ -538,7 +541,9 @@ export function createCommands(
         try {
           // A repeat invocation explicitly retries this same ID and input. The server owns deduplication.
           const receipt = await command.send(submission, commandId as Receipt["commandId"], input, request);
-          return await resolveReceipt(client, receipt, intent, wait);
+          return command.takenIn
+            ? receiptOutcome(receipt, intent)
+            : await resolveReceipt(client, receipt, intent, wait);
         } catch (error) {
           const failure = knownFailure(error, commandId);
           if (failure) return failure;

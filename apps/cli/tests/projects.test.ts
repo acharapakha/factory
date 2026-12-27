@@ -80,8 +80,8 @@ async function api(
           correlationId: EARLIER,
         }),
       );
-    const receipt = sent.at(-1);
-    if (request.url?.startsWith(`/v1/projects/${projectId}/commands/`) && receipt) return answer(accepted(receipt));
+    // Setup closes the project within moments, and with it the receipt.
+    if (request.url?.startsWith(`/v1/projects/${projectId}/commands/`)) return refuse("access_denied");
     if (request.method === "GET" && request.url === down) return refuse("POLICY_STORE_UNAVAILABLE");
     if (request.url === "/versions") return answer(versions);
     if (request.url === "/v1/capabilities")
