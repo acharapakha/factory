@@ -12,6 +12,7 @@ import {
 } from "../statements/assemblies.ts";
 import { agentSeconds, waitingForSlot } from "../statements/capacity.ts";
 import { head, priorActivity } from "../statements/core.ts";
+import { stageFinal } from "../statements/delegations.ts";
 import { bodiesOfItems, read as effect } from "../statements/effects.ts";
 import { startedItems } from "../statements/intakes.ts";
 import * as items from "../statements/items.ts";
@@ -23,6 +24,7 @@ import * as ship from "../statements/ship.ts";
 import { spendAttempts, spendStarts } from "../statements/spend.ts";
 import type { Tx } from "../transaction.ts";
 import { page, repository } from "./activity.ts";
+import { delegation } from "./delegations.ts";
 import { intakeOf, ticketsAtWork } from "./intakes.ts";
 import { bugInput, chosenBrief, workOf, worksOf } from "./items.ts";
 import { invalid } from "./refusal.ts";
@@ -54,6 +56,9 @@ export function reads(tx: Tx, projectId: string) {
         return { itemId, ticket, startedAt, work };
       });
     },
+    delegation: (runId: string) => delegation(tx, known(runId)),
+    stageFinal: async (itemId: string, traversalId: string) =>
+      (await tx.query(stageFinal, known(itemId), known(traversalId)))[0] ?? null,
     traversalRuns: (itemId: string, traversalId: string) =>
       tx.query(items.traversalRuns, [known(itemId)], [known(traversalId)]),
     /** The last other pass in which this assignment finished a change, or null on its first pass. */

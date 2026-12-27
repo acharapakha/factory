@@ -1,0 +1,194 @@
+import * as C from "@acharapakha/factory-contracts";
+import { declare } from "./declare.ts";
+
+type Slot = [string, string, number, number];
+export const savePlan = declare<[...Slot, string], void>(
+  "callback",
+  "insert into public.delegation_plans values ($1,$2,$3,$4,$5)",
+  () => {},
+);
+
+export interface Head {
+  headRevision: string;
+  journalId?: string;
+}
+function validHead(value: unknown): value is Head {
+  return (
+    !!value &&
+    typeof value === "object" &&
+    Object.keys(value).every((key) => key === "headRevision" || key === "journalId") &&
+    "headRevision" in value &&
+    C.validateId(value.headRevision) &&
+    (!("journalId" in value) || C.validateId(value.journalId))
+  );
+}
+
+interface Request {
+  runId: C.RunId;
+  itemId: C.ItemId;
+  traversalId: string;
+  identity: C.RequestIdentity;
+  inputDigest: C.Digest;
+  labels: C.Labels;
+  head: Head;
+  plan: C.DelegateInput;
+  completed: boolean;
+}
+
+export const published = declare<[string], Request>(
+  "callback",
+  `select r.run_id,r.item_id,r.traversal_id,s.request,t.checkpoint->'delegationHead' as head,
+    t.checkpoint->'disposition'->'labels' as labels,f.run_state->>'tag' as phase,
+    public.published_delegation(s.assignment_id,s.logical_turn_seq,s.publication_slot) as plan
+   from public.runs r join public.run_fences f using(project_id,run_id)
+   join public.turns t using(project_id,run_id,assignment_id)
+   join public.staged_messages s using(project_id,assignment_id,logical_turn_seq)
+   where r.run_id=$1 and s.tool='delegate' and s.request->>'state'='posted'`,
+  ({ run_id: runId, item_id: itemId, traversal_id: traversalId, request, head, labels, phase, plan }) => {
+    if (
+      !C.validateRunId(runId) ||
+      !C.validateItemId(itemId) ||
+      !C.validateId(traversalId) ||
+      !C.validateStagedRequest(request) ||
+      !validHead(head) ||
+      !C.validateLabels(labels) ||
+      !C.validateDelegateInput(plan)
+    )
+      throw new Error("Invalid published delegation");
+    return {
+      runId,
+      itemId,
+      traversalId,
+      identity: request.requestIdentity,
+      inputDigest: request.inputDigest,
+      head,
+      labels,
+      plan,
+      completed: phase === "completed",
+    };
+  },
+);
+
+// Storage checks the shape. The item workflow supplies the decision and the ends, including skipped parts.
+const limits = ["depth_exceeded", "helper_limit", "round_limit", "time_up"] as const;
+const refusals = [
+  "disabled",
+  "delegation_needs_review",
+  "writer_only",
+  "unknown_spend",
+  "invalid_request",
+  "invalid_dependency",
+  "invalid_path",
+  "overlapping_paths",
+  "provider_unavailable",
+  "no_independent_reviewer",
+] as const;
+export type Decision =
+  | { reason: "accepted"; provider: string; reviewer: string | null; timeLimitMs: number }
+  | { reason: (typeof limits)[number]; limit: number }
+  | { reason: (typeof refusals)[number] };
+export type End =
+  | { outcome: "done"; head?: Head; reportRef: string }
+  | { outcome: "failed" | "cancelled" | "time_up" | "out_of_scope"; reportRef?: string }
+  | { outcome: "skipped" };
+
+export function validDecision(value: unknown): value is Decision {
+  if (!value || typeof value !== "object" || !("reason" in value) || !C.validateId(value.reason)) return false;
+  if (value.reason !== "accepted") {
+    if (limits.some((reason) => value.reason === reason))
+      return (
+        Object.keys(value).length === 2 &&
+        "limit" in value &&
+        typeof value.limit === "number" &&
+        Number.isSafeInteger(value.limit) &&
+        value.limit >= 0
+      );
+    return Object.keys(value).length === 1 && refusals.some((reason) => value.reason === reason);
+  }
+  return (
+    Object.keys(value).length === 4 &&
+    "provider" in value &&
+    C.validateId(value.provider) &&
+    "reviewer" in value &&
+    (value.reviewer === null || C.validateId(value.reviewer)) &&
+    "timeLimitMs" in value &&
+    typeof value.timeLimitMs === "number" &&
+    Number.isSafeInteger(value.timeLimitMs) &&
+    value.timeLimitMs > 0
+  );
+}
+export function validEnd(value: unknown): value is End {
+  if (!value || typeof value !== "object" || !("outcome" in value)) return false;
+  if (!Object.keys(value).every((key) => key === "outcome" || key === "head" || key === "reportRef")) return false;
+  if (value.outcome === "done")
+    return "reportRef" in value && C.validateId(value.reportRef) && (!("head" in value) || validHead(value.head));
+  if ("head" in value) return false;
+  if (value.outcome === "skipped") return !("reportRef" in value);
+  return (
+    (value.outcome === "failed" ||
+      value.outcome === "cancelled" ||
+      value.outcome === "time_up" ||
+      value.outcome === "out_of_scope") &&
+    (!("reportRef" in value) || C.validateId(value.reportRef))
+  );
+}
+export const steps = declare<Slot, unknown>(
+  "callback",
+  `select body from public.delegation_steps where project_id=$1 and assignment_id=$2 and logical_turn_seq=$3
+   and publication_slot=$4 order by position`,
+  ({ body }) => body,
+);
+export const append = declare<[...Slot, number, string], boolean>(
+  "callback",
+  "insert into public.delegation_steps values ($1,$2,$3,$4,$5,$6) on conflict do nothing returning true",
+  () => true,
+);
+
+export interface Final {
+  runId: C.RunId;
+  headRevision: string;
+  journalId: string;
+}
+export const stageFinal = declare<[string, string], Final>(
+  "callback",
+  `select s.run_id,s.head_revision,t.checkpoint->'outcome'->>'resultRef' as journal_id
+   from public.stage_finals s join public.turns t using(project_id,run_id,checkpoint_id)
+   where s.item_id=$1 and s.traversal_id=$2`,
+  ({ run_id: runId, head_revision: headRevision, journal_id: journalId }) => {
+    if (!C.validateRunId(runId) || !C.validateId(headRevision) || !C.validateId(journalId))
+      throw new Error("Invalid stage final");
+    return { runId, headRevision, journalId };
+  },
+);
+// Result checkpoints include published plans and reports that left no commit of their own.
+export const completedLabels = declare<[string, string], C.Labels>(
+  "callback",
+  `with completed as (
+     select r.project_id,r.item_id,r.run_id,r.head_revision from public.runs r
+     join public.run_fences f using(project_id,run_id)
+     where r.item_id=$1 and r.traversal_id=$2 and f.run_state->>'tag'='completed'
+   )
+   select c.body->'labels' as labels from completed join public.visible_change_summaries c using(project_id,item_id,head_revision)
+   union all
+   select t.checkpoint->'disposition'->'labels' from completed join public.turns t using(project_id,run_id)
+   where t.checkpoint->'outcome'->>'turnOutcome'='result'`,
+  ({ labels }) => {
+    if (!C.validateLabels(labels)) throw new Error("Invalid completed run labels");
+    return labels;
+  },
+);
+export const saveFinal = declare<[string, string, string, string, string], void>(
+  "callback",
+  `insert into public.stage_finals
+   select r.project_id,r.item_id,r.traversal_id,r.run_id,t.checkpoint_id,r.head_revision
+   from public.runs r join public.run_fences f using(project_id,run_id)
+   join public.turns t using(project_id,run_id,assignment_id)
+   join public.visible_change_summaries c using(project_id,item_id,head_revision)
+   where r.item_id=$1 and r.traversal_id=$2 and r.run_id=$3 and r.head_revision=$4
+   and f.run_state->>'tag'='completed' and t.checkpoint->'outcome'->>'turnOutcome'='result'
+   and t.checkpoint->'completion'->>'wipCommit'=r.head_revision
+   and t.checkpoint->'completion'->>'journalRef'=$5 and t.checkpoint->'outcome'->>'resultRef'=$5
+   and t.checkpoint->'delegationHead' is null
+   on conflict do nothing`,
+  () => {},
+);

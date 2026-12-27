@@ -65,6 +65,7 @@ export interface LaunchBinding extends ProgramPins {
   receipt: AssemblyReceipt;
   content: unknown;
   profileId: string;
+  factoryTools: readonly string[];
 }
 export interface TurnFacts {
   stagedRequests: RequestIdentity[];

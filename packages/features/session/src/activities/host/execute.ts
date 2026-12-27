@@ -60,8 +60,11 @@ export async function execute(
     gatewayUrl: host.gatewayUrl,
     workspaceToolsUrl: tools.url,
     profile,
-    // The gateway gives a reviewer and a researcher none of the factory's tools.
-    ...(readsOnly && { tools: tools.names.map(sandboxTool) }),
+    // The program must report the exact tools of this session, even when its probe checked more.
+    tools: [
+      ...(readsOnly ? [] : p.factoryTools.map((name) => `mcp__factory__${name}`)),
+      ...tools.names.map(sandboxTool),
+    ],
     prompt: [
       content.rules,
       "Use /workspace for work. Ignore the host folder.",

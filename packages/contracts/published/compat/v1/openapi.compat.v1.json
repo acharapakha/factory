@@ -5321,6 +5321,36 @@
           }
         }
       }
+    },
+    "/schemas/tools/DelegateInput/v1": {
+      "post": {
+        "operationId": "DelegateInput_v1",
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/DelegateInput_v1" } } }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/DelegateInput_v1" } } }
+          }
+        }
+      }
+    },
+    "/schemas/tools/StagedDelegation/v1": {
+      "post": {
+        "operationId": "StagedDelegation_v1",
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/StagedDelegation_v1" } } }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/StagedDelegation_v1" } } }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -11537,6 +11567,44 @@
           "requestHandle": { "$ref": "#/components/schemas/Id_v1" }
         }
       },
+      "DelegateInput_v1": {
+        "title": "DelegateInput",
+        "$comment": "Only an effective final turn publishes the request.",
+        "description": "Stage ordered parts of one change. Each helper uses a separate run and counts against the item's limits. Finish the turn after committing current work. A fresh writer run follows the decision and any helpers.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["parts"],
+        "properties": {
+          "requestHandle": { "$ref": "#/components/schemas/Id_v1" },
+          "parts": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 64,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["objective", "paths"],
+              "properties": {
+                "objective": { "type": "string", "minLength": 1, "maxLength": 4096, "pattern": "\\S" },
+                "paths": {
+                  "description": "Disjoint literal repository-relative roots. A trailing /** also denotes the whole subtree.",
+                  "type": "array",
+                  "minItems": 1,
+                  "maxItems": 64,
+                  "items": { "type": "string", "minLength": 1, "maxLength": 1024, "pattern": "\\S" }
+                },
+                "dependsOn": {
+                  "description": "Zero-based indexes of earlier parts whose success this part requires.",
+                  "type": "array",
+                  "uniqueItems": true,
+                  "maxItems": 63,
+                  "items": { "type": "integer", "minimum": 0, "maximum": 62 }
+                }
+              }
+            }
+          }
+        }
+      },
       "DeliveryPage_v1": {
         "title": "DeliveryPage",
         "description": "A page of mailbox deliveries visible to the caller, newest first, with a cursor if more are available.",
@@ -12341,6 +12409,18 @@
           "activeLeaseCount": { "type": "integer", "minimum": 0, "maximum": 10000 },
           "drainedRequestCount": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
           "updatedAt": { "$ref": "#/components/schemas/Instant_v1" }
+        }
+      },
+      "StagedDelegation_v1": {
+        "title": "StagedDelegation",
+        "description": "A request staged for this turn. Only a final result publishes it for a decision.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["requestIdentity", "disposition", "next"],
+        "properties": {
+          "requestIdentity": { "$ref": "#/components/schemas/RequestIdentity_v1" },
+          "disposition": { "const": "staged" },
+          "next": { "type": "string", "minLength": 1, "maxLength": 512 }
         }
       },
       "StagedMessage_v1": {
