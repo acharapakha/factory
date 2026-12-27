@@ -16,7 +16,7 @@ import {
   readShipment,
 } from "@acharapakha/factory-features/broker/activities";
 import { assessCheckInActivity } from "@acharapakha/factory-features/check-in/activities";
-import { recordSummaryActivity } from "@acharapakha/factory-features/context/activities";
+import { contextActivities } from "@acharapakha/factory-features/context/activities";
 import { approvalActivities, closeItemApprovals } from "@acharapakha/factory-features/human-desk/activities";
 import { intakeActivities } from "@acharapakha/factory-features/intake/activities";
 import { messagingActivities } from "@acharapakha/factory-features/messaging/activities";
@@ -138,7 +138,7 @@ export function controlActivities(options: ControlOptions): readonly Implemented
     ingestJournalActivity,
     observeActivity,
     quotaStateActivity,
-    recordSummaryActivity,
+    ...listed(contextActivities({ context, build })),
     releaseLeasesActivity,
     ...unsupported,
     ...listed(settingsActivities(settings)),

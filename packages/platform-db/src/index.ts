@@ -104,6 +104,7 @@ export {
   readTurnSources,
   recordItemText,
   recordRunEvidence,
+  recordRunOutline,
   recordTurnObjective,
 } from "./repositories/run-evidence.ts";
 export {
@@ -133,4 +134,5 @@ export {
 export { keepShipRecord } from "./repositories/ship.ts";
 export { stepUpStore } from "./repositories/step-up.ts";
 export type { RunToken } from "./statements/assemblies.ts";
+export type { RunMetadata } from "./statements/run-evidence.ts";
 export type { ReservedTurn, StoredRunState } from "./statements/runs.ts";

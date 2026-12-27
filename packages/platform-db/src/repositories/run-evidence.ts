@@ -12,6 +12,7 @@ import { binding, labelSources } from "../statements/channel.ts";
 import { byItem } from "../statements/citations.ts";
 import * as items from "../statements/items.ts";
 import * as sql from "../statements/run-evidence.ts";
+import { readRun, runResult, shareFence } from "../statements/runs.ts";
 import { sentBack } from "../statements/ship.ts";
 import type { Tx } from "../transaction.ts";
 import { recordActivityWith, repository } from "./activity.ts";
@@ -29,6 +30,7 @@ export interface RunEvidence {
   readonly producer: C.ActorRef;
   readonly run: { readonly runId: C.RunId; readonly itemId: C.ItemId; readonly assignmentId: C.AssignmentId };
   readonly item: items.Item;
+  readonly runs: readonly sql.RunMetadata[];
   readonly entries: readonly sql.StoredEntry[];
   readonly artifacts: readonly sql.StoredArtifact[];
   readonly citations: readonly C.Citation[];
@@ -49,6 +51,13 @@ async function contentWithin(tx: Tx, itemId: C.ItemId, limit: number) {
   return found.content;
 }
 
+async function runLabels(tx: Tx, runId: C.RunId) {
+  const held = await tx.query(labelSources, runId);
+  const uSources = sortSet([...new Set(held.flatMap((l) => l.uSources))]);
+  const sSources = sortSet([...new Set(held.flatMap((l) => l.sSources))]);
+  return { untrusted: uSources.length > 0, sensitive: sSources.length > 0, uSources, sSources };
+}
+
 // The stored run names the item and assignment. A caller supplies just its fence.
 async function evidence(
   ctx: ProjectContext,
@@ -61,10 +70,7 @@ async function evidence(
   const [run] = await tx.query(sql.boundRun, runId);
   if (!run) superseded();
   // This takes the project's label lock, so no label or content can be added until the end of the transaction.
-  const held = await tx.query(labelSources, runId);
-  const uSources = sortSet([...new Set(held.flatMap((l) => l.uSources))]);
-  const sSources = sortSet([...new Set(held.flatMap((l) => l.sSources))]);
-  const labels = { untrusted: uSources.length > 0, sensitive: sSources.length > 0, uSources, sSources };
+  const labels = await runLabels(tx, runId);
   const [item] = await tx.query(items.item, run.itemId);
   if (!item) throw new Error("Missing item");
   const within = await contentWithin(tx, run.itemId, limit);
@@ -80,6 +86,7 @@ async function evidence(
     run: { runId, ...run },
     item,
     ...content,
+    runs: await tx.query(sql.runMetadata, run.itemId, null),
     citations: await tx.query(byItem, run.itemId),
     labels,
   };
@@ -115,6 +122,20 @@ export function readRunEvidence<T>(
 }
 
 const activity = recordActivityWith((tx, project) => ({
+  async finished({ runId, outcome }: C.RecordSummaryRequest) {
+    await tx.query(shareFence, runId);
+    const [run] = await tx.query(readRun, runId);
+    // The workflow can distinguish authentication isolation failures that the transition records as provision_failed.
+    if (
+      !run ||
+      run.state.tag !== outcome.variant ||
+      (outcome.variant === "completed" && (await tx.query(runResult, runId))[0] !== outcome.resultRef)
+    )
+      invalid("The outcome does not match the stored run");
+    const labels = await runLabels(tx, runId);
+    const [linked] = await tx.query(sql.runMetadata, null, runId);
+    return { linked, labels };
+  },
   async hasRoom(itemId: C.ItemId) {
     if (!(await contentWithin(tx, itemId, maxItemEvidence - 1))) invalid("the item has too many records");
   },
@@ -132,6 +153,68 @@ const contextsOf = ({ runId, assignmentId, itemId }: RunEvidence["run"]) =>
     { kind: "assignment", id: assignmentId },
     { kind: "item", id: itemId },
   ] as const satisfies readonly { kind: string; id: string }[];
+
+/** The receipt and the fact share a transaction. A replay never recomputes the outline. */
+export async function recordRunOutline(
+  ctx: ProjectContext,
+  input: C.RecordSummaryRequest,
+  servingBuild: string,
+  describe: (outcome: C.RunOutcome, run: sql.RunMetadata | undefined) => string,
+): Promise<C.RecordSummaryResult> {
+  const request = structuredClone(input);
+  if (
+    !C.validateContract("urn:factory:context:RecordSummaryRequest:1", request).ok ||
+    request.projectId !== ctx.projectId
+  )
+    invalid("run summary");
+  const { projectId, runId, outcome } = request;
+  const result = await activity(
+    ctx,
+    {
+      workflowId: `summary/${runId}`,
+      effectSeq: 0,
+      operation: "context.recordSummary.v1",
+      input: json(request),
+    },
+    async ({ area, labelCursor }) => {
+      const { linked, labels } = await area.finished(request);
+      const eventId = `outline-${digestOf(["run.outline", projectId, runId]).slice(7)}`;
+      const run = { kind: "run", id: runId };
+      return {
+        result: { summaryId: eventId },
+        entries: [
+          {
+            eventId,
+            contexts: linked ? contextsOf(linked) : [run],
+            aggregate: linked ? { kind: "item", id: linked.itemId } : run,
+            labels,
+            inputs: [],
+            labelCursor: await labelCursor(),
+            provenance: {
+              provenanceId: eventId,
+              sourceKind: "control",
+              producer: repository(ctx).actor,
+              parentRefs: [],
+              observedAt: new Date().toISOString(),
+              labels,
+            },
+            servingBuild,
+            causation: { variant: "request", requestId: eventId, correlationId: runId },
+            body: {
+              variant: "fact",
+              factType: "run.outline",
+              subjectId: runId,
+              statement: describe(outcome, linked),
+              evidence: [],
+            },
+          },
+        ],
+      };
+    },
+  );
+  if (!C.validateRecordSummaryResult(result)) throw new Error("Invalid stored run summary");
+  return result;
+}
 
 function contentOf(
   { run }: RunEvidence,

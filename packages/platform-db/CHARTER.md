@@ -219,6 +219,10 @@ Transactions use the five-second lock timeout. Retry the whole activity on a loc
 
 These take the fence, then the turn, then the project label lock. Tool calls use the supplied `check` under the label lock before selection, counting mail or looking up a receipt. A new recording checks again in its write transaction.
 
+`RunEvidence.runs` lists all linked runs of the item across traversals, including those without an outline, in ascending order of their first run fact (`beganAt`). Each `RunMetadata` gives the launch role (`lead`, `validator` or `researcher`, null before launch), head under review, committed turn count, last recorded commit and the last committed logical turn's `coversThrough`. With no committed turn, coverage is the run's first position. Missing historical positions are null.
+
+`recordRunOutline(context, request, servingBuild, describe)` claims `summary/<runId>` at sequence zero with the entire request. A new recording checks the stored end under a shared fence lock, joins context labels under the label lock, then asks the feature for the statement. The `run.outline` fact names the run as subject and belongs to the linked item, with run, assignment and item contexts. Before a link exists it belongs only to the run. The receipt and fact commit together. An identical retry returns the saved fact ID and a changed request conflicts.
+
 ### Releases and capacity
 
 These writes take the same project label lock as item transitions before reading state. Activation, revocation and stage resolution claim the activity first. A retry of that activity returns its saved answer without writing. Creation, revocation, admission and pin times come from the first write.

@@ -101,6 +101,7 @@ test("no package entry opens a transaction", () => {
     "recordItemText",
     "recordItemTransition",
     "recordRunEvidence",
+    "recordRunOutline",
     "recordRunTransition",
     "recordRuntimeRelease",
     "recordSettingsLayer",
