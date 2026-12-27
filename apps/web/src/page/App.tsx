@@ -35,7 +35,9 @@ function ItemCard({ card, ended, now }: { readonly card: Card; readonly ended?: 
     <li className="card" data-state={card.state}>
       <StateWord state={card.state} />
       <Heading {...card} />
-      {card.says && <p>{card.says}</p>}
+      <p>{card.says}</p>
+      {card.next && <p>Next: {card.next}</p>}
+      {card.note && <p>{card.note}</p>}
       {ended ? <Since word="Ended" at={card.at} now={now} /> : <Lasts card={card} now={now} />}
       <PullRequest {...card} />
     </li>
@@ -190,7 +192,7 @@ function BoardPage({
   readonly fresh: boolean;
   readonly now: number;
 }) {
-  const { approvals, look, underWay, unknown, ended } = viewOf(board, now);
+  const { approvals, look, underWay, unknown, ended } = viewOf(board, now, fresh);
   const need = approvals.length + look.length;
   // As long as the inbox isn't read to its end, there can be more.
   const needed = board.allApprovals ? String(need) : need > 0 ? `${need}+` : "?";

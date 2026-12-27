@@ -1,7 +1,8 @@
 // What a card says. Pure, so that the words can be read and tested without a browser.
 import type { Board, OpenApproval } from "../reads.ts";
 import { commandFor } from "./commands.ts";
-import { reasonText } from "./reason-text.ts";
+import words from "./generated/en.json" with { type: "json" };
+import { agentTask, isMerged, lateStart, statusSentence } from "./status-sentence.ts";
 
 type Row = Board["items"][number];
 
@@ -26,8 +27,10 @@ export interface Card {
   readonly ticket: string;
   readonly title?: string;
   readonly state: State;
-  /** What happens now, in one sentence. Empty when the state says it all. */
+  /** What happens now. The list keeps the second line only for a decision, a delay or a deadline. */
   readonly says: string;
+  readonly next?: string;
+  readonly note?: string;
   readonly way?: Way;
   readonly startedAt: string;
   /** When the item last went a step on. An agent at work gives no sign in between. */
@@ -46,154 +49,92 @@ export interface View {
   readonly ended: readonly Card[];
 }
 
-/** The last part says what the owner can do about it in the terminal, when that is more than to look. */
-type Told = readonly [State, string, Way?];
-/** A worker that is off records nothing. After this long it is more likely off than busy. */
-const BEGINS_WITHIN_MS = 5 * 60_000;
-
-/** What a merge waits for while no check has failed. The terminal says the same in its own words. */
-function checksTold(code: string | undefined, name: string): string {
-  if (code === "ci_never_started") return "No check has appeared on the pull request yet.";
-  const waits = "Waits for the checks on the pull request.";
-  if (code === "ci_check_missing")
-    return `${waits} A check that the merge needs has not passed yet${name && `: ${name}`}.`;
-  if (code === "ci_only_skipped") return `${waits} So far every check was skipped or neutral.`;
-  return waits;
-}
-
-function waitTold(
-  { progress: { waitsFor, pullRequest }, reason: { ciWaitUntil } }: Row,
-  now: number,
-): Told | undefined {
-  if (pullRequest.variant === "known" && pullRequest.mergeRevision !== undefined)
-    return ["working", "The change is merged. The factory finishes the item."];
-  const over = ciWaitUntil !== undefined && Date.parse(ciWaitUntil) <= now;
-  const [code, ...names] = waitsFor?.reason?.split(":") ?? [];
-  /** That the wait ends without a merge. Nothing is said of it when the time isn't known. */
-  const ends = (unless: string) =>
-    ciWaitUntil === undefined ? "" : ` ${unless} ${clock(ciWaitUntil)}, nothing is merged and the item ends.`;
-  switch (waitsFor?.kind) {
-    case undefined:
-      break;
-    case "run_slot":
-      return ["waiting", "Waits for a free run slot."];
-    case "resume":
-      return [
-        "needs_you",
-        "The agent's run was stopped and doesn't go on by itself. Let it go on or end the item. If the agent hadn't finished this step, it starts again from its beginning, and its work so far is lost.",
-        "resume",
-      ];
-    case "code_host":
-      return [
-        "waiting",
-        `The code host can't be read at the moment. The factory asks again.${ends("If this lasts until")}`,
-      ];
-    case "checks":
-      if (code === "ci_failed") {
-        if (over) break;
-        const by = ciWaitUntil === undefined ? "soon" : `by ${clock(ciWaitUntil)}`;
-        return [
-          "needs_you",
-          `A check failed${names.length ? `: ${names.join(", ")}` : ""}. You can rerun it at the code host ${by}. If it still fails, the factory may send the change back to the agent. A new commit needs your approval.`,
-        ];
-      }
-      return ["waiting", `${checksTold(code, names.join(":"))}${ends("If they are not green by")}`];
-    default:
-      return ["unknown", `Waits for something this page doesn't know: ${waitsFor?.kind}.`];
-  }
-  return over
-    ? ["stuck", `The time to wait for the checks is over, and nothing newer is recorded. ${WORKER}`]
-    : undefined;
-}
-
-/**
- * What an agent does in a stage: what it does now, and what it is there for. A map and no object: a stage can have any
- * name, also that of something every object has.
- */
-const WORK = new Map<string, readonly [string, string]>([
-  ["implement", ["works on the change", "work on the change"]],
-  ["validate", ["checks the change", "check the change"]],
-  ["review", ["reviews the change", "review the change"]],
-]);
-
-const WORKER = "The terminal in which pnpm factory:up runs says whether the factory's worker is on.";
-const NO_ANSWER = "It can't be answered here or in the terminal yet.";
-
-function agentTold({ status: { tasks, stage } }: Row): Told {
-  if (!stage) return ["unknown", "The work runs. Its present step is unknown."];
-  if (stage.stageId === "ship") return ["working", "The factory prepares or ships the change."];
-  const [works, work] = WORK.get(stage.stageId) ?? [
-    `does the step "${stage.stageId}"`,
-    `do the step "${stage.stageId}"`,
-  ];
-  if (tasks.variant === "unknown") return ["waiting", `An agent is to ${work}. None is recorded yet.`];
-  const phases = tasks.items.flatMap(({ run }) => (run ? [run.phase] : []));
-  const has = (...wanted: string[]) => phases.some((phase) => wanted.includes(phase));
-  if (has("awaiting_input")) return ["needs_you", `The agent has a question. ${NO_ANSWER}`, "end"];
-  if (has("awaiting_approval")) return ["needs_you", `The agent asks for permission. ${NO_ANSWER}`, "end"];
-  if (has("in_turn", "idle")) return ["working", `An agent ${works}.`];
-  if (has("recovering")) return ["working", "The agent was interrupted. The factory tries to go on."];
-  if (has("requested", "admitting", "provisioning", "attached"))
-    return ["working", `An agent is made ready to ${work}.`];
-  if (phases.length > 0 && phases.every((phase) => ["completed", "cancelled", "failed", "superseded"].includes(phase)))
-    return ["waiting", `The last agent that was to ${work} is done. The factory goes on by itself.`];
-  return ["unknown", `An agent is to ${work}. What it does now is unknown.`];
-}
-
-function told(row: Row, now: number, approvalsKnown: boolean): Told {
-  const { status, reason } = row;
-  if (row.progress.waitsFor?.kind === "workflow_missing")
-    return ["stuck", reasonText("workflow_missing"), "workflow_missing"];
-  const at = status.lastTransitionAt;
+/** Which part of the board an item belongs to. The words themselves come from the terminal. */
+function stateOf({ status, progress, reason }: Row, now: number, openApprovals: number | null): State {
+  if (progress.waitsFor?.kind === "workflow_missing") return "stuck";
+  if (openApprovals) return "needs_you";
   switch (status.status) {
     case "received":
     case "triaging":
     case "ready":
-      if (at === undefined || now - Date.parse(at) < BEGINS_WITHIN_MS)
-        return ["waiting", "The ticket is accepted. The work has not begun yet."];
-      if (status.status === "received")
-        return [
-          "stuck",
-          `No progress is recorded. ${WORKER} The factory may have stopped trying to start the item. If the workflow is missing, check the server and namespace before deciding whether to end the item.`,
-          "end",
-        ];
-      return ["stuck", `The work has not begun. ${WORKER}`];
+      return lateStart(status, now) ? "stuck" : "waiting";
     case "awaiting_type":
-      return ["needs_you", "Somebody has to choose the kind of work."];
-    case "running": {
-      const wait = waitTold(row, now);
-      if (wait) return wait;
-      if (status.stage?.stageId === "ship" && !approvalsKnown)
-        return ["unknown", "The change may wait for your approval. The inbox can't be read in full."];
-      return agentTold(row);
-    }
     case "paused":
-      return ["needs_you", "The work is paused. Somebody has to let it go on."];
+      return "needs_you";
     case "parked_migration":
     case "parked_runtime":
-      return ["stuck", "A part of the factory that the work uses was withdrawn. It needs a replacement."];
+      return "stuck";
     case "stopping":
-      return ["waiting", "The item is being cancelled. Its runs come to their end."];
+      return "waiting";
     case "delivered":
     case "closed":
-      return [
-        "delivered",
-        reason.endReason?.split(":")[0] === "workflow_end_unproven" ? reasonText(reason.endReason) : "",
-      ];
+      return "delivered";
     case "failed":
-      return ["failed", reason.endReason === undefined ? "The reason is unknown." : reasonText(reason.endReason)];
+      return "failed";
     case "cancelled":
-      return ["cancelled", reason.endReason === undefined ? "" : reasonText(reason.endReason)];
-    case "unknown":
-      return ["unknown", "The factory can't tell the state of this item."];
+      return "cancelled";
+    case "running":
+      break;
     default:
-      return ["unknown", `The item is in a state this page doesn't know: ${status.status}.`];
+      return "unknown";
   }
+  if (isMerged(progress)) return "working";
+  const over = reason.ciWaitUntil !== undefined && Date.parse(reason.ciWaitUntil) <= now;
+  switch (progress.waitsFor?.kind) {
+    case "checks":
+      if (progress.waitsFor.reason?.split(":")[0] === "ci_failed") return over ? "stuck" : "needs_you";
+      return "waiting";
+    case "code_host":
+    case "run_slot":
+      return "waiting";
+    case "resume":
+      return "needs_you";
+    case undefined:
+      break;
+    default:
+      return "unknown";
+  }
+  if (over) return "stuck";
+  if (!status.stage) return "unknown";
+  if (status.stage.stageId === "ship") return openApprovals === null ? "unknown" : "working";
+  const task = agentTask(status);
+  if (!task) return "waiting";
+  const phase = task.run?.phase ?? "";
+  if (["awaiting_input", "awaiting_approval", "stopped"].includes(phase)) return "needs_you";
+  if (["in_turn", "idle", "recovering", "requested", "admitting", "provisioning", "attached"].includes(phase))
+    return "working";
+  if (["stopping", "completed", "cancelled", "failed", "superseded"].includes(phase)) return "waiting";
+  return "unknown";
 }
 
-function cardOf(row: Row, now: number, approvalsKnown: boolean): Card {
-  const { ticket, status, progress } = row;
-  const [state, says, way] = told(row, now, approvalsKnown);
+function cardOf(row: Row, now: number, openApprovals: number | null, on: "list" | "item" | "old"): Card {
+  const { ticket, status, progress, reason } = row;
+  const state = stateOf(row, now, openApprovals);
+  const wait = progress.waitsFor?.kind;
+  // Between polls a rerun window can close or a merge can overtake its last wait.
+  const obsolete = (state === "stuck" && wait === "checks") || (wait !== "workflow_missing" && isMerged(progress));
+  const sentence = statusSentence(
+    { work: status, reason, progress: obsolete ? { pullRequest: progress.pullRequest } : progress, openApprovals },
+    now,
+  );
+  let { now: says, next } = sentence;
+  let way: Way | undefined = sentence.action === "cancel" ? "end" : sentence.action;
+  let note: string | undefined;
+  // The board shows the rerun instructions for a failed check, without a cancellation command.
+  if (sentence.action === "end" || (openApprovals && way !== "workflow_missing")) way = undefined;
+  else if (state === "needs_you" && wait === "resume" && way !== "resume") {
+    // The full run list can include a stopped run omitted from the tasks on this page.
+    says = "The agent's run was stopped. It doesn't go on by itself.";
+    next = words.status.next.stopped;
+    way = "resume";
+  } else if (state === "needs_you" && status.status === "running" && !way) {
+    note = "It can't be answered here or in the terminal yet.";
+    way = "end";
+  }
+  // An old answer must never say nobody is needed. Keep the warning about losing work on resume.
+  const important = state === "stuck" || state === "needs_you" || wait === "checks" || wait === "code_host";
+  const showNext =
+    on === "item" || way === "resume" || (on === "list" && important && !note && way !== "workflow_missing");
   const { pullRequest: pull } = progress;
   return {
     itemId: status.itemId,
@@ -202,6 +143,8 @@ function cardOf(row: Row, now: number, approvalsKnown: boolean): Card {
     ...(ticket.title !== undefined && { title: ticket.title }),
     state,
     says,
+    ...(showNext && { next }),
+    ...(note && { note }),
     ...(way && { way }),
     ...(status.lastTransitionAt !== undefined && { at: status.lastTransitionAt }),
     ...(pull.variant === "known" && {
@@ -222,6 +165,10 @@ export function waiting({ items, approvals }: Board): readonly OpenApproval[] {
   return (approvals ?? []).filter(({ itemId }) => itemId === undefined || !over.has(itemId));
 }
 
+/** A partial inbox can prove that a request waits, but never that none waits. */
+const approvalCount = ({ approvals, allApprovals }: Board, count: number) =>
+  count || (approvals !== null && allApprovals ? 0 : null);
+
 export interface ItemView {
   /** Absent for an item that is not in the list. */
   readonly card?: Card;
@@ -232,35 +179,38 @@ export interface ItemView {
   readonly open: readonly OpenApproval[];
 }
 /** One item and what waits for the owner on it. */
-export function itemOf(board: Board, itemId: string, now: number): ItemView {
-  const { items, approvals, allApprovals } = board;
-  const row = items.find(({ status }) => status.itemId === itemId);
+export function itemOf(board: Board, itemId: string, now: number, fresh = true): ItemView {
+  const row = board.items.find(({ status }) => status.itemId === itemId);
   const open = waiting(board).filter((approval) => approval.itemId === itemId);
   if (!row) return { open };
-  const { way, ...card } = cardOf(row, now, approvals !== null && allApprovals);
+  const count = approvalCount(board, open.length);
+  const card = cardOf(row, now, count, fresh ? "item" : "old");
   const { pullRequest: pull } = row.progress;
-  const missing = way === "workflow_missing";
-  const showWay = missing || !open.length;
+  const missing = card.way === "workflow_missing";
   return {
-    cancel: way && showWay ? commandFor(board.projectId, "cancel", itemId, row.status.revision, missing) : undefined,
+    cancel: card.way ? commandFor(board.projectId, "cancel", itemId, row.status.revision, missing) : undefined,
     step: `${row.status.revision} ${row.status.status}`,
-    card: !showWay ? { ...card, state: "needs_you", says: "" } : { ...card, ...(way && { way }) },
+    card,
     ...(pull.variant === "known" && pull.mergeRevision !== undefined && { mergedAs: pull.mergeRevision }),
     open,
   };
 }
 
 /** Sorts what the factory said. An item whose approval is open stands on top and not a second time below. */
-export function viewOf(board: Board, now: number): View {
-  const { items, approvals, allApprovals } = board;
-  const cards = items.map((row) => cardOf(row, now, approvals !== null && allApprovals));
-  const open = waiting(board)
+export function viewOf(board: Board, now: number, fresh = true): View {
+  const pending = waiting(board);
+  const byItem = Map.groupBy(pending, ({ itemId }) => itemId);
+  const cards = board.items.map((row) => {
+    const count = approvalCount(board, byItem.get(row.status.itemId)?.length ?? 0);
+    return cardOf(row, now, count, fresh ? "list" : "old");
+  });
+  const open = pending
     .map((approval): ApprovalCard => {
       const card = cards.find(({ itemId }) => itemId === approval.itemId);
       return { ...approval, ...(card && { card }) };
     })
     .toSorted(byNeed);
-  const rest = cards.filter(({ itemId }) => !open.some((approval) => approval.itemId === itemId));
+  const rest = cards.filter(({ itemId }) => !byItem.has(itemId));
   const of = (...states: State[]) => rest.filter(({ state }) => states.includes(state));
   return {
     approvals: open,

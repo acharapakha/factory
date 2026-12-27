@@ -12,7 +12,7 @@ import words from "./client-words/en.json" with { type: "json" };
 type Facts = Parameters<typeof workText>[0];
 type Task = Extract<Facts["work"]["tasks"], { variant: "known" }>["items"][number];
 
-const NOW = Date.parse("2030-01-02T12:00:00.000Z");
+export const NOW = Date.parse("2030-01-02T12:00:00.000Z");
 const at = (minutes: number) => new Date(NOW + minutes * 60_000).toISOString();
 const SOON = at(90);
 const OVER = at(-30);
@@ -175,7 +175,7 @@ function situations(): Map<string, Case> {
 }
 
 /** Facts that Swift must put into the terminal's words: each sentence with real values, and what is easily mixed up. */
-function statusCases(): readonly Case[] {
+export function statusCases(): readonly Case[] {
   const filled = [...situations().values()].map(
     (known): Case =>
       JSON.parse(

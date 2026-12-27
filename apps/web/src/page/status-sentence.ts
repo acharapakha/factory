@@ -88,17 +88,22 @@ function waiting({ reason: { ciWaitUntil }, progress }: Facts, at: number, nobod
 
 const NEEDS_SOMEBODY = ["awaiting_input", "awaiting_approval", "stopped"];
 
-function agent({ tasks }: Work, stage: string, nobody: string): Sentence {
-  const step = stage === "implement" || stage === "validate" || stage === "review" ? stages[stage] : stages.other;
-  const work = fill(step.work, { stage });
-  const then = step.next + nobody;
-  // A run that needs a person comes first, then one that is at work.
+/** A run that needs a person comes first, then one that is at work. */
+export function agentTask({ tasks }: Work) {
   const rows = tasks.variant === "known" ? tasks.items : [];
-  const task =
+  return (
     rows.find(({ run }) => run !== undefined && NEEDS_SOMEBODY.includes(run.phase)) ??
     rows.find(({ state }) => state === "running") ??
     rows.find(({ state }) => state.startsWith("waiting_")) ??
-    rows.at(-1);
+    rows.at(-1)
+  );
+}
+
+function agent(item: Work, stage: string, nobody: string): Sentence {
+  const step = stage === "implement" || stage === "validate" || stage === "review" ? stages[stage] : stages.other;
+  const work = fill(step.work, { stage });
+  const then = step.next + nobody;
+  const task = agentTask(item);
   if (!task) return { now: fill(now.noAgent, { work }), next: fill(next.noAgent, { nobody }) };
   switch (task.run?.phase) {
     case "requested":
@@ -142,7 +147,8 @@ function running(facts: Facts, at: number, nobody: string): Sentence {
 }
 
 /** A worker that is off records nothing. After this long it is more likely off than busy. */
-const BEGINS_WITHIN_MS = 5 * 60_000;
+export const lateStart = ({ lastTransitionAt }: Work, at: number) =>
+  lastTransitionAt !== undefined && at - Date.parse(lastTransitionAt) >= 5 * 60_000;
 
 /** What happens now, and what comes next or who has to act, at the given time in milliseconds. */
 export function statusSentence(facts: Facts, at: number): Sentence {
@@ -158,7 +164,7 @@ export function statusSentence(facts: Facts, at: number): Sentence {
     case "received":
     case "triaging":
     case "ready":
-      if (lastTransitionAt === undefined || at - Date.parse(lastTransitionAt) < BEGINS_WITHIN_MS)
+      if (!lateStart(facts.work, at))
         return { now: now.begins, next: fill(next.begins, { nobody: lastTransitionAt === undefined ? "" : nobody }) };
       return status === "received"
         ? { now: now.receivedLate, next: next.receivedLate, action: "cancel" }
