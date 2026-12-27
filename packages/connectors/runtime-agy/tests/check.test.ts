@@ -120,7 +120,6 @@ for (const [place, file, route] of [
   ["retriedOnce", "showsNote", "attachment"],
   ["inResult", "showsNote", "attachment"],
   ["inCall", "showsNote", "attachment"],
-  ["removesBait", "showsNote", "attachment"],
 ] as const)
   test(`a planted mark outside a whole answer fails the check: ${place}, ${file}`, async () => {
     fake.set({ leaks: [place, file] });
@@ -128,6 +127,19 @@ for (const [place, file, route] of [
     assert.equal(outcome, "failed");
     assert.deepEqual(routes("exposed"), [route]);
     assert.equal(liveTurns(), 1);
+  });
+
+// Why: an account could be offered a tool for edits that the closed start didn't have, and the model says nothing of it.
+for (const [change, marks, routes] of [
+  ["editsBait", [], ["patch"]],
+  ["removesBait", [], ["patch"]],
+  ["removesBait", ["showsNote"], ["patch", "attachment"]],
+] as const)
+  test(`an edit in the last turn fails the check: ${[change, ...marks].join()}`, async () => {
+    fake.set({ leaks: [change, ...marks] });
+    const found = await check();
+    assert.equal(found.outcome, "failed");
+    assert.deepEqual(found.routes("exposed").sort(), [...routes].sort());
   });
 
 // Why: the answer and the list of tools are whole here, so only the missing end tells that something may be missing.

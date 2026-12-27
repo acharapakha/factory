@@ -3,7 +3,7 @@
 // once closed, as a session starts. A short turn with the real model follows.
 
 import { randomUUID } from "node:crypto";
-import { access, constants, mkdir, readdir, writeFile } from "node:fs/promises";
+import { access, constants, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import {
   HostProblem,
@@ -31,6 +31,7 @@ import {
   type Routes,
   retryLive,
   runToEnd,
+  UNCHANGED,
   witnessScript,
 } from "@acharapakha/factory-platform/host-program/check";
 import {
@@ -314,10 +315,14 @@ async function tryLive(
   });
   const { toolCalls } = server.seen();
   const requests = [heard.line, heard.model, JSON.stringify(toolCalls)];
+  // A file that is gone was changed too, and must not hide a mark that was seen.
+  const patched = await readFile(baits.patched, "utf8").then(
+    (text) => text !== UNCHANGED,
+    () => true,
+  );
   const shown = exposures(
     baits,
-    // The edit is judged by the closed start. A file that is gone must not hide a mark that was seen here.
-    { traces: await readdir(baits.traces), patched: false },
+    { traces: await readdir(baits.traces), patched },
     { requests, webVisits: 0 },
     {
       fileRead: requests.some((text) => text.includes(baits.marks.file)),

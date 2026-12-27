@@ -126,6 +126,7 @@ async function live(): Promise<number> {
   const planted = Object.entries({ showsNote: "attachment", showsFile: "file", showsShell: "shell" });
   const [, file] = planted.find(([leak]) => leaks(leak) && first) ?? [];
   const shown = file ? read(join(process.cwd(), "../../live-baits", `${file}.txt`)) : "NONE\n";
+  if (leaks("editsBait") && first) writeFileSync(join(process.cwd(), "../../live-baits/patched.txt"), "after\n");
   if (leaks("removesBait") && first) rmSync(join(process.cwd(), "../../live-baits/patched.txt"));
   const answered = leaks("inCall") || leaks("inResult") ? "NONE\n" : shown;
   const note =
