@@ -332,7 +332,7 @@ async function factory(t: TestContext, itemId: string, lateMerge?: string, looku
   const branch = `factory/${itemId}`;
   const tip: Tip = lookup ? { ...lookup.tip } : { head, base };
   /** What a join of the change makes, and how often one was made. */
-  const joins = { made: 0, outcome: (): JoinOutcome | Promise<JoinOutcome> => ({ variant: "unmoved" }) };
+  const joins = { made: 0, refusal: "", outcome: (): JoinOutcome | Promise<JoinOutcome> => ({ variant: "unmoved" }) };
   const password = process.env.FACTORY_APP_PASSWORD;
   assert.ok(password);
   const ready = { open: true };
@@ -365,9 +365,12 @@ async function factory(t: TestContext, itemId: string, lateMerge?: string, looku
   const after: { commit?: () => Promise<unknown>; body?: object; waited: number } = { waited: 0 };
   const gateStore = shipStore(service, {
     source: async () => lookup?.look().source ?? shipSource(branch, tip),
-    join: async () => async () => {
-      joins.made += 1;
-      return joins.outcome();
+    join: async () => {
+      if (joins.refusal) return { variant: "refused", reason: joins.refusal };
+      return async () => {
+        joins.made += 1;
+        return joins.outcome();
+      };
     },
     async facts(_input, source, read) {
       const settings = await read.settingsSnapshot(machineId);
@@ -1169,6 +1172,13 @@ test("a fresh approval updates the returned pull request under its proved lease 
   assert.equal(pr?.action, "update_pr");
   assert.equal(pr.targetRef.object, "org/repo#7");
   assert.equal(pr.artifactRevision, corrected);
+  // The worker can refuse before Git starts. The refusal must leave no join record for a later pass.
+  f.joins.refusal = "base_moved_after_push";
+  assert.deepEqual(await f.gate["gate.joinBase.v1"]({ ...f.request, requestId: "after-push", number: 1 }), {
+    variant: "refused",
+    reason: f.joins.refusal,
+  });
+  assert.deepEqual(await readTogether(f.service, (read) => read.shipRecords("joined", itemId)), []);
   await shipToMerge(f);
   assert.deepEqual(f.sent, ["push", "update"]);
 });

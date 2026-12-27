@@ -109,6 +109,7 @@ enum Words {
     "approval_outdated": "The change, its pull request or the approval was no longer as you approved it, so the factory stopped. Look at the pull request before you start the ticket again.",
     "ci_failed": "CI failed. Nothing was merged.",
     "base_moved": "The target branch has moved since the work began, so the change no longer fits it. Nothing was merged. Start the ticket again.",
+    "base_moved_after_push": "The target branch moved after the first push. The factory left the pull request unchanged. Review it before starting the ticket again.",
     "base_clash": "The target branch has moved, and it changed the same places as this work. The names after the colon are the files, with a sign like / as _. The factory's output names all of them in full. Nothing was pushed. Start the ticket again.",
     "base_rewritten": "The target branch no longer holds the commit this work began with, so somebody rewrote it. Nothing was pushed. Start the ticket again.",
     "join_failed": "The target branch has moved, and the factory could not join this work with it. Nothing was pushed. Start the ticket again.",

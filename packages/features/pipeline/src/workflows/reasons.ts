@@ -34,6 +34,7 @@ const REASONS = [
   "approval_lost_midway",
   "ci_wait_exhausted",
   "base_moved",
+  "base_moved_after_push",
   "base_clash",
   "base_rewritten",
   "join_failed",

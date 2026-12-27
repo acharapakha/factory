@@ -42,6 +42,10 @@ export const REASONS = new Map<string, string>([
     "The target branch has moved since the work began, so the change no longer fits it. Nothing was merged. Start the ticket again.",
   ],
   [
+    "base_moved_after_push",
+    "The target branch moved after the first push. The factory left the pull request unchanged. Review it before starting the ticket again.",
+  ],
+  [
     "base_clash",
     "The target branch has moved, and it changed the same places as this work. The names after the colon are the files, with a sign like / as _. The factory's output names all of them in full. Nothing was pushed. Start the ticket again.",
   ],

@@ -6,6 +6,7 @@ import {
   type EffectStepPlan,
   type StepScopeFacts,
   validateContract,
+  validateDigest,
 } from "@acharapakha/factory-contracts";
 import { digest, type JsonValue } from "@acharapakha/factory-contracts/digest";
 import {
@@ -46,6 +47,7 @@ export function listed(deps: BrokerDependencies, source: Pick<ShipSource, "repo"
 
 export function sourceProblem(deps: BrokerDependencies, source: ShipSource) {
   const { repo, branch, headRevision, baseBranch, baseRevision, mirror, expectedOldRevision, openPr } = source;
+  const previous = source.expectedPreviousRepresentationDigest;
   if (!listed(deps, source)) return "repository_not_allowed";
   if (
     branch === baseBranch ||
@@ -59,7 +61,8 @@ export function sourceProblem(deps: BrokerDependencies, source: ShipSource) {
     !GIT_OBJECT_ID.test(headRevision) ||
     !GIT_OBJECT_ID.test(baseRevision) ||
     (expectedOldRevision !== null && !GIT_OBJECT_ID.test(expectedOldRevision)) ||
-    (openPr !== null && (!Number.isSafeInteger(openPr) || openPr < 1))
+    (openPr !== null && (!Number.isSafeInteger(openPr) || openPr < 1)) ||
+    (openPr === null ? previous !== undefined : expectedOldRevision === null || !validateDigest(previous))
   )
     return "invalid_target";
   if (!mirror || !isAbsolute(mirror.path) || mirror.headSha !== headRevision) return "mirror_not_on_host";

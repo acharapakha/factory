@@ -50,7 +50,7 @@ export { NON_FAST_FORWARD } from "./git.ts";
 export type { GitExec } from "./git-runner.ts";
 export type { HttpTransport } from "./http.ts";
 export type { RepositoryMirror } from "./mirror.ts";
-export { pullRequestUrl } from "./pr-read.ts";
+export { pullRequestUrl, sha as isGitObjectId } from "./pr-read.ts";
 export { type PublishedCommit, type PublishedRange, type PublishedTexts, publishedTexts } from "./published.ts";
 
 export interface Credential {

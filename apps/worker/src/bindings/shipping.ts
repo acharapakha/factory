@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { NON_FAST_FORWARD, publishedTexts } from "@acharapakha/factory-connectors/github";
+import { isGitObjectId, NON_FAST_FORWARD, publishedTexts } from "@acharapakha/factory-connectors/github";
 import {
   ActivityContractError,
   type ActorRef,
@@ -8,7 +8,6 @@ import {
   type RoleDefinition,
   validateAssignmentId,
   validateDigest,
-  validateId,
   type WorkTypePackEntry,
 } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
@@ -85,7 +84,8 @@ export const writesIn =
   (workType, stageId) => {
     const type = workTypes.find(({ definition }) => definition.typeId === workType);
     const role = type?.stageBindings.find((binding) => binding.stageId === stageId)?.primaryRole;
-    return roles.find(({ roleId }) => roleId === role)?.writeAccess !== "none";
+    const access = roles.find(({ roleId }) => roleId === role)?.writeAccess;
+    return access === undefined || access === "task_branch";
   };
 
 /**
@@ -177,8 +177,8 @@ export function shipping({
       body.repo.name !== repo.name ||
       body.branch !== branchOf(itemId) ||
       body.baseBranch !== baseRef ||
-      !validateId(body.baseRevision) ||
-      !validateId(body.headRevision) ||
+      !isGitObjectId(body.baseRevision) ||
+      !isGitObjectId(body.headRevision) ||
       typeof body.prNumber !== "number" ||
       !Number.isSafeInteger(body.prNumber) ||
       body.prNumber < 1 ||
@@ -261,24 +261,26 @@ export function shipping({
 
   return {
     async earlier({ itemId, assignmentId, traversalId }, read) {
+      const item = await read.item(itemId);
+      const stage = item?.route.find((step) => step.traversalId === traversalId);
+      if (item && stage && !writes(item.workType, stage.stageId)) return undefined;
       const pushed = await lastPush(itemId, read);
       const pass = await read.earlierPass(itemId, assignmentId, traversalId);
       if (!pass && !pushed) return undefined;
-      const item = await read.item(itemId);
       const change = pass && item && (await changeIn(itemId, item, [pass], read));
       // Begun anew it would lose the change that somebody wants corrected.
-      if (
-        !change ||
-        (pushed &&
-          (pushed.assignmentId !== assignmentId ||
-            change.assignmentId !== assignmentId ||
-            pushed.baseRevision !== change.baseRevision ||
-            (pushed.latest && pushed.headRevision !== change.headRevision)))
-      )
+      if (!change || (pushed && (pushed.assignmentId !== assignmentId || change.assignmentId !== assignmentId)))
         throw new StorageRefusal("invalid_request", "the earlier change of this stage can't be found");
+      if (
+        pushed &&
+        (pushed.baseRevision !== change.baseRevision || (pushed.latest && pushed.headRevision !== change.headRevision))
+      )
+        throw new StorageRefusal("invalid_request", "an automatic return requires the writer's own commit and base");
       return { headRevision: change.headRevision, journalId: change.journalId };
     },
     async join({ itemId, traversalId }, read) {
+      if ((await read.returns(itemId)).some(({ kind }) => kind === "automatic_return"))
+        return { variant: "refused", reason: "base_moved_after_push" };
       const finished = await finishedChange(itemId, traversalId, read);
       if (!finished) return null;
       const { snapshot } = await settingsNow(read);

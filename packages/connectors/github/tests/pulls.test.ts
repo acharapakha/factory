@@ -579,6 +579,22 @@ test("connector types agree with the generated contracts and canonical digest", 
   assert.equal(expectedRepresentationDigest, digest(text));
 });
 
+// The owner can turn the pull request into a draft after the broker's last read.
+test("a draft stops the update before the PATCH", async () => {
+  const h = seeded();
+  h.overrides.set("GET /pulls/1", () => json({ ...h.pull(1), draft: true }));
+  const answer = await h.host.updatePr({
+    repo,
+    ...text,
+    prNumber: 1,
+    expectedHeadSha: nextSha,
+    expectedRepresentationDigest,
+    expectedPreviousRepresentationDigest: expectedRepresentationDigest,
+  });
+  assert.partialDeepStrictEqual(answer, { ok: false, error: { reason: "pr_representation_changed" } });
+  assert.ok(!h.calls.includes("PATCH /pulls/1"));
+});
+
 // Why: a stale PR snapshot, a changed ref or a partial CI response must never authorize the PUT.
 test("refuses unknown ancestry, stale snapshots and changes during assessment", async () => {
   for (const fault of [

@@ -67,7 +67,6 @@ test("push, open, wait, merge and verify with one invocation per step", async ()
 test("a second pass updates the numbered PR under its previous digest", async () => {
   const f = fixture(true);
   const previous = f.remote.bodyDigest;
-  f.store.source.expectedPreviousRepresentationDigest = previous;
   await f.ready();
   f.host.openPr = async () => {
     throw new Error("must update the previous PR");
@@ -89,7 +88,6 @@ test("a second pass updates the numbered PR under its previous digest", async ()
 test("every observation of the returned pull request must still match when proposing its update", async () => {
   for (const action of ["git_push", "update_pr", "merge"]) {
     const f = fixture(true);
-    f.store.source.expectedPreviousRepresentationDigest = f.remote.bodyDigest;
     const read = f.host.liveFacts;
     f.host.liveFacts = async (target) => {
       const result = await read(target);
@@ -100,6 +98,47 @@ test("every observation of the returned pull request must still match when propo
     };
     await assert.rejects(f.propose(), /pr_representation_changed/);
     assert.equal(f.store.operation, null);
+  }
+});
+
+// The gate needs a proposal to report a moved base, even if the pull request already shows the new commit.
+test("a refreshed pull request base reaches the gate and the live branch still stops the push", async () => {
+  const f = fixture(true);
+  f.remote.prBase = old;
+  assert.deepEqual((await f.propose()).permittedNextSteps, ["assess_gate"]);
+  f.store.approve();
+  f.remote.facts.base_ref = { status: "known", state: "present", sha: old };
+  const answer = await f.dispatch(f.request());
+  assert.deepEqual([answer.receiptState, answer.recoveryRef], ["denied", "base_moved"]);
+  assert.equal(f.sends.length, 0);
+});
+
+// Neither the old branch tip nor the previous text can be learned from the pull request being replaced.
+test("an update needs both the recorded lease and a valid previous digest", async () => {
+  for (const missing of ["lease", "digest", "malformed", "no PR"]) {
+    const f = fixture(missing !== "no PR");
+    const { source } = f.store;
+    if (missing === "lease") source.expectedOldRevision = null;
+    if (missing === "digest") delete source.expectedPreviousRepresentationDigest;
+    if (missing === "malformed") source.expectedPreviousRepresentationDigest = "sha256:bad";
+    if (missing === "no PR") source.expectedPreviousRepresentationDigest = f.remote.bodyDigest;
+    await assert.rejects(f.propose(), /invalid_target/, missing);
+    assert.equal(f.store.operation, null);
+  }
+});
+
+// Converting the pull request to a draft withdraws it even between approval and either write.
+test("a draft stops the proposal, push and update of a returned pull request", async () => {
+  const draft = fixture(true);
+  draft.remote.draft = true;
+  await assert.rejects(draft.propose(), /pr_representation_changed/);
+  for (const step of ["push", "pr"]) {
+    const f = fixture(true);
+    await f.ready();
+    if (step === "pr") await f.send("push");
+    f.remote.draft = true;
+    assert.equal((await f.dispatch(f.request(step))).receiptState, "denied");
+    assert.equal(f.sends.length, step === "pr" ? 1 : 0);
   }
 });
 

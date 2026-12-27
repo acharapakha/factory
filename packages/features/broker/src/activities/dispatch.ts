@@ -96,10 +96,11 @@ function prepare(deps: BrokerDependencies, op: BrokerOperation, snapshot: Snapsh
       return () => deps.host.openPr({ ...pr, operationId: op.operationId });
     case "update_pr": {
       const prNumber = required(openPr, "missing_pr");
-      const previous = snapshot.live?.pr_state;
-      if (previous?.status !== "known") throw new Refusal("unknown_pr");
-      return () =>
-        deps.host.updatePr({ ...pr, prNumber, expectedPreviousRepresentationDigest: previous.pr.representationDigest });
+      const expectedPreviousRepresentationDigest = required(
+        op.source.expectedPreviousRepresentationDigest,
+        "unknown_pr",
+      );
+      return () => deps.host.updatePr({ ...pr, prNumber, expectedPreviousRepresentationDigest });
     }
     case "merge": {
       const prNumber = required(op.verifiedPrNumber, "missing_pr_proof");
