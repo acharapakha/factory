@@ -899,6 +899,56 @@ test("only the verified owner can read a matching research artifact on the activ
   assert.deepEqual(await read(), { variant: "none" });
 });
 
+// Why: runtime selection can be the only trace of a review that failed before assembly.
+test("status names the unanswered review of the finished commit even without a session", async (t) => {
+  const project = await slotProject(t);
+  const { projectId, context, release, asOwner, owner, slotOf } = project;
+  const writer = await startRun(project, "writer");
+  const { itemId } = writer;
+  await manifestOf(project, release, itemId, "writer");
+  const { runId, assignmentId } = await slotOf("review", 1);
+  await recordStageRuntime(
+    context,
+    {
+      projectId,
+      itemId,
+      traversalId: "reading",
+      itemManifestRef: "manifest-writer",
+      workflowId: `run/${runId}`,
+      effectSeq: 1,
+      trigger: { variant: "provision_session", assignmentId, sessionId: "review" },
+    },
+    { stageRuntimeRef: "stage-review", settingsSnapshotRef: "settings", pinnedAt: now },
+  );
+  const headRevision = "a".repeat(40);
+  await asOwner("update public.runs set head_revision=$3 where project_id=$1 and run_id=$2", [
+    projectId,
+    writer.runId,
+    headRevision,
+  ]);
+  await asOwner(`update public.run_fences set run_state='{"tag":"completed"}' where project_id=$1 and run_id=$2`, [
+    projectId,
+    writer.runId,
+  ]);
+  await asOwner("insert into public.change_summaries values ($1,$2,$3,$4,'{}')", [
+    projectId,
+    itemId,
+    headRevision,
+    Buffer.alloc(32),
+  ]);
+  const route = [
+    { stageId: "implement", traversalId: "traversal-writer" },
+    { stageId: "review", traversalId: "reading" },
+    { stageId: "ship", traversalId: "shipping" },
+  ];
+  await asOwner("update public.items_projection set route=$3 where project_id=$1 and item_id=$2", [
+    projectId,
+    itemId,
+    JSON.stringify(route),
+  ]);
+  assert.deepEqual((await owner.getWorkReview(itemId)).review, { variant: "unanswered", runId, headRevision });
+});
+
 // Why: a reviewer that broke keeps its last state. The owner would wait for an answer that never comes.
 test("a review is under way only while its item is in that stage", async (t) => {
   const { owner, member, stranger, ...project } = await setup(t);

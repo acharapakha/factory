@@ -298,6 +298,7 @@ export function terminalFixture(scenario: string) {
             tasks: tasks(run),
             lastTransitionAt: ago(125),
           },
+          "review-not-started": { ...stage("ship"), workTypeId: "ticket_with_review", tasks: none },
           reviewing: { ...stage("review"), tasks: tasks({ runId: "run-2", phase: "in_turn" }) },
           shipping: { ...stage("ship"), tasks: none },
           "step-under-way": { ...stage("ship"), tasks: none },

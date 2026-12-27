@@ -52,10 +52,10 @@ const WATCHED = new Map([
   ["packages/features/broker/src/activities/authority.ts", ["approverConfigured", "approverEligible"]],
   ["packages/features/broker/src/activities/dispatch.ts", ["approval_not_usable"]],
   ["packages/features/ship/src/activities/assess.ts", ["mark", "markEvidence", "markOf"]],
-  ["packages/features/ship/src/activities/bind.ts", ["critical", "markInputs", "ownerInput"]],
+  ["packages/features/ship/src/activities/bind.ts", ["critical", "markInputs", "ownerInput", "review", "reviewer"]],
   [
     "packages/features/ship/src/activities/store.ts",
-    ["critical", "ownerInput", "sentBack", "takenBack", "ticketNamed"],
+    ["critical", "ownerInput", "review", "reviewer", "sentBack", "takenBack", "ticketNamed"],
   ],
   ["packages/features/session/src/activities/host/push.ts", ["leadsToOne", "protectedPaths", "unnamed", "unsafeLink"]],
   ["packages/features/projects/src/api/index.ts", ["approvalCode", "criticalPathsOf", "passthrough", "passthroughOf"]],

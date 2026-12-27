@@ -216,10 +216,31 @@ const NOT_THERE_YET = new Set(["validation_report", "declared_scope"]);
 /** What the gate knows besides the files. A finding of a kind that is new here is critical. */
 export function criticalFindings(facts: CriticalGateFacts): CriticalHit[] {
   const { findings, labels, ownSources, ticketNamed, takenBack, sentBack, answered } = facts;
+  const reviews: CriticalHit[] = [];
   const steers: string[] = [];
   const checkTalk = "Use factory talk to check that the change follows your remarks and answers.";
   const open = findings.flatMap(({ rule, code, subjects, subjectCount }) => {
     if (USUAL.has(rule)) return [];
+    if (rule === "O9" && (code === "abstention" || code === "unfavourable")) {
+      const cause = subjects[0];
+      const reason =
+        code === "unfavourable"
+          ? "The reviewer asks you to look at this change."
+          : cause === "spend_limit"
+            ? "The spending limit stopped the review of this change."
+            : cause === "spend_unknown"
+              ? "The review stopped because usage is unknown."
+              : cause === "not_started"
+                ? "The reviewer could not start for this change."
+                : "The reviewer gave no valid answer for this change.";
+      reviews.push({
+        rule: code === "abstention" ? "missing_review" : "review_objection",
+        reason,
+        subjects,
+        subjectCount,
+      });
+      return [];
+    }
     if (rule === "O3")
       return labels.uSources.filter((source) => !ownSources.includes(source)).map((source) => `${code}: ${source}`);
     const known = subjects.length > 0 && subjects.length === subjectCount;
@@ -247,6 +268,7 @@ export function criticalFindings(facts: CriticalGateFacts): CriticalHit[] {
       "You sent this ticket's change back with your own words, and only you can say whether they are met.",
       sentBack ? ["Your words to the agent"] : [],
     ),
+    ...reviews,
     ...hit("owner_answer", checkTalk, steers.length ? [] : answered),
     ...hit("open_finding", checkTalk, steers),
     ...hit("open_finding", "The gate found something that only you can answer.", open),

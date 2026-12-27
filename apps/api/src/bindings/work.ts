@@ -199,6 +199,18 @@ const reviewOf = (context: ProjectContext, itemId: WorkReview["itemId"]): Promis
     const item = await read.item(itemId);
     if (!item && !(await read.intake(itemId))) return undefined;
     const found = await read.review(itemId);
+    const previous = item?.route.at(-2);
+    const writer = item?.route.at(-3);
+    if (previous?.stageId === "review" && writer && found?.traversalId !== previous.traversalId) {
+      // A failure before assembly leaves no review row. Use the run's selection and the change it would have read.
+      const runId = await read.selectedRun(itemId, previous.traversalId);
+      const completed = (await read.traversalRuns(itemId, writer.traversalId)).filter(
+        (run) => run.phase === "completed" && run.headRevision !== null,
+      );
+      const headRevision = completed.length === 1 && completed[0]?.headRevision;
+      if (runId && headRevision)
+        return { projectId: context.projectId, itemId, review: { variant: "unanswered", runId, headRevision } };
+    }
     const answerOf = (review: NonNullable<typeof found>): WorkReview["review"] => {
       const { runId, headRevision, phase, answer } = review;
       const wentOn = !!item && item.route.at(-1)?.traversalId !== review.traversalId;

@@ -14,7 +14,7 @@ import type {
 export type InvalidTransition = "invalid_transition";
 
 export type BlockingRuleId = "B1" | "B2" | "B7" | "B3" | "B4" | "B5" | "B6";
-export type OwnerRuleId = "O1" | "O2" | "O3" | "O4" | "O5" | "O6" | "O7" | "O8";
+export type OwnerRuleId = "O1" | "O2" | "O3" | "O4" | "O5" | "O6" | "O7" | "O8" | "O9";
 export type GateRuleId = BlockingRuleId | OwnerRuleId;
 
 export type GateQuestionResult = GateAssessment["questions"][number];
@@ -116,6 +116,8 @@ export interface GateFacts {
   readonly branch: GateBranchFacts;
   readonly ci: GateCiFacts;
   readonly validation: GateValidationFacts;
+  /** A reviewer can require the owner. Its answer never grants approval. */
+  readonly review?: "approve" | "ask_owner" | "unanswered" | "not_started" | "spend_limit" | "spend_unknown";
   readonly scope: GateScopeFacts;
   readonly steers: GateSteerFacts;
   readonly amendments: readonly GateContractAmendment[];
@@ -152,6 +154,7 @@ export interface BoundGateFacts {
         readonly evidenceRefs: readonly Id[];
       };
   readonly ci: { readonly status: GateAssessment["ci"]; readonly evidenceRefs: readonly Id[] };
+  readonly review: NonNullable<GateFacts["review"]> | null;
   readonly validation:
     | { readonly status: "missing"; readonly evidenceRefs: readonly Id[] }
     | {

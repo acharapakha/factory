@@ -383,7 +383,9 @@ export function workText(facts: Facts): string {
     ...(offer && cancel ? [`  ${offer}: ${cancel}`] : []),
     ...(facts.openQuestion === null ? ["Writer's question: Unknown. The conversation can't be read."] : []),
     ...(end ? [] : approvalLines(facts)),
-    ...reviewLines(review),
+    ...(review.review?.variant === "none" && work.workTypeId === "ticket_with_review" && work.stage?.stageId === "ship"
+      ? ["The reviewer could not start. No review is available for this change."]
+      : reviewLines(review)),
     ...(at === undefined ? [] : [`${end ? "Ended" : "Last change"}: ${minute(at)}, ${age(at)} ago`]),
     ...(facts.usage ? usageLines(facts.usage) : []),
     ...pullRequestLines(progress, end !== undefined),
