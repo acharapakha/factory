@@ -44,7 +44,7 @@ export function workflowsOf(build: string, afterWait: () => Promise<void> = asyn
     }
     if (input.waitsFor === "call") {
       const calls = proxyActivities<{ "gate.joinBase.v1"(input: unknown): Promise<unknown> }>({
-        startToCloseTimeout: "10s",
+        startToCloseTimeout: "25s",
         retry: { initialInterval: input.waitMs ?? 0, backoffCoefficient: 1 },
       });
       const request = { projectId, itemId, traversalId: "t1", stageId: "ship", requestId: "q1", number: 1 };
