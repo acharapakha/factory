@@ -273,7 +273,7 @@ async function reserve(
   // A merge that is seen to be done is adopted by a new attempt, too, whatever its checks say now.
   if (prior && (merged || !stops)) return wait(attempt, CI_PENDING);
   // The host compares only the head when it merges. So two merges at once could land on a target that one wasn't approved for.
-  if (planned.action === "merge" && !merged && (await tx.otherWrite())) return wait(attempt, CI_PENDING);
+  if (planned.action === "merge" && !merged && !stops && (await tx.otherWrite())) return wait(attempt, CI_PENDING);
   // What rules the change out counts also while its approver is missing. Otherwise it could be undone unseen.
   const redForGood = current && !awaitedChecks(op, current) && failedChecks(current);
   const { repo, baseRevision, repairsTarget } = op.source;

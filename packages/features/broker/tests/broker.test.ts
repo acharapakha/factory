@@ -605,15 +605,14 @@ test("a merge whose failed check also fails on the target waits until the target
 });
 
 // Why: a repair delivers beside another change, and the host doesn't compare the target when it merges.
-test("a merge waits while another operation has a write out, and then reads the target again", async () => {
+test("a merge waits while another operation has a write out, unless the target has moved", async () => {
   const f = await atMerge();
   const ask = mergeAsker(f);
   f.store.otherWrite = true;
   assert.deepEqual(await ask(0, "green"), ["proposed", undefined]);
-  f.store.otherWrite = false;
   f.remote.facts.base_ref = { status: "known", state: "present", sha: old };
   assert.deepEqual(await ask(1, "green"), ["denied", "base_moved"]);
-  assert.equal(f.sends.length, 2);
+  assert.deepEqual([f.store.grant?.state.tag, f.sends.length], ["voided", 2]);
 });
 
 // Why: nobody can tell from the checks when a new run began. So the last look at the failure decides, not the clock.
