@@ -42,7 +42,8 @@ export function orderWriters(chain: readonly string[], facts: WriterFacts): stri
     const expected = next && providerOf(next);
     if (index < own || own < 0) mine = add(mine, provider ?? expected);
     else if (index > own && provider !== undefined) mine = add(add(mine, provider), expected, -1);
-    placed = add(placed, index === own ? expected : (provider ?? expected));
+    // From its own place on it follows what was expected. The difference is in `mine` already.
+    placed = add(placed, own >= 0 && index >= own ? expected : (provider ?? expected));
   }
   const other = (id: string) => Number(!wrote.includes(providerOf(id) ?? ""));
   return shared(mine).sort((a, b) => other(a) - other(b));

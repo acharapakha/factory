@@ -59,6 +59,9 @@ test("tickets that start together are shared, each by its place", () => {
       turns.join(),
     );
   }
+  // The second one corrects a change of Claude, and the last two made up for that. So the first one keeps its place.
+  const corrected = [ticket("a"), ticket("b", "claude"), ticket("c", "codex"), ticket("d", "codex")];
+  assert.equal(order([], { itemId: "a", open: corrected })[0], "claude-1");
   // Codex couldn't start for a while, so later tickets went to Claude. The first one makes up for it.
   assert.equal(
     order([], { itemId: "a", open: [ticket("a"), ticket("b", "claude"), ticket("c", "claude")] })[0],
