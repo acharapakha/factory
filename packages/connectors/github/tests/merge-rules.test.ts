@@ -168,6 +168,23 @@ test("bad review fields leave the other fields intact", async () => {
   });
 });
 
+// Why: a named team can be the only required reviewer. A count of zero then hides that somebody still has to approve.
+test("the required review of a team is never reported as no review", async () => {
+  const { type, parameters } = reviews(0, false, false);
+  const rule = (required_reviewers: unknown) => ({ type, parameters: { ...parameters, required_reviewers } });
+  const team = { file_patterns: ["*"], reviewer: { id: 1, type: "Team" } };
+  for (const [teams, requiredApprovals] of [
+    [[{ ...team, minimum_approvals: 1 }], { status: "unknown", reason: "not_requested" }],
+    [[team], { status: "unknown", reason: "not_requested" }],
+    [{}, { status: "unknown", reason: "not_requested" }],
+    [[{ ...team, minimum_approvals: 0 }], 0],
+    [[], 0],
+  ] as const)
+    assert.partialDeepStrictEqual(await read(json([rule(teams)])), { requiredApprovals });
+  const both = [rule([{ ...team, minimum_approvals: 1 }]), reviews(2, false, false)];
+  assert.partialDeepStrictEqual(await read(json(both)), { requiredApprovals: 2 });
+});
+
 // Why: a rule without a type could be a queue or another review rule.
 test("an unidentified rule cannot prove the absence of a requirement", async () => {
   assert.partialDeepStrictEqual(await read(json([{}, reviews(1, false, true)])), {
