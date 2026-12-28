@@ -51,7 +51,7 @@ async function settle<T>(work: Promise<T>): Promise<T> {
   }
 }
 
-// This host cannot revoke an open network connection. Withhold the whole batch on sensitive input, except the check output that the writer has to act on.
+// This host cannot revoke an open network connection. Withhold the whole batch on sensitive input, except recorded findings for the writer.
 function receive(evidence: RunEvidence, content: Labels) {
   const { labels } = evidence;
   const result = presentationCheck({ labels, discretionaryEgress: [] }, content, undefined, { sensitive: [] });
@@ -299,3 +299,5 @@ export function messagingActivities({ context, files }: MessagingOptions) {
     ),
   ]);
 }
+
+export { objectiveContent, returnReason } from "../objective.ts";

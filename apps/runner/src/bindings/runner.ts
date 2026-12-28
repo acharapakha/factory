@@ -22,6 +22,7 @@ import { runnerTracing } from "./tracing.ts";
 /** The only variables a runner may be started with: its own settings and what a plain login shell sets. */
 const ALLOWED_ENV: ReadonlySet<string> = new Set([
   "FACTORY_ACCOUNT_FILE",
+  "FACTORY_AGENT_PLACES",
   "FACTORY_ALLOWED_HOSTS",
   "FACTORY_CLAUDE_EFFORT",
   "FACTORY_CLAUDE_MODEL",
@@ -78,6 +79,7 @@ export interface RunnerShellConfig {
 
 /** What the session host needs. Every path is absolute. */
 export interface HostSettings {
+  readonly maxSessions: number;
   readonly dataRoot: string;
   readonly dockerSocket: string;
   readonly image: string;
@@ -162,6 +164,9 @@ export function parseHostSettings(env: Readonly<Record<string, string | undefine
     if (!isAbsolute(value)) throw new Error(`${name} must be an absolute path`);
     return value;
   };
+  const places = env.FACTORY_AGENT_PLACES ?? "2";
+  if (!/^[1-9]\d*$/.test(places) || Number(places) > 2_147_483_647)
+    throw new Error("FACTORY_AGENT_PLACES must be a whole number from 1 to 2147483647.");
   const image = setting("FACTORY_SANDBOX_IMAGE");
   if (!/^[\w./:-]+@sha256:[a-f0-9]{64}$/.test(image))
     throw new Error("FACTORY_SANDBOX_IMAGE must name the image by digest: <name>@sha256:<digest>");
@@ -177,6 +182,7 @@ export function parseHostSettings(env: Readonly<Record<string, string | undefine
   const needs = (name: string) => Object.values(profiles).some(({ provider }) => provider === name);
   return {
     dataRoot,
+    maxSessions: Number(places),
     dockerSocket: path("FACTORY_DOCKER_SOCKET"),
     image,
     scanner: path("FACTORY_SCANNER"),

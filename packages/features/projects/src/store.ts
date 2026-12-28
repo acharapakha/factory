@@ -97,6 +97,7 @@ export class SetupStepFailed extends Error {
 }
 
 export interface SetupInput {
+  readonly places?: number;
   readonly project: Parsed;
   /** Whether the file switches helpers on. Like the other launch switches it isn't stored, but it decides the tools. */
   readonly helpers: boolean;
@@ -449,17 +450,18 @@ async function recordRelease(
 }
 
 /** Each profile has one pool. Profiles of the same provider share the host login. */
-async function planSlots({ project, machineId: hostId }: SetupInput, ctx: ProjectContext) {
+async function planSlots({ project, machineId: hostId, places }: SetupInput, ctx: ProjectContext) {
   const changes = [];
+  const main = await readCapacityPools(ctx, project.profileId);
+  const totalSlots = places ?? main.find((pool) => pool.poolId === "main")?.totalSlots ?? 2;
   for (const [profileId, { provider }] of Object.entries(project.storedProfiles)) {
     const poolId = profileId === project.profileId ? "main" : `profile-${profileId}`;
     const providerAccountRef = provider === "claude" ? "host-login" : `${provider}-host-login`;
     const binding = { poolId, hostId, profileId, provider, providerAccountRef };
-    const [pool, ...others] = await readCapacityPools(ctx, profileId);
+    const [pool, ...others] = poolId === "main" ? main : await readCapacityPools(ctx, profileId);
     if (pool && (others.length || !isDeepStrictEqual(pool, { ...binding, totalSlots: pool.totalSlots })))
       throw new Error("The project has another slot");
-    // All profiles can use both places. The project limit applies across them at grant time.
-    if (pool?.totalSlots !== 2) changes.push({ ...binding, totalSlots: 2 });
+    if (pool?.totalSlots !== totalSlots) changes.push({ ...binding, totalSlots });
   }
   return changes;
 }

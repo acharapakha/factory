@@ -64,6 +64,13 @@ export const HOST_UNREADABLE = "host_unreadable";
 export const CHECKS_NOT_GREEN = "ci_not_green_on_head";
 export const CHECKS_CHANGED = "ci_changed";
 export const HOST_REFUSED_MERGE = "host_refused_merge";
+/** The branch has no merge queue. Nothing was sent. */
+export const MERGE_QUEUE_DISABLED = "merge_queue_disabled";
+/**
+ * The queue says that it merged the pull request, and the pull request doesn't show it. That mostly lasts seconds, but it
+ * can stay. Only the commits of the base branch then prove the merge. It must not be queued again.
+ */
+export const QUEUE_MERGE_UNCONFIRMED = "queue_merge_unconfirmed";
 /** Reasons of a merge that was not sent. An earlier call that landed after all leaves the same traces. */
 export const BASE_SHA_MOVED = "base_sha_moved";
 export const PR_NOT_OPEN = "pr_not_open";
@@ -213,6 +220,7 @@ export type CodeHostUnknownFactReason =
   | "workflow_parse_error"
   | "too_many_jobs"
   | "not_requested"
+  | "team_review_required"
   | "truncated_audience"
   | "truncated_integrations"
   | "truncated_tree"
@@ -544,6 +552,54 @@ export interface MergePrRequest {
   readonly mergePolicy?: PrMergePolicy;
 }
 
+export interface ReadQueueRequest {
+  readonly repo: CodeHostRepo;
+  readonly prNumber: number;
+}
+
+export type EnqueuePrRequest = Omit<
+  MergePrRequest,
+  "expectedBaseSha" | "mergeMethod" | "commitTitle" | "commitMessage"
+>;
+
+export interface DequeuePrRequest extends ReadQueueRequest {
+  readonly entryId: string;
+}
+
+export interface QueueEntry {
+  readonly id: string;
+  readonly state: "queued" | "awaiting_checks" | "mergeable" | "unmergeable" | "locked";
+  readonly position: number;
+  readonly enqueuedAt: string;
+  readonly headSha: GitObjectId;
+  readonly groupBaseSha: GitObjectId | null;
+  readonly groupHeadSha: GitObjectId | null;
+}
+
+/** A host observation. A reported merge still needs its commit proof. */
+export type QueueStatus = {
+  readonly headSha: GitObjectId;
+  readonly baseRef: string;
+  readonly observedAtMs: number;
+} & (
+  | { readonly status: "waiting"; readonly entry: QueueEntry }
+  | { readonly status: "merged"; readonly mergeCommitSha: GitObjectId }
+  | {
+      readonly status: "removed";
+      readonly reason: string | null;
+      readonly removedAt: string;
+      readonly groupHeadSha: GitObjectId | null;
+    }
+  | { readonly status: "not_queued" }
+  | { readonly status: "closed" }
+);
+
+export interface MergeQueue {
+  enqueuePr(req: EnqueuePrRequest): Promise<CodeHostResult<QueueEntry>>;
+  readQueue(req: ReadQueueRequest): Promise<CodeHostResult<QueueStatus>>;
+  dequeuePr(req: DequeuePrRequest): Promise<CodeHostResult<QueueStatus>>;
+}
+
 export interface MergeReceipt {
   readonly prNumber: number;
   readonly merged: true;
@@ -845,7 +901,11 @@ export interface CodeHost {
   probePr(req: ProbePrRequest): Promise<CodeHostProbeOutcome>;
   mergePr(req: MergePrRequest): Promise<CodeHostResult<MergeReceipt>>;
   probeMerge(req: ProbeMergeRequest): Promise<CodeHostProbeOutcome>;
-  getChecks(repo: CodeHostRepo, sha: GitObjectId): Promise<CodeHostResult<ChecksSummary>>;
+  /**
+   * The checks of exactly this commit. With a branch, a check that the branch requires is waited for while it isn't
+   * there: the answer is then `pending`, never `green` or `none`.
+   */
+  getChecks(repo: CodeHostRepo, sha: GitObjectId, branch?: string): Promise<CodeHostResult<ChecksSummary>>;
   getPr(repo: CodeHostRepo, prNumber: number): Promise<CodeHostResult<PrDetails>>;
   listPrReviews(repo: CodeHostRepo, prNumber: number): Promise<CodeHostResult<readonly PrReview[]>>;
   listPrComments(repo: CodeHostRepo, prNumber: number): Promise<CodeHostResult<readonly PrComment[]>>;

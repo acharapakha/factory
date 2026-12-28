@@ -29,6 +29,7 @@ import {
   type GateExit,
   gateDecision,
   noteAnswer,
+  reviewReturn,
   type ShipEvent,
   saidNo,
   shipPlanProblem,
@@ -164,7 +165,6 @@ export async function ship(
       return leave(run, decision.exit.result === "finding" ? "gate_failed" : "gate_unusable", decision.exit);
     }
 
-    // Set before the request: the answer may arrive before the request returns.
     const { approvalId, scopeDigest } = decision.scope;
     if (state.usedApprovals.some((used) => used.approvalId === approvalId)) {
       return leaveUnsent(run, scope, "gate_unusable", escalated("approval_reused", approvalId));
@@ -181,6 +181,23 @@ export async function ship(
       return leaveUnsent(run, scope, "gate_unusable", escalated("approvals_exhausted", approvalId));
     }
     const before = state.usedApprovals.findLast((used) => used.traversalId === scope.traversalId);
+    const decide =
+      !before && run.reviewReturn === "available" && reviewReturn(def, state.nextStageId, state.edgeCounters);
+    if (decide && patched("return-reviews")) {
+      await run.running();
+      run.reviewReturn = {};
+      const answer = await run.outlast(orNull(run.call.returnReview({ ...stageRequest(run, scope), approvalId })));
+      const { revoked } = run.reviewReturn;
+      run.reviewReturn = null;
+      const exit = decide(answer);
+      if (exit) return leave(run, "sent_back", exit);
+      const denied = await recordedNo(run, scope);
+      if (denied) return leave(run, ...saidNo(denied));
+      // A stored return ends this pass. Only an approval still needs a live runtime.
+      if (revoked) await run.revoke(revoked);
+      await run.running();
+    }
+    // Set before the request: the answer may arrive before the request returns.
     state.approval = { approvalId, scopeDigest, state: "pending" };
     state.usedApprovals.push({ operationKey, approvalId, traversalId: scope.traversalId, answer: state.approval });
     move(run, "owner_required");
