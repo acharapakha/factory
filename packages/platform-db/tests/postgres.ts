@@ -7049,14 +7049,18 @@ test("a delivery waiting for a second approval yields its claim only while runni
   await close("overlap");
   const joined = await a.ask("joined", "original");
   await a.move(2, "running", "paused");
+  const holder = async () => (await session.readTogether(ctx, (read) => read.deliveryOrder())).holder.variant;
+  assert.equal(await holder(), "held");
   assert.equal(await b.claim("second"), "waiting");
   await a.move(3, "paused", "running");
+  assert.equal(await holder(), "none");
   await owner.query(`set app.project_id='${ctx.projectId}'`);
   await owner.query(
     `insert into public.operations values
     ($1,'ship','ship','digest','{"scope":{"itemId":"a"}}','needs_owner','digest','{}')`,
     [ctx.projectId],
   );
+  assert.equal(await holder(), "held");
   assert.equal(await b.claim("second"), "waiting");
   assert.equal(await a.claim("original"), "waiting");
   assert.equal(await a.claim("joined"), "waiting");

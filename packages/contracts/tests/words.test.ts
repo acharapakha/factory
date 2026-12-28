@@ -55,6 +55,6 @@ test("delivery words distinguish an undecided order from one with nothing ready"
   );
   assert.equal(
     deliveryLine({ holder, next: { variant: "ordered", itemIds: [] } }),
-    "No change holds the delivery turn. No other change is ready for delivery.",
+    "No change holds the delivery turn. No change is waiting that could take it now.",
   );
 });
