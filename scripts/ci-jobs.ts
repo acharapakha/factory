@@ -197,7 +197,9 @@ function graph(gone: readonly string[] = []) {
         ([, pattern = ""]) => `**/${pattern.replace(/\$\{[^{}]*\}/g, "*").replace(/^(\.{0,2}\/)+/, "")}`,
       ),
     );
-    for (const pattern of unique(searches.flat())) paths.push(...all.filter((file) => matchesGlob(file, pattern)));
+    // A pattern can find a folder, too.
+    for (const pattern of unique(searches.flat()))
+      paths.push(...all.filter((file) => matchesGlob(file, pattern) || matchesGlob(file, `${pattern}/**`)));
     const root = /(?<!cwd: )new URL\(\s*["'`](\.\.\/){3,}/.test(body);
     const made = {
       paths,
