@@ -19,9 +19,21 @@ test("a check of what changed compares a queued commit with the base that the qu
     assert.match(step, /--base "\$BASE"/);
     assert.doesNotMatch(step, /--base "?HEAD/);
   }
+  // A shallow checkout doesn't have that base. The secret scan has the whole history.
+  const fetching =
+    /if \[ "\$BASE" != "HEAD\^1" \]; then git fetch --quiet --depth=1 origin "\$BASE"; fi\n[\s\S]*--base "\$BASE"/;
+  const [scan, ...others] = checks.filter((step) => !fetching.test(step));
+  assert.match(scan ?? "", /scan-diff/);
+  assert.equal(others.length, 0);
+  const security =
+    workflow("ci")
+      .split(/^ {2}security:\n/m)[1]
+      ?.split(/^ {2}\w/m)[0] ?? "";
+  assert.match(security, /fetch-depth: 0\n/);
 });
 
-test("a merge group starts the checks and never a release", () => {
+test("a merge group starts the checks and never a release, and its run lets nobody release", () => {
+  assert.match(workflow("release-client"), /workflows\/ci\.yml\/runs\?head_sha=\$GITHUB_SHA&event=push&branch=main/);
   const ci = workflow("ci");
   assert.match(ci, /^ {2}merge_group:\n {4}types: \[checks_requested\]$/m);
   assert.match(ci, /^ {2}release:\n(?: {4}.*\n)*? {4}if: github\.event_name == 'push' && /m);
