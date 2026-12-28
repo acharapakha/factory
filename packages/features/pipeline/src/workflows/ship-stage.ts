@@ -92,6 +92,7 @@ export async function ship(
   deliveryTurn?: (approval: Approval) => Promise<boolean>,
 ): Promise<GateExit> {
   const { state } = run;
+  const joinReviewed = state.reviewingJoin === true;
   // Inside the stage only a revoked runtime leads back here.
   if (state.shipPhase === null || SHIP_ENDS.has(state.shipPhase)) {
     state.shipPhase = "planning";
@@ -187,6 +188,20 @@ export async function ship(
         return leave(run, "review_after_join", { result: "finding", findingId, kind: "review_after_join" });
       }
     }
+
+    // The writer never saw the joined commit, so a new try on today's target branch is the way on.
+    if (
+      joinReviewed &&
+      verdict.variant === "owner_required" &&
+      verdict.reasons.includes("unfavourable") &&
+      patched("joined-review-objected")
+    )
+      return leaveUnsent(run, scope, "gate_failed", {
+        result: "finding",
+        findingId: verdict.assessmentRef,
+        kind: "local_fix",
+        reason: "review_objected",
+      });
 
     const { approvalId, scopeDigest } = decision.scope;
     if (state.usedApprovals.some((used) => used.approvalId === approvalId)) {
