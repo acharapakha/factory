@@ -49,8 +49,7 @@ export const providerEntry = (provider: ProviderConnector): Connector => ({
       const reason = error instanceof RuntimeFault ? error.reason : "no_answer";
       if (reason === "login_missing") return { state: "signed_out", next: signIn };
       // An old program can harm the login, so nobody is told to sign in to it.
-      const old = error instanceof RuntimeFault && error.errorClass === "adapter_incompatible";
-      const next = old ? `Update ${provider.title}.` : `If it isn't signed in: ${signIn}`;
+      const next = reason === "program_too_old" ? `Update ${provider.title}.` : `If it isn't signed in: ${signIn}`;
       return { state: "unclear", detail: `its check ended with ${reason}`, next };
     }
   },

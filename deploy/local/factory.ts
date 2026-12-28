@@ -1088,12 +1088,14 @@ async function lookAtMachine(at: Places, env: NodeJS.ProcessEnv, docker: boolean
 
 type StartMode = "start" | "resume" | "update";
 
+const testVariables = (env: NodeJS.ProcessEnv) =>
+  ["FACTORY_CLAUDE_PROGRAM", "FACTORY_TEST_STAND_INS"]
+    .filter((name) => env[name] !== undefined)
+    .map((name) => `Unset ${name}. It is only for tests: the factory uses the installed program.`);
+
 /** Everything that stands in the way of a start, whatever the project. */
 async function problems(at: Places, env: NodeJS.ProcessEnv, docker: boolean, mode: StartMode): Promise<string[]> {
-  const found: string[] = [];
-  for (const name of ["FACTORY_CLAUDE_PROGRAM", "FACTORY_TEST_STAND_INS"])
-    if (env[name] !== undefined)
-      found.push(`Unset ${name}. It is only for tests: the factory uses the installed program.`);
+  const found = testVariables(env);
   if (Number(process.versions.node.split(".")[0]) < 26) found.push(`Node ${process.version} is too old. Use Node 26.`);
   if (!docker) found.push("Docker does not answer. Start it (on a Mac: OrbStack) and try again.");
   else if ((await compose(env, "version")) === undefined) found.push("Docker has no Compose plugin. Install it.");
@@ -1712,8 +1714,11 @@ if (import.meta.main) {
   try {
     if (command === "project") process.exitCode = await runProject(rest, places(), process.env);
     else if (command === "board") console.log(await boardCommand(places(), process.env, rest));
-    else if (command === "connector") console.log(await connectorCommand(rest, process.env));
-    else if (
+    else if (command === "connector") {
+      const refused = testVariables(process.env);
+      if (refused.length > 0) throw new Error(refused.join("\n"));
+      console.log(await connectorCommand(rest, process.env));
+    } else if (
       (!options && !temporary && rest.length > 0) ||
       !["up", "resume", "recovery", "secrets"].includes(command ?? "")
     )
