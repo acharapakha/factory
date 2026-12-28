@@ -14,7 +14,8 @@ export async function returnsOf(read: Reads, { state, waiter }: StoredApproval):
   const supported =
     typeof assessed === "object" && assessed !== null && "mayReturn" in assessed && assessed.mayReturn === true;
   const used = returns.length;
-  const now = returns.some((one) => one.approvalId === approvalId)
+  // A review return comes before its approval opens. If its answer was lost, the approval opened and still waits.
+  const now = returns.some((one) => one.kind !== "review_return" && one.approvalId === approvalId)
     ? "sent_back"
     : state.tag !== "pending"
       ? "closed"

@@ -48,25 +48,16 @@ describe("the owner's no beside a join and a revoked runtime", () => {
     });
   });
 
-  // Why: both limits keep a ticket from going on for ever, and each counts over the whole ticket. One that started again
-  // with each return would allow fifteen joins. One that took from the other would end a ticket that the owner sent back.
-  test("five joins and two returns count side by side", async () => {
+  // Why: a returned change meets the target branch again. Its joins must neither use up its returns nor end the ticket.
+  test("six joins leave both returns to the ticket", async () => {
     const both = restless(2, "gate");
     await lab.item(given, both.fakes, async (item) => {
       await sendBack(item, both, "appr-1.3", 2);
       await sendBack(item, both, "appr-1.3-next", 2);
-      await endsWith(item, "head_moved");
-      assert.deepEqual(joins(item), [1, 2, 3, 4, 5]);
-      assert.equal((await item.runStarts()).length, 3);
-      assert.deepEqual(both.host.sent, []);
-    });
-    const used = restless(5, "gate");
-    await lab.item(given, used.fakes, async (item) => {
-      await sendBack(item, used, "appr-1.6", 0);
-      await sendBack(item, used, "appr-1.6-next", 0);
-      await approve(item, "appr-1.6-next-next");
+      await approve(item, "appr-1.3-next-next");
       assert.equal((await item.result()).item.tag, "closed");
-      assert.deepEqual(joins(item), [1, 2, 3, 4, 5]);
+      assert.deepEqual(joins(item), [1, 2, 3, 4, 5, 6]);
+      assert.equal((await item.runStarts()).length, 3);
     });
   });
 

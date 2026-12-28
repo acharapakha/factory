@@ -2,15 +2,15 @@
 // in each description finds what exists, and the journal remembers what the search may not show. Two runs at the same
 // time are not guarded against.
 
-import { createHash } from "node:crypto";
-import { open, readFile, rename } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { open, readFile, rename, rm } from "node:fs/promises";
 import type {
   RenderedWorkSourcePayload,
   WorkSource,
   WorkSourceError,
   WorkSourceIssue,
 } from "@acharapakha/factory-ports/work-source";
-import { hasMarker, sameText } from "../src/markdown.ts";
+import { hasMarker, sameText } from "./markdown.ts";
 import { describeTicket, type Ticket } from "./ticket-list.ts";
 
 export interface CreateTicketsInput {
@@ -55,6 +55,18 @@ function differences(issue: WorkSourceIssue, { rendered }: Planned): CreatedTick
   if (!sameText(issue.description, fields.description)) differs.push("description");
   return differs;
 }
+
+/** Names a ticket that is not in the asked project. Without one, every ticket is where it may be. */
+export function elsewhere(
+  projectId: string | undefined,
+  key: string,
+  { identifier, projectId: found }: WorkSourceIssue,
+): readonly string[] {
+  if (projectId === undefined || found === projectId) return [];
+  return [`${identifier} (${key}) is ${found === undefined ? "in no project" : `in project ${found}`}`];
+}
+export const misplacedReason = (projectId: string | undefined, found: readonly string[]): string =>
+  `move these tickets to project ${projectId} in Linear, then run again: ${found.join(", ")}`;
 
 /** All tickets of the team that carry a marker of this plan. */
 async function listPlanned(
@@ -111,16 +123,22 @@ async function readJournal(
 
 /** Replaces the journal in one step, so that a stop never leaves half a file. */
 async function writeJournal(file: string, planId: string, journal: Journal): Promise<boolean> {
-  const next = `${file}.next`;
+  // A name of its own: any fixed one may be another plan's journal.
+  const next = `${file}.${randomUUID()}.tmp`;
   try {
-    const handle = await open(next, "w", 0o600);
+    const handle = await open(next, "wx", 0o600);
     try {
-      await handle.writeFile(`${JSON.stringify({ planId, tickets: Object.fromEntries(journal) }, null, 2)}\n`);
-      await handle.sync();
-    } finally {
-      await handle.close();
+      try {
+        await handle.writeFile(`${JSON.stringify({ planId, tickets: Object.fromEntries(journal) }, null, 2)}\n`);
+        await handle.sync();
+      } finally {
+        await handle.close();
+      }
+      await rename(next, file);
+    } catch (error) {
+      await rm(next, { force: true });
+      throw error;
     }
-    await rename(next, file);
     return true;
   } catch {
     return false;
@@ -165,9 +183,13 @@ export async function createTickets(input: CreateTicketsInput): Promise<CreateTi
     planned.push({ ticket, markerKey: `${markerPrefix}${ticket.key}`, rendered: result.value });
   }
 
+  // The marker finds a plan's tickets in any project of the team.
+  const misplaced = (found: readonly string[], key?: string) => stop(misplacedReason(projectId, found), key);
+
   const listed = await listPlanned(source, teamId, markerPrefix);
   if ("problem" in listed) return stop(`run again once Linear's tickets can be read (${listed.problem})`);
   let twice: string | undefined;
+  const wrong: string[] = [];
   for (const plan of planned) {
     const { key } = plan.ticket;
     const [issue, second] = listed.issues.filter(({ description }) => hasMarker(description, plan.markerKey));
@@ -175,11 +197,13 @@ export async function createTickets(input: CreateTicketsInput): Promise<CreateTi
     else if (issue !== undefined) {
       const { id: issueId, identifier } = issue;
       created.set(key, { key, issueId, identifier, differs: differences(issue, plan) });
+      wrong.push(...elsewhere(projectId, key, issue));
     }
   }
   if (twice !== undefined) {
     return stop(`two tickets have the key ${twice}; remove the marker line from all but one, then run again`, twice);
   }
+  if (wrong.length > 0) return misplaced(wrong);
 
   const read = await readJournal(journalFile, planId);
   if ("problem" in read) return stop(read.problem);
@@ -217,6 +241,7 @@ export async function createTickets(input: CreateTicketsInput): Promise<CreateTi
     if (!(await writeJournal(journalFile, planId, journal))) return stop(unwritten, key);
     const result = await source.createIssue({ rendered: rendered.value });
     let made: CreatedTicket;
+    let moved: readonly string[] = [];
     if (result.ok) {
       const { issueId, identifier } = result.value;
       // The connector confirms the title and the text of what it created.
@@ -235,11 +260,20 @@ export async function createTickets(input: CreateTicketsInput): Promise<CreateTi
       }
       const { id: issueId, identifier } = issue;
       made = { key, issueId, identifier, differs: differences(issue, plan) };
+      // The list is new, so every ticket of the plan in it is checked again, not only this one.
+      moved = planned.flatMap((other) =>
+        found === undefined || "problem" in found
+          ? []
+          : found.issues
+              .filter(({ description }) => hasMarker(description, other.markerKey))
+              .flatMap((listedIssue) => elsewhere(projectId, other.ticket.key, listedIssue)),
+      );
     }
     created.set(key, made);
     const { issueId } = made;
     journal.set(key, issueId);
     if (!(await writeJournal(journalFile, planId, journal))) return stop(unwritten, key);
+    if (moved.length > 0) return misplaced(moved, key);
   }
   return { ok: true, created: inListOrder() };
 }

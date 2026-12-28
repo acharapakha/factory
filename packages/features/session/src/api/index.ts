@@ -92,7 +92,8 @@ export function hostStore({
       return { logicalTurn, fence, ...stored, possiblySeen: stored.possiblySeen || possiblySeen };
     },
     async staged({ logicalTurn, fence }) {
-      const { staged } = await readMailbox(await scopeOf(logicalTurn.projectId), { logicalTurn, fence });
+      const { staged, question } = await readMailbox(await scopeOf(logicalTurn.projectId), { logicalTurn, fence });
+      if (question) return { question };
       return staged.map(({ requestIdentity }) => requestIdentity);
     },
     ...(checked && {

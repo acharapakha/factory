@@ -17,6 +17,8 @@ export interface WorkspaceToolsOptions extends ToolOptions {
 export interface WorkspaceToolsServer {
   /** The names the CLI must report for this run. */
   readonly names: readonly string[];
+  /** Consecutive failures of the same call with the same first line. */
+  identicalFailures(): number;
   /** Loopback only. */
   readonly url: string;
   /**
@@ -89,6 +91,12 @@ export async function serveWorkspaceTools(
   const running = new Map<Id, AbortController>();
   const requests = new Set<Promise<void>>();
   let host = "";
+  let lastFailure: Buffer | undefined;
+  let failures = 0;
+  function answered(key?: Buffer) {
+    failures = !key ? 0 : lastFailure?.equals(key) ? failures + 1 : 1;
+    lastFailure = key;
+  }
 
   function send(response: ServerResponse, status: number, body?: unknown) {
     response.writeHead(status, body === undefined ? {} : { "content-type": "application/json" });
@@ -107,14 +115,28 @@ export async function serveWorkspaceTools(
     response.writeHead(200, { "content-type": "application/json" });
     response.write(" ");
     const heartbeat = setInterval(() => response.write(" "), heartbeatMs);
+    const { name, arguments: input = {} } = params;
+    function failed(message: string) {
+      // Tool arguments are flat. Ignore key order and the random frame below the first line.
+      const args = record(input)
+        ? Object.fromEntries(
+            Object.keys(input)
+              .sort()
+              .map((key) => [key, input[key]]),
+          )
+        : input;
+      answered(hash(JSON.stringify([name, args, message.split("\n", 1)[0]])));
+    }
     let answer: unknown;
     try {
-      const { name, arguments: input = {} } = params;
       const result = typeof name === "string" ? await tools.call(name, input, controller.signal) : undefined;
+      if (result?.isError) failed(result.text);
+      else answered();
       answer = result
         ? { jsonrpc: "2.0", id, result: { content: [{ type: "text", text: result.text }], isError: result.isError } }
         : failure(id, -32602, "unknown tool");
     } catch {
+      failed("the tool failed");
       // The cause can quote a file or a command, so it stays here.
       answer = failure(id, -32603, "the tool failed");
     } finally {
@@ -191,6 +213,7 @@ export async function serveWorkspaceTools(
   return ok({
     names: tools.definitions.map(({ name }) => name),
     url: `http://${host}/mcp`,
+    identicalFailures: () => failures,
     endCalls,
     async close() {
       const closed = new Promise<void>((resolve) => server.close(() => resolve()));

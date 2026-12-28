@@ -15,8 +15,8 @@ import { joinLabels, matchProtected, outsideScope, STORED_DATA } from "@acharapa
 import { baseMoved, type CodeHost, host_unreadable, unreadForNow } from "@acharapakha/factory-ports/code-host";
 import { fingerprint, isJson } from "./identity.ts";
 import { type MarkInputs, markInputs, ownerFacts } from "./mark.ts";
-import { matchPlan, stepProblem } from "./plan.ts";
-import type { AssessmentFacts, ShipSnapshot } from "./types.ts";
+import { matchMerge, matchPlan, stepProblem } from "./plan.ts";
+import type { AssessmentFacts, GateInputs, ShipSnapshot } from "./types.ts";
 
 export type GateHost = Pick<CodeHost, "liveFacts">;
 
@@ -37,11 +37,15 @@ export function unknownLabels(source: string): Labels {
   return { untrusted: true, sensitive: true, uSources: [source], sSources: [source] };
 }
 
+type Observation = "before_push" | "before_merge" | "diagnosis";
+
 async function observe(
   host: GateHost,
-  data: ShipSnapshot,
-  diagnosis: boolean,
+  data: GateInputs,
+  mode: Observation,
 ): Promise<Pick<GateFacts, "branch" | "ci"> | string> {
+  const diagnosis = mode === "diagnosis";
+  const atHead = mode !== "before_push";
   const { source } = data;
   const { headRevision, baseRevision } = source;
   const { repo, branch, baseBranch, expectedOldRevision } = source;
@@ -51,7 +55,7 @@ async function observe(
     branch,
     baseBranch,
     headSha: headRevision,
-    effectClass: diagnosis ? "merge" : "git_push",
+    effectClass: atHead ? "merge" : "git_push",
     ...(source.requiredChecks === undefined ? {} : { requiredChecks: source.requiredChecks }),
     ...(source.openPr === null ? {} : { prNumber: source.openPr }),
     ...(!data.mirrorPath ? {} : { pushedCommitTree: { commitSha: headRevision, mirrorPath: data.mirrorPath } }),
@@ -89,14 +93,21 @@ async function observe(
   const states = { green: "green", failed: "red", pending: "running" } as const;
   const overall = checks.status === "known" ? checks.checks.overall : "none";
   if (diagnosis && !moved && overall === "none") return "checks";
-  const awaitingPush =
-    expectedOldRevision !== headRevision && (checks.status !== "unknown" || checks.reason === "unverified_404");
-  const status = overall !== "none" ? states[overall] : awaitingPush ? "deferred" : "missing";
+  const canDefer = checks.status !== "unknown" || checks.reason === "unverified_404";
+  // Right after a publication the checks still run or are absent. The broker waits for them before the merge, and only
+  // its refusal of a red one can send the change back.
+  const deferred =
+    canDefer &&
+    (mode === "before_merge" ? overall !== "green" : overall === "none" && expectedOldRevision !== headRevision);
+  const status = deferred ? "deferred" : overall === "none" ? "missing" : states[overall];
   return {
     branch: {
       status: "observed",
       branchHead: ref.state === "present" ? ref.sha : null,
-      expectation: diagnosis ? { kind: "at_head" } : { kind: "before_push", expectedOldRevision },
+      expectation:
+        mode === "before_push"
+          ? { kind: "before_push", expectedOldRevision }
+          : { kind: diagnosis ? "at_head" : "before_merge" },
       headIncludesBase: !moved && ancestry.status === "known" && ancestry.includesBase,
     },
     ci: { status },
@@ -151,10 +162,63 @@ export async function bind(
   host: GateHost,
 ): Promise<Bound | string> {
   if (!data?.operation) return "operation";
+  const { source, operation } = data;
+  if (!source) return "shipSource";
+  if (!isJson(operation)) return "operation";
+  if (!isJson(data.steps)) return "steps";
+  const { proposal, state, bindingDigest, mergeDenied } = operation;
+  const { operationKey, scope } = input;
+  if (
+    !proposal?.scope ||
+    typeof mergeDenied !== "boolean" ||
+    proposal.operationKey !== operationKey ||
+    (proposal.effectClass !== "merge" && proposal.effectClass !== "open_pr") ||
+    fingerprint(proposal.scope) !== fingerprint(scope) ||
+    !validateDigest(bindingDigest)
+  )
+    return "operation";
+  const diagnosis =
+    proposal.effectClass === "merge" &&
+    mergeDenied &&
+    (state === "needs_owner" || state === "refused" || state === "in_progress" || state === "superseded_by_route");
+  const singleMerge = proposal.effectClass === "merge" && proposal.steps?.length === 1;
+  if (!diagnosis && (state !== "planned" || (mergeDenied && !singleMerge))) return "operationState";
+  const plan =
+    proposal.effectClass === "open_pr"
+      ? matchPlan(scope, proposal, source, "publication")
+      : matchMerge(scope, proposal, source);
+  if (!plan) return "proposal";
+  if (!Array.isArray(data.steps) || data.steps.length !== proposal.steps.length) return "stepScopeFacts";
+  const steps: StepScopeFacts[] = [];
+  for (const step of proposal.steps) {
+    const row = data.steps.find((s) => s?.stepId === step.stepId);
+    if (!row || row.operationKey !== operationKey || !validateContract("urn:factory:effects:StepScopeFacts:1", row).ok)
+      return `stepScopeFacts.${step.stepId}`;
+    const problem = stepProblem(source, step, row);
+    if (problem) return problem;
+    steps.push(row);
+  }
+
+  const bound = await bindInputs(
+    input,
+    data,
+    host,
+    diagnosis ? "diagnosis" : singleMerge ? "before_merge" : "before_push",
+  );
+  return typeof bound === "string" ? bound : { ...bound, steps, bindingDigest, diagnosis };
+}
+
+export async function bindInputs(
+  input: GateAssessmentInput,
+  data: GateInputs,
+  host: GateHost,
+  mode: Observation = "before_push",
+): Promise<Omit<Bound, "steps" | "bindingDigest" | "diagnosis"> | string> {
+  const { operationKey, scope } = input;
   for (const [name, value] of Object.entries(data)) {
     if (!isJson(value)) return name;
   }
-  const { source, operation, summary, changeSet, policy, settings, declaredScope, actor, evidence } = data;
+  const { source, summary, changeSet, policy, settings, declaredScope, actor, evidence } = data;
   if (!source) return "shipSource";
   if (declaredScope === undefined) return "declaredScope";
   if (
@@ -164,21 +228,6 @@ export async function bind(
       !Array.isArray(declaredScope.evidenceRefs))
   )
     return "declaredScope";
-  const { proposal, state, bindingDigest, mergeDenied } = operation;
-  const { operationKey, scope } = input;
-  if (
-    !proposal?.scope ||
-    typeof mergeDenied !== "boolean" ||
-    proposal.operationKey !== operationKey ||
-    proposal.effectClass !== "merge" ||
-    fingerprint(proposal.scope) !== fingerprint(scope) ||
-    !validateDigest(bindingDigest)
-  )
-    return "operation";
-  const diagnosis =
-    mergeDenied &&
-    (state === "needs_owner" || state === "refused" || state === "in_progress" || state === "superseded_by_route");
-  if (!diagnosis && (state !== "planned" || mergeDenied)) return "operationState";
   if (
     !summary ||
     !validateContract("urn:factory:ship:ChangeSummary:1", summary).ok ||
@@ -202,19 +251,6 @@ export async function bind(
   if (!settings || !validateId(settings.snapshotId)) return "settings";
   if (actor?.kind !== "service" || !validateContract("urn:factory:common:ActorRef:1", actor).ok) return "actor";
 
-  const plan = matchPlan(scope, proposal, source);
-  if (!plan) return "proposal";
-  if (!Array.isArray(data.steps) || data.steps.length !== proposal.steps.length) return "stepScopeFacts";
-  const steps: StepScopeFacts[] = [];
-  for (const step of proposal.steps) {
-    const row = data.steps.find((s) => s?.stepId === step.stepId);
-    if (!row || row.operationKey !== operationKey || !validateContract("urn:factory:effects:StepScopeFacts:1", row).ok)
-      return `stepScopeFacts.${step.stepId}`;
-    const problem = stepProblem(source, step, row);
-    if (problem) return problem;
-    steps.push(row);
-  }
-
   const labels = joinLabels(changeSet.labels, summary.labels);
   if (!Array.isArray(evidence) || evidence.some((e) => !validateContract("urn:factory:common:Ref:1", e?.ref).ok))
     return "evidence";
@@ -233,7 +269,7 @@ export async function bind(
   const review = data.reviewer && reviewOf(data.reviewer, summary, bundle, scope.projectId);
   const ownerInput = ownerFacts(data.ownerInput);
   if (!ownerInput) return "ownerInput";
-  const observed = await observe(host, data, diagnosis);
+  const observed = await observe(host, data, mode);
   if (typeof observed === "string") return observed;
   const paths = summary.files.map((file) => file.path);
   const hits = matchProtected(paths, policy.protectedPaths);
@@ -273,13 +309,10 @@ export async function bind(
   return {
     facts,
     baseRevision,
-    steps,
     bundle,
     actor,
     settingsId: settings.snapshotId,
     policyVersion: policy.version,
-    bindingDigest,
-    diagnosis,
     critical,
   };
 }

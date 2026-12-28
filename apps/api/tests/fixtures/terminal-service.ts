@@ -553,6 +553,7 @@ export function terminalFixture(scenario: string) {
     ],
     write("StopWork"),
     write("SubmitSteer"),
+    write("AnswerAsk"),
     write("ResumeWork"),
     write("WithdrawApproval"),
     write("SendBackApproval"),
@@ -723,6 +724,15 @@ export function terminalFixture(scenario: string) {
           disclosureScopeRef,
         };
       },
+    ]);
+  if (scenario === "delivery")
+    bindings.push([
+      "GetDeliveryOrder",
+      () => ({
+        projectId: "proj-1",
+        holder: { variant: "held", itemId: "item-1", stageId: "ship", claimedAt: "2026-01-02T03:04:05.000Z" },
+        next: { variant: "ordered", itemIds: ["item-3", "item-2"] },
+      }),
     ]);
   if (scenario === "asks") {
     const talk = { pipelineId: "pipe-1", runId: "run-1", revision: "3" };

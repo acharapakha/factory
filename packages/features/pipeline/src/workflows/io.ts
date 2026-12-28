@@ -51,6 +51,7 @@ const ADMISSION: ActivityOptions = { ...CONTROL, startToCloseTimeout: "30m", hea
  * killed worker is noticed sooner. No step of a join may keep the worker from its heartbeat for that long.
  */
 const JOIN: ActivityOptions = { ...ADMISSION, heartbeatTimeout: "30s", scheduleToCloseTimeout: "2h" };
+const RETURN_REVIEW: ActivityOptions = { ...CONTROL, scheduleToCloseTimeout: "10m" };
 /** Time for two whole attempts and the wait between them. The second one can recover an answer that got lost. */
 const RETURN_CI: ActivityOptions = {
   startToCloseTimeout: "90s",
@@ -151,6 +152,8 @@ export function declaredCalls(workflowId: string, count: () => number) {
     planShip: counted(((i) => callActivity("gate.planShip.v1", CONTROL, i)) as Activity<"gate.planShip.v1">),
     joinBase: counted(((i) => callActivity("gate.joinBase.v1", JOIN, i)) as Activity<"gate.joinBase.v1">),
     returnCi: counted(((i) => callActivity("gate.returnCi.v1", RETURN_CI, i)) as Activity<"gate.returnCi.v1">),
+    returnReview: counted(((i) =>
+      callActivity("gate.returnReview.v1", RETURN_REVIEW, i)) as Activity<"gate.returnReview.v1">),
     proposeEffect: counted(((i) => callActivity("effect.propose.v1", CONTROL, i)) as Activity<"effect.propose.v1">),
     dispatchStep: counted(((i) => callActivity("effect.dispatch.v1", DISPATCH, i)) as Activity<"effect.dispatch.v1">),
     probeStep: counted(((i) => callActivity("effect.probe.v1", STEP, i)) as Activity<"effect.probe.v1">),

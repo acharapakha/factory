@@ -1,0 +1,56 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:work:DeliveryOrder:1
+title: DeliveryOrder
+$comment: "lifecycle: draft."
+description: >-
+  The project's delivery turn and the order of changes eligible for delivery at one instant.
+  Later approvals, pauses or releases can change the order.
+type: object
+additionalProperties: false
+required: [projectId, holder, next]
+properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
+  holder:
+    description: >-
+      The change that holds the turn, even during a pause or cleanup. A running
+      change that lost its approval, or needs a new one after using it, no longer holds it once
+      everything it sent is settled. claimedAt is when the item took the turn. stageId names the step of the work that took it.
+    type: object
+    discriminator: { propertyName: variant }
+    oneOf:
+      - type: object
+        additionalProperties: false
+        required: [variant]
+        properties:
+          variant: { const: none }
+      - type: object
+        additionalProperties: false
+        required: [variant, itemId, stageId, claimedAt]
+        properties:
+          variant: { const: held }
+          itemId: { $ref: "urn:factory:common:ItemId:1" }
+          stageId: { $ref: "urn:factory:common:Id:1" }
+          claimedAt: { $ref: "urn:factory:common:Instant:1" }
+  next:
+    description: >-
+      Changes that can take the turn, first next, without the holder. Changes that are paused or
+      still need approval are left out. An empty list means that no change is waiting that could
+      take it now. The order is undecided if all waiters still need approval or a shipment
+      blocks delivery without a holder.
+    type: object
+    discriminator: { propertyName: variant }
+    oneOf:
+      - type: object
+        additionalProperties: false
+        required: [variant]
+        properties:
+          variant: { const: undecided }
+      - type: object
+        additionalProperties: false
+        required: [variant, itemIds]
+        properties:
+          variant: { const: ordered }
+          itemIds:
+            type: array
+            uniqueItems: true
+            items: { $ref: "urn:factory:common:ItemId:1" }

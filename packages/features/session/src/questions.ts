@@ -75,7 +75,7 @@ export interface HostQuestions {
    */
   turn(execution: TurnExecution): Promise<TurnExecution>;
   /** The messages the turn has staged. */
-  staged(execution: TurnExecution): Promise<RequestIdentity[]>;
+  staged(execution: TurnExecution): Promise<RequestIdentity[] | { question: RequestIdentity }>;
   output?(question: OutputSample): Promise<true>;
   activity?(question: ActivityBatch): Promise<true>;
   timing?(question: TimingSample): Promise<true>;
@@ -184,7 +184,9 @@ export const answers = {
     "branch" in value &&
     typeof value.branch === "string",
   turn: validateTurnExecution,
-  staged: (value: unknown): value is RequestIdentity[] => isList(value) && value.every(isIdentity),
+  staged: (value: unknown): value is RequestIdentity[] | { question: RequestIdentity } =>
+    (isList(value) && value.every(isIdentity)) ||
+    (isObject(value) && "question" in value && isIdentity(value.question)),
   ended: areRuns,
   open: (value: unknown): value is boolean => typeof value === "boolean",
   accepted: (value: unknown): value is true => value === true,
