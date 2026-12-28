@@ -553,7 +553,16 @@ export class Item {
   }
 
   sleep(
-    duration: "2 days" | "3 hours" | "29 minutes" | "10 minutes" | "3 minutes" | "2 minutes" | "1 minute" | "2 seconds",
+    duration:
+      | "74 hours"
+      | "2 days"
+      | "3 hours"
+      | "29 minutes"
+      | "10 minutes"
+      | "3 minutes"
+      | "2 minutes"
+      | "1 minute"
+      | "2 seconds",
   ): Promise<void> {
     return this.#env.sleep(duration);
   }

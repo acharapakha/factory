@@ -28,4 +28,5 @@ export type SlotDisposition =
       hostId: Id;
       providerAccountRef: Id;
       resetsAt?: Instant;
+      reason?: "rate_limited" | "provider_down" | "quota_exhausted";
     };

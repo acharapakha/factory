@@ -10,7 +10,8 @@ description: >-
   predecessor link. Without one, use fresh failover. In a stage with a time limit, askUntil is when an
   open question to the owner has to end, so that time is left to use the answer. With quotaWaitExtends,
   the stage's limit leaves out the time that the run waits for a provider's quota before its first turn.
-  The run then tells its item when such a wait begins and ends, and moves askUntil by its length.
+  The run then tells its item when such a wait begins and ends, and moves askUntil by its length. The
+  wait for a slot, for a runtime or for a provider that is down isn't one.
 type: object
 additionalProperties: false
 required: [projectId, itemId, traversalId, assignmentId, runId, roleMode, purpose, stageRuntime]

@@ -1373,7 +1373,7 @@
       "family": "pipeline",
       "name": "RunWaitSignal",
       "major": 1,
-      "digest": "sha256:528e5e398d4fa1ffbc2019f2cca44adae896f0b8153d07a5fe4d51c3932d34b4"
+      "digest": "sha256:261806a5b7ffcee3391a3dc6113aa8c158e5baf69053fef8fa251e642c76d5ac"
     },
     "urn:factory:pipeline:SpawnRequestedSignal:1": {
       "family": "pipeline",
@@ -2129,7 +2129,7 @@
       "family": "scheduling",
       "name": "SlotDisposition",
       "major": 1,
-      "digest": "sha256:01fb3838ec9c533c7c6ad50123fe13472f482412c7add7659d481981bf12e713"
+      "digest": "sha256:cbf52876a06ae89921e8413df9887ab808271d95f042394ffb89662490fbe18b"
     },
     "urn:factory:scheduling:SlotRelease:1": {
       "family": "scheduling",
@@ -2375,7 +2375,7 @@
       "family": "session",
       "name": "RunStart",
       "major": 1,
-      "digest": "sha256:2d958b649608b45559eaa549137e915b80a74fb7ae1610c5d66c7dacc5ff3b3e"
+      "digest": "sha256:eeb7e59c19d845f159c5eb2d9457bfdc4b5e568c7ac4f8054bd42e09f13262e8"
     },
     "urn:factory:session:RunTransitionReceipt:1": {
       "family": "session",
@@ -4661,7 +4661,7 @@
       "callers": ["session.RunWorkflow"],
       "receivers": ["pipeline.WorkItemWorkflow"],
       "input": "urn:factory:pipeline:RunWaitSignal:1",
-      "inputDigest": "sha256:528e5e398d4fa1ffbc2019f2cca44adae896f0b8153d07a5fe4d51c3932d34b4",
+      "inputDigest": "sha256:261806a5b7ffcee3391a3dc6113aa8c158e5baf69053fef8fa251e642c76d5ac",
       "output": [],
       "outputDigests": {},
       "identity": "requestIdentity",
@@ -5419,7 +5419,7 @@
       "inputDigest": "sha256:9377d45337b0ef9c44c929b76338baaff811c1679e3420a7caad23c95ca3451c",
       "output": ["urn:factory:scheduling:SlotDisposition:1"],
       "outputDigests": {
-        "urn:factory:scheduling:SlotDisposition:1": "sha256:01fb3838ec9c533c7c6ad50123fe13472f482412c7add7659d481981bf12e713"
+        "urn:factory:scheduling:SlotDisposition:1": "sha256:cbf52876a06ae89921e8413df9887ab808271d95f042394ffb89662490fbe18b"
       },
       "identity": "requestIdentity",
       "authority": "activeAttempt",
@@ -5476,7 +5476,7 @@
       "callers": ["pipeline.WorkItemWorkflow"],
       "receivers": [],
       "input": "urn:factory:session:RunStart:1",
-      "inputDigest": "sha256:2d958b649608b45559eaa549137e915b80a74fb7ae1610c5d66c7dacc5ff3b3e",
+      "inputDigest": "sha256:eeb7e59c19d845f159c5eb2d9457bfdc4b5e568c7ac4f8054bd42e09f13262e8",
       "output": ["urn:factory:session:RunOutcome:1"],
       "outputDigests": {
         "urn:factory:session:RunOutcome:1": "sha256:71d3dfcca533c52bab4f3c9af4132c7c1dcedf7a803f7023243369d2c35f8ec1"

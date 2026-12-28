@@ -154,6 +154,8 @@ export interface WorkItemState extends ItemConfig {
   replacements: number;
   /** Admitted parts across traversals, including skipped parts. */
   helpers?: number;
+  /** The item began with the rule that a wait for quota doesn't count towards the built-in limit of its writing stage. */
+  quotaWaitExtends?: true;
   /** A push may have left the factory, even if a probe later proved it absent. */
   pushTried: boolean;
   /** Storage has the proof of the last push that was tried, so a later pass can go on top of it. */

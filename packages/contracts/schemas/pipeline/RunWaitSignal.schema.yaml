@@ -5,7 +5,8 @@ $comment: "lifecycle: draft."
 description: >-
   A run reports a wait change to its parent once per requestId. Match the live assignment,
   run and waitId before applying the event. Lease, approval, human step and linked outcomes
-  come from their own dispatchers. A wake never grants access.
+  come from their own dispatchers. A wake never grants access. at is when the wait changed, so that both
+  sides measure the same time.
 type: object
 additionalProperties: false
 required: [projectId, itemId, assignmentId, runId, waitId, requestId, event]
@@ -16,6 +17,7 @@ properties:
   runId: { $ref: "urn:factory:common:RunId:1" }
   waitId: { $ref: "urn:factory:common:Id:1" }
   requestId: { $ref: "urn:factory:common:Id:1" }
+  at: { $ref: "urn:factory:common:Instant:1" }
   event:
     type: object
     discriminator: { propertyName: variant }

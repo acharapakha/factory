@@ -43,3 +43,4 @@ oneOf:
       hostId: { $ref: "urn:factory:common:Id:1" }
       providerAccountRef: { $ref: "urn:factory:common:Id:1" }
       resetsAt: { $ref: "urn:factory:common:Instant:1" }
+      reason: { type: string, enum: [rate_limited, provider_down, quota_exhausted] }

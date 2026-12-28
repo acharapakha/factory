@@ -66,9 +66,17 @@ interface ProfileWait {
   retryAt: number;
   deadline: number;
   misses: number;
-  /** The item knows of this wait since then. */
-  told?: { waitId: string; since: number };
 }
+interface QuotaWait {
+  waitId: string;
+  since: number;
+}
+const QUOTA: readonly string[] = ["rate_limited", "quota_exhausted", "quota_contradictory"];
+/** One of the profiles is held back by its quota. A provider that is down is another matter. */
+const byQuota = (blocked: Blocked) =>
+  "skipped" in blocked
+    ? blocked.skipped.some(({ reason }) => QUOTA.includes(reason))
+    : blocked.reason !== "provider_down";
 interface Continued {
   effectSeq: number;
   pending: Pending | LegacyPending;
@@ -78,6 +86,8 @@ interface Continued {
   /** The account chosen for a role, when a restart leaves no session to name it. */
   profile?: Selected;
   wait?: ProfileWait;
+  /** The item knows of this wait. */
+  quotaWait?: QuotaWait;
   fenceState?: runs.RunFenceState;
   quotaRetries?: number;
   /** `RunStart.askUntil`, once a wait for quota has moved it. */
@@ -197,6 +207,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
   const base = { projectId, runId };
   const scope = { projectId, itemId, traversalId, assignmentId };
   let wait = carried?.wait;
+  let quotaWait = carried?.quotaWait;
   let state: runs.RunState = wait
     ? { runId, tag: "suspended", provisioned: false }
     : { runId, tag: carried ? "idle" : "requested" };
@@ -697,8 +708,13 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     requireValid(t !== null);
     return t;
   };
-  /** The item stops the clock of its stage meanwhile. It ends a wait by itself when this run closes. */
-  async function tellWait(waitId: string, variant: "binding_exhausted" | "quota_reset") {
+  /** The item stops the clock of its stage meanwhile. It ends the wait by itself when this run closes. */
+  async function waitForQuota(waits: boolean) {
+    if (!start.quotaWaitExtends || waits === (quotaWait !== undefined)) return;
+    const at = Date.now();
+    const { waitId, since } = quotaWait ?? { waitId: uuid4(), since: at };
+    quotaWait = waits ? { waitId, since } : undefined;
+    if (askUntil) askUntil = new Date(Date.parse(askUntil) + at - since).toISOString();
     count();
     await signalExternal("pipeline.runWait.v1", info.parent?.workflowId ?? `wi/${itemId}`, {
       projectId,
@@ -707,15 +723,9 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       runId,
       waitId,
       requestId: uuid4(),
-      event: { variant },
+      at: new Date(at).toISOString(),
+      event: { variant: waits ? "binding_exhausted" : "quota_reset" },
     } satisfies AllSignals["pipeline.runWait.v1"]);
-  }
-  async function endWait() {
-    const waited = wait?.told;
-    wait = undefined;
-    if (!waited) return;
-    if (askUntil) askUntil = new Date(Date.parse(askUntil) + Date.now() - waited.since).toISOString();
-    await tellWait(waited.waitId, "quota_reset");
   }
   async function blocked() {
     requireValid(polling);
@@ -735,9 +745,8 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       const deadline = wait?.deadline ?? Date.now() + MAX_REPORTED_QUOTA_WAIT_MS;
       const retryAt = Date.now() + delay;
       if (retryAt > deadline) return move({ type: "provision_failed" });
-      const told = wait?.told ?? (start.quotaWaitExtends ? { waitId: uuid4(), since: Date.now() } : undefined);
-      if (told && !wait?.told) await tellWait(told.waitId, "binding_exhausted");
-      wait = { blocked: polling, deadline, retryAt, misses: misses + 1, ...(told && { told }) };
+      wait = { blocked: polling, deadline, retryAt, misses: misses + 1 };
+      await waitForQuota(byQuota(polling));
       suspensions++;
     }
     return move({ type: "binding_exhausted" });
@@ -827,6 +836,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
         const sessionId = kept?.sessionId ?? uuid4();
         const { resolution, choice, checkedHostId } = await select(current, sessionId);
         if (interrupted()) return;
+        if (choice?.variant !== "binding_exhausted") await waitForQuota(false);
         if (choice?.variant !== "selected") {
           if (resume) return notResumed(resume, "provision_failed");
           if (choice?.variant === "binding_exhausted" && (state.tag === "requested" || state.tag === "admitting")) {
@@ -863,7 +873,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
           }
           return blocked();
         }
-        await endWait();
+        wait = undefined;
         requireValid(!restartHost || restartHost === hostId);
         requireValid(!replacing || (previous?.hostId ?? restartHost) === hostId);
         if (state.tag === "requested") await move({ type: "slots_granted" });
@@ -1486,6 +1496,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
         return continueAsNew(start, {
           ...restarting(),
           wait,
+          ...(quotaWait && { quotaWait }),
           settings,
           pending,
           effectSeq,
@@ -1632,7 +1643,8 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       }
       if (state.tag === "stopped") {
         leavingProvider = false;
-        await endWait();
+        wait = undefined;
+        await waitForQuota(false);
         // A resume must start with a fresh session, even when it arrived during the stop.
         await clearAndRelease("interrupted");
         if (told) throw told;

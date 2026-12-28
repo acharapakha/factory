@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { after, before, test } from "node:test";
 import type { DelegationNext, DelegationProgress } from "@acharapakha/factory-contracts";
 import { aFence } from "@acharapakha/factory-testkit";
@@ -19,13 +20,13 @@ const given = {
 };
 const advance = "pipeline.advanceDelegation.v1";
 const exact = { provider: "codex", profileId: "default" };
-const helper = (profileId: string, index = 0, count = 1): DelegationNext => ({
+const helper = (profileId: string, index = 0, count = 1, timeLimitMs = 60_000): DelegationNext => ({
   variant: "helper",
   provider: "codex",
   profileId,
   index,
   count,
-  timeLimitMs: 60_000,
+  timeLimitMs,
 });
 const closing = { variant: "closing", ...exact } as const;
 const done = { variant: "done" } as const;
@@ -441,16 +442,48 @@ for (const [profile, outcome] of [
 ] as const)
   test(`a wait for quota takes nothing from a helper's time or the stage's, and the helper is ${outcome}`, async () => {
     await lab.item(untimed("default"), one(profile), async (item) => {
-      const before = await lab.env.currentTimeMs();
       assert.equal((await item.result()).item.tag, "closed");
       const [, after] = calls(item);
       assert.equal(after?.part?.outcome, outcome);
       assert.ok((after?.remainingMs ?? 0) > 3.9 * HOUR, String(after?.remainingMs));
       // A question of the next run gets its time as well.
-      const ends = Date.parse((await item.runStarts())[2]?.askUntil ?? "") - before - 3 * DAY;
-      assert.ok(ends >= 3 * HOUR && ends < 3.1 * HOUR, String(ends));
+      const [writer, , closer] = await item.runStarts();
+      const moved = Date.parse(closer?.askUntil ?? "") - Date.parse(writer?.askUntil ?? "") - 3 * DAY;
+      assert.ok(Math.abs(moved) < 60_000, String(moved));
     });
   });
+
+// Why: the item is busy with a job while the helper begins and ends its wait, so it never sees the clock stand still.
+test("a wait for quota during a long job doesn't end the helper at its old deadline", async () => {
+  const blocked = Promise.withResolvers<void>();
+  let pauses = 0;
+  const away: Fakes = {
+    [advance]: async ({ round, part }: DelegationProgress) =>
+      part ? closing : round ? done : helper("quota_three_hours", 0, 1, 3.5 * HOUR),
+    "pipeline.recordTransition.v1": async ({ itemId, toState, expectedRevision = 0 }) => {
+      if (toState === "paused" && ++pauses === 1) {
+        blocked.resolve();
+        throw ApplicationFailure.create({ message: "no connection", nextRetryDelay: "73 hours" });
+      }
+      return { itemId, revision: expectedRevision + 1, recordedAt: AT };
+    },
+  };
+  await lab.item(untimed("default"), away, async (item) => {
+    await current(item, true);
+    const paused = item.command({ variant: "pause" });
+    await blocked.promise;
+    await item.sleep("74 hours");
+    await paused;
+    await item.command({ variant: "resume" });
+    assert.equal((await item.result()).item.tag, "closed");
+    assert.equal(calls(item)[1]?.part?.outcome, "done");
+  });
+});
+
+// Recorded with the workflow whose four hours also ran while a run waited. Only the worker identity was replaced.
+test("an item that began before a wait for quota extended its limit replays", async () => {
+  await lab.replay(JSON.parse(readFileSync(new URL("./early-quota.history", import.meta.url), "utf8")));
+});
 
 // Why: whoever sets a limit for a stage means the whole time.
 test("a limit that the stage sets counts the wait for quota", async () => {

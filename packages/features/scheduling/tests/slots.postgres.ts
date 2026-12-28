@@ -825,6 +825,7 @@ test("admission rechecks quota and revocation and choice waits for the first unb
     hostId: "mac",
     providerAccountRef: "account",
     resetsAt: at(300),
+    reason: "quota_exhausted",
   });
   const blocked = await choose(review);
   assert.ok(blocked.variant === "binding_exhausted");

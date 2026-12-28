@@ -344,54 +344,63 @@ test("continues an unprovisioned wait with its deadline and fence", async (t) =>
   assert.equal(histories[0]?.events?.filter((e) => e.timerStartedEventAttributes).length, 0);
 });
 
+const DAY = 86_400_000;
+const skipped = (reason: "quota_exhausted" | "provider_down") => [{ profileId: "default", reason }];
+
 // Why: the item stops the clock of its stage by these two words. A question must not end before the run began to work.
-for (const told of [true, false])
-  test(
-    told ? "tells its item of a wait for quota and moves the end of a question" : "tells no item that didn't ask",
-    async (t) => {
-      const lab = await ownLab(t);
-      const f = fixture();
-      f.snapshot.values["run.turns_per_history"] = 1;
-      askFirst(f);
-      let calls = 0;
-      f.fakes["scheduling.chooseProfile.v1"] = async () => {
-        if (++calls > 2) return { ...selected, skipped: [] };
-        const retryAt = new Date((await lab.env.currentTimeMs()) + 86_400_000).toISOString();
-        return { variant: "binding_exhausted", retryAt, skipped: [] };
-      };
-      const ends: (string | undefined)[] = [];
-      f.fakes["messaging.resolveWait.v1"] = async ({ operation }) => {
-        if (operation.variant === "observe") ends.push(operation.notAfter);
-        return { variant: "answered", askId: "ask", answerMessageId: "answer" };
-      };
-      const askUntil = "2030-01-01T00:00:00.000Z";
-      const start = { ...f.start, askUntil, ...(told && { quotaWaitExtends: true as const }) };
-      const { histories, result } = await lab.run(
-        { ...f, start },
-        told
-          ? async () => {
-              const inbox = await parent(2, lab);
-              const waits = (await inbox.result()) as RunWaitSignal[];
-              const [began] = waits;
-              assert.deepEqual(
-                waits.map(({ runId, waitId, event }) => [runId, waitId, event.variant]),
-                [
-                  [f.start.runId, began?.waitId, "binding_exhausted"],
-                  [f.start.runId, began?.waitId, "quota_reset"],
-                ],
-              );
-            }
-          : undefined,
-      );
-      assert.equal(result.variant, "completed");
-      const sent = histories
-        .flatMap((h) => h.events ?? [])
-        .filter((e) => e.signalExternalWorkflowExecutionInitiatedEventAttributes);
-      assert.equal(sent.length, told ? 2 : 0);
-      const moved = Date.parse(ends[0] ?? "") - Date.parse(askUntil);
-      assert.ok(told ? moved >= 2 * 86_400_000 && moved < 2.1 * 86_400_000 : moved === 0, String(moved));
-    },
-  );
+for (const [what, reason, told] of [
+  ["tells its item of a wait for quota and moves the end of a question", "quota_exhausted", true],
+  ["tells no item that didn't ask of its wait for quota", "quota_exhausted", false],
+  ["says nothing of quota while its provider is down", "provider_down", true],
+] as const)
+  test(what, async (t) => {
+    const lab = await ownLab(t);
+    const f = fixture();
+    f.snapshot.values["run.turns_per_history"] = 1;
+    askFirst(f);
+    let calls = 0;
+    f.fakes["scheduling.chooseProfile.v1"] = async () => {
+      if (++calls > 2) return { ...selected, skipped: [] };
+      const retryAt = new Date((await lab.env.currentTimeMs()) + DAY).toISOString();
+      return { variant: "binding_exhausted", retryAt, skipped: skipped(reason) };
+    };
+    // Whoever has quota again can still wait for a slot. That is no wait for quota.
+    let asked = 0;
+    const grant = f.fakes["scheduling.admit.v1"];
+    assert.ok(grant);
+    f.fakes["scheduling.admit.v1"] = async (i) =>
+      ++asked < 12 ? { variant: "unavailable", reason: "no_slot" } : grant(i);
+    const ends: (string | undefined)[] = [];
+    f.fakes["messaging.resolveWait.v1"] = async ({ operation }) => {
+      if (operation.variant === "observe") ends.push(operation.notAfter);
+      return { variant: "answered", askId: "ask", answerMessageId: "answer" };
+    };
+    const askUntil = "2030-01-01T00:00:00.000Z";
+    const start = { ...f.start, askUntil, ...(told && { quotaWaitExtends: true as const }) };
+    const tells = told && reason === "quota_exhausted";
+    const inbox = tells ? await parent(2, lab) : undefined;
+    let waits: RunWaitSignal[] = [];
+    const { histories, result } = await lab.run({ ...f, start }, async () => {
+      if (inbox) waits = (await inbox.result()) as RunWaitSignal[];
+    });
+    assert.equal(result.variant, "completed");
+    const sent = histories
+      .flatMap((h) => h.events ?? [])
+      .filter((e) => e.signalExternalWorkflowExecutionInitiatedEventAttributes);
+    assert.equal(sent.length, tells ? 2 : 0);
+    const moved = Date.parse(ends[0] ?? "") - Date.parse(askUntil);
+    if (!tells) return assert.equal(moved, 0);
+    const [began, ended] = waits;
+    assert.deepEqual(
+      waits.map(({ runId, waitId, event }) => [runId, waitId, event.variant]),
+      [
+        [f.start.runId, began?.waitId, "binding_exhausted"],
+        [f.start.runId, began?.waitId, "quota_reset"],
+      ],
+    );
+    assert.equal(moved, Date.parse(ended?.at ?? "") - Date.parse(began?.at ?? ""));
+    assert.ok(Math.abs(moved - 2 * DAY) < 60_000, String(moved));
+  });
 
 // Why: the item's clock would stand still for good, and nothing would bound the work after the resume.
 test("a stop during the wait for quota ends it for the item", async (t) => {
@@ -400,21 +409,23 @@ test("a stop during the wait for quota ends it for the item", async (t) => {
   let calls = 0;
   f.fakes["scheduling.chooseProfile.v1"] = async () => {
     if (++calls > 1) return { ...selected, skipped: [] };
-    const retryAt = new Date((await lab.env.currentTimeMs()) + 86_400_000).toISOString();
-    return { variant: "binding_exhausted", retryAt, skipped: [] };
+    const retryAt = new Date((await lab.env.currentTimeMs()) + DAY).toISOString();
+    return { variant: "binding_exhausted", retryAt, skipped: skipped("quota_exhausted") };
   };
   f.hooks.transition = async ({ toState }) => {
     const kind = toState === "suspended" ? "stop" : toState === "stopped" ? "resume" : undefined;
     if (kind) await lab.handle(f).signal("session.runCommand.v1", { kind, projectId, commandKey: crypto.randomUUID() });
   };
   const start = { ...f.start, quotaWaitExtends: true as const };
+  const inbox = await parent(2, lab);
+  let waits: RunWaitSignal[] = [];
   const { result } = await lab.run({ ...f, start }, async () => {
-    const waits = (await (await parent(2, lab)).result()) as RunWaitSignal[];
-    assert.deepEqual(
-      waits.map(({ event }) => event.variant),
-      ["binding_exhausted", "quota_reset"],
-    );
+    waits = (await inbox.result()) as RunWaitSignal[];
   });
+  assert.deepEqual(
+    waits.map(({ event }) => event.variant),
+    ["binding_exhausted", "quota_reset"],
+  );
   assert.equal(result.variant, "completed");
 });
 

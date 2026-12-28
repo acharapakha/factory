@@ -3621,6 +3621,7 @@ const schema64 = {
         hostId: { $ref: "urn:factory:common:Id:1" },
         providerAccountRef: { $ref: "urn:factory:common:Id:1" },
         resetsAt: { $ref: "urn:factory:common:Instant:1" },
+        reason: { type: "string", enum: ["rate_limited", "provider_down", "quota_exhausted"] },
       },
     },
   ],
@@ -4190,7 +4191,15 @@ function validate33(
             errors++;
           }
           for (const key2 in data) {
-            if (!(key2 === "variant" || key2 === "hostId" || key2 === "providerAccountRef" || key2 === "resetsAt")) {
+            if (
+              !(
+                key2 === "variant" ||
+                key2 === "hostId" ||
+                key2 === "providerAccountRef" ||
+                key2 === "resetsAt" ||
+                key2 === "reason"
+              )
+            ) {
               const err32 = {
                 instancePath,
                 schemaPath: "#/oneOf/2/additionalProperties",
@@ -4340,8 +4349,41 @@ function validate33(
               errors++;
             }
           }
+          if (data.reason !== undefined) {
+            let data13 = data.reason;
+            if (typeof data13 !== "string") {
+              const err41 = {
+                instancePath: instancePath + "/reason",
+                schemaPath: "#/oneOf/2/properties/reason/type",
+                keyword: "type",
+                params: { type: "string" },
+                message: "must be string",
+              };
+              if (vErrors === null) {
+                vErrors = [err41];
+              } else {
+                vErrors.push(err41);
+              }
+              errors++;
+            }
+            if (!(data13 === "rate_limited" || data13 === "provider_down" || data13 === "quota_exhausted")) {
+              const err42 = {
+                instancePath: instancePath + "/reason",
+                schemaPath: "#/oneOf/2/properties/reason/enum",
+                keyword: "enum",
+                params: { allowedValues: schema64.oneOf[2].properties.reason.enum },
+                message: "must be equal to one of the allowed values",
+              };
+              if (vErrors === null) {
+                vErrors = [err42];
+              } else {
+                vErrors.push(err42);
+              }
+              errors++;
+            }
+          }
         } else {
-          const err41 = {
+          const err43 = {
             instancePath,
             schemaPath: "#/oneOf/2/type",
             keyword: "type",
@@ -4349,9 +4391,9 @@ function validate33(
             message: "must be object",
           };
           if (vErrors === null) {
-            vErrors = [err41];
+            vErrors = [err43];
           } else {
-            vErrors.push(err41);
+            vErrors.push(err43);
           }
           errors++;
         }
@@ -4359,7 +4401,7 @@ function validate33(
           props0 = true;
         }
       } else {
-        const err42 = {
+        const err44 = {
           instancePath,
           schemaPath: "#/discriminator",
           keyword: "discriminator",
@@ -4367,14 +4409,14 @@ function validate33(
           message: 'value of tag "variant" must be in oneOf',
         };
         if (vErrors === null) {
-          vErrors = [err42];
+          vErrors = [err44];
         } else {
-          vErrors.push(err42);
+          vErrors.push(err44);
         }
         errors++;
       }
     } else {
-      const err43 = {
+      const err45 = {
         instancePath,
         schemaPath: "#/discriminator",
         keyword: "discriminator",
@@ -4382,14 +4424,14 @@ function validate33(
         message: 'tag "variant" must be string',
       };
       if (vErrors === null) {
-        vErrors = [err43];
+        vErrors = [err45];
       } else {
-        vErrors.push(err43);
+        vErrors.push(err45);
       }
       errors++;
     }
   } else {
-    const err44 = {
+    const err46 = {
       instancePath,
       schemaPath: "#/type",
       keyword: "type",
@@ -4397,9 +4439,9 @@ function validate33(
       message: "must be object",
     };
     if (vErrors === null) {
-      vErrors = [err44];
+      vErrors = [err46];
     } else {
-      vErrors.push(err44);
+      vErrors.push(err46);
     }
     errors++;
   }

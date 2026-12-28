@@ -29,13 +29,17 @@ const finish = defineSignal("test.finish");
  * `breaks` fail, `lingers` runs until told even when it is cancelled, `moves` needs another provider, `shows` met a
  * protected value, `shows_late` says so only when it is cancelled, `stays_down` got no session after a resume, and
  * `stays_down_late` says so only when it is cancelled. With `quota_` before it, a profile first waits three days for
- * quota and says when that begins and ends. `quota_lost` ends without the second. Any other completes. With `unproven_` before it, a
+ * quota. It says twice when that begins and ends, and once more that it begins. `quota_lost` ends without the second. Any other completes. With `unproven_` before it, a
  * profile does the same but can't show that work may go on without the run.
  */
 async function run(start: RunStart): Promise<RunOutcome> {
   const waiting = /^quota_(?!reset)(.*)$/.exec(start.profileId ?? "")?.[1];
   if (waiting !== undefined) {
     const { projectId, itemId, assignmentId, runId } = start;
+    // A test can hold up the item before the wait begins.
+    await sleep("1 second");
+    const since = Date.now();
+    const days = 3 * 24 * 60 * 60_000;
     const tell = (variant: "binding_exhausted" | "quota_reset") =>
       getExternalWorkflowHandle(`wi/${itemId}`).signal(defineSignal<[RunWaitSignal]>("pipeline.runWait.v1"), {
         projectId,
@@ -44,12 +48,16 @@ async function run(start: RunStart): Promise<RunOutcome> {
         runId,
         waitId: "wait",
         requestId: variant,
+        at: new Date(variant === "quota_reset" ? since + days : since).toISOString(),
         event: { variant },
       });
     await tell("binding_exhausted");
-    await sleep("3 days");
+    await tell("binding_exhausted");
+    await sleep(days);
     if (waiting === "lost") return { variant: "failed", runId, cause: "provision_failed" };
     await tell("quota_reset");
+    await tell("quota_reset");
+    await tell("binding_exhausted");
     return ends(start, waiting, { safe: true });
   }
   if (start.role === "keeps_moving") return ends(start, "moves", {});

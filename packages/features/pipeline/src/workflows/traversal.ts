@@ -106,7 +106,7 @@ export async function traverse(run: ItemRun, def: ValidWorkType): Promise<NextSt
         if (limit.delegation === "writing" && limit.until === undefined) {
           limit.until = Date.now() + IMPLEMENT_LIMIT_MS;
           limit.askUntil = askUntil(limit.until, IMPLEMENT_LIMIT_MS);
-          limit.quotaWaitExtends = patched("quota-wait-extends-limit");
+          limit.quotaWaitExtends = state.quotaWaitExtends === true;
         }
       }
       for (const { tag, assignmentId } of run.taskStates()) {
@@ -343,7 +343,9 @@ async function waitInTime(run: ItemRun, limit: Limit, done: () => boolean, end: 
     const still = stands(run, limit);
     const at = still ? undefined : end();
     await run.waitUntil(() => done() || stands(run, limit) !== still, at === undefined ? undefined : at - Date.now());
-    if (done() || stands(run, limit) === still) return;
+    if (done() || !limit.quotaWaitExtends) return;
+    // A job can hold up this wait for a whole wait for quota, so only the clock says whether the time is over.
+    if (!stands(run, limit) && Date.now() >= (end() ?? Number.POSITIVE_INFINITY)) return;
   }
 }
 
@@ -602,6 +604,7 @@ async function startTask(
       : { runId: previous, reason: previous === revoked ? "revoke" : failover ? "failover" : "resume" };
   const runId = `run_${uuid4()}` as RunId;
   state.effectSeq += 1;
+  if (limit.quotaWaitExtends) run.countQuotaWaits(runId, taskId);
   const child = await startChild("session.RunWorkflow.v1", {
     workflowId: `run/${runId}`,
     parentClosePolicy: ParentClosePolicy.REQUEST_CANCEL,

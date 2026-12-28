@@ -16,7 +16,14 @@ import type {
   WorkDefinition,
 } from "@acharapakha/factory-contracts";
 import { type ValidWorkType, validateWorkType } from "@acharapakha/factory-domain/work";
-import { ApplicationFailure, allHandlersFinished, defineQuery, setHandler, workflowInfo } from "@temporalio/workflow";
+import {
+  ApplicationFailure,
+  allHandlersFinished,
+  defineQuery,
+  patched,
+  setHandler,
+  workflowInfo,
+} from "@temporalio/workflow";
 import {
   commandRefusal,
   hasEnded,
@@ -99,6 +106,7 @@ export async function WorkItemWorkflow(input: WorkItemInput): Promise<WorkItemRe
   const config = input.kind === "start" ? input : input.state;
   const state =
     input.kind === "start" ? initialState(input, config.workDefinition.initialStage) : { ...added(), ...input.state };
+  if (input.kind === "start" && patched("quota-wait-extends-limit")) state.quotaWaitExtends = true;
   const run = new ItemRun(state);
   let def: ValidWorkType;
   try {

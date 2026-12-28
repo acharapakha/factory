@@ -112,11 +112,12 @@ export class ItemRun {
   givenUp: "stage_time_over" | "unfinishable" | null = null;
   /** How long the runs of the open stage have waited for quota before their first turn, without the wait that goes on. */
   quotaWaited = 0;
-  #quotaWait: {
+  /** The run whose waits count now, and the waits of it that are over. */
+  #waiter: {
     readonly runId: RunId;
     readonly assignmentId: AssignmentId;
-    readonly waitId: Id;
-    readonly since: number;
+    readonly over: Id[];
+    open?: { readonly waitId: Id; readonly since: number };
   } | null = null;
   /** How often the item was stopped or left a stop. Compared only within one run of the workflow. */
   pauses = 0;
@@ -482,24 +483,30 @@ export class ItemRun {
     return Object.entries(this.state.runs) as [RunId, AssignmentId][];
   }
 
-  /** A run says that its wait for quota began or ended. It may be known here only after it says so. */
-  noteQuotaWait({ runId, assignmentId, waitId, event }: RunWaitSignal): void {
-    if (event.variant === "binding_exhausted") {
-      if (this.#quotaWait?.waitId === waitId) return;
-      this.#endQuotaWait();
-      this.#quotaWait = { runId, assignmentId, waitId, since: Date.now() };
-    } else if (event.variant === "quota_reset" && this.#quotaWait?.waitId === waitId) this.#endQuotaWait();
+  /** Called before the run starts: its first word can be handled before its start is known here. */
+  countQuotaWaits(runId: RunId, assignmentId: AssignmentId): void {
+    this.#waiter = { runId, assignmentId, over: [] };
+  }
+
+  /** Each wait counts once, however often and late the run's words come. */
+  noteQuotaWait({ runId, assignmentId, waitId, event, at }: RunWaitSignal): void {
+    const waiter = this.#waiter;
+    if (waiter?.runId !== runId || waiter.assignmentId !== assignmentId || waiter.over.includes(waitId)) return;
+    const since = at === undefined ? Date.now() : Date.parse(at);
+    if (event.variant === "binding_exhausted") waiter.open ??= { waitId, since };
+    else if (event.variant === "quota_reset" && waiter.open?.waitId === waitId) this.#endQuotaWait(since);
   }
 
   waitsForQuota(): boolean {
-    const { runs } = this.state;
-    const wait = this.#quotaWait;
-    return wait !== null && runs[wait.runId] === wait.assignmentId;
+    return this.#waiter?.open !== undefined;
   }
 
-  #endQuotaWait(): void {
-    if (this.#quotaWait) this.quotaWaited += Date.now() - this.#quotaWait.since;
-    this.#quotaWait = null;
+  #endQuotaWait(at: number): void {
+    const open = this.#waiter?.open;
+    if (!this.#waiter || !open) return;
+    this.quotaWaited += Math.max(0, at - open.since);
+    this.#waiter.over.push(open.waitId);
+    delete this.#waiter.open;
   }
 
   /** Follows a started child to its end; whatever that is, the run is closed once. */
@@ -529,7 +536,10 @@ export class ItemRun {
     const assignmentId = runs[runId];
     if (!assignmentId) return;
     delete runs[runId];
-    if (this.#quotaWait?.runId === runId) this.#endQuotaWait();
+    if (this.#waiter?.runId === runId) {
+      this.#endQuotaWait(Date.now());
+      this.#waiter = null;
+    }
     const task = tasks[assignmentId];
     const own = task && "runId" in task && task.runId === runId ? task : undefined;
     if (byRole && returned && returned.runId !== runId) return this.#endsWith("run_end_unproven");

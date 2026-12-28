@@ -37,7 +37,10 @@ export interface AdmitCapacityOptions {
   allowance?(
     account: quota.QuotaAccount | undefined,
     now: string,
-  ): { block: { retryAt: string } | undefined; trial: boolean };
+  ): {
+    block: { retryAt: string; reason: "rate_limited" | "provider_down" | "quota_exhausted" } | undefined;
+    trial: boolean;
+  };
 }
 
 export async function recordCapacityPool(ctx: ProjectContext, value: CapacityPoolInput) {
@@ -153,7 +156,14 @@ export async function admitCapacitySlot(
       const { provider, providerAccountRef, hostId } = only;
       const [account] = await tx.query(quota.read, provider, providerAccountRef);
       const { block, trial } = allowance(account, grantedAt);
-      if (block) return { variant: "binding_exhausted", providerAccountRef, hostId, resetsAt: block.retryAt };
+      if (block)
+        return {
+          variant: "binding_exhausted",
+          providerAccountRef,
+          hostId,
+          resetsAt: block.retryAt,
+          reason: block.reason,
+        };
       if (trial) trialAccount = only;
     }
     const wait = async (heldBy: (typeof runId)[]) => {
