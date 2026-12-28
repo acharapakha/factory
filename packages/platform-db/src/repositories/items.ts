@@ -79,15 +79,11 @@ export async function takeStageTurn(
       stale("STALE_TRAVERSAL");
     if (turn.claimId !== null) return turn.claimId === claimId ? "granted" : "waiting";
     if (turn.status !== "running") return "waiting";
+    if (turn.kind === "delivery") await tx.query(sql.clearLapsedDelivery);
     const queue = await tx.query(sql.stageTurns, turn.kind, true);
     if (queue.find((entry) => !entry.held)?.itemId !== itemId) return "waiting";
-    if (turn.kind === "delivery") {
-      if ((await tx.query(sql.unsettledShipment))[0]) return "waiting";
-      await tx.query(sql.yieldWaitingDelivery);
-    }
     if ((await tx.query(sql.blockedTurn, turn.kind))[0]) return "waiting";
-    if (!(await tx.query(sql.claimStageTurn, itemId, traversalId, claimId))[0]) stale("STALE_TRAVERSAL");
-    return "granted";
+    return (await tx.query(sql.claimStageTurn, itemId, traversalId, claimId))[0] ? "granted" : "waiting";
   });
 }
 

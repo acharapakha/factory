@@ -227,7 +227,6 @@ export const pendingShipment = declare<[string], string>(
     return id;
   },
 );
-export const unsettledShipment = declare<[], boolean>("callback", `select from (${shipments}) s limit 1`, () => true);
 
 // Only these traversals will ask again before sending under a new approval. Read the gate without
 // locking it: the desk takes approval locks before the label lock that orders competing claims.
@@ -239,20 +238,20 @@ const shipGate = `select from public.approvals a join public.ship_records r
     and r.body#>>'{assessment,approvalId}'=a.approval_id
     and r.body#>>'{assessment,scopeDigest}'=a.scope->>'scopeDigest'
     and r.body#>>'{assessment,gateKind}'='ship'
-    and r.body#>>'{assessment,scope,projectId}'=t.project_id::text
-    and r.body#>>'{assessment,scope,itemId}'=t.item_id
-    and r.body#>>'{assessment,scope,traversalId}'=t.traversal_id`;
+    and r.body#>'{assessment,scope}'=jsonb_build_object(
+      'projectId',t.project_id::text,'itemId',t.item_id,'traversalId',t.traversal_id)`;
+const standingClaim = `exists(${shipGate} and a.approval_id=t.claim_id and a.state in ('approved','consumed'))`;
 
-export const yieldWaitingDelivery = declare<[], void>(
+// Check the shipment and the loss of approval on the same snapshot. The broker can change both.
+export const clearLapsedDelivery = declare<[], void>(
   "callback",
   `update public.stage_turns t set claim_id=null,claimed_at=null
    from public.items_projection i
    where (i.project_id,i.item_id)=(t.project_id,t.item_id) and i.status='running'
      and i.route -> -1 ->> 'traversalId'=t.traversal_id
      and t.active and t.claim_id is not null and ${afterApproval}
-     and exists(${shipGate} and a.state='pending'
-       and not exists(select from public.approvals other where other.item_id=t.item_id
-         and other.approval_id<>a.approval_id and other.state in ('pending','approved')))`,
+     and not ${standingClaim}
+     and not exists(select from (${shipments}) s where s.item_id=t.item_id)`,
   () => {},
 );
 export const blockedTurn = declare<[TurnKind], boolean>(
@@ -260,7 +259,7 @@ export const blockedTurn = declare<[TurnKind], boolean>(
   `select from public.stage_turns join public.items_projection using(project_id,item_id)
    where active and kind=$1 and claim_id is not null
      and (kind='delivery' or status in ('failed','cancelled','closed','delivered'))
-   limit 1`,
+   union all select from (${shipments}) s where $1='delivery' limit 1`,
   () => true,
 );
 
@@ -293,7 +292,8 @@ export const queueStageTurn = declare<[string, string, string, TurnKind, boolean
 );
 export const stageTurn = declare<[string, string], { claimId: string | null; status: ItemState; kind: TurnKind }>(
   "callback",
-  `select t.claim_id,t.kind,i.status from public.stage_turns t join public.items_projection i using(project_id,item_id)
+  `select case when not (${afterApproval}) or ${standingClaim} then t.claim_id end as claim_id,t.kind,i.status
+   from public.stage_turns t join public.items_projection i using(project_id,item_id)
    where t.item_id=$1 and t.traversal_id=$2 and t.active and i.route -> -1 ->> 'traversalId'=t.traversal_id`,
   ({ claim_id: claimId, status, kind }) => {
     if (
@@ -307,8 +307,10 @@ export const stageTurn = declare<[string, string], { claimId: string | null; sta
 );
 export const claimStageTurn = declare<[string, string, string], boolean>(
   "callback",
-  `update public.stage_turns set claim_id=$3,claimed_at=clock_timestamp()
-   where item_id=$1 and traversal_id=$2 and active and claim_id is null returning true`,
+  `update public.stage_turns t set claim_id=$3,claimed_at=clock_timestamp()
+   where item_id=$1 and traversal_id=$2 and active and claim_id is null
+     and (not (${afterApproval}) or exists(${shipGate} and a.approval_id=$3 and a.state='approved'))
+   returning true`,
   () => true,
 );
 export const stageTurns = declare<
