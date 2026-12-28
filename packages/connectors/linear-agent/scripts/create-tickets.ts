@@ -7,10 +7,14 @@ import { join } from "node:path";
 import { parseArgs } from "node:util";
 import type { WorkSource } from "@acharapakha/factory-ports/work-source";
 import { ID } from "../src/answers.ts";
-import { type LinearAgentOptions, linearAgentWorkSource } from "../src/index.ts";
-import { type CreatedTicket, createTickets } from "./create.ts";
-import { orderTickets } from "./order.ts";
-import { previewTicketList, readTicketList } from "./ticket-list.ts";
+import {
+  type CreatedTicket,
+  type LinearAgentOptions,
+  linearAgentWorkSource,
+  previewTicketList,
+  publishPlan,
+  readTicketList,
+} from "../src/index.ts";
 
 const USAGE =
   "Use: create-tickets.ts <report.json> --connector linear:agent:<organization ID>:<name> --team <team ID> " +
@@ -136,25 +140,31 @@ export async function createTicketsCommand(argv: readonly string[], { env, print
     return 1;
   }
   try {
-    const created = await createTickets({
+    const published = await publishPlan({
       source,
+      text: report.findings,
+      planId: report.itemId,
       teamId: team,
       ...(project === undefined ? {} : { projectId: project }),
-      planId: report.itemId,
-      tickets,
       journalFile: `${file}.tickets.json`,
+      todo,
       retry,
+      onCreated: (created) => {
+        for (const ticket of created) print(line(ticket));
+      },
     });
-    for (const ticket of created.created) print(line(ticket));
-    if (!created.ok) {
-      print(JSON.stringify(created.reason));
+    if (!published.ok && published.step === "list") {
+      for (const problem of published.problems) print(problem);
       return 1;
     }
-    const ordered = await orderTickets({ source, teamId: team, tickets, created: created.created, todo });
-    if (ordered.kept.length > 0) print(`Kept where they are: ${ordered.kept.join(", ")}`);
-    if (!ordered.ok) {
-      print(`Links set: ${ordered.links}. In the to-do state: ${ordered.moved.join(", ") || "none"}.`);
-      print(JSON.stringify(ordered.reason));
+    if (!published.ok && published.step === "create") {
+      print(JSON.stringify(published.reason));
+      return 1;
+    }
+    if (published.kept.length > 0) print(`Kept where they are: ${published.kept.join(", ")}`);
+    if (!published.ok) {
+      print(`Links set: ${published.links}. In the to-do state: ${published.moved.join(", ") || "none"}.`);
+      print(JSON.stringify(published.reason));
       return 1;
     }
     return 0;

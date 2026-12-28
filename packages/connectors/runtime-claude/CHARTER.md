@@ -45,6 +45,8 @@ The stand-in starts use an empty settings folder and a placeholder key, so no lo
 
 If the program answers a call of a tool outside the list with anything but "no such tool", the turn fails with `host_tool_answered` and the pass is taken back. The same happens to the pass when such a call never gets its refusal. Both cases notify the host through the optional `onHostTool` callback.
 
+During an open turn, `thinking_tokens`, thinking and redacted thinking blocks, and known compaction status and boundary lines yield `working` without content. A provider retry gives no activity.
+
 ## Tokens
 
 The tokens of a turn come from its result. They are the sum of all calls of the model in that turn, and of no earlier turn, also after a resume. Each call sends the whole conversation again, so the same text counts once per call, mostly as cached input. The calls that shorten a long conversation are not in the result, so their tokens are missing. `pnpm run live-claude-usage` proves all this with the installed program, without a login or a real model. Run it for every new version.
