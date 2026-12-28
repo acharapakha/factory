@@ -393,3 +393,71 @@ test("each run of a timed stage learns when its question has to end, and an unti
     assert.equal(review?.askUntil, undefined);
   });
 });
+
+const HOUR = 60 * 60_000;
+const DAY = 24 * HOUR;
+const untimed = (profile: string) => ({
+  helpers: () => true,
+  stagePlans: { implement: stage(task("writer", profile)), review: stage(task("review")) },
+});
+
+/** The test server's own clock jumps ahead once nothing is open. */
+const took = async (item: Item) => {
+  const { startTime, closeTime } = await lab.env.client.workflow.getHandle(`wi/${item.itemId}`).describe();
+  return Number(closeTime) - Number(startTime);
+};
+
+// Why: a provider can be at its limit for days. The writer has done nothing then, and its ticket must not end.
+test("a writer that waits three days for quota still has its time to work", async () => {
+  await lab.item(untimed("quota_three_hours"), { [advance]: async () => done }, async (item) => {
+    assert.equal((await item.result()).item.tag, "closed");
+    assert.ok((await took(item)) >= 3 * DAY + 3 * HOUR);
+    const [writer] = await item.runStarts();
+    assert.equal(writer?.quotaWaitExtends, true);
+    assert.equal((await item.sent()).filter((s) => s.name === "session.runCommand.v1").length, 0);
+  });
+});
+
+for (const [profile, days] of [
+  ["held", 0],
+  ["quota_held", 3],
+] as const)
+  test(`a writer that works too long ends the stage, ${days} days after its start and four hours`, async () => {
+    await lab.item(untimed(profile), {}, async (item) => {
+      assert.equal((await item.result()).item.tag, "failed");
+      const worked = (await took(item)) - days * DAY;
+      assert.ok(worked >= 4 * HOUR && worked < 4.1 * HOUR, String(worked));
+      const commands = (await item.sent()).filter((s) => s.name === "session.runCommand.v1");
+      assert.deepEqual(
+        commands.map(({ payload }) => payload),
+        [{ projectId: PROJECT, kind: "cancel", causeRef: "stage_time_over" }],
+      );
+    });
+  });
+
+for (const [profile, outcome] of [
+  ["quota_default", "done"],
+  ["quota_lost", "failed"],
+] as const)
+  test(`a wait for quota takes nothing from a helper's time or the stage's, and the helper is ${outcome}`, async () => {
+    await lab.item(untimed("default"), one(profile), async (item) => {
+      const before = await lab.env.currentTimeMs();
+      assert.equal((await item.result()).item.tag, "closed");
+      const [, after] = calls(item);
+      assert.equal(after?.part?.outcome, outcome);
+      assert.ok((after?.remainingMs ?? 0) > 3.9 * HOUR, String(after?.remainingMs));
+      // A question of the next run gets its time as well.
+      const ends = Date.parse((await item.runStarts())[2]?.askUntil ?? "") - before - 3 * DAY;
+      assert.ok(ends >= 3 * HOUR && ends < 3.1 * HOUR, String(ends));
+    });
+  });
+
+// Why: whoever sets a limit for a stage means the whole time.
+test("a limit that the stage sets counts the wait for quota", async () => {
+  const { implement, review } = given.stagePlans;
+  const stagePlans = { implement: { ...implement, tasks: [task("writer", "quota_default")] }, review };
+  await lab.item({ ...given, stagePlans }, {}, async (item) => {
+    assert.equal((await item.result()).item.tag, "failed");
+    assert.equal((await item.runStarts())[0]?.quotaWaitExtends, undefined);
+  });
+});

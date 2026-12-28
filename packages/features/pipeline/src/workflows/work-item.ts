@@ -11,6 +11,7 @@ import type {
   OwnerCommand,
   PipelineApprovalResolved,
   ReleaseRevoked,
+  RunWaitSignal,
   SuccessorRequestedSignal,
   WorkDefinition,
 } from "@acharapakha/factory-contracts";
@@ -147,6 +148,10 @@ export async function WorkItemWorkflow(input: WorkItemInput): Promise<WorkItemRe
   setHandler(receiveSignal("pipeline.successorRequested.v1"), (raw) => {
     const { projectId, assignmentId, runId } = raw as SuccessorRequestedSignal;
     if (projectId === state.projectId) run.post("step", () => run.refuseSuccessor(runId, assignmentId));
+  });
+  setHandler(receiveSignal("pipeline.runWait.v1"), (raw) => {
+    const wait = raw as RunWaitSignal;
+    if (wait.projectId === state.projectId && wait.itemId === state.itemId) run.noteQuotaWait(wait);
   });
   setHandler(receiveUpdate("pipeline.ownerCommand.v1"), (...[raw]: unknown[]) => run.submit(raw as OwnerCommand), {
     validator: (...[raw]: unknown[]) => {

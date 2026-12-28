@@ -2351,7 +2351,7 @@
       "family": "session",
       "name": "RunStart",
       "major": 1,
-      "digest": "sha256:34337174a757d199b0f47220d03e6a3d248fc43d56dd9a0eb2a185130d5c3e10"
+      "digest": "sha256:2d958b649608b45559eaa549137e915b80a74fb7ae1610c5d66c7dacc5ff3b3e"
     },
     "urn:factory:session:RunTransitionReceipt:1": {
       "family": "session",
@@ -5322,7 +5322,7 @@
       "callers": ["pipeline.WorkItemWorkflow"],
       "receivers": [],
       "input": "urn:factory:session:RunStart:1",
-      "inputDigest": "sha256:34337174a757d199b0f47220d03e6a3d248fc43d56dd9a0eb2a185130d5c3e10",
+      "inputDigest": "sha256:2d958b649608b45559eaa549137e915b80a74fb7ae1610c5d66c7dacc5ff3b3e",
       "output": ["urn:factory:session:RunOutcome:1"],
       "outputDigests": {
         "urn:factory:session:RunOutcome:1": "sha256:71d3dfcca533c52bab4f3c9af4132c7c1dcedf7a803f7023243369d2c35f8ec1"

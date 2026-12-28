@@ -30,6 +30,7 @@ export async function Inbox(count: number) {
     "checkInTurnClosed",
     "checkInAdviceAccepted",
     "successorRequested",
+    "runWait",
     "spawnRequested",
   ]) {
     setHandler(defineSignal<[unknown]>(`pipeline.${name}.v1`), (input) => {

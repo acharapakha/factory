@@ -13,7 +13,15 @@ import type {
 import type { AssignmentId, RunId } from "@acharapakha/factory-contracts/kernel";
 import { reconcileBackoffMs } from "@acharapakha/factory-domain/effects";
 import type { StageState, ValidWorkType } from "@acharapakha/factory-domain/work";
-import { ApplicationFailure, CancellationScope, ParentClosePolicy, patched, sleep, uuid4 } from "@temporalio/workflow";
+import {
+  ApplicationFailure,
+  CancellationScope,
+  condition,
+  ParentClosePolicy,
+  patched,
+  sleep,
+  uuid4,
+} from "@temporalio/workflow";
 import { type GateExit, isOver, type NextStage, nextStage, ships, startable, taskMove } from "./decisions.ts";
 import { startChild } from "./generated/calls.ts";
 import { failureOf, orNull, RUNTIME_REVOKED } from "./io.ts";
@@ -73,6 +81,7 @@ export async function traverse(run: ItemRun, def: ValidWorkType): Promise<NextSt
       from === stageId && onOutcome === "passed" && to.variant === "stage" && to.stageId === "review",
   );
   run.givenUp = null;
+  run.quotaWaited = 0;
   while (exit === null) {
     try {
       // After a revocation: its runs have to be gone, and what they left unfinished starts again.
@@ -97,6 +106,7 @@ export async function traverse(run: ItemRun, def: ValidWorkType): Promise<NextSt
         if (limit.delegation === "writing" && limit.until === undefined) {
           limit.until = Date.now() + IMPLEMENT_LIMIT_MS;
           limit.askUntil = askUntil(limit.until, IMPLEMENT_LIMIT_MS);
+          limit.quotaWaitExtends = patched("quota-wait-extends-limit");
         }
       }
       for (const { tag, assignmentId } of run.taskStates()) {
@@ -308,7 +318,10 @@ async function selectRuntime(
 
 /** The grant starts the clock. A revocation doesn't move it. */
 interface Limit {
+  /** Without the waits for quota that extend it. Ask `endOf`. */
   until?: number;
+  /** The clock stands still while a run waits for quota before its first turn. */
+  quotaWaitExtends?: boolean;
   /** When a question to the owner has to end. */
   askUntil?: number;
   delegation?: "off" | "writing" | "split";
@@ -319,20 +332,53 @@ interface Limit {
 /** How long after its limit a stage may still be busy with a job, before its runs are told to end all the same. */
 const LATE_MS = 60_000;
 
-/** `runTasks`, and an end for its runs that no job holds up: one can wait for storage as long as that is away. */
-async function runTasksInTime(run: ItemRun, plan: StagePlan, runtime: StageRuntime, limit: Limit): Promise<boolean> {
-  if (limit.until === undefined) return runTasks(run, plan, runtime, limit);
-  const late = Math.max(1, limit.until + LATE_MS - Date.now());
+const extension = (run: ItemRun, limit: Limit) => (limit.quotaWaitExtends ? run.quotaWaited : 0);
+const endOf = (run: ItemRun, limit: Limit) =>
+  limit.until === undefined ? undefined : limit.until + extension(run, limit);
+const stands = (run: ItemRun, limit: Limit) => limit.quotaWaitExtends === true && run.waitsForQuota();
+
+/** Waits until `done` or until `end`, which moves as long as the clock stands still. */
+async function waitInTime(run: ItemRun, limit: Limit, done: () => boolean, end: () => number | undefined) {
+  for (;;) {
+    const still = stands(run, limit);
+    const at = still ? undefined : end();
+    await run.waitUntil(() => done() || stands(run, limit) !== still, at === undefined ? undefined : at - Date.now());
+    if (done() || stands(run, limit) === still) return;
+  }
+}
+
+/** Calls `act` once `end` is past by `LATE_MS`, whatever holds the item up. */
+function alarmAfter(run: ItemRun, limit: Limit, end: () => number, act: () => Promise<void>): CancellationScope {
   const alarm = new CancellationScope();
   alarm
     .run(async () => {
-      await sleep(late);
+      let left = Math.max(1, end() + LATE_MS - Date.now());
+      do {
+        await sleep(left);
+        if (stands(run, limit)) await condition(() => !stands(run, limit));
+        left = end() + LATE_MS - Date.now();
+      } while (limit.quotaWaitExtends && left > 0);
+      await act();
+    })
+    .catch(() => {});
+  return alarm;
+}
+
+/** `runTasks`, and an end for its runs that no job holds up: one can wait for storage as long as that is away. */
+async function runTasksInTime(run: ItemRun, plan: StagePlan, runtime: StageRuntime, limit: Limit): Promise<boolean> {
+  const { until } = limit;
+  if (until === undefined) return runTasks(run, plan, runtime, limit);
+  const alarm = alarmAfter(
+    run,
+    limit,
+    () => until + extension(run, limit),
+    async () => {
       // A stage that was given up for another reason may hang on that job, too, before it tells them.
       if (limit.told || !run.openRuns().length) return;
       limit.told = true;
       await run.tellRuns(run.givenUp ?? "stage_time_over");
-    })
-    .catch(() => {});
+    },
+  );
   try {
     return await runTasks(run, plan, runtime, limit);
   } finally {
@@ -344,11 +390,12 @@ async function runTasksInTime(run: ItemRun, plan: StagePlan, runtime: StageRunti
 async function runTasks(run: ItemRun, plan: StagePlan, runtime: StageRuntime, limit: Limit): Promise<boolean> {
   const { state } = run;
   const move = () => taskMove(plan.tasks, state.tasks, state.stoppedRuns);
-  const left = () => (limit.until === undefined ? undefined : limit.until - Date.now());
+  const end = () => endOf(run, limit);
+  const over = () => !stands(run, limit) && Date.now() >= (end() ?? Number.POSITIVE_INFINITY);
   for (;;) {
     // A pause holds up what comes next, but not the end of the stage.
-    await run.waitUntil(() => state.item.tag === "running" || run.givenUp !== null, left());
-    if ((left() ?? 1) <= 0) run.givenUp ??= "stage_time_over";
+    await waitInTime(run, limit, () => state.item.tag === "running" || run.givenUp !== null, end);
+    if (over()) run.givenUp ??= "stage_time_over";
     if (run.givenUp !== null) {
       limit.told = true;
       await run.endRuns(run.givenUp);
@@ -369,7 +416,9 @@ async function runTasks(run: ItemRun, plan: StagePlan, runtime: StageRuntime, li
         await run.joinRuns();
         await endUnfinishable(run);
         if (limit.delegation === "writing" && limit.until !== undefined && plan.tasks[0]) {
-          if (!(await delegated(run, plan.tasks[0], runtime, limit, limit.until))) return false;
+          const { until } = limit;
+          const end = () => until + extension(run, limit);
+          if (!(await delegated(run, plan.tasks[0], runtime, limit, end))) return false;
         }
         await run.stage({ type: "all_tasks_done" });
         return true;
@@ -381,10 +430,12 @@ async function runTasks(run: ItemRun, plan: StagePlan, runtime: StageRuntime, li
         }
         break;
       case "wait":
-        await run.waitUntil(
+        await waitInTime(
+          run,
+          limit,
           () =>
             move() !== "wait" || state.item.tag !== "running" || state.unfinishable !== null || run.givenUp !== null,
-          left(),
+          end,
         );
     }
   }
@@ -397,7 +448,7 @@ async function delegated(
   writer: TaskPlan,
   runtime: StageRuntime,
   limit: Limit,
-  until: number,
+  until: () => number,
 ): Promise<boolean> {
   const { state } = run;
   const { projectId, itemId, traversalId } = runtime;
@@ -418,7 +469,7 @@ async function delegated(
       round,
       alone,
       helpers: state.helpers ?? 0,
-      remainingMs: Math.max(0, until - Date.now()),
+      remainingMs: Math.max(0, until() - Date.now()),
       ...(part && { part }),
     });
     // The first decision tells us whether a replacement would inherit a revoked plan.
@@ -435,8 +486,8 @@ async function delegated(
       round++;
       if (next.variant === "helper") state.helpers = (state.helpers ?? 0) + next.count;
     }
-    await run.waitUntil(() => state.item.tag === "running", until - Date.now());
-    if (Date.now() >= until) return fail(run, "stage_time_over", assignmentId);
+    await run.waitUntil(() => state.item.tag === "running", until() - Date.now());
+    if (Date.now() >= until()) return fail(run, "stage_time_over", assignmentId);
 
     delete limit.told;
     const { profileId } = next;
@@ -451,25 +502,28 @@ async function delegated(
     if (!runId || runId === writerRunId)
       throw ApplicationFailure.nonRetryable("Missing next run", "invalid_transition");
     const helper = next.variant === "helper";
-    const deadline = helper ? Math.min(until, Date.now() + next.timeLimitMs) : until;
+    const deadline = helper ? Math.min(until(), Date.now() + next.timeLimitMs) : until();
+    const before = extension(run, limit);
+    // Only this run works now, so its wait extends its own limit and the stage's alike.
+    const end = () => deadline + extension(run, limit) - before;
     // The same backstop as the stage alarm if a job holds up the inbox.
-    const alarm = new CancellationScope();
-    if (helper && deadline < until)
-      alarm
-        .run(async () => {
-          await sleep(Math.max(1, deadline + LATE_MS - Date.now()));
-          if (!state.runs[runId] || limit.told) return;
-          limit.told = true;
-          await run.commandRun(runId, "cancel", { causeRef: "helper_time_over" });
-        })
-        .catch(() => {});
+    const alarm =
+      helper && deadline < until()
+        ? alarmAfter(run, limit, end, async () => {
+            if (!state.runs[runId] || limit.told) return;
+            limit.told = true;
+            await run.commandRun(runId, "cancel", { causeRef: "helper_time_over" });
+          })
+        : undefined;
     try {
-      await run.waitUntil(
+      await waitInTime(
+        run,
+        limit,
         () => !state.runs[runId] || run.givenUp !== null || state.unfinishable !== null,
-        deadline - Date.now(),
+        end,
       );
     } finally {
-      alarm.cancel();
+      alarm?.cancel();
     }
     await endUnfinishable(run);
     if (state.runs[runId] && !limit.told) {
@@ -565,7 +619,10 @@ async function startTask(
         roleMode,
         purpose: "standard",
         stageRuntime: runtime,
-        ...(limit.askUntil !== undefined && { askUntil: new Date(limit.askUntil).toISOString() }),
+        ...(limit.askUntil !== undefined && {
+          askUntil: new Date(limit.askUntil + extension(run, limit)).toISOString(),
+        }),
+        ...(limit.quotaWaitExtends && { quotaWaitExtends: true }),
         ...(predecessor === undefined ? {} : { predecessor }),
       },
     ],

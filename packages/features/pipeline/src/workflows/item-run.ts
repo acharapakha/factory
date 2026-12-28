@@ -17,6 +17,7 @@ import type {
   RunCommandSignal,
   RunOutcome,
   RunStart,
+  RunWaitSignal,
   StageEvidence,
   TransitionRecordRequest,
   VerifiedHumanOutcome,
@@ -109,6 +110,14 @@ export class ItemRun {
   readonly #closed: Promise<unknown>[] = [];
   /** Why the open stage is given up: its runs are ended, its steps withdrawn, and the stage that follows a failure begins. */
   givenUp: "stage_time_over" | "unfinishable" | null = null;
+  /** How long the runs of the open stage have waited for quota before their first turn, without the wait that goes on. */
+  quotaWaited = 0;
+  #quotaWait: {
+    readonly runId: RunId;
+    readonly assignmentId: AssignmentId;
+    readonly waitId: Id;
+    readonly since: number;
+  } | null = null;
   /** How often the item was stopped or left a stop. Compared only within one run of the workflow. */
   pauses = 0;
   /** A command naming a predecessor can lift this pause, but never a separate pause of the item. */
@@ -473,6 +482,26 @@ export class ItemRun {
     return Object.entries(this.state.runs) as [RunId, AssignmentId][];
   }
 
+  /** A run says that its wait for quota began or ended. It may be known here only after it says so. */
+  noteQuotaWait({ runId, assignmentId, waitId, event }: RunWaitSignal): void {
+    if (event.variant === "binding_exhausted") {
+      if (this.#quotaWait?.waitId === waitId) return;
+      this.#endQuotaWait();
+      this.#quotaWait = { runId, assignmentId, waitId, since: Date.now() };
+    } else if (event.variant === "quota_reset" && this.#quotaWait?.waitId === waitId) this.#endQuotaWait();
+  }
+
+  waitsForQuota(): boolean {
+    const { runs } = this.state;
+    const wait = this.#quotaWait;
+    return wait !== null && runs[wait.runId] === wait.assignmentId;
+  }
+
+  #endQuotaWait(): void {
+    if (this.#quotaWait) this.quotaWaited += Date.now() - this.#quotaWait.since;
+    this.#quotaWait = null;
+  }
+
   /** Follows a started child to its end; whatever that is, the run is closed once. */
   follow(runId: RunId, result: Promise<unknown>, byRole: boolean, selector?: RunStart["delegation"]): void {
     this.lastRunId = runId;
@@ -500,6 +529,7 @@ export class ItemRun {
     const assignmentId = runs[runId];
     if (!assignmentId) return;
     delete runs[runId];
+    if (this.#quotaWait?.runId === runId) this.#endQuotaWait();
     const task = tasks[assignmentId];
     const own = task && "runId" in task && task.runId === runId ? task : undefined;
     if (byRole && returned && returned.runId !== runId) return this.#endsWith("run_end_unproven");

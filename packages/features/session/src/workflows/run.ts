@@ -66,6 +66,8 @@ interface ProfileWait {
   retryAt: number;
   deadline: number;
   misses: number;
+  /** The item knows of this wait since then. */
+  told?: { waitId: string; since: number };
 }
 interface Continued {
   effectSeq: number;
@@ -78,6 +80,8 @@ interface Continued {
   wait?: ProfileWait;
   fenceState?: runs.RunFenceState;
   quotaRetries?: number;
+  /** `RunStart.askUntil`, once a wait for quota has moved it. */
+  askUntil?: string;
   /** The turns so far whose end no journal tells. Without the list nobody knows whether there are any. */
   unread?: readonly UnreadTurn[];
 }
@@ -119,6 +123,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
         "roleMode",
         "purpose",
         "askUntil",
+        "quotaWaitExtends",
         "predecessor",
         "delegation",
         "stageRuntime",
@@ -161,6 +166,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       ["default", "code", "web"].includes(start.roleMode) &&
       ["standard", "released_question", "check_in_validator"].includes(start.purpose) &&
       (start.askUntil === undefined || runs.parseWireInstant(start.askUntil) !== null) &&
+      (start.quotaWaitExtends === undefined || start.quotaWaitExtends === true) &&
       (start.predecessor === undefined ||
         (start.predecessor &&
           closed(start.predecessor, "runId", "reason") &&
@@ -203,7 +209,8 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
   const count = () => ++effectSeq;
   const pending = initial(start, carried?.pending);
   const io = declaredCalls(count);
-  const boundaryIO = boundary(start, pending, io, count);
+  let askUntil = carried?.askUntil ?? start.askUntil;
+  const boundaryIO = boundary(start, pending, io, count, () => askUntil);
   let settings = carried?.settings;
   let session = carried?.session;
   let cleanupFailed = false;
@@ -687,6 +694,19 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     requireValid(t !== null);
     return t;
   };
+  /** The item stops the clock of its stage meanwhile. It ends a wait by itself when this run closes. */
+  async function tellWait(waitId: string, variant: "binding_exhausted" | "quota_reset") {
+    count();
+    await signalExternal("pipeline.runWait.v1", info.parent?.workflowId ?? `wi/${itemId}`, {
+      projectId,
+      itemId,
+      assignmentId,
+      runId,
+      waitId,
+      requestId: uuid4(),
+      event: { variant },
+    } satisfies AllSignals["pipeline.runWait.v1"]);
+  }
   async function blocked() {
     requireValid(polling);
     if (patched(PROFILE_WAITS)) {
@@ -705,7 +725,9 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       const deadline = wait?.deadline ?? Date.now() + MAX_REPORTED_QUOTA_WAIT_MS;
       const retryAt = Date.now() + delay;
       if (retryAt > deadline) return move({ type: "provision_failed" });
-      wait = { blocked: polling, deadline, retryAt, misses: misses + 1 };
+      const told = wait?.told ?? (start.quotaWaitExtends ? { waitId: uuid4(), since: Date.now() } : undefined);
+      if (told && !wait?.told) await tellWait(told.waitId, "binding_exhausted");
+      wait = { blocked: polling, deadline, retryAt, misses: misses + 1, ...(told && { told }) };
       suspensions++;
     }
     return move({ type: "binding_exhausted" });
@@ -831,7 +853,12 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
           }
           return blocked();
         }
+        const waited = wait?.told;
         wait = undefined;
+        if (waited) {
+          if (askUntil) askUntil = new Date(Date.parse(askUntil) + Date.now() - waited.since).toISOString();
+          await tellWait(waited.waitId, "quota_reset");
+        }
         requireValid(!restartHost || restartHost === hostId);
         requireValid(!replacing || (previous?.hostId ?? restartHost) === hostId);
         if (state.tag === "requested") await move({ type: "slots_granted" });
@@ -1666,6 +1693,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
               effectSeq,
               fenceState,
               ...(quotaRetries > 0 && { quotaRetries }),
+              ...(askUntil !== start.askUntil && { askUntil }),
               ...(unknown ? {} : { unread }),
             } satisfies Continued);
           }

@@ -2074,6 +2074,7 @@ export const DECLARED_FIELD_NAMES: ReadonlySet<string> = new Set([
   "quorum",
   "quorumEligible",
   "quotaObservation",
+  "quotaWaitExtends",
   "quote",
   "quotedIn",
   "rationale",

@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { after, before, test } from "node:test";
-import type { ProfileChoiceRequest, RunOutcome } from "@acharapakha/factory-contracts";
+import type { ProfileChoiceRequest, RunOutcome, RunWaitSignal } from "@acharapakha/factory-contracts";
 import { validateSettingsSnapshotResult } from "@acharapakha/factory-contracts";
 import { Context } from "@temporalio/activity";
 import { Worker } from "@temporalio/worker";
 import { ApplicationFailure } from "@temporalio/workflow";
 import {
+  askFirst,
   assertNoSummary,
   at,
   command,
@@ -342,6 +343,55 @@ test("continues an unprovisioned wait with its deadline and fence", async (t) =>
   assert.ok(f.transitions.every((t, i) => t.effectSeq > (f.transitions[i - 1]?.effectSeq ?? -1)));
   assert.equal(histories[0]?.events?.filter((e) => e.timerStartedEventAttributes).length, 0);
 });
+
+// Why: the item stops the clock of its stage by these two words. A question must not end before the run began to work.
+for (const told of [true, false])
+  test(
+    told ? "tells its item of a wait for quota and moves the end of a question" : "tells no item that didn't ask",
+    async (t) => {
+      const lab = await ownLab(t);
+      const f = fixture();
+      f.snapshot.values["run.turns_per_history"] = 1;
+      askFirst(f);
+      let calls = 0;
+      f.fakes["scheduling.chooseProfile.v1"] = async () => {
+        if (++calls > 2) return { ...selected, skipped: [] };
+        const retryAt = new Date((await lab.env.currentTimeMs()) + 86_400_000).toISOString();
+        return { variant: "binding_exhausted", retryAt, skipped: [] };
+      };
+      const ends: (string | undefined)[] = [];
+      f.fakes["messaging.resolveWait.v1"] = async ({ operation }) => {
+        if (operation.variant === "observe") ends.push(operation.notAfter);
+        return { variant: "answered", askId: "ask", answerMessageId: "answer" };
+      };
+      const askUntil = "2030-01-01T00:00:00.000Z";
+      const start = { ...f.start, askUntil, ...(told && { quotaWaitExtends: true as const }) };
+      const { histories, result } = await lab.run(
+        { ...f, start },
+        told
+          ? async () => {
+              const inbox = await parent(2, lab);
+              const waits = (await inbox.result()) as RunWaitSignal[];
+              const [began] = waits;
+              assert.deepEqual(
+                waits.map(({ runId, waitId, event }) => [runId, waitId, event.variant]),
+                [
+                  [f.start.runId, began?.waitId, "binding_exhausted"],
+                  [f.start.runId, began?.waitId, "quota_reset"],
+                ],
+              );
+            }
+          : undefined,
+      );
+      assert.equal(result.variant, "completed");
+      const sent = histories
+        .flatMap((h) => h.events ?? [])
+        .filter((e) => e.signalExternalWorkflowExecutionInitiatedEventAttributes);
+      assert.equal(sent.length, told ? 2 : 0);
+      const moved = Date.parse(ends[0] ?? "") - Date.parse(askUntil);
+      assert.ok(told ? moved >= 2 * 86_400_000 && moved < 2.1 * 86_400_000 : moved === 0, String(moved));
+    },
+  );
 
 // Even if each reset is close enough, a new delay cannot keep extending the same wait.
 test("successive resets cannot extend the profile wait past eight days", async (t) => {

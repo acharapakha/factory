@@ -7,9 +7,17 @@ import type {
   RunCommandSignal,
   RunOutcome,
   RunStart,
+  RunWaitSignal,
   VerifiedHumanOutcome,
 } from "@acharapakha/factory-contracts";
-import { ApplicationFailure, condition, defineSignal, setHandler } from "@temporalio/workflow";
+import {
+  ApplicationFailure,
+  condition,
+  defineSignal,
+  getExternalWorkflowHandle,
+  setHandler,
+  sleep,
+} from "@temporalio/workflow";
 
 export { WorkItemWorkflow } from "../src/workflows/index.ts";
 
@@ -20,10 +28,30 @@ const finish = defineSignal("test.finish");
  * `profileId` picks the behaviour: `held` runs until told, `checks_in` until its check-in is released, `gives_up` and
  * `breaks` fail, `lingers` runs until told even when it is cancelled, `moves` needs another provider, `shows` met a
  * protected value, `shows_late` says so only when it is cancelled, `stays_down` got no session after a resume, and
- * `stays_down_late` says so only when it is cancelled. Any other completes. With `unproven_` before it, a
+ * `stays_down_late` says so only when it is cancelled. With `quota_` before it, a profile first waits three days for
+ * quota and says when that begins and ends. `quota_lost` ends without the second. Any other completes. With `unproven_` before it, a
  * profile does the same but can't show that work may go on without the run.
  */
 async function run(start: RunStart): Promise<RunOutcome> {
+  const waiting = /^quota_(?!reset)(.*)$/.exec(start.profileId ?? "")?.[1];
+  if (waiting !== undefined) {
+    const { projectId, itemId, assignmentId, runId } = start;
+    const tell = (variant: "binding_exhausted" | "quota_reset") =>
+      getExternalWorkflowHandle(`wi/${itemId}`).signal(defineSignal<[RunWaitSignal]>("pipeline.runWait.v1"), {
+        projectId,
+        itemId,
+        assignmentId,
+        runId,
+        waitId: "wait",
+        requestId: variant,
+        event: { variant },
+      });
+    await tell("binding_exhausted");
+    await sleep("3 days");
+    if (waiting === "lost") return { variant: "failed", runId, cause: "provision_failed" };
+    await tell("quota_reset");
+    return ends(start, waiting, { safe: true });
+  }
   if (start.role === "keeps_moving") return ends(start, "moves", {});
   // A replacement finishes the work, or waits for the review deadline. The first run can lose a race to cancel.
   if (start.role && start.predecessor) return ends(start, start.role === "validator" ? "held" : "default", {});
@@ -75,6 +103,7 @@ async function ends({ runId, assignmentId }: RunStart, profileId: string, proof:
     throw ApplicationFailure.nonRetryable("stopped", profileId, null, proof);
   if (profileId === "gives_up") return { variant: "failed", runId, cause: "recovery_exhausted" };
   if (profileId === "held") await condition(() => told !== null);
+  if (profileId === "three_hours") await condition(() => told !== null, "3 hours");
   if (profileId === "lingers") await condition(() => told === "finish");
   if (profileId === "shows_late") {
     await condition(() => told === "cancel");

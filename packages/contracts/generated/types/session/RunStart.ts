@@ -7,7 +7,7 @@ import type { RunId } from "../common/RunId.ts";
 import type { StageRuntime } from "../releases/StageRuntime.ts";
 
 /**
- * Request either an exact provider and profileId or the role whose binding to resolve. Control checks the request against the recorded assignment and runtime selection. A successor identifies its predecessor. Allocate fresh attempt and session IDs deterministically in workflow history. A native resume keeps the original session ID. This contract does not authorize native transfer across runs. Such a transfer requires a verified predecessor link. Without one, use fresh failover. In a stage with a time limit, askUntil is when an open question to the owner has to end, so that time is left to use the answer.
+ * Request either an exact provider and profileId or the role whose binding to resolve. Control checks the request against the recorded assignment and runtime selection. A successor identifies its predecessor. Allocate fresh attempt and session IDs deterministically in workflow history. A native resume keeps the original session ID. This contract does not authorize native transfer across runs. Such a transfer requires a verified predecessor link. Without one, use fresh failover. In a stage with a time limit, askUntil is when an open question to the owner has to end, so that time is left to use the answer. With quotaWaitExtends, the stage's limit leaves out the time that the run waits for a provider's quota before its first turn. The run then tells its item when such a wait begins and ends, and moves askUntil by its length.
  */
 export interface RunStart {
   projectId: ProjectId;
@@ -22,6 +22,7 @@ export interface RunStart {
   purpose: "standard" | "released_question" | "check_in_validator";
   stageRuntime: StageRuntime;
   askUntil?: Instant;
+  quotaWaitExtends?: true;
   predecessor?: {
     runId: RunId;
     reason: "redirect" | "failover" | "revoke" | "resume";

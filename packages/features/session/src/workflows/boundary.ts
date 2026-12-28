@@ -181,7 +181,13 @@ export function handlers(start: RunStart, p: Pending, state: () => RunState, int
   return enqueue;
 }
 
-export function boundary(start: RunStart, p: Pending, io: ReturnType<typeof declaredCalls>, count: () => number) {
+export function boundary(
+  start: RunStart,
+  p: Pending,
+  io: ReturnType<typeof declaredCalls>,
+  count: () => number,
+  askUntil: () => string | undefined,
+) {
   const { projectId, itemId, assignmentId, runId, traversalId } = start;
   const parent = workflowInfo().parent?.workflowId ?? `wi/${itemId}`;
   async function handoff(i: CheckInOccurrence) {
@@ -287,6 +293,7 @@ export function boundary(start: RunStart, p: Pending, io: ReturnType<typeof decl
     p.mailbox = false;
     let deadline: number | undefined;
     let expired = false;
+    const notAfter = askUntil();
     for (const questionMessageId of [...p.asks]) {
       const request = { projectId, itemId, assignmentId, questionMessageId };
       const index = p.spawns.findIndex((i) => i.askId === questionMessageId && requested(i));
@@ -298,7 +305,7 @@ export function boundary(start: RunStart, p: Pending, io: ReturnType<typeof decl
             decisionRef: spawn.decisionRef,
             ...(spawn.assignmentId ? { assignmentId: spawn.assignmentId } : {}),
           } as const)
-        : ({ variant: "observe", ...(start.askUntil && { notAfter: start.askUntil }) } as const);
+        : ({ variant: "observe", ...(notAfter && { notAfter }) } as const);
       let answer = await io.resolveWait({ ...request, operation: cancel ? { variant: "cancel" } : operation });
       if (
         !cancel &&

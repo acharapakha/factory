@@ -25,7 +25,7 @@ export function callLocalActivity(
 }
 
 /** The signals the charter declares in workflow.calls.signals. */
-export type SignalName = "pipeline.checkInAdviceAccepted.v1" | "pipeline.checkInDue.v1" | "pipeline.checkInTurnClosed.v1" | "pipeline.spawnRequested.v1" | "pipeline.successorRequested.v1";
+export type SignalName = "pipeline.checkInAdviceAccepted.v1" | "pipeline.checkInDue.v1" | "pipeline.checkInTurnClosed.v1" | "pipeline.runWait.v1" | "pipeline.spawnRequested.v1" | "pipeline.successorRequested.v1";
 
 /** Sends a declared signal to another workflow. */
 export function signalExternal(name: SignalName, workflowId: string, ...args: unknown[]): Promise<void> {

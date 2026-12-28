@@ -39,7 +39,6 @@ pipeline:
     - pipeline.leaseGranted.v1
     - pipeline.linkedOutcome.v1
     - pipeline.readOperationDecision.v1
-    - pipeline.runWait.v1
     - pipeline.snapshotActivated.v1
     - pipeline.spawnRequested.v1
     - pipeline.validatorRequested.v1
@@ -73,7 +72,6 @@ pipeline:
     - pipeline.leaseDenied.v1
     - pipeline.leaseGranted.v1
     - pipeline.linkedOutcome.v1
-    - pipeline.runWait.v1
     - pipeline.snapshotActivated.v1
     - pipeline.spawnRequested.v1
     - pipeline.validatorRequested.v1
@@ -162,7 +160,6 @@ session:
   implementer:
     - session.approvalResolved.v1
   caller:
-    - pipeline.runWait.v1
     - session.probe.v1
   receiver:
     - session.approvalResolved.v1
