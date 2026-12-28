@@ -1,5 +1,5 @@
 {
-  "description": "Ship stage of a work item: each pass plans the operation for the current head, gets the owner's approval, sends its steps and waits for CI before the merge. A target branch that moved before anything was sent is joined with the change, a few times at most, and the pass starts again. A corrected change that was pushed before is joined before it is planned. A revoked runtime starts the pass again as long as nothing was sent, and lets a join end first. The accepted merge is recorded and checked on the target branch whatever happens to the runtime. An item has at most one open approval: the request for the next one closes the one before, and the gate always hears of that one. What storage has of the owner's answers decides, and a signal only wakes the stage: storage is asked before every new plan, before a join, before any other end of a stage that sent nothing, and now and then while the owner is waited for. So a no ends the pass whenever it came. A finding leaves the stage and routing decides where it leads",
+  "description": "Ship stage of a work item: each pass plans the operation for the current head, gets the owner's approval, sends its steps and waits for CI before the merge. A change that may be published gets its pull request in a pass of its own, and the next pass plans the merge alone. A target branch that moved before anything was sent is joined with the change, a few times at most, and the pass starts again. A corrected change that was pushed before is joined before it is planned. A revoked runtime starts the pass again as long as nothing was sent, and lets a join end first. The accepted merge is recorded and checked on the target branch whatever happens to the runtime. An item has at most one open approval: the request for the next one closes the one before, and the gate always hears of that one. What storage has of the owner's answers decides, and a signal only wakes the stage: storage is asked before every new plan, before a join, before any other end of a stage that sent nothing, and now and then while the owner is waited for. So a no ends the pass whenever it came. A finding leaves the stage and routing decides where it leads",
   "initial": "planning",
   "states": [
     "planning",
@@ -38,6 +38,7 @@
     "runtime_revoked",
     "operation_stopped",
     "all_steps_verified",
+    "published",
     "wait_ended",
     "wait_exhausted",
     "ci_failed",
@@ -255,6 +256,11 @@
       "from": "dispatching",
       "event": "all_steps_verified",
       "to": "recording"
+    },
+    {
+      "from": "dispatching",
+      "event": "published",
+      "to": "planning"
     },
     {
       "from": "awaiting_ci",

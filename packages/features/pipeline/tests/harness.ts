@@ -307,6 +307,8 @@ export function healthy(): Fakes {
     "lease.release.v1": async () => RELEASED,
     "humanDesk.requestStep.v1": async () => ({ refused: true, reason: "unsupported_step" }),
     "gate.returnReview.v1": async () => ({ variant: "not_needed" }),
+    // A change is published first only where a test says so.
+    "gate.planPublication.v1": async () => ({ variant: "not_now" }),
     "gate.planShip.v1": async (request) => shipPlan(request),
     // The target branch moves only where a test says so.
     "gate.joinBase.v1": async () => ({ variant: "unmoved" }),

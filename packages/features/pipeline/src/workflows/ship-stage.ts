@@ -8,7 +8,6 @@ import type {
   GateVerdict,
   Id,
   Scope,
-  ShipPlan,
   StepReconciliation,
 } from "@acharapakha/factory-contracts";
 import type { Instant } from "@acharapakha/factory-contracts/kernel";
@@ -83,6 +82,12 @@ const SHIP_ENDS: ReadonlySet<ShipPhase> = new Set(["shipped", "finding", "escala
 
 const now = () => Date.now() as Instant;
 
+/** A plan without a merge step only publishes. */
+interface PassPlan {
+  readonly proposal: EffectProposal;
+  readonly mergeStepId?: Id;
+}
+
 type StageScope = Scope & { readonly itemId: NonNullable<Scope["itemId"]>; readonly traversalId: Id };
 
 export async function ship(
@@ -111,14 +116,21 @@ export async function ship(
       continue;
     }
 
+    // The pull request comes first. Only a later pass, which finds it open for this head, plans the merge.
+    const first = patched("publish-first")
+      ? await run.during(orNull(run.call.planPublication(stageRequest(run, scope))))
+      : null;
     // Planned again at every pass: in one traversal the same head has the same operation key, a new head a new one.
     const request = stageRequest(run, scope);
     const { requestId } = request;
     // Older histories ended on the first failed read, without scheduling a timer.
     const handleReturns = patched("returned-change-refusals");
-    const plan = handleReturns
-      ? await patiently(run, () => run.call.planShip(request))
-      : await run.during(orFailure(run.call.planShip(request)));
+    const plan =
+      first?.variant === "planned"
+        ? { answer: first.plan }
+        : handleReturns
+          ? await patiently(run, () => run.call.planShip(request))
+          : await run.during(orFailure(run.call.planShip(request)));
     if ("failure" in plan) {
       if (handleReturns && plan.failure === HOST_UNREADABLE)
         return leaveUnsent(run, scope, "plan_refused", escalated(HOST_UNREADABLE, requestId));
@@ -133,7 +145,7 @@ export async function ship(
           })
         : leaveUnsent(run, scope, "plan_refused", escalated("ship_not_planned", requestId));
     }
-    const { proposal } = plan.answer;
+    const { proposal, mergeStepId }: PassPlan = plan.answer;
     const { operationKey } = proposal;
     const problem = shipPlanProblem(def, plan.answer);
     if (problem !== null) return leaveUnsent(run, scope, "plan_refused", escalated(problem, operationKey));
@@ -184,9 +196,9 @@ export async function ship(
       (count, edge) => (edge.onOutcome === "sent_back" ? count + (state.edgeCounters[edge.edgeId] ?? 0) : count),
       0,
     );
-    // So does an approval whose commit was replaced by a join.
+    // So does an approval whose commit was replaced by a join, and one that only published.
     const beyond = state.usedApprovals.length - (MAX_APPROVALS + returned);
-    const replaced = state.usedApprovals.filter((used) => used.joined).length;
+    const replaced = state.usedApprovals.filter((used) => used.joined || used.published).length;
     if (beyond >= 0 && (beyond >= replaced || !patched("more-joins"))) {
       return leaveUnsent(run, scope, "gate_unusable", escalated("approvals_exhausted", approvalId));
     }
@@ -241,7 +253,8 @@ export async function ship(
       case "expired":
         return leave(run, "approval_unusable", escalated("approval_expired", approvalId));
       case "approved": {
-        if (deliveryTurn && !(await deliveryTurn(state.approval))) break;
+        // Several items can publish at once. Only a merge takes a turn.
+        if (mergeStepId && deliveryTurn && !(await deliveryTurn(state.approval))) break;
         move(run, "approved");
         const end = await dispatchAll(run, def, scope, plan.answer, {
           operationId: proposed.operationId,
@@ -256,7 +269,13 @@ export async function ship(
         if (end === "joined") continue;
         if (end === "not_started") break;
         if (end !== "complete") return end;
-        const { mergeStepId } = plan.answer;
+        if (!mergeStepId) {
+          const used = state.usedApprovals.at(-1);
+          if (used) used.published = true;
+          state.pushProved = true;
+          await run.operationClosed();
+          continue;
+        }
         const accepted = await run.finish(
           orNull(run.call.recordAccepted({ scope, operationKey, approvalId, mergeStepId })),
         );
@@ -542,7 +561,7 @@ async function dispatchAll(
   run: ItemRun,
   def: ValidWorkType,
   scope: StageScope,
-  { proposal, mergeStepId }: ShipPlan,
+  { proposal, mergeStepId }: PassPlan,
   authority: Authority,
 ): Promise<"complete" | "joined" | "not_started" | "base_moved" | GateExit> {
   const { state } = run;
@@ -660,6 +679,8 @@ async function dispatchAll(
       if (
         stepId === mergeStepId &&
         step?.destination.effectClass === "merge" &&
+        // A merge alone that was never sent leaves nothing to close. Its join goes on top of the published commit.
+        (plan.steps.length > 1 || !patched("publish-first")) &&
         state.pushTried &&
         (!earlierPush || (earlierProved && patched("join-again-after-push"))) &&
         plan.steps.every((s) => s.stepKey === stepId || s.receipt.tag === "verified") &&
@@ -706,7 +727,7 @@ async function dispatchAll(
     await run.waitsForCi(null);
     await prove(run, scope, operationId, { stepId, targetRef }, () => plan, apply);
   }
-  move(run, "all_steps_verified");
+  move(run, mergeStepId ? "all_steps_verified" : "published");
   return "complete";
 }
 

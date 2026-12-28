@@ -41,6 +41,7 @@ export const SHIP_STAGE_EVENTS = [
   "runtime_revoked",
   "operation_stopped",
   "all_steps_verified",
+  "published",
   "wait_ended",
   "wait_exhausted",
   "ci_failed",
@@ -102,6 +103,7 @@ export type ShipStageTransitionId =
   | "reassessing.runtime_revoked.planning"
   | "dispatching.operation_stopped.escalated"
   | "dispatching.all_steps_verified.recording"
+  | "dispatching.published.planning"
   | "awaiting_ci.wait_ended.dispatching"
   | "dispatching.wait_exhausted.escalated"
   | "reassessing.sent_back.finding"
@@ -253,6 +255,9 @@ export function shipStageStep(
       }
       if (type === "all_steps_verified") {
         return { id: "dispatching.all_steps_verified.recording", to: "recording" };
+      }
+      if (type === "published") {
+        return { id: "dispatching.published.planning", to: "planning" };
       }
       if (type === "wait_exhausted") {
         return { id: "dispatching.wait_exhausted.escalated", to: "escalated" };
