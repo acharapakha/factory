@@ -43,7 +43,7 @@ test("a merge group starts the checks and never a release, and its run lets nobo
   const ci = workflow("ci");
   assert.match(
     ci,
-    /group: ci-\$\{\{ .*'nightly' \|\| github.event_name == 'pull_request' && github.ref \|\| github.sha \}\}/,
+    /group: ci-\$\{\{ .*'full-run' \|\| github.event_name == 'pull_request' && github.ref \|\| github.sha \}\}/,
   );
   assert.match(ci, /group: release-\$\{\{ matrix.package.id \}\}\n(?: +#.*\n)* +queue: max/);
   assert.match(ci, /^ {2}merge_group:\n {4}types: \[checks_requested\]$/m);
@@ -57,15 +57,15 @@ test("a merge group starts the checks and never a release, and its run lets nobo
 // Why: dispatch can pick another branch, and a scheduled run shares its commit with a push.
 test("only main reports full runs, in a separate queue, after all checks", () => {
   const ci = workflow("ci");
-  assert.match(ci, /schedule:\n +- cron: "[0-5]?[13579] \d+ \* \* \*"/);
+  assert.doesNotMatch(ci, /schedule/);
   assert.match(ci, /^ {2}workflow_dispatch:/m);
   assert.match(ci, /^ {2}ci-ok:\n {4}if: always\(\)$/m);
   assert.match(ci, /github.event.pull_request.draft && 'ci-ok \(draft\)'/);
-  assert.match(ci, /group: ci-.*'schedule'.*'workflow_dispatch'.*'nightly'/);
-  const report = ci.split("\n  nightly:\n")[1] ?? "";
-  assert.match(report, /if: always\(\).*github.ref == 'refs\/heads\/main'.*'schedule'.*'workflow_dispatch'/);
+  assert.match(ci, /group: ci-.*'workflow_dispatch'.*'full-run'/);
+  const report = ci.split("\n  full-run:\n")[1] ?? "";
+  assert.match(report, /if: always\(\).*github.ref == 'refs\/heads\/main'.*'workflow_dispatch'/);
   assert.match(report, /permissions:\n +issues: write\n +actions: read\n +contents: read/);
-  assert.match(report, /node scripts\/nightly.ts/);
+  assert.match(report, /node scripts\/full-run.ts/);
   const needs = report
     .match(/needs:\s*\[([^\]]+)\]/)?.[1]
     ?.split(",")
@@ -84,4 +84,20 @@ test("only main reports full runs, in a separate queue, after all checks", () =>
   assert.match(ci, /steps.proof.outputs.run && steps.discover.outputs.releases/);
   assert.match(ci, /needs.prepare.outputs.proof[\s\S]*node scripts\/already-tested.ts verify/);
   assert.match(workflow("release-client"), /node scripts\/already-tested.ts release/);
+});
+
+// Why: even a skipped run of ci.yml would enter the history that main relies on.
+test("only the small main job is scheduled and can dispatch CI", () => {
+  const schedule = workflow("full-run");
+  assert.match(schedule, /on:\n {2}schedule:\n {4}- cron: "17 2 \* \* \*"\n {4}- cron: "17 8,14,20 \* \* \*"/);
+  assert.deepEqual(schedule.split("jobs:")[1]?.match(/^ {2}[\w-]+:$/gm), ["  dispatch:"]);
+  assert.match(schedule, /^concurrency: full-run-check$/m);
+  assert.match(schedule, /permissions: \{\}/);
+  assert.match(schedule, /permissions:\n {6}actions: write\n {6}contents: read\n {4}\w/);
+  assert.match(schedule, /test "\$GITHUB_REF" = refs\/heads\/main[\s\S]*actions\/checkout@[a-f0-9]{40}/);
+  assert.match(schedule, /persist-credentials: false/);
+  assert.match(schedule, /GITHUB_TOKEN: \$\{\{ github.token \}\}/);
+  assert.match(schedule, /github.event.schedule == '17 2 \* \* \*'/);
+  assert.match(schedule, /node scripts\/schedule-full-run.ts/);
+  assert.doesNotMatch(schedule, /install|secrets\.|workflow_dispatch|pull_request/);
 });

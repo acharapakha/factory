@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { stripVTControlCharacters } from "node:util";
 import { affected } from "./ci-jobs.ts";
-import { ensureLabel, github, type Job, jobs, lastNight, request, runs } from "./ci-runs.ts";
+import { ensureLabel, github, type Job, jobs, lastFullRun, request, runs } from "./ci-runs.ts";
 
 type Merge = { number?: number; sha?: string; files: string[]; ran: string[] };
 type Result = Job & { tests: string[] };
@@ -26,7 +26,7 @@ const text = (value: string) =>
     .replace(/[^\p{L}\p{N} ]/gu, (c) => `&#${c.codePointAt(0)};`);
 export function report(url: string, results: Result[], merges: Merge[] | undefined, open: boolean, complete = true) {
   const failed = results.filter(red);
-  const link = `[Nightly run](${url})`;
+  const link = `[Full run](${url})`;
   if (!failed.length) {
     const green =
       complete &&
@@ -60,7 +60,7 @@ export function report(url: string, results: Result[], merges: Merge[] | undefin
 const git = (...args: string[]) => execFileSync("git", args, { encoding: "utf8", maxBuffer: 1e8 });
 const objectId = (id: string) => /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(id);
 async function sinceGreen() {
-  const green = await lastNight(github, true);
+  const green = await lastFullRun(github, "success");
   if (!green) return;
   if (!objectId(green.head_sha)) throw new Error("Missing green commit");
   const history = git("log", "--first-parent", "--merges", "--format=%H %P %s", `${green.head_sha}..HEAD`);
@@ -86,7 +86,7 @@ async function sinceGreen() {
   return changes;
 }
 
-const label = "nightly-ci";
+const label = "full-run";
 async function openIssue() {
   for (let page = 1; ; page++) {
     const issues = await github<{ number: number; pull_request?: unknown }[]>(
@@ -106,7 +106,7 @@ async function main() {
   );
   const results: Result[] = [];
   for (const job of await jobs(github, Number(GITHUB_RUN_ID))) {
-    if (job.name === "nightly") continue;
+    if (job.name === "full-run") continue;
     let tests: string[] = [];
     if (red(job)) {
       try {
@@ -128,13 +128,13 @@ async function main() {
   }
   const { action, body } = summary;
   if (action === "none") return;
-  if (action === "close" && (await lastNight(github))?.id !== Number(GITHUB_RUN_ID)) return;
+  if (action === "close" && (await lastFullRun(github))?.id !== Number(GITHUB_RUN_ID)) return;
   // A long list of failures can exceed GitHub's limit on one comment.
   const parts = body.match(/[\s\S]{1,60000}(?:\n|$)|[\s\S]{1,60000}/g) ?? [];
   if (action === "open") {
     await ensureLabel(label);
     const opened = await request("issues", "POST", {
-      title: "Nightly CI failed",
+      title: "Full run failed",
       body: parts.shift(),
       labels: [label],
     });

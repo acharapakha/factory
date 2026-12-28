@@ -26,8 +26,6 @@ on:
   pull_request:
     # A draft runs only the quick checks. The long jobs start once it is ready for review.
     types: [opened, synchronize, reopened, ready_for_review]
-  schedule:
-    - cron: "17 2 * * *"
   workflow_dispatch:
   push:
     branches: [main]
@@ -36,7 +34,7 @@ on:
     types: [checks_requested]
 permissions: {}
 concurrency:
-  group: ci-${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 'nightly' || github.event_name == 'pull_request' && github.ref || github.sha }}
+  group: ci-${{ github.event_name == 'workflow_dispatch' && 'full-run' || github.event_name == 'pull_request' && github.ref || github.sha }}
   # Superseded PR runs are cancelled; runs on main finish, so a release is never cut off.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 env:
@@ -670,8 +668,8 @@ jobs:
         working-directory: ${{ runner.temp }}/pack
         run: npm publish ./*.tgz --access public
 
-  nightly:
-    if: always() && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+  full-run:
+    if: always() && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
     permissions:
       issues: write
       actions: read
@@ -716,7 +714,7 @@ jobs:
           check-latest: true
           package-manager-cache: false
       - if: success() && !cancelled()
-        run: node scripts/nightly.ts
+        run: node scripts/full-run.ts
         env:
           GITHUB_TOKEN: ${{ github.token }}
           NEEDS: ${{ toJSON(needs) }}

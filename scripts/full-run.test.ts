@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { test } from "node:test";
-import { failedTests, report } from "./nightly.ts";
+import { failedTests, report } from "./full-run.ts";
 
 const url = "https://example.test/actions/runs/42";
 const failed = { name: "isolation (projects)", id: 7, conclusion: "failure", tests: ["restores files"] };
@@ -14,6 +14,7 @@ const merges = [
 test("one issue follows the failure until a complete green run", () => {
   const red = report(url, [failed], merges, false);
   assert.equal(red.action, "open");
+  assert.match(red.body, /Full run/);
   assert.match(red.body, /isolation.*projects.*\/job\/7[\s\S]*restores files[\s\S]*#21[\s\S]*#22/);
   const again = report(url, [failed], [...merges.slice(1), { number: 20, files: ["README.md"], ran: [] }], true);
   assert.equal(again.action, "comment");
@@ -62,8 +63,8 @@ test("a tested merge is only a possibility", () => {
   assert.doesNotMatch(body, /Most likely/);
 });
 
-// Why: rerunning a green night must leave a newer failure open.
-test("only the newest night can post a recovery and close the issue", () => {
+// Why: rerunning a green full run must leave a newer failure open.
+test("only the newest full run can post a recovery and close the issue", () => {
   const check = (id: number) => {
     const preload = `
       globalThis.fetch = async (path, {method}) => {
@@ -71,13 +72,12 @@ test("only the newest night can post a recovery and close the issue", () => {
         if (path.includes("/issues?")) return Response.json([{number: 7}]);
         if (path.includes("/jobs?")) return Response.json({total_count: 1, jobs: [{id: 1, name: "ci-ok", conclusion: "success"}]});
         const event = new URL(path).searchParams.get("event");
-        const day = event === "schedule" ? 1 : 2;
-        return Response.json({total_count: 1, workflow_runs: [{event, id: day, head_branch: "main",
-          path: ".github/workflows/ci.yml", created_at: "2026-01-0" + day + "T00:00:00Z"}]});
+        return Response.json({total_count: 1, workflow_runs: [{event, id: 2, head_sha: "same", status: "in_progress", head_branch: "main",
+          path: ".github/workflows/ci.yml", created_at: "2026-01-02T00:00:00Z"}]});
       };`;
     return execFileSync(
       process.execPath,
-      ["--import", `data:text/javascript,${encodeURIComponent(preload)}`, "scripts/nightly.ts"],
+      ["--import", `data:text/javascript,${encodeURIComponent(preload)}`, "scripts/full-run.ts"],
       {
         encoding: "utf8",
         env: { GITHUB_API_URL: "https://example.test", GITHUB_RUN_ID: String(id), NEEDS: "{}" },
@@ -86,4 +86,76 @@ test("only the newest night can post a recovery and close the issue", () => {
   };
   assert.equal(check(1), "");
   assert.equal(check(2), "POST\nPATCH\n");
+});
+
+const full = {
+  id: 1,
+  event: "workflow_dispatch",
+  head_branch: "main",
+  head_sha: "same",
+  status: "completed",
+  path: ".github/workflows/ci.yml",
+  conclusion: "success",
+  created_at: "2026-01-01T00:00:00Z",
+};
+function schedule(history: (typeof full)[] | null, night = false, prepared = true) {
+  const preload = `
+    globalThis.fetch = async (path, {method, body}) => {
+      const {pathname, searchParams} = new URL(path);
+      if (method !== "GET") {
+        console.log(method, pathname, body);
+        return new Response(null, {status: 204});
+      }
+      const history = ${JSON.stringify(history)};
+      if (!history) return new Response(null, {status: 503});
+      if (pathname.endsWith("/jobs")) {
+        const jobs = ["prepare", "ci-ok", "full-run"].map((name, id) =>
+          ({id, name, conclusion: !${prepared} && !id ? "failure" : "success"}));
+        return Response.json({total_count: jobs.length, jobs});
+      }
+      if (!pathname.endsWith("/ci.yml/runs") || searchParams.get("branch") !== "main" ||
+          searchParams.get("event") !== "workflow_dispatch") throw Error(path);
+      const status = searchParams.get("status");
+      const runs = history.filter(r => !status || status === r.status);
+      return Response.json({total_count: runs.length, workflow_runs: runs});
+    };`;
+  const result = spawnSync(
+    process.execPath,
+    ["--import", `data:text/javascript,${encodeURIComponent(preload)}`, "scripts/schedule-full-run.ts"],
+    {
+      encoding: "utf8",
+      env: {
+        GITHUB_API_URL: "https://example.test",
+        GITHUB_REPOSITORY: "test",
+        GITHUB_SHA: "same",
+        NIGHT: String(night),
+      },
+    },
+  );
+  return [result.status, result.stdout.trim()];
+}
+
+const start = 'POST /repos/test/actions/workflows/ci.yml/dispatches {"ref":"main"}';
+
+// Why: a finished failure has tested this commit too, but a cancelled run has not.
+test("dispatch on movement or at night, never behind another full run", () => {
+  const moved = { ...full, head_sha: "before" };
+  assert.deepEqual(schedule([]), [0, start]);
+  assert.deepEqual(schedule([moved]), [0, start]);
+  assert.deepEqual(schedule([full]), [0, ""]);
+  assert.deepEqual(schedule([{ ...full, conclusion: "failure" }]), [0, ""]);
+  assert.deepEqual(schedule([full], false, false), [0, start]);
+  assert.deepEqual(schedule([{ ...full, id: 2, conclusion: "cancelled" }, moved]), [0, start]);
+  assert.deepEqual(schedule([{ ...moved, id: 2, conclusion: "cancelled" }, full]), [0, ""]);
+  assert.deepEqual(schedule([full], true), [0, start]);
+  assert.deepEqual(schedule([{ ...moved, status: "queued" }]), [0, ""]);
+  for (const status of ["in_progress", "queued", "waiting", "pending", "requested"])
+    assert.deepEqual(schedule([moved, { ...full, id: 2, status }], true), [0, ""], status);
+});
+
+// Why: an outage must show up even when the nightly dispatch succeeds.
+test("only the night tries to dispatch on a failed lookup and both checks fail", () => {
+  assert.deepEqual(schedule([{ ...full, head_sha: "" }]), [1, ""]);
+  assert.deepEqual(schedule(null), [1, ""]);
+  assert.deepEqual(schedule(null, true), [1, start]);
 });

@@ -1,4 +1,4 @@
-// The same CI history is used by the push, the release and the nightly report.
+// The same CI history is used by the push, the release and the full run report.
 export type Get = <T>(path: string) => Promise<T>;
 export type Run = {
   id: number;
@@ -32,7 +32,7 @@ export async function request(path: string, method = "GET", data?: object) {
 export async function ensureLabel(name: string) {
   const response = await send(`labels/${name}`);
   if (response.status === 404) await request("labels", "POST", { name, color: "b60205" });
-  else if (!response.ok) throw new Error("Cannot check the nightly label");
+  else if (!response.ok) throw new Error("Cannot check the full-run label");
 }
 
 export const github: Get = async (path) => (await request(path)).json();
@@ -70,23 +70,42 @@ export async function runs(get: Get, sha: string) {
   return history;
 }
 
-export async function lastNight(get: Get, green = false) {
-  const found: Run[] = [];
-  for (const event of ["schedule", "workflow_dispatch"]) {
-    const path = `${workflow}?branch=main&event=${event}${green ? "&status=success" : ""}&per_page=1`;
-    const { total_count, workflow_runs } = await get<{ total_count: number; workflow_runs: Run[] }>(path);
-    const [run] = workflow_runs;
-    if (workflow_runs.length !== Math.min(1, total_count)) throw new Error("Missing nightly history");
-    if (run) {
+export async function complete(get: Get, run: Run) {
+  if (run.status !== "completed" || !["success", "failure"].includes(run.conclusion ?? "")) return false;
+  const checked = await jobs(get, run.id);
+  return (
+    ["prepare", "full-run"].every((name) => checked.some((job) => job.name === name && job.conclusion === "success")) &&
+    checked.some((job) => job.name === "ci-ok" && (job.conclusion === "success" || job.conclusion === "failure")) &&
+    checked.every(
+      (job) => job.conclusion && (run.conclusion === "failure" || ["success", "skipped"].includes(job.conclusion)),
+    )
+  );
+}
+
+export const dispatches = "branch=main&event=workflow_dispatch";
+
+export async function lastFullRun(get: Get, status?: "completed" | "success", requireComplete = false) {
+  const path = `${workflow}?${dispatches}${status ? `&status=${status}` : ""}&per_page=100`;
+  for (let page = 1; ; page++) {
+    const { total_count, workflow_runs } = await get<{ total_count: number; workflow_runs: Run[] }>(
+      page === 1 ? path : `${path}&page=${page}`,
+    );
+    if (workflow_runs.length !== Math.min(100, total_count - (page - 1) * 100))
+      throw new Error("Missing full run history");
+    for (const run of workflow_runs) {
       if (
-        run.event !== event ||
+        run.event !== "workflow_dispatch" ||
         run.head_branch !== "main" ||
+        !run.head_sha ||
         run.path !== ".github/workflows/ci.yml" ||
-        !Number.isFinite(Date.parse(run.created_at))
+        !Number.isSafeInteger(run.id) ||
+        !Number.isFinite(Date.parse(run.created_at)) ||
+        (status && (run.status !== "completed" || !run.conclusion)) ||
+        (status === "success" && run.conclusion !== "success")
       )
-        throw new Error("Unexpected nightly run");
-      found.push(run);
+        throw new Error("Unexpected full run");
+      if (run.conclusion !== "cancelled" && (!requireComplete || (await complete(get, run)))) return run;
     }
+    if (page * 100 >= total_count) return;
   }
-  return found.sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at) || b.id - a.id)[0];
 }

@@ -1,5 +1,5 @@
 // A push can reuse a green gate only for exactly the files it checked.
-import { type Get, github, type Job, jobs, lastNight, type Run, runs, workflowRuns } from "./ci-runs.ts";
+import { complete, type Get, github, type Job, jobs, lastFullRun, type Run, runs, workflowRuns } from "./ci-runs.ts";
 
 type Commit = { parents: { sha: string }[]; commit: { tree: { sha: string } } };
 type Pull = {
@@ -70,24 +70,12 @@ async function proof(get: Get, sha: string, history: Run[], previous?: string) {
   return ready;
 }
 
-async function completeNight(get: Get, night: Run) {
-  if (night.status !== "completed" || !["success", "failure"].includes(night.conclusion ?? "")) return false;
-  const checked = await jobs(get, night.id);
-  return (
-    ["prepare", "nightly"].every((name) => checked.some((job) => job.name === name && job.conclusion === "success")) &&
-    checked.some((job) => job.name === "ci-ok" && (job.conclusion === "success" || job.conclusion === "failure")) &&
-    checked.every(
-      (job) => job.conclusion && (night.conclusion === "failure" || ["success", "skipped"].includes(job.conclusion)),
-    )
-  );
-}
-
 export async function decision(get: Get, sha: string, previous: string, now: number) {
   try {
-    const night = await lastNight(get);
-    if (!night) return;
-    const age = now - Date.parse(night.created_at);
-    if (age < 0 || age > 48 * 60 * 60 * 1000 || !(await completeNight(get, night))) return;
+    const full = await lastFullRun(get, "completed");
+    if (full?.conclusion !== "success") return;
+    const age = now - Date.parse(full.created_at);
+    if (age < 0 || age > 48 * 60 * 60 * 1000 || !(await complete(get, full))) return;
     return await proof(get, sha, await runs(get, sha), previous);
   } catch {
     // Missing evidence costs a full run.
@@ -95,22 +83,21 @@ export async function decision(get: Get, sha: string, previous: string, now: num
   }
 }
 
-// Include the green night in the answer so a missing history cannot look clean.
+// Include the green full run in the answer so a missing history cannot look clean.
 async function greenMain(get: Get, pushes: Run[]) {
-  const night = await lastNight(get, true);
-  if (night?.conclusion !== "success" || !(await completeNight(get, night))) return false;
-  const recent = await workflowRuns(get, `branch=main&status=completed&created=%3E%3D${night.created_at}`);
+  const full = await lastFullRun(get, "success");
+  if (full?.conclusion !== "success" || !(await complete(get, full))) return false;
+  const recent = await workflowRuns(get, `branch=main&status=completed&created=%3E%3D${full.created_at}`);
   return (
-    recent.some((run) => run.id === night.id && run.event === night.event && run.conclusion === "success") &&
+    recent.some((run) => run.id === full.id && run.event === full.event && run.conclusion === "success") &&
     pushes.every(
-      (push) => Date.parse(push.created_at) < Date.parse(night.created_at) || recent.some((run) => run.id === push.id),
+      (push) => Date.parse(push.created_at) < Date.parse(full.created_at) || recent.some((run) => run.id === push.id),
     ) &&
     recent.every(
       (run) =>
         run.head_branch === "main" &&
         run.status === "completed" &&
-        (run.conclusion === "success" ||
-          (run.conclusion === "cancelled" && ["schedule", "workflow_dispatch"].includes(run.event))),
+        (run.conclusion === "success" || (run.conclusion === "cancelled" && run.event === "workflow_dispatch")),
     )
   );
 }
