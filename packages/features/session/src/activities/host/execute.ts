@@ -30,10 +30,12 @@ export class RuntimeLoss extends Error {
     this.classification = kind;
   }
 }
+export function interruption(signal: AbortSignal) {
+  if (signal.reason instanceof Refusal) return signal.reason;
+  return new Refusal(signal.reason instanceof Error && signal.reason.name === "TimeoutError" ? "deadline" : "stopped");
+}
 export function interrupted(signal: AbortSignal) {
-  if (signal.aborted && signal.reason instanceof Refusal) throw signal.reason;
-  if (signal.aborted)
-    throw new Refusal(signal.reason instanceof Error && signal.reason.name === "TimeoutError" ? "deadline" : "stopped");
+  if (signal.aborted) throw interruption(signal);
 }
 
 export async function execute(
@@ -136,16 +138,22 @@ export async function execute(
     ...(request.abandonedStagedRequests && { abandoned: request.abandonedStagedRequests }),
   };
   if (observation) live.start(observation.output);
-  const progress = watchProgress(host, request.fence);
+  let stalled: RuntimeLoss | undefined;
+  const progress = watchProgress(host, request.fence, (reason) => {
+    stalled = new RuntimeLoss("transient", reason);
+    stop();
+  });
   let stopping: Promise<void> | undefined;
-  const stop = () => {
+  function stop() {
+    if (stopping) return;
+    signal.removeEventListener("abort", stop);
     live.stop();
     observation?.interrupt();
     progress.end("was interrupted");
     stopping = resources.step("interrupt_failed", () =>
       handle.interrupt(signal.reason instanceof Error && signal.reason.name === "TimeoutError" ? "deadline" : "stop"),
     );
-  };
+  }
   signal.addEventListener("abort", stop, { once: true });
   /** What the agent said since its last tool call. */
   let said: string[] = [];
@@ -157,7 +165,8 @@ export async function execute(
     for await (const event of handle.turn(input)) {
       live.observe(event);
       observation?.observe(event);
-      progress.observe(event);
+      const workspace = event.type === "tool.completed" && tools.names.some((name) => sandboxTool(name) === event.tool);
+      progress.observe(event, workspace ? tools.identicalFailures() : undefined);
       switch (event.type) {
         case "session.started": {
           requireHost(event.cliVersion === p.ready.cliVersion, "version_mismatch");
@@ -194,7 +203,13 @@ export async function execute(
     interrupted(signal);
     const gate = await handleOutput(output, { kind: "transcript", events: events() });
     const { end, quota } = observed;
-    if (end?.type !== "error" || !leftBehind(end.detail)) interrupted(signal);
+    if (end?.type === "error" && leftBehind(end.detail)) throw new RuntimeLoss(end.errorClass, end.detail);
+    interrupted(signal);
+    // An interrupt normally leaves an incomplete transcript. A finished turn still owns its result and scan.
+    if (stalled && (!end || end.type === "error")) {
+      requireHost(!gate.ok && gate.error.kind === "incomplete", "output_withheld");
+      throw stalled;
+    }
     if (end?.type === "error") throw new RuntimeLoss(end.errorClass, end.detail);
     requireHost(gate.ok && end, "output_withheld");
     return { end, quota, lastMessage: said.join("") };
@@ -205,7 +220,7 @@ export async function execute(
     signal.removeEventListener("abort", stop);
     await stopping;
     // Only now: until a stop has ended, a preparation could still go on to the start.
-    if (handle.unsent?.()) unsent();
+    if (!stalled && handle.unsent?.()) unsent();
     resources.local.closeProgram = () => handle.close();
     await resources.closeProgram();
     await resources.step("run_folder_failed", () => rm(runDir, { force: true, recursive: true }));

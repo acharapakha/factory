@@ -1207,7 +1207,17 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       journal.phase === "lost" &&
       (lost.outageFence !== undefined || journal.loss?.reason === "provider_unavailable");
     const refusal = switching && (outage || (journal.variant === "found" && journal.phase === "limit_hit"));
-    if (spent && !finished && !refusal) return exhausted();
+    if (spent && !finished && !refusal) {
+      const reason = journal.variant === "found" && journal.phase === "lost" ? journal.loss?.reason : undefined;
+      if ((reason === "progress_silent" || reason === "progress_loop") && patched("end-stalled-run"))
+        return end(
+          reason,
+          reason === "progress_silent"
+            ? "The agent showed no activity after several starts"
+            : "The agent repeated the same failing call after several starts",
+        );
+      return exhausted();
+    }
     if (journal.variant === "found") {
       requireValid(runs.isCurrent(priorFence, journal.fence) && journal.batchId === turn.batchId);
       const until = Date.now() + INGESTION_WAIT_MS;

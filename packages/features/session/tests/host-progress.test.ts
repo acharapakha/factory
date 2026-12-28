@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { type TestContext, test } from "node:test";
-import { execution, fixtureHost, hash, raw } from "./host-fixture.ts";
+import { digest } from "@acharapakha/factory-contracts/digest";
+import { ok } from "@acharapakha/factory-contracts/kernel";
+import { callTool, email, execution, fixtureHost, hash, lookup, raw, text, turn } from "./host-fixture.ts";
 
 const run = "Run run-1 (generation 1)";
 const silent = `${run} may be stuck. No text or tool activity for 10 minutes.`;
@@ -168,3 +173,205 @@ for (const [exit, message] of [
     assert.deepEqual(f.lines, [silent, `${run} ${message}.`]);
   });
 }
+
+type Watching = ReturnType<typeof watching>;
+type Host = Awaited<ReturnType<Watching["open"]>>;
+
+async function lost(f: Watching, host: Host, reason: string) {
+  const loss = { kind: "runtime_error", errorClass: "transient", submissionPhase: "unknown", reason };
+  await assert.rejects(host.run(execution), { type: "turn_lost", details: [loss, []] });
+  const journal = await host.read();
+  assert.ok(journal.variant === "found" && journal.phase === "lost");
+  assert.deepEqual(journal.loss, loss);
+  assert.deepEqual(
+    f.steps.filter((step) => step === "interrupt"),
+    ["interrupt"],
+  );
+}
+
+function silence(f: Watching) {
+  const interrupted = Promise.withResolvers<void>();
+  f.state.interrupted = interrupted.resolve;
+  f.state.turn = async function* () {
+    yield f.start;
+    f.advance(10 * minute);
+    f.advance(2 * minute);
+    await interrupted.promise;
+  };
+}
+
+test("silence interrupts once despite a broken terminal and the next reader hears why", {
+  timeout: 5000,
+}, async (t) => {
+  const f = watching(t);
+  f.options.progress = (line) => {
+    f.lines.push(line);
+    throw new Error("closed");
+  };
+  silence(f);
+  const host = await f.open();
+  await host.ready();
+  await lost(f, host, "progress_silent");
+  assert.equal(f.lines.length, 2);
+  assert.match(f.lines[1] ?? "", /stopped.*no activity/);
+  Object.assign(f.receipt, lookup.fence);
+  await host.ready();
+  delete f.state.turn;
+  await host.run({ ...execution, fence: lookup.fence, logicalTurn: turn(2) });
+  const objective = f.inputs[1]?.objective.text ?? "";
+  assert.match(objective, /no activity/);
+  assert.doesNotMatch(objective, /uncommitted/);
+  assert.ok(!f.steps.includes("resume"));
+});
+
+for (const end of ["completed", "limit", "stop"] as const)
+  test(`a simultaneous ${end} takes precedence over silence`, async (t) => {
+    const f = watching(t);
+    const host = await f.open();
+    await host.ready();
+    let teardown: ReturnType<Host["end"]> | undefined;
+    f.state.turn = async function* () {
+      yield f.start;
+      f.advance(10 * minute);
+      f.advance(2 * minute);
+      if (end === "stop") teardown = host.end();
+      else if (end === "limit") yield { type: "turn.limit", kind: "quota", detail: "rate_limit", resetsAt: null };
+      else yield { type: "turn.completed", stopReason: "end" };
+    };
+    if (end === "stop") {
+      await assert.rejects(host.run(execution), { message: "stopped" });
+      await teardown;
+      const journal = await host.read();
+      assert.ok(journal.variant === "found" && journal.loss?.reason === "stopped");
+    } else {
+      assert.equal((await host.run(execution)).variant, end === "limit" ? "limit_hit" : "completed");
+      await host.end();
+    }
+    assert.equal(f.steps.filter((s) => s === "interrupt").length, 1);
+  });
+
+test("only identical failing workspace commands count towards an interruption", { timeout: 10000 }, async (t) => {
+  const f = watching(t);
+  const exec = f.options.containers.exec;
+  let code = 1;
+  f.options.containers.exec = async (id, scope, command) => {
+    const result = await exec(id, scope, command);
+    if (!result.ok || command.workdir !== "/workspace") return result;
+    return ok({ ...result.value, wait: async () => ok({ exitCode: code, oomKilledDuringExec: false }) });
+  };
+  let calls = 0;
+  let interruptedAt = 0;
+  f.state.interrupted = () => {
+    interruptedAt = calls;
+  };
+  f.state.turn = async function* () {
+    yield f.start;
+    for (const command of [...Array.from({ length: 20 }, (_, i) => `check ${i}`), ...Array<string>(39).fill("check")]) {
+      const call = { tool: "mcp__sandbox__run", callId: String(++calls) };
+      yield { type: "tool.requested", ...call };
+      if (calls === 40) code = 2;
+      await callTool(f, command);
+      yield { type: "tool.completed", ...call, status: "error" };
+      if (interruptedAt) break;
+    }
+  };
+  const host = await f.open();
+  await host.ready();
+  await lost(f, host, "progress_loop");
+  assert.equal(interruptedAt, 59);
+  assert.equal(f.lines.length, 2);
+  assert.match(f.lines[1] ?? "", /stopped.*same failing call/);
+});
+
+// Run only the workspace commands locally. Container cleanup and process sweeps stay in the fake.
+function repository(f: Watching, rejectPatch: boolean) {
+  const source = join(f.root, "source");
+  mkdirSync(source);
+  const env = { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
+  function git(cwd: string, ...args: string[]) {
+    return execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", ...args], {
+      cwd,
+      env,
+      encoding: "utf8",
+    }).trim();
+  }
+  git(source, "init", "-q", "--template=");
+  writeFileSync(join(source, "file"), "base\n");
+  writeFileSync(join(source, ".gitignore"), "ignored\n");
+  git(source, "add", ".");
+  git(source, "commit", "-qm", "base");
+  const baseRevision = git(source, "rev-parse", "HEAD");
+  f.launch.workspace = { repository: "repo", baseRevision };
+  f.launch.writer = true;
+  const prepare = f.options.workspace.prepare;
+  f.options.workspace.prepare = async (request) => {
+    git(source, "clone", "-q", "--no-local", source, f.workspace);
+    return prepare(request);
+  };
+  const exec = f.options.containers.exec;
+  f.options.containers.exec = async (id, scope, command) => {
+    if (command.workdir !== "/workspace") return exec(id, scope, command);
+    const [program, ...args] = command.argv;
+    assert.ok(program && (!command.stdin || command.stdin instanceof Uint8Array));
+    const input = rejectPatch && args[0] === "apply" ? Buffer.from("invalid patch") : command.stdin;
+    const { stdout, stderr, status } = spawnSync(program, args, { cwd: f.workspace, env, input });
+    return ok({
+      id: "exec",
+      stdout: (async function* () {
+        yield stdout;
+      })(),
+      stderr: (async function* () {
+        yield stderr;
+      })(),
+      wait: async () => ok({ exitCode: status ?? 1, oomKilledDuringExec: false }),
+      cancel: async () => ok({ terminated: true, method: "container_stop" }),
+    });
+  };
+  return { git, source, baseRevision };
+}
+
+for (const mode of ["same revision", "different revision", "protected value", "apply failed"] as const)
+  test(`a fresh writer gets only checked work from its starting revision (${mode})`, { timeout: 10000 }, async (t) => {
+    const f = watching(t);
+    const { git, source, baseRevision } = repository(f, mode === "apply failed");
+    const path = (name: string) => join(f.workspace, name);
+    const binary = Buffer.from([0, 255, 0, 42]);
+    const host = await f.open();
+    await host.ready();
+    writeFileSync(path("file"), "commit\n");
+    git(f.workspace, "commit", "-qam", "work");
+    writeFileSync(path("file"), "commit\nedit\n");
+    writeFileSync(path("new"), mode === "protected value" ? email : "new file");
+    writeFileSync(path("binary"), binary);
+    writeFileSync(path("ignored"), "private");
+    silence(f);
+    await lost(f, host, "progress_silent");
+    assert.ok(!existsSync(f.workspace));
+    if (mode === "different revision") {
+      git(source, "commit", "--allow-empty", "-qm", "next");
+      f.launch.workspace = { repository: "repo", baseRevision: git(source, "rev-parse", "HEAD") };
+    }
+    Object.assign(f.receipt, lookup.fence, { launchContentDigest: digest({ ...f.launch }) });
+    await host.ready();
+    const restored = mode === "same revision";
+    assert.equal(readFileSync(path("file"), "utf8"), restored ? "commit\nedit\n" : "base\n");
+    assert.equal(existsSync(path("new")), restored);
+    assert.equal(existsSync(path("binary")), restored);
+    assert.ok(!existsSync(path("ignored")));
+    if (restored) {
+      assert.equal(git(f.workspace, "rev-parse", "HEAD"), baseRevision);
+      assert.equal(git(f.workspace, "diff", "--cached"), "");
+      assert.deepEqual(readFileSync(path("binary")), binary);
+      assert.equal(readFileSync(path("new"), "utf8"), "new file");
+    }
+    if (mode === "protected value") assert.ok(f.errors.includes("exact_match"));
+    delete f.state.turn;
+    await host.run({ ...execution, fence: lookup.fence, logicalTurn: turn(2) });
+    const objective = f.inputs[1]?.objective.text ?? "";
+    if (restored) assert.match(objective, /no activity.*uncommitted changes.*different step/);
+    else if (mode === "apply failed") {
+      assert.ok(f.errors.includes("progress_apply_failed"));
+      assert.match(objective, /no activity/);
+      assert.doesNotMatch(objective, /uncommitted/);
+    } else assert.equal(objective, text.objective);
+  });
