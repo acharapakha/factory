@@ -1,0 +1,25 @@
+name: Full run
+
+on:
+  schedule:
+    # GitHub gives no run priority, so leave six hours between checks instead of four.
+    - cron: "17 2 * * *"
+    - cron: "17 8,14,20 * * *"
+permissions: {}
+concurrency: full-run-check
+jobs:
+  dispatch:
+    permissions:
+      actions: write
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: test "$GITHUB_REF" = refs/heads/main
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: node scripts/schedule-full-run.ts
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          NIGHT: ${{ github.event.schedule == '17 2 * * *' }}
