@@ -207,7 +207,11 @@ test("only an enabled implementation writer can delegate, and helpers cannot ask
   const ordinary = ["lookup", "pipeline_ask"];
   assert.deepEqual(names(implement), ordinary);
   assert.deepEqual(names({ ...request, delegation }), ordinary);
-  assert.deepEqual(names({ ...writer, role: { ...writer.role, writeAccess: "none" } }), ordinary);
+  // A release from before the tool was served starts its runs without it instead of refusing them.
+  const { runtimeManifest } = implement;
+  const older = { ...runtimeManifest, tools: runtimeManifest.tools.filter(({ family }) => family !== "pipeline_ask") };
+  assert.deepEqual(names({ ...implement, runtimeManifest: older }), ["lookup"]);
+  assert.deepEqual(names({ ...writer, role: { ...writer.role, writeAccess: "none" } }), ["lookup"]);
   assert.deepEqual(names({ ...writer, hardDeny: ["tool:delegate"] }), ordinary);
   assert.deepEqual(names({ ...implement, delegation: { ...delegation, role: "alone" } }), ordinary);
   assert.deepEqual(names({ ...writer, settings: { ...writer.settings, "session.tools": [] } }), ["delegate"]);

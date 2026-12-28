@@ -16,7 +16,7 @@ import { returnsOf, sendBackVerb } from "./send-back.ts";
 import { statusCosts } from "./spend-text.ts";
 import { type Progress, type Reason, type Usage, workText } from "./status-text.ts";
 import { stepsVerb, stepText } from "./steps.ts";
-import { steerVerb, talkVerb } from "./talk.ts";
+import { answerVerb, steerVerb, talkVerb } from "./talk.ts";
 import { itemOfTicket } from "./ticket-item.ts";
 import type { Timing } from "./timing-text.ts";
 import { lookUntil, MAX_WAIT_SECONDS, waitSeconds } from "./wait.ts";
@@ -596,6 +596,7 @@ export function terminalVerbs(commands: Commands): readonly Verb[] {
     },
     talkVerb(commands),
     steerVerb(commands),
+    answerVerb(commands),
     stopVerb(commands),
     resumeVerb(commands),
     cancelVerb(commands),

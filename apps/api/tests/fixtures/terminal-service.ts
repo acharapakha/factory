@@ -553,6 +553,7 @@ export function terminalFixture(scenario: string) {
     ],
     write("StopWork"),
     write("SubmitSteer"),
+    write("AnswerAsk"),
     write("ResumeWork"),
     write("WithdrawApproval"),
     write("SendBackApproval"),

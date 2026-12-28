@@ -667,6 +667,22 @@ test("fresh turn directories, native resume, sealed replay and cleanup", async (
   assert.equal((await a.end()).disposition, "absent");
 });
 
+// Why: a commit in the sealed turn makes control refuse the question, and the run would end over the writer's order.
+test("a writer that committed before asking still waits, without the commit", async (t) => {
+  const f = fixtureHost(t);
+  f.options.repository = async () => ({ path: f.workspace, hosts: [] });
+  f.launch.workspace = { repository: "repo", baseRevision: "1".repeat(40) };
+  f.state.head = "2".repeat(40);
+  f.options.facts = async () => ({ waiting: true, stagedRequests: [], failureObservations: [] });
+  const a = await f.open();
+  await a.ready();
+  const result = await a.run(execution);
+  assert.ok(result.variant === "completed");
+  assert.equal(result.turnOutcome, "waiting_for");
+  assert.equal(result.wipCommit, undefined);
+  await a.end();
+});
+
 test("the host refuses a runtime that promises resume without a session reference", async (t) => {
   const f = fixtureHost(t);
   const { createRuntime } = f.options;

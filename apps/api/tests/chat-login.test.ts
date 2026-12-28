@@ -168,7 +168,7 @@ test("the service refuses a chat's login every operation that is not on the list
     const all = await call(who, { method: "GET", path: "/v1/capabilities" });
     return [...(project.operations ?? []), ...(all.operations ?? [])];
   };
-  for (const operation of ["SubmitApprovalDecision", "ControlProjectLifecycle"]) {
+  for (const operation of ["AnswerAsk", "SubmitApprovalDecision", "ControlProjectLifecycle"]) {
     assert.ok((await listed("owner")).includes(operation));
     assert.ok(!(await listed("chat")).includes(operation));
   }

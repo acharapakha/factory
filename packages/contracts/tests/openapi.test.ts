@@ -534,3 +534,11 @@ test("delivery order advertises a draft read for project readers", () => {
   assert.deepEqual(route["x-factory-actors"], ["reader"]);
   assert.equal(route.responses["200"].headers["Cache-Control"].schema.const, "no-store");
 });
+
+// Answering can expose private text to a scanner. The route must tell clients why a scan refused it.
+test("the project owner answer declares both scan refusals", () => {
+  const op = publicApi.paths["/v1/projects/{projectId}/pipelines/{id}/answers"].post;
+  assert.equal(op.operationId, "AnswerAsk");
+  assert.deepEqual(op["x-factory-actors"], ["owner"]);
+  for (const code of ["quarantined", "scan_timeout"]) assert.ok(op["x-factory-problems"].includes(code));
+});
