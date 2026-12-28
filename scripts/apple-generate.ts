@@ -17,6 +17,7 @@ const EXAMPLES = [
   "human-desk/DeskBody",
   "human-desk/DeskEvidence",
   "human-desk/DeskPage",
+  "human-desk/WriterConversation",
   "intake/TicketQueue",
   "intake/TicketText",
   "projects/InstanceProjects",

@@ -20,6 +20,7 @@ const READS = [
   "GetTicketQueue",
   "GetWorkReview",
   "GetWorkStatus",
+  "GetWriterConversation",
   "ListInstanceProjects",
   "ListWork",
 ];
@@ -31,6 +32,7 @@ const WRITES = [
   "ResumeWork",
   "SubmitApprovalDecision",
   "SubmitIntake",
+  "SubmitSteer",
   "WithdrawApproval",
 ];
 /** What they ask for in plain JSON. The answer is the state of the request, and no receipt. */
