@@ -505,6 +505,9 @@ test("one concurrent repair at capacity takes the next agent turn while dependen
         },
       },
     }));
+  // The merged ticket gave up its place, and another one took it.
+  const filler = await auto("filler");
+  assert.equal(filler.variant, "applied");
   const [first, second] = await race(repair, repair);
   assert.deepEqual(first, second);
   assert.equal(first.variant, "started");
@@ -513,7 +516,11 @@ test("one concurrent repair at capacity takes the next agent turn while dependen
   assert.deepEqual(await asOwner("select target_ref from public.outbox where target_ref=$1", [id]), [
     { target_ref: id },
   ]);
-  assert.deepEqual(new Set((await readAdmission(context)).activeItemIds), new Set([itemId, id]));
+  assert.deepEqual(new Set((await readAdmission(context)).activeItemIds), new Set([itemId, "item-filler-1", id]));
+  await recordAdmission(context, filler.resultingRef.provenanceRef, {
+    variant: "dismissed",
+    reason: "source_update_failed",
+  });
   assert.equal((await readTogether(context, (read) => read.repairWaits([itemId]))).get(itemId), "main_repair:unit");
   assert.deepEqual(await auto("blocked", ["one"]), refused("blocker_open"));
   assert.equal((await auto("other")).variant, "refused");

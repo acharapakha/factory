@@ -7151,6 +7151,13 @@ test("a recorded merge frees delivery while the running item waits without an ag
   assert.equal((await start("third", "third")).disposition, "applied");
   assert.match(JSON.stringify(await start("fourth", "fourth")), /open_item:item-pending-1/);
   assert.ok((await session.readAdmission(ctx)).activeItemIds.includes(a.itemId));
+  // With room to spare, only an agent can be missing.
+  await owner.query(
+    `update public.intakes set record=record || '{"disposition":"dismissed","rejectionRef":"source_update_failed"}'
+     where source_object_id='third'`,
+  );
+  await owner.query("update public.admission_policy set max_open=4");
+  assert.equal(await places(), 1);
   await a.enter(2, "next", "agent");
   assert.equal(await places(), 0);
 });
