@@ -32,7 +32,8 @@ export const live: readonly Entry[] = [
  * The live runs type their commands into the terminal program. It speaks to the factory only through the API's contract,
  * whose change runs everything. Its proofs against the real API and database are in isolation, which follows it as it
  * follows everything else. So a change of the terminal program alone runs those proofs and the program's own tests, and
- * not each live run that types into it. main runs them all after the merge.
+ * not each live run that types into it. main runs them all after the merge, so nothing may be
+ * installed from a main whose ci-ok did not pass.
  */
 const TERMINAL = "apps/cli/src/";
 /** These start stand-ins for the factory's programs, so a program that they only name isn't a part of them. */
@@ -250,6 +251,12 @@ export function dependencies(): Dependencies {
   return found;
 }
 
+/**
+ * A unit's charter is protected, but no long job reads it. The job boundaries does, and it runs for every change. So a
+ * charter needs the owner's approval as before, and starts no long job.
+ */
+const isCharter = (path: string) => /^(apps|packages)\/([\w-]+\/){1,2}CHARTER\.md$/.test(path) && existsSync(path);
+
 /** The reason why this change runs everything, if there is one. */
 export function wholeRun(event: string, changed: readonly string[]): string | undefined {
   if (event !== "pull_request") return `a run for ${event}`;
@@ -258,6 +265,7 @@ export function wholeRun(event: string, changed: readonly string[]): string | un
     .split("\n")
     .flatMap((line) => /^(?!#)(\S+)\s/.exec(line)?.[1]?.replace(/^\//, "") ?? []);
   for (const path of changed) {
+    if (isCharter(path)) continue;
     if (/^(\.github|deploy|packages\/contracts|packages\/platform-db)\//.test(path)) return path;
     if (/(^|\/)(package|tsconfig[\w.]*)\.json$/.test(path) || owned.some((glob) => matchesGlob(path, glob)))
       return `${path} (protected)`;
@@ -274,7 +282,7 @@ export function select(event: string, changed: readonly string[]): Jobs {
   const jobs: Jobs = {};
   for (const { job: name, entry, files } of dependencies()) {
     jobs[name] ??= [];
-    const why = whole ?? changed.find((path) => files.has(path));
+    const why = whole ?? changed.find((path) => files.has(path) && !isCharter(path));
     console.error(
       `${why === undefined ? "leaves out" : "runs"} ${[name, ...Object.values(entry)].join(" ")}${why === undefined ? "" : `: ${why}`}`,
     );

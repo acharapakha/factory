@@ -20,6 +20,8 @@ test("a change of the terminal program runs its proofs against the real API and 
 
 test("text for people and the tests of one package run none of the long jobs", () => {
   assert.deepEqual(chosen("README.md", "docs/adr/ship-gate.v1.md"), []);
+  // The job boundaries reads the charters, and it always runs.
+  assert.deepEqual(chosen("apps/worker/CHARTER.md", "packages/domain/policy/CHARTER.md"), []);
   assert.deepEqual(chosen("apps/worker/tests/joining.test.ts", "scripts/board-words.test.ts"), []);
 });
 
@@ -62,7 +64,9 @@ test("what can change every job runs every job", () => {
     "packages/platform-db/src/index.ts",
     "packages/domain/policy/src/index.ts",
     "scripts/ci-jobs.ts",
-    "apps/worker/CHARTER.md",
+    // A deleted charter, and one that is a fixture of the boundary checks.
+    "apps/gone/CHARTER.md",
+    "packages/tooling/boundaries/fixtures/clean/apps/api/CHARTER.md",
     "new-surface/file.ts",
     // A deleted file: who used it can't be seen any more.
     "apps/cli/src/gone.ts",
@@ -92,6 +96,7 @@ test("ci-ok passes only when exactly the chosen jobs ran", () => {
   for (const [name, result] of [
     ["isolation", "skipped"],
     ["isolation", "failure"],
+    ["isolation", "cancelled"],
     ["package", "skipped"],
     ["package", "cancelled"],
     ["lint", "skipped"],
@@ -101,6 +106,11 @@ test("ci-ok passes only when exactly the chosen jobs ran", () => {
     ["prepare", "failure"],
   ] as const)
     assert.equal(problems(change(name, result)).length, 1, `${name} ${result}`);
+  // Without prepare no job is chosen, so all others are skipped.
+  for (const result of ["failure", "cancelled", "skipped"]) {
+    const none = Object.fromEntries(Object.keys(results).map((name) => [name, { result: "skipped", outputs: {} }]));
+    assert.deepEqual(problems({ ...none, prepare: { result, outputs: {} } }), ["prepare did not succeed"]);
+  }
   // Every other job of the workflow is a part of it, and it knows each of them.
   const all = [...ci.slice(ci.indexOf("\njobs:")).matchAll(/^ {2}([\w-]+):$/gm)].map(([, name = ""]) => name);
   assert.deepEqual(Object.keys(results).sort(), all.filter((name) => !["ci-ok", "release"].includes(name)).sort());
