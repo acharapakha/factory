@@ -82,7 +82,7 @@ export async function readMainEvidence(
 
 type Request = EvidenceRequest & {
   readonly provenanceId: string;
-  /** Visibility proved at the merge refusal. */
+  /** Visibility proved before requesting the log. */
   readonly publicVisibility?: boolean;
 };
 
@@ -107,7 +107,7 @@ export async function repairFailure(
     host,
     repository,
   }: {
-    host: CheckLogHost & Pick<GitHub, "getChecks">;
+    host: CheckLogHost & Pick<GitHub, "getChecks" | "liveFacts">;
     repository: { place: { repo: EvidenceRequest["repo"] }; connectorInstanceId: string; baseRef: string };
   },
   target: AcceptedRevision["target"],
@@ -125,13 +125,19 @@ export async function repairFailure(
   if (checks.overall !== "failed") return "evidence_changed" as const;
   const baseSha = await host.firstParent?.(repo, headSha);
   if (!baseSha) return null;
+  const facts = await host
+    .liveFacts({ repo, branch: repository.baseRef, effectClass: "merge", skipWorkflows: true })
+    .catch(() => null);
+  const visibility = facts?.ok ? facts.value.repo_visibility : undefined;
+  const provenanceId = digest(["check", target]);
   const evidence = await readCheckLog(host, {
     repo,
     checks,
     headSha,
     baseSha,
     preferNewFailure: true,
-    provenanceId: digest(["check", target]),
+    provenanceId,
+    publicVisibility: visibility?.status === "known" && visibility.visibility === "public",
   });
   if (evidence.kind !== "available") return evidence.reason === "base_failed" ? ("evidence_changed" as const) : null;
   const selected = selectedFailure(checks, evidence);
@@ -139,11 +145,9 @@ export async function repairFailure(
   if (!job || !selected || evidence.failed.jobId !== job.jobId || evidence.failed.checkRunId !== job.checkRunId)
     return null;
   if (selected.cause !== "caused_here") return "evidence_changed" as const;
-  return {
-    jobId: job.jobId,
-    name: job.name,
-    check: selected.check,
-    extract: evidence.extract,
-    labels: evidence.labels,
-  };
+  const finding = { jobId: job.jobId, name: job.name, check: selected.check };
+  // The check name comes from the check listing even when its log cannot leave this activity.
+  if (evidence.labels.sensitive)
+    return { ...finding, labels: { untrusted: true, sensitive: false, uSources: [provenanceId], sSources: [] } };
+  return { ...finding, extract: evidence.extract, labels: evidence.labels };
 }

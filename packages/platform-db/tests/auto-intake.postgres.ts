@@ -21,9 +21,10 @@ import {
   submitIntake,
   submitRepair,
   takeStageTurn,
+  withheld,
 } from "../src/index.ts";
 import { openDirectory } from "../src/provision.ts";
-import { clean, openOwner, openProject, untrusted } from "./live-run.ts";
+import { clean, openOwner, openProject, repairObjectiveLabels, untrusted } from "./live-run.ts";
 
 const account = { provider: "claude", providerAccountRef: "host-login" };
 const setupDigest = digest("setup");
@@ -469,9 +470,15 @@ test("one concurrent repair at capacity takes the next agent turn while dependen
     body: revision,
   }));
   const repair = () =>
-    submitRepair(context, input, 42, ({ start }, key) => ({
+    submitRepair(context, input, 42, ({ start, original, target }, key) => ({
       start: { ...start, itemId: `repair-${key}` },
-      ticket: { identifier: "repair:unit", objective: { text: "Quoted repair", labels: untrusted("log") } },
+      ticket: {
+        identifier: "repair:unit",
+        objective: {
+          text: "Quoted repair",
+          labels: repairObjectiveLabels(original.ticket.objective.labels, target),
+        },
+      },
     }));
   const [first, second] = await race(repair, repair);
   assert.deepEqual(first, second);
@@ -488,6 +495,8 @@ test("one concurrent repair at capacity takes the next agent turn while dependen
   const intake = await readItemIntake(context, id);
   assert.ok(intake);
   assert.equal(intake.ticket.tracker, undefined);
+  assert.deepEqual(intake.ticket.objective.labels.uSources, ["one", digest(["check", revision.target])]);
+  assert.equal(withheld({ checks: [] }, intake.ticket.objective.labels), false);
   await recordAdmission(context, intake.record.intakeId, {
     variant: "admitted",
     repository: "repo",

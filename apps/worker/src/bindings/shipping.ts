@@ -31,7 +31,7 @@ import {
   type ShipResolver,
 } from "@acharapakha/factory-features/ship/activities";
 import { scanExact } from "@acharapakha/factory-platform/scan";
-import { type Reads, StorageRefusal } from "@acharapakha/factory-platform-db";
+import { REPAIR_SOURCE, type Reads, StorageRefusal } from "@acharapakha/factory-platform-db";
 import { approverStillCounts, criticalFacts, touchesCritical } from "./critical.ts";
 import { copies, copiesOf, type JoiningOptions, joinChange } from "./joining.ts";
 
@@ -171,7 +171,10 @@ export function shipping({
       const journalId = change?.journalId ?? (await read.runResult(run.runId));
       if (summary?.baseRevision !== intake.baseRevision || !journalId) return null;
       const path = join(dataRoot, projectId, "host", `${journalId}.git`);
-      const { ticket, record } = intake;
+      const { connectorInstanceId, sourceObjectId } = intake.record.sourceObject;
+      const original = connectorInstanceId === REPAIR_SOURCE ? await read.intake(sourceObjectId) : intake;
+      if (!original || original.record.sourceObject.connectorInstanceId === REPAIR_SOURCE) return null;
+      const { ticket, record } = original;
       const named = { identifier: ticket.identifier, id: record.sourceObject.sourceObjectId };
       const { uSources: ownSources } = ticket.objective.labels;
       const { baseRevision } = intake;
@@ -181,7 +184,7 @@ export function shipping({
         assignmentId: run.assignmentId,
         ticket: named,
         ownSources,
-        objective: ticket.objective.text,
+        objective: intake.ticket.objective.text,
         summary,
         // A join keeps these. Its own commit has none.
         checks: summary.checks,

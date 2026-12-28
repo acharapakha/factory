@@ -18,7 +18,7 @@ const finding = {
   check: "unit",
   name: "unit",
   extract: "see [report](https://example.org) #123",
-  labels: { untrusted: true, sensitive: true, uSources: ["log"], sSources: ["log"] },
+  labels: { untrusted: true, sensitive: false, uSources: ["log"], sSources: [] },
 };
 const target = { revision: "a".repeat(40), object: "org/repo:refs/heads/main", system: "host" };
 const task = { taskId: "old", provider: "provider", profileId: "profile" };
@@ -78,9 +78,9 @@ function fixture(connectorInstanceId = "tracker") {
       });
       assert.deepEqual(repair.objective.labels, {
         untrusted: true,
-        sensitive: true,
+        sensitive: false,
         uSources: ["issue", "log"],
-        sSources: ["log"],
+        sSources: [],
       });
       const { text } = repair.objective;
       assert.doesNotMatch(text, /https:|@writer|#123/);
