@@ -96,7 +96,7 @@ function readBranch(raw: unknown): BoundGateFacts["branch"] | undefined {
     const exp = rec.expectation;
     if (branchHead === undefined || !isRecord(exp)) return undefined;
     let expectation: BranchExpectation | undefined;
-    if (exp.kind === "at_head") expectation = freeze({ kind: "at_head" });
+    if (exp.kind === "at_head" || exp.kind === "before_merge") expectation = freeze({ kind: exp.kind });
     else if (exp.kind === "before_push") {
       const oldRev = readRevOrNull(exp.expectedOldRevision);
       if (oldRev !== undefined) expectation = freeze({ kind: "before_push", expectedOldRevision: oldRev });
@@ -234,9 +234,9 @@ export function bindGateFacts(input: GateFacts): BindResult {
   if (!parsed.ok) return { ok: false, unboundInputs: parsed.unbound, evidenceRefs: evidenceRefs ?? EMPTY };
 
   const { changedPaths: _, scope, ci: boundCi, ...rest } = parsed.values;
-  const isPushFirst = rest.branch.status === "observed" && rest.branch.expectation.kind === "before_push";
+  const judgedLater = rest.branch.status === "observed" && rest.branch.expectation.kind !== "at_head";
   const ci =
-    boundCi.status === "deferred" && !isPushFirst
+    boundCi.status === "deferred" && !judgedLater
       ? freeze({ status: "missing" as const, evidenceRefs: boundCi.evidenceRefs })
       : boundCi;
 

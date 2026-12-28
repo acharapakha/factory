@@ -26,9 +26,9 @@ function branchHeadMoved(facts: BoundGateFacts): boolean {
   if (facts.branch.status !== "observed") return false;
   if (facts.branch.headIncludesBase === false) return true;
   const { expectation, branchHead } = facts.branch;
-  return expectation.kind === "at_head"
-    ? branchHead !== facts.headRevision
-    : branchHead !== expectation.expectedOldRevision;
+  return expectation.kind === "before_push"
+    ? branchHead !== expectation.expectedOldRevision
+    : branchHead !== facts.headRevision;
 }
 
 function unamendedContractPaths(
