@@ -129,6 +129,15 @@ test("with nothing ready the queue is read again after five minutes and not befo
   assert.deepEqual(lines, []);
 });
 
+test("an incomplete queue starts nothing and explains why once across three looks", async (t) => {
+  const { events, lines } = await run(t, "incomplete");
+  assert.deepEqual(minutesOf(events, "queue"), [1, 6, 11]);
+  assert.ok(!events.some((event) => event.startsWith("submit ")));
+  assert.deepEqual(lines, [
+    `The factory cannot start a ticket automatically for ${first} because it could not read all the open tickets. The tracker has more open tickets than the factory can read or the list kept changing. If this continues, move tickets that can wait to the backlog. The factory will look again in five minutes.`,
+  ]);
+});
+
 test("a failing tracker is reported once, leaves other projects their turn and is asked again", async (t) => {
   const { events, lines } = await run(t, "failure", [first, second]);
   // The second project starts its two tickets, is full then and is not asked again.

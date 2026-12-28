@@ -24,18 +24,20 @@ const rewrite = (answer: Json, from: string, to: string): Json =>
   JSON.parse(JSON.stringify(answer).replaceAll(from, to));
 
 // Why: a cut list that looks whole hides work, and a list without an end would use up the owner's plan.
-test("every page is read up to a limit, and a cut list or count says so", async () => {
-  const { fake, source, issues } = open(45);
+test("250 open tickets are read in order in 14 calls including the backlog count", async () => {
+  const { fake, source, issues } = open(250);
   const whole = await read(source);
+  assert.equal(fake.commands.length, 14);
   assert.deepEqual([whole.tickets.map(({ key }) => key), whole.complete], [issues.map((i) => i.identifier), true]);
   assert.deepEqual(whole.backlog, { count: 0, complete: true });
+});
 
-  for (let i = 45; i < 101; i += 1) fake.addIssue({ teamId: TEAM, title: "More", stateId: state("unstarted") });
+test("501 open tickets stop at 500 and both cut lists say so", async () => {
+  const { fake, source } = open(501);
   for (let i = 0; i < 51; i += 1) fake.addIssue({ teamId: TEAM, title: "Later", stateId: state("backlog") });
-  const before = fake.commands.length;
   const cut = await read(source);
-  assert.deepEqual([cut.tickets.length, cut.complete, cut.backlog], [100, false, { count: 50, complete: false }]);
-  assert.equal(fake.commands.length - before, 6);
+  assert.deepEqual([cut.tickets.length, cut.complete, cut.backlog], [500, false, { count: 50, complete: false }]);
+  assert.equal(fake.commands.length, 26);
 });
 
 // Why: a state that Linear leaves out or adds later must not make a ticket look ready.
@@ -84,9 +86,9 @@ test("an answer that contradicts itself or the question is refused", async () =>
 });
 
 // Why: a ticket that is closed or comes back between two pages can push another one out of the list unseen.
-test("a list that moves between two pages is not complete", async () => {
+test("a list that moves once is read again from the start", async () => {
   for (const change of ["closed", "came back"]) {
-    const { fake, source, issues } = open(22);
+    const { fake, source, issues } = open(45);
     const [first] = issues;
     assert.ok(first);
     if (change === "came back") first.stateId = state("completed");
@@ -96,9 +98,32 @@ test("a list that moves between two pages is not complete", async () => {
       return { answer };
     };
     const { tickets, complete } = await read(source);
-    assert.equal(complete, false, change);
-    assert.equal(new Set(tickets.map(({ key }) => key)).size, tickets.length);
+    assert.equal(complete, true, change);
+    const expected = change === "closed" ? issues.slice(1) : issues;
+    assert.deepEqual(
+      tickets.map(({ key }) => key),
+      expected.map((i) => i.identifier),
+    );
+    assert.equal(fake.commands.length, 6); // Two pages, three on the second read and one count.
   }
+});
+
+test("a list that moves twice finishes the second read without duplicates and stays incomplete", async () => {
+  const { fake, source, issues } = open(45);
+  const [first] = issues;
+  assert.ok(first);
+  fake.tamper = ({ calledArgs }) => {
+    if (JSON.stringify(calledArgs).includes('"skip":0') && JSON.stringify(calledArgs).includes("unstarted"))
+      first.stateId = first.stateId === state("unstarted") ? state("completed") : state("unstarted");
+    return {};
+  };
+  const { tickets, complete } = await read(source);
+  assert.equal(complete, false);
+  assert.deepEqual(
+    tickets.map(({ key }) => key),
+    issues.slice(1).map((i) => i.identifier),
+  );
+  assert.equal(fake.commands.length, 6);
 });
 
 // Why: each of these once made a ticket look ready although something open or unclear stands before it.

@@ -18,7 +18,7 @@ import { IDENTIFIER, type TicketReader } from "./tickets.ts";
  * had 63 KB, which was too much.
  */
 const PAGE_SIZE = 20;
-const MAX_PAGES = 5;
+const MAX_PAGES = 25;
 /** One call counts this many. Reading a long backlog to its end would cost more than the queue itself. */
 const COUNT_SIZE = 50;
 
@@ -107,10 +107,11 @@ export async function listQueue(
   const list = (states: readonly string[], skip: number, limit: number, select: Arguments) =>
     agent.read("ListIssues", reader.listArguments(teams, { statusType: { $is: states } }, skip, limit, false, select));
 
-  async function tickets() {
+  async function readTickets(retry = true): Promise<Omit<WorkSourceQueue, "backlog">> {
     const found: RawQueueTicket[] = [];
     const seen = new Set<string>();
     let moved = false;
+    let last: string | undefined;
     let next: string | null = "0";
     for (let pages = 0; next !== null && pages < MAX_PAGES; pages += 1) {
       // Linear gives no total. So a later page starts with the last ticket of the one before, and when anything else
@@ -122,9 +123,14 @@ export async function listQueue(
       );
       next = reader.nextSkip(page, issues.length, skip);
       const fresh = issues.filter(({ identifier }) => !seen.has(identifier));
-      if (issues.length - fresh.length !== again || (again && fresh[0] === issues[0])) moved = true;
+      if (issues.length - fresh.length !== again || (again && issues[0]?.identifier !== last)) {
+        if (retry) return readTickets(false);
+        moved = true;
+      }
+      last = issues.at(-1)?.identifier;
       for (const { identifier } of fresh) seen.add(keyOf(identifier));
-      found.push(...fresh.filter(reader.inScope));
+      // A missing overlap on the second read can give us an extra ticket.
+      found.push(...fresh.filter(reader.inScope).slice(0, MAX_PAGES * PAGE_SIZE - found.length));
     }
     const waits = dependencies(found);
     const tickets = found.map((raw) => toTicket(raw, waits.get(raw.identifier) ?? []));
@@ -137,7 +143,7 @@ export async function listQueue(
     return { count: issues.filter(reader.inScope).length, complete: next === null };
   }
 
-  const reads = [tickets(), backlog()] as const;
+  const reads = [readTickets(), backlog()] as const;
   // A caller may ask again once this ends, so no read may go on after another one has failed.
   await Promise.allSettled(reads);
   return { ...(await reads[0]), backlog: await reads[1] };

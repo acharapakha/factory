@@ -122,9 +122,11 @@ export function autoStarts(env: NodeJS.ProcessEnv, db: Repositories, source: Sou
         const entry = key === undefined ? code : `${code} ${key}`;
         if (!known.said.has(entry) && !reasons.has(entry))
           process.stderr.write(
-            key === undefined
-              ? `No automatic start for ${projectId} (${code}).\n`
-              : `Ticket ${key} is not started by itself, because an earlier try has ended. Start it with: ${commandLine(projectId, "start", key)}\n`,
+            code === "incomplete_queue"
+              ? `The factory cannot start a ticket automatically for ${projectId} because it could not read all the open tickets. The tracker has more open tickets than the factory can read or the list kept changing. If this continues, move tickets that can wait to the backlog. The factory will look again in five minutes.\n`
+              : key === undefined
+                ? `No automatic start for ${projectId} (${code}).\n`
+                : `Ticket ${key} is not started by itself, because an earlier try has ended. Start it with: ${commandLine(projectId, "start", key)}\n`,
           );
         reasons.add(entry);
       };
