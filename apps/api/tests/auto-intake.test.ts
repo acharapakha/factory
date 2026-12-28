@@ -43,6 +43,8 @@ function admit(
     mock.module("@acharapakha/factory-platform-db", { exports: {
       ...db,
       isProjectActive: async () => ${active},
+      // A version read after the ticket would hide a change of the ticket in between.
+      readTrackerVersion: async () => source.asked.has("EX-1") ? 8 : 7,
       readRuntimeRelease: async () => ({ releaseId: "release", manifest: { profiles: pins,
         components: shippedPacks.map(({ packId, digest }) => ({ kind: "work_type_pack", family: packId, digest })),
       } }),
@@ -51,7 +53,8 @@ function admit(
           providerAccountRef: accounts[id] ?? "shared-login" };
         return id === "unknown" ? [] : id === "split" ? [pool, pool] : [pool];
       },
-      submitIntake: async (_, { account, build }) => {
+      submitIntake: async (_, { account, build, source: { trackerVersion } }) => {
+        if (trackerVersion !== 7) throw new Error("The start names another tracker version");
         const name = account.provider + ":" + account.providerAccountRef;
         tried.push(name);
         const reason = refusals[name];
@@ -83,6 +86,12 @@ function admit(
     }),
   );
 }
+
+// Why: the factory moves a failed ticket back to To Do. Storage refuses a start that can't show that it read the ticket
+// after that, so without the version no second try would ever start.
+test("an automatic start says which of the factory's own changes it saw before it read the ticket", () => {
+  assert.deepEqual(admit(true).result, claude);
+});
 
 test("a suspended project still marked ready never asks the tracker for a start", () => {
   assert.deepEqual(admit(false), {

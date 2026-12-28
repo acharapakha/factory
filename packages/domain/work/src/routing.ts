@@ -15,6 +15,7 @@ const findingDispositions = [
   "rejected",
   // The owner wants something changed in the work and said what. A rejection ends it instead.
   "sent_back",
+  "review_after_join",
   "ship_condition_unmet",
   "still_active",
   "cleared_false_positive",

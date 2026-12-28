@@ -14,6 +14,8 @@ type TurnSources = Pick<
 /** A review needs the return count, never the writer's finding. Null means the pass cannot be explained. */
 export function returnReason({ evidence, earlierPasses, returns, reviewing }: TurnSources, words: readonly Citation[]) {
   if (returns.some(({ number }, i) => number !== i + 1)) return null;
+  // A review also starts again when its commit was joined with the target branch. That leaves no return and no finding.
+  if (reviewing) return { finding: undefined, pushed: false, failedCheck: false };
   const { artifacts, run } = evidence;
   const findings = artifacts.filter((a) => a.mediaKind === "stage_finding" && a.sourceObjectId === run.assignmentId);
   // A recorded finding and its return explain just one pass. Only a failed check proves a push.
@@ -22,7 +24,6 @@ export function returnReason({ evidence, earlierPasses, returns, reviewing }: Tu
   const pushed = returns.some(({ kind }) => kind === "automatic_return");
   const extra = earlierPasses - returns.length;
   if (extra > ordinary.length) return null;
-  if (reviewing) return { finding: undefined, pushed: false, failedCheck: false };
 
   const last = returns.at(-1);
   if (!last || last.kind === "sent_back") {

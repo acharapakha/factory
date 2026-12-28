@@ -327,6 +327,8 @@ test("in the larger files only the code that decides who approves needs the owne
     ["apps/worker/src/bindings/worker.ts", 5],
     ["deploy/local/factory.ts", 12],
     ["deploy/local/launch.ts", 10],
+    ["deploy/local/auto-review.ts", 4],
+    ["packages/features/projects/src/api/change.ts", 8],
     ["deploy/local/addition-effects.ts", 11],
     ["deploy/local/projects.ts", 3],
   ] as const) {
@@ -396,6 +398,7 @@ test("a decision that is commented out, overruled or answered in advance needs t
     ["apps/api/src/bindings/items.ts", "!served().some((id) => id === ref)", "false"],
     ["deploy/local/launch.ts", "served = readable.map((p) => p.projectId)", "served = []"],
     ["deploy/local/launch.ts", "FACTORY_BOOT_ID: bootId", "FACTORY_BOOT_ID: undefined"],
+    ["packages/features/projects/src/api/change.ts", ', distinct_provider_from: "lead"', ""],
     ["deploy/local/addition-effects.ts", "compatible(next);", ""],
     ["deploy/local/addition-effects.ts", "if (confirmed && added.admit(", "if (added.admit("],
     ["deploy/local/addition-effects.ts", "if (id === projectId || unused ||", "if (id === projectId ||"],

@@ -95,6 +95,7 @@
     "validation_failed": "The change did not pass its validation.",
     "contract_unamended": "The change touches contract tests that nobody agreed to change.",
     "out_of_scope": "The change touches files outside the agreed scope.",
+    "review_after_join": "The target branch moved. The joined change needs another review.",
     "main_repair": "The change is merged. It broke the named check on the target branch. A repair is under way.",
     "main_red": "The change is merged. The named check failed on the target branch. Look at it there.",
     "main_red_before": "The change is merged. The named check was already failing on the target branch before this change.",
@@ -221,6 +222,7 @@
     "checks": {
       "neverStarted": " No check has appeared for the commit yet.",
       "missing": " A check that the merge needs has not passed yet{names}.",
+      "targetBroken": " The same check failed on the target branch, too. If that branch moves, the factory tries to join it with the change and asks for approval again.",
       "onlySkipped": " So far every check was skipped or neutral.",
       "other": " Reason: {reason}."
     },

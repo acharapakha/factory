@@ -26,6 +26,7 @@ function sameTools(a: readonly string[], b: readonly string[]) {
 /** What an answer shows by itself. An open route or a tool that isn't ours means that the program can act alone. */
 function causeOf({ outcome, evidence }: SessionProbeResult, tools: readonly string[]): CheckCause {
   if (outcome === "timeout") return "no_answer";
+  if (evidence?.failure) return evidence.failure;
   const open =
     evidence &&
     (Object.values(evidence.routeResults).includes("exposed") ||

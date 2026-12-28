@@ -7,9 +7,23 @@ import {
   validateRoleDefinition,
   validateWorkTypePackEntry,
 } from "@acharapakha/factory-contracts";
+import { digest } from "@acharapakha/factory-contracts/digest";
 import type { ResolutionInputs } from "@acharapakha/factory-domain/settings";
 import { parse } from "yaml";
-import { changeProjectFile, type ProjectFileChange, parseProjectFileWithLaunch } from "../src/api/index.ts";
+import {
+  changeProjectFile,
+  draftProjectFile,
+  generatedModel,
+  generatedReviewer,
+  ProgramFailure,
+  type ProjectFileChange,
+  parseProjectFileWithLaunch,
+  reviewFile,
+  type SetupHost,
+  type SetupInput,
+  SetupStepFailed,
+  setUpProject,
+} from "../src/api/index.ts";
 
 const packs = new URL("../../../packs/", import.meta.url);
 function shipped<T>(path: string, valid: (input: unknown) => input is T) {
@@ -161,4 +175,136 @@ for (const lead of ["astra", "main, astra"])
 test("a value that the file can't hold is refused", () => {
   for (const change of [{ effort: "HIGH" }, { workType: "research" }, { teamIds: [] }])
     assert.equal(changeProjectFile(file, change, [], defaults).ok, false);
+});
+
+const automatic = reviewFile(file).edit("ticket_with_review", generatedReviewer("main", "test-model"));
+
+function setupDigest(project: SetupInput["project"]) {
+  const { provider, profileId, workType, allowedTeamIds, configuration, settings, legacy, profiles } = project;
+  const setup = { provider, profileId, workType, allowedTeamIds, configuration };
+  return digest(JSON.parse(JSON.stringify({ setup, settings, ...(!legacy && { profiles }) })));
+}
+
+test("a new project inherits review without inheriting the automatic reviewer", () => {
+  const first = read(changed(automatic, { model: "another" }, ["main"]).text);
+  const { project } = first;
+  const draft = draftProjectFile(
+    first,
+    defaults,
+    {
+      digest: setupDigest(project),
+      values: project.values,
+    },
+    {
+      projectId: "11111111-aaaa-4111-8111-111111111111",
+      allowedTeamIds: ["new"],
+      configuration: project.configuration,
+    },
+  );
+  assert.ok(draft);
+  assert.equal(read(draft.text).project.workType, "ticket_with_review");
+  assert.ok(!reviewFile(draft.text).chosen);
+  assert.equal(read(draft.text).project.model.model, "another");
+});
+
+test("the primary model and effort can change independently of the generated reviewer", () => {
+  const { text } = changed(automatic, { model: "another", effort: "low" });
+  assert.equal(generatedModel(read(text).project), "test-model");
+  assert.deepEqual(read(text).project.model, { model: "another", effort: "low" });
+  assert.ok(!reviewFile(changed(text, { workType: "ticket_without_validation" }).text).chosen);
+  const own = changed(text, { effort: "high" }, ["main"]);
+  assert.equal(own.ownProfile, "p-0f0e0d0c");
+  const next = changed(own.text, { model: "new-model" }, ["main"]);
+  const { project } = read(next.text);
+  assert.deepEqual(project.model, read(text).project.model);
+  assert.deepEqual(project.bindings, generatedReviewer("p-0f0e0d0c", "test-model").bindings);
+  assert.deepEqual(project.profiles["p-0f0e0d0c"], {
+    provider: "claude",
+    model: "new-model",
+    effort: "high",
+    modelClass: "coding",
+  });
+  assert.equal(generatedModel(project), "test-model");
+  const chosen = parse(next.text);
+  const roles = chosen.settings[bindingsKey];
+  roles.lead.chain.push("main");
+  assert.equal(generatedModel({ ...project, bindings: roles }), undefined);
+  roles.lead.chain.pop();
+  roles.validator.chain = ["main-review"];
+  assert.equal(generatedModel({ ...project, bindings: roles }), undefined);
+  const profiles = { ...project.profiles, "p-0f0e0d0c": { ...chosen.profiles["p-0f0e0d0c"], provider: "agy" } };
+  assert.equal(generatedModel({ ...project, profiles }), undefined);
+  const off = changed(next.text, { workType: "ticket_without_validation" }, ["main"]);
+  assert.deepEqual(read(off.text).project.bindings, { lead: { chain: ["p-0f0e0d0c"] } });
+  assert.equal(generatedModel(read(text.replace("distinct_provider_from: lead", "")).project), undefined);
+});
+
+test("a refused draft keeps the active row and digest until a real claim", async () => {
+  const original = read(file).project;
+  const previous = setupDigest(original);
+  const project = read(automatic).project;
+  const { common, roles, workTypes } = defaults.pack;
+  assert.ok(roles && workTypes);
+  const input: SetupInput = {
+    project,
+    helpers: false,
+    defaults,
+    instanceId: "local",
+    machineId: "host",
+    packs: { common, roles, workTypes },
+    owner: { instanceId: "local", kind: "human", actorId: "owner" },
+    catalogue: JSON.parse(
+      readFileSync(new URL("../../../contracts/documents/mcp-catalogue.v1.json", import.meta.url), "utf8"),
+    ).tools,
+  };
+  type Position = Awaited<ReturnType<SetupHost["directory"]["move"]>>;
+  let row: Position = { projectId: project.projectId, tag: "active" };
+  let stored: string = previous;
+  let outage = true;
+  const hash = digest("test");
+  const host: SetupHost = {
+    directory: {
+      exclusively: (work) => work(async () => {}),
+      async claim({ digest }) {
+        if (stored !== digest && row.tag === "active") row = { ...row, tag: "provisioning" };
+        stored = digest;
+        return { ...row, used: true };
+      },
+      async move(_, next) {
+        row = next(row);
+        return row;
+      },
+    },
+    repositories: { resolveScope: async () => ({ ok: false, error: "unavailable" }) },
+    ensureNamespace: async () => {},
+    ensureFolders: async () => {},
+    copyRepository: async () => {},
+    async checkTracker() {
+      if (outage) throw new Error("offline");
+    },
+    runtimeFacts: async () => ({
+      workflowBuild: "build",
+      packs: [],
+      sandboxImageDigest: hash,
+      pins: { main: { adapterVersion: "1", cliVersion: "1", cliDigest: hash, configDigest: hash } },
+    }),
+    skippedProfile() {},
+    now: () => new Date().toISOString(),
+  };
+  await assert.rejects(setUpProject({ ...input, attempt: true }, host), { step: "ticket_tracker" });
+  outage = false;
+  await assert.rejects(
+    setUpProject({ ...input, attempt: true }, host),
+    (error) =>
+      error instanceof SetupStepFailed &&
+      error.step === "runtime_release" &&
+      error.cause instanceof ProgramFailure &&
+      error.cause.provider === "codex",
+  );
+  assert.equal(stored, previous);
+  assert.equal(row.tag, "active");
+  outage = true;
+  await assert.rejects(setUpProject(input, host), { step: "ticket_tracker" });
+  assert.notEqual(stored, previous);
+  assert.equal(row.tag, "provisioning_failed");
 });

@@ -88,6 +88,36 @@ export const over = (item: ReturnType<typeof sql.latestTry.decode> | { status: I
 export const activeTries = async (query: Tx["query"]) =>
   (await query(sql.openTries)).filter((found) => found.status !== null || !over(found));
 
+const MAX_TRIES = 3;
+/** The owner's no or end, a protected value and a spending limit. Only a person may go on after one of these. */
+const FINAL = new Set([
+  "rejected",
+  "direction_declined",
+  // It can have been a no.
+  "answer_unreadable",
+  "workflow_gone",
+  "workflow_gone_while_shipping",
+  "workflow_end_unproven",
+  "protected_value_shown",
+  "spend_limit",
+  "spend_unknown",
+]);
+/** The repository could not be fetched, so the try ended before it had an item. */
+const NOT_FETCHED = "source_update_failed";
+
+/** Whether how a ticket's last try ended lets the factory start it again unasked. */
+function mayTryAgain({
+  status,
+  endReason,
+  tryNumber,
+  record,
+}: Pick<ReturnType<typeof sql.latestTry.decode>, "status" | "endReason" | "tryNumber" | "record">) {
+  if (tryNumber === null || tryNumber >= MAX_TRIES) return false;
+  if (status === null) return record.disposition === "dismissed" && record.rejectionRef === NOT_FETCHED;
+  // A reason can have a case after it, and that case can be the owner's no.
+  return status === "failed" && endReason !== null && !endReason.split(":").some((part) => FINAL.has(part));
+}
+
 /** The oldest ticket at work in this project, if there is one. */
 export const openTicket = async (query: Tx["query"]) => (await activeTries(query))[0];
 
@@ -198,7 +228,7 @@ type OwnerStart = [
   ready?: () => boolean,
 ];
 interface AutomaticStart extends Automatic {
-  readonly source: Source & { setupDigest: string; releaseId: string };
+  readonly source: Source & { setupDigest: string; releaseId: string; trackerVersion: number };
   readonly build: (tryNumber: number) => Result<Start, string>;
   readonly ready: () => boolean;
 }
@@ -243,12 +273,11 @@ function admitAuto(
 ) {
   const { actor, client, run } = repository(ctx);
   if (client || actor.kind !== "service") invalid("Service required");
-  const { connectorInstanceId, sourceObjectId } = input;
+  const { sourceObjectId } = input;
   if (!input.setupDigest || !input.releaseId || !blockerIds.every(validateId) || blockerIds.includes(sourceObjectId))
     invalid("Invalid automatic start");
-  const key = `auto-${digest([ctx.projectId, connectorInstanceId, sourceObjectId]).slice(7)}`;
   const decide = startIntake(ctx, input, build, ready, { ...structuredClone({ blockerIds, account }), deadlines });
-  return run((tx) => decide(tx, key));
+  return run((tx) => decide(tx));
 }
 
 function startIntake(
@@ -267,7 +296,7 @@ function startIntake(
     throw new Error("Invalid initial tracker state");
   rejectNul(ticket);
   const refused = (reason: string): Decision => ({ variant: "refused", reason });
-  return async (tx: Tx, key: string): Promise<Decision> => {
+  return async (tx: Tx, command?: string): Promise<Decision> => {
     await tx.query(sql.lockStarts, projectId);
     const [activeProject] = await tx.query(projectActive);
     if (auto && !activeProject) return refused("project_suspended");
@@ -293,9 +322,10 @@ function startIntake(
       if (release?.releaseId !== releaseId || release.revoked) return refused(WORK_TYPE_RELEASE_MISMATCH);
     }
     const [last] = await tx.query(sql.latestTry, connectorInstanceId, sourceObjectId);
-    if (auto && last)
-      return { variant: "refused", reason: "earlier_try", itemId: last.itemId, intakeId: last.record.intakeId };
     const active = await activeTries(tx.query);
+    const running = last !== undefined && active.some(({ itemId }) => itemId === last.itemId);
+    if (auto && last && (running || !mayTryAgain(last) || (await tx.query(sql.ruledOut, last.itemId))[0]))
+      return { variant: "refused", reason: "earlier_try", itemId: last.itemId, intakeId: last.record.intakeId };
     const { working, count } = await takenPlaces(tx, active);
     if (auto) {
       if (
@@ -309,7 +339,6 @@ function startIntake(
         return refused("blocker_unknown");
       if (!(await agentPlaces(tx, working, maxOpen))) return refused("agent_busy");
     }
-    const running = last !== undefined && active.some(({ itemId }) => itemId === last.itemId);
     if (running && last.workType !== workType) return refused(`${WORK_TYPE_MISMATCH}:${last.itemId}`);
     if (!running) {
       if (count >= maxOpen) return refused(working[0] ? `${OPEN_ITEM}:${working[0].itemId}` : OPEN_ITEM);
@@ -332,7 +361,8 @@ function startIntake(
     return saveStart(
       tx,
       projectId,
-      key,
+      command ??
+        `auto-${digest([projectId, connectorInstanceId, sourceObjectId, ...(last ? [tryNumber] : [])]).slice(7)}`,
       { ...source, ticket: auto ? { ...ticket, automaticRevision: revision } : ticket },
       itemId,
       tryNumber,
