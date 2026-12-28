@@ -53,6 +53,7 @@ test("freezes the sandbox, checks the commit, and keeps only the mirror after te
   await a.ready();
   const result = await a.run(execution);
   assert.match(f.specs[0]?.prompt ?? "", /Commit your work/);
+  assert.match(f.specs[0]?.prompt ?? "", /subject.*two to six short sentences.*whole change/);
   assert.match(f.specs[0]?.prompt ?? "", /ticket's code, a link to it or any of its text/);
   assert.ok(f.state.head);
   assert.equal(result.wipCommit, f.state.head);

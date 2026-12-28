@@ -240,7 +240,7 @@ test("a returned writer resumes the sealed change and ships the whole correction
   const make = (subject: string, parent?: string, tree = git("mktree")) =>
     git("commit-tree", tree, "-m", subject, ...(parent ? ["-p", parent] : []));
   const base = make("Base");
-  const pushed = make("Original", base, treeOf("old.test.ts", "old"));
+  const pushed = make("Original by author@example.org", base, treeOf("old.test.ts", "old"));
   const revised = make("Corrected", pushed, treeOf("new.test.ts", "old"));
   const final = make("Reviewed", revised, treeOf("new.test.ts", "new"));
   const amended = make("Rewritten", base);
@@ -259,7 +259,7 @@ test("a returned writer resumes the sealed change and ships the whole correction
     representationDigest: digest("previous"),
     traversalId: "red",
   };
-  for (const check of [CORRECTION, COMPARISON, LABELS, JOIN_PUSHED, PATHS_ADDED]) {
+  for (const check of [PRIVACY, RETRY, ORDER, DESCRIPTION, CORRECTION, COMPARISON, LABELS, JOIN_PUSHED, PATHS_ADDED]) {
     execFileSync(process.execPath, ["--input-type=module", "--eval", RETURNED_WRITER + check], {
       cwd: new URL("../", import.meta.url),
       input: JSON.stringify({ root, journal, base, pushed, revised, final, amended, proof }),
@@ -277,6 +277,7 @@ const RETURNED_WRITER = `
   const options = {
     files: { put: async () => ({ ok:true }) },
     scanner: { scan: async () => ({ ok:true, value:[] }) },
+    accountEmails: async () => ["reader@example.org"],
     updateSource: async () => ({ ok:true, value:{baseRevision:amended} }),
     projectId, dataRoot: root, writes: () => true, workTypes: [], criticalPaths: [],
     repository: { repoId: "repo", baseRef: "main", connectorInstanceId: "host", place: { repo } },
@@ -311,6 +312,96 @@ const RETURNED_WRITER = `
   const resume = (overrides = {}) => resolver.earlier(writer, { ...read, ...overrides });
   const ships = () => resolver.source(scope, read);
   const resolves = () => resolver.resolve({ scope }, read);
+`;
+
+// A command can come from the private ticket alone. Scan its original text and the complete proposal.
+const PRIVACY = `
+  const end = { variant: "exited", exitCode: 0 };
+  const checks = [
+    { command: "pnpm run private", end },
+    { command: "pnpm test READER%40example.org", end: { ...end, exitCode: 1 } },
+    { command: "pnpm run lint", end },
+  ];
+  const files = [];
+  read.changeSummary = async () => ({ baseRevision: base, headRevision: head, checks, files });
+  let blocked = "pnpm run private";
+  options.scanner.scan = async bytes => ({ ok: true, value: bytes.toString() === blocked ? ["found"] : [] });
+  const { title, body } = await resolves();
+  assert.doesNotMatch(body, /private|READER/);
+  assert.match(body, /one command, not shown: passed/);
+  assert.match(body, /one command, not shown: FAILED with exit code 1/);
+  assert.ok(body.includes("passed: \`pnpm run lint\`"));
+  checks.shift();
+  const clean = await resolves();
+  for (blocked of [title, clean.body]) await assert.rejects(resolves(), /withheld/);
+  blocked = "";
+  // The first subject has a different @ in the title and is absent from the last commit's summary.
+  const rotated = shipping({ ...options, accountEmails: async () => ["author@example.org"] });
+  await assert.rejects(rotated.resolve({ scope }, read), /withheld/);
+  files.push(...Array.from({ length: 10 }, (_, n) => ({ path: "file" + n, additions: 1, deletions: 0 })));
+  files.push({ path: "Reader@example.org", additions: 1, deletions: 0 });
+  await assert.rejects(resolves(), /withheld/);
+`;
+
+// A scanner outage must retry the proposal, whether it interrupts a command or the finished text.
+const RETRY = `
+  const command = "pnpm test";
+  const checks = [{ command, end: { variant: "exited", exitCode: 0 } }];
+  read.changeSummary = async () => ({ baseRevision: base, headRevision: head, checks });
+  const { body } = await resolves();
+  let interrupted = command;
+  let error = { kind: "decode-depth-exceeded", limit: 2 };
+  options.scanner.scan = async bytes => bytes.toString() === interrupted
+    ? { ok: false, error } : { ok: true, value: [] };
+  assert.match((await resolves()).body, /one command, not shown: passed/);
+  error = { kind: "timeout", limitMs: 1 };
+  for (interrupted of [command, body]) await assert.rejects(resolves(), /pull request scan failed/);
+  interrupted = "";
+  assert.equal((await resolves()).body, body);
+`;
+
+// Passing commands can fill the description before the last check gets a line.
+const ORDER = `
+  const end = { variant: "exited", exitCode: 0 };
+  const checks = [
+    ...Array.from({ length: 10 }, (_, n) => ({ command: "pnpm test " + n + "x".repeat(950), end })),
+    { command: "pnpm lint", end: { ...end, exitCode: 1 } },
+    { command: "pnpm build", end: { variant: "not_finished", reason: "time_limit" } },
+  ];
+  read.changeSummary = async () => ({ baseRevision: base, headRevision: head, checks });
+  const { body } = await resolves();
+  assert.match(body, /FAILED.*pnpm lint.*NOT FINISHED.*pnpm build.*passed:.*and [0-9]+ more/s);
+  // Eight long failures fit. One failure, an unfinished command and a pass fall off the end.
+  for (const check of checks.slice(0, 9)) check.end = { ...end, exitCode: 1 };
+  checks.splice(10, 1);
+  assert.ok((await resolves()).body.includes("- and 3 more (2 failed or unfinished)"));
+`;
+
+// A returned change gets new evidence. Only a review of this pass and this diff can speak for it.
+const DESCRIPTION = `
+  const diffDigest = digest("diff");
+  const stage = { traversalId: "again", stageId: "review" };
+  read.item = async () => ({ route: [writer, stage, scope] });
+  options.writes = (_, stage) => stage !== "review";
+  const ship = shipping(options);
+  const end = { variant: "exited", exitCode: 0 };
+  const checks = [{ command: "node --test new.test.ts", end, oldCode: {...end, exitCode: 1} },
+    { command: "pnpm run lint", end: {...end, exitCode: 2} }];
+  const files = [{ path: "source.ts", additions: 1, deletions: 0 }];
+  read.changeSummary = async () => ({ baseRevision: base, headRevision: head, diffDigest, files, checks });
+  const answer = { headRevision: head, diffDigest, answer: "approve" };
+  read.review = async () => ({ ...stage, phase: "completed", headRevision: head, answer });
+  const describe = async () => (await ship.resolve({ scope }, read)).body;
+  const text = await describe();
+  assert.ok(text.includes("- \`source.ts\` +1 -0"));
+  assert.ok(text.includes("- passed: \`node --test new.test.ts\`. On the old code it failed, as it should."));
+  assert.ok(text.includes("- FAILED with exit code 2: \`pnpm run lint\`"));
+  assert.match(text, /A second agent reviewed this change and raised no objection/);
+  assert.match(text, /## Merge Danger.*No fixed file rule flagged this change/s);
+  answer.answer = "ask_owner";
+  assert.match(await describe(), /A second agent raised an objection/);
+  answer.diffDigest = digest("old");
+  assert.doesNotMatch(await describe(), /objection/);
 `;
 
 // The mark on an open card is older than a path that the owner added since. Only their own approval may still count.
@@ -349,7 +440,8 @@ const JOIN_PUSHED = `
   const first = { from: head, previousBase: base, baseRevision: base, headRevision: pushed, mirror: "first" };
   const joins = [{ request:{traversalId:"ship",number:1},result:{variant:"joined"},joined:first }];
   const labels = {untrusted:true,sensitive:false,uSources:["text"],sSources:[]};
-  const summaries = new Map([[head,{baseRevision:base,headRevision:head,labels}],[pushed,{...first,labels}]]);
+  const files = ["old.test.ts", "source.ts"].map((path, additions) => ({ path, additions, deletions: 0 }));
+  const summaries = new Map([[head,{baseRevision:base,headRevision:head,labels}],[pushed,{...first,labels,files}]]);
   read.shipRecords = async () => joins;
   read.changeSummary = async (_, id) => summaries.get(id);
   read.settingsSnapshot = async () => ({snapshot:{values:{"policy.protected_paths":[".github/**"]}}});

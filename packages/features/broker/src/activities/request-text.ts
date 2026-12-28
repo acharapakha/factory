@@ -1,3 +1,5 @@
+import type { ChangeSummary } from "@acharapakha/factory-contracts";
+import { type ChangedFile, criticalChange } from "@acharapakha/factory-domain/policy";
 import type { PublishedChange } from "./published.ts";
 
 export interface PullRequestText {
@@ -6,18 +8,20 @@ export interface PullRequestText {
 }
 
 /** Written before anybody decides, so it names no approver. */
-const MADE = "This change was made by the factory and approved there. Its records name who approved it.";
+const MADE = "This change was made by the factory and approved there.";
 const NO_SUBJECT = "Change without a commit message";
-const CUT = "The messages are longer than this. The commits have all of them.";
+const CUT = "The summary was shortened.";
 /** How many characters are taken, and how long they may get. GitHub takes 256 characters. */
 const TITLE = { characters: 100, room: 256 };
 /** GitHub takes 65,536 characters, and the owner's card has to show the text in as many, besides everything else. */
-const MESSAGES = { characters: 10_000, room: 20_000 };
+// Leave space for the headings, review, file warnings and footer, even on a full card.
+const MESSAGES = { characters: 8_500, room: 18_000 };
+const SUMMARY = { lines: 6, characters: 2_500, room: 8_000 };
 
 /** The most that a character can become: `&` is escaped to five, and the card's quotes make no other one longer. */
 const grown = (sign: string) => (/[!-/:-@[-`{-~]/.test(sign) ? 5 : sign === "\n" ? 2 : sign.length);
-/** Each backtick can also make both fences longer. */
-const inBlock = (sign: string) => (sign === "`" ? 3 : 1) * grown(sign);
+/** Each word may need two backticks, and each literal backtick can lengthen both delimiters. */
+const inSummary = (sign: string) => (sign === "`" ? 15 : /\s/.test(sign) ? 12 : grown(sign));
 
 /** The start of a text that keeps both limits, never with half a character at its end. */
 function startOf(text: string, { characters, room }: typeof TITLE, cost: (sign: string) => number) {
@@ -34,7 +38,9 @@ function startOf(text: string, { characters, room }: typeof TITLE, cost: (sign: 
 }
 function titleOf(subject: string) {
   if (startOf(subject, TITLE, grown) === subject) return subject;
-  return `${startOf(subject, { characters: TITLE.characters - 1, room: TITLE.room - 1 }, grown)}\u2026`;
+  const start = startOf(subject, { characters: TITLE.characters - 1, room: TITLE.room - 1 }, grown);
+  // Cutting a word can leave what looks like a commit ID.
+  return `${start.replace(/\b([0-9a-f]{6})[0-9a-f]+$/i, "$1")}\u2026`;
 }
 
 /** Without invisible or broken signs, and without the start of a hidden comment: by such a one the connector finds its own work. */
@@ -45,21 +51,113 @@ const plain = (message: string) =>
     .replaceAll("<!--", "<! --")
     .trim();
 
-/**
- * The title and text of the pull request, from nothing but the commits that the approval covers. An agent wrote their
- * messages, so they stand in a code block: there the host shows them as they are, and notifies and links nobody.
- *
- * The first commit that has a subject gives the title. It makes the change, and the later ones mostly correct it.
- */
-export function pullRequestText(commits: PublishedChange["commits"]): PullRequestText {
+interface Facts {
+  files?: ChangeSummary["files"];
+  checks?: (quote: (text: string) => string) => { lines: string[]; failedOrUnfinished: number };
+  review?: keyof typeof REVIEW;
+  critical?: { files: readonly ChangedFile[]; paths: readonly string[] };
+}
+const REVIEW = {
+  none: "No second agent reviewed this change.",
+  missing: "No valid second review is available for this commit.",
+  ask_owner: "A second agent raised an objection.",
+  approve: "A second agent reviewed this change and raised no objection.",
+};
+
+const WITHHELD = "[private path withheld]";
+function publicLine(text: string) {
+  const line = plain(text).replace(/[\n\t]/g, " ");
+  const paths = line.replace(/\\+\/|%2f|%5c|\\+/gi, "/");
+  return /(?<![\p{L}\p{N}_./-])\/+(?:Users|home)\/|(?<![\p{L}\p{N}_.-])~\//iu.test(paths) ? WITHHELD : line;
+}
+
+// A single line, with a delimiter longer than every run inside it. Padding separates adjacent backticks.
+function code(text: string) {
+  const line = publicLine(text);
+  let length = 1;
+  for (const [run] of line.matchAll(/`+/g)) length = Math.max(length, run.length + 1);
+  if (!line || length > 1000) return "[withheld]";
+  const fence = "`".repeat(length);
+  return length === 1 ? `\`${line}\`` : `${fence} ${line} ${fence}`;
+}
+
+// Only the quote and a single bullet are ours. Guard the start again inside a bullet.
+const BLOCK = /^(?:\+|:?-+:?|=+|\d+[.)]|\[.*)$/;
+const MARKUP = /[\\`@#<>&*~|$]|!\[|\[[!^]|\]\(|:[\w+-]+:|(?<!\w)_|_(?!\w)/;
+const LINK = /:\/\/|www\.\S|\.[\p{L}\p{N}]|\bgh-\d|\b[0-9a-f]{7,}\b/iu;
+
+function prose(line: string) {
+  if (!line) return ">";
+  const bullet = line.startsWith("- ");
+  const text = bullet ? line.slice(2).trimStart() : line;
+  // Keep a single-backtick span together even when it contains spaces. Check its surroundings too.
+  const words = text.replace(/(?:`[^`]+`|\S)+/g, (word, offset: number) => {
+    const outside = word.replace(/`[^`]+`/g, " ");
+    if (offset === 0 && BLOCK.test(word)) return code(word);
+    if (word.includes("``") || MARKUP.test(outside) || LINK.test(outside)) return code(word);
+    return word;
+  });
+  return bullet ? `> - ${words}` : `> ${words}`;
+}
+
+/** The first subject names the change. The last writer explains the whole result, including corrections. */
+export function pullRequestText(commits: PublishedChange["commits"], facts: Facts = {}): PullRequestText {
   const messages = commits.map(({ message }) => plain(message)).filter(Boolean);
-  const subject = messages[0]?.split("\n", 1)[0]?.replaceAll("\t", " ").trim() ?? NO_SUBJECT;
-  const title = titleOf(subject);
-  const all = messages.join("\n\n---\n\n");
-  if (!all) return { title, body: MADE };
-  const shown = startOf(all, MESSAGES, inBlock);
-  // A block ends only at a fence that is at least as long as its first one.
-  const longest = Math.max(2, ...(shown.match(/`+/g) ?? []).map((run) => run.length));
-  const fence = "`".repeat(longest + 1);
-  return { title, body: [`${fence}\n${shown}\n${fence}`, ...(shown === all ? [] : [CUT]), MADE].join("\n\n") };
+  const subject = publicLine(messages[0]?.split("\n", 1)[0] ?? NO_SUBJECT);
+  const title = titleOf(
+    subject
+      .replace(/@(?=\S)/g, "＠")
+      .replace(/#(?=\S)/g, "＃")
+      .replace(/gh-(?=\d)|www\.(?=\S)|:(?=\/\/|[\w+-]+:)/gi, "$& ")
+      .replace(/\b[0-9a-f]{7,}\b/gi, (id) => id.replace(/.{6}(?=.)/g, "$& ")),
+  );
+  const last = messages.at(-1) ?? NO_SUBJECT;
+  const summary = last.slice(last.indexOf("\n") + 1);
+  const lines = summary.trim().split("\n", SUMMARY.lines + 1);
+  const words = lines.slice(0, SUMMARY.lines).map(publicLine).join("\n");
+  const shown = startOf(words, SUMMARY, inSummary);
+  const parts = ["## Summary", shown.trimEnd().split("\n").map(prose).join("\n")];
+  if (shown !== words || lines.length > SUMMARY.lines) parts.push(CUT);
+  // Never cut inside a file or command, where the end of a code span could be lost.
+  const append = (rows: string[], total: number, failedOrUnfinished = 0) => {
+    const kept: string[] = [];
+    for (const row of rows) {
+      const next = [...parts, ...kept, row].join("\n\n");
+      if (startOf(next, MESSAGES, grown) !== next) break;
+      kept.push(row);
+    }
+    if (kept.length < total) {
+      // Failed and unfinished checks come first.
+      const missed = failedOrUnfinished - kept.length;
+      kept.push(`- and ${total - kept.length} more${missed > 0 ? ` (${missed} failed or unfinished)` : ""}`);
+    }
+    parts.push(kept.join("\n"));
+  };
+  const files = facts.files ?? [];
+  if (files.length) {
+    const rows = files
+      .slice(0, 10)
+      .map(
+        ({ path, additions, deletions, binary }) =>
+          `- ${code(path)} ${binary ? "(binary)" : `+${additions} -${deletions}`}`,
+      );
+    append(rows, files.length);
+  }
+  if (facts.checks || facts.review) {
+    parts.push("## Evidence");
+    const checks = facts.checks?.(code);
+    const [heading, ...results] = checks?.lines ?? [];
+    if (heading) parts.push(heading);
+    const rows = results.map((line) => `- ${line.trim()}`);
+    if (rows.length) append(rows, rows.length, checks?.failedOrUnfinished);
+    if (facts.review) parts.push(`- ${REVIEW[facts.review]}`);
+  }
+  // The final mark also needs gate findings, which don't exist until after the proposal.
+  if (facts.critical) {
+    const hits = criticalChange(facts.critical.files, facts.critical.paths);
+    parts.push("## Merge Danger");
+    if (hits.length) parts.push("Critical under the file rules.", hits.map((hit) => `- ${hit.reason}`).join("\n"));
+    else parts.push("No fixed file rule flagged this change.");
+  }
+  return { title, body: [...parts, MADE].join("\n\n") };
 }
