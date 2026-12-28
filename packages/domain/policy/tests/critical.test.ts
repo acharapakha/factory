@@ -332,6 +332,29 @@ test("in the larger files only the code that decides who approves needs the owne
   }
 });
 
+// Why: these names let a review approve. The code that will have them must ask from its first change on.
+test("code that lets a review approve needs the owner", () => {
+  const desk = "packages/features/human-desk/src/activities/approval.ts";
+  for (const [file, name] of [
+    ["apps/worker/src/bindings/shipping.ts", "reviewApproval"],
+    ["apps/worker/src/bindings/service.ts", "reviewApproval"],
+    ["apps/worker/src/bindings/worker.ts", "reviewApproval"],
+    ["apps/worker/src/bindings/activities.ts", "reviewApproval"],
+    ["deploy/local/factory.ts", "reviewApproval"],
+    ["deploy/local/projects.ts", "reviewApproval"],
+    ["packages/features/projects/src/api/index.ts", "reviewApproval"],
+    ["packages/platform-db/src/repositories/approvals.ts", "approveByReview"],
+    [desk, "answerFromReview"],
+    [desk, "approveByReview"],
+    [desk, "reviewApproval"],
+  ] as const) {
+    const asks = [["mode_guard", `${file}: ${name}`]];
+    const before = `const given = { ${name}: false };`;
+    assert.deepEqual(rules([changed(file, "", before)]), asks, `added: ${file}`);
+    assert.deepEqual(rules([changed(file, before, before.replace("false", "true"))]), asks, `changed: ${file}`);
+  }
+});
+
 // Why: the state of a steer can be in a different piece of code from the name of the reader.
 test("treating delivery as compliance needs the owner", () => {
   const files = ["bind", "mark"].map((name) => {
