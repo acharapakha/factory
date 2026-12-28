@@ -223,7 +223,7 @@ export const mergedAtWork = declare<[], string>(
   "callback",
   `select item_id from public.items_projection i join public.stage_turns t using(project_id,item_id)
    where t.kind='delivery' and not t.active and t.traversal_id=i.route->-1->>'traversalId'
-     and i.status not in ('delivered','closed','failed','cancelled') order by t.sequence`,
+     and i.status not in ('closed','failed','cancelled') order by t.sequence`,
   ({ item_id: id }) => {
     if (!validateId(id)) throw new Error("Invalid stage turn");
     return id;

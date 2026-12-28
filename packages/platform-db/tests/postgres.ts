@@ -7175,7 +7175,24 @@ test("stage turns release on unqueued entry and only once across delivery and cl
   const delivered = () => session.readTogether(ctx, (read) => read.deliveredAt(a.itemId));
   const deliveredAt = await delivered();
   assert.ok(deliveredAt);
-  await a.move(5, "delivered", "closed");
+  const lost = async (meanwhile?: () => Promise<unknown>) => {
+    const reports: string[] = [];
+    await session.recoverStageTurns(ctx, {
+      async inspect() {
+        await meanwhile?.();
+        return { state: "closed", runs: [] };
+      },
+      signal: new AbortController().signal,
+      clean: async () => assert.fail("no turn to clean"),
+      probe: async () => assert.fail("no shipment"),
+      report: (line) => reports.push(line),
+    });
+    return reports;
+  };
+  // A delivered item keeps its place until it is closed, so a workflow lost in between must show.
+  assert.deepEqual(await lost(), [`Workflow closed for open item ${a.itemId}. The owner can cancel it.`]);
+  // The end can be stored between the list and the look at the workflow.
+  assert.deepEqual(await lost(() => a.move(5, "delivered", "closed")), []);
   assert.deepEqual(await delivered(), deliveredAt);
   assert.equal(await released(), at);
   assert.deepEqual(await listStageTurns(ctx, "delivery"), []);
