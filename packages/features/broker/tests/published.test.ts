@@ -138,6 +138,7 @@ test("a colour code, a dot in the name or a mounted disk cannot hide another hom
   for (const title of [
     `\u001b[31m${home("home")}\u001b[0m`,
     ["", "home", "fixture.person"].join("/"),
+    ["", "mnt", "c", "Users", "home", "README.md"].join("/"),
     ...[
       "/mnt/c",
       "/var",
@@ -147,6 +148,7 @@ test("a colour code, a dot in the name or a mounted disk cannot hide another hom
       "/System/Volumes/Data",
       "/mnt/backup",
       "/media/person/disk",
+      "/media/person/Test Disk",
     ].flatMap((folder) => ["home", "Users"].map((root) => folder + home(root))),
   ])
     assert.deepEqual(publishedChange({ commits: [], names: [], added: [] }, ticket, { ...quiet, title }).privatePaths, [
@@ -158,6 +160,8 @@ test("nested paths, file endings and common stand-ins are clear", () => {
   const names = [
     ["", "src", "home", "index.ts"].join("/"),
     ["", "api", "Users", "list"].join("/"),
+    ["", "Volumes", "disk", "api", "Users", "list"].join("/"),
+    ["", "mnt", "c", "project", "home", "dashboard"].join("/"),
     ["", "home", "index.html"].join("/"),
     ...["app", "circleci", "vscode", "you", "me", "name", "username"].map((name) => home("home", "/", name)),
     home("home", "-", "app"),

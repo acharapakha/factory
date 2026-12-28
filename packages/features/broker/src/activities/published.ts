@@ -88,13 +88,13 @@ function hasHome(text: string, own: RegExp | undefined) {
   const plain = bare === text ? raw : separated(text.replace(colour, " "));
   if (!/\/(?:Users|home)\//i.test(plain)) return false;
   for (const [, name = ""] of plain.matchAll(
-    /(?<![\p{L}\p{N}])(?:[A-Z]:|\/Volumes\/[^/\r\n]{1,100})\/(?:Users|home)\/([\p{L}\p{N}_][^/:*?"<>|\r\n]*)/giu,
+    /(?<![\p{L}\p{N}])(?:[A-Z]:|\/(?:Volumes|media\/[^/\s]+)\/[^/\r\n]{1,100})\/(?:Users|home)\/([\p{L}\p{N}_][^/:*?"<>|\r\n]*)/giu,
   )) {
     if (looksPersonal(name)) return true;
   }
   for (const { 0: path, index } of plain.matchAll(/[\p{L}\p{N}_.~/-]+/gu)) {
     const name =
-      /^(?:-[A-Za-z])?(?:\/(?:mnt|media|Volumes)(?:\/[^/]+){1,2}|\/var|\/System\/Volumes\/Data)?\/(?:Users|home)\/([\p{L}\p{N}_][\p{L}\p{N}._-]*)/u.exec(
+      /^(?:-[A-Za-z])?(?:\/(?:mnt|Volumes)\/[^/]+|\/media\/[^/]+\/[^/]+|\/var|\/System\/Volumes\/Data)?\/(?:Users|home)\/([\p{L}\p{N}_][\p{L}\p{N}._-]*)/u.exec(
         path,
       )?.[1];
     if (name && looksPersonal(name) && !/https?:$/i.test(plain.slice(Math.max(0, index - 6), index))) return true;
