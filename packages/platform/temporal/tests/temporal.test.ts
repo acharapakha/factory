@@ -152,6 +152,7 @@ const OTHERS: Readonly<Record<string, readonly string[]>> = {
   "effect.dispatch.v1": ["stepId"], // a step of the effect, not a human step
   "effect.propose.v1": ["steps[].stepId"],
   "effect.reconcile.v1": ["stepId"],
+  "gate.verifyRepair.v1": ["repairItemId"],
   "intake.admitLinked.v1": ["sourceItemId"],
   "pipeline.linkedOutcome.v1": [
     "outcome.sourceItemId",

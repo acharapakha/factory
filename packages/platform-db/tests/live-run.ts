@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import type { TestContext } from "node:test";
 import {
+  type AcceptedRevision,
   type AssemblyRequest,
   type Digest,
   type Labels,
@@ -33,6 +34,10 @@ export const clean: Labels = { untrusted: false, sensitive: false, uSources: [],
 export const later = () => new Date(Date.now() + 3_600_000).toISOString();
 
 export const untrusted = (source: string): Labels => ({ ...clean, untrusted: true, uSources: [source] });
+
+/** The worker test checks this storage fixture against both public and withheld repair logs. */
+export const repairObjectiveLabels = (ticket: Labels, target: AcceptedRevision["target"]) =>
+  testRunRules.joinLabels(ticket, untrusted(digest(["check", target])));
 
 export async function openProject(t: TestContext) {
   const project = await liveProject("tools");

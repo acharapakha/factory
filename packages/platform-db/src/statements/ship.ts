@@ -3,7 +3,7 @@ import { digestBytes } from "@acharapakha/factory-contracts/digest";
 import { declare } from "./declare.ts";
 
 export type ShipRecordKind =
-  "plan" | "assessment" | "accepted" | "joined" | "sent_back" | "automatic_return" | "review_return";
+  "plan" | "assessment" | "accepted" | "verified" | "joined" | "sent_back" | "automatic_return" | "review_return";
 
 export const save = declare<[string, ShipRecordKind, string, string | null, string], boolean>(
   "callback",

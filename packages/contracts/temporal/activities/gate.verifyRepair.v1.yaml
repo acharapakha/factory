@@ -1,0 +1,17 @@
+id: gate.verifyRepair.v1
+kind: activity
+execution: control
+owner: ship
+callers:
+  - pipeline.WorkItemWorkflow
+input: urn:factory:ship:RepairVerificationRequest:1
+output: urn:factory:ship:RepairVerification:1
+identity: requestIdentity
+authority: workflowControl
+evidence:
+  - RepairVerification
+failures:
+  - invalid_request
+  - access_denied
+lifecycle: draft
+version: 1.0.0

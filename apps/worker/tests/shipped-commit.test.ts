@@ -264,6 +264,7 @@ test("a returned writer resumes the sealed change and ships the whole correction
   };
   for (const check of [
     PRIVACY,
+    REPAIR,
     RETRY,
     ORDER,
     DESCRIPTION,
@@ -326,6 +327,42 @@ const RETURNED_WRITER = `
   const resume = (overrides = {}) => resolver.earlier(writer, { ...read, ...overrides });
   const ships = () => resolver.source(scope, read);
   const resolves = () => resolver.resolve({ scope }, read);
+`;
+
+// The commit names the original ticket. The check is the only source outside that ticket and its comments.
+const REPAIR = `
+  import { REPAIR_SOURCE } from "@acharapakha/factory-platform-db";
+  import { criticalFindings } from "@acharapakha/factory-testkit";
+  const check = digest(["check", proof]);
+  const own = ["issue", "comment"];
+  const labels = { untrusted: true, sensitive: false, uSources: [...own, check], sSources: [] };
+  const original = {
+    record: { sourceObject: { connectorInstanceId: "tracker", sourceObjectId: "issue" } },
+    ticket: { identifier: "Corrected", objective: { labels: { ...labels, uSources: own } } },
+  };
+  const repair = {
+    repository: "repo", baseRevision: base,
+    record: { sourceObject: { connectorInstanceId: REPAIR_SOURCE, sourceObjectId: "original" } },
+    ticket: { identifier: "repair:unit", objective: { text: 'Fix.\\n{"description":{"text":""}}', labels } },
+  };
+  read.intake = async id => id === itemId ? repair : id === "original" ? original : null;
+  read.changeSummary = async () => ({ baseRevision: base, headRevision: head, labels });
+  read.settingsSnapshot = async () => ({ snapshot: { values: { "policy.protected_paths": [] } } });
+  read.settingsLayer = async () => null;
+  const source = await ships();
+  const { critical, changeSet } = await resolver.facts({ scope }, source, read);
+  const { published } = await resolves();
+  const hits = criticalFindings({
+    ...critical, labels: changeSet.labels, takenBack: false, sentBack: false, answered: [],
+    ticketNamed: published.ticketNamed.map(({ place, name }) => place + ": " + name),
+    findings: [{ rule: "O3", code: "tainted_change" }],
+  });
+  assert.ok(hits.find(hit => hit.rule === "private_text").subjects.includes("commit message: " + revised));
+  assert.deepEqual(hits.find(hit => hit.rule === "open_finding").subjects, ["tainted_change: " + check]);
+  read.intake = async id => id === itemId ? repair : null;
+  assert.equal(await ships(), null);
+  assert.equal((await resolver.facts({ scope }, source, read)).critical, null);
+  await assert.rejects(resolves(), /no finished change/);
 `;
 
 // A command can come from the private ticket alone. Scan its original text and the complete proposal.

@@ -219,6 +219,7 @@ function saysFor(kind: string | undefined, stage = "ship") {
 test("the clients recognise every kind of wait that the factory gives", () => {
   const words: Readonly<Record<string, string>> = {
     workflow_missing: reasonText("workflow_missing"),
+    main_repair: reasonText("main_repair"),
     run_slot: "Waiting for a free run slot.",
     checks: "Waiting for the checks on the pull request.",
     resume: "The agent's run on the change was stopped. It doesn't go on by itself.",

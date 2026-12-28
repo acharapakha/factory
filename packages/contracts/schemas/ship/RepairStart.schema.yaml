@@ -1,0 +1,19 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:ship:RepairStart:1
+title: RepairStart
+$comment: "lifecycle: draft."
+type: object
+discriminator: { propertyName: variant }
+oneOf:
+  - type: object
+    additionalProperties: false
+    required: [variant, repairItemId]
+    properties:
+      variant: { const: started }
+      repairItemId: { $ref: "urn:factory:common:ItemId:1" }
+  - type: object
+    additionalProperties: false
+    required: [variant, reason]
+    properties:
+      variant: { const: refused }
+      reason: { type: string, enum: [ineligible, draining, evidence_changed, unproved] }
