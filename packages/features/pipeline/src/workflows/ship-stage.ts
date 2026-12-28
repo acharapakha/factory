@@ -60,9 +60,8 @@ const MAX_VOIDS = 3;
 /** Every approval an item ever asks for, whatever ended it: its history must not grow without end. */
 const MAX_APPROVALS = 20;
 /**
- * How often an item joins its change with a target branch that moved, over all its passes through the stage. A move is no
- * fault of the change, so this only keeps the history of one run within what the server takes: 51,200 events, and up to
- * about 1,300 for each join when its checks take the whole two hours.
+ * Count joins across all passes through the stage. Polling for checks that take two hours uses about 1,300 events
+ * per operation. Under ordinary conditions this limit leaves room for those checks in a run's 51,200 events.
  */
 const MAX_JOINS = 25;
 const OLD_MAX_JOINS = 5;

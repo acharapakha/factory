@@ -101,7 +101,7 @@ export function stepProblem(
   return undefined;
 }
 
-/** A traversal has one operation per head and base, even when it asks for another plan. */
+/** A traversal has one operation per kind, head and base, even when it asks for another plan. */
 export function shipKey(
   { projectId, itemId, traversalId }: Pick<StageRequest, "projectId" | "itemId" | "traversalId">,
   { repository, headRevision, baseRevision }: Pick<ShipSource, "repository" | "headRevision" | "baseRevision">,

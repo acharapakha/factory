@@ -3395,7 +3395,7 @@
       "family": "work",
       "name": "WorkProgress",
       "major": 1,
-      "digest": "sha256:4deb218423808faa9834797855377d5f9d4d72aca06a4fc3545898d26ba8f5d9"
+      "digest": "sha256:c7b5360c9a1102edf0832237f02ec317b0447200f75e03121beafe2ae7f27aba"
     },
     "urn:factory:work:WorkReason:1": {
       "family": "work",
@@ -7640,7 +7640,7 @@
       ],
       "status": 200,
       "outputSchemaId": "urn:factory:work:WorkProgress:1",
-      "outputDigest": "sha256:4deb218423808faa9834797855377d5f9d4d72aca06a4fc3545898d26ba8f5d9"
+      "outputDigest": "sha256:c7b5360c9a1102edf0832237f02ec317b0447200f75e03121beafe2ae7f27aba"
     },
     {
       "operationId": "GetWorkReason",

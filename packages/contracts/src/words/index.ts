@@ -16,6 +16,7 @@ export {
 export { acceptMissingReason, FAMILIES, REASONS, reasonText } from "./reason-text.ts";
 export {
   agentTask,
+  approvalWait,
   deliveryLine,
   isMerged,
   lateStart,

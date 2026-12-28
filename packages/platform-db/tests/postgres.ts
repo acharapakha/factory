@@ -4487,8 +4487,7 @@ test("reads inside an effect transaction and in one snapshot see one state", asy
   await assert.rejects(lost, (e) => e instanceof StorageError && e.code === "unavailable" && !e.final);
 });
 
-// Why: a join looks at its item and is stored a moment later. A cancel in between would leave a new commit with an item
-// that has ended. The caller tries again and then finds the end.
+// Why: a cancel or another transition between the look and the write must still count after a label lock conflict.
 test("a new commit is not stored for an item that changed after the look at it", async (t) => {
   const { owner, context } = await desk(t, "join-owner");
   const ctx = await context(p1);
@@ -4499,8 +4498,9 @@ test("a new commit is not stored for an item that changed after the look at it",
     ...{ files: [], diffRef: "diff", diffDigest: digest("diff") },
     labels: { untrusted: false, sensitive: false, uSources: [], sSources: [] },
   };
-  for (const [itemId, ends] of [
+  for (const [itemId, changes] of [
     ["join-ended", true],
+    ["join-revised", true],
     ["join-goes-on", false],
   ] as const) {
     await owner.query(
@@ -4508,21 +4508,28 @@ test("a new commit is not stored for an item that changed after the look at it",
       [p1, itemId],
     );
     const stored = keepShipRecord(ctx, "joined", `join-${itemId}`, async (read) => {
-      assert.equal((await read.item(itemId))?.status, "running");
-      if (ends)
+      const item = await read.item(itemId);
+      assert.ok(item);
+      assert.equal(item.status, "running");
+      if (itemId === "join-ended")
         await outside(() =>
           owner.query("update public.items_projection set status='cancelled' where item_id=$1", [itemId]),
         );
+      if (itemId === "join-revised" && item.revision === 1)
+        await outside(async () => {
+          await owner.query("select public.lock_labels()");
+          await owner.query("update public.items_projection set revision=revision+1 where item_id=$1", [itemId]);
+        });
       return { body: "joined", subjectId: itemId, change: { itemId, summary } };
     });
-    if (ends) await assert.rejects(stored, code("conflict"));
+    if (changes) await assert.rejects(stored, code("conflict"));
     else assert.equal(await stored, "joined");
     const kept = await readTogether(ctx, async (read) => [
       await read.shipRecord("joined", `join-${itemId}`),
       (await read.changeSummary(itemId, headRevision))?.headRevision,
     ]);
-    assert.deepEqual(kept[1], ends ? undefined : headRevision);
-    assert.equal(kept[0] === null || kept[0] === undefined, ends);
+    assert.deepEqual(kept[1], changes ? undefined : headRevision);
+    assert.equal(kept[0] === null || kept[0] === undefined, changes);
   }
 });
 
@@ -6796,6 +6803,7 @@ async function raceWrites<A, B>(
     | "turns"
     | "runtime_releases"
     | "items_projection"
+    | "ship_records"
     | "stage_turns"
     | "runtime_revocations"
     | "capacity_reservations"
@@ -7081,11 +7089,17 @@ async function deliveryPair(t: TestContext, name: string, second = "trv_after_ap
     const item = stageItem(project, id);
     const { itemId } = item;
     await item.enter(1, traversalId, "delivery");
-    async function ask(approvalId: string, previousApprovalId?: string, pass: Record<string, string> = {}) {
+    async function ask(
+      approvalId: string,
+      previousApprovalId?: string,
+      pass: Record<string, string> = {},
+      headRevision = approvalId,
+    ) {
       const scope = gateScope(approvalId);
       const assessment = {
         gateKind: "ship",
         scope: { projectId, itemId, traversalId, ...pass },
+        headRevision,
         approvalId,
         scopeDigest: scope.scopeDigest,
       };
@@ -7113,15 +7127,192 @@ async function deliveryPair(t: TestContext, name: string, second = "trv_after_ap
           return answer;
         });
     }
-    return { ...item, ask, claim: (claimId: string) => item.take(traversalId, claimId) };
+    const join = (number: number, pushed?: string, failed = false) =>
+      keepShipRecord(ctx, "joined", `join-${id}-${number}`, async () => ({
+        subjectId: itemId,
+        body: {
+          request: {
+            projectId,
+            itemId,
+            traversalId,
+            number,
+            ...(pushed && { pushed: { operationId: "op", approvalId: pushed } }),
+          },
+          result: failed
+            ? { variant: "refused", reason: "base_clash" }
+            : { variant: "joined", headRevision: "new-head" },
+        },
+      }));
+    return { ...item, ask, join, traversalId, claim: (claimId: string) => item.take(traversalId, claimId) };
   }
   const a = await queue(first, "trv_after_approval_a");
   const b = await queue("b", second);
   const close = (id: string) => write(async ({ area }) => ({ result: await area.close(id, "digest_changed") }));
   const withdraw = (id: string) =>
     write(async ({ area }) => ({ result: await area.withdraw(id, gateScope(id).scopeDigest) }));
-  return { a, b, ctx, owner, close, withdraw, start: ticketStarter(context.value) };
+  const moved = (id: string) => write(async ({ area }) => ({ result: await area.close(id, "target_changed") }));
+  const sendBack = (approvalId: string) =>
+    write(async ({ area }) => {
+      await area.sendBack(
+        {
+          commandId: command("return"),
+          approvalId,
+          expectedDigest: gateScope(approvalId).scopeDigest,
+          decision: "deny",
+          citationRef: "words",
+        },
+        async () => true,
+      );
+      return { result: true };
+    });
+  return { a, b, ctx, owner, close, withdraw, moved, sendBack, start: ticketStarter(context.value) };
 }
+
+// The rival queued first but answered second. Rejoining the queue would give it the turn.
+async function joiningPair(t: TestContext, name: string) {
+  const pair = await deliveryPair(t, name);
+  const { a, b, moved } = pair;
+  const rival = await a.ask("rival");
+  const original = await b.ask("original");
+  await original();
+  assert.equal(await b.claim("original"), "granted");
+  await rival();
+  await moved("original");
+  return pair;
+}
+
+async function joinedPair(t: TestContext, name: string, pushed = false) {
+  const pair = await joiningPair(t, name);
+  const { a, b, ctx } = pair;
+  assert.equal(await a.claim("rival"), "waiting");
+  await b.join(1, pushed ? "original" : undefined);
+  const approve = await b.ask("replacement", "original", {}, "new-head");
+  assert.equal(await a.claim("rival"), "waiting");
+  const deadline = () => readTogether(ctx, async (read) => (await read.keptDelivery([b.itemId])).get(b.itemId));
+  return { ...pair, approve, deadline };
+}
+
+// Why: even a poll that gets no turn writes the project labels while the completed join is being stored.
+test("a rival polling during storage leaves the join and its turn together", async (t) => {
+  const { a, b, ctx } = await joiningPair(t, "poll-join");
+  let polled = false;
+  const body = { request: { traversalId: b.traversalId }, result: { variant: "joined", headRevision: "new-head" } };
+  await keepShipRecord(ctx, "joined", "join-poll", async (read) => {
+    assert.equal((await read.item(b.itemId))?.status, "running");
+    if (!polled) {
+      polled = true;
+      assert.equal(await outside(() => a.claim("rival")), "waiting");
+    }
+    return { subjectId: b.itemId, body };
+  });
+  await b.ask("replacement", "original", {}, "new-head");
+  assert.ok(await readTogether(ctx, async (read) => (await read.keptDelivery([b.itemId])).has(b.itemId)));
+  assert.equal(await a.claim("rival"), "waiting");
+});
+
+// Why: a claim must wait for the join to replace the old claim before it can clear lapsed turns.
+test("a join holds the project lock against a rival claim", async (t) => {
+  const { a, b, owner } = await joiningPair(t, "join-lock");
+  const [, claim] = await raceWrites(
+    owner,
+    "ship_records",
+    () => b.join(1),
+    () => a.claim("rival"),
+  );
+  assert.equal(claim, "waiting");
+});
+
+// Why: nobody may have polled since the worker stopped between the void and the join.
+test("pausing after the time to join has passed frees the delivery turn", async (t) => {
+  const { a, b, ctx, owner } = await joiningPair(t, "pause-late");
+  await owner.query(`set app.project_id='${ctx.projectId}'`);
+  await owner.query("update public.approvals set changed_at=changed_at-900000 where approval_id='original'");
+  await b.move(2, "running", "paused");
+  assert.equal(await a.claim("rival"), "granted");
+});
+
+// Why: opening a new card after the push used to let an earlier waiter move the base yet again.
+test("one join keeps the delivery through approval and hands it on after delivery", async (t) => {
+  const { a, b, ctx, owner, approve, deadline } = await joinedPair(t, "keep-turn", true);
+  assert.ok(await deadline());
+  assert.equal(await b.claim("original"), "waiting");
+  assert.equal(await b.claim("replacement"), "waiting");
+  await approve();
+  assert.equal(await b.claim("replacement"), "granted");
+  assert.equal(await deadline(), undefined);
+  assert.equal(await a.claim("rival"), "waiting");
+  await owner.query(`set app.project_id='${ctx.projectId}'`);
+  await owner.query("update public.approvals set state='consumed' where approval_id='replacement'");
+  await b.move(
+    2,
+    "running",
+    "delivered",
+    {},
+    {
+      projectId: ctx.projectId,
+      itemId: b.itemId,
+      stageId: "publish",
+      traversalId: b.traversalId,
+      assessmentRef: "passed",
+      outputs: [],
+      checkpoints: [],
+    },
+  );
+  assert.equal(await a.claim("rival"), "granted");
+});
+
+// Why: even a retry of the join must not restart the fifteen minutes. Nobody polls for the unanswered item.
+test("a late approval has to ask again after another delivery takes the expired turn", async (t) => {
+  const { a, b, ctx, owner, approve, deadline, withdraw } = await joinedPair(t, "late-turn");
+  await owner.query(`set app.project_id='${ctx.projectId}'`);
+  const age = (minutes: number) =>
+    owner.query(
+      "update public.stage_turns set claimed_at=clock_timestamp()-make_interval(mins=>$1) where item_id='b'",
+      [minutes],
+    );
+  await age(14);
+  assert.ok(await deadline());
+  assert.equal(await a.claim("rival"), "waiting");
+  await age(15);
+  await b.join(1);
+  assert.equal(await deadline(), undefined);
+  assert.equal(await a.claim("rival"), "granted");
+  await approve();
+  assert.equal(await b.claim("replacement"), "waiting");
+  await withdraw("rival");
+  assert.equal(await b.claim("replacement"), "granted");
+});
+
+// Why: the workflow can take time to close a card or leave the stage after a decision.
+test("a cancel, pause, return or failed join frees a kept turn immediately", async (t) => {
+  for (const end of ["cancel", "pause", "return", "clash"]) {
+    const { a, b, sendBack, deadline } = await joinedPair(t, `release-${end}`);
+    if (end === "cancel") await b.move(2, "running", "stopping");
+    if (end === "pause") {
+      await b.move(2, "running", "paused");
+      await b.move(3, "paused", "running");
+    }
+    if (end === "return") await sendBack("replacement");
+    if (end === "clash") await b.join(2, undefined, true);
+    assert.equal(await deadline(), undefined, end);
+    assert.equal(await a.claim("rival"), "granted", end);
+  }
+});
+
+// Why: the approval takes over a held turn while another worker is trying to clear it.
+test("concurrent delivery claims grant only the joined commit its turn", async (t) => {
+  const { a, b, owner, approve } = await joinedPair(t, "race-join");
+  await approve();
+  assert.deepEqual(
+    await raceWrites(
+      owner,
+      "stage_turns",
+      () => a.claim("rival"),
+      () => b.claim("replacement"),
+    ),
+    ["waiting", "granted"],
+  );
+});
 
 // An earlier unanswered gate cannot outrank an approved change. A read cannot grant or clear a claim.
 test("delivery order follows approvals on its snapshot without taking a turn", async (t) => {
@@ -7321,10 +7512,16 @@ test("a delivery can take its next approved turn without another claimant", asyn
   assert.equal(await a.claim("next"), "waiting");
 });
 
-test("a replacement approval cannot carry a claim past an earlier waiter", async (t) => {
+// Why: the gate can join before the first approval. It has no turn to keep for a later replacement.
+test("a join before the first claim gives no priority over an earlier waiter", async (t) => {
   const { a, b, ctx, withdraw } = await deliveryPair(t, "reorder-turn");
+  await b.join(1);
   const earlier = await a.ask("earlier");
-  const first = await b.ask("first");
+  const first = await b.ask("first", undefined, {}, "new-head");
+  assert.deepEqual(
+    (await listStageTurns(ctx, "delivery")).map(({ held }) => held),
+    [false, false],
+  );
   await first();
   assert.equal(await b.claim("first"), "granted");
   const next = await b.ask("next", "first");

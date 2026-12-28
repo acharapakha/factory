@@ -170,6 +170,12 @@ function situations(): Map<string, Case> {
   all.set("waitOver", { ...running, waitUntil: OVER });
   all.set("merged", { ...running, merged: true });
   all.set("approval", { ...running, openApprovals: 1 });
+  all.set("approvalHeld", { ...running, waitsFor: { kind: "approval" } });
+  all.set("approval.joined", {
+    ...running,
+    openApprovals: 1,
+    waitsFor: { kind: "approval", reason: `turn_until:${SOON}` },
+  });
   all.set("noStage", { status: "running", openApprovals: 0 });
   all.set("ship", running);
   for (const [stage, stageId] of Object.entries(STAGES)) {

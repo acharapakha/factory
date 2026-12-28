@@ -287,7 +287,7 @@ export const endWait = declare<[string, string], boolean>(
 // Only these traversals will ask again before sending under a new approval. Read the gate without
 // locking it: the desk takes approval locks before the label lock that orders competing claims.
 const afterApproval = "t.kind='delivery' and starts_with(t.traversal_id,'trv_after_approval_')";
-const shipGate = `select a.approval_id,a.state,a.opened_at,a.changed_at
+const shipGate = `select a.approval_id,a.state,a.opened_at,a.changed_at,a.void_cause,a.previous_approval_id
   from public.approvals a join public.ship_records r
     on r.project_id=a.project_id and r.kind='assessment' and r.subject_id=a.approval_id
   where a.project_id=t.project_id and a.item_id=t.item_id and a.run_id is null and a.scope->>'kind'='gate'
@@ -298,16 +298,78 @@ const shipGate = `select a.approval_id,a.state,a.opened_at,a.changed_at
     and r.body#>'{assessment,scope}'=jsonb_build_object(
       'projectId',t.project_id::text,'itemId',t.item_id,'traversalId',t.traversal_id)`;
 // A new gate can open in the same millisecond the last one was consumed.
-const standingClaim = `exists(with gates as (${shipGate})
-  select from gates a where a.approval_id=t.claim_id
-    and (a.state='approved' or (a.state='consumed' and not exists(
-      select from gates n where n.approval_id<>a.approval_id
-        and (n.state in ('pending','approved') or n.opened_at>a.changed_at)))))`;
+const standing = `a.state='approved' or (a.state='consumed' and not exists(
+  select from gates n where n.approval_id<>a.approval_id
+    and (n.state in ('pending','approved') or n.opened_at>a.changed_at)))`;
+
+// The broker can void the gate before Git finishes. Bridge that gap only until a replacement
+// opens, with a bound in case the worker never comes back. This never grants a retry.
+const joining = `a.void_cause='target_changed'
+  and to_timestamp(a.changed_at/1000.0)+interval '15 minutes'>statement_timestamp()
+  and not exists(select from gates n where n.state in ('pending','approved','denied')
+    or n.previous_approval_id=a.approval_id)`;
+const claimant = `with gates as (${shipGate}) select from gates a where a.approval_id=t.claim_id`;
+const standingClaim = `exists(${claimant} and (${standing}))`;
+const heldForGate = `exists(${claimant} and (${standing} or (${joining})))`;
+
+// While the owner considers the new commit the join itself holds the turn. Its record ID
+// replaces the spent claim exactly once. A gate that joined before claiming has no turn to keep.
+const joined = `select j.body#>>'{result,headRevision}' as head from public.ship_records j
+  where j.project_id=t.project_id and j.kind='joined' and j.record_id=t.claim_id and j.subject_id=t.item_id
+    and j.body#>>'{request,traversalId}'=t.traversal_id and j.body#>>'{result,variant}'='joined'`;
+const joinedGate = `${shipGate} and r.body#>>'{assessment,headRevision}'=(${joined})`;
+const deadline = "t.claimed_at + interval '15 minutes'";
+const kept = `${deadline}>statement_timestamp() and exists(${joined})
+  and not exists(${joinedGate} and a.state in ('denied','expired','voided'))`;
+
+export const recordJoinTurn = declare<[string, string], void>(
+  "callback",
+  `update public.stage_turns t
+   set claim_id=case when j.body#>>'{result,variant}'='joined' and i.status='running' then j.record_id end,
+       claimed_at=case when j.body#>>'{result,variant}'='joined' and i.status='running' then clock_timestamp() end
+   from public.ship_records j join public.items_projection i on (i.project_id,i.item_id)=(j.project_id,j.subject_id)
+   where j.kind='joined' and j.record_id=$1 and j.subject_id=$2
+     and (t.project_id,t.item_id)=(i.project_id,i.item_id)
+     and t.traversal_id=j.body#>>'{request,traversalId}' and t.active and t.claim_id is not null
+     and ${afterApproval} and (${heldForGate} or (${kept}))`,
+  () => {},
+);
+
+// A pause followed by a resume between polls must not restore the hold. A shipment
+// still blocks independently, including while its item is stopping.
+export const interruptJoin = declare<[string], void>(
+  "callback",
+  `update public.stage_turns t set claim_id=null,claimed_at=null
+   where t.item_id=$1 and t.active and ${afterApproval}
+     and (exists(${joined}) or exists(${claimant} and a.void_cause='target_changed'))`,
+  () => {},
+);
+
+export const keptDelivery = declare<[readonly string[]], { itemId: string; until: Date }>(
+  "callback",
+  `select t.item_id,${deadline} as until from public.stage_turns t join public.items_projection i using(project_id,item_id)
+   where t.item_id=any($1) and t.active and ${afterApproval} and i.status='running' and ${kept}
+     and exists(${joinedGate} and a.state='pending')`,
+  ({ item_id: itemId, until }) => {
+    if (!validateId(itemId) || !(until instanceof Date)) throw new Error("Invalid delivery deadline");
+    return { itemId, until };
+  },
+);
+
+export const takeJoinedTurn = declare<[string, string, string], boolean>(
+  "callback",
+  `update public.stage_turns t set claim_id=$3,claimed_at=clock_timestamp()
+   where t.item_id=$1 and t.traversal_id=$2 and t.active and ${afterApproval} and ${kept}
+     and exists(${joinedGate} and a.approval_id=$3 and a.state='approved')
+     and not exists(${shipments})
+   returning true`,
+  () => true,
+);
 
 // Check the shipment and the loss of approval on the same snapshot. The broker can change both.
 const lapsedDelivery = `i.status='running' and i.route -> -1 ->> 'traversalId'=t.traversal_id
      and t.active and not ${waiting} and t.claim_id is not null and ${afterApproval}
-     and not ${standingClaim}
+     and not ${heldForGate} and not (${kept})
      and not exists(select from (${shipments}) s where s.item_id=t.item_id)`;
 export const clearLapsedDelivery = declare<[], void>(
   "callback",

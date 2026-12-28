@@ -33,6 +33,7 @@ import {
 import { approvalScopeDigest, digest, digestBytes, stepScopeDigest } from "@acharapakha/factory-contracts/digest";
 import type { Instant } from "@acharapakha/factory-contracts/kernel";
 import { ApiError, createClient } from "@acharapakha/factory-contracts/sdk";
+import { minute, statusSentence } from "@acharapakha/factory-contracts/words";
 import {
   approvalActivities,
   closeItemApprovals,
@@ -413,6 +414,7 @@ async function open(
       reviewed = false,
       mayReturn = false,
       item: of = name,
+      traversalId,
       head = revision,
       after,
       workflows,
@@ -424,6 +426,7 @@ async function open(
       reviewed?: boolean | "ask_owner" | "missing";
       mayReturn?: boolean;
       item?: string;
+      traversalId?: string;
       head?: string;
       after?: string;
       checks?: ChangeSummary["checks"];
@@ -521,7 +524,7 @@ async function open(
         ? []
         : [step("merge", "merge", kind === "merge" ? [] : [kind === "mixed" ? "push" : "pr"])]),
     ];
-    const scope = { projectId: p1, itemId, traversalId: `pass-${id}` };
+    const scope = { projectId: p1, itemId, traversalId: traversalId ?? `pass-${id}` };
     const proposal: unknown = {
       commandId: `propose-${id}`,
       scope,
@@ -3045,6 +3048,34 @@ test("status links the pull request and names what the item waits for and the me
   assert.match(merged, link);
   assert.match(merged, /^Merge commit: 4{40}$/m);
   assert.doesNotMatch(merged, /^Waiting/m);
+});
+
+// Why: the board needs the deadline from the progress answer even when the approval card stays open longer.
+test("work progress gives the shared status sentence the joined change's turn deadline", async (t) => {
+  const { admin, as, ask, ctx } = await open(t);
+  const traversalId = `trv_after_approval_${run}`;
+  const { itemId, id } = await ask("held", false, undefined, undefined, undefined, undefined, { traversalId });
+  const joinId = `join.1.${id}`;
+  await keepShipRecord(ctx, "joined", joinId, async () => ({
+    subjectId: itemId,
+    body: { request: { traversalId, number: 1 }, result: { variant: "joined", headRevision: revision } },
+  }));
+  const claimed = new Date();
+  await admin.query("insert into public.stage_turns values ($1,$2,$3,'delivery',1,false,true,$4,$5,$4,null)", [
+    p1,
+    itemId,
+    traversalId,
+    claimed,
+    joinId,
+  ]);
+  const owner = as("owner");
+  const work = await owner.getWorkStatus(itemId);
+  const progress = await owner.getWorkProgress(itemId);
+  const until = new Date(claimed.getTime() + 15 * 60_000).toISOString();
+  assert.equal(progress.waitsFor?.kind, "approval");
+  assert.equal(progress.waitsFor.reason, `turn_until:${until}`);
+  const sentence = statusSentence({ work, progress, reason: {}, openApprovals: 1 }, claimed.getTime());
+  assert.ok(sentence.now.includes(`keeps its turn until ${minute(until)}`));
 });
 
 // Why: a worker that is off records nothing more, so a wait that is over would be shown for ever.

@@ -233,8 +233,10 @@ test("a later delivery can finish while the first card stays unanswered", async 
   });
 });
 
-test("a change waiting behind another delivery competes again after joining the new base", async () => {
-  const winner = codeHost(["pending", "green"]);
+// Why: the new approval must claim the turn both for a prompt answer and after the hold expires.
+test("one delivery merges after one join while the other waits and later asks again", async () => {
+  const winner = restless(1, "broker");
+  winner.host.checks.unshift("pending");
   await lab.item(delivery, winner.fakes, async (one) => {
     const { host, fakes } = restless(1, "broker");
     host.head = 2;
@@ -246,11 +248,20 @@ test("a change waiting behind another delivery competes again after joining the 
     await lab.item(delivery, queue, async (two) => {
       await two.until("second approval", approvalPending);
       await approve(one, "appr-1");
-      await one.until("waiting for CI", (s) => s.shipPhase === "awaiting_ci");
+      await one.until("new approval", (s) => approvalPending(s) && s.approval?.approvalId === "appr-1-next");
       await approve(two, "appr-2");
       await two.called("pipeline.takeTurn.v1");
       await two.sleep("2 minutes");
+      assert.deepEqual(winner.host.sent, []);
+      await approve(one, "appr-1-next");
+      await one.until("waiting for CI", (s) => s.shipPhase === "awaiting_ci");
       assert.equal((await one.result()).item.tag, "closed");
+      assert.equal(one.inputs("gate.joinBase.v1").length, 1);
+      assert.deepEqual(
+        turns(one).map(({ claimId }) => claimId),
+        ["appr-1", "appr-1-next"],
+      );
+      assert.deepEqual(winner.host.sent, ["op-key-1.2 push", "op-key-1.2 pr", "op-key-1.2 merge"]);
       assert.deepEqual(two.inputs("effect.dispatch.v1"), []);
       const claims = turns(two);
       assert.ok(claims.length >= 4);
@@ -260,6 +271,7 @@ test("a change waiting behind another delivery competes again after joining the 
       await two.until("joined", (s) => approvalPending(s) && s.approval?.approvalId === "appr-2-next");
       assert.equal(turns(two).length, claims.length + 1);
       assert.deepEqual(host.sent, []);
+      await lab.env.sleep(16 * 60_000);
       await approve(two, "appr-2-next");
       await two.called("pipeline.takeTurn.v1", claims.length + 2);
       assert.deepEqual(turns(two).at(-1), { ...claims[0], claimId: "appr-2-next" });

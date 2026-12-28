@@ -192,6 +192,8 @@ export function reads(tx: Tx, projectId: string) {
     /** The broker's records of the operations that the items last asked their owner about. Only the broker can read them. */
     itemEffects: async (itemIds: readonly string[]) =>
       new Map((await tx.query(bodiesOfItems, itemIds.map(known))).map(({ itemId, body }) => [itemId, body])),
+    keptDelivery: async (itemIds: readonly string[]) =>
+      new Map((await tx.query(items.keptDelivery, itemIds.map(known))).map(({ itemId, until }) => [itemId, until])),
     missingWorkflows: async (itemIds: readonly string[]) =>
       new Set(await tx.query(missingWorkflows, itemIds.map(known))),
     /** Those of the items whose next run waits for a slot. */
