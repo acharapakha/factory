@@ -73,6 +73,7 @@ const WATCHED = new Map([
   ["packages/platform-db/src/repositories/activity.ts", ["actsFor", "chatOf", "grantee", "isOwner", "sponsor"]],
   ["packages/features/broker/src/activities/authority.ts", ["approverConfigured", "approverEligible"]],
   ["packages/features/broker/src/activities/dispatch.ts", ["approval_not_usable"]],
+  ["packages/features/intake/src/api/index.ts", ["description", "objective"]],
   ["packages/features/ship/src/activities/assess.ts", ["mark", "markEvidence", "markOf"]],
   ["packages/features/ship/src/activities/bind.ts", ["critical", "markInputs", "ownerInput", "review", "reviewer"]],
   [

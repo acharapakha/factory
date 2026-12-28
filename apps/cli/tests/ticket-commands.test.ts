@@ -97,6 +97,17 @@ test("what the factory won't run is not named", async (t) => {
   assert.deepEqual(await commands(), []);
 });
 
+// Why: what isn't run makes the change critical, so whoever starts the ticket must see it before.
+test("commands beyond the limits are named as not run", async (t) => {
+  const long = `pnpm ${"x".repeat(1000)}`;
+  const all = Array.from({ length: 21 }, (_, i) => `pnpm run step-${i}`);
+  const { ticket, commands } = await factory(t, [long, ...all].map((code) => `- [ ] \`${code}\``).join("\n"));
+  assert.deepEqual(await commands(), all.slice(0, 20));
+  const lines = await ticket();
+  assert.match(lines.at(-4) ?? "", /^The factory won't run these.*only you can approve/);
+  assert.deepEqual(lines.slice(-3), [`  "${long}"`, '  "pnpm run step-20"', digest]);
+});
+
 test("a command in two checkboxes is named once", async (t) => {
   const description = "- [ ] `pnpm run lint` passes.\n* [x] After the last edit, `pnpm run lint` passes.";
   const { commands } = await factory(t, description);

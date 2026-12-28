@@ -198,10 +198,14 @@ export interface TicketCommand {
   readonly command: string;
   readonly end?: NonNullable<ChangeSummary["checks"]>[number]["end"] | undefined;
 }
+/** So much of a command goes onto the card. A longer one must not make the card too large to be shown. */
+const COMMAND_LIMIT = 200;
 function notPassed({ command, end }: TicketCommand): string[] {
-  if (!end) return [`NOT RUN: ${command}`];
-  if (end.variant === "not_finished") return [`NOT FINISHED: ${command}`];
-  return end.exitCode === 0 ? [] : [`FAILED with exit code ${end.exitCode}: ${command}`];
+  const signs = [...command];
+  const shown = signs.length > COMMAND_LIMIT ? `${signs.slice(0, COMMAND_LIMIT).join("")}...` : command;
+  if (!end) return [`NOT RUN: ${shown}`];
+  if (end.variant === "not_finished") return [`NOT FINISHED: ${shown}`];
+  return end.exitCode === 0 ? [] : [`FAILED with exit code ${end.exitCode}: ${shown}`];
 }
 
 export interface CriticalGateFacts {
@@ -215,8 +219,8 @@ export interface CriticalGateFacts {
   readonly takenBack: boolean | "unknown";
   /** The owner sent a change of this ticket back with words of their own, however long ago. */
   readonly sentBack: boolean;
-  /** Every command that the ticket names. A pass proves nothing against a hostile change, but anything else is a warning. */
-  readonly commands: readonly TicketCommand[];
+  /** Every command that the ticket names, or `unreadable` when its text can't be read. A pass proves nothing against a hostile change. */
+  readonly commands: readonly TicketCommand[] | "unreadable";
   /** Questions the owner answered on this ticket, in conversation order. */
   readonly answered: readonly string[];
 }
@@ -285,8 +289,10 @@ export function criticalFindings(facts: CriticalGateFacts): CriticalHit[] {
     ),
     ...hit(
       "ticket_command",
-      "A command that the ticket names did not pass on the agent's finished commit, so only you can approve this change.",
-      commands.flatMap(notPassed),
+      commands === "unreadable"
+        ? "The ticket could not be read, so nobody knows which commands it names. Only you can approve this change."
+        : "A command that the ticket names did not pass on the agent's finished commit, so only you can approve this change.",
+      commands === "unreadable" ? ["The ticket's description"] : commands.flatMap(notPassed),
     ),
     ...reviews,
     ...hit("owner_answer", checkTalk, steers.length ? [] : answered),

@@ -284,6 +284,7 @@ test("in the larger files only the code that decides who approves needs the owne
     ["packages/features/ship/src/activities/bind.ts", 5],
     ["packages/features/ship/src/activities/store.ts", 7],
     ["packages/features/session/src/activities/host/finish.ts", 2],
+    ["packages/features/intake/src/api/index.ts", 2],
     ["packages/features/session/src/activities/host/push.ts", 4],
     ["packages/features/projects/src/api/index.ts", 4],
     ["apps/api/src/bindings/approvals.ts", 4],
@@ -510,6 +511,11 @@ test("a command of the ticket that did not pass is critical, and one that passed
     "NOT FINISHED: pnpm slow",
     "NOT RUN: pnpm forgotten",
   ]);
+  const [long] = criticalFindings({ ...facts, commands: [{ command: `pnpm ${"x".repeat(60_000)}` }] });
+  assert.match(long?.subjects[0] ?? "", /^NOT RUN: pnpm x{195}\.\.\.$/);
+  const [unread] = criticalFindings({ ...facts, commands: "unreadable" });
+  assert.equal(unread?.rule, "ticket_command");
+  assert.match(unread?.reason ?? "", /could not be read/);
 });
 
 // Why: a remark and an unrelated finding need different instructions on the same card.

@@ -405,6 +405,8 @@ const COMPARISON = `
   assert.deepEqual((await facts({ headRevision: pushed, baseRevision: base })).critical.afterRed, {
     headRevision: pushed, paths: ["new.test.ts", "old.test.ts", "source.ts"],
   });
+  // The stand-in's ticket has no text. That is not the same as a ticket without commands.
+  assert.equal((await facts()).critical.commands, "unreadable");
   await assert.rejects(facts({ headRevision: "f".repeat(40), baseRevision: base }), /can't be read/);
 `;
 

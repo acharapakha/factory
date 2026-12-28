@@ -11,6 +11,9 @@ type Ran = { checks: NamedChecks; outputs: Map<string, Uint8Array> };
 
 /** For all commands of one ticket together. */
 const LIMIT_MS = 10 * 60_000;
+/** What the stored summary holds. The gate reports the rest as not run. */
+const MAX_COMMANDS = 20;
+const MAX_LENGTH = 1000;
 const GIT_LIMIT_MS = 30_000;
 /** What the writer sees of a failed command's output. */
 const SHOWN_BYTES = 4096;
@@ -71,7 +74,9 @@ export async function runNamedChecks(
   { baseRevision, revision }: { baseRevision: string; revision: string },
   signal: AbortSignal,
 ): Promise<Ran | undefined> {
-  const commands = namedCommands(objective);
+  const commands = (namedCommands(objective) ?? [])
+    .filter((command) => command.length <= MAX_LENGTH && !/\p{Cc}/u.test(command))
+    .slice(0, MAX_COMMANDS);
   if (!commands.length) return undefined;
   const runner = commandRunner(box);
   const until = Date.now() + LIMIT_MS;

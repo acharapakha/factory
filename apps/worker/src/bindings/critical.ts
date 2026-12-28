@@ -39,8 +39,10 @@ interface Change {
 
 /** A command without a stored result was not run. A result counts even if the ticket no longer names its command. */
 function ticketCommands({ objective, checks = [] }: Pick<Change, "objective" | "checks">) {
+  const named = namedCommands(objective);
+  if (!named) return "unreadable" as const;
   const ran = new Set(checks.map(({ command }) => command));
-  const missing = namedCommands(objective).filter((command) => !ran.has(command));
+  const missing = named.filter((command) => !ran.has(command));
   return [...checks.map(({ command, end }) => ({ command, end })), ...missing.map((command) => ({ command }))];
 }
 
