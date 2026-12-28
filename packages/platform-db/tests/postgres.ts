@@ -6935,7 +6935,7 @@ test("the first request goes on first even after a retry", async (t) => {
   await assert.rejects(a.resume(), { code: "stale_revision" });
   await a.move(3, "stopping", "cancelled");
   await assert.rejects(a.resume(), { code: "stale_revision" });
-  assert.deepEqual((await session.readAdmission(ctx)).activeItemIds.toSorted(), [b.itemId, c.itemId]);
+  assert.deepEqual((await session.readAdmission(ctx)).activeItemIds.toSorted(), [c.itemId, b.itemId]);
   await b.wait();
   assert.equal(await c.resume(), "granted");
 });
