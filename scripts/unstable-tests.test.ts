@@ -41,6 +41,7 @@ test("a test is not named without a pass of its own on the same files", () => {
     ["always red", job(bad), job(bad)],
     ["left out", job(bad), job()],
     ["another file", job(bad), job(result("one", true, "b.test.ts"))],
+    ["another file that it imports", job({ ...bad, source: "b.ts" }), job({ ...good, source: "c.ts" })],
     ["another group", job(bad), job(result("one", true, "a.test.ts", "other"))],
     ["another job", job(bad), { job: "live-0", results: [good] }],
     ["two of one name", job(bad, good), job(good, good)],

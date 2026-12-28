@@ -57,8 +57,8 @@ test("each test's file, groups and result are kept, and the log and the tests' o
     readFileSync(file, "utf8").trim().split("\n"),
   );
   const found = lines.map((line) => {
-    const { file, path, passed }: Result = JSON.parse(line);
-    return `${basename(file)}: ${path.join(" > ")} ${passed ?? "undecided"}`;
+    const { file, source, path, passed }: Result = JSON.parse(line);
+    return `${basename(file)}${source ? ` (${basename(source)})` : ""}: ${path.join(" > ")} ${passed ?? "undecided"}`;
   });
   assert.deepEqual(found.sort(), [
     "one.test.mjs: environment true",
@@ -70,7 +70,7 @@ test("each test's file, groups and result are kept, and the log and the tests' o
     "one.test.mjs: setup > never ran undecided",
     "one.test.mjs: setup undecided",
     "one.test.mjs: to do undecided",
-    "two.test.mjs: same false",
+    "two.test.mjs (shared.mjs): same false",
   ]);
   assert.equal(status, 1);
   assert.match(stdout, /✔ environment/);

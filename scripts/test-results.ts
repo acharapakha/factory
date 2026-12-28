@@ -10,8 +10,10 @@ import type { TestEvent } from "node:test/reporters";
 
 /** One line of a results file. */
 export interface Result {
-  /** The file that Node was started with, from the root of the repository. The test itself can be in a file that it imports. */
+  /** The file that Node was started with, from the root of the repository. */
   readonly file: string;
+  /** The file that holds the test, when that is one it imports. */
+  readonly source?: string;
   /** The names of its groups, from the outermost, and its own. */
   readonly path: readonly string[];
   /** Whether the test itself passed. Without this it didn't run, or something else decided. */
@@ -61,12 +63,13 @@ export default async function* testResults(source: AsyncIterable<TestEvent>): As
   for await (const event of source) {
     if (event.type === "test:start") path = [...path.slice(0, event.data.nesting), event.data.name];
     if (event.type !== "test:pass" && event.type !== "test:fail") continue;
-    const { nesting, entryFile, testId } = event.data;
+    const { nesting, file, entryFile, testId } = event.data;
     // Without an entry file it is the result of a whole file, and without an ID that of a teardown outside any test.
     if (!entryFile || testId === undefined || !results) continue;
     const to = results;
     const result: Result = {
       file: relative(root, entryFile),
+      ...(file && file !== entryFile && { source: relative(root, file) }),
       path: path.slice(0, nesting + 1),
       ...(decided(event) && { passed: event.type === "test:pass" }),
     };

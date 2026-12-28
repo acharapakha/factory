@@ -50,7 +50,8 @@ export function unstable(runs: readonly Run[], testedIn: (run: Run) => readonly 
           const key = keyOf(job, result);
           if (here.has(key)) shared.add(key);
           here.add(key);
-          seen.set(key, [...(seen.get(key) ?? []), { result, run, job }]);
+          const own = JSON.stringify([key, result.source]);
+          seen.set(own, [...(seen.get(own) ?? []), { result, run, job }]);
         }
       }
     for (const [key, all] of seen) {
