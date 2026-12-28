@@ -3,7 +3,6 @@ import { readFileSync } from "node:fs";
 import { type TestContext, test } from "node:test";
 import {
   type RunTransitionRequest,
-  type SettingsValues,
   validateItemId,
   validateRoleDefinition,
   validateWorkTypePackEntry,
@@ -12,20 +11,16 @@ import {
 import {
   fenceAttempt,
   openRepositories,
-  readTogether,
   recordCapacityPool,
   recordItemManifest,
   recordItemTransition,
   recordQuotaActivity,
   recordRunTransition,
   recordRuntimeRelease,
-  recordSettingsLayer,
   recordSnapshot,
   recordStageRuntime,
-  recordTurnUsage,
   revokeRuntimeRelease,
 } from "@acharapakha/factory-platform-db";
-import { startRun } from "@acharapakha/factory-platform-db/live-run";
 import { aFence, aLogicalTurn, aRelease, resolveTestSettings, testRunRules } from "@acharapakha/factory-testkit";
 import { liveProject } from "@acharapakha/factory-testkit/postgres";
 import { parse } from "yaml";
@@ -141,10 +136,10 @@ async function setup(t: TestContext, profiles: readonly string[], strict = false
     },
     itemFact("start"),
   );
-  const snapshot = (effectSeq: number, chain: string[], cap?: SettingsValues["spend.hard_cap"], machineId = "mac") =>
+  const snapshot = (effectSeq: number, chain: string[]) =>
     recordSnapshot(
       context,
-      { workflowId: "settings", effectSeq, machineId, resolvedAt: now, labels, provenanceRef: "settings" },
+      { workflowId: "settings", effectSeq, machineId: "mac", resolvedAt: now, labels, provenanceRef: "settings" },
       { scope: stage, applyPoint: "next_stage" },
       (layers) => {
         const resolved = resolveTestSettings(layers);
@@ -163,7 +158,6 @@ async function setup(t: TestContext, profiles: readonly string[], strict = false
           ...resolved,
           values: {
             ...resolved.values,
-            ...(cap && { "spend.hard_cap": cap }),
             "machine.providers.claude": { adapter: "claude", image: "image" },
             "machine.providers.codex": { adapter: "codex", image: "image" },
             "user.model_profiles.{id}": modelProfiles,
@@ -307,7 +301,6 @@ async function setup(t: TestContext, profiles: readonly string[], strict = false
     projectId,
     asOwner,
     otherTicket,
-    snapshot,
     pool,
     limit,
     revoke,
@@ -1050,50 +1043,4 @@ test("a resident helper can resume and a reviewer can start while another ticket
     (await admit({ ...(await attempt("review")), requestId: "review", profileId: "main" })).variant,
     "granted",
   );
-});
-
-// An unreported turn might already have spent the budget. A new cap can also arrive after the stage was pinned.
-test("helper width needs known spend, two places, two parts and no cap", async (t) => {
-  const project = await setup(t, ["main"]);
-  const { context, limit, pool, projectId } = project;
-  await pool("main", 2);
-  const { runId, logicalTurn, fence } = await startRun(project, "writer", { item: "one", traversal: "stage" });
-  const width = (parts = 3) => readTogether(context, (read) => read.helperWidth(runId, parts));
-  await limit(2);
-  assert.equal(await width(), 1);
-  await recordTurnUsage(context, {
-    runId,
-    generation: fence.generation,
-    turn: logicalTurn.logicalTurnSeq,
-    newInputTokens: 1,
-    cachedInputTokens: 0,
-    outputTokens: 1,
-  });
-  assert.equal(await width(), 2);
-  assert.equal(await width(1), 1);
-  await pool("main", 1);
-  assert.equal(await width(), 1);
-  await pool("main", 2);
-  await limit(1);
-  assert.equal(await width(), 1);
-  await limit(2);
-  const money = { variant: "money", limit: { amount: "5", currency: "USD" } } as const;
-  await project.snapshot(2, [], money, "different");
-  assert.equal(await width(), 2);
-  await project.snapshot(3, [], money);
-  assert.equal(await width(), 1);
-  await project.snapshot(4, []);
-  assert.equal(await width(), 2);
-  await recordSettingsLayer(
-    context,
-    { workflowId: "cap", effectSeq: 0 },
-    {
-      layer: "project",
-      subjectId: projectId,
-      expectedRevision: 0,
-      effectiveFrom: now,
-      values: { "spend.hard_cap": { variant: "tokens", limit: 500 } },
-    },
-  );
-  assert.equal(await width(), 1);
 });

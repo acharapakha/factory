@@ -14,17 +14,8 @@ import { err, ok, type Result } from "@acharapakha/factory-contracts/kernel";
 import { matchProtected } from "@acharapakha/factory-domain/policy";
 import { EXACT_LIMITS, type ScanError, type Scanner } from "@acharapakha/factory-platform/scan";
 import { GIT_BRANCH_NAME, POC_BRANCH_NAME } from "@acharapakha/factory-ports/code-host";
-import {
-  exhausted,
-  filesystemFailure,
-  GitFailed,
-  Interrupted,
-  mirror,
-  objectId,
-  ScanOverflow,
-  TooLarge,
-} from "./git.ts";
-import { type ScanHost, type ScanReason, scan, scanContent, withhold } from "./scan.ts";
+import { exhausted, filesystemFailure, GitFailed, Interrupted, mirror, objectId, ScanOverflow } from "./git.ts";
+import { type ScanHost, type ScanReason, scan, withhold } from "./scan.ts";
 
 type PushReason = ScanReason | "secret_detected";
 
@@ -71,7 +62,7 @@ type CheckedPush = {
   readonly verdicts: Readonly<Record<"fetch" | "scan" | "paths" | "poc", Verdict>>;
   readonly poc?: PocRecord;
 };
-export type PushError = {
+type PushError = {
   readonly kind:
     | PushReason
     | "quarantine_failed"
@@ -350,8 +341,6 @@ interface Inspector extends Pick<PushHost, "scanner" | "stage"> {
   /** Compares the content with the values in use, such as the agent's login. */
   exact(bytes: Buffer): Promise<PushReason | "too_large" | undefined>;
   refuse(bytes: Buffer, reason: PushReason | "too_large"): Promise<Result<never, PushError>>;
-  /** Throws whatever stopped the check. Otherwise only an interruption throws, and the rest gives its step. */
-  readonly raw?: true;
   /** Gets the content before its scan, and nothing once the scan has an answer. */
   scanning?(bytes: Buffer | undefined): void;
   /** Gets why a scan came to no result: a fixed code, never anything of the content. */
@@ -584,39 +573,11 @@ async function check(host: Inspector, request: PushInput): Promise<CheckResult> 
     if (result.ok) cleanup = undefined;
     return result;
   } catch (error) {
-    if (error instanceof Interrupted || host.raw) throw error;
+    if (error instanceof Interrupted) throw error;
     return err({ step: error instanceof GitFailed ? error.step : step });
   } finally {
     const path = cleanup;
     if (path) await fs.rm(path, { recursive: true, force: true, maxRetries: 3 }).catch(() => host.left?.(path));
-  }
-}
-
-/** One check for the composer, which classifies what stopped it by itself. Content without a finished scan is withheld. */
-export async function checkChange(host: PushHost, request: PushInput): Promise<Result<CheckedPush, PushError>> {
-  let unscanned: Buffer | undefined;
-  const inspector: Inspector = {
-    scanner: host.scanner,
-    stage: (summary, bytes) => host.stage(summary, bytes),
-    raw: true,
-    exact: (bytes) => scanContent(host, bytes),
-    async refuse(bytes, reason) {
-      if (reason !== "too_large") return withhold(host, bytes, reason);
-      const withheld = await withhold(host, bytes, "scan_failed");
-      if (!withheld.ok && withheld.error.kind === "scan_failed") throw new TooLarge();
-      return withheld;
-    },
-    scanning: (bytes) => {
-      unscanned = bytes;
-    },
-  };
-  try {
-    const result = await check(inspector, request);
-    if (result.ok) return result;
-    return err("step" in result.error ? { kind: "untrusted_fetch" } : result.error);
-  } catch (error) {
-    if (unscanned) await withhold(host, unscanned, "scan_failed");
-    throw error;
   }
 }
 
