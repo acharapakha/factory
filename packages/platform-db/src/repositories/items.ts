@@ -120,7 +120,7 @@ export async function endDeliveryWait(
   });
 }
 
-/** Claims follow queue order. Pools govern parallel agent runs, but deliveries are exclusive. */
+/** Claims follow queue order. Pools govern parallel agent runs, but deliveries are exclusive, except for a repair. */
 export async function takeStageTurn(
   ctx: ProjectContext,
   { itemId, traversalId, claimId }: { itemId: string; traversalId: string; claimId: string },
@@ -135,9 +135,15 @@ export async function takeStageTurn(
     if (turn.claimId !== null) return turn.claimId === claimId ? "granted" : "waiting";
     if (turn.status !== "running") return "waiting";
     if (turn.kind === "delivery") await tx.query(sql.clearLapsedDelivery);
-    const queue = await tx.query(sql.stageTurns, turn.kind, true);
-    if (queue.find((entry) => !entry.held)?.itemId !== itemId) return "waiting";
-    if ((await tx.query(sql.blockedTurn, turn.kind))[0]) return "waiting";
+    // The change that holds the turn may be waiting for this very repair of the target branch.
+    const repairs =
+      turn.kind === "delivery" &&
+      (await intakeOf(tx, itemId))?.record.sourceObject.connectorInstanceId === REPAIR_SOURCE;
+    if (!repairs) {
+      const queue = await tx.query(sql.stageTurns, turn.kind, true);
+      if (queue.find((entry) => !entry.held)?.itemId !== itemId) return "waiting";
+      if ((await tx.query(sql.blockedTurn, turn.kind))[0]) return "waiting";
+    }
     return (await tx.query(sql.claimStageTurn, itemId, traversalId, claimId))[0] ? "granted" : "waiting";
   });
 }

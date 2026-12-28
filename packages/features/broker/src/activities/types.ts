@@ -93,6 +93,8 @@ export interface ShipSource {
   expectedPreviousRepresentationDigest?: Digest;
   /** The pull request may still show this base until the joined push is visible. */
   previousBaseSha?: string;
+  /** The change repairs the target branch, so its own failed check never waits for that branch to be repaired. */
+  repairsTarget?: true;
   /** Local to the dispatch host. Only a frozen, checked mirror qualifies. */
   mirror: { path: string; headSha: string } | null;
 }
@@ -133,6 +135,8 @@ export interface BrokerTransaction {
   access(request: StepDispatchRequest, decision: Decision): Promise<BrokerAccess>;
   /** Until when the item waits, as stored with it, or null while it doesn't wait. */
   waitsUntil(scope: Scope): Promise<string | null>;
+  /** Whether another operation has a write out. Until this transaction ends, no other one gets an answer. */
+  otherWrite(): Promise<boolean>;
 }
 
 export interface Snapshot {
