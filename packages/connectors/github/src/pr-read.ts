@@ -100,7 +100,7 @@ export function prUrl(hostname: string, repo: CodeHostRepo, n: number, raw: Reco
     : undefined;
 }
 
-function timestamp(t: unknown): t is string {
+export function timestamp(t: unknown): t is string {
   return (
     typeof t === "string" &&
     /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(t) &&
@@ -154,13 +154,16 @@ export function provenance(
     return ok(values);
   }
   return {
-    async getChecks(repo, headSha) {
+    async getChecks(repo, headSha, baseBranch) {
       if (!sha(headSha)) return invalid("headSha");
+      if (baseBranch !== undefined && !branch(baseBranch)) return invalid("baseBranch");
+      const onBranch = { rulesSeen: false };
       return paged(repo, async (s, target) => {
         const result = await fetchChecksOnHead(s, {
           repo: target,
           effectClass: "merge",
           headSha,
+          ...(baseBranch === undefined ? {} : { baseBranch, onBranch }),
         });
         return result.status === "known" ? ok(result.checks) : unavailable("Cannot verify checks");
       });

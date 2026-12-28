@@ -24,7 +24,7 @@ import {
 } from "node:fs";
 import { createServer } from "node:net";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, join, relative } from "node:path";
+import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { ProjectAdditions } from "../../apps/api/src/bindings/project-requests.ts";
 import { deviceLogins } from "../../packages/connectors/client-auth-file/src/index.ts";
@@ -41,7 +41,15 @@ import { startLimitMs } from "../../packages/features/session/src/activities/hos
 import { loadPacks } from "../../packages/platform/packs/src/index.ts";
 import { additionEffects } from "./addition-effects.ts";
 import { additions } from "./additions.ts";
-import { type Board, boardLogin, boardProgram, boardStatus, findBoard, installBoard } from "./board.ts";
+import {
+  type Board,
+  boardLogin,
+  boardProgram,
+  boardStatus,
+  findBoard,
+  installBoard,
+  installNewestBoard,
+} from "./board.ts";
 import { compatible, directory, launch } from "./launch.ts";
 import {
   acceptPause,
@@ -550,8 +558,9 @@ const forBoard = ({ home }: Places, own: ReturnType<typeof addresses>): Env => (
 
 /** Why this isn't a private folder of this user, or undefined. */
 export function folderProblem(path: string): string | undefined {
-  if (!existsSync(path)) return `there is no folder ${path}. Run: pnpm factory:secrets`;
-  const info = lstatSync(path);
+  const info = lstatSync(path, { throwIfNoEntry: false });
+  if (!info)
+    return `there is no folder ${path}. If it was there before, check its disk. For an empty one, run: pnpm factory:secrets`;
   if (!info.isDirectory() || realpathSync(path) !== path) return `${path} must be a real folder, not a link or a file`;
   if (info.uid !== process.getuid?.()) return `${path} belongs to another user`;
   if ((info.mode & 0o7777) !== 0o700) return `other users can open ${path}. Run: chmod 700 '${path}'`;
@@ -566,7 +575,8 @@ const listed = (problem: string | undefined) => (problem === undefined ? [] : [p
  */
 function openEntries(folder: string): string[] {
   const found = listed(folderProblem(folder));
-  if (!lstatSync(folder, { throwIfNoEntry: false })?.isDirectory()) return found;
+  const info = lstatSync(folder, { throwIfNoEntry: false });
+  if (!info?.isDirectory() || info.uid !== process.getuid?.() || (info.mode & 0o500) !== 0o500) return found;
   const inside = readdirSync(folder).flatMap((name) => {
     const path = join(folder, name);
     const info = name.startsWith(".") ? undefined : lstatSync(path, { throwIfNoEntry: false });
@@ -663,21 +673,44 @@ export function readProject(at: Places): Project | string[] {
   };
 }
 
-/** Makes the private folders. It repairs nothing: a folder that exists in another form is a reason to look. */
-export function makeSecrets(at: Places): string {
-  const { home, secrets, logins, runner, data } = at;
-  if (!relative(REPOSITORY, home).startsWith("..")) throw new Error(`${home} is inside the repository`);
-  for (const path of [home, secrets, logins, runner, data])
-    if (!existsSync(path)) {
-      mkdirSync(path, { mode: 0o700 });
-      chmodSync(path, 0o700);
-    }
-  for (const path of [home, secrets, logins, runner, data]) {
-    const problem = folderProblem(path);
-    if (problem !== undefined) throw new Error(problem);
+function makeFolder(path: string) {
+  try {
+    mkdirSync(path, { mode: 0o700 });
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "EEXIST") return;
+    throw error;
   }
+  chmodSync(path, 0o700);
+}
+
+/** Makes the home if there is none, and says why it can't be used. It repairs nothing: another form is a reason to look. */
+function makeHome(home: string) {
+  const path = relative(REPOSITORY, home);
+  if (path !== ".." && !path.startsWith(`..${sep}`)) throw new Error(`${home} is inside the repository`);
+  if (!lstatSync(home, { throwIfNoEntry: false })) makeFolder(home);
+  return folderProblem(home);
+}
+
+const privateFolders = (at: Places) => [at.secrets, at.logins, at.runner, at.data];
+
+/** Whether no start got past making folders. In a used home, a new empty data folder would hide that its disk is gone. */
+function firstHome(at: Places) {
+  const folders = privateFolders(at);
+  return readdirSync(at.home).every(
+    (name) => name.startsWith(".") || name === "start.lock" || folders.includes(join(at.home, name)),
+  );
+}
+
+function makeFolders(at: Places): string | undefined {
+  for (const path of privateFolders(at)) if (!lstatSync(path, { throwIfNoEntry: false })) makeFolder(path);
+  return privateFolders(at).map(folderProblem).find(Boolean);
+}
+
+export function makeSecrets(at: Places): string {
+  const problem = makeHome(at.home) ?? makeFolders(at);
+  if (problem) throw new Error(problem);
   return [
-    `The secrets folder is ${secrets}`,
+    `The secrets folder is ${at.secrets}`,
     "",
     "Two things are yours to do before the first start:",
     ...OWNER_STEPS.map(({ how }, index) => `\n${index + 1}. ${how(at)}`),
@@ -1207,9 +1240,11 @@ export async function previousStart(at: Places, env: NodeJS.ProcessEnv, mode: St
  * lock back when the process ends, however it ends. A file that is made and removed would stay after a crash.
  */
 export function onlyStart({ home }: Places): DatabaseSync {
-  const lock = new DatabaseSync(join(home, "start.lock"), { timeout: 0 });
+  // Two simultaneous opens can both hold a read lock. Give the loser time to release it.
+  const lock = new DatabaseSync(join(home, "start.lock"), { timeout: 50 });
   try {
-    lock.exec("BEGIN EXCLUSIVE");
+    // The lock stores no data. Keep SQLite's journal out of the first start's folder list.
+    lock.exec("PRAGMA journal_mode=MEMORY; BEGIN EXCLUSIVE");
   } catch {
     lock.close();
     throw new Refused(`Another start of the factory runs, or ${join(home, "start.lock")} can't be used`);
@@ -1259,7 +1294,10 @@ export async function prerequisites(
   mode: StartMode,
   homeProblem = folderProblem(at.home),
 ) {
-  const docker = (await ask("docker", ["info", "--format", "{{.ServerVersion}}"], forDocker(env))) !== undefined;
+  const info = await ask("docker", ["info", "--format", "{{.ServerVersion}} {{.MemTotal}} {{.NCPU}}"], forDocker(env));
+  const docker = info !== undefined;
+  const [, memory = 0, processors = 0] = (info ?? "").split(/\s+/).map(Number);
+  const room = [memory, processors].every((n) => Number.isSafeInteger(n) && n > 0) ? { memory, processors } : undefined;
   const found = await lookAtMachine(at, env, docker);
   const whole = !docker || mode === "update";
   let unsuitable = setProblems(at, found.projects, whole);
@@ -1304,7 +1342,7 @@ export async function prerequisites(
     for (const [role, password] of Object.entries(stack.passwords))
       checkPassword(join(at.secrets, "postgres", role), password);
   }
-  return { stack, state, ...found, config, settings };
+  return { stack, state, ...found, config, settings, room };
 }
 
 /** Starts everything and stops it on a signal. A rehearsal changes how a program reaches the outside world. */
@@ -1313,12 +1351,17 @@ export async function up(
   env: NodeJS.ProcessEnv,
   rehearse: (program: Program) => Program = (program) => program,
   kind: "start" | "after-update" | "resume" | "maintenance" = "start",
+  newestBoard = false,
 ): Promise<void> {
   const say = (line: string) => console.log(line);
   const own = addresses(env);
-  // Without a private home there is nothing to hold, and this start ends before it changes anything.
-  const homeProblem = folderProblem(at.home);
+  const homeProblem = kind === "start" ? makeHome(at.home) : folderProblem(at.home);
+  // Nothing below a file or a link can be checked. In a folder, everything that is wrong is said at once.
+  if (kind === "start" && homeProblem && !lstatSync(at.home).isDirectory())
+    throw new Error(`The factory can't start yet:\n  - ${homeProblem}`);
   using _held = homeProblem === undefined ? onlyStart(at) : undefined;
+  // What is wrong with a folder is said with everything else that is missing.
+  if (kind === "start" && _held && firstHome(at)) makeFolders(at);
   const choice = selected(at, env);
   at = choice.at;
   env = choice.env;
@@ -1337,7 +1380,12 @@ export async function up(
   const resume = kind === "resume" || temporary;
   const afterUpdate = kind === "after-update";
   const mode = resume ? "resume" : "start";
-  const { stack, state, machine, projects, commit, config, settings } = await prerequisites(at, env, mode, homeProblem);
+  const { stack, state, machine, projects, commit, config, settings, room } = await prerequisites(
+    at,
+    env,
+    mode,
+    homeProblem,
+  );
   if (choice.config && config !== choice.config) throw new Refused("The selected stack changed.");
   const unchanged = async () => {
     const [current, resolved] = await Promise.all([readBuild(env), settings()]);
@@ -1358,6 +1406,9 @@ export async function up(
   }
   if (!continueStartup()) return;
   prepare(at, stack);
+  // Before the logins, which pin the board for this whole start.
+  const installed = newestBoard ? await installNewestBoard(at.home, env) : undefined;
+  if (installed) say(installed);
   const logins = await startLogins(at, env, say, !resume);
   const closesAt = Date.now() + SETUP_LOGIN_MS;
 
@@ -1382,6 +1433,7 @@ export async function up(
     );
   const boot = launch(at.home, projects, jobs, binding, restored, rehearse, writeReadiness, say, check, updates, {
     afterUpdate,
+    room,
     managed: !!choice.pair,
   });
   const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
@@ -1692,18 +1744,23 @@ export async function runProject(
 
 if (import.meta.main) {
   const [command, ...rest] = process.argv.slice(2);
-  const afterUpdate = command === "up" && rest.length === 1 && rest[0] === "--after-update";
+  const options =
+    command === "up" &&
+    new Set(rest).size === rest.length &&
+    rest.every((option) => option === "--after-update" || option === "--newest-board");
+  const afterUpdate = options && rest.includes("--after-update");
+  const newestBoard = options && rest.includes("--newest-board");
   const resume = command === "resume";
   const temporary = resume && rest.length === 1 && rest[0] === "--maintenance";
   try {
     if (command === "project") process.exitCode = await runProject(rest, places(), process.env);
     else if (command === "board") console.log(await boardCommand(places(), process.env, rest));
     else if (
-      (!afterUpdate && !temporary && rest.length > 0) ||
+      (!options && !temporary && rest.length > 0) ||
       !["up", "resume", "recovery", "secrets"].includes(command ?? "")
     )
       throw new Error(
-        "Usage: factory.ts up [--after-update]|resume|recovery|secrets|board [install [version]]|project",
+        "Usage: factory.ts up [--after-update] [--newest-board]|resume|recovery|secrets|board [install [version]]|project",
       );
     else if (command === "secrets") console.log(makeSecrets(places()));
     else if (command === "recovery") {
@@ -1723,6 +1780,7 @@ if (import.meta.main) {
         process.env,
         undefined,
         temporary ? "maintenance" : resume ? "resume" : afterUpdate ? "after-update" : "start",
+        newestBoard,
       );
   } catch (error) {
     if (command === "recovery") console.error("Recovery check: incomplete.");

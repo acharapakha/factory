@@ -29,7 +29,7 @@ import { gzipSync } from "node:zlib";
 import { parseHostSettings, parseRunnerConfig } from "../../../apps/runner/src/bindings/runner.ts";
 import { machineDefaults, parseProjectFile } from "../../../packages/features/projects/src/api/index.ts";
 import { loadPacks } from "../../../packages/platform/packs/src/index.ts";
-import { findBoard, installBoard } from "../board.ts";
+import { findBoard, installBoard, installNewestBoard } from "../board.ts";
 import {
   accountProblem,
   type Machine,
@@ -46,6 +46,7 @@ import {
 import { type Program, type Projects, type Supervision, supervise } from "../supervisor.ts";
 import { reopen, waitForUpdate } from "../update.ts";
 import { freePorts } from "./free-ports.ts";
+import { recoveryHome } from "./home.ts";
 import "../../../packages/testkit/src/leftovers.ts";
 
 const repository = realpathSync(join(import.meta.dirname, "../../.."));
@@ -1958,15 +1959,15 @@ test("a start that can't work says everything that is missing and starts nothing
   assert.equal(status, 1);
   assert.equal(stdout, "");
   assert.match(stderr, /Docker does not answer/);
-  assert.match(stderr, /there is no folder .*secrets\. Run: pnpm factory:secrets/);
+  assert.doesNotMatch(stderr, /there is no folder/);
   // What only the owner can do. Whether there is a code to set up is said in the file that is still missing.
   for (const own of [/runner\/account/, /project\.yaml/]) assert.match(stderr, own);
   assert.doesNotMatch(stderr, /stepup enroll/);
   assert.match(stderr, /Claude program is not installed/);
   assert.match(stderr, /No Claude plugin brings Linear/);
-  // It asked and changed nothing.
+  // It checked Docker without starting the stack.
   assert.deepEqual(new Set(readFileSync(join(user, "calls"), "utf8").trim().split("\n")), new Set(["info", "context"]));
-  assert.equal(existsSync(join(user, ".factory")), false);
+  assert.ok(statSync(join(user, ".factory/secrets")).isDirectory());
 });
 
 // Why: two starts at once would both find nothing running, and the second would replace the first one's key. The ports
@@ -2053,29 +2054,179 @@ function releases(t: TestContext, home: string) {
   const app = join(home, "app");
   mkdirSync(join(app, "page"), { recursive: true });
   writeFileSync(join(app, "page/index.html"), "board");
-  const archive = (version: string, changes = {}) => {
+  const archive = (version: string, changes = {}, program = `console.log("${version}")`) => {
     const manifest = { client: "web", version, start: 1, contract: "1.0.0", program: "main.js", ...changes };
     writeFileSync(join(app, "factory-client.json"), JSON.stringify(manifest));
-    writeFileSync(join(app, "main.js"), `console.log("${version}")`);
+    writeFileSync(join(app, "main.js"), program);
     return execFileSync("tar", ["--format=ustar", "-cf", "-", "-C", app, "main.js", "factory-client.json", "page"]);
   };
-  const publish = (version: string, tar: Buffer, correct = true) => {
+  /** Replaces GitHub's answers, and notes each address that was asked. */
+  const serve = (version: string, tar: Buffer, correct = true, release = `tags/v${version}`) => {
     const bytes = gzipSync(tar);
     const digest = `sha256:${createHash("sha256")
       .update(correct ? bytes : "other")
       .digest("hex")}`;
     const name = `factory-web-${version}.tgz`;
     const tag = `v${version}`;
+    const asked: string[] = [];
     t.mock.method(globalThis, "fetch", async (url: string) => {
-      if (url === `https://api.github.com/repos/acharapakha/factory-web/releases/tags/${tag}`)
+      asked.push(url);
+      if (url === `https://api.github.com/repos/acharapakha/factory-web/releases/${release}`)
         return Response.json({ tag_name: tag, assets: [{ name, digest }] });
       assert.equal(url, `https://github.com/acharapakha/factory-web/releases/download/${tag}/${name}`);
       return new Response(bytes);
     });
+    return asked;
+  };
+  const publish = (version: string, tar: Buffer, correct = true) => {
+    serve(version, tar, correct);
     return installBoard(home, version);
   };
-  return { web, app, archive, current, publish };
+  const newest = (version: string, tar: Buffer, correct = true) => serve(version, tar, correct, "latest");
+  return { web, app, archive, current, publish, newest };
 }
+
+test("a start with the newest board installs a newer release and uses it", async (t) => {
+  const folder = home(t);
+  const { web, archive, newest } = releases(t, folder);
+  // Also with no board at all.
+  newest("1.9.0", archive("1.9.0"));
+  assert.equal(await installNewestBoard(folder, {}), "Board 1.9.0 is installed.");
+  // Versions are compared as numbers, not as text.
+  newest("1.10.0", archive("1.10.0"));
+  assert.equal(await installNewestBoard(folder, {}), "Board 1.10.0 is installed.");
+  assert.deepEqual(findBoard(folder, {}), { program: join(web, "1.10.0/main.js") });
+});
+
+test("a start downloads no board that is the same or older than the installed one, or overridden", async (t) => {
+  const folder = home(t);
+  const { archive, current, publish, newest } = releases(t, folder);
+  await publish("1.10.0", archive("1.10.0"));
+  for (const version of ["1.10.0", "1.9.0"]) {
+    const asked = newest(version, archive(version));
+    assert.equal(await installNewestBoard(folder, {}), undefined);
+    assert.deepEqual(asked, ["https://api.github.com/repos/acharapakha/factory-web/releases/latest"]);
+    assert.equal(current(), "1.10.0");
+  }
+  const asked = newest("2.0.0", archive("2.0.0"));
+  assert.equal(await installNewestBoard(folder, BOARD), undefined);
+  assert.deepEqual(asked, []);
+});
+
+test("a start keeps the old board and says why in one line when the newest one can't be installed", async (t) => {
+  const folder = home(t);
+  const { web, archive, publish, newest } = releases(t, folder);
+  await publish("1.0.0", archive("1.0.0"));
+  const kept = async (why: RegExp) => {
+    const line = (await installNewestBoard(folder, {})) ?? "";
+    assert.match(line, /^The newest board was not installed: .+$/);
+    assert.match(line, why);
+    assert.deepEqual(findBoard(folder, {}), { program: join(web, "1.0.0/main.js") });
+    assert.deepEqual(readdirSync(web).sort(), ["1.0.0", "current"]);
+  };
+  newest("1.1.0", archive("1.1.0"), false);
+  await kept(/failed its checksum\.$/);
+  // The installed board works, so the line asks the owner to install nothing.
+  newest("1.1.0", archive("1.1.0", { contract: "2.0.0" }));
+  await kept(/: Board 1\.1\.0 needs contract 2\.0\.0 and this factory has contract [\d.]+\.$/);
+  t.mock.method(globalThis, "fetch", async () => {
+    throw new TypeError("fetch failed");
+  });
+  await kept(/fetch failed/);
+  // A GitHub that never answers is left at the time limit, which all requests share.
+  const limit = new AbortController();
+  const timeout = t.mock.method(AbortSignal, "timeout", () => limit.signal);
+  t.mock.method(globalThis, "fetch", (_: string, { signal }: { signal: AbortSignal }) => {
+    const answer = new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)));
+    limit.abort(new Error("Timed out."));
+    return answer;
+  });
+  await kept(/Timed out\.$/);
+  assert.deepEqual(
+    timeout.mock.calls.map((call) => call.arguments),
+    [[30_000]],
+  );
+});
+
+test("a newer board that is installed during the download of a start stays", async (t) => {
+  const folder = home(t);
+  const { archive, current, publish, newest } = releases(t, folder);
+  await publish("1.0.0", archive("1.0.0"));
+  newest("1.1.0", archive("1.1.0"));
+  const answer = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", async (url: string) => {
+    // As the owner's `board install 1.2.0` in another terminal, while the start downloads 1.1.0.
+    if (url.endsWith(".tgz")) await publish("1.2.0", archive("1.2.0"));
+    return answer(url);
+  });
+  assert.equal(await installNewestBoard(folder, {}), undefined);
+  assert.equal(current(), "1.2.0");
+});
+
+test("factory:up with the newest board option runs the newer board, or the old one after a failed download", async (t) => {
+  const { at, root, env, put, start } = recoveryHome(t);
+  // The start takes the installed board, not a build in a folder.
+  Reflect.deleteProperty(env, "FACTORY_BOARD_APP");
+  const { archive, current, publish } = releases(t, at.home);
+  /** A board that stays up and notes in the checkout which version runs. */
+  const board = (version: string) =>
+    archive(
+      version,
+      {},
+      `require("node:fs").writeFileSync("running-board", "${version}"); console.log("Board ready: loopback"); setInterval(() => {}, 1000);`,
+    );
+  await publish("1.0.0", board("1.0.0"));
+  const bytes = gzipSync(board("1.1.0"));
+  const release = {
+    tag_name: "v1.1.0",
+    assets: [{ name: "factory-web-1.1.0.tgz", digest: `sha256:${createHash("sha256").update(bytes).digest("hex")}` }],
+  };
+  put("board.tgz", "");
+  writeFileSync(join(root, "board.tgz"), bytes);
+  // Replaces GitHub's answers inside the launcher.
+  Object.assign(env, { NODE_OPTIONS: `--import=${join(root, "github.mjs")}` });
+  const up = async (downloadStatus: number) => {
+    put(
+      "github.mjs",
+      `import { readFileSync } from "node:fs";
+      const real = globalThis.fetch;
+      globalThis.fetch = async (url, options) => {
+        if (String(url) === "https://api.github.com/repos/acharapakha/factory-web/releases/latest")
+          return Response.json(${JSON.stringify(release)});
+        if (String(url).startsWith("https://github.com/"))
+          return new Response(readFileSync(${JSON.stringify(join(root, "board.tgz"))}), { status: ${downloadStatus} });
+        return real(url, options);
+      };`,
+    );
+    const { text } = await start("up", undefined, "--newest-board");
+    const said = text.split("\n").filter((line) => /newest board|Board [\d.]+ is installed/.test(line));
+    return { said, runs: readFileSync(join(root, "running-board"), "utf8") };
+  };
+  assert.deepEqual(await up(500), {
+    said: ["The newest board was not installed: The board download failed (HTTP 500)."],
+    runs: "1.0.0",
+  });
+  assert.deepEqual(await up(200), { said: ["Board 1.1.0 is installed."], runs: "1.1.0" });
+  assert.equal(current(), "1.1.0");
+});
+
+test("factory:up takes the newest board option, also after an update", (t) => {
+  const user = home(t);
+  const up = (...options: string[]) =>
+    spawnSync(process.execPath, ["deploy/local/factory.ts", "up", ...options], {
+      cwd: repository,
+      env: { HOME: user, PATH: user },
+      encoding: "utf8",
+    }).stderr;
+  for (const options of [
+    ["--newest-board"],
+    ["--after-update", "--newest-board"],
+    ["--newest-board", "--after-update"],
+  ])
+    assert.match(up(...options), /can't start yet/);
+  assert.match(up("--newest-board", "--newest-board"), /^Usage: /);
+  assert.match(up("--newest-board", "--other"), /^Usage: /);
+});
 
 // A failed update must leave the working version selected and no partial install to pick up later.
 test("a broken download or incompatible release keeps the previous board", async (t) => {

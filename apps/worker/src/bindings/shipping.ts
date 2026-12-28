@@ -70,7 +70,7 @@ const plannedText = (itemId: string) =>
 /** The connector merges only when every check is green. The repository's rules name those that must exist. */
 const REQUIRED_CHECKS: string[] = [];
 /** The same content will hit these limits again. Other scanner errors need a retry. */
-const CONTENT_LIMITS = new Set([
+export const CONTENT_LIMITS: ReadonlySet<string> = new Set([
   "too-many-findings",
   "input-too-large",
   "report-too-large",
@@ -86,7 +86,9 @@ interface ForRuns {
   writer(
     scope: { itemId: string; traversalId: string },
     read: Reads,
-  ): Promise<{ assignmentId: AssignmentId; headRevision: string; baseRevision: string } | null>;
+  ): Promise<
+    ({ assignmentId: AssignmentId } & Pick<ChangeSummary, "headRevision" | "baseRevision" | "diffDigest">) | null
+  >;
   /** The change that the assignment finished in an earlier pass. Undefined on its first pass. */
   earlier(
     scope: { readonly itemId: string; readonly assignmentId: string; readonly traversalId: string },
@@ -216,7 +218,7 @@ export function shipping({
         for (const run of runs) if (run.phase === "completed" && run.headRevision) providers.add(run.provider);
       }
     }
-    return { delegated, providers: delegated ? [...providers] : change.providers };
+    return { delegated, providers: [...providers] };
   }
 
   /** The push that an automatic return proves. An owner return can change the next starting commit, but proves none. */
@@ -283,7 +285,7 @@ export function shipping({
   /** The last push, with the writer's own commit and the copy that holds a joined head. */
   async function lastPush(itemId: string, read: Reads) {
     const proof = await lastPullRequest(itemId, read);
-    const joins = await joinsOf(read, itemId);
+    const joins = (await joinsOf(read, itemId)).sort((a, b) => b.number - a.number);
     const made = joins.find(({ headRevision }) => headRevision === proof?.headRevision);
     const after = joins.find(({ pushed }) => pushed);
     // Every push after a pushed join must itself contain that join or a later one.
@@ -472,7 +474,7 @@ export function shipping({
       const change = await finishedChange(itemId, traversalId, read);
       if (!change) return null;
       const { assignmentId, headRevision, baseRevision } = change;
-      return { assignmentId, headRevision, baseRevision };
+      return { assignmentId, headRevision, baseRevision, diffDigest: change.summary.diffDigest };
     },
     async earlier({ itemId, assignmentId, traversalId }, read) {
       const item = await read.item(itemId);
@@ -496,29 +498,37 @@ export function shipping({
       if (!finished) return null;
       const { snapshot } = await settingsNow(read);
       const last = await lastJoin(read, { itemId, traversalId });
-      const proof = pushed ? null : await lastPush(itemId, read);
+      const joins = await joinsOf(read, itemId);
+      // A fresh proof is for the current head. An unsent join carries the proof of its first parent instead.
+      const carried = pushed ? undefined : last?.pushed;
+      const proved = !!(pushed || carried);
+      const onHost = proved ? null : await lastPush(itemId, read);
       const current = last ?? finished;
+      // The publication itself proves the current head. No merge was sent for it, so there is nothing to close.
       const published =
-        !!proof?.published &&
-        proof.headRevision === current.headRevision &&
-        proof.baseRevision === current.baseRevision;
-      const afterPush = !!pushed || published;
-      const parent = afterPush ? current : finished;
-      if (afterPush && last && last.from !== finished.headRevision) return null;
-      const { headRevision, baseRevision } = parent;
+        !!onHost?.published &&
+        onHost.headRevision === current.headRevision &&
+        onHost.baseRevision === current.baseRevision;
+      const parent =
+        pushed || published ? last : carried && joins.find((join) => join.headRevision === carried.headRevision);
+      if ((last && last.from !== finished.headRevision) || (parent && parent.from !== finished.headRevision))
+        return null;
+      const { headRevision, baseRevision } = parent ?? finished;
+      const afterPush = proved || published;
       // The pushed change is the first parent of a join after a push. Any other goes on top of the last push, if there is one.
-      const onto = afterPush ? null : proof;
+      const onto = afterPush ? null : onHost;
       const change = {
         itemId,
         from: finished.headRevision,
         pushed: afterPush,
         branch: branchOf(itemId),
-        mirrorPath: afterPush && last ? join(copiesOf(dataRoot, projectId), last.mirror) : finished.mirrorPath,
+        mirrorPath: parent ? join(copiesOf(dataRoot, projectId), parent.mirror) : finished.mirrorPath,
         baseRevision,
         headRevision,
         latestBase: last?.baseRevision ?? baseRevision,
+        joined: !!last,
         labels: finished.summary.labels,
-        joins: (await joinsOf(read, itemId)).map((join) => join.headRevision),
+        joins: joins.map((join) => join.headRevision),
         ...(onto && {
           onto: {
             from: onto.from,
@@ -536,7 +546,7 @@ export function shipping({
         if (over || (old && !(await joinedMirrors(read, owner)).has(name))) leftOver.push(name);
       }
       return async (proof) => {
-        if (pushed && proof?.headRevision !== headRevision)
+        if (proved && proof?.headRevision !== headRevision)
           return { variant: "refused", reason: "base_moved_after_push" };
         return joinChange({ ...joining, projectId, dataRoot, repository }, change, leftOver);
       };

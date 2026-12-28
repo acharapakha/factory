@@ -19,6 +19,7 @@ import {
   validateDigest,
   validateId,
   validateItemId,
+  validateLabels,
   validateProjectId,
   validateStageRequest,
 } from "@acharapakha/factory-contracts";
@@ -347,6 +348,7 @@ before(async () => {
     for (const itemId of [
       "item-program",
       "item-publication",
+      "item-review-return",
       "item-not-started",
       "item-no-turn",
       "item-resumed",
@@ -365,6 +367,8 @@ before(async () => {
       "joined-again-merge",
       "joined-back",
       "joined-next",
+      "joined-twice-push",
+      "joined-twice-merge",
       "crossed",
       "sent-back",
       "rejected",
@@ -520,7 +524,7 @@ async function factory(t: TestContext, itemId: string, lateMerge?: string, looku
         settings: { snapshotId: settings.snapshotId, policy: "always_ask", mergePolicy: "ship_gate" },
         validation: { status: "missing" },
         declaredScope: { globs: ["src/**"], contractTests: [], evidenceRefs: [] },
-        mayReturn: itemId.startsWith("ci-") || itemId === "item-program",
+        mayReturn: itemId.startsWith("ci-") || itemId === "item-program" || itemId === "item-review-return",
         amendments: [],
         justifications: [],
         actor: control,
@@ -2194,10 +2198,10 @@ async function joinPushed(t: TestContext, itemId: string) {
   await f.approve(verdict);
   const send = (step: string) => f.dispatch(step, verdict, operationId);
   const accept = () => f.gate["gate.recordAccepted.v1"]({ scope, operationKey, approvalId, mergeStepId });
-  return { f, joined, operationId, send, accept };
+  return { f, finished, joined, operationId, approvalId, send, accept };
 }
 
-test("a pushed change joins once, waits for the new pull request base and merges under a new approval", async (t) => {
+test("a pushed change joins, waits for the new pull request base and merges under a new approval", async (t) => {
   const { f, joined, operationId, send, accept } = await joinPushed(t, "joined-push");
   assert.equal((await send("push")).receiptState, "observed");
   await f.probe("push", "observed", operationId);
@@ -2212,22 +2216,66 @@ test("a pushed change joins once, waits for the new pull request base and merges
   assert.deepEqual(f.sent, ["push", "pr", "push", "update", "merge"]);
 });
 
-// Why: the item has one join after a push. The correction of a change that used it still has to be joined.
-test("a later pass is joined although the join after a push is spent", async (t) => {
+// Why: the next move can come on either side of the push. Only the latter advances the branch lease and
+// needs another broker closure. Neither approval can send the replacement.
+for (const step of ["push", "merge"] as const)
+  test(`a second move at the ${step} joins from the last proved push`, async (t) => {
+    const { f, finished, joined, operationId, approvalId, send } = await joinPushed(t, `joined-twice-${step}`);
+    const { itemId } = f.request;
+    const joinBase = f.gate["gate.joinBase.v1"];
+    const request = { ...f.request, requestId: "again", number: 2 };
+    const first = await readTogether(f.service, (read) => lastJoin(read, request));
+    assert.ok(first?.pushed);
+    if (step === "merge") {
+      await send("push");
+      // A dispatch without a proof cannot be skipped by asking for the same join as before a send.
+      assert.deepEqual(await joinBase(request), { variant: "refused", reason: "base_moved_after_push" });
+      await f.probe("push", "observed", operationId);
+      f.pull.base = joined.base;
+      await send("pr");
+      await settle(f, "pr", operationId);
+    }
+    f.tip.base = foreign;
+    assert.equal((await send(step)).recoveryRef, "base_moved");
+    const summary = await readTogether(f.service, (read) => read.changeSummary(itemId, joined.head));
+    assert.ok(summary);
+    const headRevision = "7".repeat(40);
+    f.joins.outcome = () => ({
+      variant: "joined",
+      from: finished.head,
+      previousBase: joined.base,
+      mirror: "second.copy",
+      summary: { ...summary, headRevision, baseRevision: foreign },
+      discard: async () => assert.fail("the copy is in use"),
+    });
+    const input = step === "merge" ? { ...request, pushed: { operationId, approvalId } } : request;
+    const answer = { variant: "joined", headRevision, baseRevision: foreign };
+    assert.deepEqual(await joinBase(input), answer);
+    assert.deepEqual(await joinBase(input), answer);
+    const last = await readTogether(f.service, (read) => lastJoin(read, request));
+    assert.equal(last?.from, finished.head);
+    if (step === "push") assert.deepEqual(last?.pushed, first.pushed);
+    else assert.partialDeepStrictEqual(last?.pushed, { headRevision: joined.head, baseSha: joined.base, prNumber: 7 });
+    assert.equal(f.joins.closed, step === "merge" ? 2 : 1);
+    assert.equal(f.joins.made, 2);
+    assert.equal((await readApproval(f.service, approvalId))?.state.tag, "voided");
+    const operation = await readTogether(f.service, (read) => read.effect(operationId));
+    assert.equal(operation?.state, step === "push" ? "planned" : "abandoned");
+  });
+
+// Why: the correction of a pushed change starts from the writer's work and cannot claim another pass's operation.
+test("a later pass joins the correction and refuses a push from the previous pass", async (t) => {
   const { f } = await joinPushed(t, "joined-next");
   const joinBase = f.gate["gate.joinBase.v1"];
-  const request = { ...f.request, requestId: "later", number: 2 };
-  const refusal = { variant: "refused", reason: "base_moved_after_push" };
-  assert.deepEqual(await joinBase(request), refusal);
   await nextPass("joined-next");
-  const next = { ...request, traversalId: "next" };
-  assert.deepEqual(await joinBase({ ...next, pushed: { operationId: "op", approvalId: "yes" } }), refusal);
-  assert.equal(f.joins.closed, 1);
+  const next = { ...f.request, requestId: "later", number: 2, traversalId: "next" };
+  const pushed = { operationId: f.operationId, approvalId: f.approvalId };
+  assert.deepEqual(await joinBase({ ...next, pushed }), { variant: "refused", reason: "base_moved_after_push" });
   f.joins.outcome = () => ({ variant: "unmoved" });
   assert.deepEqual(await joinBase(next), { variant: "unmoved" });
 });
 
-// The one join is spent then, so the ticket ends. Nobody should have to free its place by hand.
+// Why: even if the item ends before another join, nobody should have to free its place by hand.
 for (const [step, sent] of [
   ["push", []],
   ["pr", ["push"]],
@@ -2775,12 +2823,13 @@ async function failedMerge(t: TestContext, itemId: string) {
 }
 
 /** Invoke the registered worker in its own process. A second delivery can finish during the first log read. */
-const RETURN_CI = `
+const RETURN_WORKER = `
   import assert from "node:assert/strict";
   import { fsArtifactStore } from "@acharapakha/factory-connectors/artifacts-fs";
   import { openRepositories, keepShipRecord } from "@acharapakha/factory-platform-db";
   import { controlActivities } from "./src/bindings/activities.ts";
-  const { port, request, service, root, failed, passed, extract, mode, head, base, from } = JSON.parse(process.env.GIVEN);
+  const given = JSON.parse(process.env.GIVEN);
+  const { port, request, service, root } = given;
   const { projectId, itemId } = request;
   const db = openRepositories({
     host: "127.0.0.1", port, database: "factory", max: 1, ready: { open: true },
@@ -2789,6 +2838,16 @@ const RETURN_CI = `
   const scope = await db.resolveScope(service, projectId);
   assert.ok(scope.ok);
   const context = scope.value;
+  const activitiesFor = (host, options = {}) => controlActivities({
+    context, brokerContext: context, projectId, service, files: fsArtifactStore({ root }), host, dataRoot: root,
+    packs: { workTypes: [], roles: [], shippedPacks: [] },
+    repository: { repoId: "repo", baseRef: "main", connectorInstanceId: "host", place: { repo: { owner: "org", name: "repo" } } },
+    ...options,
+  });
+`;
+
+const RETURN_CI = `${RETURN_WORKER}
+  const { failed, passed, extract, mode, head, base, from } = given;
   const join = () => keepShipRecord(context, "joined", itemId, async () => ({
     subjectId: itemId,
     body: {
@@ -2811,11 +2870,7 @@ const RETURN_CI = `
       return { kind: "available", publicVisibility: true, failed, passed, extract, stepNumber: 2 };
     },
   };
-  const activities = controlActivities({
-    context, brokerContext: context, projectId, service, files: fsArtifactStore({ root }), host, dataRoot: root,
-    packs: { workTypes: [], roles: [], shippedPacks: [] },
-    repository: { repoId: "repo", baseRef: "main", connectorInstanceId: "host", place: { repo: { owner: "org", name: "repo" } } },
-  });
+  const activities = activitiesFor(host);
   const { run } = activities.find(({ name }) => name === "gate.returnCi.v1");
   if (mode === "joined" || mode === "own-join") await join();
   const answer = await run(request);
@@ -2825,16 +2880,7 @@ const RETURN_CI = `
   await db.close();
 `;
 
-async function returnCheck(t: TestContext, mode: string) {
-  const itemId = `ci-${mode}`;
-  const { f, request, finding, history, approval } = await failedMerge(t, itemId);
-  const { assignmentId, passed } = finding;
-  const failed = { ...finding.failed, attempt: 2 };
-  const route = [
-    { stageId: "build", traversalId: "work" },
-    { stageId: "ship", traversalId: "pass" },
-  ];
-  await asOperator("update public.items_projection set route=$2 where item_id=$1", [itemId, JSON.stringify(route)]);
+async function completedWriter(itemId: string, assignmentId: string, written: string) {
   const record = {
     intakeId: itemId,
     bindingRef: "binding",
@@ -2869,7 +2915,6 @@ async function returnCheck(t: TestContext, mode: string) {
     projectId,
     itemId,
   ]);
-  const written = mode === "other-head" || mode === "own-join" ? "f".repeat(40) : head;
   if (written !== head) await summaryOn(itemId, { head: written, base });
   await asOperator("insert into public.runs values ($1,$2,$2,'work',$3,'agent',$4)", [
     projectId,
@@ -2883,6 +2928,143 @@ async function returnCheck(t: TestContext, mode: string) {
     itemId,
     { outcome: { turnOutcome: "result", resultRef: "journal" } },
   ]);
+}
+
+const RETURN_REVIEW = `${RETURN_WORKER}
+  let scans = 0;
+  const activities = activitiesFor({}, {
+    packs: {
+      workTypes: [{ definition: { typeId: "task" }, stageBindings: [{ stageId: "review", primaryRole: "reader" }] }],
+      roles: [{ roleId: "reader", writeAccess: "read_only" }], shippedPacks: [],
+    },
+    accountEmails: async () => ["reader@example.org"],
+    scanner: { scan: async () => { scans++; return { ok: true, value: [] }; } },
+  });
+  const { run } = activities.find(({ name }) => name === "gate.returnReview.v1");
+  const answer = await run(request);
+  assert.deepEqual(await run(request), answer);
+  console.log(JSON.stringify({ answer, scans }));
+  await db.close();
+`;
+
+test("the worker returns only current review objections, once per pass and twice per item", async (t) => {
+  const item = "review-return";
+  const itemId = `item-${item}`;
+  const f = await factory(t, itemId);
+  const assess = asking(f);
+  const assignmentId = "writer-review";
+  await completedWriter(itemId, assignmentId, head);
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "review-return-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const diffDigest = digestBytes(Buffer.from("diff"));
+  for (const [index, outcome] of ["approve", "stale", "first", "second", "third"].entries()) {
+    const name = `return-${index}`;
+    const traversalId = `ship-${index}`;
+    const reviews = outcome === "stale" ? "f".repeat(40) : head;
+    const { runId } = await startRun(
+      { projectId: f.service.projectId, context: f.service, asOwner: asOperator },
+      name,
+      { item, reviews, diffDigest },
+    );
+    const review = {
+      schemaVersion: 1,
+      headRevision: reviews,
+      diffDigest,
+      answer: outcome === "approve" ? "approve" : "ask_owner",
+      summary: `Review ${index}`,
+      reasons: outcome === "approve" ? [] : [{ code: "weaker_test", text: "Restore the assertion.", paths: [] }],
+      lookedAt: [],
+    };
+    await asOperator(
+      `update public.turns set reserved=false,checkpoint_id='checkpoint-'||run_id,command_digest=$2,checkpoint=$3
+       where run_id=$1`,
+      [runId, Buffer.alloc(32), { review }],
+    );
+    await asOperator("update public.run_fences set run_state=$2 where run_id=$1", [runId, { tag: "completed" }]);
+    await asOperator("update public.items_projection set route=$2 where item_id=$1", [
+      itemId,
+      JSON.stringify([
+        { stageId: "build", traversalId: "work" },
+        { stageId: "review", traversalId: `traversal-${name}` },
+        { stageId: "ship", traversalId },
+      ]),
+    ]);
+    const { id: approvalId, ask } = await assess(f.tip, undefined, traversalId);
+    const request = { ...f.request, traversalId, requestId: name, approvalId };
+    const output = execFileSync(process.execPath, ["--input-type=module", "--eval", RETURN_REVIEW], {
+      cwd: new URL("../../", import.meta.url),
+      env: {
+        PATH: process.env.PATH,
+        FACTORY_APP_PASSWORD: process.env.FACTORY_APP_PASSWORD,
+        GIVEN: JSON.stringify({ port: Number(process.env.POSTGRES_PORT), request, service: control, root }),
+      },
+      encoding: "utf8",
+    });
+    const { answer, scans }: { answer: unknown; scans: number } = JSON.parse(output);
+    const ref = digest(["review_return", itemId, traversalId]);
+    const stored = await readTogether(f.service, (read) => read.shipRecord("review_return", ref));
+    const nodes = await asOperator("select labels,provenance_id from public.content_nodes where id=$1", [ref]);
+    if (outcome === "approve" || outcome === "stale" || outcome === "third") {
+      assert.deepEqual(answer, { variant: outcome === "third" ? "exhausted" : "not_needed" });
+      assert.equal(stored, null);
+      assert.deepEqual(nodes, []);
+      if (outcome !== "third") assert.equal(scans, 0);
+      else {
+        await ask();
+        const { api, person } = deskCallers(f);
+        const says = async () => {
+          const card = await api.get(person, approvalId);
+          assert.ok(card.ok);
+          assert.match(card.value.consequences.approve, /The reviewer still objects\. .* all 2 returns are used/);
+        };
+        await says();
+        // The answer about the last return was lost, so this approval was asked for under the ID in its record.
+        await asOperator(
+          `update public.ship_records set body=jsonb_set(body,'{approvalId}',to_jsonb($2::text))
+           where kind='review_return' and subject_id=$1 and body->>'number'='2'`,
+          [itemId, approvalId],
+        );
+        await says();
+      }
+      continue;
+    }
+    const number = outcome === "first" ? 1 : 2;
+    assert.deepEqual(answer, { variant: "returned", ref, number });
+    assert.equal(scans, 1);
+    const text = JSON.stringify({ summary: review.summary, reasons: review.reasons, omittedReasons: 0 });
+    const hash = digestBytes(Buffer.from(text));
+    assert.deepEqual(stored?.body, {
+      ...request,
+      assignmentId,
+      headRevision: head,
+      diffDigest,
+      number,
+      artifactId: ref,
+      digest: hash,
+    });
+    const file = await fsArtifactStore({ root }).get(projectId, hash);
+    assert.ok(file.ok);
+    assert.equal(Buffer.from(file.value).toString(), text);
+    assert.equal(nodes.length, 1);
+    const node = nodes[0];
+    assert.ok(node && validateLabels(node.labels) && validateId(node.provenance_id));
+    assert.ok(node.labels.untrusted && node.labels.uSources.includes(node.provenance_id));
+  }
+  assert.equal((await readTogether(f.service, (read) => read.returns(itemId))).length, 2);
+});
+
+async function returnCheck(t: TestContext, mode: string) {
+  const itemId = `ci-${mode}`;
+  const { f, request, finding, history, approval } = await failedMerge(t, itemId);
+  const { assignmentId, passed } = finding;
+  const failed = { ...finding.failed, attempt: 2 };
+  const route = [
+    { stageId: "build", traversalId: "work" },
+    { stageId: "ship", traversalId: "pass" },
+  ];
+  await asOperator("update public.items_projection set route=$2 where item_id=$1", [itemId, JSON.stringify(route)]);
+  const written = mode === "other-head" || mode === "own-join" ? "f".repeat(40) : head;
+  await completedWriter(itemId, assignmentId, written);
   const root = realpathSync(mkdtempSync(join(tmpdir(), "check-log-")));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const extract = JSON.stringify({ job: "test", log: "private step output" });
