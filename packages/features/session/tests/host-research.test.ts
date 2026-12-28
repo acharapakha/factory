@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
+import { setTimeout as pause } from "node:timers/promises";
 import { validateItemId } from "@acharapakha/factory-contracts";
 import { err } from "@acharapakha/factory-contracts/kernel";
 import { execution, fixtureHost, hash, lookup, secondEmail, teardown } from "./host-fixture.ts";
@@ -113,15 +114,17 @@ test("only the current sealed source reaches the reproduction runner", async (t)
   });
   assert.deepEqual(seen, [[f.state.head, test.path, hash(test.source), test.source]]);
 
-  // What another run could not clean up is not in the way.
+  // A refusal would end the ticket, so the test waits for the place of another run. What that run could not clean up
+  // is not in the way.
   Object.assign(f.receipt, lookup.fence);
   await host.ready();
-  assert.equal((await reproduce(request)).outcome.variant, "refused");
+  const waiting = reproduce(request);
+  await pause(50);
   assert.equal(seen.length, 1);
   f.options.workspace.remove = async () => err({ kind: "io", code: "EBUSY" });
   await assert.rejects(host.calls["session.teardown.v1"]({ ...teardown, fence: lookup.fence }), {
     type: "cleanup_failed",
   });
-  await reproduce(request);
+  assert.deepEqual((await waiting).outcome, { variant: "refused", reason: "already_passes" });
   assert.equal(seen.length, 2);
 });

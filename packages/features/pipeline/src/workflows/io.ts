@@ -160,7 +160,8 @@ export function declaredCalls(workflowId: string, count: () => number) {
         "session.reproduce.v1",
         {
           taskQueue: hostQueue(i.hostId),
-          scheduleToCloseTimeout: "5m",
+          // The host waits up to ten minutes of it for a place beside the sessions.
+          scheduleToCloseTimeout: "15m",
           heartbeatTimeout: "30s",
           retry: { maximumAttempts: 1 },
         },

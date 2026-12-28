@@ -81,6 +81,35 @@ test("a recovered turn releases its original grant under the new fence", async (
   assert.deepEqual(release.fence, f.commits[0]?.fence);
 });
 
+// Why: control can store the new attempt although its answer is lost. A slot that nobody gives back stays taken for good.
+test("a run gives its slot back as the stored attempt whose answer it never got", async () => {
+  const f = fixture();
+  loseTurn(f);
+  const fence = f.fakes["session.fenceAttempt.v1"];
+  assert.ok(fence);
+  let stored: Awaited<ReturnType<typeof fence>> | undefined;
+  f.fakes["session.fenceAttempt.v1"] = async (i) => {
+    const next = await fence(i);
+    if (i.variant !== "new_attempt") return next;
+    const lost = stored !== undefined;
+    stored = next;
+    if (lost) throw ApplicationFailure.nonRetryable("the answer was lost");
+    return next;
+  };
+  let free = false;
+  f.fakes["scheduling.release.v1"] = async (i) => {
+    assert.ok(stored);
+    if (i.fence.generation < stored.generation)
+      return { variant: "stale_generation", currentGeneration: stored.generation };
+    assert.deepEqual(i.fence, stored);
+    free = true;
+    return { variant: "released" };
+  };
+  await assert.rejects(lab.run(f));
+  assert.equal(stored?.generation, 2);
+  assert.ok(free);
+});
+
 // Why: the quota reader has no authority to host the run.
 test("returns to the granted host after polling another host", async () => {
   const f = fixture();

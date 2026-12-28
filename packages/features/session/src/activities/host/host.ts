@@ -1,6 +1,7 @@
 import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as pause } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import {
   type AssemblyReceipt,
@@ -32,6 +33,8 @@ import { attemptUsage, recoverUsage } from "./used.ts";
 const TURN_MS = 2 * 60 * 60_000;
 /** Kept free at the end of a turn to seal what the writer has finished. */
 const SEAL_MS = 5 * 60_000;
+/** How long a reproduction waits for a place. A refusal ends its ticket, so it isn't given at once. */
+const PLACE_MS = 10 * 60_000;
 
 function queue() {
   let tail = Promise.resolve();
@@ -63,7 +66,9 @@ export async function createSessionHost(options: SessionHostOptions) {
   const observe = host.observer && observations(host.observer);
   const runs = new Map<string, Run>();
   const occupied = new Set<Run>();
-  const exclusive = queue();
+  const reproductions = queue();
+  /** A reproduction takes a place like a session. It has no run, and it ends by itself. */
+  let reproducing: PromiseWithResolvers<void> | undefined;
   /** All profiles are checked in the same folder. */
   const checkProgram = queue();
 
@@ -144,7 +149,7 @@ export async function createSessionHost(options: SessionHostOptions) {
         return active.ready;
       }
       await finishCleanup(run);
-      const full = () => !occupied.has(run) && occupied.size >= maxSessions;
+      const full = () => !occupied.has(run) && occupied.size + (reproducing ? 1 : 0) >= maxSessions;
       let left: unknown;
       // Wait for a session that is ending. A failed cleanup still takes a place, so try it again.
       // Only a run without a place waits, and only for one that has a place, so two can't wait for each other.
@@ -157,11 +162,10 @@ export async function createSessionHost(options: SessionHostOptions) {
           left = error;
         }
       }
+      while (full() && reproducing) await reproducing.promise;
       if (left && full()) throw left;
-      await exclusive(async () => {
-        requireHost(!full(), "host_busy");
-        occupied.add(run);
-      });
+      requireHost(!full(), "host_busy");
+      occupied.add(run);
       run.active = await prepare(host, profiles, receipt, (resources) => cleanup(run, resources));
       return run.active.ready;
     } catch (error) {
@@ -298,17 +302,30 @@ export async function createSessionHost(options: SessionHostOptions) {
       delete run.recorded;
     }
   }
+  /** Waits for a place beside the sessions. It holds nothing meanwhile, so no session can wait for it in turn. */
+  async function placeToReproduce(signal?: AbortSignal) {
+    const until = Date.now() + PLACE_MS;
+    // What a failed cleanup left belongs to its own run and doesn't stop the test.
+    while ([...occupied].filter((run) => !run.pending).length >= maxSessions) {
+      if (signal?.aborted || Date.now() >= until) return;
+      await pause(500);
+    }
+    reproducing = Promise.withResolvers();
+    return reproducing;
+  }
   const activities = [
     implementActivity("session.reproduce.v1", (request) =>
-      exclusive(async () => {
+      reproductions(async () => {
         const { projectId, hostId, itemId, traversalId, resultDigest, repository } = request;
         if (host.projectId !== projectId || host.hostId !== hostId) throw failure("access_denied");
         const context = asyncLocalStorage.getStore();
         const heartbeat = context && setInterval(() => context.heartbeat(), 5000);
         const unavailable = { resultDigest, outcome: { variant: "refused", reason: "unavailable" } } as const;
+        let place: PromiseWithResolvers<void> | undefined;
         try {
-          // What a failed cleanup left belongs to its own run and doesn't stop the test.
-          if (!host.reproduction || [...occupied].some((run) => !run.pending)) return unavailable;
+          if (!host.reproduction) return unavailable;
+          place = await placeToReproduce(context?.cancellationSignal);
+          if (!place) return unavailable;
           const file = await host.reproduction.read(resultDigest);
           const test = file && readStageResult(file, resultDigest);
           if (
@@ -330,6 +347,8 @@ export async function createSessionHost(options: SessionHostOptions) {
         } catch {
           return unavailable;
         } finally {
+          if (place) reproducing = undefined;
+          place?.resolve();
           clearInterval(heartbeat);
         }
       }),

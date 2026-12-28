@@ -198,8 +198,11 @@ export async function openSessionHost(
     const kept = await files.put(projectId, bytes, digestBytes(bytes));
     if (!kept.ok) throw new Error(`The file store refused a file: ${kept.error.kind}`);
   }
-  /** Reproduction runs alone after a session. Keep its previous protection there, outside session scans. */
-  let lastDigest: string | undefined;
+  /**
+   * A reproduction runs after the session that wrote its test, perhaps beside others. The newest digests stay protected
+   * there, outside session scans.
+   */
+  const digests = new Set<string>();
   // Project setup records the same account for profiles that use the same login.
   const profiles = Object.fromEntries(
     Object.entries(settings.profiles).map(
@@ -264,7 +267,11 @@ export async function openSessionHost(
     },
     original: answers.original,
     async binding(request) {
-      lastDigest = request.tokenHash.slice("sha256:".length);
+      const digest = request.tokenHash.slice("sha256:".length);
+      digests.delete(digest);
+      digests.add(digest);
+      const [oldest] = digests;
+      if (oldest && digests.size > 16) digests.delete(oldest);
       return answers.binding(request);
     },
     output: ({ runId }) => ({
@@ -314,7 +321,7 @@ export async function openSessionHost(
           projectId,
           hostId,
           repository,
-          protectedValues: [key, ...accounts.value, ...(lastDigest ? [lastDigest] : [])].map((s) => Buffer.from(s)),
+          protectedValues: [key, ...accounts.value, ...digests].map((s) => Buffer.from(s)),
         }),
     },
     progress: report,

@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readdirSync, renameSync, writeFileSync } from "n
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { setImmediate } from "node:timers/promises";
-import { validateAssemblyReceipt, validateTurnExecution } from "@acharapakha/factory-contracts";
+import { validateAssemblyReceipt, validateItemId, validateTurnExecution } from "@acharapakha/factory-contracts";
 import { err, ok } from "@acharapakha/factory-contracts/kernel";
 import { aFence } from "@acharapakha/factory-testkit";
 import { CancelledFailure } from "@temporalio/activity";
@@ -105,6 +105,47 @@ test("stopping one of two executing runs leaves the other free to seal and repla
   assert.deepEqual(await a.run(f.other), sealed);
   assert.deepEqual(f.released, [f.other.fence.runId]);
   assert.ok(await hostClean(f.root));
+});
+
+// Why: scheduling does not count a reproduction, so the host must neither refuse the run it granted nor exceed its places.
+test("a reproduction takes a place beside one session, and the next run waits for it", { timeout: 5000 }, async (t) => {
+  const f = pair(t);
+  const began = Promise.withResolvers<void>();
+  const over = Promise.withResolvers<void>();
+  f.options.reproduction = {
+    async read() {
+      began.resolve();
+      await over.promise;
+      return undefined;
+    },
+    open: () => assert.fail(),
+  };
+  const itemId = "item";
+  assert.ok(validateItemId(itemId));
+  const a = await f.open();
+  await a.endOther();
+  const reproduced = a.calls["session.reproduce.v1"]({
+    projectId: f.receipt.projectId,
+    itemId,
+    hostId: f.options.hostId,
+    resultDigest: hash("test"),
+    traversalId: "visit",
+    repository: "repo",
+  });
+  await began.promise;
+  let ready = false;
+  const third = { ...f.second, ...aFence({ runId: "third" }) };
+  const next = a.provision(third).then((result) => {
+    ready = true;
+    return result.variant;
+  });
+  for (let i = 0; i < 20; i++) await setImmediate();
+  assert.ok(!ready);
+  over.resolve();
+  assert.deepEqual((await reproduced).outcome, { variant: "refused", reason: "invalid_test" });
+  assert.equal(await next, "ready");
+  const { assignmentId, sessionId, runId } = third;
+  await a.calls["session.teardown.v1"]({ ...teardown, assignmentId, sessionId, runId, fence: aFence({ runId }) });
 });
 
 test("each running program's token digest is withheld after another program starts", { timeout: 5000 }, async (t) => {
