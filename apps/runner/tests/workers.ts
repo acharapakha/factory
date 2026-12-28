@@ -7,12 +7,20 @@ import { mock } from "node:test";
 import { setImmediate as flush } from "node:timers/promises";
 import type { Worker } from "node:worker_threads";
 import { type ActivityHandler, registerActivities } from "@acharapakha/factory-contracts";
+import * as host from "@acharapakha/factory-features/session/activities/host";
 import type { HostQuestions } from "@acharapakha/factory-features/session/api";
 import * as temporal from "@acharapakha/factory-platform/temporal";
 
 type CheckReport = Parameters<NonNullable<HostQuestions["checked"]>>[0];
 const read = (request: RequestInit): CheckReport => JSON.parse(String(request.body));
 const scenario = process.argv[2];
+if (scenario === "places") {
+  const createSessionHost: typeof host.createSessionHost = (options) => {
+    console.log(`Places ${options.projectId} ${options.maxSessions}`);
+    return host.createSessionHost(options);
+  };
+  mock.module("@acharapakha/factory-features/session/activities/host", { exports: { ...host, createSessionHost } });
+}
 const reports: number[] = [];
 const observers: Worker[] = [];
 process.on("worker", (worker) => observers.push(worker));

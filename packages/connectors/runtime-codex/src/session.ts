@@ -83,6 +83,11 @@ async function* readTurn(plan: SessionPlan, reading: Reading, program: Program):
         yield { type: "session.started", nativeSessionId: frame.id, cliVersion: program.version };
         continue;
       }
+      // Outside the open turn these lines mean nothing, and they break nothing.
+      if (frame.kind === "working") {
+        if (reading.state === "streaming") yield { type: "working" };
+        continue;
+      }
       reading.expectOpen();
       switch (frame.kind) {
         case "turn":

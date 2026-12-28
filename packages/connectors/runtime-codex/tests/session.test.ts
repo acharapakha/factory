@@ -35,6 +35,11 @@ after(() => {
 });
 
 // Why: the port's own rules for every connector, over real processes and pipes.
+// Why: the program shows nothing while its model thinks. Without its own limit the host would stop good work.
+test("the runtime allows 30 minutes, far more than the 544 seconds of the longest real stretch", () => {
+  assert.equal(fake.runtime.quietMs, 30 * 60_000);
+});
+
 workerRuntimeConformance("codex", async () => {
   const installed = shared ?? assert.fail("the check did not pass");
   installed.set({ scenario: "completed", text: DECEPTIVE_TEXT });
@@ -83,12 +88,14 @@ const lastLaunch = () => fake.launches().at(-1) ?? assert.fail("nothing was laun
 
 describe("recordings of the real program", () => {
   test("a turn calls a tool through its script and completes", async () => {
-    const events = await play({ scenario: "called" });
+    // The recording has no reasoning item. Insert one before the script begins.
+    const events = await play({ scenario: "reasoning" });
     assert.deepEqual(events.slice(0, 1), [
       { type: "session.started", nativeSessionId: "01a2b44f-0000-7000-8000-00000000000a", cliVersion: "0.179.0" },
     ]);
     // The script itself is no tool call: only what it calls counts. Cached input is part of the input.
     assert.deepEqual(events.slice(1), [
+      { type: "working" },
       { type: "tool.requested", tool: "mcp__factory__record_evidence", callId: "item_1" },
       { type: "tool.completed", tool: "mcp__factory__record_evidence", callId: "item_1", status: "ok" },
       { type: "assistant.text", text: "heron" },
