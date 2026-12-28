@@ -30,6 +30,8 @@ function inFolder(folder: string, what: "select" | "readers", paths: readonly st
     }),
   );
 }
+/** Every proof on a real database. */
+const isolation = everything.filter((job) => job.startsWith("isolation "));
 const representative = "live-path first-ticket during the join";
 const projects = [
   "packages/features/projects/src/api/index.ts",
@@ -40,17 +42,12 @@ const projects = [
 ];
 
 // Why: all programs import the features. That alone used to start almost every job.
-test("a projects change runs its own proofs and one representative on pull requests and merge groups", () => {
+test("a projects change runs the database proofs, its own live run and one representative on pull requests and merge groups", () => {
   for (const event of ["pull_request", "merge_group"])
-    assert.deepEqual(names(select(event, projects)), [
-      "isolation setup",
-      "isolation projects",
-      representative,
-      "live-path projects beside",
-    ]);
+    assert.deepEqual(names(select(event, projects)), [...isolation, representative, "live-path projects beside"]);
   assert.deepEqual(chosen("apps/api/tests/projects.postgres.ts"), ["isolation setup", "isolation projects"]);
   for (const path of ["apps/cli/src/guide.ts", "apps/cli/src/gone.ts", "packages/features/gone/src/index.ts"])
-    assert.deepEqual(chosen(path), [representative], path);
+    assert.deepEqual(chosen(path), [...isolation, representative], path);
 });
 
 // Why: an import graph misses tests that inspect another package on disk.
@@ -153,12 +150,12 @@ test("the long jobs follow their subjects and proof files", () => {
     assert.notDeepEqual(found, everything, path);
     for (const job of jobs) assert.ok(found.includes(job), `${path} must run ${job}`);
   }
-  assert.deepEqual(chosen("packages/domain/policy/src/index.ts"), ["isolation approvals", representative]);
-  assert.deepEqual(chosen("packages/contracts/src/words/en.json"), ["isolation items", representative]);
-  assert.deepEqual(chosen("packages/platform-db/src/index.ts"), [
-    ...everything.filter((job) => job.startsWith("isolation ")),
-    representative,
-  ]);
+  for (const path of [
+    "packages/features/intake/src/activities/index.ts",
+    "packages/contracts/src/words/en.json",
+    "packages/platform-db/src/index.ts",
+  ])
+    assert.deepEqual(chosen(path), [...isolation, representative], path);
   assert.deepEqual(chosen(".github/dependabot.yml", "deploy/local/README.md"), ["launcher-tests"]);
 });
 
@@ -213,7 +210,30 @@ test("a new file that nothing names runs every job unless a job already covers i
   for (const path of [data, helper, other, code]) assert.deepEqual(seen(path), everything, path);
   assert.deepEqual(seen(image), ["images", "container-runtime"]);
   assert.deepEqual(seen(own), []);
-  assert.deepEqual(seen(terminal), [representative]);
+  assert.deepEqual(seen(terminal), [...isolation, representative]);
+});
+
+// Why: a change to an approval, a secret, a login or a merge must not wait for main to find what it broke, and a list of
+// the packages that guard them was never complete.
+test("every source file of a package starts all proofs on a real database", () => {
+  const sources = globSync(["apps/*/src/**/*.ts", "packages/**/src/**/*.ts", "packages/**/machines/*.json"], {
+    exclude: ["**/node_modules/**", "**/tests/**", "**/*.test.ts"],
+  });
+  assert.ok(sources.length > 500);
+  for (const path of sources) {
+    const found = chosen(path).filter((job) => job.startsWith("isolation "));
+    assert.deepEqual(found, isolation, path);
+  }
+});
+
+// Why: the exception for two files must not hide a new test beside them, which the launcher's tests start by its name.
+test("a new test of the launcher starts the launcher's tests", (t) => {
+  const folder = copy(t);
+  const path = "deploy/local/test/jaeger-config.test.ts";
+  writeFileSync(join(folder, path), "");
+  const [found]: Jobs[] = inFolder(folder, "select", [path]);
+  assert.ok(names(found ?? {}).some((job) => job.startsWith("launcher-tests")));
+  assert.deepEqual(chosen("deploy/local/test/jaeger-expiry.yaml"), ["trace-storage"]);
 });
 
 // Why: a missing diff must fail a queued run. Full runs and proven pushes have no diff.
