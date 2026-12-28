@@ -65,6 +65,7 @@ export function recoveryHome(t: TestContext) {
     "maintenance.ts",
     "update.ts",
     "incident.ts",
+    "images.ts",
     "launch.ts",
     "projects.ts",
     "additions.ts",

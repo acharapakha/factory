@@ -10,7 +10,6 @@ You need Node 26, pnpm, Docker with Compose (on a Mac: OrbStack), and two progra
 
 ```sh
 pnpm install
-images/build.sh sandbox-base
 pnpm factory:up
 ```
 
@@ -75,6 +74,8 @@ The same queue carries changes of a project's Linear teams, model, effort and ki
 - A stopped project is refused, and so are model, effort and kind of work where the roles use several models or another program than Claude. Network hosts, passthrough, the repository and everything else in the file stay yours to edit, for the next start.
 
 ## 3. Start
+
+The first start after setup builds the sandbox image and takes a few minutes longer.
 
 ```sh
 pnpm factory:up
@@ -161,7 +162,7 @@ Each line under `The factory can't start yet:` is one thing to do. Then run `pnp
 | `Docker does not answer`                                                                  | Start Docker.                                                                        |
 | `Docker has no Compose plugin`                                                            | Install Docker Compose.                                                              |
 | `Docker must run on this machine …`                                                       | Choose a local engine with `docker context use`.                                     |
-| `There is no image sandbox-base:local`                                                    | `images/build.sh sandbox-base`                                                       |
+| `There is no image sandbox-base:local`                                                    | Run `pnpm factory:up` to build it automatically.                                     |
 | `Docker gives images built here no digest`                                                | Turn on the containerd image store in Docker's settings, then build the image again. |
 | `The Claude program is not installed`                                                     | Install Claude Code, run `claude` and enter `/login`.                                |
 | `Skipped profile …` or `Codex could not confirm its settings`                             | Check the named program, model and effort. For the Codex path see step 2.            |
