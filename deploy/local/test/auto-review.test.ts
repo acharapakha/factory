@@ -236,9 +236,12 @@ test("an account change goes through setup before replacing the protected line",
 test("a failed check withdraws the reviewer and empty profiles keep it off", async (t) => {
   const f = await fixture(t);
   f.install();
+  f.putJson("answers", { ...f.read("answers"), leaks: ["accountToken"] });
+  assert.match(await f.start(), /No automatic reviewer was added.*found the run token/);
+  f.install();
   await f.start();
   f.putJson("answers", { ...f.read("answers"), leaks: ["lazyModel"] });
-  assert.match(await f.start(), /removed.*did not pass/);
+  assert.match(await f.start(), /removed.*did not give its tool list/);
   assert.equal(f.parsed().profiles, undefined);
   writeFileSync(f.file, `${f.original}\nprofiles: {}\n`);
   f.install();

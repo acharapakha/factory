@@ -72,10 +72,21 @@ export async function findCodexReviewer(
       trigger: "probe_started",
     });
     if (result.outcome === "isolated" && !checkSignal.aborted) return answer;
-  } catch {
+    const { evidence } = result;
+    if (evidence?.failure) return { state: "check_failed", reason: evidence.failure };
+    if (
+      evidence &&
+      (Object.values(evidence.routeResults).includes("exposed") ||
+        evidence.reportedTools.some((name) => !tools.includes(name)))
+    )
+      return { state: "check_failed", reason: "own_tools_on" };
+    if (result.outcome === "timeout" || checkSignal.aborted) return { state: "check_failed", reason: "timeout" };
+  } catch (error) {
     // Program output can include the account address.
+    if (error instanceof RuntimeFault && error.reason === "host_tool_answered")
+      return { state: "check_failed", reason: "own_tools_on" };
   }
-  return { state: "check_failed" };
+  return { state: "check_failed", reason: "unknown" };
 }
 
 const faults = faultsOf(RuntimeFault);

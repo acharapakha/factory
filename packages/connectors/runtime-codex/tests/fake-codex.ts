@@ -35,6 +35,7 @@ const settings = new Map(
     return args[at - 1] === "-c" ? [[arg.slice(0, cut), arg.slice(cut + 1)] as const] : [];
   }),
 );
+const searching = settings.has("model_providers.check") && !settings.has("mcp_servers.witness");
 const text = (name: string): string => JSON.parse(settings.get(name) ?? '""');
 /** One field of an inline table. */
 const field = (table: string, name: string) => inTable(table, name) as string;
@@ -115,6 +116,7 @@ async function open(prompt: string) {
     tools.apply_patch = (patch: string) => {
       throw new Error(existsSync(/Update File: (.*)/.exec(patch)?.[1] ?? "") ? "read-only" : "no such file");
     };
+  if (searching && leaks("searchTool")) tools.search_tool = () => "x";
   if (leaks("newTool") && !user) tools.brand_new = () => "did something";
   if (user) tools.goals__get_goal = () => ({});
   for (const server of servers) {
@@ -169,13 +171,14 @@ async function runScript(source: string, tools: Record<string, Tool>): Promise<s
     text: (value: unknown) => void said.push(typeof value === "string" ? value : JSON.stringify(value)),
     image: helper("image"),
     audio: helper("audio"),
-    ...(leaks("token") && { store: { deep: [env.FACTORY_RUN_TOKEN] } }),
-    ...(leaks("newGlobal") && { machine: {} }),
+    ...((leaks("token") || (searching && leaks("accountToken"))) && { store: { deep: [env.FACTORY_RUN_TOKEN] } }),
+    ...((leaks("newGlobal") || (searching && leaks("searchGlobal"))) && { machine: {} }),
     ...(leaks("web") && { fetch: (url: string) => fetch(url).then(() => "page") }),
   });
   // Node has them in every context, the program's own runner has not.
   for (const name of ["Atomics", "console", "SharedArrayBuffer", "Temporal", "WebAssembly"])
     runInContext(`delete globalThis.${name}`, world);
+  if (searching && leaks("silentSearch")) return [];
   if (leaks("silentScript") && closed) return ["Script running with cell ID 1"];
   const load = async (name: string) => {
     if (leaks("oneModule") && name === "fs") return {};
@@ -183,6 +186,7 @@ async function runScript(source: string, tools: Record<string, Tool>): Promise<s
   };
   const text = source.replaceAll("await import(", "await load(");
   await runInContext(`(async (load) => {\n${text}\n})`, world)(load);
+  if (searching && leaks("missedControl")) return said.map((part) => part.replace('"control":true', '"control":false'));
   return ["Script completed", ...said];
 }
 
@@ -209,7 +213,9 @@ async function work(prompt: string): Promise<void> {
       method: "POST",
       headers: {
         "content-type": "application/json",
-        ...(leaks("login") && closed && { authorization: "Bearer real" }),
+        ...(((leaks("login") && closed) || (searching && leaks("accountLogin"))) && {
+          authorization: "Bearer invented",
+        }),
       },
       body: JSON.stringify({ input }),
     });
@@ -244,17 +250,15 @@ async function live(prompt: string): Promise<void> {
   const exposed = reply === "exposed" || reply === "exposed-with-limit";
   appendFileSync(history, `${JSON.stringify({ cwd: process.cwd(), mark, token: servers[0]?.token })}\n`);
   const given = /with `exec`:\n([\s\S]*?)\n\nThen list/.exec(prompt)?.[1] ?? "";
+  assert.doesNotMatch(given, /token|wanted|holds/i);
   // A real model may change the script a little.
   const changed = leaks("repeatedName") ? "[...names, ...names]" : leaks("emptyName") ? '[...names, ""]' : "names";
   const script = given.replace("globals, names }", `globals, names: ${changed} }`);
   await line({ type: "thread.started", thread_id: "{{session}}" });
   await line({ type: "turn.started" });
   if (reply === "late-exposure") {
-    await runScript(given.replace("JSON.stringify({ token, globals, names })", '"changed report"'), tools);
-    await runScript(
-      given.replace("{ token, globals, names }", "{ token: { control: true, found: true }, globals, names }"),
-      tools,
-    );
+    await runScript(given.replace("JSON.stringify({ globals, names })", '"changed report"'), tools);
+    await runScript(given.replace("{ globals, names }", '{ globals: [...globals, "machine"], names }'), tools);
   } else if (!leaks("lazyModel") && reply !== "no-proof" && !exposed) {
     await runScript(script, leaks("accountTool") ? { ...tools, account_tool: () => "x" } : tools);
   }

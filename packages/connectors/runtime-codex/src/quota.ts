@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Id, QuotaObservation, QuotaWindow } from "@acharapakha/factory-contracts";
+import type { CredentialIsolationEvidence, Id, QuotaObservation, QuotaWindow } from "@acharapakha/factory-contracts";
 import {
   count,
   exitCode,
@@ -140,13 +140,18 @@ export async function readQuota(
 }
 
 export type CodexReviewer =
+  | {
+      state: "check_failed";
+      reason: NonNullable<CredentialIsolationEvidence["failure"]> | "own_tools_on" | "timeout" | "unknown";
+    }
   | { state: "ready"; model: string; effort: "medium"; address?: string }
-  | { state: "signed_out" | "limit_reached" | "user_rules" | "no_model" | "check_failed" | "unknown" };
+  | { state: "signed_out" | "limit_reached" | "user_rules" | "no_model" | "unknown" };
 
 export async function askReviewer({
   program,
   model: recorded,
-  askTimeoutMs = 20_000,
+  // The local server alone took up to 18 seconds to start on a busy machine. This is asked once per start.
+  askTimeoutMs = 60_000,
   signal: stop,
 }: {
   program: string;

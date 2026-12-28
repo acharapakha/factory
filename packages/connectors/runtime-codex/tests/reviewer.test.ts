@@ -71,7 +71,7 @@ test("the recorded model must still be offered and pass the live check", async (
   fake.set({ models: { models: [model, { ...model, slug: "recorded", priority: 8 }] } });
   assert.deepEqual(await findCodexReviewer(options), { state: "ready", model: "recorded", effort: "medium", address });
   fake.set({ liveReplies: ["proven", "no-proof", "no-proof"] });
-  assert.deepEqual(await findCodexReviewer(options), { state: "check_failed" });
+  assert.deepEqual(await findCodexReviewer(options), { state: "check_failed", reason: "tool_list_missing" });
 
   fake.set({ leaks: ["hangs"] });
   const stop = new AbortController();
@@ -80,6 +80,6 @@ test("the recorded model must still be offered and pass the live check", async (
   const checking = findCodexReviewer({ ...options, signal: stop.signal });
   await until(() => launches().some(({ checking }) => checking), "the reviewer check");
   stop.abort();
-  assert.deepEqual(await checking, { state: "check_failed" });
+  assert.deepEqual(await checking, { state: "check_failed", reason: "timeout" });
   assert.ok(launches().every(({ pid }) => !alive(pid)));
 });
