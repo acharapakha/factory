@@ -120,6 +120,7 @@ test("no package entry opens a transaction", () => {
     "recordDelegationDecision",
     "recordDelegationEnd",
     "recordHumanStep",
+    "recordIndexedDelegation",
     "recordItemManifest",
     "recordItemText",
     "recordItemTransition",

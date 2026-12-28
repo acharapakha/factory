@@ -12,17 +12,23 @@ import {
 import { DatabaseError, Pool } from "pg";
 import {
   abandonTurn,
+  admitCapacitySlot,
   openRepositories,
   pollRelay,
   type RelayTargets,
   readItem,
   readStageOutputs,
+  readTogether,
   reconcileTrackerUpdates,
   recordActivity,
   recordCitation,
+  recordDelegationDecision,
+  recordDelegationEnd,
+  recordIndexedDelegation,
   recordItemTransition,
   recordSettingsLayer,
   recordSnapshot,
+  recordStageFinal,
   recoverStageTurns,
   relayOnce,
   stageDelegation,
@@ -1401,4 +1407,374 @@ test("another refusal or another command ends no item", async (t) => {
   ended.state.status = "failed";
   await ended.relay(gone, "target_not_found");
   assert.deepEqual([ended.saved.item, ended.saved.receipt], [undefined, "declined"]);
+});
+
+const indexed = {
+  mode: "indexed",
+  width: 2,
+  decision: { reason: "accepted", provider: "local", reviewer: null, timeLimitMs: 1200 },
+} as const;
+
+async function delegationRows(t: TestContext) {
+  const identity = { logicalTurn: aLogicalTurn({ projectId }), publicationSlot: 1 };
+  const writer = aFence();
+  const head = { headRevision: "base" };
+  const plan = {
+    parts: [
+      { objective: "First", paths: ["one"] },
+      { objective: "Second", paths: ["two"] },
+      { objective: "Third", paths: ["three"], dependsOn: [1] },
+      { objective: "Fourth", paths: ["four"], dependsOn: [2] },
+    ],
+  };
+  const origin = { identity, runId: writer.runId, inputDigest: digest(plan) };
+  const rows = new Map<number, unknown>();
+  const published = {
+    request: {
+      requestIdentity: identity,
+      inputDigest: origin.inputDigest,
+      proposalRef: "proposal",
+      originatingFence: writer,
+      adoptedFences: [],
+      state: "posted",
+      dispositionRef: "checkpoint",
+    },
+    plan,
+    head,
+    labels: placement.labels,
+    phase: "completed",
+    replaced: false,
+    run_id: writer.runId,
+    item_id: "item-1",
+    traversal_id: "visit",
+  };
+  const helper = {
+    item_id: published.item_id,
+    run_id: "helper-0",
+    assignment_id: `helper-${writer.runId}-0`,
+    head_revision: "change",
+    phase: "completed",
+    provider: "local",
+    delegates: false,
+    startHead: "base",
+  };
+  const pass = { current: true, final: false, locks: 0 };
+  const ctx = await session(t, (sql, params) => {
+    if (sql.includes("published_delegation")) {
+      if (params[0] === writer.runId || helper.delegates) return [published];
+      if (params[0] === "earlier")
+        return [
+          {
+            ...published,
+            run_id: "earlier",
+            request: { ...published.request, requestIdentity: { ...identity, publicationSlot: 2 } },
+          },
+        ];
+      return [];
+    }
+    if (sql.includes("join public.delegation_steps")) return [{ run_id: "earlier" }, { run_id: writer.runId }];
+    if (sql.includes("public.run_began_at")) return [helper];
+    if (sql.includes("as start_head")) return [{ report: digest("report"), start_head: helper.startHead }];
+    if (sql.includes("as result from public.turns")) return [{ result: "journal" }];
+    if (sql.includes("lock_labels")) {
+      pass.locks++;
+      return [{ cursor_id: "0" }];
+    }
+    if (sql.includes("from public.items_projection")) return pass.current ? [{}] : [];
+    if (sql.includes("from public.stage_finals"))
+      return pass.final ? [{ run_id: "closing", head_revision: "change", journal_id: "journal" }] : [];
+    if (sql.includes("from public.delegation_steps")) {
+      if (params[3] === 2) return [{ position: 0, body: { ...indexed, decision: { reason: "disabled" } } }];
+      return [...rows].sort(([a], [b]) => a - b).map(([position, body]) => ({ position, body }));
+    }
+    if (sql.includes("insert into public.delegation_steps")) {
+      const position = Number(params[4]);
+      assert.ok(!rows.has(position));
+      rows.set(position, JSON.parse(String(params[5])));
+      return [{}];
+    }
+    return [];
+  });
+  const read = () => readTogether(ctx, (r) => r.delegation(origin.runId));
+  const write = (event: Parameters<typeof recordIndexedDelegation>[2]) => recordIndexedDelegation(ctx, origin, event);
+  const pin = (index: number) => ({ index, runId: aFence({ runId: `helper-${index}` }).runId, head });
+  return { ctx, origin, published, pass, helper, rows, read, write, pin };
+}
+
+// Losing the reply after a high index failed must leave earlier work pinned and the skip chain repairable.
+test("indexed delegation keeps gaps, pins, and the order of real ends across retries", async (t) => {
+  const { read, write, pin } = await delegationRows(t);
+  await write(indexed);
+  await write(pin(0));
+  await write(pin(1));
+  const failed = { outcome: "failed" } as const;
+  const finish = { index: 1, runId: pin(1).runId, end: failed };
+  await write(finish);
+  const saved = await read();
+  assert.deepEqual(saved?.ends, []);
+  assert.deepEqual(saved?.indexed?.ends, [null, failed, null, null]);
+  assert.deepEqual(saved?.indexed?.pins[0], { runId: pin(0).runId, head: pin(0).head });
+  assert.equal(saved?.indexed?.complete, false);
+  await write(finish);
+  const skipped = { outcome: "skipped" } as const;
+  await write({ index: 2, end: skipped });
+  await write(finish);
+  await write({ index: 2, end: skipped });
+  await write({ index: 3, end: skipped });
+  assert.equal((await read())?.indexed?.complete, false);
+  await write({ index: 0, runId: pin(0).runId, end: failed });
+  const full = await read();
+  assert.deepEqual(full?.indexed?.order, [1, 0]);
+  assert.deepEqual(full?.ends, [failed, failed, skipped, skipped]);
+  assert.equal(full?.indexed?.complete, true);
+});
+
+// Concurrent starts must not spend the same place or replace a run or its checkout.
+test("indexed delegation fences stale writes, wrong runs, decisions and starts", async (t) => {
+  const { ctx, origin, published, write, pin } = await delegationRows(t);
+  const failed = { outcome: "failed" } as const;
+  await assert.rejects(write({ ...indexed, width: 0 }), /invalid_request/);
+  const one = { ...indexed, width: 1 };
+  await write(one);
+  await write(one);
+  await assert.rejects(write(indexed), /IDEMPOTENCY_CONFLICT/);
+  await assert.rejects(recordDelegationDecision(ctx, origin, one.decision), /IDEMPOTENCY_CONFLICT/);
+  await assert.rejects(recordDelegationEnd(ctx, origin, 0, failed), /IDEMPOTENCY_CONFLICT/);
+  await assert.rejects(write(pin(2)), /invalid_request/);
+  await assert.rejects(write(pin(4)), /invalid_request/);
+  await assert.rejects(write({ index: 2, end: { outcome: "skipped" } }), /invalid_request/);
+  await write(pin(0));
+  await write(pin(0));
+  await assert.rejects(write({ ...pin(0), head: { headRevision: "other" } }), /IDEMPOTENCY_CONFLICT/);
+  await assert.rejects(write(pin(1)), /invalid_request/);
+  await assert.rejects(write({ index: 0, runId: pin(1).runId, end: failed }), /IDEMPOTENCY_CONFLICT/);
+  const finish = { index: 0, runId: pin(0).runId, end: failed };
+  await write(finish);
+  await assert.rejects(write({ ...finish, end: { outcome: "time_up" } }), /IDEMPOTENCY_CONFLICT/);
+  published.replaced = true;
+  await write(finish);
+  await assert.rejects(write(pin(1)), /stale_revision/);
+});
+
+// Older histories address ends by prefix. A corrupt gap cannot silently renumber a helper.
+test("ordered delegation preserves its shape and rejects misplaced end rows", async (t) => {
+  const { rows, read, write } = await delegationRows(t);
+  rows.set(0, indexed.decision);
+  rows.set(1, { outcome: "failed" });
+  const saved = await read();
+  assert.ok(saved && !("indexed" in saved));
+  assert.deepEqual(saved.ends, [{ outcome: "failed" }]);
+  rows.set(3, { outcome: "skipped" });
+  await assert.rejects(read(), /Invalid delegation progress/);
+  rows.delete(3);
+  await assert.rejects(write(indexed), /IDEMPOTENCY_CONFLICT/);
+});
+
+// Sealing a contribution must never move the original base for an unrelated part.
+test("indexed delegation checks sealed evidence and keeps independent starts on the writer", async (t) => {
+  const { write, pin, helper, read } = await delegationRows(t);
+  await write(indexed);
+  await write(pin(0));
+  const head = { headRevision: "change", journalId: "journal" };
+  const end = { outcome: "done", reportRef: digest("report"), head } as const;
+  const finish = { index: 0, runId: pin(0).runId, end };
+  const original = { ...helper };
+  for (const change of [
+    { provider: "other" },
+    { assignment_id: "other" },
+    { phase: "running" },
+    { delegates: true },
+    { head_revision: "other" },
+    { startHead: "other" },
+  ]) {
+    Object.assign(helper, change);
+    await assert.rejects(write(finish), /Unverified helper result/, JSON.stringify(change));
+    Object.assign(helper, original);
+  }
+  await assert.rejects(write({ ...finish, end: { ...end, reportRef: digest("other") } }), /invalid_request/);
+  await assert.rejects(write({ ...finish, end: { ...end, head: { ...head, journalId: "other" } } }), /invalid_request/);
+  await write(finish);
+  assert.deepEqual((await read())?.indexed?.ends[0], end);
+  await assert.rejects(write({ ...pin(1), head }), /invalid_request/);
+  await write(pin(1));
+  assert.deepEqual((await read())?.indexed?.pins[1]?.head, pin(0).head);
+});
+
+// Each reason alone must fence a fresh admission. A retry of an existing decision remains safe.
+test("indexed admission locks labels and requires a completed writer on the current open pass", async (t) => {
+  const { write, published, pass } = await delegationRows(t);
+  for (const [target, change] of [
+    [published, { phase: "running" }],
+    [published, { replaced: true }],
+    [pass, { current: false }],
+    [pass, { final: true }],
+  ] as const) {
+    const saved = { ...target };
+    Object.assign(target, change);
+    await assert.rejects(write(indexed), /stale_revision/, JSON.stringify(change));
+    Object.assign(target, saved);
+  }
+  pass.locks = 0;
+  await write(indexed);
+  assert.equal(pass.locks, 1);
+  pass.current = false;
+  await write(indexed);
+});
+
+// The earlier writer declined. Only the second round can prevent reaching the change check.
+test("the final checks every indexed writer except one whose runtime was replaced", async (t) => {
+  const { ctx, published, write, pass } = await delegationRows(t);
+  await write(indexed);
+  const itemId = published.item_id;
+  assert.ok(validateItemId(itemId));
+  const close = () =>
+    recordStageFinal(
+      ctx,
+      {
+        itemId,
+        traversalId: published.traversal_id,
+        runId: aFence({ runId: "closing" }).runId,
+        headRevision: "change",
+        journalId: "journal",
+      },
+      testChannelRules,
+    );
+  await assert.rejects(close(), /Incomplete indexed delegation/);
+  published.replaced = true;
+  await assert.rejects(close(), /No completed change/);
+  pass.current = false;
+  await assert.rejects(close(), /stale_revision/);
+});
+
+test("indexed writes check the entire origin even on replay and never share runs", async (t) => {
+  const { ctx, origin, write, pin } = await delegationRows(t);
+  await write(indexed);
+  const identity = { ...origin.identity, publicationSlot: 2 };
+  for (const change of [{ identity }, { inputDigest: digest("other") }])
+    await assert.rejects(recordIndexedDelegation(ctx, { ...origin, ...change }, indexed), /IDEMPOTENCY_CONFLICT/);
+  const foreign = { ...origin.identity, logicalTurn: aLogicalTurn({ projectId: "other" }) };
+  await assert.rejects(recordIndexedDelegation(ctx, { ...origin, identity: foreign }, indexed), /invalid_request/);
+  await write(pin(0));
+  for (const runId of [origin.runId, pin(0).runId])
+    await assert.rejects(write({ ...pin(1), runId }), /Unexpected start/);
+});
+
+test("indexed reads refuse corrupt positions, missing pins and broken completion order", async (t) => {
+  const { rows, read, pin } = await delegationRows(t);
+  const end = (sequence: number) => ({ sequence, end: { outcome: "failed" } });
+  type Row = [number, unknown];
+  const start = (index: number): Row => [-index - 1, { runId: pin(index).runId, head: pin(index).head }];
+  const cases: [string, Row[]][] = [
+    ["hole", [start(0), [1, end(1)]]],
+    ["repeat", [start(0), start(1), [1, end(0)], [2, end(0)]]],
+    ["past plan", [start(4)]],
+    ["no pin", [[1, end(0)]]],
+  ];
+  for (const [name, steps] of cases) {
+    rows.clear();
+    rows.set(0, indexed);
+    for (const [position, body] of steps) rows.set(position, body);
+    await assert.rejects(read(), /Invalid delegation progress/, name);
+  }
+});
+
+// A waiting ticket has no slot to list. Name the sibling that already holds this item's place.
+test("only an additional helper yields to another ticket, never its resident or a closing writer", async (t) => {
+  const fence = aFence();
+  const { runId, attemptId } = fence;
+  const pool = {
+    pool_id: "pool",
+    host_id: "host",
+    profile_id: "main",
+    provider: "local",
+    provider_account_ref: "account",
+    total_slots: 2,
+  };
+  let resident = false;
+  let waiting = true;
+  const ctx = await session(t, (sql) => {
+    if (sql.startsWith("select * from public.run_fences"))
+      return [
+        {
+          run_id: runId,
+          generation: "1",
+          attempt_id: attemptId,
+          prior_attempt_id: attemptId,
+          reason: "new_attempt",
+          terminal: false,
+          run_state: { tag: "requested", runId },
+        },
+      ];
+    if (sql.includes("public.lock_labels")) return [{ cursor_id: "0" }];
+    if (sql.includes("public.admission_policy")) return [{ mode: "manual", max_open: 2, revision: 1, draining: false }];
+    if (sql.includes("as competing"))
+      return [{ request_id: "first", run_id: "sibling", ended: false, competing: true }];
+    if (sql.startsWith("select p.* from public.capacity_pools")) return [pool];
+    if (sql.includes("r.release_reason in")) return resident ? [{ run_id: runId }] : [];
+    if (sql.includes("unnest($1::varchar[]) u(run_id)"))
+      return [runId, "sibling"].map((id) => ({ run_id: id, item_id: "item" }));
+    if (sql.includes("as account_busy")) return waiting ? [{ ...pool, account_busy: false }] : [];
+    if (sql.includes("set reservation_id=")) return [{}];
+    return [];
+  });
+  const admit = (assignmentId = "helper-writer-1") =>
+    admitCapacitySlot(
+      ctx,
+      {
+        projectId: ctx.projectId,
+        runId,
+        fence,
+        requestId: "next",
+        profileId: "main",
+        assignmentId: aLogicalTurn({ assignmentId }).assignmentId,
+      },
+      { reservationId: "slot", grantedAt: "2026-01-01T00:00:00.000Z" },
+    );
+  assert.deepEqual(await admit(), { variant: "unavailable", reason: "no_slot", heldBy: ["sibling"] });
+  assert.equal((await admit("writer")).variant, "granted");
+  resident = true;
+  assert.equal((await admit()).variant, "granted");
+  resident = false;
+  waiting = false;
+  assert.equal((await admit()).variant, "granted");
+});
+
+// Empty history is not proof of zero cost. A missing report from any run also forces serial work.
+test("helper width uses the writer's settings and all attempts on one snapshot", async (t) => {
+  let cap = false;
+  let maxOpen = 2;
+  const attempts: unknown[] = [];
+  const ctx = await session(t, (sql) => {
+    if (sql.includes("public.admission_policy"))
+      return [{ mode: "manual", max_open: maxOpen, revision: 1, draining: false }];
+    if (sql.includes("as uncapped")) return [{ item_id: "item", uncapped: !cap }];
+    if (sql.includes("public.turn_meter")) return attempts;
+    return [];
+  });
+  const width = (parts = 3) => readTogether(ctx, (read) => read.helperWidth("writer", parts));
+  assert.equal(await width(), 1);
+  const usage = {
+    run_id: "writer",
+    generation: "1",
+    logical_turn_seq: "1",
+    provider: "local",
+    model: "model",
+    traversal_id: "stage",
+    stage_id: "implement",
+    received_at: null,
+    new_input_tokens: "3",
+    cached_input_tokens: "0",
+    output_tokens: "1",
+  };
+  attempts.push(usage);
+  assert.equal(await width(), 2);
+  assert.equal(await width(1), 1);
+  cap = true;
+  assert.equal(await width(), 1);
+  cap = false;
+  maxOpen = 1;
+  assert.equal(await width(), 1);
+  maxOpen = 2;
+  attempts.push({ ...usage, run_id: "earlier", new_input_tokens: null });
+  assert.equal(await width(), 1);
 });

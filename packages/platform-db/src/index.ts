@@ -52,7 +52,12 @@ export {
   stageMessage,
 } from "./repositories/channel.ts";
 export { listCitations, recordCitation } from "./repositories/citations.ts";
-export { recordDelegationDecision, recordDelegationEnd, recordStageFinal } from "./repositories/delegations.ts";
+export {
+  recordDelegationDecision,
+  recordDelegationEnd,
+  recordIndexedDelegation,
+  recordStageFinal,
+} from "./repositories/delegations.ts";
 export { effectTransaction } from "./repositories/effects.ts";
 export type { Artifact, LedgerEntry } from "./repositories/evidence.ts";
 export { ownerStep, readHumanStep, recordHumanStep, submitHumanReport } from "./repositories/human-steps.ts";

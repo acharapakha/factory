@@ -14,8 +14,17 @@ import { err, ok, type Result } from "@acharapakha/factory-contracts/kernel";
 import { matchProtected } from "@acharapakha/factory-domain/policy";
 import { EXACT_LIMITS, type ScanError, type Scanner } from "@acharapakha/factory-platform/scan";
 import { GIT_BRANCH_NAME, POC_BRANCH_NAME } from "@acharapakha/factory-ports/code-host";
-import { exhausted, filesystemFailure, GitFailed, Interrupted, mirror, objectId, ScanOverflow } from "./git.ts";
-import { type ScanHost, type ScanReason, scan, withhold } from "./scan.ts";
+import {
+  exhausted,
+  filesystemFailure,
+  GitFailed,
+  Interrupted,
+  mirror,
+  objectId,
+  ScanOverflow,
+  TooLarge,
+} from "./git.ts";
+import { type ScanHost, type ScanReason, scan, scanContent, withhold } from "./scan.ts";
 
 type PushReason = ScanReason | "secret_detected";
 
@@ -62,7 +71,7 @@ type CheckedPush = {
   readonly verdicts: Readonly<Record<"fetch" | "scan" | "paths" | "poc", Verdict>>;
   readonly poc?: PocRecord;
 };
-type PushError = {
+export type PushError = {
   readonly kind:
     | PushReason
     | "quarantine_failed"
@@ -339,13 +348,22 @@ type Collected = Awaited<ReturnType<typeof collect>>;
 interface Inspector extends Pick<PushHost, "scanner" | "stage"> {
   readonly joined?: boolean;
   /** Compares the content with the values in use, such as the agent's login. */
-  exact(bytes: Buffer): Promise<PushReason | undefined>;
-  refuse(bytes: Buffer, reason: PushReason): Promise<Result<never, PushError>>;
+  exact(bytes: Buffer): Promise<PushReason | "too_large" | undefined>;
+  refuse(bytes: Buffer, reason: PushReason | "too_large"): Promise<Result<never, PushError>>;
+  /** Throws whatever stopped the check. Otherwise only an interruption throws, and the rest gives its step. */
+  readonly raw?: true;
   /** Gets the content before its scan, and nothing once the scan has an answer. */
   scanning?(bytes: Buffer | undefined): void;
   /** Gets the folder that a failed check could not remove. */
   left?(path: string): void;
 }
+
+const TOO_LARGE = new Set<ScanError["kind"]>([
+  "input-too-large",
+  "report-too-large",
+  "decode-budget-exceeded",
+  "decode-depth-exceeded",
+]);
 
 /** Why the scanner came to no result, if another try can. */
 function scanInterruption(error: ScanError): string | undefined {
@@ -365,7 +383,11 @@ function scanInterruption(error: ScanError): string | undefined {
   }
 }
 
-async function scanPush(host: Inspector, parts: Buffer[], bytes: Buffer): Promise<PushReason | undefined> {
+async function scanPush(
+  host: Inspector,
+  parts: Buffer[],
+  bytes: Buffer,
+): Promise<PushReason | "too_large" | undefined> {
   host.scanning?.(bytes);
   for (const part of parts) {
     let result: Awaited<ReturnType<Scanner["scan"]>>;
@@ -377,7 +399,7 @@ async function scanPush(host: Inspector, parts: Buffer[], bytes: Buffer): Promis
     if (result?.ok !== true) {
       const cause = result?.error && scanInterruption(result.error);
       if (cause) throw new Interrupted("scan", cause);
-      return "scan_failed";
+      return result?.error && TOO_LARGE.has(result.error.kind) ? "too_large" : "scan_failed";
     }
     if (!Array.isArray(result.value)) return "scan_failed";
     if (result.value.length) return "secret_detected";
@@ -491,7 +513,7 @@ async function inspect(host: Inspector, input: PushInput): Promise<CheckResult> 
     parts.flatMap((part) => [part, newline]),
     size,
   );
-  if (!collected) return host.refuse(bytes, "scan_failed");
+  if (!collected) return host.refuse(bytes, "too_large");
   const { combined, commits } = collected;
   const diffDigest = digestBytes(combined.patch);
   const summary: ChangeSummary = {
@@ -552,11 +574,39 @@ async function check(host: Inspector, request: PushInput): Promise<CheckResult> 
     if (result.ok) cleanup = undefined;
     return result;
   } catch (error) {
-    if (error instanceof Interrupted) throw error;
+    if (error instanceof Interrupted || host.raw) throw error;
     return err({ step: error instanceof GitFailed ? error.step : step });
   } finally {
     const path = cleanup;
     if (path) await fs.rm(path, { recursive: true, force: true, maxRetries: 3 }).catch(() => host.left?.(path));
+  }
+}
+
+/** One check for the composer, which classifies what stopped it by itself. Content without a finished scan is withheld. */
+export async function checkChange(host: PushHost, request: PushInput): Promise<Result<CheckedPush, PushError>> {
+  let unscanned: Buffer | undefined;
+  const inspector: Inspector = {
+    scanner: host.scanner,
+    stage: (summary, bytes) => host.stage(summary, bytes),
+    raw: true,
+    exact: (bytes) => scanContent(host, bytes),
+    async refuse(bytes, reason) {
+      if (reason !== "too_large") return withhold(host, bytes, reason);
+      const withheld = await withhold(host, bytes, "scan_failed");
+      if (!withheld.ok && withheld.error.kind === "scan_failed") throw new TooLarge();
+      return withheld;
+    },
+    scanning: (bytes) => {
+      unscanned = bytes;
+    },
+  };
+  try {
+    const result = await check(inspector, request);
+    if (result.ok) return result;
+    return err("step" in result.error ? { kind: "untrusted_fetch" } : result.error);
+  } catch (error) {
+    if (unscanned) await withhold(host, unscanned, "scan_failed");
+    throw error;
   }
 }
 
@@ -577,7 +627,7 @@ export async function checkPush(
     scanner: host.scanner,
     stage: (summary, bytes) => host.stage(summary, bytes),
     exact: (bytes) => scan(host, bytes),
-    refuse: (bytes, reason) => withhold(host, bytes, reason),
+    refuse: (bytes, reason) => withhold(host, bytes, reason === "too_large" ? "scan_failed" : reason),
     scanning: (bytes) => {
       unscanned = bytes;
     },
@@ -627,7 +677,7 @@ export async function checkJoin(host: Pick<PushHost, "scanner" | "stage">, reque
       stage: (summary, bytes) => host.stage(summary, bytes),
       joined: true,
       exact: async () => undefined,
-      refuse: async (_, kind) => err({ kind }),
+      refuse: async (_, kind) => err({ kind: kind === "too_large" ? "scan_failed" : kind }),
     },
     request,
   );

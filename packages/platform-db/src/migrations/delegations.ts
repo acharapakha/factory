@@ -44,7 +44,7 @@ export const delegations: Expansion = {
       references: { staged_messages: origin },
       rights: [{ feature: "messaging", insert: [...origin, "plan"] }],
     }),
-    // Zero holds the admission decision. The ordered part ends follow it.
+    // Zero holds the admission decision. Part i ends at i+1. An indexed round pins its start at -(i+1).
     delegation_steps: scoped(
       "pipeline",
       { ...slot, position: "integer", body: "jsonb" },
