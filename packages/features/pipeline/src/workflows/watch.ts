@@ -1,5 +1,6 @@
 // The watch over a published pull request that waits for people outside the factory. It looks, decides with pr-watch.ts
-// and waits. While it waits it holds no place, so nobody's ticket stands behind a review that takes weeks.
+// and waits. It gives its place back for the wait, so nobody's ticket stands behind a review that takes weeks. A refused
+// return is tried again after the next look.
 
 import type { Id, PrObservation } from "@acharapakha/factory-contracts";
 import type { ItemId, ProjectId } from "@acharapakha/factory-contracts/kernel";
@@ -12,8 +13,8 @@ export const PR_WATCH = {
 } as const;
 
 /**
- * All that a watch keeps. It is carried into the next run of the workflow, where newer code can read it, so a new field
- * must be optional.
+ * All that a watch keeps. The caller is to carry it into the next run of the workflow, where newer code may read it, so a
+ * new field must be optional.
  */
 export interface PrWatch {
   readonly projectId: ProjectId;
