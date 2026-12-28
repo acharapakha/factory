@@ -23,6 +23,6 @@ The desk verifies the current evidence and history before admission and again un
 
 ## Consequences and verification
 
-Accepting a blanket acknowledgement would also accept findings the program never saw. Explicit names make omissions detectable, although they cannot prove the quality of review. A mistaken approval can now ship changes to the approval rules themselves. No path setting reserves a file for the owner any more. With the switch off, the card says that it waits for the owner because no program may approve.
+Accepting a blanket acknowledgement would also accept findings the program never saw. Explicit names make omissions detectable, although they cannot prove the quality of review. A mistaken approval can now ship changes to the approval rules themselves. No path setting reserves a file for the owner any more. With the switch off, the card says that it waits for the owner because no program may approve now. A critical mark from before this version lacks the full facts and stays with the owner.
 
 The switch remains a **seam**, off by default. Identity, exact coverage and digest binding are **foundational**. Policy and CLI tests cover exact matches and legacy refusals. PostgreSQL tests cover the recorded actor, list, owner decisions and concurrent changes.

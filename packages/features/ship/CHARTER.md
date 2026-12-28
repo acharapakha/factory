@@ -60,9 +60,9 @@ a given item and traversal. It answers false on a miss and throws when storage f
   stores whether the change is critical, by the rules of `domain/policy`, and the evidence
   that the approval covers names that mark. Every assessment binds the item's owner citations and
   their digests, including the question and option IDs for answers. A remark stays open for O6
-  after delivery. Either a remark or an answer reserves approval for the owner on every later head.
+  after delivery. Either a remark or an answer is a reason to check on every later head.
   A review counts only for its pass, commit and diff. The evidence names the completed answer.
-  A missing answer or objection requires the owner. A recorded refusal names why the review stopped.
+  A missing answer or an objection is a reason to check, and an objection about private text is the owner's. A recorded refusal names why the review stopped.
   Once the owner sent a change of the item back, every
   later one is critical (`sent_back`). Only a verified program return is exempt. Its citation counts
   as untrusted input from this ticket. Earlier rejections and withdrawals still count. After an automatic return, the gate asks the app to compare

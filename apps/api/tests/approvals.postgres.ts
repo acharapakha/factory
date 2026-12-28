@@ -326,7 +326,7 @@ async function open(
       ticketNamed: [],
     },
     /** What the gate stored as its mark, and the digest that the approval covers. */
-    marked?: { mark: object; covered: ReturnType<typeof digest> },
+    marked?: { mark: object; covered: ReturnType<typeof digest>; old?: boolean },
     /** The change itself, for its digest. */
     change?: Uint8Array,
     /** Whether the work type leads back, the item when this is not its first request, and the request before it. */
@@ -559,7 +559,7 @@ async function open(
         bundle,
         approvalScope,
         bindingDigest,
-        ...(marked && { mark: marked.mark }),
+        ...(marked && { mark: marked.mark, ...(!marked.old && { facts: { ownerInput: [], projectPaths: [] } }) }),
         ...(mayReturn && { mayReturn }),
       },
       subjectId: approvalId,
@@ -891,7 +891,7 @@ test("the mark of an approval is the one its digest covers, or unknown", async (
   const critical = await asked("critical", { mark, covered: digest(mark) });
   assert.deepEqual([critical.read.state, critical.read.mark], ["critical", mark]);
   assert.deepEqual(critical.card.slice(0, 7), [
-    "No open decision was found. It waits for your approval because no program may approve in this project.",
+    "No open decision was found. It waits for your approval because no program may approve here now.",
     "MAKE A CRITICAL CHANGE. Review each reason below.",
     "  check stored_data: Data is lost.",
     '    "db/1.sql\\nChecks now: passed"',
@@ -903,7 +903,7 @@ test("the mark of an approval is the one its digest covers, or unknown", async (
   assert.equal(harmless.read.state, "not_critical");
   assert.equal(
     harmless.card[0],
-    "No open decision was found. It waits for your approval because no program may approve in this project.",
+    "No open decision was found. It waits for your approval because no program may approve here now.",
   );
   assert.ok(harmless.card.some((line) => line.startsWith("No fixed rule calls this change critical.")));
   const swapped = await asked("swapped", { mark: none, covered: digest(mark) });
@@ -1049,8 +1049,10 @@ test("only the program that names every current check can approve and its record
   // A repeated command answers for its own list only.
   const again = { token, commandId: "list-once" };
   const twice = await ask("rules-twice", false, undefined, undefined, { mark, covered: digest(mark) });
-  await decide(twice, { ...again, checked });
-  await assert.rejects(decide(twice, { ...again, checked: checked.toReversed().slice(1) }));
+  const receipt = await decide(twice, { ...again, checked });
+  assert.deepEqual(await decide(twice, { ...again, checked }), receipt);
+  const reversed = decide(twice, { ...again, checked: checked.toReversed() });
+  await assert.rejects(reversed, refused("IDEMPOTENCY_CONFLICT"));
   const { rows } = await admin.query(
     `select body->>'statement' as said from public.ledger_entries
     where project_id=$1 and body->>'factType'='approval.approved' and body->>'subjectId'=$2`,
@@ -1078,6 +1080,34 @@ test("mixed cards identify the owner's choice and offer programs no action", asy
       await assert.rejects(decide(asked, { token: "program", checked }), refused("access_denied"));
     assert.equal(await state(asked), "pending");
   }
+});
+
+// Why: an older mark can call an objection about private text a missing review, so its reasons aren't enough.
+test("a critical mark from before the rules for programs stays with the owner", async (t) => {
+  const { ask, as, decide, state } = await open(t, { approvalCode: false, passthrough: p1 });
+  for (const rule of ["missing_review", "review_objection"]) {
+    const mark = { hits: [{ rule, reason: "Look.", subjects: ["unanswered"], subjectCount: 1 }] };
+    const asked = await ask(`old-${rule}`, false, undefined, undefined, { mark, covered: digest(mark), old: true });
+    const view = await as("program").getApproval(asked.approvalId);
+    assert.deepEqual(view.actions, []);
+    assert.match(view.consequences.approve, /^You decide because the reasons below may leave something out\./);
+    await assert.rejects(decide(asked, { token: "program", checked: [rule] }), refused("access_denied"));
+    assert.equal(await state(asked), "pending");
+  }
+});
+
+// Why: what the owner said later makes the mark unknown. The card must still name the refusal that it held.
+test("a question after the mark doesn't hide an earlier refusal from the card", async (t) => {
+  const { admin, ask, as } = await open(t, { approvalCode: false, passthrough: p1 });
+  const mark = { hits: [{ rule: "taken_back", reason: "No.", subjects: ["An earlier answer"], subjectCount: 1 }] };
+  const asked = await ask("refused-then-asked", false, undefined, undefined, { mark, covered: digest(mark) });
+  await admin.query("update public.ship_records set body=jsonb_set(body,'{facts,ownerInput}',$2) where subject_id=$1", [
+    asked.approvalId,
+    JSON.stringify([{ kind: "remark", id: "gone", digest: digest("gone") }]),
+  ]);
+  const { consequences } = await as("owner").getApproval(asked.approvalId);
+  assert.equal((await as("owner").getApprovalMark(asked.approvalId)).state, "unknown");
+  assert.match(consequences.approve, /^You decide whether to reverse an earlier refusal or withdrawal\./);
 });
 
 // Why: an existing program must never approve more by omission or be mistaken for the owner.
@@ -1341,8 +1371,11 @@ test("a project that loses readiness needs the owner's code even for a pending q
   const asked = await ask("lost-ready", false, ["test"], undefined, harmless);
   const challengeId = await challenge(asked);
   const program = as("program");
+  const line = async () => (await as("owner").getApproval(asked.approvalId)).consequences.approve.split("\n")[0] ?? "";
   await program.getApproval(asked.approvalId);
+  assert.equal(await line(), "Nothing here needs you");
   publish([]);
+  assert.match(await line(), /^No open decision was found\. It waits for your approval/);
   await assert.rejects(program.getApproval(asked.approvalId), refused("access_denied"));
   await assert.rejects(decide(asked, { token: "program" }), refused("access_denied"));
   assert.equal((await as("owner").getApprovalQuestion(asked.approvalId)).method, "totp");
@@ -1354,6 +1387,8 @@ test("a project that loses readiness needs the owner's code even for a pending q
   assert.equal(await state(asked), "pending");
   await decide(asked, { stepUp: { challengeId, proof: recoveryCode() } });
   assert.equal(await state(asked), "approved");
+  // A closed approval waits for nobody.
+  assert.match(await line(), /^push a change and merge it\./);
   publish([], undefined, []);
   await assert.rejects(as("owner").getApproval(asked.approvalId), refused("access_denied"));
 });

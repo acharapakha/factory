@@ -36,23 +36,35 @@ export async function agentReview(
   return answer.answer;
 }
 
-/** Only the mark that the approval's own evidence names counts. Without one the answer is `unknown`. */
+const fields = (value: unknown): Readonly<Partial<Record<string, unknown>>> =>
+  typeof value === "object" && value !== null ? { ...value } : {};
+
+/** The stored mark that the approval's own evidence names, with the facts of its assessment. What came later isn't in it. */
+export async function storedMark(read: Reads, { state, bundle }: Pick<StoredApproval, "state" | "bundle">) {
+  const [record] = await read.shipRecords("assessment", state.scope.approvalId);
+  const { mark, facts } = fields(record);
+  if (!validateCriticalMark(mark)) return null;
+  const named = bundle?.items.filter(({ ref }) => ref.kind === "critical_mark") ?? [];
+  if (named.length !== 1 || named[0]?.digest !== digest({ hits: mark.hits.map((hit) => ({ ...hit })) })) return null;
+  const { ownerInput = [], projectPaths } = fields(facts);
+  const texts = (value: unknown): value is string[] =>
+    Array.isArray(value) && value.every((entry) => typeof entry === "string");
+  // Without the full list the mark is older than the rules for programs, and its reasons can hide one of the owner's.
+  return { mark, ownerInput, projectPaths: texts(projectPaths) ? projectPaths : null };
+}
+
+/** Only a mark that still fits what the owner and the reviewer said counts. Without one the answer is `unknown`. */
 export async function markOf(
   read: Reads,
   { state, bundle, waiter }: Pick<StoredApproval, "state" | "bundle" | "waiter">,
   answer?: Awaited<ReturnType<typeof agentReview>>,
 ): Promise<Mark> {
-  const [record] = await read.shipRecords("assessment", state.scope.approvalId);
-  const mark = typeof record === "object" && record !== null && "mark" in record ? record.mark : undefined;
-  if (!validateCriticalMark(mark)) return { state: "unknown" };
+  const stored = await storedMark(read, { state, bundle });
+  if (!stored) return { state: "unknown" };
+  const { mark, ownerInput: bound } = stored;
   const { hits } = mark;
-  const stored = digest({ hits: hits.map((hit) => ({ ...hit })) });
-  const named = bundle?.items.filter(({ ref }) => ref.kind === "critical_mark") ?? [];
-  if (named.length !== 1 || named[0]?.digest !== stored) return { state: "unknown" };
   // A nonempty mark can also predate owner input. Ignore only delivery state, as at approval opening.
   const input = (await read.ownerInput(waiter.itemId)).map(({ runId, sequence, state, ...entry }) => entry);
-  const facts = record && typeof record === "object" && "facts" in record ? record.facts : null;
-  const bound = facts && typeof facts === "object" && "ownerInput" in facts ? facts.ownerInput : [];
   const has = (rule: string) => hits.some((hit) => hit.rule === rule);
   if (!isDeepStrictEqual(input, bound) || (input.length && !has("owner_answer") && !has("open_finding")))
     return { state: "unknown" };
@@ -68,13 +80,15 @@ export async function markOf(
 }
 
 /**
- * One line, with no words from the ticket or conversation. `programs`: whether programs may approve in this project,
- * `open`: whether one could decide this approval.
+ * One line, with no words from the ticket or conversation. `rules` are the reasons known now, also those of a mark that
+ * no longer fits. `complete`: whether they are all, so that a program could answer. `programs`: whether one may, now.
  */
-export function ownerLine({ mark }: Mark, live: readonly string[], programs: boolean, open: boolean): string {
-  if (!mark && !live.length) return "You decide because the factory cannot verify the reasons for this approval.";
+export function ownerLine(
+  rules: readonly string[],
+  { known, complete, programs }: { readonly known: boolean; readonly complete: boolean; readonly programs: boolean },
+): string {
   const decisions = new Set<string>();
-  for (const rule of [...(mark?.hits.map((hit) => hit.rule) ?? []), ...live]) {
+  for (const rule of rules) {
     if (criticalKind(rule) === "check") continue;
     switch (rule) {
       case "taken_back":
@@ -94,10 +108,10 @@ export function ownerLine({ mark }: Mark, live: readonly string[], programs: boo
     }
   }
   if (decisions.size) return `You decide ${[...decisions].join(" and ")}.`;
-  if (open) return "Nothing here needs you";
-  return programs
-    ? "You decide because the reasons below may leave something out."
-    : "No open decision was found. It waits for your approval because no program may approve in this project.";
+  if (!known) return "You decide because the factory cannot verify the reasons for this approval.";
+  if (!complete) return "You decide because the reasons below may leave something out.";
+  if (programs) return "Nothing here needs you";
+  return "No open decision was found. It waits for your approval because no program may approve here now.";
 }
 
 /** Why the change is critical, in words. `quoted` keeps text from the change from passing for a line of the card. */

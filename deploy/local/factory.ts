@@ -151,7 +151,7 @@ export interface Project {
   readonly trackerStatus?: { readonly connectorInstanceId: string; readonly teamIds: readonly string[] };
   /** Whether the owner confirms a merge with a code from their authenticator, or with a plain yes. */
   readonly approvalCode: boolean;
-  /** Paths whose change always waits for the owner, besides what the factory's own rules find. */
+  /** Paths whose change is critical, besides what the factory's own rules find. */
   readonly criticalPaths: readonly string[];
   /** Whether a program with its own login may approve what leaves the owner nothing to decide. */
   readonly passthrough: boolean;

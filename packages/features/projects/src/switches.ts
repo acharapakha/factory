@@ -22,7 +22,7 @@ export function helpersOf(input: unknown): boolean | undefined {
   return typeof helpers === "boolean" ? helpers : undefined;
 }
 
-/** The paths whose change always waits for the owner. Undefined when the value is no list of patterns. */
+/** The paths whose change is critical, whoever approves it. Undefined when the value is no list of patterns. */
 export function criticalPathsOf(input: unknown): string[] | undefined {
   if (!mapping(input)) return undefined;
   const { criticalPaths = [] } = input;

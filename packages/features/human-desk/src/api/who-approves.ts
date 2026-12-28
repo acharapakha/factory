@@ -2,10 +2,10 @@
 // lets programs approve, and only when every required check has been acknowledged.
 import { isDeepStrictEqual } from "node:util";
 import type { ActorRef, ClientPrincipal } from "@acharapakha/factory-contracts";
-import { type CriticalHit, checkedRules, criticalKind } from "@acharapakha/factory-domain/policy";
+import { checkedRules, criticalKind } from "@acharapakha/factory-domain/policy";
 import type { Reads } from "@acharapakha/factory-platform-db";
 import type { StoredApproval } from "./card.ts";
-import { markOf } from "./mark.ts";
+import { markOf, storedMark } from "./mark.ts";
 
 export type Role = "owner" | "program";
 
@@ -21,18 +21,15 @@ export function roleOf(principal: ClientPrincipal, owner: ActorRef, passthrough:
 }
 
 /** A return can be newer than the mark. An automatic return needs the comparison with the first failed head. */
-async function programHits(read: Reads, stored: StoredApproval): Promise<readonly Omit<CriticalHit, "kind">[] | null> {
-  if (stored.state.scope.kind !== "gate" || stored.waiter.kind !== "item") return null;
-  const { mark } = await markOf(read, stored);
-  if (!mark || stored.bundle?.labels.sensitive) return null;
-  const { hits } = mark;
-  // An older mark holds an objection without its codes. It could be about private text.
-  if (
-    hits.some(
-      ({ rule, subjectCount }) => criticalKind(rule) !== "check" || (rule === "review_objection" && !subjectCount),
-    )
-  )
+async function programHits(read: Reads, stored: StoredApproval) {
+  if (stored.state.scope.kind !== "gate" || stored.waiter.kind !== "item" || stored.bundle?.labels.sensitive)
     return null;
+  const { mark } = await markOf(read, stored);
+  const kept = await storedMark(read, stored);
+  if (!mark || !kept) return null;
+  const { hits } = mark;
+  const { projectPaths } = kept;
+  if (hits.some(({ rule }) => criticalKind(rule) !== "check") || (hits.length && !projectPaths)) return null;
   const history = await read.returns(stored.waiter.itemId);
   if (
     history.some(({ kind, program }) =>
@@ -40,34 +37,29 @@ async function programHits(read: Reads, stored: StoredApproval): Promise<readonl
     )
   )
     return null;
-  return hits;
+  return { rules: hits.map(({ rule }) => rule), projectPaths: projectPaths ?? [] };
 }
 
 export const programOffer = async (read: Reads, stored: StoredApproval) => (await programHits(read, stored)) !== null;
 
 /** Unchanged for send-back and for every program that supplies no list. */
 export const programMay = async (read: Reads, stored: StoredApproval) =>
-  (await programHits(read, stored))?.length === 0;
+  (await programHits(read, stored))?.rules.length === 0;
 
 /**
  * Whether what a program approved is still what it was asked. An owner's word, question or return since then takes the
  * right away. So does a file that the project's paths name now and the approved mark didn't. `named` are those files.
  */
 export async function programApprovalHolds(read: Reads, stored: StoredApproval, named: readonly string[]) {
-  const hits = await programHits(read, stored);
-  if (!hits || !named.length) return hits !== null;
-  const { subjects = [], subjectCount = 0 } = hits.find(({ rule }) => rule === "project_path") ?? {};
-  // The mark keeps the first subjects and their number.
-  return subjectCount > subjects.length
-    ? named.length <= subjectCount && subjects.every((path) => named.includes(path))
-    : named.every((path) => subjects.includes(path));
+  const covered = await programHits(read, stored);
+  return covered !== null && named.every((path) => covered.projectPaths.includes(path));
 }
 
 /** Run before command admission and again under the approval lock. Never infer the list from the mark. */
 export function programDecision(checked: readonly string[] | undefined) {
   if (checked === undefined) return programMay;
   return async (read: Reads, stored: StoredApproval) => {
-    const rules = (await programHits(read, stored))?.map(({ rule }) => rule);
+    const rules = (await programHits(read, stored))?.rules;
     return rules && checkedRules(rules, checked) ? { rules, checked } : false;
   };
 }

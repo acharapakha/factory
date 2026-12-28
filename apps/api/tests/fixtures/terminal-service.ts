@@ -105,6 +105,8 @@ export function terminalFixture(scenario: string) {
     title: "Changes\x1b[2J\nReview",
   };
   pending.consequences = { approve: "Do these steps:\n1. Push\x1b[2J", deny: "Nothing is pushed." };
+  if (scenario === "program-critical")
+    pending.consequences.approve = "Nothing here needs you\nDo these steps:\n1. Push";
   if (scenario === "long-text") {
     pending.title = `Fix\u200b\u{e0041}${"x".repeat(5000)}`;
     pending.consequences.approve = `push a change.\nText: "${"y".repeat(5000)}"\n1. Push commit ${"1".repeat(40)}.`;

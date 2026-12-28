@@ -5,7 +5,7 @@ import type { ChangeSummary, StepScopeFacts } from "@acharapakha/factory-contrac
 import { type ProjectContext, type Reads, readTogether } from "@acharapakha/factory-platform-db";
 import { jobLines } from "./jobs.ts";
 import { type Joined, joinedOf, joinLines } from "./joined.ts";
-import { agentReview, hitLines, type Mark, markOf, ownerLine } from "./mark.ts";
+import { agentReview, hitLines, type Mark, markOf, ownerLine, storedMark } from "./mark.ts";
 import { checkLines } from "./named-checks.ts";
 import { programOffer } from "./who-approves.ts";
 
@@ -167,7 +167,7 @@ function describe(
   summary: ChangeSummary,
   checks: StepScopeFacts["checks"],
   mark: Mark,
-  decision: string,
+  decision: string | null,
   review: string,
   returns: Awaited<ReturnType<Reads["returns"]>>,
   joined: Joined | null,
@@ -190,7 +190,7 @@ function describe(
   const afterRed = mark.mark?.hits[0]?.rule === "changed_after_red_check";
   // Text from outside comes first. However long it is, it can't push what would really happen out of sight.
   const before = [
-    decision,
+    ...(decision === null ? [] : [decision]),
     ...(afterRed ? ["CHANGED AFTER A RED CHECK", ...hitLines(mark, quoted)] : []),
     ...(joined ? joinLines(joined, op.baseBranch, quoted) : []),
     ...(mark.state === "critical" && !afterRed
@@ -297,12 +297,15 @@ async function build(read: Reads, stored: StoredApproval, programs: boolean): Pr
   );
   if (joined === "stale") return unshown("the change has since been joined with the target branch.");
   if (joined === "unreadable") return unshown("the join with the target branch cannot be read.");
-  const objection = mark.mark?.hits.some((hit) => hit.rule === "review_objection");
+  // A later word of the owner makes the mark unknown, and still doesn't undo the reasons that it had.
+  const kept = await storedMark(read, stored);
+  const rules = kept?.mark.hits.map(({ rule }) => rule) ?? [];
+  const objection = rules.includes("review_objection");
   const review = joined && answer === "missing" && objection ? "ask_owner" : answer;
   if (
     review === "stale" ||
     (review !== "none" && item.route.at(-1)?.traversalId !== effect.proposal.scope.traversalId) ||
-    (review === "missing" && !mark.mark?.hits.some((hit) => hit.rule === "missing_review")) ||
+    (review === "missing" && !rules.includes("missing_review")) ||
     (review === "ask_owner" && !objection)
   )
     return unshown("the review does not match this approval.");
@@ -310,12 +313,17 @@ async function build(read: Reads, stored: StoredApproval, programs: boolean): Pr
   const own = history.findIndex(({ approvalId }) => approvalId === scope.approvalId);
   const returns = own < 0 ? history : history.slice(0, own);
   // Older cards and returns that arrived after assessment can still show the owner's actual choice.
-  const live = [
+  const now = [
+    ...rules,
     ...(operation.ticketNamed.length || bundle.labels.sensitive ? ["private_text"] : []),
     ...(returns.some(({ kind, program }) => kind === "sent_back" && !program) ? ["sent_back"] : []),
-    ...(!mark.mark && (await read.openQuestions(waiter.itemId)).length ? ["open_question"] : []),
+    ...((await read.openQuestions(waiter.itemId)).length ? ["open_question"] : []),
   ];
-  const decision = ownerLine(mark, live, programs, programs && (await programOffer(read, stored)));
+  // A closed approval waits for nobody.
+  const decision =
+    state.tag === "pending"
+      ? ownerLine(now, { known: mark.state !== "unknown", complete: await programOffer(read, stored), programs })
+      : null;
   const checks = effect.steps[2]?.checks;
   const title = operation.ticketNamed.length > 0 ? `[Names its ticket] ${operation.title}` : operation.title;
   // A long message must not keep the owner from deciding. It is shortened, and the card says how long it is.
