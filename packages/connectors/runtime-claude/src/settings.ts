@@ -97,6 +97,17 @@ export const questionArguments = (rules: string): readonly string[] => [
   ...["--system-prompt", rules],
 ];
 
+/** The program's own answer about the plan. `--disable-slash-commands` would turn the question off. */
+export const usageArguments: readonly string[] = [
+  ...["--print", "/usage"],
+  ...["--output-format", "json"],
+  ...["--tools", ""],
+  "--strict-mcp-config",
+  ...["--setting-sources", ""],
+  "--no-chrome",
+  "--no-session-persistence",
+];
+
 /** The arguments of a session. An ID that is not a UUID could be read as a switch or a name, so it is refused. */
 export function programArguments(profile: Profile, folder: RunFolder, session: NativeSession): readonly string[] {
   if (!isSessionId(session.id)) throw new HostProblem("fatal", "session_id_invalid");

@@ -26,6 +26,7 @@ Runs the Claude program that is installed and logged in on this machine, one pro
 - `spec.runDir` must not exist yet, in a folder of this user that others can't write to. It is removed when the turn ends. The token file goes first, by itself.
 - The tool servers are `factory` (`spec.gatewayUrl`) and `sandbox` (`spec.workspaceToolsUrl`). Both addresses must be `127.0.0.1` or `[::1]`, because they get the run token. The program skips a server named `workspace` without an error, as it keeps that name for itself.
 - `readClaudeAccount(path)` asks the program at `path` once whose login it uses: `signed_in` with the address and, if the program names them, the kinds of login and subscription, `signed_out`, or `unreadable` with a fixed code. The address is in no other answer and no error. It throws only when a process of the program stays behind.
+- `pollQuota(account)` asks the installed program with `/usage` what is left of the plan. That takes no model turn. An answer that can't be read, a missing login or a timeout gives `unavailable`.
 - `askClaude(path, { rules, text }, timeoutMs, signal)` gives a small model one short turn, with every tool, setting, server and stored session off, and returns what it said. A failure or a timeout gives nothing. It throws only when a process of the program stays behind.
 - One tool call may take two hours, also without a sign of life. The program waits for its answer: moving a long call to the background is switched off.
 
@@ -61,8 +62,8 @@ The time before a start, with the wait for the token, is one minute. A turn may 
 - A fixed answer shape: `output_schema_unsupported`.
 - A stop reason other than a finished answer: `stop_reason_unsupported`.
 - A frame this connector doesn't know: `unknown_frame_<type>_<subtype>`, or `unknown_frame` when the line has no usable name. Only letters, digits and `_` are taken over, never anything else of the line. A new program version may need a new adapter version. Run `pnpm run live-claude` for every new version.
-- Per-account quota storage is deferred until provider selection uses those readings.
-- Polling quota outside a turn: `pollQuota` is absent, because the program reports quota only on a turn's stream. A reset time or utilization that the program omits, writes in an invalid form or contradicts with the window's status stays unknown.
+- The weekly window of a single model, such as Fable, and the reset times in the answer to `/usage`.
+- A reset time or utilization that the program omits, writes in an invalid form or contradicts with the window's status stays unknown.
 - A child process that leaves the process group on purpose. It is noticed only when it keeps the output open (`process_left_behind`), and it isn't ended. The program's own tools, which could start one, are off.
 
 The program itself writes a session record and logs to its own folders in the user's home. They stay after a turn, because a resume needs the record.

@@ -33,6 +33,7 @@ import {
   type WorkerRuntime,
 } from "@acharapakha/factory-ports/worker-runtime";
 import { type Program, programReader } from "./program.ts";
+import { readQuota } from "./quota.ts";
 import { openSession } from "./session.ts";
 import { ADAPTER_VERSION, fixSettings, isSessionId, type NativeSession } from "./settings.ts";
 
@@ -40,6 +41,9 @@ export { type ClaudeAccount, readClaudeAccount } from "./account.ts";
 export { askClaude } from "./question.ts";
 
 const faults = faultsOf(RuntimeFault);
+
+/** It took up to five seconds. */
+const QUOTA_TIMEOUT_MS = 20_000;
 
 /** Everything a resume must share with the turn that opened the session. */
 export interface ClaudeSessionRef {
@@ -96,6 +100,8 @@ export type ClaudePins = Pick<
 export interface ClaudeRuntime extends WorkerRuntime<ClaudeValues> {
   /** Reads the installed program afresh. */
   pins(signal?: AbortSignal): Promise<ClaudePins>;
+  /** Reads what is left of the installed program's plan. The host supplies the opaque reference for its login. */
+  pollQuota(account: Id): Promise<QuotaObservation>;
   /** The reference that continues a session this runtime saw start. It refuses any other ID. */
   sessionRef(nativeSessionId: string): ClaudeSessionRef;
 }
@@ -184,6 +190,8 @@ export function claudeRuntime(options: ClaudeRuntimeOptions): ClaudeRuntime {
         return { status: "unavailable", checkId: "claude.program_missing" };
       }
     },
+    pollQuota: (account) =>
+      faults.outward(async () => readQuota((await readProgram()).path, account, QUOTA_TIMEOUT_MS)),
     start: (spec) => faults.outward(() => prepare({ mode: "start", id: randomUUID() }, spec)),
     resume: (ref, spec) =>
       faults.outward(async () => {
