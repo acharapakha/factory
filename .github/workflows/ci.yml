@@ -439,14 +439,26 @@ jobs:
       - uses: $/.github/actions/setup
         with:
           mode: restore
-      # Pulled here, since the start would print every step of every layer. runner-session starts no stack.
+      # Pulled here, since the start would print every step of every layer, and a registry can fail for a moment. Only a
+      # pull is tried again, never a build or a test. The filter's image is also the sandbox's base, so the build finds
+      # it here. runner-session starts no stack.
       - env:
           TEST: ${{ matrix.test }}
         run: |
+          again() {
+            for pause in 5 20; do
+              if "$@"; then return; fi
+              echo "Failed: $*. Trying again in $pause seconds."
+              sleep "$pause"
+            done
+            "$@"
+          }
           pulled=
           if [ "$TEST" != runner-session ]; then
-            docker compose -f deploy/local/compose.yaml pull --quiet & pulled=$!
+            again docker compose -f deploy/local/compose.yaml pull --quiet & pulled=$!
           fi
+          proxy=$(node --input-type=module -e 'console.log((await import("./deploy/local/factory.ts")).PROXY_IMAGE)')
+          again docker pull --quiet "$proxy"
           images/build.sh
           if [ -n "$pulled" ]; then wait "$pulled"; fi
       - env:
