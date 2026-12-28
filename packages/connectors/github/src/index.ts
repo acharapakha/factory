@@ -6,7 +6,6 @@ import type {
   CodeHostHealth,
   CodeHostRepo,
   CodeHostResult,
-  CodeHostUnknownFact,
 } from "@acharapakha/factory-ports/code-host";
 import { type Access, type PermissionSet, renewOnce } from "./access.ts";
 import {
@@ -128,7 +127,7 @@ interface GitHubCodeHost extends CodeHost, CheckEvidenceReader {
   /** Makes or updates a bare copy of one branch on this host and gives the commit GitHub has now. */
   mirrorRepository(mirror: RepositoryMirror): Promise<CodeHostResult<{ readonly revision: string }>>;
   /** What GitHub itself asks for before a merge into the branch, or that it can't be read just now. */
-  mergeRule(repo: CodeHostRepo, branch: string): Promise<CodeHostResult<MergeRule | CodeHostUnknownFact>>;
+  mergeRule(repo: CodeHostRepo, branch: string): Promise<CodeHostResult<MergeRule>>;
   dispose(): Promise<void>;
 }
 
