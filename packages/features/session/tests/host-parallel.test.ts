@@ -227,6 +227,38 @@ test("a run waits for the place of a session that is ending", { timeout: 5000 },
   await f.endOther(a);
 });
 
+// A run can be stopped before its sandbox is ready. Nothing is active then, but its place will be free.
+test("a run waits for a session that is stopped while it is prepared", { timeout: 5000 }, async (t) => {
+  const f = pair(t);
+  f.options.maxSessions = 1;
+  const entered = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const { prepare } = f.options.workspace;
+  f.options.workspace.prepare = async (spec) => {
+    entered.resolve();
+    await resume.promise;
+    return prepare(spec);
+  };
+  const a = await f.restart();
+  const provision = a.calls["session.provision.v1"];
+  const first = provision(f.receipt);
+  await entered.promise;
+  const ending = a.end();
+  const next = provision(f.second);
+  await setImmediate();
+  resume.resolve();
+  assert.equal((await first).variant, "ready");
+  assert.equal((await ending).disposition, "removed");
+  assert.equal((await next).variant, "ready");
+  await f.endOther(a);
+});
+
+test("a cleanup record that cannot be read blocks the recovery of every run", async (t) => {
+  const f = fixtureHost(t);
+  writeFileSync(join(f.root, "active-broken.json"), "{");
+  assert.equal(await hostClean(f.root, ["another"]), false);
+});
+
 test("one cleanup that keeps failing does not hold the place of another", { timeout: 5000 }, async (t) => {
   const f = pair(t);
   const a = await f.open();

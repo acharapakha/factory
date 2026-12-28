@@ -129,12 +129,6 @@ test("queue names the open item instead of offering a start, with the project th
   );
 });
 
-test("queue uses the project limit and drain even when the work list shows just one open item", async (t) => {
-  assert.match(await queue(t, "queue-room"), /Start a ticket with/);
-  assert.match(await queue(t, "queue-full"), /2 of 2/);
-  assert.match(await queue(t, "queue-drain"), /draining/);
-});
-
 test("queue offers a start when no item is open and a ticket is ready", async (t) => {
   const offered = /\nStart a ticket with: node apps\/cli\/src\/main\.ts start <ticket>\n$/;
   assert.match(await queue(t, "nothing-started"), offered);

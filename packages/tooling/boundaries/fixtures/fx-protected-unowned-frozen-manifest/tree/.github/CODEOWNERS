@@ -17,7 +17,7 @@
 /packages/domain/package.json @fixture-owner
 /packages/packs/package.json @fixture-owner
 /pnpm-workspace.yaml @fixture-owner
-/scripts/isolation.ts @fixture-owner
+/scripts/ci-jobs.ts @fixture-owner
 /scripts/isolation-reporter.ts @fixture-owner
 /packages/testkit/src/isolation-manifest.ts @fixture-owner
 /packages/platform-db/tests/postgres.sh @fixture-owner

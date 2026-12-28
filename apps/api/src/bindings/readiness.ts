@@ -79,8 +79,8 @@ export function projectReadiness(env: NodeJS.ProcessEnv, passthrough?: ProjectId
   const legacy = file === undefined && boot === undefined;
   // A standalone program login may name its one project through the switch alone.
   const projects = list !== undefined ? parseRunnerProjects(list) : passthrough ? [passthrough] : [];
-  if (passthrough && (projects.length !== 1 || projects[0] !== passthrough))
-    throw new StartError("FACTORY_PASSTHROUGH needs exactly its own project in FACTORY_PROJECTS");
+  if (passthrough && !projects.includes(passthrough))
+    throw new StartError("FACTORY_PASSTHROUGH needs its own project in FACTORY_PROJECTS");
   if (legacy) {
     return {
       configured: projects,
@@ -102,9 +102,7 @@ export function projectReadiness(env: NodeJS.ProcessEnv, passthrough?: ProjectId
   const launcher = process.ppid;
   const publication = (): Publication | undefined => {
     try {
-      const result = published(file, boot);
-      if (passthrough && (result?.served.length !== 1 || result.served[0] !== passthrough)) return undefined;
-      return result;
+      return published(file, boot);
     } catch {
       return undefined;
     }

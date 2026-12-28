@@ -2,8 +2,10 @@ import assert from "node:assert/strict";
 import { globSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
+import { setTimeout } from "node:timers/promises";
 import { Worker } from "node:worker_threads";
 import { validateItemId } from "@acharapakha/factory-contracts";
+import { ok } from "@acharapakha/factory-contracts/kernel";
 import type { TurnObservation } from "../src/activities/host/index.ts";
 import { execution, fixtureHost, hash, raw, turn } from "./host-fixture.ts";
 
@@ -85,6 +87,50 @@ test("a writer reports only mapped activity and one timing sample per execution"
   assert.deepEqual(
     f.seen.map((u) => u.logicalTurn.logicalTurnSeq),
     [1, 1, 1, 1, 1, 2, 2],
+  );
+});
+
+// The scan of the last text can outlast the program. Its update must not take the place kept for the next timing.
+test("nothing follows the timing of an execution", { timeout }, async (t) => {
+  const f = watching(t, "resume");
+  const timed = Promise.withResolvers<void>();
+  f.options.observer?.on("message", (update: TurnObservation | string) => {
+    if (typeof update !== "string" && update.timing) timed.resolve();
+  });
+  const scanning = Promise.withResolvers<void>();
+  const { output } = f.options;
+  f.options.output = (receipt) => ({
+    ...output(receipt),
+    scanner: {
+      scan: async () => {
+        scanning.resolve();
+        await timed.promise;
+        return ok([]);
+      },
+    },
+    // The end of the transcript stops the live text, so it comes after that scan.
+    release: async () => {
+      await timed.promise;
+      await setTimeout(20);
+    },
+  });
+  f.state.turn = async function* () {
+    yield f.start;
+    yield { type: "assistant.text", text: "text" };
+    // A complete message is scanned as soon as something follows it.
+    yield { type: "tool.requested", tool, callId: raw };
+    await scanning.promise;
+    yield { type: "turn.completed", stopReason: "waiting" };
+  };
+  const host = await f.ready();
+  await host.run(execution);
+  await host.run({ ...execution, logicalTurn: turn(2) });
+  await host.end();
+  await f.done;
+  const first = f.seen.filter((u) => u.logicalTurn.logicalTurnSeq === 1);
+  assert.equal(
+    first.findIndex((u) => u.timing),
+    first.length - 1,
   );
 });
 

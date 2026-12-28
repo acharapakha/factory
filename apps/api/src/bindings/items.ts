@@ -144,7 +144,7 @@ export async function openItems(
           owner,
           approvalCode,
           ready,
-          passthrough: passthrough !== undefined,
+          passthrough,
           credentials: () => readApprovalCode(env),
           files,
           servingBuild,

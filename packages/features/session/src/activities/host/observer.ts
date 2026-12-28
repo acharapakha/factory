@@ -46,10 +46,16 @@ export function observations(worker: Worker) {
 
   return ({ logicalTurn, fence }: TurnExecution, role: TurnObservation["role"], tools: readonly string[]) => {
     let observing = false;
+    let ended = false;
     const startedAtMs = Date.now();
     const mapper = turnObservation(tools, startedAtMs, performance.now());
     function send(update: Update & { output?: OutputUpdate }) {
-      if (update.timing && observing) reserved--;
+      // The scan of live text can finish after the turn's last event. Its place is given back by then.
+      if (ended) return;
+      if (update.timing) {
+        ended = true;
+        if (observing) reserved--;
+      }
       if (!open || pending + reserved >= limit) return;
       if (!observing && !update.timing) {
         if (pending + reserved + 2 > limit) return;

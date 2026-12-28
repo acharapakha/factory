@@ -71,11 +71,14 @@ export function checkReport(line: string, projectId: string): "confirmed" | "clo
   return undefined;
 }
 
+/** The same project can stand in the list twice: as it runs, and as its file says. */
+export const severalPassthrough = (projects: readonly LocalProject[]) =>
+  new Set(projects.filter((p) => p.passthrough).map((p) => p.projectId)).size > 1;
+
 export function compatible(projects: readonly LocalProject[]) {
   if (projects.some((p) => p.approvalCode !== projects[0]?.approvalCode))
     throw new Error("Set the same approvalCode in every project that will run.");
-  if (projects.length > 1 && projects.some((p) => p.passthrough))
-    throw new Error("Set passthrough: false in every project when starting several projects.");
+  if (severalPassthrough(projects)) throw new Error("Set passthrough: true in one project at most.");
 }
 
 /** Plan each stage from what actually started. The API can still answer the owner when no agent can work. */

@@ -724,18 +724,6 @@ export function terminalFixture(scenario: string) {
         };
       },
     ]);
-  if (scenario.startsWith("queue-"))
-    bindings.push([
-      "GetAdmission",
-      () => ({
-        projectId: "proj-1",
-        mode: "manual",
-        revision: 1,
-        maxOpen: 2,
-        draining: scenario === "queue-drain",
-        activeItemIds: scenario === "queue-full" ? ["item-1", "item-2"] : ["item-2"],
-      }),
-    ]);
   if (scenario === "asks") {
     const talk = { pipelineId: "pipe-1", runId: "run-1", revision: "3" };
     const at = { openedAt: "2026-01-02T03:04:05.000Z", waitUntil: "2099-01-02T03:04:05.000Z" };

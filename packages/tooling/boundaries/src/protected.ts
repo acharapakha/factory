@@ -27,7 +27,7 @@ export const PROTECTED_GLOBS = [
   "packages/contracts/src/policy/paths.ts",
   "packages/contracts/src/rules-pack.ts",
   "scripts/public-text.ts",
-  "scripts/isolation.ts",
+  "scripts/ci-jobs.ts",
   "scripts/isolation-reporter.ts",
   "packages/testkit/src/isolation-manifest.ts",
   "packages/platform-db/tests/postgres.sh",

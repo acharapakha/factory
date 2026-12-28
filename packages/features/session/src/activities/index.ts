@@ -9,6 +9,7 @@ import { meterTurn } from "./meter.ts";
 export { type AssemblyHost, recordAssembly } from "./assembly.ts";
 export type { ControlOptions } from "./control.ts";
 export type { JournalFiles } from "./journal.ts";
+export { namedCommands } from "./named-commands.ts";
 export type { Interruption } from "./transitions.ts";
 
 /** Every control activity of the session, bound to one project. */

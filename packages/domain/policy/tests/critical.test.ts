@@ -99,6 +99,21 @@ test("a package is critical when it gets something new to publish", () => {
   assert.deepEqual(rules([changed(path, at("1"), at("2", { private: true }))]), []);
 });
 
+// Why: `"test": "true"` lets the ticket's own commands and the checks of the repository pass without testing anything.
+test("a change of what a package's commands run is critical", () => {
+  const path = "lib/package.json";
+  const old = { private: true, scripts: { test: "node --test" }, packageManager: "pnpm@1.0.0" };
+  const hit = [["package_commands", path]];
+  const now = (more: object) => rules([changed(path, json(old), json({ ...old, ...more }))]);
+  assert.deepEqual(now({ scripts: { test: "true" } }), hit);
+  assert.deepEqual(now({ scripts: { ...old.scripts, pretest: "exit" } }), hit);
+  assert.deepEqual(now({ scripts: undefined }), hit);
+  assert.deepEqual(now({ packageManager: "pnpm@2.0.0" }), hit);
+  assert.deepEqual(rules([removed(path, json(old))]), hit);
+  assert.deepEqual(now({ dependencies: { a: "1" } }), []);
+  assert.deepEqual(rules([added(path, json(old)), removed("old/package.json", json({ private: true }))]), []);
+});
+
 // Why: what a workflow does with a secret or a write token happens outside, before anybody can revert it. Any change to
 // such a job can use that, also one that only removes a condition.
 test("a workflow is critical when a job that can act outside changes in any way", () => {
@@ -240,13 +255,15 @@ test("a change to the rules themselves needs the owner, and says that it can be 
     "packages/domain/policy/src/machines/approval.generated.ts",
     "packages/features/projects/src/switches.ts",
     "apps/api/src/bindings/switches.ts",
-    "scripts/isolation.ts",
+    "scripts/ci-jobs.ts",
     "apps/api/src/bindings/chat-login.ts",
     "apps/api/src/bindings/program-reach.ts",
     "apps/api/src/bindings/readiness.ts",
     "packages/platform-db/src/statements/project-active.ts",
     "packages/domain/decisions/src/assess-gate.ts",
     "packages/features/ship/src/activities/mark.ts",
+    "packages/features/session/src/activities/named-commands.ts",
+    "packages/features/session/src/activities/host/named-checks.ts",
     "packages/platform-db/src/repositories/reads.ts",
     "packages/platform-db/src/statements/remarks.ts",
     "packages/features/broker/src/activities/ticket-named.ts",
@@ -255,6 +272,7 @@ test("a change to the rules themselves needs the owner, and says that it can be 
     "packages/connectors/github/src/changed-files.ts",
     "apps/worker/src/bindings/critical.ts",
     "apps/cli/src/critical.ts",
+    "apps/cli/src/ticket-commands.ts",
   ]) {
     assert.deepEqual(rules([changed(file, "a", "b")]), [["mode_guard", file]]);
     // A file that moved would leave its entry here without effect.
@@ -276,13 +294,17 @@ test("in the larger files only the code that decides who approves needs the owne
     ["packages/platform-db/src/repositories/approvals.ts", 6],
     ["packages/platform-db/src/repositories/projects.ts", 1],
     ["packages/platform-db/src/directory.ts", 1],
-    ["packages/platform-db/src/statements/assemblies.ts", 2],
+    ["packages/platform-db/src/statements/assemblies.ts", 4],
+    ["packages/platform-db/src/repositories/assemblies.ts", 2],
+    ["packages/features/session/src/activities/journal.ts", 1],
     ["packages/platform-db/src/repositories/activity.ts", 5],
     ["packages/features/broker/src/activities/authority.ts", 2],
     ["packages/features/broker/src/activities/dispatch.ts", 1],
     ["packages/features/ship/src/activities/assess.ts", 3],
     ["packages/features/ship/src/activities/bind.ts", 5],
     ["packages/features/ship/src/activities/store.ts", 7],
+    ["packages/features/session/src/activities/host/finish.ts", 2],
+    ["packages/features/intake/src/api/index.ts", 2],
     ["packages/features/session/src/activities/host/push.ts", 4],
     ["packages/features/projects/src/api/index.ts", 4],
     ["apps/api/src/bindings/approvals.ts", 4],
@@ -290,11 +312,11 @@ test("in the larger files only the code that decides who approves needs the owne
     ["apps/api/src/bindings/http.ts", 1],
     ["apps/api/src/bindings/items.ts", 8],
     ["apps/api/src/bindings/serve.ts", 4],
-    ["apps/worker/src/bindings/shipping.ts", 8],
+    ["apps/worker/src/bindings/shipping.ts", 10],
     ["apps/worker/src/bindings/service.ts", 2],
     ["apps/worker/src/bindings/worker.ts", 3],
     ["deploy/local/factory.ts", 9],
-    ["deploy/local/launch.ts", 8],
+    ["deploy/local/launch.ts", 9],
     ["deploy/local/addition-effects.ts", 11],
     ["deploy/local/projects.ts", 3],
   ] as const) {
@@ -450,6 +472,7 @@ const facts: CriticalGateFacts = {
   ticketNamed: [],
   takenBack: false,
   sentBack: false,
+  commands: [],
   answered: [],
 };
 
@@ -484,6 +507,35 @@ test("the usual findings of the gate are not critical, and every other open one 
     assert.match(found?.reason ?? "", reason);
   }
   assert.deepEqual(said({ sentBack: true }), [["sent_back", "Your words to the agent"]]);
+});
+
+// Why: a program approves on its own what is not critical, and only the checks on GitHub would then stop a failure.
+test("a command of the ticket that did not pass is critical, and one that passed is not", () => {
+  const exited = (exitCode: number) => ({ variant: "exited", exitCode }) as const;
+  const passed = { command: "pnpm passed", end: exited(0) };
+  assert.deepEqual(criticalFindings({ ...facts, commands: [passed] }), []);
+  const [hit, ...others] = criticalFindings({
+    ...facts,
+    commands: [
+      passed,
+      { command: "pnpm failed", end: exited(1) },
+      { command: "pnpm slow", end: { variant: "not_finished", reason: "time_limit" } },
+      { command: "pnpm forgotten" },
+    ],
+  });
+  assert.deepEqual(others, []);
+  assert.equal(hit?.rule, "ticket_command");
+  assert.match(hit?.reason ?? "", /only you can approve/);
+  assert.deepEqual(hit?.subjects, [
+    "FAILED with exit code 1: pnpm failed",
+    "NOT FINISHED: pnpm slow",
+    "NOT RUN: pnpm forgotten",
+  ]);
+  const [long] = criticalFindings({ ...facts, commands: [{ command: `pnpm ${"x".repeat(60_000)}` }] });
+  assert.match(long?.subjects[0] ?? "", /^NOT RUN: pnpm x{195}\.\.\.$/);
+  const [unread] = criticalFindings({ ...facts, commands: "unreadable" });
+  assert.equal(unread?.rule, "ticket_command");
+  assert.match(unread?.reason ?? "", /could not be read/);
 });
 
 // Why: a remark and an unrelated finding need different instructions on the same card.

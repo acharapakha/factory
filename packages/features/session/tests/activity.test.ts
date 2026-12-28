@@ -203,6 +203,41 @@ test("live text survives silence, respects both window limits and leaves with th
   assert.equal(read().state, "none");
 });
 
+// The second go numbers its messages after the first. A later number that arrives first would drop the earlier text.
+test("the second go of a turn waits for what the first still sends", async (t) => {
+  const posts: unknown[] = [];
+  const first = Promise.withResolvers<void>();
+  t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
+    const body = JSON.parse(String(init.body));
+    if (body.message) posts.push(body.message.sequence);
+    if (body.message?.sequence === 1) await first.promise;
+    return Response.json({ answer: true });
+  });
+  const publish = publishTurns({
+    url: "http://127.0.0.1:1",
+    key: randomBytes(32).toString("base64url"),
+    projectId: logicalTurn.projectId,
+  });
+  const text = (sequence: number) => {
+    const message = { sequence, at: new Date().toISOString(), text: "text", cut: false };
+    return { rows: [], output: { state: "text" as const, message } };
+  };
+  publish({ ...target, rows: [] });
+  const sent = publish({ ...target, ...text(1) });
+  await setImmediate();
+  const timing = { startMs: 102, endMs: 900, toolMs: 1, callCount: 1, incomplete: false };
+  publish({ ...target, rows: [], timing });
+  const again = { ...target, startedAtMs: 1000 };
+  publish({ ...again, rows: [] });
+  const next = publish({ ...again, ...text(2) });
+  await setImmediate();
+  assert.deepEqual(posts, [1]);
+  first.resolve();
+  await Promise.all([sent, next]);
+  assert.deepEqual(posts, [1, 2]);
+  publish({ ...again, rows: [], timing });
+});
+
 test("interleaved turns publish live text and activity batches independently", async (t) => {
   const posts: unknown[] = [];
   t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
