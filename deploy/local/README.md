@@ -322,7 +322,7 @@ Each project gets at least two places, even if that exceeds the estimate or Dock
 
 An automatic start waits for a free agent. A ticket you start yourself can wait for one. Each agent has its own sandbox and repository copy. Agents of the same provider share its login and plan. An agent waiting for your answer or its plan keeps its place. You can answer, stop or cancel the ticket. Lowering the limit lets existing work finish and limits how many turns can run together. Draining stops new starts and lets existing work continue.
 
-An update keeps the stored mode and ticket limit. If you already use `auto` with a high limit, more agents can start as soon as the project has more places. Lower `--max-open` before updating if you want fewer. With open tickets the project keeps its old number of agents until the next full start without open tickets. A resume uses the installed number. Going back is safe because the earlier version allows at most two agents and its setup installs two again when the project is idle.
+An update keeps the stored mode and ticket limit. If you already use `auto` with a high limit, more agents can start as soon as the project has more places. Lower `--max-open` before updating if you want fewer. With open tickets the project keeps its old number of agents until the next full start without open tickets. A resume uses the installed number. Until then the other projects get at most the places that are left, but at least two. Going back to an earlier version is safe: its setup installs its own number when the project is idle.
 
 ## Let an agent use the factory
 

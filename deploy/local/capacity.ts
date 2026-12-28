@@ -25,21 +25,37 @@ export function capacity({ memory, processors }: DockerRoom, projects: readonly 
   return { total, limit, places };
 }
 
-export function planCapacity(room: DockerRoom | undefined, projects: readonly { projectId: string; label: string }[]) {
+/** `kept` are the places of projects with open tickets. Setup can't change them, so the others get at most the rest. */
+export function planCapacity(
+  room: DockerRoom | undefined,
+  projects: readonly { projectId: string; label: string }[],
+  kept: ReadonlyMap<string, number> = new Map(),
+) {
   const ids = projects.map((p) => p.projectId);
   const plan = room && capacity(room, ids);
-  const places = plan?.places ?? new Map(ids.map((id) => [id, 2]));
+  /** What each project gets as soon as none has open tickets. */
+  const wanted = plan?.places ?? new Map(ids.map((id) => [id, 2]));
+  const places = new Map(ids.filter((id) => kept.has(id)).map((id) => [id, kept.get(id) ?? 2]));
+  const sum = () => [...places.values()].reduce((all, count) => all + count, 0);
+  const changing = ids.filter((id) => !kept.has(id));
+  for (const [index, id] of changing.entries()) {
+    const later = 2 * (changing.length - index - 1);
+    places.set(id, Math.max(2, Math.min(wanted.get(id) ?? 2, (plan?.total ?? 0) - sum() - later)));
+  }
   const shares = projects.map(({ projectId, label }) => `${label} ${places.get(projectId)}`).join(", ");
   if (!room || !plan)
     return {
       places,
+      wanted,
       message: `Could not read Docker's memory or processors, so each project gets 2 places: ${shares}.`,
     };
   const { total, limit } = plan;
   const detail = limit === "memory" ? ` (${(room.memory / GiB).toFixed(1)} GiB in Docker)` : "";
-  const minimum = total < projects.length * 2 ? ", but the minimum of 2 per project exceeds that" : "";
+  const reasons = `the minimum of 2 per project${kept.size ? " and the places of open tickets" : ""}`;
+  const minimum = sum() > total ? `, but ${reasons} exceed${kept.size ? "" : "s"} that` : "";
   return {
     places,
+    wanted,
     message: `Room for ${total} ${total === 1 ? "agent" : "agents"}, limited by ${limit}${detail}${minimum}: ${shares}.`,
   };
 }
