@@ -1294,7 +1294,10 @@ export async function prerequisites(
   mode: StartMode,
   homeProblem = folderProblem(at.home),
 ) {
-  const docker = (await ask("docker", ["info", "--format", "{{.ServerVersion}}"], forDocker(env))) !== undefined;
+  const info = await ask("docker", ["info", "--format", "{{.ServerVersion}} {{.MemTotal}} {{.NCPU}}"], forDocker(env));
+  const docker = info !== undefined;
+  const [, memory = 0, processors = 0] = (info ?? "").split(/\s+/).map(Number);
+  const room = [memory, processors].every((n) => Number.isSafeInteger(n) && n > 0) ? { memory, processors } : undefined;
   const found = await lookAtMachine(at, env, docker);
   const whole = !docker || mode === "update";
   let unsuitable = setProblems(at, found.projects, whole);
@@ -1339,7 +1342,7 @@ export async function prerequisites(
     for (const [role, password] of Object.entries(stack.passwords))
       checkPassword(join(at.secrets, "postgres", role), password);
   }
-  return { stack, state, ...found, config, settings };
+  return { stack, state, ...found, config, settings, room };
 }
 
 /** Starts everything and stops it on a signal. A rehearsal changes how a program reaches the outside world. */
@@ -1377,7 +1380,12 @@ export async function up(
   const resume = kind === "resume" || temporary;
   const afterUpdate = kind === "after-update";
   const mode = resume ? "resume" : "start";
-  const { stack, state, machine, projects, commit, config, settings } = await prerequisites(at, env, mode, homeProblem);
+  const { stack, state, machine, projects, commit, config, settings, room } = await prerequisites(
+    at,
+    env,
+    mode,
+    homeProblem,
+  );
   if (choice.config && config !== choice.config) throw new Refused("The selected stack changed.");
   const unchanged = async () => {
     const [current, resolved] = await Promise.all([readBuild(env), settings()]);
@@ -1425,6 +1433,7 @@ export async function up(
     );
   const boot = launch(at.home, projects, jobs, binding, restored, rehearse, writeReadiness, say, check, updates, {
     afterUpdate,
+    room,
     managed: !!choice.pair,
   });
   const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;

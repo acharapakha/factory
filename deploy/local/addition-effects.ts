@@ -27,7 +27,7 @@ import { validateProjectId } from "../../packages/contracts/src/index.ts";
 import { type AdditionEffects, draftDigest, FactoryChanged } from "./additions.ts";
 import { type ChangeEffects, setupProblem } from "./changes.ts";
 import { folderProblem, type LocalProject, type Programs } from "./factory.ts";
-import { compatible, inventory, type launch, severalPassthrough } from "./launch.ts";
+import { compatible, inventory, type launch, severalPassthrough, withPlaces } from "./launch.ts";
 import { type Draft, ProjectConflict, projectFileProblem } from "./projects.ts";
 import type { Program, Projects } from "./supervisor.ts";
 
@@ -155,13 +155,25 @@ export function additionEffects({
     return project;
   }
 
+  function down({ label }: LocalProject) {
+    say(`Project ${label} is set up, but its programs don't run. The next start of the factory tries again.`);
+    return "down" as const;
+  }
+
   async function startPair(project: LocalProject, signal: AbortSignal): Promise<"ready" | "stopped" | "down"> {
     const { projectId } = project;
     if (!(await unchanged())) {
       say(`Project ${project.label} is set up, but the checkout changed. Start the factory again to serve it.`);
       return "down";
     }
-    const result = await programs.start(projectId, added.pair(project));
+    let places: number | undefined;
+    try {
+      places = (await stored(signal)).get(projectId)?.places;
+    } catch {
+      if (signal.aborted) return "stopped";
+      return down(project);
+    }
+    const result = await programs.start(projectId, added.pair(project, places));
     if (result.is === "stopped") return "stopped";
     if (result.is === "ready") {
       const confirmed = await added.confirmed(projectId, signal);
@@ -172,8 +184,7 @@ export function additionEffects({
       }
       await programs.end(projectId);
     }
-    say(`Project ${project.label} is set up, but its programs don't run. The next start of the factory tries again.`);
-    return "down";
+    return down(project);
   }
 
   async function saveProjects(projectId?: string) {
@@ -437,7 +448,9 @@ export function additionEffects({
             // A full start skipped setup while suspended. Refresh the installed release before starting its worker.
             project.checkFile();
             if (added.needsSetup(projectId)) {
-              if ((await step(projectId, jobs.setup(project))) === "stopped") return;
+              const places = added.planned(projectId);
+              const setup = jobs.setup(project);
+              if ((await step(projectId, places ? withPlaces(setup, places) : setup)) === "stopped") return;
               added.setUp(projectId);
             }
             await startPair(project, signal);
