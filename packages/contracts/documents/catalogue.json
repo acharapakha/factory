@@ -1175,7 +1175,7 @@
       "family": "messaging",
       "name": "ResolveWaitRequest",
       "major": 1,
-      "digest": "sha256:b61fa922b6ca49fc69a43bcf129371a62f26efe381836a1f793a211e96c3c68d"
+      "digest": "sha256:a371fc656fcb37a4c862e76a8c7708c0e7c7199e2a5592cef781e8f2788676ea"
     },
     "urn:factory:messaging:StagedRequest:1": {
       "family": "messaging",
@@ -2351,7 +2351,7 @@
       "family": "session",
       "name": "RunStart",
       "major": 1,
-      "digest": "sha256:c33ea0ff5117b31bc23ab710e5980d9f70cc6b273033772f2652242d2b9150e0"
+      "digest": "sha256:34337174a757d199b0f47220d03e6a3d248fc43d56dd9a0eb2a185130d5c3e10"
     },
     "urn:factory:session:RunTransitionReceipt:1": {
       "family": "session",
@@ -2939,7 +2939,7 @@
       "family": "tools",
       "name": "PipelineAskInput",
       "major": 1,
-      "digest": "sha256:83e056d7576d8121ae6f5ab172154ccedc8ad90b597c0dbabd9cb04324e4e55f"
+      "digest": "sha256:6946e2f82a0edfda67f86f5b648edafbd059f3b5a55fc37c554066535abcb60b"
     },
     "urn:factory:tools:PipelineReadInput:1": {
       "family": "tools",
@@ -4136,7 +4136,7 @@
       "callers": ["session.RunWorkflow", "pipeline.WorkItemWorkflow"],
       "receivers": [],
       "input": "urn:factory:messaging:ResolveWaitRequest:1",
-      "inputDigest": "sha256:b61fa922b6ca49fc69a43bcf129371a62f26efe381836a1f793a211e96c3c68d",
+      "inputDigest": "sha256:a371fc656fcb37a4c862e76a8c7708c0e7c7199e2a5592cef781e8f2788676ea",
       "output": ["urn:factory:messaging:WaitDisposition:1"],
       "outputDigests": {
         "urn:factory:messaging:WaitDisposition:1": "sha256:f46cd20f961c077868941c0e0307b8b33a21cf660f97176b06d50c2d307c8a6d"
@@ -5290,7 +5290,7 @@
       "callers": ["pipeline.WorkItemWorkflow"],
       "receivers": [],
       "input": "urn:factory:session:RunStart:1",
-      "inputDigest": "sha256:c33ea0ff5117b31bc23ab710e5980d9f70cc6b273033772f2652242d2b9150e0",
+      "inputDigest": "sha256:34337174a757d199b0f47220d03e6a3d248fc43d56dd9a0eb2a185130d5c3e10",
       "output": ["urn:factory:session:RunOutcome:1"],
       "outputDigests": {
         "urn:factory:session:RunOutcome:1": "sha256:71d3dfcca533c52bab4f3c9af4132c7c1dcedf7a803f7023243369d2c35f8ec1"
@@ -6245,7 +6245,7 @@
       "version": "1.0.0",
       "owner": "messaging",
       "inputSchemaId": "urn:factory:tools:PipelineAskInput:1",
-      "inputDigest": "sha256:83e056d7576d8121ae6f5ab172154ccedc8ad90b597c0dbabd9cb04324e4e55f",
+      "inputDigest": "sha256:6946e2f82a0edfda67f86f5b648edafbd059f3b5a55fc37c554066535abcb60b",
       "outputSchemaId": "urn:factory:tools:StagedQuestion:1",
       "outputDigest": "sha256:9bcec5a2b62a05ba160ccdb7505a1663ca43b2468912f0701090070dea3b526e",
       "outageSafe": false
@@ -6407,6 +6407,8 @@
         "project_required",
         "attempt_superseded",
         "unroutable",
+        "quarantined",
+        "scan_timeout",
         "login_unavailable"
       ],
       "status": 202,

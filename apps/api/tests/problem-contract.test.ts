@@ -24,6 +24,7 @@ const requests = {
   DrainAdmission: [{ draining: true }],
   SetAdmission: [{ mode: "auto", maxOpen: 1 }],
   SubmitDirection: [{ traversalId: "visit-1", resultDigest: expectedDigest, choice: "decline" }, "1"],
+  AnswerAsk: [{ askId: "ask", replyTo: "ask", choice: { variant: "option", optionId: "o2" } }, "1"],
   SubmitSteer: [{ variant: "direct", target, text: "Check this", reviewedThrough: 0 }],
   StopWork: [{ runId: target.runId }],
   ResumeWork: [{ target }],

@@ -80,6 +80,27 @@ export const definitions = [
     },
   },
   {
+    name: "pipeline_ask",
+    description:
+      "Before building, ask the owner about a fork, and nothing else. A fork came up in the work, neither the architecture nor common sense decides it, and it has at least two approaches that pull later work in directions that don't fit together. A hard or critical change that follows the design is not a fork. Decide everything else and say in the change what you decided. Recommend one option (o1 for the first, o2 for the second, etc.). It applies if time runs out. You can ask once, before your first commit: a commit made earlier in this run is dropped. After asking, end this turn immediately.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["to", "question", "options", "recommendedOptionId"],
+      properties: {
+        to: {
+          type: "object",
+          additionalProperties: false,
+          required: ["variant"],
+          properties: { variant: { enum: ["human"] } },
+        },
+        question: text,
+        options: { type: "array", minItems: 2, maxItems: 6, uniqueItems: true, items: text },
+        recommendedOptionId: { type: "string", pattern: "^o[1-6]$" },
+      },
+    },
+  },
+  {
     name: "delegate",
     description:
       "Stage parts of one change in order. Each helper uses a separate run and counts against this ticket's limits. Commit your changes and end the turn. Only a final result submits the plan for a decision.",
