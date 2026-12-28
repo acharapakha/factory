@@ -7,7 +7,7 @@ const LOCAL = "sandbox-base:local";
 const NO_DIGEST =
   "Docker gives images built here no digest. Turn on its containerd image store and run: images/build.sh sandbox-base";
 
-type Result = { ok: boolean; stdout: string; output: string };
+type Result = { ok: boolean; stdout: string; output: string; timedOut?: true };
 type Run = (file: string, args: string[], timeout: number) => Promise<Result>;
 type Image = { image: string; fetched?: true; problem?: never } | { image?: never; problem: string };
 
@@ -36,6 +36,8 @@ export async function sandboxImage(
   const before = await inspect();
   const present = digest(before);
   if (present) return { image: present };
+  // Docker didn't say that the image is missing. A new build could replace one that is there.
+  if (before.timedOut) return failure(`Could not inspect ${wanted}.`, before.output);
   if (!published && before.ok) return { problem: NO_DIGEST };
   if (mode === "look")
     return {
@@ -104,7 +106,9 @@ export function imageProgram(env: NodeJS.ProcessEnv): Run {
       };
       const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
       for (const signal of signals) process.on(signal, interrupt);
+      let timedOut = false;
       const timer = setTimeout(() => {
+        timedOut = true;
         reason = `Timed out after ${timeout / 1000} seconds.`;
         signalGroup("SIGKILL");
       }, timeout);
@@ -114,9 +118,9 @@ export function imageProgram(env: NodeJS.ProcessEnv): Run {
         for (const signal of signals) process.off(signal, interrupt);
         if (interrupted) return reject(new Error(tail(`${output}\nInterrupted.`)));
         const ok = code === 0 && !reason;
-        if (reason) append(`\n${reason}`);
+        if (reason) append(output ? `\n${reason}` : reason);
         else if (!ok && !output.trim()) output = signal || `Exit code ${code}.`;
-        resolve({ ok, stdout, output });
+        resolve({ ok, stdout, output, ...(timedOut && { timedOut }) });
       });
     });
 }

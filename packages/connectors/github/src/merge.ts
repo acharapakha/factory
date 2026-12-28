@@ -3,6 +3,7 @@ import {
   CHECKS_CHANGED,
   CHECKS_NOT_GREEN,
   type CodeHostResult,
+  type EnqueuePrRequest,
   HEAD_SHA_MOVED,
   type MergePrRequest,
   type MergeReceipt,
@@ -52,16 +53,15 @@ async function moved(s: ReadSession, branch: string, expected: string, reason: s
 }
 
 // Keep the first assessment across an authentication retry, even if a replacement check also passed.
-export function prepareMerge(req: MergePrRequest, now: () => number) {
+export function assessMerge(req: EnqueuePrRequest, baseSha?: string) {
   let previous: string | undefined;
   let originalMarker: string | undefined;
-  return async function mergePr(s: ReadSession, write: Writer): Promise<CodeHostResult<MergeReceipt>> {
+  return async (s: ReadSession): Promise<CodeHostResult<string>> => {
     const {
       repo,
       prNumber,
       expectedHeadSha: headSha,
       expectedBaseRef: baseRef,
-      expectedBaseSha: baseSha,
       expectedPrRepresentationDigest: representationDigest,
     } = req;
     const initial = await readPr(s, repo, prNumber);
@@ -92,13 +92,15 @@ export function prepareMerge(req: MergePrRequest, now: () => number) {
     const visibility = await fetchRepoVisibility(s, repo.owner, repo.name);
     if (visibility.status !== "known") return unreadable();
     for (let pass = 0; pass < 2; pass++) {
-      const live = await lookupBranchRef(s, baseRef);
-      if (live.state !== "present") return unreadable();
-      if (live.sha !== baseSha) return precondition(BASE_SHA_MOVED);
-      const ancestry = await fetchHeadIncludesBase(s, target, baseRef, live);
-      if (ancestry.status !== "known") return unreadable();
-      if (!ancestry.includesBase || ancestry.baseSha !== baseSha || ancestry.headSha !== headSha)
-        return precondition("ancestry_unverified");
+      if (baseSha !== undefined) {
+        const live = await lookupBranchRef(s, baseRef);
+        if (live.state !== "present") return unreadable();
+        if (live.sha !== baseSha) return precondition(BASE_SHA_MOVED);
+        const ancestry = await fetchHeadIncludesBase(s, target, baseRef, live);
+        if (ancestry.status !== "known") return unreadable();
+        if (!ancestry.includesBase || ancestry.baseSha !== baseSha || ancestry.headSha !== headSha)
+          return precondition("ancestry_unverified");
+      }
       const ids: (number | null)[] = [];
       const checks = await fetchChecksOnHead(s, target, ids);
       if (checks.status !== "known") return unreadable();
@@ -108,7 +110,8 @@ export function prepareMerge(req: MergePrRequest, now: () => number) {
       if (previous !== undefined && current !== previous) return precondition(CHECKS_CHANGED);
       previous = current;
       const drift =
-        (await moved(s, headRef, headSha, HEAD_SHA_MOVED)) ?? (await moved(s, baseRef, baseSha, BASE_SHA_MOVED));
+        (await moved(s, headRef, headSha, HEAD_SHA_MOVED)) ??
+        (baseSha === undefined ? undefined : await moved(s, baseRef, baseSha, BASE_SHA_MOVED));
       if (drift) return drift;
       const latest = await readPr(s, repo, prNumber);
       if (!latest.ok) return unreadable();
@@ -116,6 +119,21 @@ export function prepareMerge(req: MergePrRequest, now: () => number) {
       if (refusal) return refusal;
     }
     if (s.invalidated()) return precondition("session_invalidated");
+    return ok(originalMarker);
+  };
+}
+
+export function prepareMerge(req: MergePrRequest, now: () => number) {
+  const assess = assessMerge(req, req.expectedBaseSha);
+  return async function mergePr(s: ReadSession, write: Writer): Promise<CodeHostResult<MergeReceipt>> {
+    const {
+      prNumber,
+      expectedHeadSha: headSha,
+      expectedBaseRef: baseRef,
+      expectedPrRepresentationDigest: representationDigest,
+    } = req;
+    const assessment = await assess(s);
+    if (!assessment.ok) return assessment;
     const reply = await write("PUT", `/${prNumber}/merge`, {
       sha: headSha,
       merge_method: req.mergeMethod,
@@ -125,7 +143,7 @@ export function prepareMerge(req: MergePrRequest, now: () => number) {
     if (!reply.ok) return reply;
     const { body } = reply.value;
     if (!record(body) || body.merged !== true || !sha(body.sha)) return ambiguous("merge");
-    const proof = await probeMerge(s, req, now, originalMarker);
+    const proof = await probeMerge(s, req, now, assessment.value);
     if (
       !proof.ok ||
       proof.result.variant !== "present_matching" ||

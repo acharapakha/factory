@@ -29,6 +29,7 @@ export type Frame =
       /** How many skills and slash commands the program offers. */
       readonly extras: number;
     }
+  | { readonly kind: "working" }
   | { readonly kind: "text"; readonly text: string }
   /** The program tells a provider's error where an answer would stand. `alone`: the line holds nothing else. */
   | { readonly kind: "provider_error"; readonly alone: boolean }
@@ -111,7 +112,7 @@ function assistant(fields: Fields): Frame[] {
         return [{ kind: "call", id: text(block, "id"), tool: text(block, "name") }];
       case "thinking":
       case "redacted_thinking":
-        return [];
+        return [{ kind: "working" }];
       default:
         throw unknown();
     }
@@ -183,7 +184,6 @@ function reportsProgress(fields: Fields): boolean {
   const { subtype, status, compact_result: shortened, permissionMode } = fields;
   switch (subtype) {
     case "thinking_tokens":
-    case "api_retry":
       return true;
     // The program shortens a long conversation, or has tried to. A status can also tell another permission mode.
     case "status":
@@ -286,7 +286,7 @@ function rateLimit(fields: Fields): Frame {
 /** Whether a line names its session. Another session's was refused before. */
 const ownLine = (fields: Fields): boolean => typeof fields.session_id === "string";
 
-/** What one line of session `sessionId` says. Frames that only report progress give nothing. */
+/** What one line of session `sessionId` says. */
 export function readFrames(line: string, sessionId: string): readonly Frame[] {
   const fields = parseLine(line);
   if (fields.type === "rate_limit_event")
@@ -300,7 +300,8 @@ function known(fields: Fields): readonly Frame[] {
   switch (fields.type) {
     case "system":
       if (fields.subtype === "init") return [initialization(fields)];
-      if (reportsProgress(fields)) return [];
+      if (fields.subtype === "api_retry") return [];
+      if (reportsProgress(fields)) return [{ kind: "working" }];
       if (typeof fields.subtype === "string" && fields.subtype.startsWith("hook_"))
         throw new OutputProblem("adapter_incompatible", "hook_ran");
       throw unknown();

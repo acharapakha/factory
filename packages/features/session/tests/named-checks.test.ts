@@ -416,3 +416,24 @@ test("what is over the limits is not run and still named", async (t) => {
 test("a ticket that names no command leaves no checks", async (t) => {
   assert.equal((await writer(t, objective("- [ ] It works.")).finish()).checks, undefined);
 });
+
+// A stalled correction must not send a finished commit through recovery.
+test("a loop on the second go leaves the first commit in place", async (t) => {
+  const w = writer(t, objective(`- [ ] \`${FAILS}\``));
+  let goes = 0;
+  w.f.state.turn = async function* () {
+    yield { type: "session.started", nativeSessionId: "native", cliVersion: w.f.pins.cliVersion };
+    if (++goes === 1) {
+      yield { type: "turn.completed", stopReason: "end" };
+      return;
+    }
+    for (let i = 0; i < 20; i++) {
+      const call = { tool: "mcp__factory__record_evidence", callId: String(i) };
+      yield { type: "tool.requested", ...call };
+      yield { type: "tool.completed", ...call, status: "error" };
+    }
+  };
+  assert.equal((await w.finish()).head, w.f.state.head);
+  assert.equal(goes, 2);
+  assert.equal(w.f.steps.filter((step) => step === "interrupt").length, 1);
+});

@@ -297,20 +297,15 @@ node apps/cli/src/main.ts --project <projectId> start <ticket>
 
 ### How many tickets and agents work at once
 
-A project has one limit: the number of its open tickets. `admission status` shows it. Set it with `admission manual --max-open 2` if you start each ticket yourself, or with `admission auto --max-open 2` if the factory should start the ready ones. Without a setting it is 1.
+At each full start the launcher checks how much memory and how many processors Docker has. It keeps 2 GiB for the stack, proxy and short helpers, then counts one agent per 2 GiB left and one per pair of processors. The smaller count wins, up to 12 agents so there are enough networks for a second stack for tests. A sandbox can still use up to 4 GiB.
 
-| Limit | What works at the same time                                                                                     |
-| ----- | --------------------------------------------------------------------------------------------------------------- |
-| 1     | One ticket, so one agent.                                                                                       |
-| 2     | Two tickets with an agent each. A ticket in delivery takes a place, too: beside it there is room for one agent. |
-| 3     | Two tickets with an agent each, and one in delivery.                                                            |
+Each project gets at least two places, even if that exceeds the estimate or Docker can't report its resources. The first project in launch order gets all the places left over. A suspended project keeps its share. Archived projects take none. Projects never borrow from each other. For example, 14 GiB and 16 processors give six places. With two projects the first gets four and the second gets two. A project added while the factory runs gets two until the next full start.
 
-There are never more than two agents in a project, whatever the limit. An automatic start waits until an agent is free. A ticket that you start above that waits for its agent. Each agent has its own sandbox and copy of the repository, but agents of the same provider share its login and its plan.
+`admission status` shows the project's limit on open tickets. It defaults to one. Use `admission manual --max-open 5` to start tickets yourself or `admission auto --max-open 5` to let the factory start ready tickets. **A ticket in delivery counts too.** With four agent places, five open tickets allow four agents and one delivery. Each project delivers one change at a time. Raising the ticket limit cannot give the project more agents.
 
-- An agent that waits for your answer or for its plan keeps its sandbox and so its place. Two of them keep every other agent waiting. Answer them, or `stop` or `cancel` the ticket.
-- **You lower the limit from 2 to 1 while two agents work:** both tickets go on to their end, and only one of their agents works at a time. No other ticket gets an agent before both have made room.
-- **You drain while two agents work:** both go on to their end, and nothing new starts.
-- The limit stays as it is when you update the factory. If an earlier version stored `auto` with a limit of 2 or more, two agents work at once from the first start of this version on. Set the limit to 1 before the update if you don't want that.
+An automatic start waits for a free agent. A ticket you start yourself can wait for one. Each agent has its own sandbox and repository copy. Agents of the same provider share its login and plan. An agent waiting for your answer or its plan keeps its place. You can answer, stop or cancel the ticket. Lowering the limit lets existing work finish and limits how many turns can run together. Draining stops new starts and lets existing work continue.
+
+An update keeps the stored mode and ticket limit. If you already use `auto` with a high limit, more agents can start as soon as the project has more places. Lower `--max-open` before updating if you want fewer. With open tickets the project keeps its old number of agents until the next full start without open tickets. A resume uses the installed number. Going back is safe because the earlier version allows at most two agents and its setup installs two again when the project is idle.
 
 ## Let an agent use the factory
 

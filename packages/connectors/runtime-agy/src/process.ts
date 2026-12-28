@@ -182,6 +182,7 @@ class Output {
   readonly #open = new Map<string, string>();
   readonly #seen = new Set<string>();
   #words = "";
+  #nextUpdate = 0;
   /** The answer that the model hasn't finished. */
   #writing: string | undefined;
   /** Answers since the last call, until it is clear that the model isn't asked again. The host joins what it is told. */
@@ -260,7 +261,14 @@ class Output {
     this.#expectFinished(id);
     this.#writing = done ? undefined : id;
     this.#words += text;
-    if (!done) return [];
+    if (!done) {
+      // The program can send several fragments of a single word.
+      const now = performance.now();
+      if (!text || now < this.#nextUpdate) return [];
+      this.#nextUpdate = now + 1000;
+      return [{ type: "working" }];
+    }
+    this.#nextUpdate = 0;
     const words = this.#words.trimEnd();
     this.#words = "";
     this.#answered = words.trim() !== "";
@@ -268,7 +276,7 @@ class Output {
     if (this.#blank) return [];
     this.#empty = 0;
     this.#held.push({ type: "assistant.text", text: words });
-    return [];
+    return [{ type: "working" }];
   }
 
   #tool({ id, name, state }: Extract<Frame, { kind: "tool" }>): readonly Event[] {
