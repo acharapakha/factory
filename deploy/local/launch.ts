@@ -3,9 +3,9 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import type { ProjectAdditions } from "../../apps/api/src/bindings/project-requests.ts";
 import { uuid } from "../../packages/contracts/src/formats.ts";
-import { automaticReview, checkReviewRecords, type ReviewOptions } from "./auto-review.ts";
 import { type DockerRoom, planCapacity } from "./capacity.ts";
 import type { Claims, LocalProject, Programs } from "./factory.ts";
+import { withMachineModels } from "./models.ts";
 import { type installation, resumeChecks } from "./recovery.ts";
 import type { Program, ProgramStage, StartupProgress } from "./supervisor.ts";
 
@@ -109,12 +109,13 @@ export function launch(
     afterUpdate,
     managed,
     room,
-    review,
+    refresh,
   }: {
     readonly afterUpdate: boolean;
     readonly managed: boolean;
     readonly room: DockerRoom | undefined;
-    readonly review: ReviewOptions & { bind(all: readonly LocalProject[]): ReturnType<typeof installation> };
+    /** Finds the models of this machine. The named projects have an open ticket and keep the ones they started with. */
+    readonly refresh: (open: readonly string[]) => Promise<void>;
   },
 ) {
   const bootId = randomUUID();
@@ -156,7 +157,7 @@ export function launch(
   const findArchived = () => {
     archived = [...states].flatMap(([id, { lifecycle }]) => (lifecycle === "archived" ? [id] : []));
   };
-  const setup: ProgramStage = async (_, trySetup) => {
+  const setup: ProgramStage = async () => {
     states = await inventory(rehearse(jobs.inventory));
     findArchived();
     for (const [id, { lifecycle }] of states)
@@ -183,45 +184,10 @@ export function launch(
     compatible(participants);
     check(selected);
     for (const project of selected) project.checkFile();
-    const prepare = automaticReview(
-      home,
-      review,
-      say,
-      async (id) => {
-        const { command, ...job } = rehearse(jobs.inventory);
-        return (await inventory({ ...job, command: [...command, id] }, review.signal)).get(id)?.ticket !== undefined;
-      },
-      (project, account, attempt) => {
-        const job = withPlaces(jobs.setup(project), planned.get(project.projectId));
-        return trySetup(
-          rehearse({
-            ...job,
-            command: attempt ? [...job.command, "--attempt"] : job.command,
-            env: { ...job.env, FACTORY_ACCOUNT_FILE: account },
-          }),
-        );
-      },
-      selected,
-      archived,
-    );
-    const ordinary: LocalProject[] = [];
-    let changed = false;
-    for (const p of selected) {
-      if (review.signal.aborted) return [];
-      const next = await prepare(p);
-      if (!next) ordinary.push(p);
-      else if (p !== next) {
-        added.replace(next);
-        changed = true;
-      }
-    }
-    if (changed) {
-      selected = known.filter((p) => !idle.has(p.projectId));
-      for (const project of known) project.checkFile();
-      binding = review.bind(known);
-      check(selected);
-    }
-    return ordinary.map(
+    await refresh([...states].flatMap(([id, { openWork }]) => (openWork ? [id] : [])));
+    for (const project of withMachineModels(home, known)) added.replace(project);
+    selected = known.filter((p) => !idle.has(p.projectId));
+    return selected.map(
       (p): Program => ({
         ...rehearse(withPlaces(jobs.setup(p), planned.get(p.projectId))),
         name: name("project setup", p),
@@ -246,7 +212,6 @@ export function launch(
           );
       }
       await binding.save(selected);
-      checkReviewRecords(home, selected, "after setup", say);
     } else {
       try {
         states = await directory(jobs.migration.env);

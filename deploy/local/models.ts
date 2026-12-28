@@ -1,0 +1,77 @@
+// The models that every project uses, as the last full start found them.
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { findModels } from "../../packages/connectors/providers/src/index.ts";
+import { choosesModels, modelProfiles, parseWorkerProfiles } from "../../packages/features/projects/src/api/index.ts";
+import type { WorkerProfiles } from "../../packages/features/projects/src/profiles.ts";
+import { fileProblem, type LocalProject, writePrivate } from "./factory.ts";
+
+interface Models {
+  readonly latest?: WorkerProfiles;
+  /** What a project with an open ticket started it with. Null: what its file says. */
+  readonly kept: Readonly<Record<string, WorkerProfiles | null>>;
+}
+
+const place = (home: string) => join(home, "models.json");
+
+function readModels(home: string): Models {
+  const path = place(home);
+  if (!existsSync(path)) return { kept: {} };
+  const invalid = new Error(`${path} can't be read. Remove it and run pnpm factory:up.`);
+  if (fileProblem(path)) throw invalid;
+  const profiles = (value: unknown) => {
+    const read = parseWorkerProfiles(JSON.stringify(value));
+    if (!read) throw invalid;
+    return read;
+  };
+  try {
+    const { latest, kept } = JSON.parse(readFileSync(path, "utf8"));
+    return {
+      latest: profiles(latest),
+      kept: Object.fromEntries(Object.entries(kept).map(([id, value]) => [id, value && profiles(value)])),
+    };
+  } catch {
+    throw invalid;
+  }
+}
+
+const modelsOf = ({ latest, kept }: Models, projectId: string) =>
+  Object.hasOwn(kept, projectId) ? (kept[projectId] ?? undefined) : latest;
+
+/**
+ * The projects with the models that they use now. A file with profiles or roles of its owner's choice decides by itself,
+ * and so does every file before the first look at this machine.
+ */
+export function withMachineModels(home: string, projects: readonly LocalProject[]): LocalProject[] {
+  const models = readModels(home);
+  return projects.map((project) => {
+    const profiles = choosesModels(project.project) ? undefined : modelsOf(models, project.projectId);
+    return { ...project, profiles: profiles ?? project.project.profiles, fromModels: profiles !== undefined };
+  });
+}
+
+/** Asks every installed provider. A project with an open ticket keeps what it has. */
+export async function refreshModels(
+  home: string,
+  open: readonly string[],
+  {
+    env,
+    signal,
+    find = findModels,
+  }: { readonly env: NodeJS.ProcessEnv; readonly signal: AbortSignal; readonly find?: typeof findModels },
+  say: (line: string) => void,
+) {
+  const latest = modelProfiles(await find({ env, signal, report: say }));
+  signal.throwIfAborted();
+  if (!Object.keys(latest).length) {
+    say("No provider offers a model, so the projects keep the models they have.");
+    return;
+  }
+  const before = readModels(home);
+  writePrivate(
+    place(home),
+    JSON.stringify({ latest, kept: Object.fromEntries(open.map((id) => [id, modelsOf(before, id) ?? null])) }),
+  );
+  const list = Object.values(latest).map(({ provider, model, modelClass }) => `${modelClass} ${provider} ${model}`);
+  say(`Models for new tickets: ${[...new Set(list)].join(", ")}.`);
+}

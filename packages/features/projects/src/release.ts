@@ -126,7 +126,8 @@ export function runtimeManifest(
   const ids = Object.keys(project.storedProfiles)
     .filter((id) => id !== project.profileId)
     .sort();
-  const profiles = [project.profileId, ...ids].map((profileId) => {
+  const first = project.storedProfiles[project.profileId] ? [project.profileId] : [];
+  const profiles = [...first, ...ids].map((profileId) => {
     const provider = project.storedProfiles[profileId]?.provider;
     if (!provider) throw new Error("Missing runtime profile");
     const pins = silent.has(provider) ? undefined : facts.pins[profileId];
