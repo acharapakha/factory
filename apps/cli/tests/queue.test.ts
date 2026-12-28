@@ -85,6 +85,7 @@ The list is not complete. The tracker has more tickets than are shown here, or i
 Ready: 1
   EX-1: "Fix\\u001b[2J it\\nReady: None"
     Priority: urgent. Created 3 h 0 min ago. https://tracker.example/EX-1
+    An earlier try ended: Failed. It isn't started by itself again. See why with: node apps/cli/src/main.ts status item-1
 Waiting for other tickets: 1
   EX-2: "Title of EX-2"
     Priority: none. Created 3 h 0 min ago. https://tracker.example/EX-2
