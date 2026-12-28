@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, test } from "node:test";
 import { readClaudeAccount } from "@acharapakha/factory-connectors/runtime-claude";
+import { alive } from "./fake.ts";
 
 const ADDRESS = "someone@example.com";
 const SIGNED_IN = { loggedIn: true, authMethod: "claude.ai", email: ADDRESS, subscriptionType: "max" };
@@ -49,7 +50,10 @@ test("a signed-out program is signed out, also when it ends with an error code",
 // Why: "signed out" would ask a person to sign in again, and an error that quotes the answer would leak the address.
 for (const [name, text] of [
   ["no address", JSON.stringify({ ...SIGNED_IN, email: undefined })],
-  ["an address in another form", JSON.stringify({ ...SIGNED_IN, email: `Someone <${ADDRESS}>` })],
+  ["a name with an address", JSON.stringify({ ...SIGNED_IN, email: `Someone <${ADDRESS}>` })],
+  ["an open bracket before the address", JSON.stringify({ ...SIGNED_IN, email: `<${ADDRESS}` })],
+  ["an address with an empty part", JSON.stringify({ ...SIGNED_IN, email: "first..last@example.com" })],
+  ["an address without a host name", JSON.stringify({ ...SIGNED_IN, email: "someone@-." })],
   ["no sign-in state", JSON.stringify({ ...SIGNED_IN, loggedIn: "true" })],
   ["text that isn't JSON", `Signed in as ${ADDRESS}`],
   ["JSON of another form", JSON.stringify([SIGNED_IN])],
@@ -65,10 +69,15 @@ test("too much output is unreadable", async () => {
 });
 
 test("a program that hangs after its answer is ended and unreadable", async () => {
-  const path = program(JSON.stringify(SIGNED_IN), "exec sleep 60");
-  assert.deepEqual(await readClaudeAccount(path, 500), { state: "unreadable", reason: "timeout" });
+  const path = program(JSON.stringify(SIGNED_IN), `echo $$ > '${root}/pid'\nexec sleep 60`);
+  assert.deepEqual(await readClaudeAccount(path, 3_000), { state: "unreadable", reason: "timeout" });
+  assert.equal(alive(Number(readFileSync(join(root, "pid"), "utf8"))), false);
 });
 
-test("a program that isn't there is unreadable", async () => {
-  assert.deepEqual(await readClaudeAccount(join(root, "none")), { state: "unreadable", reason: "launch_failed" });
+test("a program that isn't there or whose interpreter is missing can't be started", async () => {
+  const failed = { state: "unreadable", reason: "launch_failed" };
+  assert.deepEqual(await readClaudeAccount(join(root, "none")), failed);
+  const path = join(root, "broken");
+  writeFileSync(path, `#!${root}/none\n`, { mode: 0o700 });
+  assert.deepEqual(await readClaudeAccount(path), failed);
 });

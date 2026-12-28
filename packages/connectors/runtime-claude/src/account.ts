@@ -7,7 +7,9 @@ import { sessionEnvironment } from "./settings.ts";
 
 const ANSWER_BYTES = 64 * 1024;
 const TIMEOUT_MS = 10_000;
-const ADDRESS = /^[!-?A-~]{1,64}@[A-Za-z0-9.-]{1,253}$/;
+/** Words joined by single dots, an `@`, and a host name of at least two parts. */
+const ADDRESS =
+  /^(?=.{1,254}$)[\w!#$%&'*+/=?^`{|}~-]+(\.[\w!#$%&'*+/=?^`{|}~-]+)*@([A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?\.)+[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?$/;
 /** A kind is a short name. Other text could hold account details. */
 const KIND = /^[A-Za-z0-9._-]{1,64}$/;
 
@@ -62,6 +64,8 @@ export const readClaudeAccount = (path: string, timeoutMs = TIMEOUT_MS): Promise
     try {
       const said = await runBounded(command, timeoutMs, ANSWER_BYTES);
       if (said.stopped !== undefined) return unreadable(said.stopped === "output_limit" ? "output_limit" : "timeout");
+      // A missing interpreter ends like this. On macOS its code is the 1 of any other failure.
+      if (said.stdout === "" && said.code !== 0) return unreadable("launch_failed");
       // A signed-out program may end with a code other than 0, so the answer decides.
       return accountOf(said.stdout);
     } catch (error) {
