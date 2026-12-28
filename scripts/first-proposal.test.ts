@@ -186,7 +186,7 @@ for (const [sensitive, what] of [false, true].flatMap((each) =>
     assert.ok(pull.title.length <= 256 && pull.body.length <= 65_536);
     assert.equal(pull.title === text.title, !sensitive);
     assert.equal(pull.body.startsWith(text.body.replace(/[ \t]+$/gm, "")), !sensitive);
-    if (sensitive) assert.match(pull.body, /^\\`\\`\\`/);
+    if (sensitive) assert.match(pull.body, /^\\# \\# Summary/);
     assert.equal(pull.body.match(/<!--/g)?.length, 1);
     assert.match(
       pull.body,

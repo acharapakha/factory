@@ -281,7 +281,24 @@ test("a ticket is worked on, sent back, corrected, approved and merged once, tho
   // The words came from the commit, and are the ones that the card showed.
   const { pulls } = JSON.parse(readFileSync(join(outside, "remote.json"), "utf8"));
   const title = "Say hello to the world";
-  const words = `\`\`\`\nSay hello to the world\n\n${newMain ? "" : "---\n\n"}Say how big the world is\n\`\`\`\n\nThis change was made by the factory and approved there. Its records name who approved it.`;
+  const review = newMain ? "A second agent raised an objection." : "No second agent reviewed this change.";
+  const words = `## Summary
+
+> Say how big the world is
+
+- \`greeting.txt\` +1 -1
+
+## Evidence
+
+The factory ran none of the ticket's commands on this commit.
+
+- ${review}
+
+## Merge Danger
+
+No fixed file rule flagged this change.
+
+This change was made by the factory and approved there.`;
   assert.partialDeepStrictEqual(pulls, [{ title, body: words }]);
   assert.ok(card.includes(`Pull request title: ${JSON.stringify(title)}\n`), card);
   assert.ok(card.includes(`Pull request text: ${JSON.stringify(words)}\n`), card);

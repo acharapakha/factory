@@ -22,7 +22,8 @@ const ITEM = `
   const text = "Ticket:\\n" + JSON.stringify({ description: { text: "- [ ] \\x60pnpm one\\x60 and \\x60pnpm two\\x60" } });
   let main, head, pass;
   const resolver = shipping({
-    projectId: ids.projectId, dataRoot: root, writes: () => true, workTypes: [type], criticalPaths: [], report: () => {},
+    projectId: ids.projectId, dataRoot: root, accountEmails: async () => ["reader@example.org"],
+    writes: (_, stage) => stage !== "review", workTypes: [type], criticalPaths: [], report: () => {},
     files: { put: async () => ({ ok: true }) }, scanner: { scan: async (bytes) => ({ ok: true, value: Buffer.from(bytes).includes("main only") ? ["foreign"] : [] }) },
     updateSource: async () => ({ ok: true, value: { baseRevision: main } }),
     repository: { repoId: "repo", baseRef: "main", connectorInstanceId: "host", place: { repo } },
@@ -101,6 +102,31 @@ const STEPS = `
 // top of what was pushed, hold only the agent's own work, and correct the very lines that were pushed.
 for (const [name, script] of [
   [
+    "a reviewed change",
+    `
+  [main, head, pass] = [mains[0], works[1], "first"];
+  const stage = { stageId: "review", traversalId: "reviewed" };
+  read.item = async () => ({ route: [{ stageId: "work", traversalId: "w" }, stage, { stageId: "ship", traversalId: pass }] });
+  const answer = { headRevision: head, diffDigest: digest("diff"), answer: "ask_owner" };
+  read.review = async () => ({ ...stage, phase: "completed", headRevision: head, answer });
+  const first = await joined();
+  assert.match(first.body, /A second agent raised an objection/);
+  answer.answer = "approve";
+  assert.match((await resolves()).body, /No valid second review/);
+`,
+  ],
+  [
+    "a change with a paragraph and a list",
+    `
+  [main, head, pass] = [mains[0], works[2], "first"];
+  const first = await joined();
+  main = mains[1];
+  const after = await joined({ ...proofOf(first), baseSha: first.baseRevision });
+  assert.equal(after.body, first.body);
+  assert.match(first.body, /## Summary\\n\\n> The final explanation\\.\\n>\\n> - Keep both parts/);
+`,
+  ],
+  [
     "a joined change",
     `
   [main, head, pass] = [mains[0], works[0], "first"];
@@ -112,6 +138,8 @@ for (const [name, script] of [
   summaries.get(head).checks = [{ command: "pnpm one", end: { variant: "exited", exitCode: 1 } }];
   const second = await joined();
   updates(second, first);
+  assert.match(second.body, /before the join.*FAILED with exit code 1: \`pnpm one\`/s);
+  assert.doesNotMatch(second.body, /pnpm two/);
   assert.deepEqual(second.published.commits.map(({ message }) => message), ["First", "Second"]);
   const facts = await resolver.facts({ scope: scope() }, second, read, first);
   assert.deepEqual(facts.critical.afterRed, { headRevision: first.headRevision, paths: ["ours"] });
@@ -193,7 +221,10 @@ for (const [name, script] of [
       for (const [i, subject] of subjects.entries()) ids.push(make(subject, ...side(i + 1), ids.at(-1) ?? began));
       return ids;
     };
-    const works = chain(["First", "Second", "Third"], (i) => [`${i}`, "nothing"]);
+    const works = chain(["First", "Second", "Third\n\nThe final explanation.\n\n- Keep both parts."], (i) => [
+      `${i}`,
+      "nothing",
+    ]);
     const mains = chain(["Main 1", "Main 2", "Main 3"], (i) => ["0", `main only ${i}`]);
     mains.push(make("Main clash", "other", "main only 3", mains.at(-1)));
     execFileSync(process.execPath, ["--input-type=module", "-"], {

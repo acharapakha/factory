@@ -26,7 +26,7 @@ import {
 } from "@acharapakha/factory-platform-db";
 import type { CodeHost } from "@acharapakha/factory-ports/code-host";
 import { calledActivities, clock, controlActivities } from "./activities.ts";
-import { type CheckLogHost, workerGitHub } from "./check-log.ts";
+import { accountEmails, type CheckLogHost, workerGitHub } from "./check-log.ts";
 import { closeAll } from "./closing.ts";
 import { openDatabase } from "./database.ts";
 import { endedCopies } from "./joining.ts";
@@ -145,6 +145,7 @@ export async function serve(config: WorkerConfig, report: (line: string) => void
       defaults: machineDefaults({ image, dataRoot, used: repository.used }, packs),
       files,
       scanner: scanner.value,
+      accountEmails: () => accountEmails(config.accountFile, repository.providers),
       report,
       host,
       async updateSource() {
