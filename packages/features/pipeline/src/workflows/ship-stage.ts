@@ -170,7 +170,7 @@ export async function ship(
       return leave(run, decision.exit.result === "finding" ? "gate_failed" : "gate_unusable", decision.exit);
     }
 
-    if (verdict.variant === "owner_required" && verdict.reviewAfterJoin && patched("review-after-join")) {
+    if (verdict.variant === "owner_required" && verdict.reviewAfterJoin) {
       // Past the limit the edge would end the ticket. An approval loses nothing.
       const again = def.definition.edges.find(({ onOutcome }) => onOutcome === "review_after_join");
       if (again?.cap !== undefined && (state.edgeCounters[again.edgeId] ?? 0) < again.cap) {
