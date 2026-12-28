@@ -96,10 +96,11 @@ A fact that can't be read says nothing about the target. The step is then `propo
 its action, and the approval stays. A known change of the target voids it at once, whatever else can't be read.
 The approval also falls when a step could start a direct job missing from a known list or when a workflow listening
 for those runs changes. The broker compares the full lists even if the card only had room for part of them.
-A missing target branch voids the approval with `base_moved`. A different target commit does the same except when
-opening or updating a publication's pull request after its own push is verified. Then the head need not contain the
-new commit, and an update may also show the target commit read in the same look. The proof keeps the approved base.
-The broker still checks the jobs and all other facts.
+A missing target branch voids the approval with `base_moved`. A different target commit does the same at push or merge.
+Once the operation's own push is verified, it can open or update its pull request even if the head lacks the new
+target commit. An update may also show the target commit read in the same look. The broker still checks the jobs
+and all other facts. Publication proof keeps the approved base. If the operation includes a merge, its refusal
+with `base_moved` lets `closeForJoin` record the base the live pull request shows.
 A first step whose approval was taken back before is denied with `approval_withdrawn`. Nothing was reserved, so the operation can be approved again.
 Every other denial of the broker's own has its reason in `recoveryRef`, too: `access_withdrawn` if the item or its caller
 may no longer act, `policy_changed` if the project's settings changed after the approval, and `approval_outdated` if the

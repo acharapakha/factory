@@ -194,22 +194,25 @@ for (const [sensitive, what] of [false, true].flatMap((each) =>
     );
   });
 
-// Why: the owner approved the change for the target branch as it was, and saw the jobs that its workflows start. Before
-// the push, the local copy doesn't have the new commit, so nothing can tell what it includes.
+// Why: a push and a merge need the approved base. Opening the pull request still needs the approved jobs.
 for (const [what, path, content] of [
   ["a file", "other.txt", "Another file"],
   ["the workflows", CI, workflow("ubuntu-latest", "[push, pull_request]", "another")],
 ] as const)
-  for (const sent of [0, 1, 2])
-    test(`the approval falls when somebody changes ${what} of the target branch after ${sent} steps`, async (t) => {
+  for (const [sent, step] of STEPS.entries()) {
+    const canOpen = step === "pr" && path !== CI;
+    const refused = canOpen ? "merge" : step;
+    test(`changing ${what} on the target branch before ${step} stops ${refused}`, async (t) => {
       const f = change(t, { [CI]: workflow("ubuntu-latest") });
       await f.propose();
       f.store.approve();
       for (const step of STEPS.slice(0, sent)) assert.deepEqual(await f.send(step), ["present_matching"]);
       f.commitToBase(path, content);
-      assert.deepEqual(await f.send(STEPS[sent] ?? "merge"), ["denied", "base_moved", "voided"]);
-      assert.equal(f.writes.length, sent);
+      if (canOpen) assert.deepEqual(await f.send("pr"), ["present_matching"]);
+      assert.deepEqual(await f.send(refused), ["denied", "base_moved", "voided"]);
+      assert.deepEqual(f.writes, ["push", "open"].slice(0, canOpen ? 2 : sent));
     });
+  }
 
 // Why: the host refuses a longer title only after the push. A text that fills the owner's card can't be approved at all.
 test("no sign makes the escaped title or text too long for the host or for the card", async (t) => {

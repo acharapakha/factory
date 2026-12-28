@@ -2227,13 +2227,14 @@ test("a later pass is joined although the join after a push is spent", async (t)
   assert.deepEqual(await joinBase(next), { variant: "unmoved" });
 });
 
-// The one join is spent then, so the ticket ends. Nobody should have to free its place by hand.
+// Why: the one join is spent. A move stops the push or merge, and a missing target stops even the update.
+// Nobody should have to free the item's place by hand.
 for (const [step, sent] of [
   ["push", []],
   ["pr", ["push"]],
   ["merge", ["push", "update"]],
 ] as const)
-  test(`a target that moves again before the ${step} of a joined push frees the place and leaves the pull request`, async (t) => {
+  test(`a joined push refused at ${step} for base_moved frees the place and leaves the pull request`, async (t) => {
     const item = `joined-again-${step}`;
     const { f, joined, operationId, send } = await joinPushed(t, item);
     if (step !== "push") {
@@ -2249,7 +2250,11 @@ for (const [step, sent] of [
     f.host.liveFacts = async (target) => {
       const read = await liveFacts(target);
       if (!read.ok) return read;
-      return { ok: true, value: { ...read.value, base_ref: { status: "known", state: "present", sha: foreign } } };
+      const base_ref =
+        step === "pr"
+          ? ({ status: "known", state: "absent" } as const)
+          : ({ status: "known", state: "present", sha: foreign } as const);
+      return { ok: true, value: { ...read.value, base_ref } };
     };
     assert.partialDeepStrictEqual(await send(step), { receiptState: "denied", recoveryRef: "base_moved" });
     await failDelivery(f.service, item);

@@ -36,7 +36,7 @@ describe("a target branch that moved", () => {
   };
 
   for (const again of [null, "gate", "push", "pr", "merge"]) {
-    test(`a move before merge earns one new approval and ${again ? `a second move found at the ${again} ends the item` : "one merge"}`, async () => {
+    test(`a move before merge earns one new approval and ${again ? `a second refusal at the ${again} ends the item` : "one merge"}`, async () => {
       const { host, fakes } = restless(0, "broker");
       const dispatch = fakes["effect.dispatch.v1"];
       const plan = fakes["gate.planShip.v1"];

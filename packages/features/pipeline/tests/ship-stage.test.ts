@@ -536,7 +536,7 @@ describe("the ship stage", () => {
       ["pr", 1, "base_moved"],
       ["merge", 2, "base_moved_after_push"],
     ] as const) {
-      test(`a target branch that moved before ${step} ends it with that reason`, async () => {
+      test(`a base_moved refusal at ${step} ends the item with ${reason}`, async () => {
         const { host, fakes } = codeHost(["green"]);
         const { "effect.dispatch.v1": dispatch } = fakes;
         assert.ok(dispatch);

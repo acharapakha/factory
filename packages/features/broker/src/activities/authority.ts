@@ -26,7 +26,7 @@ import {
   missingCheck,
   unreadForNow,
 } from "@acharapakha/factory-ports/code-host";
-import { operationKind, redUntil } from "../stored-operation.ts";
+import { redUntil } from "../stored-operation.ts";
 import { laggingBase, laggingHead, mergeDigest, unread } from "./facts.ts";
 import { move, Refusal, receipt, required, step } from "./records.ts";
 import type { Attempt, BrokerAccess, BrokerApproval, BrokerOperation, BrokerTransaction, Snapshot } from "./types.ts";
@@ -127,15 +127,14 @@ function mergedBefore(op: BrokerOperation, { action, facts }: Snapshot, { pr_sta
 export const hasMerged = (op: BrokerOperation, planned: Snapshot, { live }: Snapshot) =>
   live !== null && mergedBefore(op, planned, live) === true;
 
-/** A publication leaves joining a newer target to the next plan. A missing branch is still a refusal. */
-function movedPublicationBase(op: BrokerOperation, { action, live }: Snapshot) {
+/** After a verified push, only the pull request step can use a newer target. A missing branch still stops it. */
+function movedPullRequestBase(op: BrokerOperation, { action, live }: Snapshot) {
   const base = live?.base_ref;
   if (
     (action === "open_pr" || action === "update_pr") &&
     base?.status === "known" &&
     base.state === "present" &&
     base.sha !== op.source.baseRevision &&
-    operationKind(op.proposal) === "publication" &&
     receipt(op, "push").tag === "verified"
   )
     return base.sha;
@@ -154,7 +153,7 @@ function targetFacts(op: BrokerOperation, planned: Snapshot, current: Snapshot):
   // The merge moves the target branch and closes the pull request itself. The connector then sends nothing.
   const own = mergedBefore(op, planned, live);
   if (own !== false) return [own];
-  const movedBase = movedPublicationBase(op, current);
+  const movedBase = movedPullRequestBase(op, current);
   const pull = (): boolean | null => {
     if (action === "git_push" && source.openPr === null) return true;
     if (pr_state.status === "unknown") return null;
@@ -284,7 +283,7 @@ function changes(op: BrokerOperation, planned: Snapshot, current: Snapshot) {
  */
 export function afterRefusal(op: BrokerOperation, planned: Snapshot, current: Snapshot, reason: string) {
   const refusal = current.live && baseMoved(current.live, op.source.baseRevision) ? { moved: true } : {};
-  if (refusal.moved && movedPublicationBase(op, current) === undefined) return refusal;
+  if (refusal.moved && movedPullRequestBase(op, current) === undefined) return refusal;
   if (targetChanged(op, planned, current)) return refusal;
   if (unread(current, planned, op.source)) return { awaited: HOST_UNREADABLE };
   if (Object.values(changes(op, planned, current)).includes(false)) return refusal;

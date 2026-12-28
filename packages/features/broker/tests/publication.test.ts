@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import type { StepDispatchRequest } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import * as broker from "../src/activities/index.ts";
 import { readChange } from "../src/api/index.ts";
@@ -72,16 +73,53 @@ test("a moved target stops the publication push but lets a verified push open it
   await finishPublication(after);
 });
 
-// Why: only a publication leaves the merge to a separate approval.
-test("a moved target stops a three-step update but lets a publication update at the approved base", async () => {
-  const ship = fixture(true);
-  await moveAfterPush(ship);
-  assert.partialDeepStrictEqual(await ship.dispatch(ship.request("pr")), {
-    receiptState: "denied",
-    recoveryRef: "base_moved",
-  });
-  assert.equal(ship.sends.length, 1);
+function joinAfterPush(f: ReturnType<typeof fixture>, request: StepDispatchRequest) {
+  const { projectId, itemId, traversalId } = request.scope;
+  assert.ok(itemId && traversalId && request.approval);
+  const pushed = { operationId: request.operationId, approvalId: request.approval.approvalId };
+  return () =>
+    broker.closeForJoin(f.deps, {
+      projectId,
+      itemId,
+      traversalId,
+      stageId: "ship",
+      number: 1,
+      requestId: "join",
+      pushed,
+    });
+}
 
+// Why: a join after a push needs a proved pull request and a refusal of the merge under the old approval.
+for (const existing of [false, true]) {
+  test(`a three-step delivery ${existing ? "updates" : "opens"} its pull request after a move and stops at merge`, async () => {
+    const f = fixture(existing);
+    await moveAfterPush(f);
+    f.remote.prBase = advanced;
+    await f.send("pr");
+    const request = f.request("merge");
+    assert.partialDeepStrictEqual(await f.dispatch(request), {
+      receiptState: "denied",
+      recoveryRef: "base_moved",
+    });
+    assert.equal(f.sends.length, 2);
+    assert.partialDeepStrictEqual(f.sends[1], existing ? { prNumber: 7 } : { operationId: request.operationId });
+    assert.equal(broker.readShipment(f.store.op).completion, null);
+
+    const close = joinAfterPush(f, request);
+    const proof = await close();
+    assert.deepEqual(proof, {
+      headRevision: head,
+      baseSha: advanced,
+      prNumber: 7,
+      representationDigest: f.remote.bodyDigest,
+    });
+    f.remote.prBase = base;
+    assert.deepEqual(await close(), proof);
+  });
+}
+
+// Why: the pull request may still show the approved base when the target has moved.
+test("a publication can update a pull request still showing the approved base", async () => {
   const f = publication(true);
   await moveAfterPush(f);
   await finishPublication(f);
@@ -359,19 +397,7 @@ test("a join can close a released merge after the base moves, but never a public
       recoveryRef: merging ? "base_moved" : "approval_outdated",
     });
     f.remote.draft = false;
-    const { projectId, itemId, traversalId } = request.scope;
-    assert.ok(itemId && traversalId && request.approval);
-    const pushed = { operationId: request.operationId, approvalId: request.approval.approvalId };
-    const close = () =>
-      broker.closeForJoin(f.deps, {
-        projectId,
-        itemId,
-        traversalId,
-        stageId: "ship",
-        number: 1,
-        requestId: "join",
-        pushed,
-      });
+    const close = joinAfterPush(f, request);
     const text = f.remote.bodyDigest;
     f.remote.bodyDigest = digest("edited");
     assert.equal(await close(), null);
