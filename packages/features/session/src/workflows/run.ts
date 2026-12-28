@@ -307,7 +307,8 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       next.runId === runId &&
         (event.type === "fence_new_attempt"
           ? next.attemptId === event.attemptId && next.attemptId !== fenceState?.fence.attemptId
-          : next.attemptId === fenceState?.fence.attemptId),
+          : next.attemptId === fenceState?.fence.attemptId ||
+            (next.attemptId === lastAttemptId && patched("release-as-latest-attempt"))),
     );
     requireValid(!expected || next.generation >= expected.value.state.fence.generation);
     // A replacement inherits the grant. Keep its original number, but release as the new attempt.

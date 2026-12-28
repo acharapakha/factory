@@ -110,6 +110,38 @@ test("a run gives its slot back as the stored attempt whose answer it never got"
   assert.equal(released, 2);
 });
 
+// Why: a stop puts the quota write off until the attempt is fenced. The next reader would take the account for unused.
+test("a finished turn is counted although a stop comes and the answer about the next attempt is lost", async () => {
+  const f = fixture();
+  const fence = f.fakes["session.fenceAttempt.v1"];
+  const commit = f.fakes["session.commitTurn.v1"];
+  assert.ok(fence && commit);
+  let attempts = 0;
+  f.fakes["session.fenceAttempt.v1"] = async (i) => {
+    const next = await fence(i);
+    if (i.variant === "new_attempt" && ++attempts === 2) throw ApplicationFailure.nonRetryable("the answer was lost");
+    return next;
+  };
+  f.fakes["session.commitTurn.v1"] = async (i) => {
+    await command(f, "stop");
+    return commit(i);
+  };
+  f.fakes["session.readTurn.v1"] = async (i) => ({
+    ...i,
+    askIds: [],
+    checkIns: [],
+    failureObservations: [],
+    turnOutcome: "continue",
+    restart: true,
+  });
+  await assert.rejects(lab.run(f));
+  assert.equal(attempts, 2);
+  assert.deepEqual(
+    f.reports.map((r) => r.outcome),
+    ["success"],
+  );
+});
+
 // Why: the quota reader has no authority to host the run.
 test("returns to the granted host after polling another host", async () => {
   const f = fixture();
