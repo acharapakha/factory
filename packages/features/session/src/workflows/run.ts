@@ -409,11 +409,14 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
   }
   /** A restart keeps its host, and a role keeps its account, also in the next history. */
   const restarting = () => (restartHost ? { restartHost, ...(start.role && chosen && { profile: chosen }) } : {});
+  function note({ askIds }: wire.CommittedTurn) {
+    pending.asks.push(...askIds.filter((askId) => !pending.asks.includes(askId)));
+  }
   async function read(committed: wire.CommittedTurn) {
     requireValid(settings && committed.turnOutcome);
     publishedPlan = turn?.stagedPlan === true && committed.turnOutcome === "result" && !committed.restart;
     // Known before anything can fail here, so that the end of the run also ends the question.
-    pending.asks.push(...committed.askIds);
+    note(committed);
     if (committed.turnOutcome === "waiting_for" && session && patched("owner-question-release-v1")) {
       restartHost = session.hostId;
       await beforeReplacement();
@@ -951,6 +954,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     const key = { logicalTurn, checkpointId: stored.checkpointId };
     // Older histories recorded the transition before reading the checkpoint.
     const committed = patched("read-turn-before-transition") ? await io.readTurn(key) : undefined;
+    if (committed) note(committed);
     const outcome = committed?.turnOutcome ?? result.turnOutcome;
     requireValid(
       committed?.restart ? result.turnOutcome === "result" && outcome === "continue" : outcome === result.turnOutcome,
@@ -1556,8 +1560,11 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
         if (resultRef) return move({ type: "resume_explicit", providerEligible: true }, source);
         pending.mailbox = true;
         // The run only waits for the owner. The answer brings the next session, as it would have without the stop.
-        if (pending.asks.length && restartHost && !turn && patched("owner-question-resume-v1"))
+        // The stop ended the attempt. Without a live one storage refuses the answer, and later the next session.
+        if (pending.asks.length && restartHost && !turn && patched("owner-question-resume-v1")) {
+          if (fenced) await attempt();
           return move({ type: "resume_explicit", providerEligible: true }, source);
+        }
         await setup({ resume: source });
       } else await move({ type: "resume_explicit", providerEligible: false }, source);
       return;

@@ -1593,45 +1593,73 @@ for (const answered of [true, false])
     assert.equal(f.commits.length, 2);
   });
 
-// Why: a pause must not turn the wait for the owner into a running sandbox. Only the answer needs the next session.
-test("a pause and resume keep an open question waiting without a session", async () => {
-  const f = fixture();
-  askFirst(f);
-  const provision = f.fakes["session.provision.v1"];
-  assert.ok(provision);
-  let provisioned = 0;
-  f.fakes["session.provision.v1"] = async (input) => {
-    provisioned++;
-    return provision(input);
-  };
-  const waiting = Promise.withResolvers<void>();
-  const again = Promise.withResolvers<void>();
-  let answered = false;
-  let resumed = false;
-  f.fakes["messaging.resolveWait.v1"] = async () => {
-    waiting.resolve();
-    if (resumed) again.resolve();
-    return answered
-      ? { variant: "answered", askId: "ask", answerMessageId: "answer" }
-      : { variant: "open", askId: "ask", target: { variant: "human", reminderRef: "reminder" } };
-  };
-  f.hooks.transition = async ({ toState }) => {
-    if (toState !== "stopped") return;
-    resumed = true;
-    await command(f, "resume");
-  };
-  const { result } = await lab.run(f, async () => {
-    await waiting.promise;
-    await command(f, "stop");
-    await again.promise;
-    await lab.env.sleep("1 hour");
-    assert.equal(provisioned, 1);
-    answered = true;
-    await lab.handle(f).signal("session.mailboxReady.v1", { projectId, recipientAssignmentId: f.start.assignmentId });
+// Why: a pause must not turn the wait for the owner into a running sandbox, nor leave the run without a live attempt:
+// nobody could answer it then, and the next session would be refused.
+for (const [when, ends] of [
+  ["after the resume", "answered"],
+  ["after the resume", "timed_out"],
+  ["after a second pause", "answered"],
+  ["during the pause", "answered"],
+] as const)
+  test(`a pause and resume keep an open question waiting without a session, ${ends} ${when}`, async () => {
+    const f = fixture();
+    askFirst(f);
+    const { "session.provision.v1": provision, "session.fenceAttempt.v1": fence } = f.fakes;
+    assert.ok(provision && fence);
+    let provisioned = 0;
+    let live = false;
+    f.fakes["session.provision.v1"] = async (input) => {
+      provisioned++;
+      return provision(input);
+    };
+    f.fakes["session.fenceAttempt.v1"] = async (input) => {
+      live = input.variant === "new_attempt";
+      return fence(input);
+    };
+    const waiting = Promise.withResolvers<void>();
+    const stopped = Promise.withResolvers<void>();
+    const again = Promise.withResolvers<void>();
+    let over = false;
+    let resumed = false;
+    f.fakes["messaging.resolveWait.v1"] = async () => {
+      waiting.resolve();
+      if (resumed) again.resolve();
+      if (!over) return { variant: "open", askId: "ask", target: { variant: "human", reminderRef: "reminder" } };
+      return ends === "answered"
+        ? { variant: "answered", askId: "ask", answerMessageId: "answer" }
+        : { variant: "timed_out", askId: "ask", triggerId: "owner_timeout", noAnswerMessageId: "ask" };
+    };
+    f.hooks.transition = async ({ toState }) => {
+      if (toState === "stopped") stopped.resolve();
+    };
+    const wake = () =>
+      lab.handle(f).signal("session.mailboxReady.v1", { projectId, recipientAssignmentId: f.start.assignmentId });
+    const { result } = await lab.run(f, async () => {
+      await waiting.promise;
+      await command(f, "stop");
+      await stopped.promise;
+      if (when === "during the pause") {
+        over = true;
+        await wake();
+      }
+      resumed = true;
+      await command(f, "resume");
+      await again.promise;
+      if (when === "during the pause") return;
+      if (when === "after a second pause") {
+        await command(f, "stop");
+        await command(f, "resume");
+      }
+      await lab.env.sleep("1 hour");
+      assert.equal(provisioned, 1);
+      // Storage takes an answer only for a run with a live attempt.
+      assert.ok(live);
+      over = true;
+      await wake();
+    });
+    assert.equal(result.variant, "completed");
+    assert.equal(provisioned, 2);
   });
-  assert.equal(result.variant, "completed");
-  assert.equal(provisioned, 2);
-});
 
 // Why: a question that outlives its run would invite the owner to an answer that nobody can take.
 test("a run that fails right after asking ends its question", async () => {

@@ -2169,3 +2169,40 @@ test("an answer and the end of the wait at the same moment leave one of them", a
     assert.deepEqual(await observe(), end);
   }
 });
+
+// Why: a paused run goes on waiting with a new attempt and no session. The owner must still reach it, and the new
+// attempt must get the choice.
+test("the owner can answer after a pause and resume of the waiting writer", async (t) => {
+  const { s, run, finish, next, owner } = await writing(t);
+  const { itemId, logicalTurn, fence } = run;
+  const first = await present(s, run);
+  const { askId, requestIdentity } = await stageQuestion(
+    s.context,
+    { logicalTurn, fence },
+    { to: { variant: "human" }, question: "Keep both?", options: ["Old", "Both"], recommendedOptionId: "o2" },
+    testChannelRules,
+  );
+  await finish(first.execution, "waiting_for", {}, [requestIdentity]);
+  await firstMove(s, run.runId, "stopped");
+  await fenceAttempt(
+    s.context,
+    { variant: "stop", runId: run.runId, projectId: s.projectId, requestId: "stop" },
+    testRunRules,
+  );
+  const resumed = await run.replace();
+  await run.resume(resumed);
+  const q = (await readConversation(owner, itemId))?.entries[0];
+  assert.ok(q?.kind === "question" && q.state === "open");
+  const receipt = await answerAsk(owner, {
+    commandId: "choose",
+    operationName: "AnswerAsk",
+    target: itemId,
+    originalSchemaId: "urn:factory:human-desk:AnswerAsk:1",
+    servingBuild: "test",
+    causation: { variant: "root", correlationId: "choose" },
+    preconditions: { expectedRevision: q.revision },
+    payload: { askId, replyTo: askId, choice: { variant: "option", optionId: "o1" } },
+  });
+  assert.equal(receipt.disposition, "applied");
+  assert.match((await next(resumed)).content.objective, /"selected":"Old"/);
+});

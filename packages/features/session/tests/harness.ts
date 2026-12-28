@@ -89,6 +89,12 @@ export function fixture(runId: string = crypto.randomUUID(), project: string = p
     seq = 0,
     committing = false;
   let last: wire.Fence | undefined;
+  let live = false;
+  /** Control gives nothing to an attempt that was stopped or replaced. */
+  const current = ({ fence }: { fence: wire.Fence }) => {
+    if (!live || fence.attemptId !== last?.attemptId || fence.generation !== last.generation)
+      throw ApplicationFailure.nonRetryable("The attempt is not live", "attempt_superseded");
+  };
   let selectedFor: string | undefined;
   const activities = {
     "checkIn.assess.v1": async () => "continue",
@@ -108,6 +114,7 @@ export function fixture(runId: string = crypto.randomUUID(), project: string = p
       const attemptId = i.variant === "new_attempt" ? i.attemptId : last?.attemptId;
       assert.ok(attemptId);
       last = { runId: i.runId, attemptId, generation: ++generation };
+      live = i.variant === "new_attempt";
       return last;
     },
     "session.workerStatus.v1": async (input) => ({ ...input, profiles: [] }),
@@ -123,7 +130,10 @@ export function fixture(runId: string = crypto.randomUUID(), project: string = p
       measurementQuality: "reported",
       evidenceRef: "poll",
     }),
-    "scheduling.chooseProfile.v1": async () => ({ ...selected, skipped: [] }),
+    "scheduling.chooseProfile.v1": async (i) => {
+      current(i);
+      return { ...selected, skipped: [] };
+    },
     "usage.quotaState.v1": async () => ({
       ...account,
       schemaVersion: 1,
@@ -136,12 +146,10 @@ export function fixture(runId: string = crypto.randomUUID(), project: string = p
       measurementQuality: "reported",
       evidenceRef: "quota",
     }),
-    "scheduling.admit.v1": async () => ({
-      variant: "granted",
-      reservationIds: ["slot"],
-      generation: 1,
-      hostId: "host",
-    }),
+    "scheduling.admit.v1": async (i) => {
+      current(i);
+      return { variant: "granted", reservationIds: ["slot"], generation: 1, hostId: "host" };
+    },
     "scheduling.release.v1": async (i) => {
       releases.push(i);
       return { variant: "released" };
