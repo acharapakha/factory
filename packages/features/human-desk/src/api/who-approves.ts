@@ -2,10 +2,10 @@
 // lets programs approve, and only when every required check has been acknowledged.
 import { isDeepStrictEqual } from "node:util";
 import type { ActorRef, ClientPrincipal } from "@acharapakha/factory-contracts";
-import { checkedRules, criticalKind } from "@acharapakha/factory-domain/policy";
+import { checkedRules, criticalKind, matchProtected } from "@acharapakha/factory-domain/policy";
 import type { Reads } from "@acharapakha/factory-platform-db";
 import type { StoredApproval } from "./card.ts";
-import { markOf, storedMark } from "./mark.ts";
+import { agentReview, markOf, storedMark } from "./mark.ts";
 
 export type Role = "owner" | "program";
 
@@ -20,16 +20,43 @@ export function roleOf(principal: ClientPrincipal, owner: ActorRef, passthrough:
   return passthrough && origin === "connector" && actor.kind === "client" && actor.via && theirs ? "program" : null;
 }
 
-/** A return can be newer than the mark. An automatic return needs the comparison with the first failed head. */
-async function programHits(read: Reads, stored: StoredApproval) {
+/**
+ * Whether the mark had every file that the project's paths name now. The owner can have added a path while the card was
+ * open. Then the card doesn't name its reason, and the worker wouldn't ship what a program approved.
+ */
+async function coversPaths(
+  read: Reads,
+  { waiter, state }: StoredApproval,
+  covered: readonly string[],
+  paths: readonly string[],
+) {
+  if (!paths.length) return true;
+  const [head, ...others] = new Set(state.scope.steps.map((step) => step.artifactRevision));
+  const summary = head && !others.length ? await read.changeSummary(waiter.itemId, head) : null;
+  if (!summary || summary.truncated) return false;
+  const files = summary.files.map(({ path }) => path);
+  return matchProtected(files, paths).every(({ path }) => covered.includes(path));
+}
+
+/**
+ * The rules that a program has to name, or null when it may not answer. `paths` are those that the project calls critical
+ * now. A return can be newer than the mark. An automatic return needs the comparison with the first failed head.
+ */
+async function programHits(
+  read: Reads,
+  stored: StoredApproval,
+  paths: readonly string[],
+  review?: Awaited<ReturnType<typeof agentReview>>,
+) {
   if (stored.state.scope.kind !== "gate" || stored.waiter.kind !== "item" || stored.bundle?.labels.sensitive)
     return null;
-  const { mark } = await markOf(read, stored);
+  const { mark } = await markOf(read, stored, review);
   const kept = await storedMark(read, stored);
   if (!mark || !kept) return null;
   const { hits } = mark;
   const { projectPaths } = kept;
   if (hits.some(({ rule }) => criticalKind(rule) !== "check") || (hits.length && !projectPaths)) return null;
+  if (!(await coversPaths(read, stored, projectPaths ?? [], paths))) return null;
   const history = await read.returns(stored.waiter.itemId);
   if (
     history.some(({ kind, program }) =>
@@ -37,29 +64,32 @@ async function programHits(read: Reads, stored: StoredApproval) {
     )
   )
     return null;
-  return { rules: hits.map(({ rule }) => rule), projectPaths: projectPaths ?? [] };
+  return hits.map(({ rule }) => rule);
 }
 
-export const programOffer = async (read: Reads, stored: StoredApproval) => (await programHits(read, stored)) !== null;
+export const programOffer = async (read: Reads, stored: StoredApproval, paths: readonly string[]) =>
+  (await programHits(read, stored, paths)) !== null;
 
 /** Unchanged for send-back and for every program that supplies no list. */
-export const programMay = async (read: Reads, stored: StoredApproval) =>
-  (await programHits(read, stored))?.rules.length === 0;
+export const programMay = (paths: readonly string[]) => async (read: Reads, stored: StoredApproval) =>
+  (await programHits(read, stored, paths))?.length === 0;
 
 /**
  * Whether what a program approved is still what it was asked. An owner's word, question or return since then takes the
- * right away. So does a file that the project's paths name now and the approved mark didn't. `named` are those files.
+ * right away. So does a file that the project's paths name now and the approved mark didn't. The review that the
+ * approval is bound to counts as it was given: that its runtime was withdrawn later says nothing about this change. A
+ * newer review, or another answer, does.
  */
-export async function programApprovalHolds(read: Reads, stored: StoredApproval, named: readonly string[]) {
-  const covered = await programHits(read, stored);
-  return covered !== null && named.every((path) => covered.projectPaths.includes(path));
+export async function programApprovalHolds(read: Reads, stored: StoredApproval, paths: readonly string[]) {
+  const review = await agentReview(read, stored, undefined, true);
+  return (await programHits(read, stored, paths, review)) !== null;
 }
 
 /** Run before command admission and again under the approval lock. Never infer the list from the mark. */
-export function programDecision(checked: readonly string[] | undefined) {
-  if (checked === undefined) return programMay;
+export function programDecision(checked: readonly string[] | undefined, paths: readonly string[]) {
+  if (checked === undefined) return programMay(paths);
   return async (read: Reads, stored: StoredApproval) => {
-    const rules = (await programHits(read, stored))?.rules;
+    const rules = await programHits(read, stored, paths);
     return rules && checkedRules(rules, checked) ? { rules, checked } : false;
   };
 }

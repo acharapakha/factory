@@ -247,9 +247,11 @@ function programs(
       : env[name];
     return path ? { [name]: path } : {};
   };
-  const mode = ({ approvalCode, passthrough, projectId }: Project) => ({
+  // The API and the worker must judge a program's approval by the same settings.
+  const mode = ({ approvalCode, passthrough, projectId, criticalPaths }: Project) => ({
     FACTORY_APPROVAL_CODE: String(approvalCode),
     FACTORY_PASSTHROUGH: passthrough ? projectId : "false",
+    FACTORY_CRITICAL_PATHS: JSON.stringify(criticalPaths),
   });
   const own = addresses(env);
   const temporal = (projects: readonly Project[]) => ({
@@ -472,7 +474,6 @@ function programs(
         ...temporal([project]),
         ...same,
         ...mode(project),
-        FACTORY_CRITICAL_PATHS: JSON.stringify(project.criticalPaths),
         ...(project.helpers && { FACTORY_HELPERS: "on" }),
         FACTORY_ACCOUNT_FILE: accountFile(at),
         FACTORY_SCANNER: machine.scanner,

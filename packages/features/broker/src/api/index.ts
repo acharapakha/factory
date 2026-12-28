@@ -1,4 +1,5 @@
 import { CI_FAILED, HOST_UNREADABLE } from "@acharapakha/factory-ports/code-host";
+import { APPROVAL_HELD } from "../activities/authority.ts";
 import type { BrokerOperation } from "../activities/types.ts";
 import { isOperation, redUntil } from "../stored-operation.ts";
 
@@ -18,7 +19,7 @@ export type StoredPullRequest =
 export interface StoredWait {
   /** `proposed` was never sent and is asked for again. `sent` went out, and only the host can tell what became of it. */
   readonly step: "proposed" | "sent";
-  readonly kind: "checks" | "code_host";
+  readonly kind: "checks" | "code_host" | "approval";
   /** What is missing, when it is more than a check that still runs. */
   readonly reason?: string;
   /** Until when a new run of the failed checks counts. The item's own wait may end before. */
@@ -65,6 +66,7 @@ function waitOf(op: BrokerOperation): StoredWait | undefined {
   const last = attempts.at(-1);
   if (last?.answer?.receiptState === "proposed") {
     if (last.reason === HOST_UNREADABLE) return { step: "proposed", kind: "code_host" };
+    if (last.reason === APPROVAL_HELD) return { step: "proposed", kind: "approval" };
     const { recoveryRef: reason } = last.answer;
     const until =
       reason?.split(":")[0] === CI_FAILED

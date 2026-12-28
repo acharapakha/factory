@@ -336,10 +336,13 @@ export function criticalFindings(facts: CriticalGateFacts): CriticalHit[] {
     ]),
     ...hit(
       "taken_back",
-      takenBack === "unknown"
-        ? "Nobody can tell whether you already said no to this change."
-        : "You already said no to this change, or its approval was taken back.",
-      takenBack ? ["An earlier answer"] : [],
+      "You already said no to this change, or its approval was taken back.",
+      takenBack === true ? ["An earlier answer"] : [],
+    ),
+    ...hit(
+      "earlier_answer_unknown",
+      "Nobody can tell whether you already said no to this change.",
+      takenBack === "unknown" ? ["An earlier answer"] : [],
     ),
     ...hit(
       "sent_back",

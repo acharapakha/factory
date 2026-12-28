@@ -8,18 +8,22 @@ import type { StoredApproval } from "./card.ts";
 
 export type Mark = Pick<ApprovalMark, "state" | "mark">;
 
-/** An older answer must not clear a later pass, even if the writer produced exactly the same change. */
+/**
+ * An older answer must not clear a later pass, even if the writer produced exactly the same change. `given`: the
+ * approval was given already, so its review counts also if the reviewer's runtime was withdrawn since.
+ */
 export async function agentReview(
   read: Reads,
   { bundle, waiter, state }: Pick<StoredApproval, "bundle" | "waiter" | "state">,
   known?: NonNullable<Awaited<ReturnType<Reads["item"]>>>,
+  given = false,
 ) {
   const item = known ?? (await read.item(waiter.itemId));
   const stage = item?.route.at(-2);
   const [named, ...others] = bundle?.items.filter(({ ref }) => ref.kind === "agent_review") ?? [];
   if (stage?.stageId !== "review") return named || item?.workType === "ticket_with_review" ? "stale" : "none";
   if (!named) return "missing";
-  const run = await read.review(waiter.itemId);
+  const run = await read.review(waiter.itemId, given);
   const answer = run?.answer;
   if (
     others.length ||
@@ -93,6 +97,9 @@ export function ownerLine(
     switch (rule) {
       case "taken_back":
         decisions.add("whether to reverse an earlier refusal or withdrawal");
+        break;
+      case "earlier_answer_unknown":
+        decisions.add("whether to go on although the factory cannot tell if you refused this change before");
         break;
       case "sent_back":
         decisions.add("whether your instructions were met");

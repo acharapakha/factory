@@ -47,6 +47,7 @@ export {
   serviceIdentities,
   setUpProject,
 } from "../store.ts";
+export { criticalPathsIn } from "../switches.ts";
 
 export { archiveProject } from "./archive.ts";
 export type { ProjectFileChange } from "./change.ts";

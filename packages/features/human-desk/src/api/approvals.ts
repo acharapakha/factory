@@ -76,6 +76,8 @@ export interface ApprovalApiDeps {
   readonly owner: ActorRef;
   /** Whether a program with a login of its own may approve gates in this project. */
   passthrough(projectId: ProjectId): boolean;
+  /** The paths that the project calls critical now. A program's answer must cover them, like the worker's check later. */
+  criticalPaths(projectId: ProjectId): readonly string[];
   /** False when the owner confirms the merge of a change with a plain yes. Everything else still needs a code. */
   approvalCode(projectId: ProjectId): boolean;
   /** The check of that person's answers, on their own scope. Null while a code is needed and none is set up. */
@@ -267,7 +269,7 @@ export function approvalApi(deps: ApprovalApiDeps) {
     // The same conditions as for the approval itself.
     const programs =
       deps.passthrough(ctx.projectId) && !deps.approvalCode(ctx.projectId) && (await isProjectActive(ctx));
-    return card(ctx, stored, programs);
+    return card(ctx, stored, programs, deps.criticalPaths(ctx.projectId));
   };
   const roleOfCaller = ({ principal, projectId }: Caller) => roleOf(principal, deps.owner, deps.passthrough(projectId));
 
@@ -284,7 +286,7 @@ export function approvalApi(deps: ApprovalApiDeps) {
     const pending = stored.state.tag === "pending";
     return (
       pending
-        ? await readTogether(ctx, (read) => programOffer(read, stored))
+        ? await readTogether(ctx, (read) => programOffer(read, stored, deps.criticalPaths(ctx.projectId)))
         : programMayWithdraw(principal, stored.approver)
     )
       ? role
@@ -336,7 +338,7 @@ export function approvalApi(deps: ApprovalApiDeps) {
     if (!found || found.owner) return found;
     if (
       deps.approvalCode(caller.projectId) ||
-      !(await readTogether(found.ctx, (read) => programMay(read, found.stored)))
+      !(await readTogether(found.ctx, (read) => programMay(deps.criticalPaths(caller.projectId))(read, found.stored)))
     )
       return null;
     return found;
@@ -586,7 +588,7 @@ export function approvalApi(deps: ApprovalApiDeps) {
         if (!owner && (decision !== "approve" || note !== undefined || code)) return err("access_denied");
         if (owner && payload.checked !== undefined) return err("invalid_request");
         const checked = payload.checked?.slice();
-        const mayApprove = programDecision(checked);
+        const mayApprove = programDecision(checked, deps.criticalPaths(ctx.projectId));
         if (!owner && !(await readTogether(ctx, async (read) => Boolean(await mayApprove(read, stored)))))
           return err("access_denied");
         await command.check?.();
@@ -708,7 +710,7 @@ export function approvalApi(deps: ApprovalApiDeps) {
             await area.sendBack(
               { commandId, approvalId, expectedDigest, decision: "deny", citationRef },
               mayReturn,
-              programMay,
+              programMay(deps.criticalPaths(ctx.projectId)),
             );
             if (!found.owner && deps.approvalCode(ctx.projectId)) throw new StorageRefusal("step_up_required");
             await area.apply(request, resultingRef);

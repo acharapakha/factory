@@ -56,6 +56,7 @@ const WATCHED = new Map([
     [
       "approvalCode",
       "approveWithoutOwner",
+      "criticalPaths",
       "isOwner",
       "isProjectActive",
       "methodOf",
@@ -97,7 +98,7 @@ const WATCHED = new Map([
   ["packages/features/session/src/activities/journal.ts", ["readSummary"]],
   ["packages/platform-db/src/repositories/activity.ts", ["actsFor", "chatOf", "grantee", "isOwner", "sponsor"]],
   ["packages/features/broker/src/activities/authority.ts", ["approverConfigured", "approverEligible"]],
-  ["packages/features/broker/src/activities/dispatch.ts", ["approval_not_usable"]],
+  ["packages/features/broker/src/activities/dispatch.ts", ["approval_not_usable", "approverEligible"]],
   ["packages/features/intake/src/api/index.ts", ["description", "objective"]],
   ["packages/features/ship/src/activities/assess.ts", ["mark", "markEvidence", "markOf"]],
   [
@@ -111,14 +112,27 @@ const WATCHED = new Map([
     ["approvalCode", "criticalPathsOf", "passthrough", "passthroughOf", "reviewApproval"],
   ],
   ["apps/cli/src/terminal-commands.ts", ["checked", "criticalRefusal", "refusal"]],
-  ["apps/api/src/bindings/approvals.ts", ["approvalCode", "owner", "passthrough", "ready"]],
+  ["apps/api/src/bindings/approvals.ts", ["approvalCode", "criticalPaths", "owner", "passthrough", "ready"]],
   ["apps/api/src/bindings/commands.ts", ["isChat", "openForOwnerOrChat"]],
   ["apps/api/src/bindings/http.ts", ["mayCall"]],
   [
     "apps/api/src/bindings/items.ts",
-    ["approvalCode", "approving", "chatReach", "owner", "passthrough", "programReach", "ready", "served"],
+    [
+      "approvalCode",
+      "approving",
+      "chatReach",
+      "criticalPaths",
+      "owner",
+      "passthrough",
+      "programReach",
+      "ready",
+      "served",
+    ],
   ],
-  ["apps/api/src/bindings/serve.ts", ["approvalCode", "approvalNeedsCode", "passthrough", "programsMayApprove"]],
+  [
+    "apps/api/src/bindings/serve.ts",
+    ["approvalCode", "approvalNeedsCode", "criticalPaths", "criticalPathsNow", "passthrough", "programsMayApprove"],
+  ],
   [
     "apps/worker/src/bindings/shipping.ts",
     [
@@ -127,7 +141,6 @@ const WATCHED = new Map([
       "checks",
       "critical",
       "criticalFacts",
-      "criticalNames",
       "criticalPaths",
       "objective",
       "ownerInput",

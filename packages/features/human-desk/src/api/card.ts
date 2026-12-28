@@ -247,10 +247,14 @@ function describe(
 }
 
 /** All facts of one card come from the same commit. */
-export const card = (ctx: ProjectContext, stored: StoredApproval, programs: boolean): Promise<Card> =>
-  readTogether(ctx, (read) => build(read, stored, programs));
+export const card = (
+  ctx: ProjectContext,
+  stored: StoredApproval,
+  programs: boolean,
+  paths: readonly string[],
+): Promise<Card> => readTogether(ctx, (read) => build(read, stored, programs, paths));
 
-async function build(read: Reads, stored: StoredApproval, programs: boolean): Promise<Card> {
+async function build(read: Reads, stored: StoredApproval, programs: boolean, paths: readonly string[]): Promise<Card> {
   const { state, waiter, bindingDigest, bundle } = stored;
   const { scope } = state;
   const item = await read.item(waiter.itemId);
@@ -312,9 +316,13 @@ async function build(read: Reads, stored: StoredApproval, programs: boolean): Pr
   const history = await read.returns(waiter.itemId);
   const own = history.findIndex(({ approvalId }) => approvalId === scope.approvalId);
   const returns = own < 0 ? history : history.slice(0, own);
-  // Older cards and returns that arrived after assessment can still show the owner's actual choice.
+  // An older mark doesn't say what the reviewer objected to. The verified answer does.
+  const objections = answer === "ask_owner" ? ((await read.review(waiter.itemId))?.answer?.reasons ?? []) : [];
+  // Older cards and returns that arrived after assessment can still show the owner's actual choice. A question is asked
+  // only while it is open.
   const now = [
-    ...rules,
+    ...rules.filter((rule) => rule !== "open_question"),
+    ...(objections.some(({ code }) => code === "private_text") ? ["private_text"] : []),
     ...(operation.ticketNamed.length || bundle.labels.sensitive ? ["private_text"] : []),
     ...(returns.some(({ kind, program }) => kind === "sent_back" && !program) ? ["sent_back"] : []),
     ...((await read.openQuestions(waiter.itemId)).length ? ["open_question"] : []),
@@ -322,7 +330,11 @@ async function build(read: Reads, stored: StoredApproval, programs: boolean): Pr
   // A closed approval waits for nobody.
   const decision =
     state.tag === "pending"
-      ? ownerLine(now, { known: mark.state !== "unknown", complete: await programOffer(read, stored), programs })
+      ? ownerLine(now, {
+          known: mark.state !== "unknown",
+          complete: await programOffer(read, stored, paths),
+          programs,
+        })
       : null;
   const checks = effect.steps[2]?.checks;
   const title = operation.ticketNamed.length > 0 ? `[Names its ticket] ${operation.title}` : operation.title;

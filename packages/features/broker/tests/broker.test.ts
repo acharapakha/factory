@@ -349,8 +349,13 @@ test("live authority is required under the lock", async () => {
     if (problem === "ineligible") store.access.approverEligible = false;
     const { receiptState, recoveryRef } = await f.dispatch(f.request());
     assert.equal(receiptState, "denied", problem);
-    // Only this one is asked again: nothing was sent, and the operation is still whole.
-    assert.equal(recoveryRef === "approval_withdrawn", problem === "withdrawn", problem);
+    // Only these are asked again: nothing was sent, and the operation is still whole.
+    const again = problem === "withdrawn" || problem === "ineligible";
+    assert.equal(recoveryRef === "approval_withdrawn", again, problem);
+    if (problem === "ineligible") {
+      assert.partialDeepStrictEqual(store.grant?.state, { tag: "voided", cause: "policy_tightened" });
+      assert.equal(store.op.plan.tag, "planned");
+    }
     assert.equal(f.sends.length, 0, problem);
     assert.deepEqual(store.grant?.rows, []);
     if (problem === "revoked") assert.equal(store.op.attempts.at(-1)?.check?.revocationClear, false);
@@ -669,7 +674,6 @@ test("a merge that the broker denies itself says why", async () => {
     paused: ["access_withdrawn", ({ store }) => Object.assign(store.access, { revocationClear: false })],
     "a stale caller": ["access_withdrawn", ({ store }) => Object.assign(store.access, { identity: "fence_stale" })],
     forbidden: ["access_withdrawn", ({ store }) => Object.assign(store.access, { access: "acl_deny" })],
-    "no approver": ["access_withdrawn", ({ store }) => Object.assign(store.access, { approverEligible: false })],
     "new settings": ["policy_changed", ({ store }) => Object.assign(store.access, { policyRevision: "next" })],
     "a withdrawn approval": [
       "approval_outdated",
@@ -687,6 +691,23 @@ test("a merge that the broker denies itself says why", async () => {
     assert.deepEqual([receiptState, recoveryRef], ["denied", reason], name);
     assert.equal(f.sends.length, 2, name);
   }
+});
+
+// Why: a finished ticket must not end because a program's approval stopped counting. The merge waits, sends nothing, and
+// goes on under the same approval once it counts again.
+test("a merge whose approver no longer counts is held until they do", async () => {
+  const f = await atMerge();
+  Object.assign(f.store.access, { approverEligible: false });
+  for (let ask = 0; ask < 2; ask += 1) {
+    const { receiptState, recoveryRef } = await f.dispatch(f.request("merge"));
+    assert.deepEqual([receiptState, recoveryRef], ["proposed", "approval_held"]);
+    assert.deepEqual(readChange(f.store.op).wait, { step: "proposed", kind: "approval" });
+  }
+  assert.equal(f.store.grant?.state.tag, "approved");
+  assert.equal(f.sends.length, 2);
+  Object.assign(f.store.access, { approverEligible: true });
+  assert.equal((await f.dispatch(f.request("merge"))).receiptState, "observed");
+  assert.equal(f.sends.length, 3);
 });
 
 const proofRequest = (operationId: string, dispatchAttemptId: string) => ({

@@ -29,6 +29,8 @@ export interface ApprovalOptions {
   readonly ready: ProjectReady;
   /** The one project in which a program with its own login may approve what leaves the owner nothing to decide. */
   readonly passthrough: ProjectId | undefined;
+  /** The paths that this project's file calls critical now. An open approval can be older. */
+  readonly criticalPaths: readonly string[];
   /** Read for each check, so a new setup counts at once. Null while nothing is set up. */
   credentials(): Promise<StepUpCredentials | null>;
   /** Where the exact changes are kept. Without it nobody can read them here, and that operation is not bound. */
@@ -74,6 +76,7 @@ export function approvalBindings({
   approvalCode,
   ready,
   passthrough,
+  criticalPaths,
   credentials,
   files,
   servingBuild,
@@ -83,6 +86,7 @@ export function approvalBindings({
     owner,
     approvalCode: (projectId) => approvalCode || !ready(projectId),
     passthrough: (projectId) => projectId === passthrough,
+    criticalPaths: (projectId) => (projectId === passthrough ? criticalPaths : []),
     async stepUp(scope, method) {
       const own: { store: StepUpStore; now(): number; monotonicNow(): number } = stepUpStore(scope);
       if (method === "yes") return localConfirmation(own);

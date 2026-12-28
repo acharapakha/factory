@@ -10326,7 +10326,7 @@
       "ApprovalView_v1": {
         "title": "ApprovalView",
         "$comment": "lifecycle: draft.",
-        "description": "One frozen scope and evidence bundle, with visible links to earlier and later approvals. Every step names the bundle operation. The bundle carries no aggregate digest or mapping from evidenceRefs to members. The producer must verify the canonical bundle against scope.evidenceDigest and resolve evidence membership before offering approval. T3 approval requires step-up.",
+        "description": "One frozen scope and evidence bundle, with visible links to earlier and later approvals. Every step names the bundle operation. The bundle carries no aggregate digest or mapping from evidenceRefs to members. The producer must verify the canonical bundle against scope.evidenceDigest and resolve evidence membership before offering approval. stepUpRequired is about the owner, whose T3 approval requires step-up. A program with its own login sends none.",
         "type": "object",
         "additionalProperties": false,
         "required": [
@@ -12100,7 +12100,7 @@
       "SubmitApprovalDecision_v1": {
         "title": "SubmitApprovalDecision",
         "$comment": "lifecycle: draft.",
-        "description": "Answer the reviewed scope. The server supplies authority and citation. T3 approval requires both Factory-Challenge-Id and Factory-Step-Up in headers only.",
+        "description": "Answer the reviewed scope. The server supplies authority and citation. The owner's T3 approval requires both Factory-Challenge-Id and Factory-Step-Up in headers only. A program with its own login sends neither. For a critical change it names every check in checked.",
         "type": "object",
         "additionalProperties": false,
         "required": ["expectedDigest", "decision"],
@@ -13348,11 +13348,11 @@
             "required": ["kind"],
             "properties": {
               "kind": {
-                "description": "run_slot is a free slot for the next run, checks are those on the pull request, and code_host is a host that can't be read at the moment.",
+                "description": "run_slot is a free slot for the next run, checks are those on the pull request, and code_host is a host that can't be read at the moment. approval is a program's approval that no longer counts after the pull request was opened, so the merge is held.",
                 "type": "string",
                 "pattern": "^[a-z][a-z0-9_]{0,63}$",
                 "x-factory-open": true,
-                "x-extensible-enum": ["run_slot", "checks", "code_host"]
+                "x-extensible-enum": ["run_slot", "checks", "code_host", "approval"]
               },
               "reason": { "$ref": "#/components/schemas/Id_v1" }
             }

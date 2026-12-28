@@ -1,7 +1,7 @@
 import type { Digest } from "../common/Digest.ts";
 
 /**
- * Answer the reviewed scope. The server supplies authority and citation. T3 approval requires both Factory-Challenge-Id and Factory-Step-Up in headers only.
+ * Answer the reviewed scope. The server supplies authority and citation. The owner's T3 approval requires both Factory-Challenge-Id and Factory-Step-Up in headers only. A program with its own login sends neither. For a critical change it names every check in checked.
  */
 export interface SubmitApprovalDecision {
   expectedDigest: Digest;

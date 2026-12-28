@@ -120,7 +120,7 @@ Not quite right? `send-back <approval> "<what should be different>"` closes the 
 
 `approve <approval> --yes <digest> --unless-critical` approves only a change that no rule calls critical, also for a program. This is a promise of the program that asks: whoever has your login can leave the option out.
 
-To add files of your own, write one line into `~/.factory/project.yaml`. It counts from the next start. A change to such a file is then critical. No setting reserves a file for you: a program that may approve can also approve such a change, once it names the rule `project_path`. A card that is already open keeps its reasons, so a program's approval of it no longer counts when you add one of its files:
+To add files of your own, write one line into `~/.factory/project.yaml`. It counts from the next start. A change to such a file is then critical. No setting reserves a file for you: a program that may approve can also approve such a change, once it names the rule `project_path`. A card that is already open keeps its reasons. When you add one of its files, a program can't approve that card any more, and you still can. If a program approved it before and nothing was pushed, the factory asks again. After the push the merge is held until you take the path out again and restart the factory, and `status` says so:
 
 ```yaml
 criticalPaths: ["infra/**", "src/billing/**"]

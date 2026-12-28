@@ -32,7 +32,7 @@ import {
 } from "@acharapakha/factory-features/ship/activities";
 import { scanExact } from "@acharapakha/factory-platform/scan";
 import { type Reads, StorageRefusal } from "@acharapakha/factory-platform-db";
-import { approverStillCounts, criticalFacts, criticalNames } from "./critical.ts";
+import { approverStillCounts, criticalFacts } from "./critical.ts";
 import { copies, copiesOf, type JoiningOptions, joinChange } from "./joining.ts";
 
 type Item = NonNullable<Awaited<ReturnType<Reads["item"]>>>;
@@ -605,17 +605,14 @@ export function shipping({
         mirror: { path: mirrorPath, headSha: headRevision },
       };
     },
-    async access({ scope: { itemId, traversalId }, approval }, _decision, read) {
+    async access({ scope: { itemId }, approval }, _decision, read) {
       const given = approval ? await read.approval(approval.approvalId) : null;
       const item = itemId ? await read.item(itemId) : null;
       const { snapshot } = await settingsNow(read);
       // A program answered for the reasons of its card. What the owner said or named critical since then isn't among them.
       let programAllowed = false;
       if (passthrough && given?.approver?.via !== undefined && itemId !== undefined) {
-        const named = criticalPaths.length
-          ? criticalNames((await changeOf(itemId, traversalId, read))?.summary, criticalPaths)
-          : [];
-        programAllowed = named !== null && (await programApprovalHolds(read, given, named));
+        programAllowed = await programApprovalHolds(read, given, criticalPaths);
       }
       return {
         identity: "valid",

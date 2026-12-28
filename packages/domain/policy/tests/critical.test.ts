@@ -297,7 +297,7 @@ test("in the larger files only the code that decides who approves needs the owne
   for (const [file, count] of [
     ["apps/cli/src/terminal-commands.ts", 3],
     ["packages/domain/decisions/src/bind-facts.ts", 2],
-    ["packages/features/human-desk/src/api/approvals.ts", 16],
+    ["packages/features/human-desk/src/api/approvals.ts", 17],
     ["packages/features/human-desk/src/activities/approval.ts", 1],
     ["packages/platform-db/src/repositories/approvals.ts", 7],
     ["packages/platform-db/src/repositories/projects.ts", 1],
@@ -307,19 +307,19 @@ test("in the larger files only the code that decides who approves needs the owne
     ["packages/features/session/src/activities/journal.ts", 1],
     ["packages/platform-db/src/repositories/activity.ts", 5],
     ["packages/features/broker/src/activities/authority.ts", 2],
-    ["packages/features/broker/src/activities/dispatch.ts", 1],
+    ["packages/features/broker/src/activities/dispatch.ts", 2],
     ["packages/features/ship/src/activities/assess.ts", 3],
     ["packages/features/ship/src/activities/store.ts", 8],
     ["packages/features/session/src/activities/host/finish.ts", 2],
     ["packages/features/intake/src/api/index.ts", 2],
     ["packages/features/session/src/activities/host/push.ts", 4],
     ["packages/features/projects/src/api/index.ts", 5],
-    ["apps/api/src/bindings/approvals.ts", 4],
+    ["apps/api/src/bindings/approvals.ts", 5],
     ["apps/api/src/bindings/commands.ts", 2],
     ["apps/api/src/bindings/http.ts", 1],
-    ["apps/api/src/bindings/items.ts", 8],
-    ["apps/api/src/bindings/serve.ts", 4],
-    ["apps/worker/src/bindings/shipping.ts", 11],
+    ["apps/api/src/bindings/items.ts", 9],
+    ["apps/api/src/bindings/serve.ts", 6],
+    ["apps/worker/src/bindings/shipping.ts", 10],
     ["apps/worker/src/bindings/service.ts", 2],
     ["apps/worker/src/bindings/worker.ts", 3],
     ["deploy/local/factory.ts", 9],
@@ -527,12 +527,12 @@ test("the usual findings of the gate are not critical, and every other open one 
   assert.deepEqual(said({ ticketNamed: ["title: Fix EX-1"] }), [["private_text", "title: Fix EX-1"]]);
   const labels = { ...facts.labels, sensitive: true, sSources: ["s"] };
   assert.equal(said({ labels })[0]?.[0], "private_text");
-  for (const [takenBack, reason] of [
-    [true, /already said no/],
-    ["unknown", /Nobody can tell/],
+  for (const [takenBack, rule, reason] of [
+    [true, "taken_back", /already said no/],
+    ["unknown", "earlier_answer_unknown", /Nobody can tell/],
   ] as const) {
-    const [found] = criticalFindings({ ...facts, takenBack });
-    assert.equal(found?.rule, "taken_back");
+    const [found, ...more] = criticalFindings({ ...facts, takenBack });
+    assert.deepEqual([found?.rule, found?.kind, more], [rule, "owner", []]);
     assert.match(found?.reason ?? "", reason);
   }
   assert.deepEqual(said({ sentBack: true }), [["sent_back", "Your words to the agent"]]);

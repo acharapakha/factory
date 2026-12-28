@@ -414,7 +414,7 @@ const PATHS_ADDED = `
   read.openQuestions = async () => [];
   const labels = { untrusted: true, sensitive: false, uSources: ["text"], sSources: [] };
   read.approval = async () => ({ approver, waiter: { kind: "item", itemId: scope.itemId },
-    state: { scope: { kind: "gate", approvalId: "old", steps: [] } },
+    state: { scope: { kind: "gate", approvalId: "old", steps: [{ artifactRevision: head }] } },
     bundle: { labels, items: [{ ref: { kind: "critical_mark" }, digest: digest({ hits }) }] } });
   read.item = async () => ({ status: "running", route: [writer, scope] });
   read.settingsSnapshot = async () => ({ snapshot: { policyVersion: 1 } });
