@@ -67,8 +67,16 @@ exec '${process.execPath}' '${f.root}/packages/connectors/runtime-codex/tests/fa
   answers("6.2");
   f.putJson("rows", [{ ...rows[0], openWork: true }]);
   assert.deepEqual(await start(), now("6.1"));
-  assert.deepEqual(await start("resume"), now("6.1"));
+  // A start whose setup fails must not change what a resume runs with.
   f.putJson("rows", rows);
+  f.put("fail-first-setup", "");
+  const failed = await f.launch("up");
+  assert.match(failed.text(), /gpt-6\.2-sol/);
+  assert.ok(failed.ended());
+  f.putJson("inventory", { state: "complete", ...f.snapshot({ projectId: PROJECT }) });
+  f.put("mounted", "");
+  assert.deepEqual(await start("resume"), now("6.1"));
+  f.remove("mounted");
   assert.deepEqual(await start(), now("6.2"));
   answers("");
   assert.deepEqual(await start(), now("6.2"));

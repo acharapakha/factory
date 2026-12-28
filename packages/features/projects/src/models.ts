@@ -11,7 +11,7 @@ const bindingsKey = "project.bindings.{role}";
 /** The roles that run today, with the class of model each one works with. */
 const ROLES = { lead: "coding", validator: "review", researcher: "research" } as const;
 
-/** One model of each provider for each kind of work. Without a model made for it, a strong one does it. */
+/** One model of each provider for each kind of work. If no provider has a model made for it, the strong ones do it. */
 export function modelProfiles(found: readonly { readonly id: string; readonly models: readonly PoolModel[] }[]) {
   const profiles: WorkerProfiles = {};
   for (const modelClass of Object.values(ROLES)) {
