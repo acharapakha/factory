@@ -45,7 +45,9 @@ function open() {
   const journalFile = join(mkdtempSync(join(root, "run-")), "journal.json");
   const run = (more: { source?: WorkSource; retry?: readonly string[]; projectId?: string } = {}) =>
     createTickets({ source, teamId: TEAM, planId: PLAN, tickets, journalFile, ...more });
-  const journal = (): unknown => JSON.parse(readFileSync(journalFile, "utf8"));
+  /** The journal, with a word in place of each digest. */
+  const journal = (): unknown =>
+    JSON.parse(readFileSync(journalFile, "utf8"), (_, value) => (/^[0-9a-f]{64}$/.test(value) ? "digest" : value));
   const issueOf = (key: string) => {
     const issue = [...fake.issues.values()].find(({ description }) =>
       description.includes(`factory:key=${PREFIX}${key} `),
@@ -55,6 +57,7 @@ function open() {
   };
   return { fake, source, journalFile, run, journal, issueOf };
 }
+const digests = (keys: readonly string[]) => Object.fromEntries(keys.map((key) => [key, "digest"]));
 function stopped(result: CreateTicketsResult) {
   assert.ok(!result.ok, JSON.stringify(result));
   assert.doesNotMatch(result.reason, /\n/);
@@ -73,7 +76,11 @@ test("three tickets go to the backlog, and a second run writes nothing and retur
     KEYS.map((key) => ({ key, issueId: issueOf(key).id, identifier: issueOf(key).identifier, differs: [] })),
   );
   assert.ok([...fake.issues.values()].every(({ stateId }) => stateId === BACKLOG));
-  const written = { planId: PLAN, tickets: Object.fromEntries(KEYS.map((key) => [key, issueOf(key).id])) };
+  const written = {
+    planId: PLAN,
+    tickets: Object.fromEntries(KEYS.map((key) => [key, issueOf(key).id])),
+    texts: digests(KEYS),
+  };
   assert.deepEqual(journal(), written);
 
   assert.deepEqual(await run(), first);
@@ -92,7 +99,7 @@ test("after a stop right behind the first write, the next run ends with one tick
     },
   };
   await assert.rejects(run({ source: stopping }), /stopped/);
-  assert.deepEqual(journal(), { planId: PLAN, tickets: { read: "intended" } });
+  assert.deepEqual(journal(), { planId: PLAN, tickets: { read: "intended" }, texts: {} });
 
   const next = await run();
   assert.ok(next.ok, JSON.stringify(next));
@@ -164,7 +171,11 @@ test("a ticket that Linear rewrote counts as created, is named in differs, and t
   );
   assert.equal(fake.issues.size, 3);
   assert.equal(fake.mutations, 3);
-  const written = { planId: PLAN, tickets: Object.fromEntries(KEYS.map((key) => [key, issueOf(key).id])) };
+  const written = {
+    planId: PLAN,
+    tickets: Object.fromEntries(KEYS.map((key) => [key, issueOf(key).id])),
+    texts: digests(KEYS),
+  };
   assert.deepEqual(journal(), written);
 
   assert.deepEqual(await run({ source: rewriting }), first);
@@ -194,7 +205,11 @@ test("an unclear answer stops the run when the second look finds none, two or ca
       ["read"],
     );
     assert.equal(fake.mutations, 2, second);
-    assert.deepEqual(journal(), { planId: PLAN, tickets: { read: issueOf("read").id, write: "intended" } });
+    assert.deepEqual(journal(), {
+      planId: PLAN,
+      tickets: { read: issueOf("read").id, write: "intended" },
+      texts: digests(["read"]),
+    });
   }
 });
 
@@ -243,7 +258,15 @@ test("a journal entry without a found ticket stops the run without a write until
 
 // Why: without a journal that can be trusted, a run could repeat a write that the search does not show yet.
 test("a broken journal or one of another plan stops the run without a write", async () => {
-  const broken = ["{", "[]", "{}", `{"planId":"${PLAN}","tickets":{"read":1}}`, '{"planId":"other","tickets":{}}'];
+  const broken = [
+    "{",
+    "[]",
+    "{}",
+    `{"planId":"${PLAN}","tickets":{"read":1}}`,
+    `{"planId":"${PLAN}","tickets":{},"texts":[]}`,
+    `{"planId":"${PLAN}","tickets":{"read":"1"},"texts":{"read":"the text itself"}}`,
+    '{"planId":"other","tickets":{}}',
+  ];
   for (const content of broken) {
     const { fake, run, journalFile } = open();
     writeFileSync(journalFile, content);
