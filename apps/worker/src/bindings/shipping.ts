@@ -187,6 +187,7 @@ export function shipping({
         itemId,
         assignmentId: run.assignmentId,
         ticket: named,
+        repairs: connectorInstanceId === REPAIR_SOURCE,
         ownSources,
         objective: intake.ticket.objective.text,
         summary,
@@ -624,6 +625,7 @@ export function shipping({
         requiredChecks: REQUIRED_CHECKS,
         labels: summary.labels,
         provenanceDigest: summary.diffDigest,
+        ...(change.repairs && { repairsTarget: true }),
         mirror: { path: mirrorPath, headSha: headRevision },
       };
     },

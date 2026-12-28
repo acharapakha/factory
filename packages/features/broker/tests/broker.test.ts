@@ -452,9 +452,9 @@ const checksOf = (checks: Partial<ChecksSummary>) => ({
   status: "known" as const,
   checks: { headSha: head, overall: "green" as const, entries: [passedCheck("test")], ...checks },
 });
-async function atMerge(requiredChecks = ["test"]) {
+async function atMerge(requiredChecks = ["test"], repairsTarget?: true) {
   const f = fixture();
-  f.store.source.requiredChecks = requiredChecks;
+  Object.assign(f.store.source, { requiredChecks, ...(repairsTarget && { repairsTarget }) });
   await f.ready();
   await f.send("push");
   await f.send("pr");
@@ -591,8 +591,12 @@ test("a merge whose failed check also fails on the target waits until the target
   assert.deepEqual(await ask(61, "failed"), ["denied", "base_moved"]);
   assert.equal(f.sends.length, 2);
 
-  for (const own of [target("green", passedCheck("test")), target("failed", { ...failed, name: "other" })]) {
-    const f = await atMerge();
+  for (const [own, repairsTarget] of [
+    [target("green", passedCheck("test"))],
+    [target("failed", { ...failed, name: "other" })],
+    [target("failed", failed), true], // The repair would wait for itself.
+  ] as const) {
+    const f = await atMerge(undefined, repairsTarget);
     const ask = mergeAsker(f);
     f.remote.baseChecks = own;
     assert.deepEqual(await ask(0, "failed"), red);

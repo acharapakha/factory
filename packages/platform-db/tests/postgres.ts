@@ -7276,6 +7276,31 @@ test("a delivery waiting for a second approval yields its claim only while runni
   assert.equal(await a.claim("joined"), "granted");
 });
 
+// Why: the holder has pushed and may be waiting for the target branch, which only this repair makes green again.
+test("a repair takes its delivery turn beside the holder once it is approved", async (t) => {
+  const { a, b, ctx, owner, start } = await deliveryPair(t, "repair-turn", undefined, "item-red-1");
+  await start("red", "red");
+  await (await b.ask("holder"))();
+  assert.equal(await b.claim("holder"), "granted");
+  await owner.query(`set app.project_id='${ctx.projectId}'`);
+  await owner.query(
+    `insert into public.operations values
+    ($1,'ship','ship','digest','{"scope":{"itemId":"b"}}','needs_owner','digest','{}')`,
+    [ctx.projectId],
+  );
+  const approve = await a.ask("repair");
+  await owner.query(
+    `update public.intakes set record=jsonb_set(record,'{sourceObject,connectorInstanceId}',to_jsonb($1::text))
+     where item_id='item-red-1'`,
+    [session.REPAIR_SOURCE],
+  );
+  assert.equal(await a.claim("repair"), "waiting");
+  await approve();
+  assert.equal(await a.claim("repair"), "granted");
+  const { holder } = await session.readTogether(ctx, (read) => read.deliveryOrder());
+  assert.equal(holder.variant === "held" && holder.itemId, "b");
+});
+
 // Nobody polls while the replacement is pending. The holder itself must clear the old claim.
 test("a delivery can take its next approved turn without another claimant", async (t) => {
   const { a, withdraw } = await deliveryPair(t, "next-turn");

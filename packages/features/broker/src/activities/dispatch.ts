@@ -274,8 +274,9 @@ async function reserve(
   if (prior && (merged || !stops)) return wait(attempt, CI_PENDING);
   // What rules the change out counts also while its approver is missing. Otherwise it could be undone unseen.
   const redForGood = current && !awaitedChecks(op, current) && failedChecks(current);
-  const { repo, baseRevision } = op.source;
-  const target = redForGood ? awaitedTarget(current, await deps.host.getChecks(repo, baseRevision)) : null;
+  const { repo, baseRevision, repairsTarget } = op.source;
+  const target =
+    redForGood && !repairsTarget ? awaitedTarget(current, await deps.host.getChecks(repo, baseRevision)) : null;
   const reason = check(
     op,
     attempt,

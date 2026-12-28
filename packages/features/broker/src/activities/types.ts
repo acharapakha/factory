@@ -93,6 +93,8 @@ export interface ShipSource {
   expectedPreviousRepresentationDigest?: Digest;
   /** The pull request may still show this base until the joined push is visible. */
   previousBaseSha?: string;
+  /** The change repairs the target branch, so its own failed check never waits for that branch to be repaired. */
+  repairsTarget?: true;
   /** Local to the dispatch host. Only a frozen, checked mirror qualifies. */
   mirror: { path: string; headSha: string } | null;
 }
