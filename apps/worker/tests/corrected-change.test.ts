@@ -112,6 +112,8 @@ for (const [name, script] of [
   summaries.get(head).checks = [{ command: "pnpm one", end: { variant: "exited", exitCode: 1 } }];
   const second = await joined();
   updates(second, first);
+  assert.match(second.body, /before the join.*FAILED with exit code 1: \`pnpm one\`/s);
+  assert.doesNotMatch(second.body, /pnpm two/);
   assert.deepEqual(second.published.commits.map(({ message }) => message), ["First", "Second"]);
   const facts = await resolver.facts({ scope: scope() }, second, read, first);
   assert.deepEqual(facts.critical.afterRed, { headRevision: first.headRevision, paths: ["ours"] });

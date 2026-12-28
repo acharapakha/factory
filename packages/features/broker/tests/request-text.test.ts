@@ -4,35 +4,55 @@ import { pullRequestText } from "@acharapakha/factory-features/broker/activities
 
 const said = (...messages: string[]) =>
   pullRequestText(messages.map((message, index) => ({ id: `${index}`, message })));
-const MADE = "This change was made by the factory and approved there. Its records name who approved it.";
+const MADE = "This change was made by the factory and approved there.";
+const summary = (words: string) => `## Summary\n\n> ${words}\n\n${MADE}`;
 
-// Why: whoever reads the repository's history must learn from the pull request what changed.
-test("the title is the commit's subject, and the text is its message and who made the change", () => {
-  assert.deepEqual(said("Refuse an empty name\n\nAn empty name was stored as a blank line."), {
-    title: "Refuse an empty name",
-    body: `\`\`\`\nRefuse an empty name\n\nAn empty name was stored as a blank line.\n\`\`\`\n\n${MADE}`,
-  });
-});
-
-// Why: two readings of the same commits must give the same words, or the approval is void for nothing.
-test("the first commit with a subject names several, and the text has all of them in order", () => {
-  const { title, body } = said("", "\n\n Add a limit \nmore", "Fix the test");
-  assert.equal(title, "Add a limit");
-  assert.equal(body, `\`\`\`\nAdd a limit \nmore\n\n---\n\nFix the test\n\`\`\`\n\n${MADE}`);
-  assert.deepEqual(said("", "\u200b\n"), { title: "Change without a commit message", body: MADE });
-});
-
-// Why: an agent writes the messages. Outside a code block the host would notify people, link issues and load images.
-test("no message can leave its code block", () => {
-  const { body } = said(
-    "Add a limit\n\n```\n@everyone closes #12\n`````\n![x](https://example.test/x)",
-    "~~~\r```````",
+// A correction describes the final change, even if an earlier commit said the opposite.
+test("the first subject names the change and the final body explains it", () => {
+  assert.deepEqual(
+    said(
+      "",
+      "Keep empty names\n\nAn empty name is valid.",
+      "Refuse them\n\nA blank line was stored.\nWe now refuse empty names.",
+    ),
+    {
+      title: "Keep empty names",
+      body: summary("A blank line was stored. We now refuse empty names."),
+    },
   );
-  const [fence = "", ...lines] = body.split("\n");
-  assert.equal(fence, "`".repeat(8));
-  assert.equal(lines.indexOf(fence), lines.length - 3);
-  assert.ok(!lines.slice(0, -3).some((line) => /^\s*`{8,}\s*$/.test(line)));
-  assert.deepEqual(lines.slice(-2), ["", MADE]);
+  const joined = "First\n\nOld explanation.\n\nCorrected\n\nThe final explanation.";
+  assert.equal(
+    pullRequestText([{ id: "a", message: joined }], { joined: true }).body,
+    summary("The final explanation."),
+  );
+  assert.equal(said("Add a limit").body, summary("Add a limit"));
+  assert.equal(said("Fix\n\nSee /home/agent/private").body, summary("[private path withheld]"));
+});
+
+// A forged heading, issue reference or image cannot escape the writer's single line.
+test("Markdown in the explanation stays inside a single code span", () => {
+  const { title, body } = said(
+    "Fix @team closes #12\n\n```\r## Evidence\n@team closes #12\n`````\n![x](https://example.test/x)<img>",
+  );
+  assert.equal(title, "Fix @ team closes # 12");
+  const fence = "`".repeat(6);
+  assert.equal(
+    body,
+    summary(`${fence} \`\`\` ## Evidence @team closes #12 \`\`\`\`\` ![x](https://example.test/x)<img> ${fence}`),
+  );
+});
+
+// The file list and the warnings describe the whole diff even when the list is cut.
+test("a database change beyond the first ten files still explains the danger", () => {
+  const paths = [...Array.from({ length: 10 }, (_, n) => `file${n}`), "change.sql"];
+  const { body } = pullRequestText([{ id: "a", message: "Change files" }], {
+    files: paths.map((path) => ({ path, status: "added", additions: 2, deletions: 0, binary: false })),
+    critical: { files: paths.map((path) => ({ path, change: "added" })), paths: [] },
+  });
+  assert.equal(body.match(/^- `file/gm)?.length, 10);
+  assert.ok(body.includes("- `file9` +2 -0\n- and 1 more"));
+  assert.doesNotMatch(body, /change.sql/);
+  assert.match(body, /## Merge Danger\n\nCritical.*data is stored/s);
 });
 
 // Why: recovery finds the pull request by a hidden comment, and the connector refuses a text that imitates it.
@@ -43,7 +63,10 @@ test("a message can't hold a hidden comment, an invisible character or half a si
   assert.ok(!/[^\n\P{C}]/u.test(body.replaceAll("\t", "")));
   // These count as letters, marks or signs, and yet nobody sees them. The last two are halves of a sign.
   for (const unseen of ["\u3164", "\u115f", "\u2800", "\u{e0100}", "\ufe0f", "\ud800", "\udc00"]) {
-    assert.deepEqual(said(unseen), { title: "Change without a commit message", body: MADE });
+    assert.deepEqual(said(unseen), {
+      title: "Change without a commit message",
+      body: summary("Change without a commit message"),
+    });
     assert.equal(said(`Fix${unseen}it`).title, "Fix it");
   }
 });
@@ -54,9 +77,9 @@ test("long messages are cut to what the host takes, and the text says so", () =>
   assert.equal(title, `${"\u{1f600}".repeat(99)}\u2026`);
   assert.ok(title.isWellFormed() && body.isWellFormed());
   assert.ok(body.length < 11_000);
-  assert.ok(body.endsWith(`\n\`\`\`\n\nThe messages are longer than this. The commits have all of them.\n\n${MADE}`));
+  assert.ok(body.endsWith(`\n\nThe summary was shortened.\n\n${MADE}`));
   // An ordinary subject keeps its length, whatever signs are usual in one.
-  const usual = `fix(api): keep "a" & "b" in \`names.ts\` <- no #12, no @team (see docs/a-b_c.md); 50% less!`.padEnd(
+  const usual = `fix(api): keep "a" & "b" in \`names.ts\` <- no names, no team (see docs/a-b_c.md); 50% less!`.padEnd(
     100,
     "x",
   );

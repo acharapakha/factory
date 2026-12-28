@@ -259,7 +259,7 @@ test("a returned writer resumes the sealed change and ships the whole correction
     representationDigest: digest("previous"),
     traversalId: "red",
   };
-  for (const check of [CORRECTION, COMPARISON, LABELS, JOIN_PUSHED, PATHS_ADDED]) {
+  for (const check of [DESCRIPTION, CORRECTION, COMPARISON, LABELS, JOIN_PUSHED, PATHS_ADDED]) {
     execFileSync(process.execPath, ["--input-type=module", "--eval", RETURNED_WRITER + check], {
       cwd: new URL("../", import.meta.url),
       input: JSON.stringify({ root, journal, base, pushed, revised, final, amended, proof }),
@@ -313,6 +313,33 @@ const RETURNED_WRITER = `
   const resolves = () => resolver.resolve({ scope }, read);
 `;
 
+// A returned change gets new evidence. Only a review of this pass and this diff can speak for it.
+const DESCRIPTION = `
+  const diffDigest = digest("diff");
+  const stage = { traversalId: "again", stageId: "review" };
+  read.item = async () => ({ route: [writer, stage, scope] });
+  options.writes = (_, stage) => stage !== "review";
+  const ship = shipping(options);
+  const end = { variant: "exited", exitCode: 0 };
+  const checks = [{ command: "node --test new.test.ts", end, oldCode: {...end, exitCode: 1} },
+    { command: "pnpm run lint", end: {...end, exitCode: 2} }];
+  const files = [{ path: "source.ts", additions: 1, deletions: 0 }];
+  read.changeSummary = async () => ({ baseRevision: base, headRevision: head, diffDigest, files, checks });
+  const answer = { headRevision: head, diffDigest, answer: "approve" };
+  read.review = async () => ({ ...stage, phase: "completed", headRevision: head, answer });
+  const describe = async () => (await ship.resolve({ scope }, read)).body;
+  const text = await describe();
+  assert.ok(text.includes("- \`source.ts\` +1 -0"));
+  assert.ok(text.includes("- passed: \`node --test new.test.ts\`. On the old code it failed, as it should."));
+  assert.ok(text.includes("- FAILED with exit code 2: \`pnpm run lint\`"));
+  assert.match(text, /A second agent reviewed this change and raised no objection/);
+  assert.match(text, /## Merge Danger.*No fixed file rule flagged this change/s);
+  answer.answer = "ask_owner";
+  assert.match(await describe(), /A second agent raised an objection/);
+  answer.diffDigest = digest("old");
+  assert.doesNotMatch(await describe(), /objection/);
+`;
+
 // The mark on an open card is older than a path that the owner added since. Only their own approval may still count.
 const PATHS_ADDED = `
   read.approval = async () => ({ approver });
@@ -349,7 +376,8 @@ const JOIN_PUSHED = `
   const first = { from: head, previousBase: base, baseRevision: base, headRevision: pushed, mirror: "first" };
   const joins = [{ request:{traversalId:"ship",number:1},result:{variant:"joined"},joined:first }];
   const labels = {untrusted:true,sensitive:false,uSources:["text"],sSources:[]};
-  const summaries = new Map([[head,{baseRevision:base,headRevision:head,labels}],[pushed,{...first,labels}]]);
+  const files = ["old.test.ts", "source.ts"].map((path, additions) => ({ path, additions, deletions: 0 }));
+  const summaries = new Map([[head,{baseRevision:base,headRevision:head,labels}],[pushed,{...first,labels,files}]]);
   read.shipRecords = async () => joins;
   read.changeSummary = async (_, id) => summaries.get(id);
   read.settingsSnapshot = async () => ({snapshot:{values:{"policy.protected_paths":[".github/**"]}}});

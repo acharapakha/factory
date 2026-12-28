@@ -18,6 +18,7 @@ import {
   publishedChange,
   pullRequestText,
 } from "@acharapakha/factory-features/broker/activities";
+import { checkLines } from "@acharapakha/factory-features/human-desk/api";
 import { stageChange } from "@acharapakha/factory-features/pipeline/activities";
 import type { githubRepository } from "@acharapakha/factory-features/projects/api";
 import type { AssemblyHost } from "@acharapakha/factory-features/session/activities";
@@ -329,6 +330,19 @@ export function shipping({
       throw new ActivityContractError("invalid_request", activity, [NON_FAST_FORWARD]);
     return texts.value;
   }
+  // The gate assesses the proposal later. Only a completed review of this pass and this diff can speak for it.
+  async function reviewOf({ item, itemId, headRevision, summary }: Change, read: Reads) {
+    const stage = item.route.at(-2);
+    if (stage?.stageId !== "review") return "none" as const;
+    const run = await read.review(itemId);
+    return run?.traversalId === stage.traversalId &&
+      run.phase === "completed" &&
+      run.answer?.headRevision === headRevision &&
+      run.answer.diffDigest === summary.diffDigest
+      ? run.answer.answer
+      : ("missing" as const);
+  }
+
   async function settingsNow(read: Reads) {
     const settings = await read.settingsSnapshot(machineId);
     if (!settings) throw new StorageRefusal("invalid_request", "the project has no settings on this machine");
@@ -508,7 +522,15 @@ export function shipping({
       // The factory's merge message is part of the approval, but not the description of the change.
       const factorys = new Set(joins.flatMap((join) => (join.pushed ? [join.headRevision] : [])));
       const messages = texts.commits.filter(({ id }) => !factorys.has(id));
-      const { title, body } = recorded ?? pullRequestText(messages);
+      const { title, body } =
+        recorded ??
+        pullRequestText(messages, {
+          joined: !!change.joined,
+          files: summary.files,
+          checks: (quote) => checkLines(change.checks, quote, change.joined),
+          review: await reviewOf(change, read),
+          critical: await criticalFacts(change, criticalPaths, undefined),
+        });
       const branch = branchOf(change.itemId);
       return {
         repo,
