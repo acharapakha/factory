@@ -405,10 +405,6 @@ export class Lab {
     return new Lab(await TestWorkflowEnvironment.createTimeSkipping(), code);
   }
 
-  async replay(history: Parameters<typeof Worker.runReplayHistory>[1]) {
-    await Worker.runReplayHistory({ workflowBundle: this.#replayed, sinks }, history);
-  }
-
   async replayChild(workflowId: string) {
     const history = await this.env.client.workflow.getHandle(workflowId).fetchHistory();
     await Worker.runReplayHistory({ workflowBundle: this.#replayed, sinks }, history, workflowId);

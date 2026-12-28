@@ -79,7 +79,7 @@ export function probeRules(node: Readonly<Record<string, unknown>>, path: string
     evidence.positiveControl === "detected" &&
     sameTools(evidence.expectedTools, evidence.reportedTools) &&
     Object.values(evidence.routeResults).every((result) => result === "blocked");
-  if ((node.outcome === "isolated") !== isolated) {
+  if ((node.outcome === "isolated") !== isolated || (isolated && evidence.failure !== undefined)) {
     out.push({
       rule: "probe-outcome-consistent",
       path,
