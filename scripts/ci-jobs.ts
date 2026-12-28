@@ -463,6 +463,7 @@ export function dependencies(): Dependencies {
 }
 
 const isText = (path: string) => path.endsWith(".md");
+const names = (file: string, path: string) => existsSync(file) && readFileSync(file, "utf8").includes(path);
 /** A proof, or a helper of proofs. A shared helper starts many jobs, but it seldom changes. */
 const proofFile = (path: string) =>
   /^(scripts|deploy\/local\/test|images\/test)\/|^packages\/testkit\/src\/leftovers\.ts$|\/tests\/|\/conformance(\.ts$|\/)/.test(
@@ -519,7 +520,11 @@ export function select(event: string, changed: readonly string[], explain = true
       if (/^deploy\/local\/test\/jaeger(\.test\.mjs|-expiry\.yaml)$/.test(path))
         return name === "trace-storage" ? path : undefined;
       const from = files.get(path);
-      if (isText(path)) return from && proofFile(from) && readFileSync(from, "utf8").includes(path) ? path : undefined;
+      // Many files can lead to a text. It counts if one of the job's proofs names it.
+      if (isText(path))
+        return files.has(path) && [...files.keys()].some((file) => proofFile(file) && names(file, path))
+          ? path
+          : undefined;
       if (from !== undefined && (proofFile(path) || name === "trace-storage")) return path;
       if (!/^deploy\/local\/test\/.*\.test\.\w+$/.test(path) && subject?.globs.some((glob) => matchesGlob(path, glob)))
         return `${path} — ${subject.proves}`;
