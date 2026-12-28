@@ -7036,7 +7036,7 @@ test("stage turns hand off atomically and queue returns before new work in arriv
   assert.equal(await fresh.take("new", "three"), "granted");
 });
 
-async function deliveryPair(t: TestContext, name: string, second = "trv_after_approval_b") {
+async function deliveryPair(t: TestContext, name: string, second = "trv_after_approval_b", first = "a") {
   const project = await freshProjects(t, name);
   const { db, ctx, owner } = project;
   const { projectId } = ctx;
@@ -7083,12 +7083,12 @@ async function deliveryPair(t: TestContext, name: string, second = "trv_after_ap
     }
     return { ...item, ask, claim: (claimId: string) => item.take(traversalId, claimId) };
   }
-  const a = await queue("a", "trv_after_approval_a");
+  const a = await queue(first, "trv_after_approval_a");
   const b = await queue("b", second);
   const close = (id: string) => write(async ({ area }) => ({ result: await area.close(id, "digest_changed") }));
   const withdraw = (id: string) =>
     write(async ({ area }) => ({ result: await area.withdraw(id, gateScope(id).scopeDigest) }));
-  return { a, b, ctx, owner, close, withdraw };
+  return { a, b, ctx, owner, close, withdraw, start: ticketStarter(context.value) };
 }
 
 // An earlier unanswered gate cannot outrank an approved change. A read cannot grant or clear a claim.
@@ -7135,6 +7135,60 @@ test("delivery claims require approval for this traversal and serialize competin
     ["granted", "waiting"],
   );
   assert.equal(await a.claim("current"), "granted");
+});
+
+test("a recorded merge frees delivery while the running item waits without an agent", async (t) => {
+  const { a, b, ctx, owner, start } = await deliveryPair(t, "merged-turn", undefined, "item-first-1");
+  await owner.query(`set app.project_id='${ctx.projectId}'`);
+  await owner.query(
+    "insert into public.admission_policy (project_id,mode,max_open,revision,draining) values ($1,'auto',2,1,false)",
+    [ctx.projectId],
+  );
+  assert.equal((await start("first", "first")).disposition, "applied");
+  assert.equal((await start("pending", "pending")).disposition, "applied");
+  await (await a.ask("first"))();
+  await (await b.ask("second"))();
+  assert.equal(await a.claim("first"), "granted");
+  assert.equal(await b.claim("second"), "waiting");
+  const places = () => readTogether(ctx, (read) => read.automaticPlaces());
+  assert.equal(await places(), 0);
+  await owner.query("update public.approvals set state='consumed' where approval_id='first'");
+  await keepShipRecord(ctx, "accepted", "merge", async () => ({
+    body: {},
+    turn: { itemId: a.itemId, traversalId: "trv_after_approval_a" },
+  }));
+  assert.equal(await b.claim("second"), "granted");
+  assert.equal((await readItem(ctx, a.itemId))?.status, "running");
+  // Only the start that has yet to enter its first stage needs an agent.
+  assert.equal(await places(), 1);
+  // Nobody else notices when the workflow of a merged item is gone.
+  const lost = async (state: "open" | "closed" | "missing") => {
+    const reports: string[] = [];
+    await session.recoverStageTurns(ctx, {
+      inspect: async (w) => (w.kind === "work_item" && w.itemId === a.itemId ? { state, runs: [] } : { state: "open" }),
+      signal: new AbortController().signal,
+      clean: async () => assert.fail("no turn to clean"),
+      probe: async () => assert.fail("no shipment"),
+      report: (line) => reports.push(line),
+    });
+    return reports;
+  };
+  assert.deepEqual(await lost("open"), []);
+  assert.deepEqual(await lost("closed"), [`Workflow closed for open item ${a.itemId}. The owner can cancel it.`]);
+  assert.deepEqual(await lost("missing"), [`Cannot confirm workflow closure for ${a.itemId}`]);
+  // The merged item gave up its place, so another ticket starts. It is still open for everything else.
+  assert.equal((await start("third", "third")).disposition, "applied");
+  assert.match(JSON.stringify(await start("fourth", "fourth")), /open_item:item-pending-1/);
+  assert.ok((await session.readAdmission(ctx)).activeItemIds.includes(a.itemId));
+  // With room to spare, only an agent can be missing.
+  await owner.query(
+    `update public.intakes set record=record || '{"disposition":"dismissed","rejectionRef":"source_update_failed"}'
+     where source_object_id='third'`,
+  );
+  await owner.query("update public.admission_policy set max_open=4");
+  assert.equal(await places(), 1);
+  await a.enter(2, "next", "agent");
+  assert.equal(await places(), 0);
 });
 
 // Pause the grant while the earlier approval is being answered. The answer cannot displace the winner.
@@ -7305,7 +7359,24 @@ test("stage turns release on unqueued entry and only once across delivery and cl
   const delivered = () => session.readTogether(ctx, (read) => read.deliveredAt(a.itemId));
   const deliveredAt = await delivered();
   assert.ok(deliveredAt);
-  await a.move(5, "delivered", "closed");
+  const lost = async (meanwhile?: () => Promise<unknown>) => {
+    const reports: string[] = [];
+    await session.recoverStageTurns(ctx, {
+      async inspect() {
+        await meanwhile?.();
+        return { state: "closed", runs: [] };
+      },
+      signal: new AbortController().signal,
+      clean: async () => assert.fail("no turn to clean"),
+      probe: async () => assert.fail("no shipment"),
+      report: (line) => reports.push(line),
+    });
+    return reports;
+  };
+  // A delivered item keeps its place until it is closed, so a workflow lost in between must show.
+  assert.deepEqual(await lost(), [`Workflow closed for open item ${a.itemId}. The owner can cancel it.`]);
+  // The end can be stored between the list and the look at the workflow.
+  assert.deepEqual(await lost(() => a.move(5, "delivered", "closed")), []);
   assert.deepEqual(await delivered(), deliveredAt);
   assert.equal(await released(), at);
   assert.deepEqual(await listStageTurns(ctx, "delivery"), []);

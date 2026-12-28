@@ -7,7 +7,7 @@ imports: []
 external:
   - name: "@temporalio/activity"
     verdict: direct
-    reason: The remaining attempts to read a check log
+    reason: Remaining attempts and time to read check logs
   - { name: "@temporalio/testing", verdict: direct, dev: true, reason: Activity retries and heartbeats in the tests }
 entries: ["./activities"]
 tables:
@@ -23,6 +23,8 @@ activities:
     - gate.recordAccepted.v1
     - gate.returnCi.v1
     - gate.returnReview.v1
+    - gate.verifyMain.v1
+    - gate.verifyRepair.v1
 ---
 
 # feature-ship (feature)
@@ -38,7 +40,7 @@ The broker renders and dispatches steps and checks their conditions again before
 
 ## Interface
 
-`./activities` exports `shipActivities(store, host, ci?, reviews?)` and the storage types.
+`./activities` exports `shipActivities(store, host, ci?, reviews?, main?)` and the storage types.
 `shipStore(context, { source, join, closeForJoin, facts, ticketNamed, shipment, publication })` is the store on the project's database.
 The app resolves the source and the remaining facts through the `read` it receives, and passes
 the broker's `readShipment` as `shipment` and `readPublication` as `publication`. The gate reads all of them on one snapshot.
@@ -96,6 +98,11 @@ a reason and field. It is separate from the direct merge check in `gate.recordAc
   labels from the approved change and accepted first parent. An approval that a cancel
   voided still counts for the complete operation it was used for: the merge was sent before
   the cancel. Any other voided approval is refused.
+- `gate.verifyMain.v1` checks the accepted merge on the target branch through the same connector.
+  The gate and the worker use `selectedFailure` to match the job to a failed check and classify its attempts.
+  The worker's optional evidence reader helps determine the failure's `cause`, which stays `unknown` if evidence is missing or late.
+  The store keeps the first green result for the revision. A cancelled or stale run alone leaves it pending.
+- `gate.verifyRepair.v1` checks the linked item’s delivery, acceptance and green result on the same target. The original gets proof naming both commits only after the host confirms ancestry.
 - `gate.returnCi.v1` checks the broker's denied merge and classifies the failed job against its
   result on the pinned base. The worker supplies `CiReturns` to read the scanned log and commit
   the finding for the writer. A failed read can retry. Only the last attempt records an unavailable

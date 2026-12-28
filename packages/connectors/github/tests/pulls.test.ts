@@ -1322,6 +1322,21 @@ test("a structured duplicate refusal requests reconciliation", async () => {
   assert.ok(!result.ok && result.error.kind === "ambiguous" && result.error.reason === "pr_already_exists_reconcile");
 });
 
+test("the first parent comes from the requested commit, even after the branch moves", async () => {
+  const h = seeded();
+  h.refs.set("main", thirdSha);
+  const read = (parents: string[], sha = mergedSha) => {
+    h.overrides.set(`GET /git/commits/${mergedSha}`, () => json({ sha, parents: parents.map((sha) => ({ sha })) }));
+    return h.host.firstParent(repo, mergedSha);
+  };
+  assert.equal(await read([baseSha, nextSha]), baseSha);
+  assert.equal(await read([nextSha]), nextSha);
+  assert.equal(await read([]), null);
+  assert.equal(await read([mergedSha]), null);
+  assert.equal(await read(["bad", nextSha]), null);
+  assert.equal(await read([baseSha], thirdSha), null);
+});
+
 // Why: the PR keeps its base snapshot across base pushes and the merge itself.
 test("uses the live base before dispatch and the merged parents even after main moves again", async () => {
   const h = seeded();

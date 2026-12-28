@@ -12,6 +12,7 @@ import { planMerge, planPublication, planShip } from "./plan.ts";
 import { type CiReturns, returnCi } from "./return-ci.ts";
 import { type ReviewReturns, returnReview } from "./return-review.ts";
 import type { ShipSource, ShipStore } from "./types.ts";
+import { type MainHost, verifyMain, verifyRepair } from "./verify-main.ts";
 
 /** The policy rules the app uses to gather the gate's facts and to check a program's approval again. */
 export { contentMatters, joinLabels, matchProtected } from "@acharapakha/factory-domain/policy";
@@ -27,10 +28,18 @@ export type { ReviewReturns } from "./return-review.ts";
 export { MAX_REVIEW_FINDING_BYTES, reviewFinding } from "./review-findings.ts";
 export { acceptedLookup, type ShipResolver, shipStore } from "./store.ts";
 export type { AssessmentRecord, MergeSnapshot, Publication, ShipSnapshot, ShipSource, ShipStore } from "./types.ts";
+export type { MainHost } from "./verify-main.ts";
+export { selectedFailure } from "./verify-main.ts";
 
 const published = (source: ShipSource) => source.openPr !== null && source.expectedOldRevision === source.headRevision;
 
-export function shipActivities(store: ShipStore, host: ObservationHost, ci?: CiReturns, reviews?: ReviewReturns) {
+export function shipActivities(
+  store: ShipStore,
+  host: ObservationHost,
+  ci?: CiReturns,
+  reviews?: ReviewReturns,
+  main?: MainHost,
+) {
   return registerActivities([
     implementActivity("gate.observePr.v1", (input) => observePr(store, host, input)),
     implementActivity("gate.planPublication.v1", async (input) => {
@@ -76,6 +85,8 @@ export function shipActivities(store: ShipStore, host: ObservationHost, ci?: CiR
     implementActivity("gate.joinBase.v1", async (input) => alive(() => store.join(input))),
     implementActivity("gate.assess.v1", (input) => assess(store, host, input)),
     implementActivity("gate.recordAccepted.v1", (input) => accept(store, input)),
+    implementActivity("gate.verifyRepair.v1", (input) => verifyRepair(store, main, input)),
+    implementActivity("gate.verifyMain.v1", (input) => verifyMain(store, main, input)),
     implementActivity("gate.returnCi.v1", async (input) =>
       ci ? returnCi(ci, input) : { variant: "ineligible" as const, reason: "ci_evidence_unsupported" as const },
     ),

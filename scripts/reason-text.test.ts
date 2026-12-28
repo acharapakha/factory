@@ -36,6 +36,21 @@ test("the terminal and board explain known beginnings and keep the full reason c
   }
 });
 
+test("a failed check after the merge names the check and where to look", () => {
+  assert.match(reasonText("main_repair:unit"), /merged.*broke.*check.*repair is under way.*unit/);
+  assert.match(reasonText("main_red:unit:repair-example"), /merged.*main_red:unit:repair-example/);
+  assert.match(reasonText("main_red:unit"), /change is merged.*check failed on the target branch.*main_red:unit/);
+  assert.match(
+    reasonText("main_red_before:unit"),
+    /change is merged.*check was already failing on the target branch before this change.*main_red_before:unit/,
+  );
+  assert.match(
+    reasonText("main_red_once:unit"),
+    /change is merged.*check failed only once on the target branch.*chance.*Run it again there.*main_red_once:unit/,
+  );
+  assert.match(reasonText("main_unverified"), /change is merged.*target branch.*two hours/);
+});
+
 test("the owner sees both reasons automatic provider switching can stop", () => {
   const words = reasonText("run_needs_another_provider");
   assert.match(words, /no other provider could take over.*or.*limit.*automatic switches/i);
