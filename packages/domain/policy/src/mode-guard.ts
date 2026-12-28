@@ -118,6 +118,7 @@ const WATCHED = new Map([
       "publish",
       "ready",
       "served",
+      "severalPassthrough",
     ],
   ],
   // Decides which project joins the running ones.
@@ -130,9 +131,9 @@ const WATCHED = new Map([
       "compatible",
       "confirmed",
       "idle",
-      "passthrough",
       "sameBuild",
       "served",
+      "severalPassthrough",
       "unchanged",
       "unused",
     ],
