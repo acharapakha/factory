@@ -754,7 +754,7 @@ const ANY_APP = -1;
  * The checks the host requires before a merge into `branch`, read without administration rights. A host without such
  * rules, or that shows them to nobody, answers 403 or 404. Any other failure means that they aren't known.
  */
-async function fetchRequiredChecks(
+export async function fetchRequiredChecks(
   session: ReadSession,
   branch: string,
 ): Promise<readonly RequiredCheck[] | CodeHostUnknownFact> {

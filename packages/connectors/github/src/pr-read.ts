@@ -4,6 +4,7 @@ import {
   type CodeHostResult,
   GIT_BRANCH_NAME,
   GIT_OBJECT_ID,
+  missingCheck,
   type PrComment,
   type PrReview,
   type RevisionAuthorship,
@@ -13,6 +14,7 @@ import {
   entity,
   fetchChecksOnHead,
   fetchRepoVisibility,
+  fetchRequiredChecks,
   is404,
   isPositiveInt,
   matchesUrl,
@@ -154,15 +156,24 @@ export function provenance(
     return ok(values);
   }
   return {
-    async getChecks(repo, headSha) {
+    async getChecks(repo, headSha, baseBranch) {
       if (!sha(headSha)) return invalid("headSha");
+      if (baseBranch !== undefined && !branch(baseBranch)) return invalid("baseBranch");
       return paged(repo, async (s, target) => {
         const result = await fetchChecksOnHead(s, {
           repo: target,
           effectClass: "merge",
           headSha,
+          ...(baseBranch === undefined ? {} : { baseBranch }),
         });
-        return result.status === "known" ? ok(result.checks) : unavailable("Cannot verify checks");
+        if (result.status !== "known") return unavailable("Cannot verify checks");
+        const { checks } = result;
+        if (baseBranch === undefined || checks.overall !== "none") return ok(checks);
+        // Nothing has started yet. That means "no checks" only for a branch that requires none.
+        const required = await fetchRequiredChecks(s, baseBranch);
+        if ("reason" in required) return unavailable("Cannot verify required checks");
+        const [first] = required;
+        return ok(first ? { ...checks, overall: "pending", awaited: missingCheck(first.name) } : checks);
       });
     },
     async getPr(target, n) {
