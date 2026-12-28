@@ -4,6 +4,7 @@
 
 import type { ApprovalScope, Digest } from "@acharapakha/factory-contracts";
 import { err, ok, type Transition } from "@acharapakha/factory-contracts/kernel";
+import { checkedRules } from "./critical.ts";
 import { type Builder, bind } from "./machine.ts";
 import {
   type ApprovalGuard,
@@ -39,8 +40,13 @@ export interface Approver {
 export type ApprovalEvent =
   /** `expectedDigest`: the scope digest the approver saw. */
   | { readonly type: "approve"; readonly expectedDigest: Digest; readonly approver: Approver }
-  /** A program that the owner lets approve. Trusted code found out that no rule calls the change critical. */
-  | { readonly type: "approve_without_owner"; readonly expectedDigest: Digest; readonly nothingCritical: boolean }
+  /** A program that the owner lets approve. Trusted code supplies the current rules separately from the answer. */
+  | {
+      readonly type: "approve_without_owner";
+      readonly expectedDigest: Digest;
+      readonly nothingCritical: boolean;
+      readonly review?: { readonly rules: readonly string[]; readonly checked: readonly string[] };
+    }
   | { readonly type: "deny" }
   | { readonly type: "ttl_elapsed" }
   | { readonly type: "digest_changed" }
@@ -62,7 +68,7 @@ export type ApprovalEffect = {
  * Why an event was refused:
  * - `late_answer`: an answer to a closed approval, to be recorded as evidence and applied to nothing;
  * - `digest_mismatch`: the approver saw another scope digest;
- * - `ineligible_approver`: the approver may not answer this approval, a program for example not a critical one;
+ * - `ineligible_approver`: the approver may not answer this approval, for example a program with outstanding checks;
  * - `step_up_required`: a T3 approval answered without a verified step-up;
  * - `invalid_transition`: the state does not accept the event (a gate has no expiry).
  */
@@ -93,7 +99,12 @@ function withoutOwnerRefusal(
   e: Extract<ApprovalEvent, { readonly type: "approve_without_owner" }>,
 ): "digest_mismatch" | "ineligible_approver" | null {
   if (e.expectedDigest !== scope.scopeDigest) return "digest_mismatch";
-  return scope.kind === "gate" && e.nothingCritical === true ? null : "ineligible_approver";
+  if (scope.kind !== "gate") return "ineligible_approver";
+  const allowed =
+    e.review === undefined
+      ? e.nothingCritical === true
+      : e.nothingCritical === false && checkedRules(e.review?.rules, e.review?.checked);
+  return allowed ? null : "ineligible_approver";
 }
 
 /** True while some step scope has fewer consumed invocations than its limit; reserved ones do not count. */
@@ -109,7 +120,8 @@ function scopesRemain(scope: ApprovalScope, rows: readonly InvocationRow[]): boo
 
 const guards: Readonly<Record<ApprovalGuard, (state: ApprovalState, event: ApprovalEvent) => boolean>> = {
   eligible_approver_with_step_up: (s, e) => e.type === "approve" && approveRefusal(s.scope, e) === null,
-  gate_with_nothing_critical: (s, e) => e.type === "approve_without_owner" && withoutOwnerRefusal(s.scope, e) === null,
+  gate_with_no_outstanding_rules: (s, e) =>
+    e.type === "approve_without_owner" && withoutOwnerRefusal(s.scope, e) === null,
   kind_action: (s) => s.scope.kind === "action",
   scopes_remain: (s, e) => e.type === "step_consumed" && scopesRemain(s.scope, e.rows),
 };

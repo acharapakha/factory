@@ -1,6 +1,6 @@
 # Agent instructions
 
-Every unit has a `CHARTER.md`; read it before changing the unit. `pnpm run boundaries` enforces the charters; a charter change is a boundary change and needs owner review.
+Every unit has a `CHARTER.md`; read it before changing the unit. `pnpm run boundaries` enforces the charters; a charter change is a boundary change. Its reviewer checks that the charter describes the change truly and that it loosens no boundary. Ask the owner only about a fork: a choice that came up in the work, that neither the architecture nor common sense decides, and whose options pull later work in directions that don't fit together. Such a question names the options, what each would commit later work to, and your recommendation. Decide everything else yourself, also a hard or critical change that follows the design, and say so in the change.
 
 Run `pnpm run test:changed` locally and leave full test suites to CI.
 

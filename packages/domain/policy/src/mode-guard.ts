@@ -2,7 +2,7 @@ import type { ChangedFile } from "./critical.ts";
 import { isWorkflow, workflowOf } from "./workflows.ts";
 
 /**
- * A default of its own: a change to what decides which changes need the owner. It can be taken back, so it is no
+ * A default of its own: a change to what decides who may approve which change. It can be taken back, so it is no
  * one-way door. To drop the rule, delete this file and its entry in the list of rules.
  */
 export const MODE_GUARD_REASON =
@@ -11,6 +11,8 @@ export const MODE_GUARD_REASON =
 /** What exists only to work the mark out, to pass it on, to refuse by it or to read the switches. Any change counts. */
 const GUARDED = [
   "packages/contracts/src/policy/paths.ts",
+  "packages/contracts/schemas/security/SubmitApprovalDecision.schema.yaml",
+  "packages/features/human-desk/src/approval-record.ts",
   "packages/domain/policy/machines/approval.machine.json",
   "packages/domain/policy/src/machines/approval.generated.ts",
   "packages/domain/policy/src/approval.ts",
@@ -20,12 +22,15 @@ const GUARDED = [
   "packages/domain/policy/src/mode-guard.ts",
   "packages/domain/policy/src/workflows.ts",
   "packages/domain/decisions/src/assess-gate.ts",
+  "packages/features/ship/src/activities/bind.ts",
   "packages/features/ship/src/activities/mark.ts",
   "packages/features/session/src/activities/named-commands.ts",
   "packages/features/session/src/activities/host/named-checks.ts",
   "packages/platform-db/src/repositories/reads.ts",
   "packages/platform-db/src/statements/remarks.ts",
+  "packages/platform-db/src/statements/ship.ts",
   "packages/features/broker/src/activities/ticket-named.ts",
+  "packages/features/human-desk/src/api/card.ts",
   "packages/features/human-desk/src/api/mark.ts",
   "packages/features/human-desk/src/api/who-approves.ts",
   "packages/features/projects/src/switches.ts",
@@ -51,12 +56,17 @@ const WATCHED = new Map([
     [
       "approvalCode",
       "approveWithoutOwner",
+      "criticalPaths",
       "isOwner",
       "isProjectActive",
       "methodOf",
       "openToRead",
       "ownerScope",
       "programMay",
+      "programDecision",
+      "mayApprove",
+      "programOffer",
+      "checked",
       "programMayWithdraw",
       "readsFor",
       "roleOf",
@@ -67,6 +77,7 @@ const WATCHED = new Map([
     "packages/features/human-desk/src/activities/approval.ts",
     ["answerFromReview", "approveByReview", "ownerInput", "reviewApproval"],
   ],
+  ["packages/domain/decisions/src/bind-facts.ts", ["review", "reviewReasons"]],
   ["packages/platform-db/src/directory.ts", ["active"]],
   [
     "packages/platform-db/src/repositories/approvals.ts",
@@ -76,6 +87,7 @@ const WATCHED = new Map([
       "chatOf",
       "mayApprove",
       "nothingCritical",
+      "review",
       "ownerInput",
       "projectActive",
     ],
@@ -86,13 +98,12 @@ const WATCHED = new Map([
   ["packages/features/session/src/activities/journal.ts", ["readSummary"]],
   ["packages/platform-db/src/repositories/activity.ts", ["actsFor", "chatOf", "grantee", "isOwner", "sponsor"]],
   ["packages/features/broker/src/activities/authority.ts", ["approverConfigured", "approverEligible"]],
-  ["packages/features/broker/src/activities/dispatch.ts", ["approval_not_usable"]],
+  ["packages/features/broker/src/activities/dispatch.ts", ["approval_not_usable", "approverEligible"]],
   ["packages/features/intake/src/api/index.ts", ["description", "objective"]],
   ["packages/features/ship/src/activities/assess.ts", ["mark", "markEvidence", "markOf"]],
-  ["packages/features/ship/src/activities/bind.ts", ["critical", "markInputs", "ownerInput", "review", "reviewer"]],
   [
     "packages/features/ship/src/activities/store.ts",
-    ["critical", "ownerInput", "review", "reviewer", "sentBack", "takenBack", "ticketNamed"],
+    ["critical", "ownerInput", "review", "reviewer", "openQuestions", "sentBack", "takenBack", "ticketNamed"],
   ],
   ["packages/features/session/src/activities/host/finish.ts", ["checks", "runNamedChecks"]],
   ["packages/features/session/src/activities/host/push.ts", ["leadsToOne", "protectedPaths", "unnamed", "unsafeLink"]],
@@ -100,14 +111,28 @@ const WATCHED = new Map([
     "packages/features/projects/src/api/index.ts",
     ["approvalCode", "criticalPathsOf", "passthrough", "passthroughOf", "reviewApproval"],
   ],
-  ["apps/api/src/bindings/approvals.ts", ["approvalCode", "owner", "passthrough", "ready"]],
+  ["apps/cli/src/terminal-commands.ts", ["checked", "criticalRefusal", "refusal"]],
+  ["apps/api/src/bindings/approvals.ts", ["approvalCode", "criticalPaths", "owner", "passthrough", "ready"]],
   ["apps/api/src/bindings/commands.ts", ["isChat", "openForOwnerOrChat"]],
   ["apps/api/src/bindings/http.ts", ["mayCall"]],
   [
     "apps/api/src/bindings/items.ts",
-    ["approvalCode", "approving", "chatReach", "owner", "passthrough", "programReach", "ready", "served"],
+    [
+      "approvalCode",
+      "approving",
+      "chatReach",
+      "criticalPaths",
+      "owner",
+      "passthrough",
+      "programReach",
+      "ready",
+      "served",
+    ],
   ],
-  ["apps/api/src/bindings/serve.ts", ["approvalCode", "approvalNeedsCode", "passthrough", "programsMayApprove"]],
+  [
+    "apps/api/src/bindings/serve.ts",
+    ["approvalCode", "approvalNeedsCode", "criticalPaths", "criticalPathsNow", "passthrough", "programsMayApprove"],
+  ],
   [
     "apps/worker/src/bindings/shipping.ts",
     [
@@ -121,6 +146,7 @@ const WATCHED = new Map([
       "ownerInput",
       "passthrough",
       "programAllowed",
+      "programApprovalHolds",
       "reviewApproval",
     ],
   ],

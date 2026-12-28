@@ -14,6 +14,8 @@ Each ADR records one architecture decision for the factory: its context, the dec
 
 ## Index
 
+[Proposed ADR-0029 v3](authorization-and-approvals.v3.md) and [ADR-0036 v3](ship-gate.v3.md) let a program acknowledge checks while leaving open choices with the owner.
+
 [Proposed ADR-0001 v2](domain-map.v2.md) makes a unit a folder with a charter and groups the units into ten packages.
 
 [Proposed ADR-0002 v3](boundary-enforcement.v3.md) covers pending Temporal obligations during feature development.

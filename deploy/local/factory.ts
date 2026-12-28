@@ -160,9 +160,9 @@ export interface Project {
   readonly trackerStatus?: { readonly connectorInstanceId: string; readonly teamIds: readonly string[] };
   /** Whether the owner confirms a merge with a code from their authenticator, or with a plain yes. */
   readonly approvalCode: boolean;
-  /** Paths whose change always waits for the owner, besides what the factory's own rules find. */
+  /** Paths whose change is critical, besides what the factory's own rules find. */
   readonly criticalPaths: readonly string[];
-  /** Whether a program with its own login may approve what no rule calls critical. */
+  /** Whether a program with its own login may approve what leaves the owner nothing to decide. */
   readonly passthrough: boolean;
   /** Whether the agent that writes a change may split it among helpers. */
   readonly helpers: boolean;
@@ -256,9 +256,11 @@ function programs(
       : env[name];
     return path ? { [name]: path } : {};
   };
-  const mode = ({ approvalCode, passthrough, projectId }: Project) => ({
+  // The API and the worker must judge a program's approval by the same settings.
+  const mode = ({ approvalCode, passthrough, projectId, criticalPaths }: Project) => ({
     FACTORY_APPROVAL_CODE: String(approvalCode),
     FACTORY_PASSTHROUGH: passthrough ? projectId : "false",
+    FACTORY_CRITICAL_PATHS: JSON.stringify(criticalPaths),
   });
   const own = addresses(env);
   const temporal = (projects: readonly Project[]) => ({
@@ -481,7 +483,6 @@ function programs(
         ...temporal([project]),
         ...same,
         ...mode(project),
-        FACTORY_CRITICAL_PATHS: JSON.stringify(project.criticalPaths),
         ...(project.helpers && { FACTORY_HELPERS: "on" }),
         FACTORY_ACCOUNT_FILE: accountFile(at),
         FACTORY_SCANNER: machine.scanner,

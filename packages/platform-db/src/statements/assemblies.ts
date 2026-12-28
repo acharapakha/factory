@@ -141,7 +141,7 @@ export interface StoredReview {
   readonly refusal?: { decision: "spend_limit" | "spend_unknown"; diffDigest: C.Digest };
 }
 /** The review of the item that began last. */
-export const lastReview = declare<[string], StoredReview | null>(
+export const lastReview = declare<[string], (StoredReview & { readonly revoked: boolean }) | null>(
   "callback",
   `select r.run_id,r.traversal_id,f.run_state->>'tag' as phase,v.launch_content->'workspace'->>'baseRevision' as head_revision,
  v.launch_content->'review'->>'diffDigest' as diff_digest,
@@ -171,8 +171,9 @@ export const lastReview = declare<[string], StoredReview | null>(
     launched,
   }) => {
     // Closing a run bumps its generation but keeps the last attempt ID. Only a new attempt clears a refusal.
-    if (revoked || (!launched && decision !== "spend_limit" && decision !== "spend_unknown")) return null;
+    if (!launched && decision !== "spend_limit" && decision !== "spend_unknown") return null;
     if (
+      typeof revoked !== "boolean" ||
       !C.validateRunId(runId) ||
       !C.validateId(traversalId) ||
       typeof phase !== "string" ||
@@ -190,6 +191,7 @@ export const lastReview = declare<[string], StoredReview | null>(
       traversalId,
       phase,
       headRevision,
+      revoked,
       answer: valid ? answer : null,
       ...((decision === "spend_limit" || decision === "spend_unknown") && { refusal: { decision, diffDigest } }),
     };

@@ -557,7 +557,7 @@
       "family": "human-desk",
       "name": "ApprovalView",
       "major": 1,
-      "digest": "sha256:23e17a206a109e27abc4dd67463dcabc55d6eddd6bca460c6f5b99dc3a452758"
+      "digest": "sha256:7c29ba1e65bc61853ebb2472c96e2547d59bb92b42189608fb6892eb2d04106c"
     },
     "urn:factory:human-desk:AskDesk:1": {
       "family": "human-desk",
@@ -2213,7 +2213,7 @@
       "family": "security",
       "name": "SubmitApprovalDecision",
       "major": 1,
-      "digest": "sha256:4d5a3351ee1dccce1706ce19c3dc9d3a43f5c3c1e7ac992b1c14478310113a7e"
+      "digest": "sha256:f7d18b4ff68a15aeb4f38301524d0c334c96db7ebbaae547a48e01ad7e3255c5"
     },
     "urn:factory:session:ActivityRow:1": {
       "family": "session",
@@ -2765,7 +2765,7 @@
       "family": "ship",
       "name": "CriticalMark",
       "major": 1,
-      "digest": "sha256:68607e226a2280b5dd19c653614de203f3a0924b6a62e9d7728e855ea6a4461b"
+      "digest": "sha256:671112554b1f5f1044f49763b0edc599ab6c830e617c47757ba7e38738038431"
     },
     "urn:factory:ship:GateAssessment:1": {
       "family": "ship",
@@ -3365,7 +3365,7 @@
       "family": "work",
       "name": "WorkProgress",
       "major": 1,
-      "digest": "sha256:9df5fadd67e2877455297021bb54a81644f4bdd249e0d0911ea9f28eeeaf924d"
+      "digest": "sha256:4deb218423808faa9834797855377d5f9d4d72aca06a4fc3545898d26ba8f5d9"
     },
     "urn:factory:work:WorkReason:1": {
       "family": "work",
@@ -6845,7 +6845,7 @@
       ],
       "status": 200,
       "outputSchemaId": "urn:factory:human-desk:ApprovalView:1",
-      "outputDigest": "sha256:23e17a206a109e27abc4dd67463dcabc55d6eddd6bca460c6f5b99dc3a452758"
+      "outputDigest": "sha256:7c29ba1e65bc61853ebb2472c96e2547d59bb92b42189608fb6892eb2d04106c"
     },
     {
       "operationId": "GetApprovalChallenge",
@@ -7550,7 +7550,7 @@
       ],
       "status": 200,
       "outputSchemaId": "urn:factory:work:WorkProgress:1",
-      "outputDigest": "sha256:9df5fadd67e2877455297021bb54a81644f4bdd249e0d0911ea9f28eeeaf924d"
+      "outputDigest": "sha256:4deb218423808faa9834797855377d5f9d4d72aca06a4fc3545898d26ba8f5d9"
     },
     {
       "operationId": "GetWorkReason",
@@ -8223,7 +8223,7 @@
       "stepUp": "optional",
       "inputSchemaId": "urn:factory:security:SubmitApprovalDecision:1",
       "outputSchemaId": "urn:factory:commands:CommandReceipt:1",
-      "inputDigest": "sha256:4d5a3351ee1dccce1706ce19c3dc9d3a43f5c3c1e7ac992b1c14478310113a7e",
+      "inputDigest": "sha256:f7d18b4ff68a15aeb4f38301524d0c334c96db7ebbaae547a48e01ad7e3255c5",
       "outputDigest": "sha256:1ba61c42494cce854bade8f05872776c9ef9ab532b786ddf5841450776befde6"
     },
     {
