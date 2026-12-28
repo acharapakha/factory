@@ -576,7 +576,9 @@ test("a merge whose failed check also fails on the target waits until the target
   assert.deepEqual(readChange(f.store.op).wait, { step: "proposed", kind: "checks", reason: "ci_base_failed" });
   f.remote.baseChecks = { ok: false, error: { kind: "ambiguous", operation: "read", reason: "down" } };
   assert.deepEqual(await ask(7, "failed"), ["proposed", "host_unreadable"]);
-  f.remote.baseChecks = target("pending", { ...failed, status: "in_progress", conclusion: null });
+  // The same check may still fail in a run that failed elsewhere already.
+  const running = { ...failed, status: "in_progress", conclusion: null } as const;
+  f.remote.baseChecks = target("failed", { ...failed, name: "lint" }, running);
   assert.deepEqual(await ask(8, "failed"), ["proposed", undefined]);
   f.remote.baseChecks = target("failed", failed);
   assert.deepEqual(await ask(60, "failed"), ["proposed", "ci_base_failed"]);
