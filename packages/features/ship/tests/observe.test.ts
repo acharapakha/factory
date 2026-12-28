@@ -296,6 +296,10 @@ test("a failed check is kept with its run and the repository's visibility", asyn
     { checks: { ...suite, failedSuites: [null] }, publicVisibility: true },
     { checks: { ...suite, failedSuites: [{ id: 2 }] }, publicVisibility: true },
     { checks: { ...checks, entries: [{ name: "test" }] }, publicVisibility: true },
+    ...[{ status: undefined }, { conclusion: undefined }, { conclusion: "bogus" }, { kind: "other" }].map((change) => ({
+      checks: { ...checks, entries: [entry, { ...pending, conclusion: "failure", ...change }] },
+      publicVisibility: true,
+    })),
     { checks: { ...checks, entries: [{ ...entry, checkRunId: "3" }] }, publicVisibility: true },
     ...["success", "pending", "bogus"].map((conclusion) => ({
       checks: { ...checks, entries: [{ ...entry, conclusion }] },
