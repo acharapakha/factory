@@ -1883,11 +1883,15 @@ describe("the checks of a commit on its branch", () => {
     const unprotected = { [branchPath]: onMain({ protected: false }) };
     const secondPage = "/repos/acme/widget/rules/branches/main?per_page=100&page=2";
     const link = { link: `<https://api.github.com${secondPage}>; rel="next"` };
-    let asked = 0;
-    const thenRefused = () => (asked++ ? json({}, 403) : json([rule("ci")], 200, link));
+    const firstThenRefused =
+      (asked = 0) =>
+      () =>
+        asked++ ? json({}, 403) : json([rule("ci")], 200, link);
     for (const routes of [
       refused,
-      { ...unprotected, ...nothing, [rulesPath]: thenRefused, [secondPage]: json({}, 403) },
+      { ...unprotected, ...nothing, [rulesPath]: firstThenRefused(), [secondPage]: json({}, 403) },
+      // The login is renewed, and the read starts again.
+      { ...unprotected, ...nothing, [rulesPath]: firstThenRefused(), [secondPage]: json({}, 401) },
       { ...refused, ...nothing },
       { [rulesPath]: json({}, 404) },
       { [branchPath]: json({}, 403) },

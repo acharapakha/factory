@@ -752,6 +752,12 @@ function requiredBy(source: unknown): RequiredCheck[] | null {
 /** How a classic protection says that every app will do. */
 const ANY_APP = -1;
 
+/** One read of a commit that is on its branch already. It outlives a renewed login, which starts the read again. */
+export interface OnBranch {
+  /** The host showed at least one page of rules. */
+  rulesSeen: boolean;
+}
+
 /**
  * The checks the host requires before a merge into `branch`, read without administration rights. A host without such
  * rules, or that shows them to nobody, answers 403 or 404. Any other failure means that they aren't known.
@@ -761,13 +767,12 @@ const ANY_APP = -1;
 async function fetchRequiredChecks(
   session: ReadSession,
   branch: string,
-  onBranch = false,
+  onBranch?: OnBranch,
 ): Promise<readonly RequiredCheck[] | CodeHostUnknownFact> {
   const path = encodeRefPath(branch);
-  let rulesSeen = false;
   const [rules, classic] = await Promise.all([
     session.getPages(`${session.repoUrl}/rules/branches/${path}?per_page=100`, () => {
-      rulesSeen = true;
+      if (onBranch) onBranch.rulesSeen = true;
     }),
     session.get(`${session.repoUrl}/branches/${path}`),
   ]);
@@ -781,7 +786,7 @@ async function fetchRequiredChecks(
     if (!rules.ok) {
       const unprotected = record(classic.value.body) && classic.value.body.protected === false;
       // A page that came can have named a check, so only a refusal of the first one counts.
-      if (!unprotected || rulesSeen) return unknownFact("missing_permission");
+      if (!unprotected || onBranch.rulesSeen) return unknownFact("missing_permission");
     } else if (!rules.value.flat().every((rule) => record(rule) && isNonEmptyString(rule.type)))
       return unknownFact("upstream_error");
   }
@@ -1031,7 +1036,7 @@ async function fetchChecksOnHead(
   session: ReadSession,
   target: Pick<CodeHostLiveFactsTarget, "repo" | "effectClass" | "headSha" | "baseBranch" | "requiredChecks"> & {
     /** The commit is on `baseBranch` already. */
-    readonly onBranch?: boolean;
+    readonly onBranch?: OnBranch;
   },
   evidenceIds?: (number | null)[],
 ): Promise<ChecksOnHeadFact> {
