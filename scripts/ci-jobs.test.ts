@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, globSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 import { type Jobs, live, problems, readers, select, validateSubjects } from "./ci-jobs.ts";
 
@@ -34,7 +34,7 @@ test("a projects change runs its own proofs and one representative on pull reque
 });
 
 // Why: an import graph misses tests that inspect another package on disk.
-test("cross-package includes file readers and the worker's whole path once", () => {
+test("cross-package includes file readers and the worker's whole path once", (t) => {
   const critical = "packages/domain/policy/tests/critical.test.ts";
   const signIn = "apps/cli/tests/sign-in.test.ts";
   const temporal = "packages/platform/temporal/tests/temporal.test.ts";
@@ -54,6 +54,23 @@ test("cross-package includes file readers and the worker's whole path once", () 
     assert.ok(readers("pull_request", [path]).includes(file), file);
     assert.ok(!readers("merge_group", [file]).includes(file));
   }
+  // These start a program that reads the other package, or name a file that is gone.
+  const machine = readers("pull_request", ["packages/domain/work/machines/item.machine.json"]);
+  for (const file of ["cli", "work-status"])
+    assert.ok(machine.includes(`packages/contracts/tests/${file}.test.ts`), file);
+  // In a copy, since other tests read these files at the same time.
+  const copy = mkdtempSync(join(tmpdir(), "readers-"));
+  t.after(() => rmSync(copy, { recursive: true, force: true }));
+  const gone = "packages/contracts/fixtures/clients/watch.json";
+  execFileSync("git", ["checkout-index", "--all", `--prefix=${copy}/`]);
+  execFileSync("git", ["init", "-q"], { cwd: copy });
+  rmSync(join(copy, gone));
+  writeFileSync(join(copy, "changed"), `${gone}\0`);
+  const answer = execFileSync(process.execPath, [resolve("scripts/ci-jobs.ts"), "readers", "pull_request", "changed"], {
+    cwd: copy,
+    encoding: "utf8",
+  });
+  assert.ok(JSON.parse(answer).includes("apps/cli/tests/attach.test.ts"));
   assert.deepEqual(readers("pull_request", ["pnpm-lock.yaml"]), []);
   assert.deepEqual(readers("push", []), []);
 });
@@ -107,6 +124,10 @@ test("the long jobs follow their subjects and proof files", () => {
     "images/sandbox-base/Dockerfile": ["images", "container-runtime", "live-path runner-session"],
     "packages/ports/tests/checks.test.ts": ["images"],
     "packages/ports/src/container-runtime/conformance.ts": ["images", "container-runtime"],
+    "packages/ports/src/test-runner/conformance.ts": ["live-path runner-session"],
+    "packages/ports/src/step-up/conformance.ts": ["isolation storage"],
+    "apps/runner/src/bindings/tracing.ts": ["isolation storage", "live-path runner-session"],
+    "deploy/local/test/superuser-stack.yaml": ["local-stack"],
     // The proofs on a real database share it.
     "packages/testkit/src/postgres.ts": ["isolation approvals", "isolation items", "isolation features"],
     "deploy/local/maintenance.ts": ["live-path projects restore", "launcher-tests", "live-path factory-up-tickets"],
