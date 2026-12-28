@@ -4,8 +4,8 @@
   "http": ["http/v1/openapi.public.v1.json", "http/v1/openapi.instance.v1.json"],
   "files": {
     "http/v1/openapi.public.v1.json": "sha256:2954e831aa04857116b63b56267621f307a2bfd0e10f38992cc22d9ee25b7650",
-    "http/v1/openapi.instance.v1.json": "sha256:35cb6ecdbd1c07cb59f74ed04aa7af1426b3701d8516a414bf218e2966a339c8",
-    "compat/v1/openapi.compat.v1.json": "sha256:f91ddd1116925d5288ab73ffe0f02156c6d53945f41bb120f902f733b083ae96"
+    "http/v1/openapi.instance.v1.json": "sha256:24433fa6f6623f9d6569f6b1acc1cbfaf1e4b2fa58bd3f5de35b98e6c08f079e",
+    "compat/v1/openapi.compat.v1.json": "sha256:db80364fa3c65d8312848d4e296886971c2c7c87562eed4f4ff2ccd103d0d227"
   },
   "families": {
     "attach/v1": {
@@ -9147,7 +9147,7 @@
         },
         "urn:factory:projects:InstanceProjects:1": {
           "name": "InstanceProjects",
-          "digest": "sha256:e6ad69d2bcc5b574f3a40765ba77d0869c9162c834c487902c71c10bfe05e81b",
+          "digest": "sha256:9acfd230d3ba798154f02534389a67b9be1137351cf51edbe524abff559d8de5",
           "schema": {
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "$id": "urn:factory:projects:InstanceProjects:1",
@@ -9218,6 +9218,10 @@
                             "maxLength": 1024,
                             "pattern": "^(?!\\s{1,1024}$)[^\\p{Cc}\\p{Cs}\\p{Zl}\\p{Zp}]{1,1024}$"
                           }
+                        },
+                        "questionNotice": {
+                          "type": "string",
+                          "description": "Why a draft left out the source project's denial of agent questions."
                         }
                       }
                     },

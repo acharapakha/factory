@@ -51,22 +51,24 @@ interface HistoryRow {
   writer: string;
   time: string;
   value: unknown;
+  reason?: "owner_allowed_questions";
   snapshots?: { before: string; after: string };
 }
 export const projectHistory = declare<[string, string], HistoryRow>(
   "callback",
   `select l.revision,l.writer,l.effective_from,l.layer_values -> $2::text as value,
-          c.old_snapshot_id,c.new_snapshot_id
+          c.operation,c.old_snapshot_id,c.new_snapshot_id
    from public.settings_layers l left join public.project_changes c
-     on c.project_id=l.project_id and c.operation='add_protected_path' and c.new_revision=l.revision
+     on c.project_id=l.project_id and c.operation in ('add_protected_path','allow_questions') and c.new_revision=l.revision
    where l.layer='project' and l.subject_id=$1 order by l.revision desc`,
-  ({ revision, writer, effective_from: time, value, old_snapshot_id: before, new_snapshot_id: after }) => {
+  ({ operation, revision, writer, effective_from: time, value, old_snapshot_id: before, new_snapshot_id: after }) => {
     if (!validateActorRef(writer) || !(time instanceof Date)) throw new Error("Invalid settings history");
     return {
       revision: counter(revision),
       writer: writer.actorId,
       time: time.toISOString(),
       value,
+      ...(operation === "allow_questions" && { reason: "owner_allowed_questions" as const }),
       ...(typeof before === "string" && typeof after === "string" && { snapshots: { before, after } }),
     };
   },
@@ -94,10 +96,10 @@ export const machinePointer = declare<[Buffer], { revision: number; hash: string
   "select layer_revision,encode(layer_hash,'hex') as hash from public.machines where machine_key=$1",
   (row) => ({ revision: counter(row.layer_revision), hash: `sha256:${row.hash}` }),
 );
-export const lastPolicy = declare<[], { version: number; hash: string }>(
+export const lastPolicy = declare<[], { version: number; hash: string; rules: unknown }>(
   "callback",
-  "select policy_version,encode(policy_hash,'hex') as hash from public.policy_revisions order by policy_version desc limit 1",
-  (row) => ({ version: counter(row.policy_version), hash: `sha256:${row.hash}` }),
+  "select policy_version,rules,encode(policy_hash,'hex') as hash from public.policy_revisions order by policy_version desc limit 1",
+  (row) => ({ rules: row.rules, version: counter(row.policy_version), hash: `sha256:${row.hash}` }),
 );
 export const insertPolicy = declare<[string, number, Buffer, string, string], void>(
   "callback",
@@ -127,5 +129,15 @@ export const runSnapshot = declare<[string], SettingsSnapshot>(
 export const insertSnapshot = declare<[string, string, number, string, number, Buffer, Buffer, string, string], void>(
   "callback",
   "insert into public.settings_snapshots values ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
+  () => {},
+);
+
+// The settings lock serializes the append, including a file edit with no layer change.
+export const recordDenySource = declare<[string, number, string, string, boolean], void>(
+  "callback",
+  `with prior as (select sequence,file_entries from public.project_deny_sources order by sequence desc limit 1)
+   insert into public.project_deny_sources
+   select $1,coalesce((select sequence from prior),0)+1,$2,$3::jsonb,$4::jsonb
+   where $5 or (select file_entries from prior) is distinct from $3::jsonb`,
   () => {},
 );

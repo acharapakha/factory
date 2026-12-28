@@ -3,6 +3,9 @@
 // formats the validators use.
 import { dateTime } from "./formats.ts";
 
+export const QUESTION_TOOL = "pipeline_ask";
+export const QUESTION_DENY = `tool:${QUESTION_TOOL}`;
+
 export * from "../generated/index.ts";
 export * from "../generated/settings/keys.ts";
 export {
