@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import {
   chmodSync,
-  copyFileSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -171,10 +170,10 @@ test("the installed lock, package names and workspace links count together", asy
 test("up refuses a changed release by name", (t) => {
   const { HOME, root, file, put } = folder(t);
   put("entry.ts");
-  mkdirSync(file("deploy/local"), { recursive: true });
-  for (const name of readdirSync(join(repository, "deploy/local"))) {
-    if (name.endsWith(".ts")) copyFileSync(join(repository, "deploy/local", name), file(`deploy/local/${name}`));
-  }
+  // Only the programs: a path of the whole folder would make this test a reader of its guide.
+  const launcher = join(import.meta.dirname, "..");
+  for (const name of readdirSync(launcher))
+    if (name.endsWith(".ts")) put(join("deploy", "local", name), readFileSync(join(launcher, name), "utf8"));
   put("packages/platform/scan/scripts/fetch-gitleaks.ts", 'console.log("scanner")');
   for (const name of [
     "apps",
