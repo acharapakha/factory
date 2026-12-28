@@ -55,7 +55,8 @@ export interface ReadSession {
   now(): number;
   canQuery(name: string): boolean;
   get(url: string): Promise<CodeHostResult<Reply>>;
-  getPages(url: string): Promise<CodeHostResult<readonly unknown[]>>;
+  /** `onPage` hears of each page that came, also when a later one fails and the answer is an error. */
+  getPages(url: string, onPage?: () => void): Promise<CodeHostResult<readonly unknown[]>>;
 }
 
 export type OpenReadSession = (repo: CodeHostRepo) => Promise<CodeHostResult<ReadSession>>;
@@ -763,9 +764,11 @@ async function fetchRequiredChecks(
   onBranch = false,
 ): Promise<readonly RequiredCheck[] | CodeHostUnknownFact> {
   const path = encodeRefPath(branch);
-  const rulesUrl = `${session.repoUrl}/rules/branches/${path}?per_page=100`;
+  let rulesSeen = false;
   const [rules, classic] = await Promise.all([
-    session.getPages(rulesUrl),
+    session.getPages(`${session.repoUrl}/rules/branches/${path}?per_page=100`, () => {
+      rulesSeen = true;
+    }),
     session.get(`${session.repoUrl}/branches/${path}`),
   ]);
   for (const read of [rules, classic]) {
@@ -777,10 +780,8 @@ async function fetchRequiredChecks(
     if (!classic.ok) return unknownFact("missing_permission");
     if (!rules.ok) {
       const unprotected = record(classic.value.body) && classic.value.body.protected === false;
-      // Any page can have refused. Only a refusal of the first one says that no rule is shown.
-      const first = unprotected ? await session.get(rulesUrl) : rules;
-      const refused = !first.ok && (first.error.kind === "permission_denied" || is404(first.error));
-      if (!unprotected || !refused) return unknownFact("missing_permission");
+      // A page that came can have named a check, so only a refusal of the first one counts.
+      if (!unprotected || rulesSeen) return unknownFact("missing_permission");
     } else if (!rules.value.flat().every((rule) => record(rule) && isNonEmptyString(rule.type)))
       return unknownFact("upstream_error");
   }

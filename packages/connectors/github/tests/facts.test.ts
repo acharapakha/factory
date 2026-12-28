@@ -1884,10 +1884,10 @@ describe("the checks of a commit on its branch", () => {
     const secondPage = "/repos/acme/widget/rules/branches/main?per_page=100&page=2";
     const link = { link: `<https://api.github.com${secondPage}>; rel="next"` };
     let asked = 0;
-    const thenDown = () => json({}, asked++ ? 500 : 403);
+    const thenRefused = () => (asked++ ? json({}, 403) : json([rule("ci")], 200, link));
     for (const routes of [
       refused,
-      { ...unprotected, ...nothing, [rulesPath]: thenDown },
+      { ...unprotected, ...nothing, [rulesPath]: thenRefused, [secondPage]: json({}, 403) },
       { ...refused, ...nothing },
       { [rulesPath]: json({}, 404) },
       { [branchPath]: json({}, 403) },
