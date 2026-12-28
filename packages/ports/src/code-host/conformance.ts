@@ -348,6 +348,9 @@ export function codeHostConformance(label: string, open: () => Promise<Conforman
       const missing = join(root, "copies", "missing");
       errValue(await host.mirrorRepository({ repo, branch: "missing", path: missing }));
       assert.equal(existsSync(missing), false);
+      // The copy still holds the last commit, but the branch is gone.
+      git("-C", source, "branch", "--move", "main", "renamed");
+      errValue(await host.mirrorRepository({ repo, branch: "main", path }));
     });
 
     // Why: approvals bind to the rendered representation digest, and untrusted-and-sensitive PR text must fail closed on missing trust context, reject spoofed markers, and strip remote images, active HTML and external links.

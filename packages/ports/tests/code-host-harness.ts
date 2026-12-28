@@ -3,6 +3,7 @@
 import { execFileSync } from "node:child_process";
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { existsSync } from "node:fs";
+import { devNull } from "node:os";
 import {
   type CheckEntry,
   type ChecksOverallStatus,
@@ -41,6 +42,14 @@ const NEXT_SHA256 = "11111111111111111111111111111111111111111111111111111111111
 const SECOND_SHA256 = "2222222222222222222222222222222222222222222222222222222222222222";
 const THIRD_SHA256 = "4444444444444444444444444444444444444444444444444444444444444444";
 const MERGED_SHA256 = "3".repeat(64);
+
+/** Only local folders, and nothing of the person's own Git settings. */
+const gitEnv = {
+  PATH: process.env.PATH,
+  GIT_CONFIG_GLOBAL: devNull,
+  GIT_CONFIG_NOSYSTEM: "1",
+  GIT_ALLOW_PROTOCOL: "file",
+};
 
 const CANARY_TOKEN = "ghs_conformanceCanaryToken987654321";
 const CANARY_WEBHOOK_SECRET = "canary-webhook-secret-for-conformance-tests";
@@ -1173,7 +1182,8 @@ export async function openReferenceCodeHost(fault?: FaultyConnectorName): Promis
       return { ok: true, result: { variant: "present_matching", targetId, evidence: proof } };
     },
     mirrorRepository: async ({ branch, path }) => {
-      const git = (...args: string[]) => execFileSync("git", args, { encoding: "utf8", stdio: "pipe" }).trim();
+      const git = (...args: string[]) =>
+        execFileSync("git", args, { env: gitEnv, encoding: "utf8", stdio: "pipe" }).trim();
       const ref = `refs/heads/${branch}`;
       try {
         if (!existsSync(path))
