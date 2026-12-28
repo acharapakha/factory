@@ -13,9 +13,9 @@ export type ReadFailure = (target: AcceptedRevision["target"]) => Promise<Findin
 
 // Keep JSON readable while neutralizing automatic links, markup and mentions even outside a code block.
 function quote(data: unknown) {
-  return JSON.stringify(data).replace(
-    /[@#.<>/[\]`]|:(?=\/)/g,
-    (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`,
+  // Only inside the strings: an escaped bracket of an array would leave no JSON to read.
+  return JSON.stringify(data).replace(/"[^"\\]*(?:\\.[^"\\]*)*"/g, (string) =>
+    string.replace(/[@#.<>/[\]`]|:(?=\/)/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`),
   );
 }
 

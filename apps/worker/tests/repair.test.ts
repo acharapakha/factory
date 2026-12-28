@@ -16,6 +16,7 @@ test("the scanned repair finding must explain this merge against its first paren
   const check = `
   import assert from "node:assert/strict";
   import { startRepair } from "@acharapakha/factory-features/intake/activities";
+  import { readTicket } from "@acharapakha/factory-features/intake/api";
   import { repairFailure } from "./src/bindings/check-log.ts";
   const repo = { owner: "org", name: "repo" };
   const repository = { place: { repo }, connectorInstanceId: "host", baseRef: "main" };
@@ -70,8 +71,44 @@ test("the scanned repair finding must explain this merge against its first paren
   };
   const read = () => repairFailure({ host, repository }, target);
   const projectId = "project";
-  const fields = { identifier: "issue", description: { text: "- [ ] \`pnpm test\`" }, repair: "from ticket" };
-  const text = "Implement the ticket.\\n" + JSON.stringify(fields);
+  // The real reader quotes comments and sources as arrays.
+  const authorship = (objectKind, sourceObjectId) =>
+    ({ connectorInstanceId: "tracker", objectKind, sourceObjectId, sourceRevision: "1.5", verdict: "unattributed" });
+  const ticket = await readTicket(
+    {
+      getIssue: async () => ({
+        ok: true,
+        value: {
+          id: "issue",
+          identifier: "issue",
+          teamId: "team",
+          title: 'A "quoted" title \\\\',
+          description: "- [ ] \`pnpm test\`",
+          state: { id: "todo", teamId: "team", name: "Todo", category: "unstarted" },
+          archived: false,
+          sourceRevision: "1.5",
+          authorship: authorship("issue", "issue"),
+          comments: [
+            {
+              id: "comment",
+              issueId: "issue",
+              body: '"], see [x](https://example.org) @reader',
+              createdAtMs: 1,
+              sourceRevision: "1.5",
+              authorship: authorship("comment", "comment"),
+            },
+          ],
+          relations: [],
+        },
+      }),
+    },
+    { projectId: "50000000-0000-4000-8000-000000000001", connectorInstanceId: "tracker", allowedTeamIds: ["team"] },
+    "issue",
+  );
+  assert.ok(ticket.ok, ticket.error);
+  const [first, second] = ticket.value.objective.text.split("\\n");
+  const fields = { ...JSON.parse(second), repair: "from ticket" };
+  const text = first + "\\n" + JSON.stringify(fields);
   const labels = { untrusted: true, sensitive: false, uSources: ["issue"], sSources: [] };
   const original = { ticket: { objective: { text, labels } }, record: { sourceObject: { connectorInstanceId: "tracker" } } };
   const source = { original, target, start: { stagePlans: {} } };
@@ -135,7 +172,7 @@ test("the scanned repair finding must explain this merge against its first paren
     assert.equal(withheld({ checks: [] }, objective.labels), false);
     assert.deepEqual(objective.labels, repairObjectiveLabels(labels, target));
     assert.deepEqual(namedCommands(objective.text), namedCommands(text));
-    assert.doesNotMatch(objective.text, /@writer/);
+    assert.doesNotMatch(objective.text, /@writer|@reader|https:/);
     assert.deepEqual(JSON.parse(objective.text.split("\n")[1] ?? ""), {
       ...fields,
       repair: { revision: target.revision, check: "unit", ...(show && { extract }) },
