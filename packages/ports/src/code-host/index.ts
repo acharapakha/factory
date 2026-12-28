@@ -213,6 +213,7 @@ export type CodeHostUnknownFactReason =
   | "workflow_parse_error"
   | "too_many_jobs"
   | "not_requested"
+  | "team_review_required"
   | "truncated_audience"
   | "truncated_integrations"
   | "truncated_tree"
