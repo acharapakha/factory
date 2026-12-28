@@ -353,6 +353,16 @@ While the factory is being started, updated or backed up, `settings add` refuses
 
 If you lose the answer, repeat the same command with `--command-id <id>` to recover the receipt. A saved change needs no new code. If the change never committed, review it again and use a fresh code. Use `settings history` or `settings explain` in place of `settings add` and omit the path to inspect the setting.
 
+## Let agents ask you questions
+
+A project that was set up before agents could ask needs this once. Use the owner's terminal login with the database running. Open tickets don't matter: they go on without questions, and new ones may ask.
+
+```sh
+node deploy/local/factory.ts project settings allow-questions "$projectId" "$revision"
+```
+
+`settings explain` with `policy.hard_deny` shows this line with the revision filled in if the project needs it. The command asks for six digits from your authenticator.
+
 ## Archive a project permanently
 
 Stop the factory and leave PostgreSQL and Temporal running. Finish or cancel a pending maintenance restart first. Use the owner's terminal login and the UUID from `project inventory`.
