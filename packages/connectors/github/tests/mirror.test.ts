@@ -33,10 +33,12 @@ function setup(t: TestContext, format = "sha1") {
     return git("rev-parse", "HEAD");
   };
   const seen: Parameters<GitExec>[0][] = [];
-  const hooks: { fetched?: (() => Promise<unknown>) | undefined } = {};
+  const hooks: { configTimeout?: boolean; fetched?: (() => Promise<unknown>) | undefined } = {};
   const gitExec: GitExec = (command) =>
     new Promise((resolve) => {
       seen.push(command);
+      if (hooks.configTimeout && command.args.includes("config"))
+        return resolve({ code: null, timedOut: true, stdout: "" });
       const args = ["-c", `url.${upstream}.insteadOf=${url}`, ...command.args];
       const options = { cwd: command.cwd, env: { ...command.env, GIT_ALLOW_PROTOCOL: "file" } };
       execFile("git", args, options, async (error, stdout) => {
@@ -173,4 +175,18 @@ test("the login reaches neither an argument, nor the copy, nor a local step", as
     );
     if (remote) assert.equal(given.GIT_ALLOW_PROTOCOL, "https");
   }
+});
+
+// Why: an interrupted read cannot establish that the copy belongs to a different repository.
+test("a config timeout makes the copy unavailable, a foreign address refuses it", async (t) => {
+  const { commit, host, mirror, path, hooks } = setup(t);
+  commit("one");
+  assert.ok((await host.mirrorRepository(mirror)).ok);
+  hooks.configTimeout = true;
+  const stopped = await host.mirrorRepository(mirror);
+  assert.ok(!stopped.ok && stopped.error.kind === "unavailable");
+  hooks.configTimeout = false;
+  execFileSync("git", ["--git-dir", path, "config", "remote.origin.url", "https://github.com/octo/other.git"], { env });
+  const foreign = await host.mirrorRepository(mirror);
+  assert.ok(!foreign.ok && foreign.error.kind === "precondition_failed");
 });

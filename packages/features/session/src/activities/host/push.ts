@@ -14,7 +14,7 @@ import { err, ok, type Result } from "@acharapakha/factory-contracts/kernel";
 import { matchProtected } from "@acharapakha/factory-domain/policy";
 import { EXACT_LIMITS, type Scanner } from "@acharapakha/factory-platform/scan";
 import { GIT_BRANCH_NAME, POC_BRANCH_NAME } from "@acharapakha/factory-ports/code-host";
-import { mirror, objectId, ScanOverflow } from "./git.ts";
+import { filesystemFailure, GitFailed, Interrupted, mirror, objectId, ScanOverflow } from "./git.ts";
 import { type ScanHost, type ScanReason, scan, withhold } from "./scan.ts";
 
 type PushReason = ScanReason | "secret_detected";
@@ -344,14 +344,31 @@ interface Inspector extends Pick<PushHost, "scanner" | "stage"> {
 }
 
 async function scanPush(host: Inspector, parts: Buffer[], bytes: Buffer): Promise<PushReason | undefined> {
-  try {
-    for (const part of parts) {
-      const result = await host.scanner.scan(part);
-      if (result.ok !== true || !Array.isArray(result.value)) return "scan_failed";
-      if (result.value.length) return "secret_detected";
+  for (const part of parts) {
+    let result: Awaited<ReturnType<Scanner["scan"]>>;
+    try {
+      result = await host.scanner.scan(part);
+    } catch {
+      if (host.joined) throw new Interrupted("scan", "failed");
+      return "scan_failed";
     }
-  } catch {
-    return "scan_failed";
+    if (result?.ok !== true) {
+      const error = result?.error;
+      if (host.joined && error) {
+        switch (error.kind) {
+          case "aborted":
+          case "timeout":
+          case "spawn-failed":
+          case "stdin-failed":
+            throw new Interrupted("scan", error.kind);
+          case "engine-failed":
+            if (error.signal) throw new Interrupted("scan", "killed");
+        }
+      }
+      return "scan_failed";
+    }
+    if (!Array.isArray(result.value)) return "scan_failed";
+    if (result.value.length) return "secret_detected";
   }
   return host.exact(bytes);
 }
@@ -435,7 +452,10 @@ async function checkPoc(
   return ok(record);
 }
 
-async function inspect(host: Inspector, input: PushInput): Promise<Result<CheckedPush, PushError>> {
+// Keep the step private until the caller decides how to report an untrusted fetch.
+type CheckResult = Result<CheckedPush, PushError | { readonly step: string }>;
+
+async function inspect(host: Inspector, input: PushInput): Promise<CheckResult> {
   const { baseRevision, headRevision, repository, branch, sourceBranch, labels, diffRef } = input;
   if (input.scope && headRevision === baseRevision && input.scope.startHead !== baseRevision)
     return err({ kind: "out_of_scope" });
@@ -473,7 +493,7 @@ async function inspect(host: Inspector, input: PushInput): Promise<Result<Checke
     commitCount: commits.length,
     files: combined.files,
   };
-  if (!validateContract("urn:factory:ship:ChangeSummary:1", summary).ok) return err({ kind: "untrusted_fetch" });
+  if (!validateContract("urn:factory:ship:ChangeSummary:1", summary).ok) return err({ step: "summary" });
 
   const failure = await scanPush(host, parts, bytes);
   if (failure) return host.refuse(bytes, failure);
@@ -500,39 +520,61 @@ async function inspect(host: Inspector, input: PushInput): Promise<Result<Checke
   try {
     await host.stage(summary, combined.patch);
   } catch {
+    if (host.joined) throw new Interrupted("stage", "failed");
     return err({ kind: "stage_failed" });
   }
   return ok({ diffDigest, verdicts, ...(POC_BRANCH_NAME.test(branch) && { poc: record }) });
 }
 
-async function check(host: Inspector, request: PushInput): Promise<Result<CheckedPush, PushError>> {
+async function check(host: Inspector, request: PushInput): Promise<CheckResult> {
+  let step = "input";
   let cleanup: string | undefined;
   try {
     const input = structuredClone(request);
-    if (!valid(input)) return err({ kind: "untrusted_fetch" });
-    await mkdir(input.mirrorPath, { mode: 0o700 });
+    if (!valid(input)) return err({ step });
+    step = "mkdir";
+    await mkdir(input.mirrorPath, { mode: 0o700 }).catch(filesystemFailure);
+    step = "object";
     cleanup = input.mirrorPath;
     const result = await inspect(host, input);
     if (result.ok) cleanup = undefined;
     return result;
-  } catch {
-    return err({ kind: "untrusted_fetch" });
+  } catch (error) {
+    if (error instanceof Interrupted) throw error;
+    return err({ step: error instanceof GitFailed ? error.step : step });
   } finally {
     if (cleanup) await rm(cleanup, { recursive: true, force: true }).catch(() => {});
   }
 }
 
 /** Check a frozen assignment clone. Only a successful check hands the private mirror to its caller. */
-export const checkPush = (host: PushHost, request: PushInput) =>
-  check(
-    {
-      scanner: host.scanner,
-      stage: (summary, bytes) => host.stage(summary, bytes),
-      exact: (bytes) => scan(host, bytes),
-      refuse: (bytes, reason) => withhold(host, bytes, reason),
-    },
-    request,
-  );
+export async function checkPush(
+  host: PushHost,
+  request: PushInput,
+  report?: (code: string) => void,
+): Promise<Result<CheckedPush, PushError>> {
+  const inspector: Inspector = {
+    scanner: host.scanner,
+    stage: (summary, bytes) => host.stage(summary, bytes),
+    exact: (bytes) => scan(host, bytes),
+    refuse: (bytes, reason) => withhold(host, bytes, reason),
+  };
+  for (let attempt = 1; ; attempt++) {
+    let step: string;
+    try {
+      const result = await check(inspector, request);
+      if (result.ok) return result;
+      if ("kind" in result.error) return err(result.error);
+      step = result.error.step;
+    } catch (error) {
+      if (!(error instanceof Interrupted)) throw error;
+      if (attempt < 3) continue;
+      step = error.step;
+    }
+    report?.(`untrusted_fetch:${step}`);
+    return err({ kind: "untrusted_fetch" });
+  }
+}
 
 /**
  * The same check for a change that was joined with its target branch. Its commits passed `checkPush` when their turn
@@ -540,8 +582,8 @@ export const checkPush = (host: PushHost, request: PushInput) =>
  * are looked for again. A join takes whole lines and whole files from either side, and a login is one line, so it can't
  * put one together. Nothing is kept of a refused join.
  */
-export const checkJoin = (host: Pick<PushHost, "scanner" | "stage">, request: PushInput) =>
-  check(
+export async function checkJoin(host: Pick<PushHost, "scanner" | "stage">, request: PushInput) {
+  const result = await check(
     {
       scanner: host.scanner,
       stage: (summary, bytes) => host.stage(summary, bytes),
@@ -551,3 +593,6 @@ export const checkJoin = (host: Pick<PushHost, "scanner" | "stage">, request: Pu
     },
     request,
   );
+  if (result.ok) return result;
+  return err("step" in result.error ? { kind: `untrusted_fetch:${result.error.step}` } : result.error);
+}

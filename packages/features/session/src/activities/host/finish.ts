@@ -207,6 +207,7 @@ async function freeze(
       mirrorPath: unsealed(resources.scratch, id),
       ...(scope && { scope }),
     },
+    (code) => host.report(code),
   );
   if (!checked.ok) throw new Refusal(checked.error.kind);
   requireHost(summaryDigest, "summary_missing");

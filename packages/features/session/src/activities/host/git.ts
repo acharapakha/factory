@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import childProcess from "node:child_process";
 import { lstat, opendir } from "node:fs/promises";
 import { join } from "node:path";
 import { debuglog } from "node:util";
@@ -43,6 +43,33 @@ function text(bytes: Buffer) {
   return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
 }
 
+/** Only fixed steps and causes may reach the worker log. */
+export class Interrupted extends Error {
+  readonly step: string;
+
+  constructor(step: string, cause: string) {
+    super(`${step}: ${cause}`);
+    this.step = step;
+  }
+}
+
+export class GitFailed extends Error {
+  readonly step: string;
+
+  constructor(step: string) {
+    super(`Git failed: ${step}`);
+    this.step = step;
+  }
+}
+
+const resources = new Set(["EMFILE", "ENFILE", "ENOMEM", "ENOSPC", "EAGAIN", "EIO", "EINTR", "EBUSY"]);
+
+export function filesystemFailure(error: unknown): never {
+  if (error instanceof Error && "code" in error && typeof error.code === "string" && resources.has(error.code))
+    throw new Interrupted("filesystem", error.code);
+  throw error;
+}
+
 export class ScanOverflow extends Error {
   readonly prefix: Buffer;
 
@@ -82,11 +109,16 @@ async function ownObjects(repository: string, maxBytes = Number.POSITIVE_INFINIT
 // Only the pack operations see another repository's objects. Git always runs in a new bare repository, so no setting,
 // hook, filter or merge driver of the others can apply.
 export function mirror(cwd: string, length: number) {
-  function git(args: string[], input?: Buffer, env: NodeJS.ProcessEnv = environment): Promise<Buffer> {
-    return new Promise((resolve, reject) => {
+  function git(
+    args: readonly [string, ...string[]],
+    input?: Buffer,
+    env: NodeJS.ProcessEnv = environment,
+  ): Promise<Buffer> {
+    const [step] = args;
+    return new Promise<Buffer>((resolve, reject) => {
       requireValid(!debuglog("child_process").enabled);
       let writeFailed = false;
-      const child = execFile(
+      const child = childProcess.execFile(
         "git",
         [...flags, ...args],
         {
@@ -98,10 +130,13 @@ export function mirror(cwd: string, length: number) {
           maxBuffer: EXACT_LIMITS.maxInputBytes,
         },
         (error, stdout) => {
-          if (error?.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" && stdout.length === EXACT_LIMITS.maxInputBytes)
-            reject(new ScanOverflow(stdout));
-          else if (error?.code === 1 && args[0] === "merge-tree" && stdout.length) reject(new Clash(stdout));
-          else if (error || writeFailed) reject(new Error("Git failed"));
+          // A buffer limit can also kill the child. Keep the bounded evidence for the scan.
+          if (error?.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER")
+            reject(stdout.length === EXACT_LIMITS.maxInputBytes ? new ScanOverflow(stdout) : new GitFailed(step));
+          else if (error?.killed || error?.signal) reject(new Interrupted(step, "killed"));
+          else if (error?.code === 1 && step === "merge-tree" && stdout.length) reject(new Clash(stdout));
+          else if (typeof error?.code === "string") reject(new Interrupted(step, "spawn failed"));
+          else if (error || writeFailed) reject(new GitFailed(step));
           else resolve(stdout);
         },
       );
@@ -111,13 +146,18 @@ export function mirror(cwd: string, length: number) {
           child.kill("SIGKILL");
         })
         .end(input);
+    }).catch((error: unknown) => {
+      // A failure to start can arrive through the callback or be thrown by execFile itself.
+      if (error instanceof Error && "code" in error && typeof error.code === "string")
+        throw new Interrupted(step, "spawn failed");
+      throw error;
     });
   }
 
   const init = () => git(["init", "--bare", "--template=", `--object-format=${length === 64 ? "sha256" : "sha1"}`]);
   /** Takes a commit and all it needs from another repository, and gives the size of all objects there. */
   async function take(repository: string, head: string, maxBytes?: number) {
-    const { objects, size } = await ownObjects(repository, maxBytes);
+    const { objects, size } = await ownObjects(repository, maxBytes).catch(filesystemFailure);
     await git(
       ["pack-objects", "--revs", "--no-reuse-object", "--no-reuse-delta", "objects/pack/pack"],
       Buffer.from(`${head}\n`),
@@ -141,13 +181,14 @@ export function mirror(cwd: string, length: number) {
       if (text(await git(["cat-file", "-t", ancestor])) !== "commit\n") return false;
       await git(["merge-base", "--is-ancestor", ancestor, descendant]);
       return true;
-    } catch {
+    } catch (error) {
+      if (error instanceof Interrupted) throw error;
       return false;
     }
   }
 
   async function fetch(runPath: string, base: string, head: string) {
-    requireValid((await lstat(runPath)).isDirectory());
+    requireValid((await lstat(runPath).catch(filesystemFailure)).isDirectory());
     await init();
     await take(join(runPath, ".git"), head);
     await git(["fsck", "--strict", "--full", "--no-dangling", head]);
@@ -185,7 +226,7 @@ export function mirror(cwd: string, length: number) {
     return { names, directories, symlinks };
   }
 
-  const diff = ["diff", "--no-renames", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none"];
+  const diff = ["diff", "--no-renames", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none"] as const;
   async function changes(base: string, head: string) {
     // With -z the raw entries precede the numstat entries. Names can include tabs and newlines.
     const fields = text(await git([...diff, "--no-abbrev", "--raw", "--numstat", "-z", base, head, "--"])).split("\0");
@@ -264,7 +305,7 @@ export function mirror(cwd: string, length: number) {
   /** Merges by content alone: Git has no work tree here, so it writes and runs no file of either side. */
   async function merge(main: string, change: string): Promise<{ tree: string } | { clashes: string[] }> {
     try {
-      const args = ["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", main, change];
+      const args = ["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", main, change] as const;
       const [tree, ...rest] = text(await git(args)).split("\0");
       requireValid(objectId(tree, length) && rest.join() === "");
       return { tree };
@@ -277,7 +318,7 @@ export function mirror(cwd: string, length: number) {
 
   /** The messages of a change's commits, first one first. */
   async function messages(base: string, head: string) {
-    const log = ["log", "-z", "--reverse", "--topo-order", "--no-show-signature", "--format=%B"];
+    const log = ["log", "-z", "--reverse", "--topo-order", "--no-show-signature", "--format=%B"] as const;
     const all = text(await git([...log, `${base}..${head}`, "--"])).split("\0");
     return all.map((message) => message.trim()).filter(Boolean);
   }
@@ -293,7 +334,7 @@ export function mirror(cwd: string, length: number) {
       [`GIT_AUTHOR_${key}`, value],
       [`GIT_COMMITTER_${key}`, value],
     ]);
-    const args = ["commit-tree", tree, ...(pushed ? ["-p", pushed] : []), "-p", main, "-F", "-"];
+    const args = ["commit-tree", tree, ...(pushed ? ["-p", pushed] : []), "-p", main, "-F", "-"] as const;
     const id = text(await git(args, Buffer.from(message), { ...environment, ...Object.fromEntries(who) })).trim();
     requireValid(objectId(id, length));
     return id;

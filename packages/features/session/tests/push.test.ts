@@ -10,6 +10,7 @@ import type { ChangeSummary } from "@acharapakha/factory-contracts";
 import { err, ok } from "@acharapakha/factory-contracts/kernel";
 import { EXACT_LIMITS } from "@acharapakha/factory-platform/scan";
 import * as session from "../src/activities/host/index.ts";
+import { interruptGit } from "./interrupt-git.ts";
 
 function git(cwd: string, ...args: string[]) {
   return gitInput(cwd, "", ...args);
@@ -705,3 +706,21 @@ test("existing link blobs share one batch read", async (t) => {
   assert.equal(singles, 1); // The new blob was already read for scanning.
   assert.equal(batches, 1);
 });
+
+// Why: a finished turn can survive a stopped Git, but a host that keeps failing must give up without a secret incident.
+for (const stops of [1, Infinity]) {
+  test(`a turn tries the check at most three times when fsck stops ${stops === 1 ? "once" : "every time"}`, async (t) => {
+    const { host, commit, input, quarantined, incidents, staged } = fixture(t);
+    const request = input(commit({ file: "a" }));
+    const calls = interruptGit(t, "fsck", stops);
+    const reports: string[] = [];
+    const result = await session.checkPush(host, request, (code) => reports.push(code));
+    assert.deepEqual(reports, stops === 1 ? [] : ["untrusted_fetch:fsck"]);
+    assert.equal(calls(), stops === 1 ? 2 : 3);
+    if (stops === 1) assert.ok(result.ok);
+    else assert.deepEqual(result, err({ kind: "untrusted_fetch" }));
+    assert.equal(existsSync(request.mirrorPath), result.ok);
+    assert.equal(staged.length, result.ok ? 1 : 0);
+    assert.deepEqual([quarantined, incidents], [[], []]);
+  });
+}

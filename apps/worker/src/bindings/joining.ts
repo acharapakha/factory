@@ -129,7 +129,11 @@ export async function joinChange(
       scanner,
       async stage(_summary, diff) {
         const kept = await files.put(projectId, diff, digestBytes(diff));
-        if (!kept.ok) throw new Error(`The file store refused the change: ${kept.error.kind}`);
+        if (!kept.ok) {
+          // The join only says that this step failed, and is then tried again.
+          report(`${itemId}: the file store did not keep the joined change: ${kept.error.kind}`);
+          throw new Error("The file store did not keep the joined change");
+        }
       },
     },
     {

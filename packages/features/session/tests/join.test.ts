@@ -4,8 +4,9 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, sta
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { type TestContext, test } from "node:test";
-import { ok } from "@acharapakha/factory-contracts/kernel";
-import { type JoinRequest, joinBase } from "../src/activities/host/index.ts";
+import { err, ok } from "@acharapakha/factory-contracts/kernel";
+import { type JoinRequest, joinBase, type PushHost } from "../src/activities/host/index.ts";
+import { interruptGit } from "./interrupt-git.ts";
 
 type Files = Readonly<Record<string, string | null>>;
 const NINE = "1\n2\n3\n4\n5\n6\n7\n8\n9\n";
@@ -59,7 +60,11 @@ function fixture(t: TestContext, first: Files, changed: Files, moved: Files, for
 
   let attempt = 0;
   const diffs: string[] = [];
-  async function run(overrides: Partial<JoinRequest> = {}, findings: string[] = []) {
+  async function run(
+    overrides: Partial<JoinRequest> = {},
+    findings: string[] = [],
+    host: Partial<Pick<PushHost, "scanner" | "stage">> = {},
+  ) {
     attempt += 1;
     const request: JoinRequest = {
       workPath: join(root, `work-${attempt}`),
@@ -86,6 +91,7 @@ function fixture(t: TestContext, first: Files, changed: Files, moved: Files, for
         stage: async (_summary, diff) => {
           diffs.push(Buffer.from(diff).toString("utf8"));
         },
+        ...host,
       },
       request,
     );
@@ -314,4 +320,52 @@ test("a join after a push keeps that commit first and checks the change against 
   );
   assert.ok(seen.some((text) => text.includes("+work")));
   assert.equal(f.git(request.mirrorPath, "diff", "--name-only", f.revision, headRevision), "ours");
+});
+
+// Why: an interrupted check must leave the same folders available to the activity retry.
+test("a killed fsck leaves no copy and the same join succeeds on retry", async (t) => {
+  const f = fixture(t, {}, { ours: "a" }, { theirs: "b" });
+  interruptGit(t, "fsck");
+  const paths = { workPath: join(f.root, "work"), mirrorPath: join(f.root, "mirror") };
+  await assert.rejects(f.run(paths), { message: "fsck: killed" });
+  assert.ok(!existsSync(paths.workPath) && !existsSync(paths.mirrorPath));
+  await f.joined(paths);
+});
+
+// Why: a stopped ancestry check says nothing about whether a correction would rewrite the last push.
+test("a merge-base that cannot start interrupts the join", async (t) => {
+  const f = fixture(t, {}, { ours: "a" }, { theirs: "b" });
+  interruptGit(t, "merge-base", 1, "missing");
+  const onto = { baseRevision: f.baseRevision, headRevision: f.baseRevision, from: f.baseRevision };
+  await assert.rejects(f.run({ onto }), { message: "merge-base: spawn failed" });
+});
+
+// Why: another attempt would produce the same invalid summary. Only the step may go in the reason.
+test("an invalid summary refuses the join and names the step", async (t) => {
+  const f = fixture(t, {}, { ours: "a" }, { theirs: "b" });
+  const { made } = await f.run({ repository: "invalid id" });
+  assert.deepEqual(made, { variant: "refused", kind: "untrusted_fetch:summary" });
+});
+
+// Why: content that a push must never hold stays refused. Taken for an interruption, it would be tried for hours.
+test("a join of a change that declares a submodule is refused at once", async (t) => {
+  const f = fixture(t, {}, { ".gitmodules": '[submodule "x"]\n path = x\n url = ../x\n' }, { theirs: "b" });
+  const { made } = await f.run();
+  assert.deepEqual(made, { variant: "refused", kind: "untrusted_fetch:object" });
+});
+
+// Why: the activity can repeat an unfinished scan or write, but a finding must end it.
+test("a scan timeout and a failed write interrupt a join, a finding refuses it", async (t) => {
+  const f = fixture(t, {}, { ours: "synthetic" }, { theirs: "b" });
+  const scanner = { scan: async () => err({ kind: "timeout" as const, limitMs: 1 }) };
+  await assert.rejects(f.run({}, [], { scanner }), { message: "scan: timeout" });
+  const stage = async () => {
+    throw new Error("private location");
+  };
+  await assert.rejects(f.run({}, [], { stage }), { message: "stage: failed" });
+  assert.deepEqual((await f.run({}, ["synthetic"])).made, { variant: "refused", kind: "secret_detected" });
+  assert.deepEqual(
+    readdirSync(f.root).filter((name) => /^(work|joined)-/.test(name)),
+    [],
+  );
 });
