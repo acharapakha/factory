@@ -12,30 +12,64 @@ interface Objective {
   labels: Labels;
 }
 
+const failed = {
+  appId: 1,
+  workflowId: 2,
+  runId: 3,
+  attempt: 2,
+  jobId: 4,
+  checkRunId: 5,
+  suiteId: 6,
+  name: "unit",
+  conclusion: "failure",
+};
+const earlier = { ...failed, attempt: 1, jobId: 7, checkRunId: 8 };
+const passed = { ...earlier, runId: 9, suiteId: 10, jobId: 11, checkRunId: 12, conclusion: "success" };
+
+const authorship = (objectKind: string, sourceObjectId: string) => ({
+  connectorInstanceId: "tracker",
+  objectKind,
+  sourceObjectId,
+  sourceRevision: "1.5",
+  verdict: "unattributed",
+});
+// The real reader quotes comments and sources as arrays.
+const issue = {
+  id: "issue",
+  identifier: "issue",
+  teamId: "team",
+  title: 'A "quoted" title \\',
+  description: "- [ ] `pnpm test`",
+  state: { id: "todo", teamId: "team", name: "Todo", category: "unstarted" },
+  archived: false,
+  sourceRevision: "1.5",
+  authorship: authorship("issue", "issue"),
+  comments: [
+    {
+      id: "comment",
+      issueId: "issue",
+      body: '"], see [x](https://example.org) @reader',
+      createdAtMs: 1,
+      sourceRevision: "1.5",
+      authorship: authorship("comment", "comment"),
+    },
+  ],
+  relations: [],
+};
+const data = { failed, earlier, passed, issue };
+
 test("the scanned repair finding must explain this merge against its first parent", () => {
   const check = `
   import assert from "node:assert/strict";
   import { startRepair } from "@acharapakha/factory-features/intake/activities";
   import { readTicket } from "@acharapakha/factory-features/intake/api";
   import { repairFailure } from "./src/bindings/check-log.ts";
+  const { failed, earlier, passed, issue } = JSON.parse(process.argv[1]);
   const repo = { owner: "org", name: "repo" };
   const repository = { place: { repo }, connectorInstanceId: "host", baseRef: "main" };
   const headSha = "a".repeat(40);
   const baseSha = "b".repeat(40);
   const target = { system: "host", object: "org/repo:refs/heads/main", revision: headSha };
-  const failed = {
-    appId: 1,
-    workflowId: 2,
-    runId: 3,
-    attempt: 2,
-    jobId: 4,
-    checkRunId: 5,
-    suiteId: 6,
-    name: "unit",
-    conclusion: "failure",
-  };
-  const earlier = { ...failed, attempt: 1, jobId: 7, checkRunId: 8 };
-  const passed = { ...earlier, runId: 9, suiteId: 10, jobId: 11, checkRunId: 12, conclusion: "success" };
   const checks = {
     headSha,
     overall: "failed",
@@ -71,36 +105,9 @@ test("the scanned repair finding must explain this merge against its first paren
   };
   const read = () => repairFailure({ host, repository }, target);
   const projectId = "project";
-  // The real reader quotes comments and sources as arrays.
-  const authorship = (objectKind, sourceObjectId) =>
-    ({ connectorInstanceId: "tracker", objectKind, sourceObjectId, sourceRevision: "1.5", verdict: "unattributed" });
   const ticket = await readTicket(
     {
-      getIssue: async () => ({
-        ok: true,
-        value: {
-          id: "issue",
-          identifier: "issue",
-          teamId: "team",
-          title: 'A "quoted" title \\\\',
-          description: "- [ ] \`pnpm test\`",
-          state: { id: "todo", teamId: "team", name: "Todo", category: "unstarted" },
-          archived: false,
-          sourceRevision: "1.5",
-          authorship: authorship("issue", "issue"),
-          comments: [
-            {
-              id: "comment",
-              issueId: "issue",
-              body: '"], see [x](https://example.org) @reader',
-              createdAtMs: 1,
-              sourceRevision: "1.5",
-              authorship: authorship("comment", "comment"),
-            },
-          ],
-          relations: [],
-        },
-      }),
+      getIssue: async () => ({ ok: true, value: issue }),
     },
     { projectId: "50000000-0000-4000-8000-000000000001", connectorInstanceId: "tracker", allowedTeamIds: ["team"] },
     "issue",
@@ -139,7 +146,7 @@ test("the scanned repair finding must explain this merge against its first paren
   assert.equal(await read(), null);
   console.log(JSON.stringify({ cases, target, extract, text, fields, labels }));
  `;
-  const result = execFileSync(process.execPath, ["--input-type=module", "--eval", check], {
+  const result = execFileSync(process.execPath, ["--input-type=module", "--eval", check, JSON.stringify(data)], {
     cwd: new URL("../", import.meta.url),
     encoding: "utf8",
   });
