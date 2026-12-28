@@ -229,6 +229,7 @@ test("the live attempt gets the stored facts of its own run, and a replaced one 
       generation: otherRun.fence.generation,
       traversalId: otherRun.assembly.traversalId,
       stageId: "build",
+      review: false,
       provider: "other",
       model: "other-model",
       counts: null,
