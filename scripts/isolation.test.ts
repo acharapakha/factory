@@ -97,11 +97,15 @@ test("no test inside another one has a name that divides the halves", () => {
     ]),
   );
   assert.deepEqual([...patterns.keys()], ["projects", "approvals", "items"]);
+  const group = script.match(/^group='([^']+)'/m)?.[1];
+  assert.ok(group);
   const files = execFileSync("bash", ["packages/platform-db/tests/postgres.sh", "--files"], { encoding: "utf8" });
   for (const [, part = "", file = ""] of files.matchAll(/^(\w+) (.+)$/gm)) {
     const names = patterns.get(part);
     if (names === undefined) continue;
-    for (const [, name = ""] of readFileSync(file, "utf8").matchAll(/\w+\.test\(\s*["'`]([^"'`]+)/g))
+    for (const [, name = ""] of readFileSync(file, "utf8").matchAll(/\w+\.test\(\s*["'`]([^"'`]+)/g)) {
       assert.doesNotMatch(name, new RegExp(names), file);
+      if (part === "projects") assert.doesNotMatch(name, new RegExp(group), file);
+    }
   }
 });

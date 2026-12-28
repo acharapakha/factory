@@ -23,6 +23,8 @@ setup=(
 # names run in setup, and all others in projects.
 projects=apps/api/tests/projects.postgres.ts
 half='^(setup|settings|start|find) '
+# Keep both archive tests together. They check the same three ports.
+group='^(a (ch|r|s|w)|permanent )'
 isolation=(
   packages/platform-db/tests/postgres.ts
   packages/platform/bus/tests/nats.ts
@@ -95,6 +97,10 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+# Readiness rejects access to a second database. The lost-lock test also stops sessions across the server.
+if [[ $part == projects && ${2-} != other ]]; then
+  bash "$0" projects other > "$scratch/other.log" 2>&1 & other=$!
+fi
 mkdir -p "$FACTORY_SECRETS_ROOT/postgres" "$scratch/tmp"
 for role in factory_migrator factory_app factory_proxy factory_ingress factory_supervisor factory_remediation_svc; do
   password="$(openssl rand -hex 24)"
@@ -169,6 +175,13 @@ case "$part" in
       node --test ${only[@]+"${only[@]}"} "$file" || status=$?
     done
     ;;
-  projects) node --test --test-skip-pattern="$half" "$projects" || status=$? ;;
+  projects)
+    if [[ ${2-} == other ]]; then
+      node --test --test-skip-pattern="$half|$group" "$projects" || status=$?
+    else
+      node --test --test-skip-pattern="$half" --test-name-pattern="$group" "$projects" || status=$?
+      wait "$other" || status=$?
+    fi
+    ;;
 esac
 exit "$status"
