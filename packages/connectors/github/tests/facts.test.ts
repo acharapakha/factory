@@ -1782,7 +1782,14 @@ describe("the checks of a commit on its branch", () => {
     parameters: { required_status_checks: [{ context }] },
   });
   const onMain = (more: object = {}) => json({ name: "main", protected: true, ...more });
-  const runs = (...list: { readonly name: string; readonly conclusion?: string; readonly head_sha?: string }[]) =>
+  const runs = (
+    ...list: {
+      readonly name: string;
+      readonly conclusion?: string;
+      readonly head_sha?: string;
+      readonly app?: object;
+    }[]
+  ) =>
     json({
       total_count: list.length,
       check_runs: list.map((run, i) => ({
@@ -1834,6 +1841,17 @@ describe("the checks of a commit on its branch", () => {
     assert.deepEqual(await verdict({ ...nothing, [rulesPath]: json([]) }, "main"), ["none", "ci_never_started"]);
   });
 
+  // Why: a rule can name the app that has to report the check, and another app must not stand in for it.
+  test("a check of another app isn't the required one", async () => {
+    const parameters = { required_status_checks: [{ context: "ci", integration_id: 7 }] };
+    const from = (id: number) => ({
+      [rulesPath]: json([{ type: "required_status_checks", parameters }]),
+      [runsPath]: runs({ name: "ci", app: { id } }),
+    });
+    assert.deepEqual(await verdict(from(8), "main"), ["pending", "ci_check_missing:ci"]);
+    assert.deepEqual(await verdict(from(7), "main"), ["green", undefined]);
+  });
+
   // Why: each branch has its own rules, and a run of another commit says nothing about this one.
   test("the rules are those of the named branch, and the runs those of the commit", async () => {
     const release = {
@@ -1865,8 +1883,11 @@ describe("the checks of a commit on its branch", () => {
     const unprotected = { [branchPath]: onMain({ protected: false }) };
     const secondPage = "/repos/acme/widget/rules/branches/main?per_page=100&page=2";
     const link = { link: `<https://api.github.com${secondPage}>; rel="next"` };
+    let asked = 0;
+    const thenDown = () => json({}, asked++ ? 500 : 403);
     for (const routes of [
       refused,
+      { ...unprotected, ...nothing, [rulesPath]: thenDown },
       { ...refused, ...nothing },
       { [rulesPath]: json({}, 404) },
       { [branchPath]: json({}, 403) },

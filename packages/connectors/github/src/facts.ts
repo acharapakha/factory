@@ -777,7 +777,10 @@ async function fetchRequiredChecks(
     if (!classic.ok) return unknownFact("missing_permission");
     if (!rules.ok) {
       const unprotected = record(classic.value.body) && classic.value.body.protected === false;
-      if (!unprotected || (await session.get(rulesUrl)).ok) return unknownFact("missing_permission");
+      // Any page can have refused. Only a refusal of the first one says that no rule is shown.
+      const first = unprotected ? await session.get(rulesUrl) : rules;
+      const refused = !first.ok && (first.error.kind === "permission_denied" || is404(first.error));
+      if (!unprotected || !refused) return unknownFact("missing_permission");
     } else if (!rules.value.flat().every((rule) => record(rule) && isNonEmptyString(rule.type)))
       return unknownFact("upstream_error");
   }
