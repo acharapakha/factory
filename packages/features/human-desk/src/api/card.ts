@@ -308,7 +308,7 @@ async function build(read: Reads, { state, waiter, bindingDigest, bundle }: Stor
   const returns = own < 0 ? history : history.slice(0, own);
   const reviewText =
     review === "ask_owner" && returns.length >= MAX_RETURNS
-      ? `The reviewer still objects after ${returns.length} corrections. It can't go back again. Read the objection in the item's status before approving.`
+      ? `The reviewer still objects. The change can't go back again: all ${returns.length} returns are used. Read the objection in the item's status before approving.`
       : REVIEW[review];
   const checks = effect.steps[2]?.checks;
   const title = operation.ticketNamed.length > 0 ? `[Names its ticket] ${operation.title}` : operation.title;

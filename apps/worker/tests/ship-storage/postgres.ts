@@ -2897,9 +2897,19 @@ test("the worker returns only current review objections, once per pass and twice
       else {
         await ask();
         const { api, person } = deskCallers(f);
-        const card = await api.get(person, approvalId);
-        assert.ok(card.ok);
-        assert.match(card.value.consequences.approve, /The reviewer still objects after 2 corrections/);
+        const says = async () => {
+          const card = await api.get(person, approvalId);
+          assert.ok(card.ok);
+          assert.match(card.value.consequences.approve, /The reviewer still objects\. .* all 2 returns are used/);
+        };
+        await says();
+        // The answer about the last return was lost, so this approval was asked for under the ID in its record.
+        await asOperator(
+          `update public.ship_records set body=jsonb_set(body,'{approvalId}',to_jsonb($2::text))
+           where kind='review_return' and subject_id=$1 and body->>'number'='2'`,
+          [itemId, approvalId],
+        );
+        await says();
       }
       continue;
     }
