@@ -58,10 +58,12 @@ function admit(
         if (reason) return { variant: "refused", reason };
         const start = build(1);
         if (!start.ok) return { variant: "refused", reason: start.error };
-        // A writer's task names its role. With a profile instead, the session would be held to that one.
-        const tasks = Object.values(start.value.stagePlans).flatMap((plan) => plan.tasks ?? []);
-        const byLead = tasks.some((task) => task.role === "lead");
-        if (chain && "${workType}" !== "research" && !byLead) throw new Error("The start names one writer");
+        // Every task of a writer names its role. With a profile instead, the session would be held to that one.
+        const { stageBindings } = source.workTypes.find(({ definition }) => definition.typeId === "${workType}");
+        const tasks = stageBindings.filter(({ primaryRole }) => primaryRole === "lead")
+          .flatMap(({ stageId }) => start.value.stagePlans[stageId]?.tasks ?? []);
+        const free = tasks.length && tasks.every((task) => task.role === "lead" && task.profileId === undefined);
+        if (chain && "${workType}" !== "research" && !free) throw new Error("The start names one writer");
         return account;
       },
     } });
