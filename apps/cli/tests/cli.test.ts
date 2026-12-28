@@ -2,13 +2,14 @@ import assert from "node:assert/strict";
 import { spawnSync, spawn as start } from "node:child_process";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
+import { compiled } from "./terminal-fixture.ts";
 
 const APP = join(import.meta.dirname, "..");
 
 function spawn(command: string, args: readonly string[], env: Record<string, string> = {}, input = "") {
   const run = spawnSync(command, args, {
     cwd: APP,
-    env: { PATH: dirname(process.execPath), ...env },
+    env: { PATH: dirname(process.execPath), ...compiled, ...env },
     input,
     encoding: "utf8",
     timeout: 10_000,

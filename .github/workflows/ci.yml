@@ -4,7 +4,7 @@ name: ci
 #   prepare ──┬── lint
 #             ├── boundaries (charter checks, workflow bundles, the checks' own fixtures, machine-file checks, scenarios, protected-paths summary)
 #             └── package / <each affected package on a PR, every package on main>:
-#                 typecheck → test (shards run in parallel) → build → smoke
+#                 typecheck and test (shards run in parallel) → build → smoke
 #   audit (lockfile only, runs at once)
 #   security (zizmor workflow scan, real-binary scanner tests, full-range diff secret scan; runs at once)
 #   prepare ── the long jobs, each only when the change can affect it (scripts/ci-jobs.ts reads that from what a job

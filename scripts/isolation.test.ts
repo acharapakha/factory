@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -77,8 +77,31 @@ test("CI runs every part, and every database proof belongs to exactly one", () =
       !file.includes("/fixtures/") &&
       (file.endsWith(".postgres.ts") || /^(\/\/.*\n)*\/\/.*tests\/postgres\.sh/.test(readFileSync(file, "utf8"))),
   );
-  const named = rows.map(([, file]) => file);
+  // These halves of one file run in two parts.
+  const divided = "apps/api/tests/projects.postgres.ts";
+  const both = rows.filter(([, file]) => file === divided).map(([part]) => part);
+  assert.deepEqual(both, ["setup", "projects"]);
+  const named = rows.filter(([part, file]) => part !== "projects" || file !== divided).map(([, file]) => file);
   for (const file of proofs) assert.equal(named.filter((name) => name === file).length, 1, file);
   assert.equal(new Set(named).size, named.length);
   for (const file of named) assert.ok(readFileSync(file ?? "", "utf8").includes("test("), file);
+});
+
+// Why: one half skips by name, and that also skips a test inside another one. Then neither half would run it.
+test("no test inside another one has a name that divides the halves", () => {
+  const script = readFileSync("packages/platform-db/tests/postgres.sh", "utf8");
+  const patterns = new Map(
+    [...script.matchAll(/^ *(?:half=|(\w+)\) halves )'([^']+)'/gm)].map(([, part = "projects", names = ""]) => [
+      part,
+      names,
+    ]),
+  );
+  assert.deepEqual([...patterns.keys()], ["projects", "approvals", "items"]);
+  const files = execFileSync("bash", ["packages/platform-db/tests/postgres.sh", "--files"], { encoding: "utf8" });
+  for (const [, part = "", file = ""] of files.matchAll(/^(\w+) (.+)$/gm)) {
+    const names = patterns.get(part);
+    if (names === undefined) continue;
+    for (const [, name = ""] of readFileSync(file, "utf8").matchAll(/\w+\.test\(\s*["'`]([^"'`]+)/g))
+      assert.doesNotMatch(name, new RegExp(names), file);
+  }
 });

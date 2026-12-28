@@ -1,5 +1,5 @@
 // The first-ticket machine with a project that can delegate. Only the local tracker, code host and Claude answer.
-// Build sandbox-base:local first. FIRST_TICKET_HELPERS selects one CI shard.
+// Build sandbox-base:local first. FIRST_TICKET_HELPERS selects one of the proofs.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -21,27 +21,23 @@ import {
 } from "./first-ticket-machine.ts";
 
 type Scenario = Helpers["scenario"];
-const shards = {
-  replay: ["replay"],
-  restart: ["restart", "cancel"],
-  limits: ["scope", "timeout", "limit"],
-} satisfies Record<string, Scenario[]>;
 // biome-ignore lint/suspicious/noUndeclaredEnvVars: The CI matrix chooses a live proof.
 const chosen = process.env.FIRST_TICKET_HELPERS;
-assert.ok(!chosen || Object.hasOwn(shards, chosen), chosen);
 
-const cases = {
-  replay: "losing the worker's replies after the request and second seal repeats no work",
-  restart: "two helpers deliver one change despite worker deaths during helper two and closing",
-  scope: "a foreign edit is discarded and a report without a commit reaches the writer",
-  timeout: "the helper deadline ends a silent agent and the writer delivers the earlier work",
-  cancel: "cancelling during helper two leaves the same host free for an ordinary ticket",
-  limit: "asking for five helpers returns the limit and the writer delivers alone",
+/** What each proof shows, and the longest that it may take. */
+const cases: Record<Scenario, [shows: string, timeout: number]> = {
+  replay: ["losing the worker's replies after the request and second seal repeats no work", 840_000],
+  restart: ["two helpers deliver one change despite worker deaths during helper two and closing", 420_000],
+  scope: ["a foreign edit is discarded and a report without a commit reaches the writer", 280_000],
+  timeout: ["the helper deadline ends a silent agent and the writer delivers the earlier work", 280_000],
+  cancel: ["cancelling during helper two leaves the same host free for an ordinary ticket", 420_000],
+  limit: ["asking for five helpers returns the limit and the writer delivers alone", 280_000],
 };
-for (const [shard, scenarios] of Object.entries(shards)) {
-  if (chosen && chosen !== shard) continue;
-  for (const scenario of scenarios)
-    test(cases[scenario], { timeout: 840_000 / scenarios.length }, (t) => prove(t, scenario));
+assert.ok(!chosen || Object.hasOwn(cases, chosen), chosen);
+for (const scenario of Object.keys(cases) as Scenario[]) {
+  if (chosen && chosen !== scenario) continue;
+  const [shows, timeout] = cases[scenario];
+  test(shows, { timeout }, (t) => prove(t, scenario));
 }
 
 async function prove(t: TestContext, scenario: Scenario) {
