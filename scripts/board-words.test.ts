@@ -82,7 +82,33 @@ const LINES: readonly (readonly [source: string | null, example: string, place: 
   ],
   ["  … …", '  title "EX-2"', "box"],
   ["If that must not happen, reject this change. It would also:", "", "text"],
+  [
+    "MERGE A PUBLISHED CHANGE THAT NAMES ITS TICKET. The merge puts the name in the target branch's history. It is in:",
+    "",
+    "box",
+  ],
+  [null, '  commit message "0123456789ab"', "box"],
+  [
+    "MERGE A PUBLISHED CHANGE THAT NAMES ITS TICKET. The name may enter the target branch's history in the merge message. It is in:",
+    "",
+    "box",
+  ],
+  ["  pull request …", "  pull request title", "box"],
+  [null, "  pull request text", "box"],
+  ["Specifically, it would:", "", "text"],
   ["push a change and merge it. First what the change says about itself, then what would be done.", "", "text"],
+  ["push a change and open a pull request. The merge needs a separate approval.", "", "text"],
+  [
+    "push a change and update pull request #…. The merge needs a separate approval.",
+    "push a change and update pull request #7. The merge needs a separate approval.",
+    "text",
+  ],
+  [
+    "merge the open pull request #… of … at commit ….",
+    `merge the open pull request #7 of org/repo at commit ${"1".repeat(40)}.`,
+    "text",
+  ],
+  ["The published text stands on the pull request.", "", "box"],
   ["Pull request title: …", 'Pull request title: "Checks now: passed."', "text"],
   ["Pull request text: …", 'Pull request text: "One\\nNot checked: two"', "text"],
   ["Commits: …, published with these messages:", "Commits: 2, published with these messages:", "text"],
@@ -110,6 +136,11 @@ const LINES: readonly (readonly [source: string | null, example: string, place: 
   ["2. Update pull request #… into ….", '2. Update pull request #4 into "main".', "text"],
   ["3. Merge it into … at … (method: …).", '3. Merge it into "main" at 02 (method: squash).', "text"],
   [
+    "1. Merge pull request #… into … at … (method: …).",
+    `1. Merge pull request #7 into "main" at ${"2".repeat(40)} (method: merge).`,
+    "text",
+  ],
+  [
     "Checks before the merge: …. Every check that the target branch requires must be there. No check may fail or still be running. Others may be skipped or neutral.",
     "Checks before the merge: at least one must pass. Every check that the target branch requires must be there.",
     "text",
@@ -136,6 +167,11 @@ const LINES: readonly (readonly [source: string | null, example: string, place: 
     "The ticket's code and address were searched for in all of this and in every added line, and not found.",
     "",
     "text",
+  ],
+  [
+    "The factory found no ticket code or address in the branch name, commit messages, file names or added lines. Check the published pull request title and text yourself.",
+    "",
+    "box",
   ],
   ["Not searched for: other words of the ticket. Compare the texts above and the files yourself.", "", "box"],
   [
@@ -169,7 +205,7 @@ const LINES: readonly (readonly [source: string | null, example: string, place: 
 test("the board puts every warning of an approval's card into its box, also one that is new", () => {
   const code = (name: string) => read(`packages/features/human-desk/src/api/${name}.ts`);
   // These are put into a line and are none of their own.
-  const parts = ["pull request", "time limit", "output limit", "sandbox failed"];
+  const parts = ["pull request", "time limit", "output limit", "sandbox failed", "commit message", "file name"];
   const written = [
     ...textsIn(part(code("card"), "const OTHER_MARKS", "/** As the wire counts")),
     ...textsIn(part(code("card"), "function describe(", "/** All facts of one card")),
@@ -192,6 +228,11 @@ test("the board puts every warning of an approval's card into its box, also one 
   // Nobody has a place for these: a new line, one below a harmless one, and a card that says only why there is none.
   for (const text of [
     "Known to fail: one test.",
+    "push a change and open a pull request. The merge needs a separate approval. This changed.",
+    "push a change and update pull request #7. The merge needs no approval.",
+    `merge the open pull request #7 of org/repo at commit ${"1".repeat(40)}. Checks failed.`,
+    `1. Merge pull request #7 into "main" at ${"2".repeat(40)} (method: merge). Checks failed.`,
+    "Specifically, it would: skip the checks.",
     "Do these steps, each at most once:\n  Not all of them.",
     "Approving is not possible: …",
   ])

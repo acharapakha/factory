@@ -10,6 +10,7 @@ import {
   validateOperationState,
   validateStepScopeFacts,
 } from "@acharapakha/factory-contracts";
+import { counter } from "./core.ts";
 import { declare } from "./declare.ts";
 
 // Match the operation's notApplied rule. A missing receipt proves nothing.
@@ -75,6 +76,20 @@ export const bodiesOfItems = declare<[readonly string[]], { itemId: string; body
     return { itemId, body };
   },
 );
+// Use the item index on approvals and the operation key. A replacement approval can name the same operation.
+const published = `from public.approvals a join public.operations o
+ on o.project_id=a.project_id and o.operation_key=a.scope->'steps'->0->>'operationKey'
+ where a.item_id=$1 and a.run_id is null and o.proposal->'scope'->>'itemId'=$1
+ and o.state='complete' and o.proposal->>'effectClass'='open_pr'`;
+
+export const publications = declare<[string], { openedAt: number; body: unknown }>(
+  "callback",
+  `select o.body, max(a.opened_at) as opened_at ${published}
+   group by o.project_id,o.operation_id order by opened_at desc,o.operation_id`,
+  ({ opened_at, body }) => ({ openedAt: counter(opened_at), body }),
+);
+export const hasPublication = declare<[string], boolean>("callback", `select true ${published} limit 1`, () => true);
+
 export const lockSteps = declare<[string], void>(
   "callback",
   "select step_id from public.steps where operation_id=$1 order by step_id for update",

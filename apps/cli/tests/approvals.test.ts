@@ -62,6 +62,28 @@ test("reject sends only the reviewed decision and note", async (t) => {
   assert.doesNotMatch(JSON.stringify(writes), /challenge|proof/);
 });
 
+test("sending back a merge leaves the published pull request open", async (t) => {
+  const { run } = await setup(t, "merge-only");
+  const { status, stdout, stderr } = await run("send-back", "appr-1", "Keep the old name");
+  assert.equal(status, 0, stderr);
+  assert.match(stdout, /The pull request stays open and is not merged\./);
+  assert.doesNotMatch(stdout, /nothing of the change is pushed/);
+});
+
+test("approving publication leaves the merge for later and rejecting a merge leaves the push in place", async (t) => {
+  const publish = await setup(t, "publication");
+  const shown = await publish.run("approve", "appr-1");
+  const digest = /Digest: (sha256:[a-f0-9]{64})/.exec(shown.stderr)?.[1];
+  assert.ok(digest, shown.stderr);
+  const approved = await publish.run("approve", "appr-1", "--yes", digest);
+  assert.equal(approved.status, 0, approved.stderr);
+  assert.match(approved.stdout, /merge needs a separate approval/);
+  const merge = await setup(t, "merge-only");
+  const denied = await merge.run("reject", "appr-1", "Stop");
+  assert.equal(denied.status, 0, denied.stderr);
+  assert.match(denied.stdout, /pull request stays open/);
+});
+
 // Why: a command in a message is copied into a terminal. It must run from the repository's folder and name the project.
 test("reject says what happens now, and its command works as printed", async (t) => {
   const { run, baseUrl, stateDir } = await setup(t);

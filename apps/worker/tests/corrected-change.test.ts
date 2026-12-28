@@ -8,10 +8,13 @@ import { test } from "node:test";
 /** The worker's resolver over the records of one item. The checks and the runs of the item are stood in for. */
 const ITEM = `
   import assert from "node:assert/strict";
+  import { execFileSync } from "node:child_process";
   import { cpSync } from "node:fs";
   import { join } from "node:path";
   import { digest } from "@acharapakha/factory-contracts/digest";
   import { repositoryPath } from "@acharapakha/factory-features/projects/api";
+  import { planPublication, planMerge } from "@acharapakha/factory-features/ship/activities";
+  import { readPublication } from "@acharapakha/factory-features/broker/activities";
   import { shipping } from "./src/bindings/shipping.ts";
   const { root, source, began, mains, works } = JSON.parse(process.env.GIVEN);
   const ids = { projectId: "project", itemId: "item", assignmentId: "writer" };
@@ -30,8 +33,12 @@ const ITEM = `
   });
   for (const work of works) cpSync(source, join(root, ids.projectId, "host", "of-" + work + ".git"), { recursive: true });
   cpSync(source, repositoryPath(root, ids.projectId, "repo"), { recursive: true });
-  const [joins, history, summaries] = [[], [], new Map(works.map((id) => [id, { baseRevision: began, headRevision: id, labels }]))];
+  const [joins, history, summaries] = [[], [], new Map(works.map((id) => [id, { baseRevision: began, headRevision: id, diffDigest: digest(id), labels }]))];
+  const publications = [];
+  let clock = 0;
   const read = {
+    publications: async () => publications,
+    approval: async id => history.find(({ approvalId }) => approvalId === id),
     item: async () => ({ status: "running", workType: "work", route: [{ stageId: "work", traversalId: "w" }, { stageId: "ship", traversalId: pass }] }),
     intake: async () => ({
       repository: "repo", baseRevision: began, record: { sourceObject: { sourceObjectId: "id" } },
@@ -50,6 +57,50 @@ const ITEM = `
   };
   const scope = () => ({ ...ids, traversalId: pass });
   const resolves = () => resolver.resolve({ scope: scope() }, read);
+`;
+
+const PUBLICATION = `
+  // The actual broker reader checks both steps, including the binding, dispatch and matching probes.
+  async function publish(input, overrides = {}) {
+    const source = { ...input, ...overrides };
+    const { branch, repo, baseBranch, headRevision } = source;
+    const { proposal } = planPublication({ ...scope(), requestId: pass }, await resolver.source(scope(), read));
+    const { operationKey } = proposal;
+    const operationId = digest([ids.projectId, operationKey]);
+    const approvalId = "publish";
+    const { prNumber, representationDigest } = proofOf(input);
+    const steps = proposal.steps.map(({ stepId, destination }) => ({
+      action: destination.effectClass, destination,
+      facts: { stepId, operationKey, action: destination.effectClass, audience: digest("public"),
+        targetRef: { system: "host", object: stepId }, artifactRevision: headRevision,
+        conditions: [], observedAt: destination.checkedAt, finalRepresentationDigest: representationDigest },
+      ...(stepId === "pr" && { rendered: { digest: representationDigest } }),
+    }));
+    const body = {
+      operationId, proposal, approvalId, source, steps, verifiedPrNumber: prNumber,
+      bindingDigest: digest([source, steps.map(({ action, destination, facts }) => [
+        action, destination.reach, facts.targetRef, facts.audience, representationDigest, null, null,
+      ])]),
+      plan: { ...proposal, tag: "complete", steps: proposal.steps.map(({ stepId: stepKey, dependsOn }) =>
+        ({ stepKey, dependsOn, receipt: { stepKey, tag: "verified", how: "probe" } })) },
+      attempts: proposal.steps.map(({ stepId, destination }) => ({
+        authorization: { tag: "consumed" },
+        request: { operationId, operationKey, stepId, scope: proposal.scope, dispatchAttemptId: stepId,
+          approval: { approvalId, stepScopeDigest: digest(stepId) } },
+        check: { approvalId, operationId, operationKey, stepId, evidenceRef: stepId, result: "allowed",
+          destination, policyRevision: "one", generationValid: true, targetPreconditionsMatch: true,
+          digestMatches: true, audienceMatches: true, conditionsSatisfied: true, revocationClear: true, approvalValid: true },
+      })),
+      observations: proposal.steps.map(({ stepId, probeContract: probe, targetRef }) => ({
+        stepId, ref: stepId, result: { variant: "present_matching", targetRef, evidenceRef: stepId },
+        observation: { variant: "present_matching",
+          targetId: stepId === "push" ? "refs/heads/" + branch : repo.owner + "/" + repo.name + "#" + prNumber,
+          evidence: { probe, branch, headSha: headRevision, baseRef: baseBranch, prNumber, representationDigest } },
+      })),
+    };
+    assert.ok(readPublication(body));
+    publications.unshift({ body, openedAt: ++clock });
+  }
 `;
 
 /** Joins, returns and corrects the change as the workflow asks for it. */
@@ -77,7 +128,7 @@ const STEPS = `
     const facts = await resolver.facts({ scope: scope() }, input, read);
     assert.equal(facts.mayReturn, true);
     const recordId = "red-" + history.length;
-    const entry = { kind: "automatic_return", number: history.length + 1, approvalId: recordId, recordId };
+    const entry = { kind: "automatic_return", number: history.length + 1, openedAt: ++clock, approvalId: recordId, recordId };
     const { baseRevision } = input;
     history.push({ ...entry, body: { ...ids, ...entry, ...proofOf(input), baseRevision, repo, branch: "factory/item", baseBranch: "main" } });
   }
@@ -96,6 +147,14 @@ const STEPS = `
     assert.equal(input.title, "First");
     assert.doesNotMatch(input.body, /Join the updated/);
   };
+  /** The join stands on what the host has, and the unsent commit is gone. */
+  const check = (input, parent, omitted) => {
+    const git = (...args) => execFileSync("git", args, { cwd: input.mirror.path, encoding: "utf8" }).trim();
+    assert.equal(git("show", "-s", "--format=%P", input.headRevision), parent.headRevision + " " + main);
+    assert.equal(git("diff", "--name-only", main, input.headRevision), "ours");
+    assert.equal(git("show", input.headRevision + ":ours"), "1");
+    assert.ok(!input.published.commits.some(c => c.id === omitted.headRevision));
+  };
 `;
 
 // Why: main moves several times an hour, so most changes are joined before they are pushed. Each correction has to go on
@@ -106,7 +165,6 @@ for (const [name, script] of [
   [
     "a change joined twice after its push",
     `
-  import { execFileSync } from "node:child_process";
   [main, head, pass] = [mains[0], works[0], "first"];
   const writer = { headRevision: head, baseRevision: began };
   const proof = { ...proofOf(writer), baseSha: began };
@@ -114,16 +172,12 @@ for (const [name, script] of [
   main = mains[1];
   const pushed = await joined(proof, true);
   updates(pushed, writer);
-  const check = (input, parent, omitted) => {
-    const git = (...args) => execFileSync("git", args, { cwd: input.mirror.path, encoding: "utf8" }).trim();
-    assert.equal(git("show", "-s", "--format=%P", input.headRevision), parent.headRevision + " " + main);
-    assert.equal(git("diff", "--name-only", main, input.headRevision), "ours");
-    assert.equal(git("show", input.headRevision + ":ours"), "1");
-    assert.ok(!input.published.commits.some(c => c.id === omitted.headRevision));
-  };
   check(pushed, writer, skipped);
   // A second verified push advances the lease. A further move before sending keeps it there.
   const next = { ...proofOf(pushed), baseSha: pushed.baseRevision };
+  // An earlier pass can have made the very same commit from another one of the writer's.
+  const same = joins.at(-1);
+  joins.unshift({ ...same, request: { ...same.request, traversalId: "earlier", number: 0 }, joined: { ...same.joined, from: works[2] } });
   main = mains[2];
   const unsent = await joined(next);
   main = mains[3];
@@ -136,6 +190,101 @@ for (const [name, script] of [
   updates(await joined(), pushed);
   // The target didn't move since. Another join would make the same change anew each time somebody asks.
   assert.deepEqual(await joined(), { variant: "unmoved" });
+`,
+  ],
+  [
+    "a publication followed by an owner return",
+    `
+  [main, head, pass] = [began, works[1], "first"];
+  const intake = await read.intake();
+  intake.record.sourceObject.sourceObjectId = "First";
+  read.intake = async () => intake;
+  const first = await resolves();
+  await publish(first);
+  const planned = await resolver.source(scope(), read);
+  assert.deepEqual(planMerge({ ...scope(), requestId: pass }, planned).proposal.steps.map(s => s.stepId), ["merge"]);
+  const merge = await resolves();
+  updates(merge, first);
+  assert.equal(planned.prDigest, digest(head));
+  assert.deepEqual(merge.published, first.published);
+  assert.ok(merge.published.ticketNamed.some(({ place, name }) => place === "commit message" && name === works[0]));
+  assert.deepEqual(await resolver.resolve({ scope: scope() }, read, merge), merge);
+  assert.deepEqual(merge.published.commits.map(c => c.message), ["First", "Second"]);
+  history.push({ kind: "sent_back", number: 1 });
+  await corrects(works[0]);
+  await assert.rejects(resolver.source(scope(), read), /non_fast_forward/);
+  await assert.rejects(resolves(), /non_fast_forward/);
+  head = works[2];
+  const correction = await resolves();
+  updates(correction, first);
+  await publish(correction);
+  updates(await resolves(), correction);
+  await returned(correction);
+  assert.equal(await resolver.source(scope(), read), null);
+  await assert.rejects(resolves(), /non_fast_forward/);
+`,
+  ],
+  [
+    "a published join when the target moves again",
+    `
+  [main, head, pass] = [mains[0], works[0], "first"];
+  const first = await joined();
+  await publish(first);
+  main = mains[1];
+  const second = await joined();
+  updates(second, first);
+  assert.deepEqual(second.published.commits.map(c => c.message), ["First", "Join the updated target branch"]);
+  await publish(second);
+  updates(await resolves(), second);
+  history.push({ kind: "sent_back", number: 1 });
+  await corrects(works[1]);
+  updates(await joined(), second);
+`,
+  ],
+  [
+    "a published change joined twice before the next push",
+    `
+  [main, head, pass] = [began, works[0], "first"];
+  let sent = await resolves();
+  for (const at of [0, 2]) {
+    await publish(sent);
+    main = mains[at];
+    const unsent = await joined();
+    main = mains[at + 1];
+    const last = await joined();
+    check(last, sent, unsent);
+    updates(last, sent);
+    assert.deepEqual(await joined(), { variant: "unmoved" });
+    sent = last;
+    // An earlier pass can have made the very same commit from another one of the writer's.
+    const same = joins.at(-1);
+    joins.unshift({ ...same, request: { ...same.request, traversalId: "earlier", number: 0 }, joined: { ...same.joined, from: works[2] } });
+  }
+`,
+  ],
+  [
+    "a publication newer than a failed check",
+    `
+  [main, head, pass] = [began, works[0], "first"];
+  await returned(await resolves());
+  await corrects(works[1]);
+  const next = await resolves();
+  await publish(next);
+  updates(await resolves(), next);
+  main = mains[0];
+  updates(await joined(), next);
+`,
+  ],
+  [
+    "a publication with other coordinates",
+    `
+  [main, head, pass] = [began, works[0], "first"];
+  const first = await resolves();
+  for (const change of [{ repo: { ...repo, owner: "other" } }, { branch: "other" }, { baseBranch: "other" }]) {
+    await publish(first, change);
+    await assert.rejects(resolver.source(scope(), read), /publication/);
+    publications.length = 0;
+  }
 `,
   ],
   [
@@ -194,6 +343,15 @@ for (const [name, script] of [
   await returned(third);
   await corrects(works[2]);
   updates(await joined(), third);
+`,
+  ],
+  [
+    "a pushed change joined after the host refreshed the pull request base",
+    `
+  [main, head, pass] = [mains[0], works[0], "first"];
+  const input = await joined({ ...proofOf({ headRevision: head }), baseSha: main });
+  assert.equal(input.previousBaseSha, main);
+  assert.deepEqual(await resolver.resolve({ scope: scope() }, read, input), input);
 `,
   ],
   [
@@ -267,7 +425,7 @@ for (const [name, script] of [
     execFileSync(process.execPath, ["--input-type=module", "-"], {
       cwd: new URL("../", import.meta.url),
       env: { ...process.env, GIVEN: JSON.stringify({ root, source, began, mains, works }) },
-      input: [ITEM, STEPS, script].join("\n"),
+      input: [ITEM, STEPS, PUBLICATION, script].join("\n"),
     });
   });
 

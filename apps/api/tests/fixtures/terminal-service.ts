@@ -77,6 +77,16 @@ export function terminalFixture(scenario: string) {
     Object.assign(scope, { kind: "action", actionKind: "ordinary", expiresAt: "2099-01-01T00:00:00.000Z" });
     scope.steps = scope.steps.slice(0, 1);
   }
+  if (scenario === "merge-only") scope.steps = scope.steps.slice(1);
+  if (scenario === "publication") {
+    const [push, pr] = scope.steps;
+    if (push && pr) {
+      push.action = "git_push";
+      pr.stepId = "pr";
+      pr.action = "open_pr";
+      pr.conditions = [];
+    }
+  }
   const change = CHANGES[scenario];
   if (change) nameChange(approval, change);
   scope.steps = scope.steps.map(({ stepScopeDigest: _, ...step }) => {
@@ -130,7 +140,7 @@ export function terminalFixture(scenario: string) {
   const withoutCode =
     scenario.startsWith("mark-") ||
     scenario.startsWith("program") ||
-    ["no-code", "no-code-refused", "critical", "no-mark", "other-mark"].includes(scenario);
+    ["publication", "merge-only", "no-code", "no-code-refused", "critical", "no-mark", "other-mark"].includes(scenario);
   const [diff] = pending.bundle.items;
   if (diff && withoutCode && scenario !== "mark-not-named")
     pending.bundle.items.push({
@@ -759,7 +769,7 @@ export function terminalFixture(scenario: string) {
     ...(scenario === "before-preview" ? ["GetTicket"] : []),
     ...(scenario.endsWith("before-progress") ? ["GetWorkProgress"] : []),
     // The other scenarios stand for a server from before a change could go back.
-    ...(scenario.startsWith("returns:") ? [] : ["GetApprovalReturns", "SendBackApproval"]),
+    ...(scenario.startsWith("returns:") || scenario === "merge-only" ? [] : ["GetApprovalReturns", "SendBackApproval"]),
   ]);
   const served = bindings.filter(([name]) => !missing.has(name));
   return { options, bindings: scenario === "unbound" ? [] : served, observed: () => ({ writes, applied }) };

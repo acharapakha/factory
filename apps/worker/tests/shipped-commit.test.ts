@@ -29,6 +29,7 @@ const SETUP = `
     traversalRuns: async (_item, id) => stages[Number(id.slice(1))].runs.map((run, i) => ({ runId: id + "-" + i, ...run })),
     changeSummary: async (_item, head) => ({ baseRevision: head === joined?.headRevision ? joined.baseRevision : base }),
     earlierLabels: async () => [],
+    publications: async () => [],
     returns: async () => [],
     // The last pass is the one that ships.
     shipRecords: async () =>
@@ -319,6 +320,7 @@ const RETURNED_WRITER = `
     changeSummary: async (_, headRevision) => ({ repository: "repo", baseRevision: base, headRevision }),
     earlierLabels: async () => [],
     runResult: async id => id === "previous" ? "journal-" + "2".repeat(64) : journal,
+    publications: async () => [],
     returns: async () => history,
     shipRecord: async (kind, id) => kind === "automatic_return" ? { body: records.get(id) } : null,
     shipRecords: async () => [],
