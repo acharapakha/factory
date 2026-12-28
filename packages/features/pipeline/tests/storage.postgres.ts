@@ -20,8 +20,10 @@ import {
   readWork,
   recordAdmission,
   recordDelegationDecision,
+  recordIndexedDelegation,
   recordReproduction,
   recordRunTransition,
+  recordStageFinal,
   recordWorkInterval,
   relayOnce,
   stageDelegation,
@@ -30,7 +32,13 @@ import {
 } from "@acharapakha/factory-platform-db";
 import { clean, openOwner, openProject, sealResearch, startRun } from "@acharapakha/factory-platform-db/live-run";
 import { aFence, aTurnCommit, testChannelRules, testRunRules } from "@acharapakha/factory-testkit";
-import { type PipelineOptions, pipelineActivities, readInterruption, workflowTiming } from "../src/activities/index.ts";
+import {
+  type PipelineOptions,
+  pipelineActivities,
+  readInterruption,
+  recoverIndexedDelegation,
+  workflowTiming,
+} from "../src/activities/index.ts";
 import { Lab, shippedType, stage, task } from "./harness.ts";
 
 async function setup(t: TestContext, options: Partial<PipelineOptions> = {}) {
@@ -512,6 +520,7 @@ async function split(t: TestContext) {
     { logicalTurn, fence, runId, content }: typeof planner,
     headRevision?: string,
     delegate = false,
+    chain = false,
   ) => {
     const input = { logicalTurn, fence };
     const batchId = `batch-${runId}`;
@@ -534,9 +543,9 @@ async function split(t: TestContext) {
       requestHandle: "split",
       parts: [
         { objective: "Write a parser", paths: ["parser"] },
-        { objective: "Use the parser", paths: ["cli"], dependsOn: [0] },
-        { objective: "Write tests", paths: ["tests"] },
-        { objective: "Read the docs", paths: ["docs"] },
+        { objective: "Use the parser", paths: ["cli"], ...(chain ? {} : { dependsOn: [0] }) },
+        { objective: "Write tests", paths: ["tests"], ...(chain && { dependsOn: [1] }) },
+        { objective: "Read the docs", paths: ["docs"], ...(chain && { dependsOn: [2] }) },
       ],
     };
     const stagedRequests = delegate
@@ -644,6 +653,79 @@ for (const delegates of [false, true])
     }
     assert.equal((await ask("replacement")).variant, "passed");
   });
+
+// A worker can die after the failure commits but before any dependent skips do.
+test("indexed delegation recovers siblings and skips, and cannot close over a hole", async (t) => {
+  const { project, planner, itemId, stage, scope, complete, visit, entry } = await split(t);
+  const { context } = project;
+  await complete(planner, "b".repeat(40), true, true);
+  await visit(entry.definition.typeId);
+  const read = async () => {
+    const saved = await readTogether(context, (r) => r.delegation(planner.runId));
+    assert.ok(saved);
+    return saved;
+  };
+  const request = await read();
+  const write = (value: Parameters<typeof recordIndexedDelegation>[2]) =>
+    recordIndexedDelegation(context, request, value);
+  const decision = { reason: "accepted", provider: "local", reviewer: null, timeLimitMs: 1200 } as const;
+  const admission = { mode: "indexed", width: 2, decision } as const;
+  await Promise.all([write(admission), write(admission)]);
+  await assert.rejects(write({ ...admission, width: 1 }), /IDEMPOTENCY_CONFLICT/);
+  const parser = aFence({ runId: "run-parser" }).runId;
+  const cli = aFence({ runId: "run-cli" }).runId;
+  const first = { index: 0, runId: parser, head: request.head };
+  await Promise.all([write(first), write({ index: 1, runId: cli, head: request.head })]);
+  await assert.rejects(write({ ...first, head: { headRevision: "other" } }), /IDEMPOTENCY_CONFLICT/);
+  const failure = { index: 1, runId: cli, end: { outcome: "failed" } } as const;
+  await Promise.all([write(failure), write(failure)]);
+  await assert.rejects(write({ ...failure, end: { outcome: "cancelled" } }), /IDEMPOTENCY_CONFLICT/);
+  const interrupted = await read();
+  assert.deepEqual(interrupted.indexed?.ends, [null, failure.end, null, null]);
+  assert.deepEqual(interrupted.ends, []);
+  const counts = { round: 1, helpers: 4 };
+  const recover = async () =>
+    recoverIndexedDelegation(await read(), counts, (index) => write({ index, end: { outcome: "skipped" } }));
+  const skipped = { outcome: "skipped" };
+  assert.deepEqual((await recover()).parts, ["running", failure.end, skipped, skipped]);
+  await write(failure);
+  await recover();
+  assert.deepEqual((await read()).indexed?.ends, [null, failure.end, skipped, skipped]);
+  const closing = await startRun(project, "closing", { ...scope, assignment: "planner" });
+  const headRevision = "c".repeat(40);
+  const journalId = await complete(closing, headRevision);
+  const close = () =>
+    recordStageFinal(
+      context,
+      {
+        itemId,
+        traversalId: stage.traversalId,
+        runId: closing.runId,
+        headRevision,
+        journalId,
+      },
+      testChannelRules,
+    );
+  await assert.rejects(close(), /invalid_request/);
+  const helper = await startRun(project, "parser", {
+    ...scope,
+    assignment: `helper-${planner.runId}-0`,
+    helper: { variant: "helper", parentRunId: planner.runId, partIndex: 0, allowedPaths: ["parser"] },
+  });
+  const head = { headRevision: "d".repeat(40), journalId: await complete(helper, "d".repeat(40)) };
+  const end = { outcome: "done", reportRef: digestBytes(Buffer.from(parser)), head } as const;
+  const finish = { index: 0, runId: parser, end };
+  await assert.rejects(write({ ...finish, end: { ...end, reportRef: digest("other") } }), /invalid_request/);
+  await assert.rejects(write({ ...finish, end: { ...end, head: { ...head, journalId: "wrong" } } }), /invalid_request/);
+  await write(finish);
+  assert.deepEqual((await recover()).parts, [end, failure.end, skipped, skipped]);
+  const saved = await read();
+  assert.equal(saved.indexed?.complete, true);
+  assert.deepEqual(saved.indexed?.order, [1, 0]);
+  assert.deepEqual(saved.head, request.head);
+  await close();
+  await write(finish);
+});
 
 // A planner's single commit could pass by itself. After a report-only helper, the old rule rejected the whole pass.
 test("only the chosen result passes a split implementation and only with a review stage", async (t) => {

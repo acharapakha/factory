@@ -58,6 +58,38 @@ export async function readHelperResult(
   return { outcome: "done", reportRef, head: { headRevision, journalId } };
 }
 
+/** Rebuild this round from durable events only. Counts already include admission.
+ * Repair skips beyond the ordered prefix. Return all selected indices still needing pins. */
+export async function recoverIndexedDelegation(
+  request: Pick<Published, "identity" | "plan" | "head" | "decision"> & {
+    indexed?: Pick<NonNullable<Published["indexed"]>, "width" | "order" | "ends" | "pins">;
+  },
+  { helpers, round }: Pick<DelegationProgress, "helpers" | "round">,
+  skip: (index: number) => Promise<void>,
+) {
+  const { identity, plan, head, decision, indexed } = request;
+  if (!indexed || decision?.reason !== "accepted" || helpers < plan.parts.length || round < 1) return invalid();
+  let state = move(
+    { tag: "admitting", identity, plan, head, decision, helpers: helpers - plan.parts.length, round: round - 1 },
+    { type: "decide", width: indexed.width },
+  );
+  for (const index of indexed.order) {
+    const end = indexed.ends[index];
+    if (!end || end.outcome === "skipped") return invalid();
+    state = move(state, { type: "part_ended", index, end, round });
+  }
+  if ((state.tag !== "helping" && state.tag !== "closing") || !state.schedule) return invalid();
+  const starts: number[] = [];
+  for (const [index, part] of state.schedule.parts.entries()) {
+    if (part === "running" && !indexed.pins[index]) starts.push(index);
+    if (indexed.pins[index] && (part === "blocked" || part === "ready")) return invalid();
+    const saved = indexed.ends[index];
+    if (typeof part === "object" && part.outcome === "skipped" && saved === null) await skip(index);
+    else if (saved && (typeof part === "string" || saved.outcome !== part.outcome)) return invalid();
+  }
+  return { ...state.schedule, starts };
+}
+
 /** A retry after storing the end but before storing all its skips repeats exactly that suffix. */
 async function finishPart(context: ProjectContext, request: Published, progress: DelegationProgress, part: Part) {
   const { identity, plan, head, ends, decision } = request;

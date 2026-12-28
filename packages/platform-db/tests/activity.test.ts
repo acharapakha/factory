@@ -17,9 +17,13 @@ import {
   type RelayTargets,
   readItem,
   readStageOutputs,
+  readTogether,
   reconcileTrackerUpdates,
   recordActivity,
   recordCitation,
+  recordDelegationDecision,
+  recordDelegationEnd,
+  recordIndexedDelegation,
   recordItemTransition,
   recordSettingsLayer,
   recordSnapshot,
@@ -1401,4 +1405,167 @@ test("another refusal or another command ends no item", async (t) => {
   ended.state.status = "failed";
   await ended.relay(gone, "target_not_found");
   assert.deepEqual([ended.saved.item, ended.saved.receipt], [undefined, "declined"]);
+});
+
+const indexed = {
+  mode: "indexed",
+  width: 2,
+  decision: { reason: "accepted", provider: "local", reviewer: null, timeLimitMs: 1200 },
+} as const;
+
+async function delegationRows(t: TestContext) {
+  const identity = { logicalTurn: aLogicalTurn({ projectId }), publicationSlot: 1 };
+  const writer = aFence();
+  const head = { headRevision: "base" };
+  const plan = {
+    parts: [
+      { objective: "First", paths: ["one"] },
+      { objective: "Second", paths: ["two"] },
+      { objective: "Third", paths: ["three"], dependsOn: [1] },
+      { objective: "Fourth", paths: ["four"], dependsOn: [2] },
+    ],
+  };
+  const origin = { identity, runId: writer.runId, inputDigest: digest(plan) };
+  const rows = new Map<number, unknown>();
+  const published = {
+    request: {
+      requestIdentity: identity,
+      inputDigest: origin.inputDigest,
+      proposalRef: "proposal",
+      originatingFence: writer,
+      adoptedFences: [],
+      state: "posted",
+      dispositionRef: "checkpoint",
+    },
+    plan,
+    head,
+    labels: placement.labels,
+    phase: "completed",
+    replaced: false,
+    run_id: writer.runId,
+    item_id: "item-1",
+    traversal_id: "visit",
+  };
+  const helper = {
+    item_id: published.item_id,
+    run_id: "helper-0",
+    assignment_id: `helper-${writer.runId}-0`,
+    head_revision: "change",
+    phase: "completed",
+    provider: "local",
+  };
+  const ctx = await session(t, (sql, params) => {
+    if (sql.includes("published_delegation")) return params[0] === writer.runId ? [published] : [];
+    if (sql.includes("public.run_began_at")) return [helper];
+    if (sql.includes("as report from public.turns")) return [{ report: digest("report") }];
+    if (sql.includes("as result from public.turns")) return [{ result: "journal" }];
+    if (sql.includes("lock_labels")) return [{ cursor_id: "0" }];
+    if (sql.includes("from public.items_projection")) return [{}];
+    if (sql.includes("from public.delegation_steps"))
+      return [...rows].sort(([a], [b]) => a - b).map(([position, body]) => ({ position, body }));
+    if (sql.includes("insert into public.delegation_steps")) {
+      const position = Number(params[4]);
+      assert.ok(!rows.has(position));
+      rows.set(position, JSON.parse(String(params[5])));
+      return [{}];
+    }
+    return [];
+  });
+  const read = () => readTogether(ctx, (r) => r.delegation(origin.runId));
+  const write = (event: Parameters<typeof recordIndexedDelegation>[2]) => recordIndexedDelegation(ctx, origin, event);
+  const pin = (index: number) => ({ index, runId: aFence({ runId: `helper-${index}` }).runId, head });
+  return { ctx, origin, published, helper, rows, read, write, pin };
+}
+
+// Losing the reply after a high index failed must leave earlier work pinned and the skip chain repairable.
+test("indexed delegation keeps gaps, pins, and the order of real ends across retries", async (t) => {
+  const { read, write, pin } = await delegationRows(t);
+  await write(indexed);
+  await write(pin(0));
+  await write(pin(1));
+  const failed = { outcome: "failed" } as const;
+  const finish = { index: 1, runId: pin(1).runId, end: failed };
+  await write(finish);
+  const saved = await read();
+  assert.deepEqual(saved?.ends, []);
+  assert.deepEqual(saved?.indexed?.ends, [null, failed, null, null]);
+  assert.deepEqual(saved?.indexed?.pins[0], { runId: pin(0).runId, head: pin(0).head });
+  assert.equal(saved?.indexed?.complete, false);
+  await write(finish);
+  const skipped = { outcome: "skipped" } as const;
+  await write({ index: 2, end: skipped });
+  await write(finish);
+  await write({ index: 2, end: skipped });
+  await write({ index: 3, end: skipped });
+  assert.equal((await read())?.indexed?.complete, false);
+  await write({ index: 0, runId: pin(0).runId, end: failed });
+  const full = await read();
+  assert.deepEqual(full?.indexed?.order, [1, 0]);
+  assert.deepEqual(full?.ends, [failed, failed, skipped, skipped]);
+  assert.equal(full?.indexed?.complete, true);
+});
+
+// Concurrent starts must not spend the same place or replace a run or its checkout.
+test("indexed delegation fences stale writes, wrong runs, decisions and starts", async (t) => {
+  const { ctx, origin, published, write, pin } = await delegationRows(t);
+  const failed = { outcome: "failed" } as const;
+  await assert.rejects(write({ ...indexed, width: 0 }), /invalid_request/);
+  const one = { ...indexed, width: 1 };
+  await write(one);
+  await write(one);
+  await assert.rejects(write(indexed), /IDEMPOTENCY_CONFLICT/);
+  await assert.rejects(recordDelegationDecision(ctx, origin, one.decision), /IDEMPOTENCY_CONFLICT/);
+  await assert.rejects(recordDelegationEnd(ctx, origin, 0, failed), /IDEMPOTENCY_CONFLICT/);
+  await assert.rejects(write(pin(2)), /invalid_request/);
+  await assert.rejects(write(pin(4)), /invalid_request/);
+  await assert.rejects(write({ index: 2, end: { outcome: "skipped" } }), /invalid_request/);
+  await write(pin(0));
+  await write(pin(0));
+  await assert.rejects(write({ ...pin(0), head: { headRevision: "other" } }), /IDEMPOTENCY_CONFLICT/);
+  await assert.rejects(write(pin(1)), /invalid_request/);
+  await assert.rejects(write({ index: 0, runId: pin(1).runId, end: failed }), /IDEMPOTENCY_CONFLICT/);
+  const finish = { index: 0, runId: pin(0).runId, end: failed };
+  await write(finish);
+  await assert.rejects(write({ ...finish, end: { outcome: "time_up" } }), /IDEMPOTENCY_CONFLICT/);
+  published.replaced = true;
+  await write(finish);
+  await assert.rejects(write(pin(1)), /stale_revision/);
+});
+
+// Older histories address ends by prefix. A corrupt gap cannot silently renumber a helper.
+test("ordered delegation preserves its shape and rejects misplaced end rows", async (t) => {
+  const { rows, read, write } = await delegationRows(t);
+  rows.set(0, indexed.decision);
+  rows.set(1, { outcome: "failed" });
+  const saved = await read();
+  assert.ok(saved && !("indexed" in saved));
+  assert.deepEqual(saved.ends, [{ outcome: "failed" }]);
+  rows.set(3, { outcome: "skipped" });
+  await assert.rejects(read(), /Invalid delegation progress/);
+  rows.delete(3);
+  await assert.rejects(write(indexed), /IDEMPOTENCY_CONFLICT/);
+});
+
+// Sealing a contribution must never move the original base for an unrelated part.
+test("indexed delegation checks sealed evidence and keeps independent starts on the writer", async (t) => {
+  const { write, pin, helper, read } = await delegationRows(t);
+  await write(indexed);
+  await write(pin(0));
+  const head = { headRevision: "change", journalId: "journal" };
+  const end = { outcome: "done", reportRef: digest("report"), head } as const;
+  const finish = { index: 0, runId: pin(0).runId, end };
+  helper.provider = "other";
+  await assert.rejects(write(finish), /invalid_request/);
+  helper.provider = "local";
+  const assignment = helper.assignment_id;
+  helper.assignment_id = "other";
+  await assert.rejects(write(finish), /invalid_request/);
+  helper.assignment_id = assignment;
+  await assert.rejects(write({ ...finish, end: { ...end, reportRef: digest("other") } }), /invalid_request/);
+  await assert.rejects(write({ ...finish, end: { ...end, head: { ...head, journalId: "other" } } }), /invalid_request/);
+  await write(finish);
+  assert.deepEqual((await read())?.indexed?.ends[0], end);
+  await assert.rejects(write({ ...pin(1), head }), /invalid_request/);
+  await write(pin(1));
+  assert.deepEqual((await read())?.indexed?.pins[1]?.head, pin(0).head);
 });

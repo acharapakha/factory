@@ -155,11 +155,60 @@ export function validEnd(value: unknown): value is End {
     (!("reportRef" in value) || C.validateId(value.reportRef))
   );
 }
-export const steps = declare<Slot, unknown>(
+export interface IndexedDecision {
+  mode: "indexed";
+  width: number;
+  decision: Decision;
+}
+export interface Pin {
+  runId: C.RunId;
+  head: Head;
+}
+export function validIndexed(value: unknown): value is IndexedDecision {
+  return (
+    !!value &&
+    typeof value === "object" &&
+    Object.keys(value).length === 3 &&
+    "mode" in value &&
+    value.mode === "indexed" &&
+    "width" in value &&
+    typeof value.width === "number" &&
+    Number.isSafeInteger(value.width) &&
+    value.width > 0 &&
+    "decision" in value &&
+    validDecision(value.decision)
+  );
+}
+export function validPin(value: unknown): value is Pin {
+  return (
+    !!value &&
+    typeof value === "object" &&
+    Object.keys(value).length === 2 &&
+    "runId" in value &&
+    C.validateRunId(value.runId) &&
+    "head" in value &&
+    validHead(value.head)
+  );
+}
+
+export const steps = declare<Slot, { position: number; body: unknown }>(
   "callback",
-  `select body from public.delegation_steps where project_id=$1 and assignment_id=$2 and logical_turn_seq=$3
+  `select position,body from public.delegation_steps where project_id=$1 and assignment_id=$2 and logical_turn_seq=$3
    and publication_slot=$4 order by position`,
-  ({ body }) => body,
+  ({ position, body }) => {
+    if (typeof position !== "number" || !Number.isSafeInteger(position)) throw new Error("Invalid delegation position");
+    return { position, body };
+  },
+);
+export const indexedWriters = declare<[string, string], C.RunId>(
+  "callback",
+  `select r.run_id from public.runs r join public.turns t using(project_id,run_id,assignment_id)
+   join public.delegation_steps d using(project_id,assignment_id,logical_turn_seq)
+   where r.item_id=$1 and r.traversal_id=$2 and d.position=0 and d.body->>'mode'='indexed'`,
+  ({ run_id }) => {
+    if (!C.validateRunId(run_id)) throw new Error("Invalid delegation writer");
+    return run_id;
+  },
 );
 export const append = declare<[...Slot, number, string], boolean>(
   "callback",
