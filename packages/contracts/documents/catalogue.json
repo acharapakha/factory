@@ -1175,7 +1175,7 @@
       "family": "messaging",
       "name": "ResolveWaitRequest",
       "major": 1,
-      "digest": "sha256:b61fa922b6ca49fc69a43bcf129371a62f26efe381836a1f793a211e96c3c68d"
+      "digest": "sha256:a371fc656fcb37a4c862e76a8c7708c0e7c7199e2a5592cef781e8f2788676ea"
     },
     "urn:factory:messaging:StagedRequest:1": {
       "family": "messaging",
@@ -1481,7 +1481,7 @@
       "family": "projects",
       "name": "ProjectOperationId",
       "major": 1,
-      "digest": "sha256:f451b7619e1b1e77021918dba35504992adc180da4efaae9b0e8302e7e0a803c"
+      "digest": "sha256:5ebd66b0627c5e2da09561c40c6a630c79b17c90efd48b3f1f2469fc49a19d3b"
     },
     "urn:factory:projects:ProjectRepository:1": {
       "family": "projects",
@@ -2351,7 +2351,7 @@
       "family": "session",
       "name": "RunStart",
       "major": 1,
-      "digest": "sha256:c33ea0ff5117b31bc23ab710e5980d9f70cc6b273033772f2652242d2b9150e0"
+      "digest": "sha256:34337174a757d199b0f47220d03e6a3d248fc43d56dd9a0eb2a185130d5c3e10"
     },
     "urn:factory:session:RunTransitionReceipt:1": {
       "family": "session",
@@ -2803,6 +2803,18 @@
       "major": 1,
       "digest": "sha256:1063589efb4575bd410ffc788e536ce878169698a049fa87ec061f1a735b78ae"
     },
+    "urn:factory:ship:ReviewReturn:1": {
+      "family": "ship",
+      "name": "ReviewReturn",
+      "major": 1,
+      "digest": "sha256:b2b10308aa9b806440743d2a9c781c8ec3ff6227f79d7ea6e8611b34d4bddb11"
+    },
+    "urn:factory:ship:ReviewReturnRequest:1": {
+      "family": "ship",
+      "name": "ReviewReturnRequest",
+      "major": 1,
+      "digest": "sha256:77cf9ca63a9a3945ceec47795f9ac071425d735c3849c9ac8e509d722fe339f8"
+    },
     "urn:factory:ship:ShipPlan:1": {
       "family": "ship",
       "name": "ShipPlan",
@@ -2945,7 +2957,7 @@
       "family": "tools",
       "name": "PipelineAskInput",
       "major": 1,
-      "digest": "sha256:83e056d7576d8121ae6f5ab172154ccedc8ad90b597c0dbabd9cb04324e4e55f"
+      "digest": "sha256:6946e2f82a0edfda67f86f5b648edafbd059f3b5a55fc37c554066535abcb60b"
     },
     "urn:factory:tools:PipelineReadInput:1": {
       "family": "tools",
@@ -3204,6 +3216,12 @@
       "name": "CancelWork",
       "major": 1,
       "digest": "sha256:385aafe3b24aeb47e6d94a03a3355228a138eb3c5252293f2acf123cf43d6fac"
+    },
+    "urn:factory:work:DeliveryOrder:1": {
+      "family": "work",
+      "name": "DeliveryOrder",
+      "major": 1,
+      "digest": "sha256:16bd0fe3b151ed63857e3083e04fc4944f241c346972e34cfa4d99fb6e714c26"
     },
     "urn:factory:work:Dissent:1": {
       "family": "work",
@@ -3696,6 +3714,26 @@
       "version": "1.0.0"
     },
     {
+      "id": "gate.returnReview.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "ship",
+      "callers": ["pipeline.WorkItemWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:ship:ReviewReturnRequest:1",
+      "inputDigest": "sha256:77cf9ca63a9a3945ceec47795f9ac071425d735c3849c9ac8e509d722fe339f8",
+      "output": ["urn:factory:ship:ReviewReturn:1"],
+      "outputDigests": {
+        "urn:factory:ship:ReviewReturn:1": "sha256:b2b10308aa9b806440743d2a9c781c8ec3ff6227f79d7ea6e8611b34d4bddb11"
+      },
+      "identity": "requestIdentity",
+      "authority": "workflowControl",
+      "evidence": ["ReviewReturn"],
+      "failures": ["invalid_request", "access_denied", "IDEMPOTENCY_CONFLICT"],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
       "id": "humanDesk.HumanStepWorkflow.v1",
       "kind": "child",
       "execution": "workflow",
@@ -4162,7 +4200,7 @@
       "callers": ["session.RunWorkflow", "pipeline.WorkItemWorkflow"],
       "receivers": [],
       "input": "urn:factory:messaging:ResolveWaitRequest:1",
-      "inputDigest": "sha256:b61fa922b6ca49fc69a43bcf129371a62f26efe381836a1f793a211e96c3c68d",
+      "inputDigest": "sha256:a371fc656fcb37a4c862e76a8c7708c0e7c7199e2a5592cef781e8f2788676ea",
       "output": ["urn:factory:messaging:WaitDisposition:1"],
       "outputDigests": {
         "urn:factory:messaging:WaitDisposition:1": "sha256:f46cd20f961c077868941c0e0307b8b33a21cf660f97176b06d50c2d307c8a6d"
@@ -5316,7 +5354,7 @@
       "callers": ["pipeline.WorkItemWorkflow"],
       "receivers": [],
       "input": "urn:factory:session:RunStart:1",
-      "inputDigest": "sha256:c33ea0ff5117b31bc23ab710e5980d9f70cc6b273033772f2652242d2b9150e0",
+      "inputDigest": "sha256:34337174a757d199b0f47220d03e6a3d248fc43d56dd9a0eb2a185130d5c3e10",
       "output": ["urn:factory:session:RunOutcome:1"],
       "outputDigests": {
         "urn:factory:session:RunOutcome:1": "sha256:71d3dfcca533c52bab4f3c9af4132c7c1dcedf7a803f7023243369d2c35f8ec1"
@@ -6271,7 +6309,7 @@
       "version": "1.0.0",
       "owner": "messaging",
       "inputSchemaId": "urn:factory:tools:PipelineAskInput:1",
-      "inputDigest": "sha256:83e056d7576d8121ae6f5ab172154ccedc8ad90b597c0dbabd9cb04324e4e55f",
+      "inputDigest": "sha256:6946e2f82a0edfda67f86f5b648edafbd059f3b5a55fc37c554066535abcb60b",
       "outputSchemaId": "urn:factory:tools:StagedQuestion:1",
       "outputDigest": "sha256:9bcec5a2b62a05ba160ccdb7505a1663ca43b2468912f0701090070dea3b526e",
       "outageSafe": false
@@ -6433,6 +6471,8 @@
         "project_required",
         "attempt_superseded",
         "unroutable",
+        "quarantined",
+        "scan_timeout",
         "login_unavailable"
       ],
       "status": 202,
@@ -6946,6 +6986,29 @@
       "outputSchemaId": "urn:factory:human-desk:ConversationPage:1",
       "inputDigest": "sha256:d10daf6fe5fbb33d1c6805dcf26d93544617a5ebee1af84fd8c32502e32b3979",
       "outputDigest": "sha256:d0f9a44bf6489d2e1d24cf3fe408c6107a6418c0606fdec4ff3d97ca1afb105b"
+    },
+    {
+      "operationId": "GetDeliveryOrder",
+      "draft": true,
+      "description": "Check that GetProjectCapabilities lists GetDeliveryOrder before requesting it.",
+      "method": "GET",
+      "path": "/v1/projects/{projectId}/delivery-order",
+      "actors": ["reader"],
+      "scope": "project",
+      "idempotency": "R",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "POLICY_STORE_UNAVAILABLE",
+        "login_unavailable"
+      ],
+      "status": 200,
+      "outputSchemaId": "urn:factory:work:DeliveryOrder:1",
+      "noStore": true,
+      "outputDigest": "sha256:16bd0fe3b151ed63857e3083e04fc4944f241c346972e34cfa4d99fb6e714c26"
     },
     {
       "operationId": "GetEffectiveSettings",

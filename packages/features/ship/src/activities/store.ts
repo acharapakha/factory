@@ -27,10 +27,10 @@ import {
 import { GIT_OBJECT_ID } from "@acharapakha/factory-ports/code-host";
 import { branchTarget } from "./accept.ts";
 import { fingerprint, IDEMPOTENCY_CONFLICT, recordId } from "./identity.ts";
-import { type JoinOutcome, joinId, joinRecord, joinSpent, type PushedChange } from "./join.ts";
+import { beforeJoin, type JoinOutcome, joinId, joinRecord, type PushedChange } from "./join.ts";
 import { takenBack } from "./mark.ts";
 import { observationRecordId } from "./observe.ts";
-import { planKey, planShip } from "./plan.ts";
+import { planShip, shipKey } from "./plan.ts";
 import type { GateInputs, MergeSnapshot, Publication, ShipSnapshot, ShipSource, ShipStore } from "./types.ts";
 
 /** What the app knows beyond storage. The storage readers use the transaction's `read`. */
@@ -228,7 +228,7 @@ export function shipStore(context: ProjectContext, resolver: ShipResolver): Ship
     async join(input) {
       const activity = "gate.joinBase.v1";
       own(activity, input.projectId);
-      const spent = { variant: "refused", reason: "base_moved_after_push" } as const;
+      const unproved = { variant: "refused", reason: "base_moved_after_push" } as const;
       const before = await final(
         activity,
         readTogether(context, async (read) => {
@@ -236,22 +236,26 @@ export function shipStore(context: ProjectContext, resolver: ShipResolver): Ship
           if (stored) return stored;
           // The owner can stop the item while Git works. The workflow goes on with the answer only after a resume.
           await atStage(activity, input, read, true);
-          if (await joinSpent(read, input)) return { work: spent };
-          return { work: await resolver.join(input, read) };
+          const prior = await beforeJoin(read, input);
+          if (!prior) return null;
+          return { work: await resolver.join(input, read), prior };
         }),
       );
+      if (!before) return unproved;
       if ("body" in before) return joinedBefore(before.body, input);
       if (!before.work) refuse(activity, "change");
       if (typeof before.work !== "function") return before.work;
-      const pushed = input.pushed ? await resolver.closeForJoin(input) : undefined;
-      if (pushed === null) return spent;
+      const pushed = input.pushed ? await resolver.closeForJoin(input) : before.prior.carried;
+      if (pushed === null) return unproved;
       const outcome = await before.work(pushed);
       // Another try can have been faster. Its commit is the one that counts, and this one's copy is not used.
       const stored = await final(
         activity,
         keepShipRecord(context, "joined", joinId(input), async (read) => {
           await atStage(activity, input, read, true);
-          if (await joinSpent(read, input)) return { body: joinRecord(input, spent), subjectId: input.itemId };
+          const prior = await beforeJoin(read, input);
+          if (!prior || prior.number !== before.prior.number)
+            return { body: joinRecord(input, unproved), subjectId: input.itemId };
           return {
             body: joinRecord(input, outcome, pushed),
             subjectId: input.itemId,
@@ -274,7 +278,7 @@ export function shipStore(context: ProjectContext, resolver: ShipResolver): Ship
           const { operationKey, steps } = build(found).proposal;
           if (found && steps.length === 1) {
             // A retry after the push must still refer to the broker's original operation. One that sent nothing is over.
-            const original = await shipped(read, planKey(input, found, "ship"));
+            const original = await shipped(read, shipKey(input, found));
             if (original && original.effect.state !== "planned") {
               const { source } = original;
               const plan = planShip(input, source);
@@ -299,9 +303,9 @@ export function shipStore(context: ProjectContext, resolver: ShipResolver): Ship
         keepShipRecord(context, "plan", recordId([activity, input.requestId]), async (read) => {
           await atStage(activity, input, read);
           const found = await resolver.source(input, read);
-          const original = found && (await read.effect({ operationKey: planKey(input, found, "ship") }));
+          const original = found && (await read.effect({ operationKey: shipKey(input, found) }));
           if (original && original.state !== "planned") return { body: { request: input, source: found, plan: null } };
-          const prior = found && (await shipped(read, planKey(input, found, "publication")));
+          const prior = found && (await shipped(read, shipKey(input, found, "publication")));
           const source = found && asProposed(found, prior?.source);
           const answer = await decide(source, async (proposal) => {
             if (!source) return null;

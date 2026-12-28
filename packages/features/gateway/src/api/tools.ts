@@ -12,17 +12,20 @@ import {
   type GetWorkContextInput,
   HTTP_STATUS,
   type LogicalTurn,
+  type PipelineAskInput,
   type PipelineReadInput,
   problemType,
   type RecordEvidenceInput,
   type SessionAssembly,
   type StagedDelegation,
+  type StagedQuestion,
   type ToolCatalogueEntry,
   validateCheckpointInput,
   validateContract,
   validateDelegateInput,
   validateEvidenceReadInput,
   validateGetWorkContextInput,
+  validatePipelineAskInput,
   validatePipelineReadInput,
   validateRecordEvidenceInput,
   type WorkContext,
@@ -75,6 +78,7 @@ export interface GatewayOptions {
   readonly protectedValues: Parameters<typeof scanExact>[1];
   readonly handlers: {
     readonly checkpoint?: Handler<CheckpointInput, CheckpointResult>;
+    readonly pipeline_ask?: Handler<PipelineAskInput, StagedQuestion>;
     readonly delegate?: Handler<DelegateInput, StagedDelegation>;
     readonly get_work_context?: Handler<GetWorkContextInput, WorkContext>;
     readonly record_evidence?: Handler<RecordEvidenceInput, EvidenceAcceptance>;
@@ -218,6 +222,20 @@ async function call(
     switch (entry.name) {
       case "checkpoint":
         if (handlers.checkpoint && validateCheckpointInput(input)) return handlers.checkpoint(run, input, signal);
+        break;
+      case "pipeline_ask":
+        if (
+          handlers.pipeline_ask &&
+          validatePipelineAskInput(input) &&
+          input.to.variant === "human" &&
+          !input.refs &&
+          !input.requestHandle &&
+          input.options &&
+          input.options.length >= 2 &&
+          input.options.length <= 6 &&
+          input.options.some((_, i) => input.recommendedOptionId === `o${i + 1}`)
+        )
+          return handlers.pipeline_ask(run, input, signal);
         break;
       case "delegate":
         if (handlers.delegate && validateDelegateInput(input)) return handlers.delegate(run, input, signal);

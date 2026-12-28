@@ -38,7 +38,7 @@ async function askBoard(address: string, path: string, headers: Record<string, s
 test("an empty home is told everything it lacks, and once it has it the factory starts, stops and starts again", {
   timeout: 1_500_000,
 }, async (t) => {
-  const { env, at, steps, stack, secrets, linearPlugin, seed, said, started, assertNoSecrets } = await factoryHome(t);
+  const { env, at, steps, stack, linearPlugin, seed, said, started, assertNoSecrets } = await factoryHome(t);
   const { FACTORY_BOARD_APP: realBoard } = process.env;
   const boardApp = realBoard || inRepository("scripts/stand-in-board");
   const boardEnv = { ...env, FACTORY_BOARD_APP: boardApp };
@@ -65,13 +65,11 @@ test("an empty home is told everything it lacks, and once it has it the factory 
     assert.equal(missing.length, expected.length, missing.join("\n"));
   };
 
-  const folder = /there is no folder .*Run: pnpm factory:secrets/;
   const account = /Write the e-mail address of the Claude account/;
   const project = /Write the project file/;
   const linear = /No Claude plugin brings Linear/;
-  says(await refused(), folder, folder, folder, folder, folder, account, project, linear);
+  says(await refused(), account, project, linear);
 
-  await secrets();
   linearPlugin();
   says(await refused(), account, project);
 

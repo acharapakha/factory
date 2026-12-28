@@ -33,17 +33,8 @@ class stale_revision extends Error {
   readonly nonRetryable = true;
 }
 
-type PlanKind = "ship" | "publication" | "merge";
-
-// A different traversal or kind of operation needs its own approval, even on the same commit.
-export function planKey(
-  { projectId, itemId, traversalId }: Pick<StageRequest, "projectId" | "itemId" | "traversalId">,
-  { repository, headRevision, baseRevision }: ShipSource,
-  kind: PlanKind,
-) {
-  const key = [projectId, itemId, traversalId, repository, headRevision, baseRevision];
-  return recordId(kind === "ship" ? key : [...key, kind]);
-}
+export const PLAN_KINDS = ["ship", "publication", "merge"] as const;
+type PlanKind = (typeof PLAN_KINDS)[number];
 
 function command({ projectId, requestId }: StageRequest, kind: PlanKind): CommandId {
   const key = [projectId, requestId, "propose"];
@@ -110,6 +101,16 @@ export function stepProblem(
   return undefined;
 }
 
+/** A traversal has one operation per head and base, even when it asks for another plan. */
+export function shipKey(
+  { projectId, itemId, traversalId }: Pick<StageRequest, "projectId" | "itemId" | "traversalId">,
+  { repository, headRevision, baseRevision }: Pick<ShipSource, "repository" | "headRevision" | "baseRevision">,
+  kind: PlanKind = "ship",
+) {
+  const key = [projectId, itemId, traversalId, repository, headRevision, baseRevision];
+  return recordId(kind === "ship" ? key : [...key, kind]);
+}
+
 function buildPlan(scope: Scope, commandId: CommandId, source: ShipSource, kind: "ship" | "merge"): ShipPlan;
 function buildPlan(scope: Scope, commandId: CommandId, source: ShipSource, kind: PlanKind): ShipPlan | PublicationPlan;
 function buildPlan(scope: Scope, commandId: CommandId, source: ShipSource, kind: PlanKind) {
@@ -167,7 +168,7 @@ function buildPlan(scope: Scope, commandId: CommandId, source: ShipSource, kind:
   if (openPr !== null && (!Number.isSafeInteger(openPr) || openPr < 1)) invalid("openPr");
   if (kind === "merge" && (openPr === null || expectedOldRevision !== headRevision)) invalid("published change");
 
-  const operationKey = planKey({ projectId, itemId, traversalId }, source, kind);
+  const operationKey = shipKey({ projectId, itemId, traversalId }, source, kind);
   // Split plans also pin the inputs of the steps they omit. When those destinations were looked at is no input: planning
   // again must give the same operation. Keep the original digests for replay.
   const untimed = (id: keyof typeof destinations) => ({ ...destinations[id], checkedAt: null });

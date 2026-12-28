@@ -50,6 +50,7 @@ async function* events(...parts: string[]): AsyncIterable<RuntimeEvent<RuntimeVa
   yield { type: "session.started", nativeSessionId: provider, cliVersion: "1" };
   for (const text of parts) {
     yield { type: "assistant.text", text };
+    yield { type: "working" };
     yield { type: "tool.requested", tool: bearer, callId: text };
     yield { type: "tool.completed", tool: bearer, callId: text, status: "ok" };
   }

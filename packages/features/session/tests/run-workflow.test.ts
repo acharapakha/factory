@@ -1552,3 +1552,141 @@ test("cancels before any attempt exists", async () => {
   };
   assert.equal((await lab.run(f)).result.variant, "cancelled");
 });
+
+// A cold workflow cache must rebuild the wait and its timer from history without running the writer twice.
+for (const answered of [true, false])
+  test(`owner question survives replay between tasks and resumes once on ${answered ? "answer" : "expiry"}`, async () => {
+    const f = fixture();
+    askFirst(f);
+    let removed = 0;
+    f.fakes["session.teardown.v1"] = async ({ sessionId }) => {
+      removed++;
+      return { sessionId, disposition: "removed" };
+    };
+    const waiting = Promise.withResolvers<void>();
+    let reads = 0;
+    let until = 0;
+    let checked = 0;
+    f.fakes["messaging.resolveWait.v1"] = async () => {
+      checked = await lab.env.currentTimeMs();
+      if (++reads === 1) {
+        until = checked + 60_000;
+        waiting.resolve();
+        return { variant: "open", askId: "ask", target: { variant: "human", reminderRef: `owner-${until}` } };
+      }
+      return answered
+        ? { variant: "answered", askId: "ask", answerMessageId: "answer" }
+        : { variant: "timed_out", askId: "ask", triggerId: "owner_timeout", noAnswerMessageId: "ask" };
+    };
+    const { result } = await lab.run({ ...f, replayEachTask: true, restartAt: waiting.promise }, async () => {
+      assert.equal(removed, 1);
+      assert.equal(f.releases.length, 2);
+      if (answered)
+        await lab
+          .handle(f)
+          .signal("session.mailboxReady.v1", { projectId, recipientAssignmentId: f.start.assignmentId });
+    });
+    assert.equal(result.variant, "completed");
+    assert.equal(removed, 2);
+    if (!answered) assert.ok(checked >= until && checked < until + 30_000);
+    assert.equal(reads, 2);
+    assert.equal(f.commits.length, 2);
+  });
+
+// Why: a pause must not turn the wait for the owner into a running sandbox, nor leave the run without a live attempt:
+// nobody could answer it then, and the next session would be refused.
+for (const [when, ends] of [
+  ["after the resume", "answered"],
+  ["after the resume", "timed_out"],
+  ["after a second pause", "answered"],
+  ["during the pause", "answered"],
+] as const)
+  test(`a pause and resume keep an open question waiting without a session, ${ends} ${when}`, async () => {
+    const f = fixture();
+    askFirst(f);
+    const { "session.provision.v1": provision, "session.fenceAttempt.v1": fence } = f.fakes;
+    assert.ok(provision && fence);
+    let provisioned = 0;
+    let live = false;
+    f.fakes["session.provision.v1"] = async (input) => {
+      provisioned++;
+      return provision(input);
+    };
+    f.fakes["session.fenceAttempt.v1"] = async (input) => {
+      live = input.variant === "new_attempt";
+      return fence(input);
+    };
+    const waiting = Promise.withResolvers<void>();
+    const stopped = Promise.withResolvers<void>();
+    const again = Promise.withResolvers<void>();
+    let over = false;
+    let resumed = false;
+    f.fakes["messaging.resolveWait.v1"] = async () => {
+      waiting.resolve();
+      if (resumed) again.resolve();
+      if (!over) return { variant: "open", askId: "ask", target: { variant: "human", reminderRef: "reminder" } };
+      return ends === "answered"
+        ? { variant: "answered", askId: "ask", answerMessageId: "answer" }
+        : { variant: "timed_out", askId: "ask", triggerId: "owner_timeout", noAnswerMessageId: "ask" };
+    };
+    f.hooks.transition = async ({ toState }) => {
+      if (toState === "stopped") stopped.resolve();
+    };
+    const wake = () =>
+      lab.handle(f).signal("session.mailboxReady.v1", { projectId, recipientAssignmentId: f.start.assignmentId });
+    const { result } = await lab.run(f, async () => {
+      await waiting.promise;
+      await command(f, "stop");
+      await stopped.promise;
+      if (when === "during the pause") {
+        over = true;
+        await wake();
+      }
+      resumed = true;
+      await command(f, "resume");
+      await again.promise;
+      if (when === "during the pause") return;
+      if (when === "after a second pause") {
+        await command(f, "stop");
+        await command(f, "resume");
+      }
+      await lab.env.sleep("1 hour");
+      assert.equal(provisioned, 1);
+      // Storage takes an answer only for a run with a live attempt.
+      assert.ok(live);
+      over = true;
+      await wake();
+    });
+    assert.equal(result.variant, "completed");
+    assert.equal(provisioned, 2);
+  });
+
+// Why: a question that outlives its run would invite the owner to an answer that nobody can take.
+test("a run that fails right after asking ends its question", async () => {
+  const f = fixture();
+  askFirst(f);
+  f.fakes["session.teardown.v1"] = async () => {
+    throw ApplicationFailure.nonRetryable("lost", "host_lost");
+  };
+  const operations: string[] = [];
+  f.fakes["messaging.resolveWait.v1"] = async ({ operation }) => {
+    operations.push(operation.variant);
+    return { variant: "cancelled", askId: "ask", reason: "assignment_cancelled" };
+  };
+  await assert.rejects(lab.run(f));
+  assert.deepEqual(operations, ["cancel"]);
+});
+
+// Why: only the stage knows when it ends. A question that waits longer would cost the ticket.
+test("a question is told when its stage needs the answer", async () => {
+  const f = fixture();
+  askFirst(f);
+  const askUntil = "2030-01-01T00:00:00.000Z";
+  const operations: unknown[] = [];
+  f.fakes["messaging.resolveWait.v1"] = async ({ operation }) => {
+    operations.push(operation);
+    return { variant: "answered", askId: "ask", answerMessageId: "answer" };
+  };
+  await lab.run({ ...f, start: { ...f.start, askUntil } });
+  assert.deepEqual(operations, [{ variant: "observe", notAfter: askUntil }]);
+});

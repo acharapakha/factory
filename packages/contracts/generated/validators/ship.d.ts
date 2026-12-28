@@ -16,6 +16,8 @@ import type { PrObservationRequest } from "../types/ship/PrObservationRequest.ts
 import type { PublicationAnswer } from "../types/ship/PublicationAnswer.ts";
 import type { PublicationPlan } from "../types/ship/PublicationPlan.ts";
 import type { RecordAcceptedInput } from "../types/ship/RecordAcceptedInput.ts";
+import type { ReviewReturn } from "../types/ship/ReviewReturn.ts";
+import type { ReviewReturnRequest } from "../types/ship/ReviewReturnRequest.ts";
 import type { ShipPlan } from "../types/ship/ShipPlan.ts";
 
 /** A standalone Ajv validator: a type guard that leaves its errors on the function. */
@@ -41,4 +43,6 @@ export declare const validatePrObservationRequest: Validator<PrObservationReques
 export declare const validatePublicationAnswer: Validator<PublicationAnswer>;
 export declare const validatePublicationPlan: Validator<PublicationPlan>;
 export declare const validateRecordAcceptedInput: Validator<RecordAcceptedInput>;
+export declare const validateReviewReturn: Validator<ReviewReturn>;
+export declare const validateReviewReturnRequest: Validator<ReviewReturnRequest>;
 export declare const validateShipPlan: Validator<ShipPlan>;

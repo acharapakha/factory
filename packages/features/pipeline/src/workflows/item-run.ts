@@ -101,6 +101,8 @@ export class ItemRun {
   readonly #inbox: { readonly rank: Rank; readonly job: () => Promise<void> }[] = [];
   /** A revocation took the stage back to selecting its runtime, and the traversal has not yet noticed. */
   #revoked: ResolutionScope["trigger"] | null = null;
+  /** Once per traversal. While the gate records a return, keep the stage in gating as for a sent step. */
+  reviewReturn: "available" | { revoked?: ReleaseRevoked } | null = null;
   /** A revocation that came while an effect was under way. */
   #deferred: ReleaseRevoked | null = null;
   /** Settles when the child of each run started here has closed. */
@@ -432,6 +434,10 @@ export class ItemRun {
     const { revocationId, componentDigest, affectedManifestRefs } = release;
     const { stage, operation } = this.state;
     if (stage === null || stage.tag === "pending" || stage.tag === "exited" || isOver(this.state.item)) return;
+    if (this.reviewReturn && this.reviewReturn !== "available" && stage.tag === "gating") {
+      if (affectedManifestRefs.some((ref) => stage.componentDigests.includes(ref))) this.reviewReturn.revoked = release;
+      return;
+    }
     if (operation !== null && operation.tag !== "planned") {
       this.#deferred = release;
       return;
@@ -549,7 +555,7 @@ export class ItemRun {
       return;
     }
     if (own && !this.#mayFail()) {
-      for (const reason of SPEND) if (endedBy(error, reason)) return this.#endsWith(reason);
+      for (const reason of [...SPEND, ...STALLED]) if (endedBy(error, reason)) return this.#endsWith(reason);
       // The run cannot switch, or the item has used its last replacement.
       if (outcome?.variant === "superseded") {
         this.#endsWith("run_needs_another_provider");
@@ -933,6 +939,7 @@ const SHOWN = "protected_value_shown";
 const MISFITS = ["unknown_frame", "program_mismatch"] as const;
 /** A run that the owner stopped got no new session. */
 const NOT_RESUMED = ["provision_failed", "auth_isolation_unsupported"] as const;
+const STALLED = ["progress_silent", "progress_loop"] as const;
 const SPEND = ["spend_limit", "spend_unknown"] as const;
 
 /**
@@ -945,6 +952,7 @@ function saysSafe(returned: RunOutcome | null, error: unknown, helper = false): 
   return [
     ...(helper ? ["out_of_scope"] : []),
     ...MISFITS,
+    ...STALLED,
     ...NOT_RESUMED,
     ...SPEND,
     "quota_retries_exhausted",

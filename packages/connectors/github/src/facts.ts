@@ -28,6 +28,7 @@ import {
   type IntegrationsFact,
   isFailedConclusion,
   judgeChecks,
+  missingCheck,
   type PrStateFact,
   type RefStateFact,
   type RepoVisibilityFact,
@@ -55,7 +56,8 @@ export interface ReadSession {
   canQuery(name: string): boolean;
   graphql(body: unknown): Promise<CodeHostResult<Reply>>;
   get(url: string): Promise<CodeHostResult<Reply>>;
-  getPages(url: string): Promise<CodeHostResult<readonly unknown[]>>;
+  /** `onPage` hears of each page that came, also when a later one fails and the answer is an error. */
+  getPages(url: string, onPage?: () => void): Promise<CodeHostResult<readonly unknown[]>>;
 }
 
 export type OpenReadSession = (repo: CodeHostRepo) => Promise<CodeHostResult<ReadSession>>;
@@ -751,13 +753,21 @@ function requiredBy(source: unknown): RequiredCheck[] | null {
 /** How a classic protection says that every app will do. */
 const ANY_APP = -1;
 
-async function fetchBranchRules(session: ReadSession, branch: string) {
+/** One read of a commit that is on its branch already. It outlives a renewed login, which starts the read again. */
+export interface OnBranch {
+  /** The host showed at least one page of rules. */
+  rulesSeen: boolean;
+}
+
+async function fetchBranchRules(session: ReadSession, branch: string, onBranch?: OnBranch) {
   const path = encodeRefPath(branch);
   const [rules, classic] = await Promise.all([
-    session.getPages(`${session.repoUrl}/rules/branches/${path}?per_page=100`),
+    session.getPages(`${session.repoUrl}/rules/branches/${path}?per_page=100`, () => {
+      if (onBranch) onBranch.rulesSeen = true;
+    }),
     session.get(`${session.repoUrl}/branches/${path}`),
   ]);
-  return { branch, path, rules, classic };
+  return { branch, path, rules, classic, onBranch };
 }
 
 type BranchRules = Awaited<ReturnType<typeof fetchBranchRules>>;
@@ -765,11 +775,28 @@ type BranchRules = Awaited<ReturnType<typeof fetchBranchRules>>;
 /**
  * The checks the host requires before a merge into `branch`, read without administration rights. A host without such
  * rules, or that shows them to nobody, answers 403 or 404. Any other failure means that they aren't known.
+ * Before a merge that is taken for no rules, because the host refuses the merge itself. For a commit that is `onBranch`
+ * already nothing else refuses.
  */
-function requiredChecksFor({ branch, rules, classic }: BranchRules): readonly RequiredCheck[] | CodeHostUnknownFact {
+function requiredChecksFor({
+  branch,
+  rules,
+  classic,
+  onBranch,
+}: BranchRules): readonly RequiredCheck[] | CodeHostUnknownFact {
   for (const read of [rules, classic]) {
     if (!read.ok && read.error.kind !== "permission_denied" && !is404(read.error))
       return unknownFact(mapErrorReason(read.error, "truncated_checks"));
+  }
+  // Then only a branch that the host calls unprotected asks for nothing, and only if it shows no rule at all.
+  if (onBranch) {
+    if (!classic.ok) return unknownFact("missing_permission");
+    if (!rules.ok) {
+      const unprotected = record(classic.value.body) && classic.value.body.protected === false;
+      // A page that came can have named a check, so only a refusal of the first one counts.
+      if (!unprotected || onBranch.rulesSeen) return unknownFact("missing_permission");
+    } else if (!rules.value.flat().every((rule) => record(rule) && isNonEmptyString(rule.type)))
+      return unknownFact("upstream_error");
   }
   const required: RequiredCheck[] = [];
   for (const page of rules.ok ? rules.value : []) {
@@ -1134,7 +1161,10 @@ async function fetchSuites(session: ReadSession, sha: string): Promise<readonly 
 
 async function fetchChecksOnHead(
   session: ReadSession,
-  target: Pick<CodeHostLiveFactsTarget, "repo" | "effectClass" | "headSha" | "baseBranch" | "requiredChecks">,
+  target: Pick<CodeHostLiveFactsTarget, "repo" | "effectClass" | "headSha" | "baseBranch" | "requiredChecks"> & {
+    /** The commit is on `baseBranch` already. */
+    readonly onBranch?: OnBranch;
+  },
   evidenceIds?: (number | null)[],
 ): Promise<ChecksOnHeadFact> {
   if (target.headSha === undefined) {
@@ -1252,20 +1282,23 @@ async function fetchChecksOnHead(
     );
   }
 
-  const { effectClass, baseBranch, requiredChecks = [] } = target;
+  const { effectClass, baseBranch, requiredChecks = [], onBranch } = target;
   const byHost =
     effectClass === "merge" && baseBranch !== undefined
-      ? requiredChecksFor(await fetchBranchRules(session, baseBranch))
+      ? requiredChecksFor(await fetchBranchRules(session, baseBranch, onBranch))
       : [];
   if ("reason" in byHost) return byHost;
   const after = await fetchSuites(session, sha);
   if ("reason" in after) return after;
-  const judgement = judgeChecks({
+  let judgement = judgeChecks({
     entries,
     suites: after,
     required: [...requiredChecks.map((check) => ({ name: check, mustSucceed: true })), ...byHost],
     settled: isDeepStrictEqual(suites, after),
   });
+  // Nothing has started yet. That means "no checks" only for a branch that requires none.
+  if (onBranch && judgement.overall === "none" && byHost[0])
+    judgement = { overall: "pending", awaited: missingCheck(byHost[0].name) };
   if (judgement.overall === "green" && !statusGreen) return unknownFact("upstream_error");
   const failedSuites = after.flatMap(({ id, conclusion }) =>
     isFailedConclusion(conclusion) ? [{ id, conclusion }] : [],
