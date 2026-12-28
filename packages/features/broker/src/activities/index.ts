@@ -9,7 +9,7 @@ import type { BrokerDependencies } from "./types.ts";
 /** What a resolver throws when the change can't be read just now. The step then waits, and nothing is refused. */
 export { host_unreadable } from "@acharapakha/factory-ports/code-host";
 export { answerFoundPush, type FoundPush, type PushAnswer, readRecovery } from "./found-push.ts";
-export { closeForJoin, recoverShipment } from "./probe.ts";
+export { closeForJoin, readPublication, recoverShipment } from "./probe.ts";
 export { type PublishedChange, publishedChange, type TicketPlace } from "./published.ts";
 export { type PullRequestText, pullRequestText } from "./request-text.ts";
 export { type BrokerResolver, brokerStore, readFailedMerge, readShipment } from "./store.ts";

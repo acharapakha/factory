@@ -1,5 +1,6 @@
 // Only full starts, under the start lock, between migration and the first service.
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { type CodexReviewer, findCodexReviewer } from "../../packages/connectors/runtime-codex/src/index.ts";
 import { digestBytes } from "../../packages/contracts/src/digest.ts";
@@ -60,7 +61,16 @@ const addedModel = (project: LocalProject["project"]) => generatedWriter(project
 
 const workTypes = ["ticket_without_validation", "ticket_with_review"];
 
-function recorded(path: string, id: string): RecordOfReview | undefined {
+/** A missing record allows a first attempt. An unreadable one leaves the file alone until setup succeeds. */
+function recorded(path: string, id: string) {
+  try {
+    return readRecord(path, id);
+  } catch {
+    return null;
+  }
+}
+
+function readRecord(path: string, id: string): RecordOfReview | undefined {
   if (!existsSync(path)) return;
   if (fileProblem(path)) throw new Error();
   const { version, projectId, state, previousWorkType, leadProfileId, profileId, model, effort, time, reviewsOnly } =
@@ -92,14 +102,28 @@ function recorded(path: string, id: string): RecordOfReview | undefined {
 }
 
 /** Only a full setup can settle an interrupted change, including one that left the old file in place. */
-export function checkReviewRecords(home: string, projects: readonly LocalProject[], phase: "resume" | "after setup") {
+export function checkReviewRecords(
+  home: string,
+  projects: readonly LocalProject[],
+  phase: "resume" | "after setup",
+  say: (line: string) => void,
+) {
   const folder = join(home, "automatic-review");
   if (!existsSync(folder)) return;
-  for (const { projectId, project } of projects) {
+  for (const { projectId, project, label } of projects) {
     const path = join(folder, `${projectId}.json`);
     try {
       if (folderProblem(folder)) throw new Error();
       const prior = recorded(path, projectId);
+      if (prior === null) {
+        if (phase === "resume") throw new Error();
+        const info = lstatSync(path);
+        if (!info.isFile() || info.uid !== process.getuid?.()) throw new Error();
+        chmodSync(path, 0o600);
+        renameSync(path, `${path}.${randomUUID()}.unreadable`);
+        say(`The factory set aside the unreadable Codex review record for ${label}. The roles in the file are yours.`);
+        continue;
+      }
       if (prior?.state !== "applying") continue;
       if (phase === "after setup") {
         const state = addedModel(project) === prior.model ? "applied" : "withdrawn";
@@ -107,8 +131,10 @@ export function checkReviewRecords(home: string, projects: readonly LocalProject
         continue;
       }
     } catch {
-      // A full start already reported the unreadable record. Resume cannot tell how far setup got.
-      if (phase === "after setup") continue;
+      if (phase === "after setup") {
+        say(`The factory could not repair the Codex review record for ${label}.`);
+        continue;
+      }
     }
     throw new Error("A change to Codex review may be unfinished. Run pnpm factory:up.");
   }
@@ -173,14 +199,10 @@ export function automaticReview(
   for (const p of selected) {
     const found = addedModel(p.project);
     if (!found) continue;
-    try {
-      const prior = recorded(join(folder, `${p.projectId}.json`), p.projectId);
-      if (prior?.model === found && prior.leadProfileId === p.profileId) {
-        model = found;
-        break;
-      }
-    } catch {
-      // The project's own turn will report an unreadable record.
+    const prior = recorded(join(folder, `${p.projectId}.json`), p.projectId);
+    if (prior?.model === found && prior.leadProfileId === p.profileId) {
+      model = found;
+      break;
     }
   }
   const tools = [
@@ -211,6 +233,7 @@ export function automaticReview(
       const before = readFileSync(file);
       const yaml = reviewFile(before.toString());
       const prior = recorded(path, projectId);
+      if (prior === null) return;
       if (yaml.chosen) {
         if (!prior || prior.leadProfileId !== p.profileId) return;
         if (addedModel(p.project) !== prior.model) return;
@@ -218,6 +241,9 @@ export function automaticReview(
         if (prior.state === "withdrawn") save(prior, "applied");
       } else if (prior?.state === "applied") {
         say(`You turned off Codex review for ${label}. It will stay off.`);
+        return;
+      } else if (program && existsSync(program) && (await open(projectId))) {
+        wait();
         return;
       }
 
@@ -231,11 +257,6 @@ export function automaticReview(
         explained = true;
         return;
       }
-      if (await open(projectId)) {
-        wait();
-        return;
-      }
-      signal.throwIfAborted();
       let record: RecordOfReview;
       let reason = "project setup failed with Codex";
       let account: ReturnType<typeof reviewAccounts> | undefined;
@@ -255,6 +276,7 @@ export function automaticReview(
       if (yaml.chosen && prior) {
         const { reviewsOnly, ...rest } = prior;
         record = generatedWriter(p.project) ? rest : { ...rest, reviewsOnly: true };
+        let accountFailed = false;
         if (answer.state === "ready" && answer.model !== prior.model) {
           reason = "Codex was checked for another model";
         } else if (answer.state === "ready" || answer.state === "unknown") {
@@ -277,11 +299,15 @@ export function automaticReview(
             if (changed) clean();
           }
           signal.throwIfAborted();
-          if (await open(projectId)) {
-            wait();
-            return;
+          if (changed) {
+            say("The new Codex account is not protected yet. The factory kept the previous account.");
+            accountFailed = true;
           }
         } else reason = reasonFor(answer);
+        if (await open(projectId)) {
+          if (!accountFailed) wait();
+          return;
+        }
       } else {
         if (answer.state !== "ready") return;
         const { model, effort } = answer;

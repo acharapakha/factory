@@ -155,9 +155,12 @@ export function waitingVerb(commands: ReturnType<typeof createCommands>): Verb {
           `Approval ${approvalId}${itemId ? ` of ${itemId}` : ""}: ${quoted(title)}. Critical: ${critical}`,
           ...ownerDecides.map((line) => `  ${line}`),
         ]),
-        ...questions.found.flatMap(({ itemId, text, options, waitUntil }) => [
+        ...questions.found.flatMap(({ itemId, questionId, text, options, waitUntil }) => [
           `Question of the agent on ${itemId}, until ${waitUntil}: ${quoted(text)}`,
           ...options.map((option, index) => `  ${index + 1}  ${quoted(option)}`),
+          ...(scope.operations.includes("AnswerAsk")
+            ? [`  ${commandLine(project, "answer", itemId, questionId)}`]
+            : []),
         ]),
         ...steps.found.map(({ stepId, goal }) => `Step ${stepId}: ${quoted(goal)}`),
         ...stopped.found.flatMap(({ itemId, ticket, now, next }) => [

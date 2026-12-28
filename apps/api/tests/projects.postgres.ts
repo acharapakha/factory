@@ -381,6 +381,7 @@ test("project commands distinguish idle, open work and an incomplete check", asy
   const stored = {
     projectId,
     lifecycle: "active",
+    places: 2,
     version: rows[0]?.version,
     openWork: false,
     openKinds: [],
@@ -644,10 +645,10 @@ test("an interrupted setup can be given up, and one that was active before still
   // The owner can still finish it.
   await run();
   await command("abandon", projectId);
-  assert.deepEqual(await inventory(), { ...row, lifecycle: "active" });
+  assert.deepEqual(await inventory(), { ...row, lifecycle: "active", places: 2 });
   write("project.parallelism.max_sessions: 2");
   await refused({ fail: "copy" });
-  assert.deepEqual(await inventory(), { ...row, lifecycle: "provisioning_failed", step: "repository_copy" });
+  assert.deepEqual(await inventory(), { ...row, lifecycle: "provisioning_failed", step: "repository_copy", places: 2 });
 });
 
 // A crash leaves the rows without the rest, and an impatient operator starts the command twice.
@@ -789,11 +790,25 @@ test("an active project refuses another slot or a revoked release and keeps ever
   await unchanged(/capacity.*stays active/, { env: { FACTORY_HOST_ID: "elsewhere" } });
   write();
   // An existing installation can grow the same pool without replacing its binding.
-  await within(projectId, "update public.capacity_pools set total_slots=1");
-  await run();
+  await unchanged(/FACTORY_AGENT_PLACES/, { env: { FACTORY_AGENT_PLACES: "1.5" } });
+  const four = { env: { FACTORY_AGENT_PLACES: "4" } };
+  await run(four);
   assert.deepEqual(await inside(projectId, "select pool_id,total_slots from public.capacity_pools"), [
-    { pool_id: "main", total_slots: 2 },
+    { pool_id: "main", total_slots: 4 },
   ]);
+  const installed = await rows(projectId);
+  await run(four);
+  assert.deepEqual(await rows(projectId), installed);
+  await run();
+  assert.deepEqual(await rows(projectId), installed);
+  await within(
+    projectId,
+    `insert into public.items_projection values ('${projectId}','item','ticket_without_validation','running',0,'{"variant":"stable"}','manifest','[]',1,'origin')`,
+  );
+  const busy = await rows(projectId);
+  await run({ env: { FACTORY_AGENT_PLACES: "2" } });
+  assert.deepEqual(await rows(projectId), busy);
+  await within(projectId, "delete from public.items_projection");
   const { db, scope } = await open("worker", projectId);
   t.after(() => db.close());
   assert.ok(scope.ok);
@@ -2298,7 +2313,7 @@ test("setup pins every profile, shares components and keeps the pools across cha
   writeFileSync(single, "owner@example.invalid", { mode: 0o600 });
   assert.match(await refused({ env: { ...env, FACTORY_ACCOUNT_FILE: single } }), /FACTORY_ACCOUNT_FILE.*per provider/);
   assert.equal(await lifecycle(projectId), undefined);
-  await run({ env });
+  await run({ env: { ...env, FACTORY_AGENT_PLACES: "4" } });
   const { db, scope } = await open("worker", projectId);
   t.after(() => db.close());
   assert.ok(scope.ok);
@@ -2326,6 +2341,7 @@ test("setup pins every profile, shares components and keeps the pools across cha
     ids,
   );
   assert.equal(slots[0]?.poolId, "main");
+  assert.ok(slots.every((pool) => pool.totalSlots === 4));
   assert.equal(new Set(slots.map((p) => p.providerAccountRef)).size, 2);
   for (const pool of slots) assert.equal(pool.providerAccountRef === "host-login", pool.provider === "claude");
   const first = await rows(projectId);

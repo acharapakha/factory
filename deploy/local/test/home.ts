@@ -26,21 +26,21 @@ export const PROJECT = "11111111-aaaa-4111-8111-111111111111";
 export const PORT = await freePorts(4);
 export const id = (n: number) => PROJECT.slice(0, -1) + n;
 export const IMAGE = `sandbox-base@sha256:${"a".repeat(64)}`;
-export const config = execFileSync(
-  "docker",
-  ["compose", "-f", "deploy/local/compose.yaml", "config", "--format", "json"],
-  {
+let rendered: string | undefined;
+function stackConfig() {
+  rendered ??= execFileSync("docker", ["compose", "-f", "deploy/local/compose.yaml", "config", "--format", "json"], {
     cwd: repository,
     encoding: "utf8",
-  },
-);
+  });
+  return rendered;
+}
 
 // Each test starts Node many times with the same modules. Without a cache they are compiled anew each time.
 const compiled = mkdtempSync(join(tmpdir(), "factory-recovery-compiled-"));
 after(() => rmSync(compiled, { recursive: true, force: true }));
 
 // A disposable checkout runs the real launcher and supervisor. Only the programs they call are stand-ins.
-export function recoveryHome(t: TestContext) {
+export function recoveryHome(t: TestContext, config = stackConfig()) {
   const user = realpathSync(mkdtempSync(join(tmpdir(), "factory-recovery-")));
   t.after(() => rmSync(user, { recursive: true, force: true }));
   const at = places(join(user, ".factory"));
@@ -65,8 +65,10 @@ export function recoveryHome(t: TestContext) {
     "maintenance.ts",
     "update.ts",
     "incident.ts",
+    "images.ts",
     "launch.ts",
     "auto-review.ts",
+    "capacity.ts",
     "projects.ts",
     "additions.ts",
     "addition-effects.ts",
@@ -133,7 +135,11 @@ export function recoveryHome(t: TestContext) {
         if (!env.FACTORY_TOKEN || !env.PGHOST || !env.FACTORY_LOGIN_ROOT) process.exit(1);
         console.log(readFileSync("inventory", "utf8"));
       } else {
-        if (verb === "setup" && existsSync("fail-" + env.FACTORY_PROJECTS)) process.exit(1);
+        if (verb === "setup") {
+          writeFileSync("places-" + env.FACTORY_PROJECTS, JSON.stringify(env.FACTORY_AGENT_PLACES ?? null));
+          if (existsSync("fail-" + env.FACTORY_PROJECTS)) process.exit(1);
+          if (existsSync("installed")) writeFileSync("inventory", readFileSync("installed"));
+        }
         console.log(verb === "list" ? "[]" : "ok");
       }
     } else {
@@ -211,6 +217,7 @@ esac`,
 cd "$HOME/checkout" || exit 1
 echo "$*" >> calls
 case "$*" in
+  "info --format "*MemTotal*NCPU*) echo "test 15032385536 16" ;;
   "compose config --environment") echo COMPOSE_FILE=compose.yaml:overlay.yaml ;;
   "compose config "*) if test "$COMPOSE_FILE" = "compose.yaml:overlay.yaml:$HOME/.factory/maintenance/selection.json"; then cat managed; else cat config; fi ;;
   "compose down")
@@ -352,6 +359,7 @@ esac
     containers,
     healthy,
     compose,
+    config,
     projectFile,
     read,
   };

@@ -202,7 +202,10 @@ import type { BaseJoin } from "../generated/types/ship/BaseJoin.ts";
 import type { BaseJoinRequest } from "../generated/types/ship/BaseJoinRequest.ts";
 import type { GateAssessmentInput } from "../generated/types/ship/GateAssessmentInput.ts";
 import type { GateVerdict } from "../generated/types/ship/GateVerdict.ts";
+import type { PublicationAnswer } from "../generated/types/ship/PublicationAnswer.ts";
 import type { RecordAcceptedInput } from "../generated/types/ship/RecordAcceptedInput.ts";
+import type { ReviewReturn } from "../generated/types/ship/ReviewReturn.ts";
+import type { ReviewReturnRequest } from "../generated/types/ship/ReviewReturnRequest.ts";
 import type { ShipPlan } from "../generated/types/ship/ShipPlan.ts";
 import type { AssessmentOutcome } from "../generated/types/tools/AssessmentOutcome.ts";
 import type { HumanStepRef } from "../generated/types/tools/HumanStepRef.ts";
@@ -230,9 +233,11 @@ export const activityNames = [
   "effect.reconcile.v1",
   "gate.assess.v1",
   "gate.joinBase.v1",
+  "gate.planPublication.v1",
   "gate.planShip.v1",
   "gate.recordAccepted.v1",
   "gate.returnCi.v1",
+  "gate.returnReview.v1",
   "humanDesk.checkInQuestion.v1",
   "humanDesk.notifyStep.v1",
   "humanDesk.observeStep.v1",
@@ -337,9 +342,11 @@ export const activities = {
   "effect.reconcile.v1": { kind: "activity", name: "effect.reconcile.v1", execution: "control" } as const,
   "gate.assess.v1": { kind: "activity", name: "gate.assess.v1", execution: "control" } as const,
   "gate.joinBase.v1": { kind: "activity", name: "gate.joinBase.v1", execution: "control" } as const,
+  "gate.planPublication.v1": { kind: "activity", name: "gate.planPublication.v1", execution: "control" } as const,
   "gate.planShip.v1": { kind: "activity", name: "gate.planShip.v1", execution: "control" } as const,
   "gate.recordAccepted.v1": { kind: "activity", name: "gate.recordAccepted.v1", execution: "control" } as const,
   "gate.returnCi.v1": { kind: "activity", name: "gate.returnCi.v1", execution: "control" } as const,
+  "gate.returnReview.v1": { kind: "activity", name: "gate.returnReview.v1", execution: "control" } as const,
   "humanDesk.checkInQuestion.v1": {
     kind: "activity",
     name: "humanDesk.checkInQuestion.v1",
@@ -513,9 +520,11 @@ export interface AllActivities {
   readonly "effect.reconcile.v1": (input: StepReconciliation) => Promise<StepDisposition>;
   readonly "gate.assess.v1": (input: GateAssessmentInput) => Promise<GateVerdict>;
   readonly "gate.joinBase.v1": (input: BaseJoinRequest) => Promise<BaseJoin>;
+  readonly "gate.planPublication.v1": (input: StageRequest) => Promise<PublicationAnswer>;
   readonly "gate.planShip.v1": (input: StageRequest) => Promise<ShipPlan>;
   readonly "gate.recordAccepted.v1": (input: RecordAcceptedInput) => Promise<AcceptedRevision>;
   readonly "gate.returnCi.v1": (input: AutomaticReturnRequest) => Promise<AutomaticReturn>;
+  readonly "gate.returnReview.v1": (input: ReviewReturnRequest) => Promise<ReviewReturn>;
   readonly "humanDesk.checkInQuestion.v1": (input: CheckInQuestionRequest) => Promise<CheckInQuestionReceipt>;
   readonly "humanDesk.notifyStep.v1": (input: StepNotificationRequest) => Promise<StepNotificationReceipt>;
   readonly "humanDesk.observeStep.v1": (input: HumanStepObservationRequest) => Promise<ExternalObservation>;

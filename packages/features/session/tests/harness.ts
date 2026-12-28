@@ -89,6 +89,12 @@ export function fixture(runId: string = crypto.randomUUID(), project: string = p
     seq = 0,
     committing = false;
   let last: wire.Fence | undefined;
+  let live = false;
+  /** Control gives nothing to an attempt that was stopped or replaced. A test with a real control fences there. */
+  const current = ({ fence }: { fence: wire.Fence }) => {
+    if (last && (!live || fence.attemptId !== last.attemptId || fence.generation !== last.generation))
+      throw ApplicationFailure.nonRetryable("The attempt is not live", "attempt_superseded");
+  };
   let selectedFor: string | undefined;
   const activities = {
     "checkIn.assess.v1": async () => "continue",
@@ -108,6 +114,7 @@ export function fixture(runId: string = crypto.randomUUID(), project: string = p
       const attemptId = i.variant === "new_attempt" ? i.attemptId : last?.attemptId;
       assert.ok(attemptId);
       last = { runId: i.runId, attemptId, generation: ++generation };
+      live = i.variant === "new_attempt";
       return last;
     },
     "session.workerStatus.v1": async (input) => ({ ...input, profiles: [] }),
@@ -123,7 +130,10 @@ export function fixture(runId: string = crypto.randomUUID(), project: string = p
       measurementQuality: "reported",
       evidenceRef: "poll",
     }),
-    "scheduling.chooseProfile.v1": async () => ({ ...selected, skipped: [] }),
+    "scheduling.chooseProfile.v1": async (i) => {
+      current(i);
+      return { ...selected, skipped: [] };
+    },
     "usage.quotaState.v1": async () => ({
       ...account,
       schemaVersion: 1,
@@ -136,12 +146,10 @@ export function fixture(runId: string = crypto.randomUUID(), project: string = p
       measurementQuality: "reported",
       evidenceRef: "quota",
     }),
-    "scheduling.admit.v1": async () => ({
-      variant: "granted",
-      reservationIds: ["slot"],
-      generation: 1,
-      hostId: "host",
-    }),
+    "scheduling.admit.v1": async (i) => {
+      current(i);
+      return { variant: "granted", reservationIds: ["slot"], generation: 1, hostId: "host" };
+    },
     "scheduling.release.v1": async (i) => {
       releases.push(i);
       return { variant: "released" };
@@ -337,6 +345,7 @@ export class Lab {
       hooks?: { dataConverter?: WorkerOptions["dataConverter"] };
       legacyChoice?: boolean;
       replayEachTask?: boolean;
+      restartAt?: Promise<void>;
     },
     act?: () => Promise<void>,
     pollHost?: string,
@@ -353,15 +362,16 @@ export class Lab {
       );
     const options = { connection: this.env.nativeConnection };
     const intervals = f.intervals ?? [];
-    const control = await Worker.create({
-      ...options,
-      activities: fakes("control"),
-      sinks: timingSink(intervals),
-      ...(f.hooks?.dataConverter && { dataConverter: f.hooks.dataConverter }),
-      taskQueue: CONTROL_QUEUE,
-      workflowBundle: this.bundle,
-      ...(f.replayEachTask && { maxCachedWorkflows: 0 }),
-    });
+    const startControl = () =>
+      Worker.create({
+        ...options,
+        activities: fakes("control"),
+        sinks: timingSink(intervals),
+        ...(f.hooks?.dataConverter && { dataConverter: f.hooks.dataConverter }),
+        taskQueue: CONTROL_QUEUE,
+        workflowBundle: this.bundle,
+        ...(f.replayEachTask && { maxCachedWorkflows: 0 }),
+      });
     const host = await Worker.create({ ...options, activities: fakes("host"), taskQueue: hostQueue("host") });
     const workflowId = `run/${f.start.runId}`;
     this.stopHost = () => host.shutdown();
@@ -371,13 +381,24 @@ export class Lab {
     const workers = [host, ...(poll ? [poll] : [])];
     const running = Promise.all(workers.map((w) => w.run()));
     try {
-      return await control.runUntil(async () => {
-        const handle = await this.env.client.workflow.start("session.RunWorkflow.v1", {
+      const start = () =>
+        this.env.client.workflow.start("session.RunWorkflow.v1", {
           taskQueue: CONTROL_QUEUE,
           workflowId,
           args: [f.start],
           workflowExecutionTimeout: f.start.runId.startsWith("busy-") ? "9 days" : "5 days",
         });
+      const first = await startControl();
+      const started = f.restartAt
+        ? await first.runUntil(async () => {
+            const handle = await start();
+            await f.restartAt;
+            return handle;
+          })
+        : undefined;
+      const control = started ? await startControl() : first;
+      return await control.runUntil(async () => {
+        const handle = started ?? (await start());
         await act?.();
         const histories = [];
         let result: unknown;

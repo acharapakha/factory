@@ -16,6 +16,7 @@ import {
   validateBindingChains,
 } from "@acharapakha/factory-domain/settings";
 import { isMap, isNode, isScalar, stringify } from "yaml";
+import { mergeWayOf } from "../merge-way.ts";
 import { profilesKey, readProfiles } from "../profiles.ts";
 import { mapping, readProjectYaml } from "../project-yaml.ts";
 import { fileIdentity, gatedChanges } from "../store.ts";
@@ -23,6 +24,7 @@ import { criticalPathsOf, helpersOf, isAllowedHost, passthroughOf, reviewApprova
 import { changeFile, generatedModel, generatedWriter, type ProjectFileChange } from "./change.ts";
 
 export type { ProjectChange } from "@acharapakha/factory-domain/policy";
+export type { MergeWay } from "../merge-way.ts";
 export {
   claimsOf,
   githubRepository,
@@ -74,6 +76,7 @@ const fields = [
   "reviewApproval",
   "helpers",
   "linearProjectId",
+  "merge",
 ];
 const bindingsKey = "project.bindings.{role}";
 
@@ -149,6 +152,8 @@ export function parseProjectFileWithLaunch(text: string, defaults: ResolutionInp
     return fail("invalid_review_approval", "reviewApproval");
   const helpers = helpersOf(input);
   if (helpers === undefined) return fail("invalid_helpers", "helpers");
+  const mergeWay = mergeWayOf(input);
+  if (!mergeWay) return fail("invalid_merge", "merge");
   const criticalPaths = criticalPathsOf(input);
   if (!criticalPaths) return fail("invalid_critical_paths", "criticalPaths");
   if (allowedHosts !== undefined && (!Array.isArray(allowedHosts) || !allowedHosts.every(isAllowedHost)))
@@ -273,6 +278,7 @@ export function parseProjectFileWithLaunch(text: string, defaults: ResolutionInp
       workType,
       allowedTeamIds,
       configuration,
+      ...mergeWay,
       settings: patch,
       values: after.value.values,
       ownerProof,
@@ -331,13 +337,16 @@ export function draftProjectFile(
   // Generated reviewers must be generated again. Only declared profiles have a line in the file.
   const generated = generatedWriter(project) ?? generatedModel(project);
   if (generated) delete settings[bindingsKey];
+  const primary = project.profiles[(generated && project.bindings.lead?.chain[0]) || project.profileId];
+  if (!primary) return;
   const declaredIds = generated ? [] : Object.keys(project.profileLines);
   const profiles = Object.fromEntries(declaredIds.map((id) => [id, project.profiles[id]]));
   const text = stringify({
     ...target,
     provider: project.provider,
     profileId: project.profileId,
-    ...project.model,
+    model: primary.model,
+    effort: primary.effort,
     ...(Object.keys(profiles).length && { profiles }),
     workType: project.workType,
     approvalCode: launch.approvalCode,

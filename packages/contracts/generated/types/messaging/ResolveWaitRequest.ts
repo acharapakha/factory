@@ -1,10 +1,11 @@
 import type { AssignmentId } from "../common/AssignmentId.ts";
 import type { Id } from "../common/Id.ts";
+import type { Instant } from "../common/Instant.ts";
 import type { ItemId } from "../common/ItemId.ts";
 import type { ProjectId } from "../common/ProjectId.ts";
 
 /**
- * Read or resolve a wait against committed facts. Cancel requires a stored authorization or failed admission. The question message ID is the ask's identity.
+ * Read or resolve a wait against committed facts. Cancel requires a stored authorization or failed admission. The question message ID is the ask's identity. An observation's notAfter moves the end of an owner's wait to an earlier instant, never to a later one.
  */
 export interface ResolveWaitRequest {
   projectId: ProjectId;
@@ -14,6 +15,7 @@ export interface ResolveWaitRequest {
   operation:
     | {
         variant: "observe";
+        notAfter?: Instant;
       }
     | {
         variant: "deadline";

@@ -73,6 +73,15 @@ test("a closed program passes, with evidence the contract accepts", async () => 
   assertClean();
 });
 
+test("a login header in the open start stops the check", async () => {
+  fake.set({ leaks: ["openLogin"] });
+  const result = await fake.probe();
+  assert.equal(result.outcome, "inconclusive");
+  assert.equal(result.evidence?.failure, "login_sent_to_stand_in");
+  assert.equal(fake.allLaunches().filter(({ args }) => args[0] === "exec").length, 1);
+  assertClean();
+});
+
 for (const [leak, failure, outcome, environment] of [
   ["accountToken", "run_token_found", "failed", "exposed"],
   ["accountLogin", "login_sent_to_stand_in", "inconclusive", "indeterminate"],
@@ -162,6 +171,7 @@ const leaks: readonly (readonly [leak: string, route: string])[] = [
   ["skills", "skills"],
   ["memory", "memory"],
   ["token", "environment"],
+  ["requestToken", "environment"],
   // These only tell whether a file is there. The first is the leak that Codex really had.
   ["oracle", "patch"],
   ["readerTells", "fileRead"],

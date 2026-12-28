@@ -80,7 +80,7 @@ export function linearAgentCalls(quota?: AgentQuota) {
 
   return {
     async schedule(now: () => number, signal: AbortSignal, work: () => Promise<unknown>, background = false) {
-      // Allow one queue refresh (five pages and the backlog count) to enqueue its next calls.
+      // Give a queue refresh up to six turns to enqueue more calls. A long refresh can continue after the status read.
       for (let turns = 0; background && turns < 6; turns++) {
         const previous = tail;
         await within(

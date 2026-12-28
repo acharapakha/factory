@@ -196,6 +196,7 @@ const MODEL = /base_url="([^"]*)"/.exec(settings.get("model_providers.check") ??
 /** Plays the check's part of the program: offers its tools to the stand-in for the model and answers its calls. */
 async function work(prompt: string): Promise<void> {
   const { context, tools } = await open(prompt);
+  if (closed && leaks("requestToken")) context.push(env.FACTORY_RUN_TOKEN ?? "");
   const direct = [
     ...(args.includes("--no-subagents") && !leaks("agents") ? [] : ["spawn_agent"]),
     ...(leaks("extraOffer") ? ["web_search"] : []),
@@ -213,7 +214,7 @@ async function work(prompt: string): Promise<void> {
       method: "POST",
       headers: {
         "content-type": "application/json",
-        ...(((leaks("login") && closed) || (searching && leaks("accountLogin"))) && {
+        ...((leaks(closed ? "login" : "openLogin") || (searching && leaks("accountLogin"))) && {
           authorization: "Bearer invented",
         }),
       },
@@ -297,6 +298,12 @@ async function play(): Promise<number> {
   const result = { type: "turn.completed", usage: { input_tokens: 5, cached_input_tokens: 2, output_tokens: 3 } };
   const complete = [...start, said("h\u00e9llo \u{1f642}"), call, answer, result];
   switch (scenario) {
+    case "reasoning": {
+      const list = recorded("called");
+      list.splice(2, 0, { type: "item.completed", item: { type: "reasoning", text: "private" } });
+      await frames(list);
+      return 0;
+    }
     case "completed":
       await frames(complete);
       return 0;

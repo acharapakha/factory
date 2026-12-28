@@ -45,29 +45,40 @@ export function generatedRoles(leadProfileId: string, model: string) {
   };
 }
 
+/** The names that a change gives a project's own Claude profile. The owner didn't choose them. */
+const ownName = (projectId: string, id: string) =>
+  new RegExp(`^p-${projectId.slice(0, 8)}(?:-[2-9]|-[1-9][0-9]+)?$`).test(id);
+
 /** Compare just the declared profiles. The parser also supplies implicit Claude profiles. */
-export function generatedModel(project: Read["project"]) {
-  const [id, other] = Object.keys(project.profileLines);
-  if (!id || other || project.workType !== "ticket_with_review") return;
+function modelOf(project: Read["project"], roles: typeof generatedReviewer | typeof generatedRoles) {
+  const lead = project.bindings.lead?.chain[0];
+  const id = project.bindings.validator?.chain[0];
+  if (!lead || !id || project.workType !== "ticket_with_review") return;
   const model = project.profiles[id]?.model;
   if (!model) return;
-  const expected = generatedReviewer(project.profileId, model);
-  if (
-    isDeepStrictEqual({ [id]: project.profiles[id] }, expected.profiles) &&
-    isDeepStrictEqual(project.bindings, expected.bindings)
-  )
-    return model;
+  const expected = roles(lead, model);
+  if (!isDeepStrictEqual(project.bindings, expected.bindings)) return;
+  const declared = Object.fromEntries(Object.keys(project.profileLines).map((key) => [key, project.profiles[key]]));
+  if (lead !== project.profileId) {
+    const profile = declared[lead];
+    if (!profile || !ownName(project.projectId, lead)) return;
+    if (profile.provider !== "claude" || profile.modelClass !== "coding") return;
+    delete declared[lead];
+    // Only the primary profile has an implicit reviewer.
+    const reviewer = ownReviewer(lead);
+    if (expected.bindings.validator.chain.includes(reviewer)) {
+      if (!isDeepStrictEqual(declared[reviewer], { ...profile, modelClass: "review" })) return;
+      delete declared[reviewer];
+    }
+  }
+  if (isDeepStrictEqual(declared, expected.profiles)) return model;
 }
 
+/** The Codex model of a file with only the generated reviewer. */
+export const generatedModel = (project: Read["project"]) => modelOf(project, generatedReviewer);
+
 /** The same for a file with Codex in both roles. */
-export function generatedWriter(project: Read["project"]) {
-  const [id] = Object.keys(project.profileLines);
-  const model = id === undefined ? undefined : project.profiles[id]?.model;
-  if (!model || project.workType !== "ticket_with_review") return;
-  const { profiles, bindings } = generatedRoles(project.profileId, model);
-  const declared = Object.fromEntries(Object.keys(project.profileLines).map((name) => [name, project.profiles[name]]));
-  if (isDeepStrictEqual(declared, profiles) && isDeepStrictEqual(project.bindings, bindings)) return model;
-}
+export const generatedWriter = (project: Read["project"]) => modelOf(project, generatedRoles);
 
 /** What a change must leave alone. Compared at the end, so that a mistake here changes no file. */
 function untouched({ project, launch }: Read) {
@@ -123,23 +134,36 @@ export function changeFile(
   }
 
   const type = workType ?? project.workType;
-  const generated = generatedWriter(project) ?? generatedModel(project);
-  const working = generated ? project.model : workingProfile(before.value);
+  const writer = generatedWriter(project);
+  const generated = writer ?? generatedModel(project);
+  const lead = project.bindings.lead?.chain[0];
+  const working = generated && lead ? project.profiles[lead] : workingProfile(before.value);
   const wanted = { model: model ?? working?.model, effort: effort ?? working?.effort };
   const other = wanted.model !== working?.model || wanted.effort !== working?.effort;
   if (other || type !== project.workType) {
-    if (!working || (generated && other && taken.includes(project.profileId))) return err({ code: "custom_profiles" });
+    if (!working) return err({ code: "custom_profiles" });
     doc.set("workType", type);
-    if (!generated && (project.explicit || (other && shared))) {
+    const separate = generated
+      ? lead !== project.profileId || (other && taken.includes(project.profileId))
+      : project.explicit || (other && shared);
+    if (separate) {
       const work = defaults.pack.workTypes?.find(({ definition }) => definition.typeId === type);
       if (!work) return err({ code: "unknown_work_type" });
-      const bound: Record<string, { chain: string[] }> = {};
-      for (const role of new Set(work.stageBindings.map((stage) => stage.primaryRole))) {
+      const bound: Record<string, { chain: string[]; distinct_provider_from?: string }> = {};
+      const roles = new Set(work.stageBindings.map((stage) => stage.primaryRole));
+      const kept =
+        generated && roles.has("validator")
+          ? (writer ? generatedRoles : generatedReviewer)(own, generated).bindings
+          : undefined;
+      for (const role of roles) {
         const review = role === "validator";
         const id = review ? `${own}-review` : own;
+        const codex = review ? kept?.validator : kept?.lead;
+        if (codex) bound[role] = codex;
+        if (codex && !codex.chain.includes(id)) continue;
         const profile = { provider: "claude", ...wanted, modelClass: review ? "review" : "coding" };
         for (const [key, value] of Object.entries(profile)) doc.setIn(["profiles", id, key], value);
-        bound[role] = { chain: [id] };
+        bound[role] ??= { chain: [id] };
       }
       const now = Object.values(bound).flatMap(({ chain }) => chain);
       const then = project.explicit ? Object.values(project.bindings).flatMap((binding) => binding?.chain ?? []) : [];
@@ -186,6 +210,13 @@ function chosen({ project, launch }: Read) {
   return { rest, launch };
 }
 
+interface Roles {
+  readonly profiles: object;
+  readonly bindings: Readonly<
+    Record<string, { readonly chain: readonly string[]; readonly distinct_provider_from?: string }>
+  >;
+}
+
 /** Only what is actually written in the file counts. The parsed project also has implicit Claude profiles. */
 export function reviewFile(text: string) {
   const yaml = readProjectYaml(text);
@@ -194,20 +225,46 @@ export function reviewFile(text: string) {
   const input = doc.toJS();
   const settings = input.settings ?? {};
   const roles = settings[bindingsKey];
+  const lead = roles?.lead?.chain?.[0];
+  const own = typeof lead === "string" && ownName(String(input.projectId), lead) ? input.profiles?.[lead] : undefined;
+  /** What a change of model or effort leaves behind: Claude alone, under a name of this project. */
+  const separate = (workType: string) => {
+    const validator = `${lead}-review`;
+    const review = workType === "ticket_with_review";
+    return {
+      profiles: { [lead]: own, ...(review && { [validator]: { ...own, modelClass: "review" } }) },
+      bindings: { lead: { chain: [lead] }, ...(review && { validator: { chain: [validator] } }) },
+    };
+  };
+  /** The new roles name the primary Claude profiles. This project's own ones take their places. */
+  const withOwn = ({ profiles, bindings }: Roles): Roles => {
+    const reviewer = `${lead}-review`;
+    const names = new Map([
+      [input.profileId, lead],
+      [ownReviewer(input.profileId), reviewer],
+    ]);
+    const bound = Object.entries(bindings).map(([role, binding]) => {
+      const chain = binding.chain.map((id) => names.get(id) ?? id);
+      return [role, { ...binding, chain }] as const;
+    });
+    const reviews = bound.some(([, { chain }]) => chain.includes(reviewer));
+    return {
+      profiles: { [lead]: own, ...(reviews && { [reviewer]: { ...own, modelClass: "review" } }), ...profiles },
+      bindings: Object.fromEntries(bound),
+    };
+  };
+  const alone =
+    own?.provider === "claude" &&
+    isDeepStrictEqual({ profiles: input.profiles, bindings: roles }, separate(input.workType));
   return {
     chosen:
-      doc.has("profiles") ||
-      Object.values(roles ?? {}).some((role) => mapping(role) && Array.isArray(role.chain) && role.chain.length),
-    matches(profiles: object, bindings: object) {
-      return (
-        input.workType === "ticket_with_review" &&
-        isDeepStrictEqual(input.profiles, profiles) &&
-        isDeepStrictEqual(roles, bindings)
-      );
-    },
-    edit(workType: string, review?: { profiles: object; bindings: object }) {
+      !alone &&
+      (doc.has("profiles") ||
+        Object.values(roles ?? {}).some((role) => mapping(role) && Array.isArray(role.chain) && role.chain.length)),
+    edit(workType: string, review?: Roles) {
       doc.set("workType", workType);
       input.workType = workType;
+      if (own) review = review ? withOwn(review) : separate(workType);
       if (review) {
         doc.set("profiles", doc.createNode(review.profiles));
         doc.setIn(["settings", bindingsKey], doc.createNode(review.bindings));

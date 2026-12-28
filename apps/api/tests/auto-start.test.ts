@@ -91,6 +91,13 @@ test("one queue read fills both agent places in order and leaves the third ticke
   assert.deepEqual(lines, [started("EX-1"), started("EX-2")]);
 });
 
+test("one queue read fills four places and leaves the fifth ticket waiting", async (t) => {
+  const { events, lines } = await run(t, "four");
+  const tickets = ["EX-1", "EX-2", "EX-3", "EX-4"];
+  assert.deepEqual(events, ["minute", "queue", ...tickets.map((key) => `submit ${key}`), ...end]);
+  assert.deepEqual(lines, tickets.map(started));
+});
+
 test("once the owner switches it on over HTTP, the next look starts a ready ticket", async (t) => {
   const { events, lines } = await run(t, "switched");
   const command = `SetAdmission ${JSON.stringify({ mode: "auto", maxOpen: 1 })}`;
@@ -136,6 +143,15 @@ test("with nothing ready the queue is read again after five minutes and not befo
   assert.deepEqual(lines, []);
 });
 
+test("an incomplete queue starts nothing and explains why once across three looks", async (t) => {
+  const { events, lines } = await run(t, "incomplete");
+  assert.deepEqual(minutesOf(events, "queue"), [1, 6, 11]);
+  assert.ok(!events.some((event) => event.startsWith("submit ")));
+  assert.deepEqual(lines, [
+    `The factory cannot start a ticket automatically for ${first} because it could not read all the open tickets. The tracker has more open tickets than the factory can read or the list kept changing. If this continues, move tickets that can wait to the backlog. The factory will look again in five minutes.`,
+  ]);
+});
+
 test("a failing tracker is reported once, leaves other projects their turn and is asked again", async (t) => {
   const { events, lines } = await run(t, "failure", [first, second]);
   // The second project starts its two tickets, is full then and is not asked again.
@@ -146,9 +162,9 @@ test("a failing tracker is reported once, leaves other projects their turn and i
   assert.deepEqual(lines, [refused(first, "unavailable"), ...both, ...both]);
 });
 
-test("no second look starts while one is still running", async (t) => {
+test("the next look waits five minutes after a slow read ends in minute seven", async (t) => {
   const { events } = await run(t, "slow");
-  assert.deepEqual(minutesOf(events, "queue"), [1, 8]);
+  assert.deepEqual(minutesOf(events, "queue"), [1, 12]);
 });
 
 test("a stop during a look waits for that look and looks at no further project", async (t) => {

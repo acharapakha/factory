@@ -139,6 +139,7 @@ describe("recordings of the real program", () => {
     const spec = { ...fake.spec, runDir: `${fake.spec.runDir}-second` };
     const second = await read(await fake.runtime.resume(ref, spec));
     assert.deepEqual(second[0], started);
+    assert.deepEqual(second.slice(1, 4), Array(3).fill({ type: "working" }));
     assert.equal(second.at(-1)?.type, "turn.completed");
     const secondQuota = second.find((event) => event.type === "rate_limit_observed");
     assert.ok(secondQuota?.type === "rate_limit_observed");
@@ -168,20 +169,23 @@ describe("recordings of the real program", () => {
   });
 
   // Why: the program prints these lines in the middle of good work, and a line taken for unknown ends the ticket.
-  for (const [scenario, calls] of [
+  for (const [scenario, reports] of [
     // One call of 35 seconds. The line about it names the call as its parent, which is no subagent.
-    ["long-call", 1],
-    ["compaction", 2],
+    ["long-call", 0],
+    ["compaction", 3],
     // The shortening failed, but there was room left.
     ["compaction-failed", 2],
   ] as const)
-    test(`${scenario}: lines that only report progress change nothing`, async () => {
+    test(`${scenario}: only compaction signals model activity`, async () => {
       const events = await play({ scenario });
       assert.deepEqual(
         events.map((event) => event.type),
         [
           "session.started",
-          ...Array.from({ length: calls }, () => ["tool.requested", "tool.completed"]).flat(),
+          "tool.requested",
+          "tool.completed",
+          ...Array<string>(reports).fill("working"),
+          ...(reports ? ["tool.requested", "tool.completed"] : []),
           "assistant.text",
           "usage",
           "turn.completed",
@@ -236,7 +240,7 @@ describe("recordings of the real program", () => {
       const ends = "api_error_status" in result && result.api_error_status === 429 ? "turn.limit" : "error";
       assert.deepEqual(
         events.map((event) => event.type),
-        ["session.started", ends],
+        ["session.started", ...(name.includes("thinking") ? ["working"] : []), ends],
       );
     });
 
@@ -378,6 +382,14 @@ describe("a result decides only what it says", () => {
       const last = (await play({ scenario: "unknown_frame", frame })).at(-1);
       assert.deepEqual(last, { type: "error", errorClass: "adapter_incompatible", detail });
     });
+
+  // The program may still report on its own work after the result. That must not turn a finished turn into a mismatch.
+  test("a progress line after the result changes nothing", async () => {
+    const late = { type: "system", subtype: "thinking_tokens", session_id: "{{session}}" };
+    const events = await play({ scenario: "result_override", frames: [], result: {}, afterResult: [late], exit: 0 });
+    assert.equal(events.at(-1)?.type, "turn.completed");
+    assert.ok(!events.some((event) => event.type === "working"));
+  });
 
   test("a completion with a call still open fails", async () => {
     const last = (await play({ scenario: "open_call" })).at(-1);
