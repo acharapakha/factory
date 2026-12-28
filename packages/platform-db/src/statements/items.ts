@@ -231,7 +231,8 @@ export const pendingShipment = declare<[string], string>(
 // Only these traversals will ask again before sending under a new approval. Read the gate without
 // locking it: the desk takes approval locks before the label lock that orders competing claims.
 const afterApproval = "t.kind='delivery' and starts_with(t.traversal_id,'trv_after_approval_')";
-const shipGate = `select from public.approvals a join public.ship_records r
+const shipGate = `select a.approval_id,a.state,a.opened_at,a.changed_at
+  from public.approvals a join public.ship_records r
     on r.project_id=a.project_id and r.kind='assessment' and r.subject_id=a.approval_id
   where a.project_id=t.project_id and a.item_id=t.item_id and a.run_id is null and a.scope->>'kind'='gate'
     and r.body->>'bindingDigest'=a.binding_digest
@@ -240,7 +241,12 @@ const shipGate = `select from public.approvals a join public.ship_records r
     and r.body#>>'{assessment,gateKind}'='ship'
     and r.body#>'{assessment,scope}'=jsonb_build_object(
       'projectId',t.project_id::text,'itemId',t.item_id,'traversalId',t.traversal_id)`;
-const standingClaim = `exists(${shipGate} and a.approval_id=t.claim_id and a.state in ('approved','consumed'))`;
+// A new gate can open in the same millisecond the last one was consumed.
+const standingClaim = `exists(with gates as (${shipGate})
+  select from gates a where a.approval_id=t.claim_id
+    and (a.state='approved' or (a.state='consumed' and not exists(
+      select from gates n where n.approval_id<>a.approval_id
+        and (n.state in ('pending','approved') or n.opened_at>a.changed_at)))))`;
 
 // Check the shipment and the loss of approval on the same snapshot. The broker can change both.
 export const clearLapsedDelivery = declare<[], void>(

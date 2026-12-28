@@ -6887,12 +6887,12 @@ async function deliveryPair(t: TestContext, name: string, second = "trv_after_ap
         body: { assessment, bindingDigest, approvalScope: scope },
       }));
       await write(async ({ area }) => {
-        if (previousApprovalId) await area.replace(itemId, [previousApprovalId]);
+        const before = previousApprovalId ? await area.replace(itemId, [previousApprovalId]) : null;
         await area.open({
           scope,
           waiter: { kind: "item", itemId },
           bindingDigest,
-          ...(previousApprovalId && { previousApprovalId }),
+          ...(before?.tag === "voided" && { previousApprovalId: before.scope.approvalId }),
         });
         return { result: true };
       });
@@ -6957,6 +6957,24 @@ test("an earlier pending delivery gives way even when its approval races the gra
   await owner.query("update public.approvals set state='consumed' where approval_id='second'");
   assert.equal(await a.claim("first"), "waiting");
   assert.equal(await b.claim("second"), "granted");
+});
+
+test("a new ship gate after consumption yields the turn until the next approval can claim it", async (t) => {
+  const { a, b, ctx, owner, withdraw } = await deliveryPair(t, "consumed-turn");
+  const first = await a.ask("first");
+  await first();
+  assert.equal(await a.claim("first"), "granted");
+  await owner.query(`set app.project_id='${ctx.projectId}'`);
+  await owner.query("update public.approvals set state='consumed' where approval_id='first'");
+  const rival = await b.ask("rival");
+  await rival();
+  assert.equal(await b.claim("rival"), "waiting");
+  const next = await a.ask("next", "first");
+  assert.equal(await b.claim("rival"), "granted");
+  await next();
+  assert.equal(await a.claim("next"), "waiting");
+  await withdraw("rival");
+  assert.equal(await a.claim("next"), "granted");
 });
 
 // A near match would opt in by mistake if the underscores were SQL wildcards.
