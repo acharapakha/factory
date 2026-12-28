@@ -214,6 +214,8 @@ export function automaticReview(
       if (yaml.chosen) {
         if (!prior || prior.leadProfileId !== p.profileId) return;
         if (addedModel(p.project) !== prior.model) return;
+        // The owner put the roles back. Without this, a later start would not see that the owner takes them out again.
+        if (prior.state === "withdrawn") save(prior, "applied");
       } else if (prior?.state === "applied") {
         say(`You turned off Codex review for ${label}. It will stay off.`);
         return;
