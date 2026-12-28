@@ -2,7 +2,7 @@
 # Runs the proofs on a real PostgreSQL, NATS and Temporal, in parts. Each part has a stack of its own, so CI gives each
 # a machine of its own. Without a name, all parts run one after the other. --files prints which file belongs to which part.
 set -euo pipefail
-parts=(storage features approvals items sessions races setup)
+parts=(storage features approvals items sessions races setup projects)
 part="${1-}"
 
 # A new *.postgres.ts file joins the features by itself. The parts name all others.
@@ -19,6 +19,10 @@ setup=(
   # Uses the ticket left by project setup and changes the schema, so it must run last here.
   packages/platform-db/tests/open-tickets.postgres.ts
 )
+# The longest file. An installation belongs to one login, so its halves can't share a database: the tests with these
+# names run in setup, and all others in projects.
+projects=apps/api/tests/projects.postgres.ts
+half='^(setup|settings|start|find) '
 isolation=(
   packages/platform-db/tests/postgres.ts
   packages/platform/bus/tests/nats.ts
@@ -36,7 +40,7 @@ while IFS= read -r file; do
 done < <(find apps packages -name node_modules -prune -o -name fixtures -prune -o -name '*.postgres.ts' -print | LC_ALL=C sort)
 
 case "$part" in
-  storage | features | approvals | items | sessions | races | setup) ;;
+  storage | features | approvals | items | sessions | races | setup | projects) ;;
   '')
     status=0
     for part in "${parts[@]}"; do bash "$0" "$part" || status=$?; done
@@ -50,6 +54,7 @@ case "$part" in
     printf 'sessions %s\n' "${sessions[@]}"
     printf 'races %s\n' "${races[@]}"
     printf 'setup %s\n' "${setup[@]}"
+    printf 'projects %s\n' "$projects"
     exit
     ;;
   *)
@@ -158,7 +163,12 @@ case "$part" in
   sessions) node --test "${sessions[@]}" || status=$? ;;
   races) node --test "${races[@]}" || status=$? ;;
   setup)
-    for file in "${setup[@]}"; do node --test "$file" || status=$?; done
+    for file in "${setup[@]}"; do
+      only=()
+      if [[ $file == "$projects" ]]; then only=(--test-name-pattern="$half"); fi
+      node --test ${only[@]+"${only[@]}"} "$file" || status=$?
+    done
     ;;
+  projects) node --test --test-skip-pattern="$half" "$projects" || status=$? ;;
 esac
 exit "$status"
