@@ -10,11 +10,14 @@ import {
   validateCheckpointResult,
   validateEvidenceAcceptance,
   validateEvidenceView,
+  validateStagedQuestion,
   validateWorkContext,
 } from "@acharapakha/factory-contracts";
 import { digestBytes } from "@acharapakha/factory-contracts/digest";
 import { ok } from "@acharapakha/factory-contracts/kernel";
 import {
+  readConversation,
+  readMailbox,
   readWorkPath,
   recordActivity,
   recordCitation,
@@ -969,4 +972,29 @@ test("a private turn artifact does not deny later runs access to public evidence
   await record(claim("Available"));
   assert.equal((await read({ itemId })).entries.length, 1);
   assert.equal((await context(itemId, "full")).entries.length, 1);
+});
+
+// A retry at the public tool must still refer to the same reserved slot. Until commit the owner sees nothing.
+test("a live writer can stage only one question and cannot leak a token in it", async (t) => {
+  const project = await openProject(t);
+  const { context } = await openOwner(project);
+  const { itemId, token, logicalTurn, fence } = await startRun(project, "writer", {
+    writing: "b".repeat(40),
+    withQuestion: true,
+  });
+  const { connect } = await serve(t, project);
+  const { call, code } = await connect(token);
+  const input = {
+    to: { variant: "human" },
+    question: "Keep both names?",
+    options: ["One", "Both"],
+    recommendedOptionId: "o2",
+  };
+  assert.equal(await code("pipeline_ask", { ...input, options: ["One", token] }), "quarantined");
+  const { structuredContent: first } = await call("pipeline_ask", input);
+  assert.ok(validateStagedQuestion(first));
+  assert.deepEqual((await call("pipeline_ask", input)).structuredContent, first);
+  assert.equal(await code("pipeline_ask", { ...input, recommendedOptionId: "o1" }), "IDEMPOTENCY_CONFLICT");
+  assert.deepEqual((await readMailbox(project.context, { logicalTurn, fence })).question, first.requestIdentity);
+  assert.deepEqual((await readConversation(context, itemId))?.entries, []);
 });

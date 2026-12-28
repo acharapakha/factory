@@ -14,6 +14,7 @@ import {
   changeProjectFile,
   draftProjectFile,
   generatedModel,
+  generatedReviewer,
   generatedRoles,
   generatedWriter,
   ProgramFailure,
@@ -227,7 +228,7 @@ for (const [name, generated] of Object.entries({
   "only the reviewer": onlyReviewer,
 })) {
   test(`a new project inherits review without inheriting the generated roles: ${name}`, () => {
-    const first = read(generated);
+    const first = read(changed(generated, { model: "another" }, ["main"]).text);
     const { project } = first;
     const draft = draftProjectFile(
       first,
@@ -245,6 +246,7 @@ for (const [name, generated] of Object.entries({
     assert.ok(draft);
     assert.equal(read(draft.text).project.workType, "ticket_with_review");
     assert.ok(!reviewFile(draft.text).chosen);
+    assert.equal(read(draft.text).project.model.model, "another");
   });
 
   const model = (text: string) => generatedWriter(read(text).project) ?? generatedModel(read(text).project);
@@ -253,10 +255,39 @@ for (const [name, generated] of Object.entries({
     assert.equal(model(text), "test-model");
     assert.deepEqual(read(text).project.model, { model: "another", effort: "low" });
     assert.ok(!reviewFile(changed(text, { workType: "ticket_without_validation" }).text).chosen);
-    assert.deepEqual(changeProjectFile(text, { effort: "high" }, ["main"], defaults), {
-      ok: false,
-      error: { code: "custom_profiles" },
-    });
+    const own = changed(text, { effort: "high" }, ["main"]);
+    assert.equal(own.ownProfile, "p-0f0e0d0c");
+    const next = changed(own.text, { model: "new-model" }, ["main"]);
+    const { project } = read(next.text);
+    assert.deepEqual(project.model, read(text).project.model);
+    const claude = { provider: "claude", model: "new-model", effort: "high" };
+    assert.deepEqual(project.profiles["p-0f0e0d0c"], { ...claude, modelClass: "coding" });
+    const { lead, validator } = read(generated).project.bindings;
+    const named = (chain: readonly string[] = []) => chain.map((id) => id.replace(/^main/, "p-0f0e0d0c"));
+    assert.deepEqual(project.bindings.lead?.chain, named(lead?.chain));
+    assert.deepEqual(project.bindings.validator?.chain, named(validator?.chain));
+    if (validator?.chain.includes("main-review"))
+      assert.deepEqual(project.profiles["p-0f0e0d0c-review"], { ...claude, modelClass: "review" });
+    assert.equal(model(next.text), "test-model");
+    const chosen = parse(next.text);
+    const roles = chosen.settings[bindingsKey];
+    const found = (project: Parameters<typeof generatedModel>[0]) =>
+      generatedWriter(project) ?? generatedModel(project);
+    roles.lead.chain.push("main");
+    assert.equal(found({ ...project, bindings: roles }), undefined);
+    roles.lead.chain.pop();
+    roles.validator.chain = ["main-review"];
+    assert.equal(found({ ...project, bindings: roles }), undefined);
+    const profiles = { ...project.profiles, "p-0f0e0d0c": { ...chosen.profiles["p-0f0e0d0c"], provider: "agy" } };
+    assert.equal(found({ ...project, profiles }), undefined);
+    const off = changed(next.text, { workType: "ticket_without_validation" }, ["main"]);
+    assert.deepEqual(read(off.text).project.bindings, { lead: { chain: ["p-0f0e0d0c"] } });
+    assert.deepEqual(Object.keys(parse(off.text).profiles), ["p-0f0e0d0c"]);
+    // Later the same roles are added again, beside the profile that the project got meanwhile.
+    const again = (generated === automatic ? generatedRoles : generatedReviewer)("main", "test-model");
+    const added = reviewFile(off.text).edit("ticket_with_review", again);
+    assert.deepEqual(read(added).project.bindings, project.bindings);
+    assert.equal(model(added), "test-model");
     assert.equal(model(text.replace("distinct_provider_from: lead", "")), undefined);
   });
 }

@@ -9,7 +9,7 @@ import { snapshotLabels } from "@acharapakha/factory-domain/policy";
 import { GIT_OBJECT_ID } from "@acharapakha/factory-ports/code-host";
 import { unknownLabels } from "./bind.ts";
 import { fingerprint, IDEMPOTENCY_CONFLICT, recordId } from "./identity.ts";
-import { matchPlan, stepProblem } from "./plan.ts";
+import { matchMerge, stepProblem } from "./plan.ts";
 import type { ShipSource, ShipStore } from "./types.ts";
 
 function invalid(field: string): never {
@@ -27,7 +27,7 @@ export async function accept(store: ShipStore, input: RecordAcceptedInput): Prom
   if (data?.state !== "complete") invalid("operation");
   const { proposal, source, approval, assessment, completion, approver, parent } = data;
   const { scope, operationKey, approvalId, mergeStepId } = input;
-  const plan = matchPlan(scope, proposal, source);
+  const plan = matchMerge(scope, proposal, source);
   if (operationKey !== proposal.operationKey || mergeStepId !== plan?.mergeStepId) invalid("ship plan");
 
   const approved = approval.scope;

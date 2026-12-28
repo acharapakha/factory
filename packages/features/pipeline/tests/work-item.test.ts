@@ -771,6 +771,8 @@ describe("WorkItemWorkflow", () => {
       ["brief_withheld", "brief_withheld"],
       ["puzzles", "unknown_frame:system_mystery"],
       ["misfits", "program_mismatch:hook_ran"],
+      ["progress_silent", "progress_silent"],
+      ["progress_loop", "progress_loop"],
       ["stays_down", "run_not_resumed:provision_failed"],
     ] as const)
       test(`a run that ends by ${reason} ends the item with that reason`, async () => {

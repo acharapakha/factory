@@ -132,6 +132,12 @@ test("a paused item with an open question is shown once, under the questions", a
   assert.match(stdout, /^Question of the agent on item-1, [^\n]*\n {2}1 {2}"Old"\n {2}2 {2}"New"\n$/, stderr);
 });
 
+// Only logins that can answer should be pointed at the command for this particular question.
+test("waiting gives the owner the question ID and the answer command", async (t) => {
+  const { run } = await factory(t, [{ ...PAUSED, asks: true }], [...OPERATIONS, "AnswerAsk"]);
+  assert.match((await run("waiting")).stdout, / answer item-1 question-1\n$/);
+});
+
 test("the wait ends at the first look that finds a paused item", async (t) => {
   const { run, workReads } = await factory(t, [PAUSED]);
   assert.deepEqual(await run("waiting", "--wait", "60"), { status: 0, stdout: PAUSED_ENTRY, stderr: "" });

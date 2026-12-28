@@ -67,6 +67,8 @@ An exposed route ends the check with a failed verdict. Otherwise a named cause e
 
 The output doesn't tell whether a tool outside the two servers ran. A call of a name that the check saw refused is recorded as denied. Any other name, and any line that only a tool of the host makes, ends the turn with `host_tool_answered` and takes the pass back. The optional `onHostTool` callback notifies the host then.
 
+During an open turn, reasoning items yield `working` without their content. With the settings here the program prints none, so nothing shows that the model thinks. The runtime therefore names 30 minutes as its `quietMs`. In 1,245 runs, nearly all at medium or high effort, the longest stretch without a visible event or an open tool was 544 seconds. Measure again before a higher effort becomes usual. Warnings and provider retries give no activity.
+
 ## Tokens
 
 The tokens of a turn come from its last line. They are the sum of all calls of the model in that turn, the ones that shorten a long conversation included. Cached input is part of the input.

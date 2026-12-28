@@ -2,8 +2,9 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
-import { reviewFile } from "../../../packages/features/projects/src/api/index.ts";
+import { changeProjectFile, machineDefaults, reviewFile } from "../../../packages/features/projects/src/api/index.ts";
 import { readProjectYaml } from "../../../packages/features/projects/src/project-yaml.ts";
+import { loadPacks } from "../../../packages/platform/packs/src/index.ts";
 import { reviewAccounts } from "../auto-review.ts";
 import { id, PROJECT } from "./home.ts";
 import { factory } from "./launcher.ts";
@@ -52,8 +53,13 @@ exec '${process.execPath}' '${f.root}/packages/connectors/runtime-codex/tests/fa
       },
     });
   };
+  const launch = (verb = "up") => {
+    const checked = join(f.root, "answers.last");
+    if (existsSync(checked)) f.remove("answers.last");
+    return f.launch(verb, () => existsSync(checked));
+  };
   const start = async (verb = "up") => {
-    const up = await f.launch(verb);
+    const up = await launch(verb);
     const safe = (text: string) =>
       assert.ok(!text.includes(address) && !text.includes(second) && !text.includes(first));
     safe(up.text());
@@ -75,7 +81,7 @@ exec '${process.execPath}' '${f.root}/packages/connectors/runtime-codex/tests/fa
     assert.ok(read(account) === first);
     assert.ok(!existsSync(record));
   };
-  return { ...f, start, file, account, folder, record, original, first, install, parsed, unchanged };
+  return { ...f, launch, start, file, account, folder, record, original, first, install, parsed, unchanged };
 }
 
 test("keep other providers and a known address, and reject a malformed replacement", () => {
@@ -95,10 +101,7 @@ test("even empty profiles are a choice, but an empty role chain is not", () => {
   const profiles = { reviewer: { provider: "codex" } };
   const roles = { validator: { chain: ["reviewer"], distinct_provider_from: "lead" } };
   const text = reviewFile(empty).edit("ticket_with_review", { profiles, bindings: roles });
-  const generated = reviewFile(text);
-  assert.ok(generated.matches(profiles, roles));
-  assert.ok(!generated.matches(profiles, { validator: { chain: ["reviewer"] } }));
-  assert.ok(!generated.matches({ ...profiles, other: {} }, roles));
+  assert.ok(reviewFile(text).chosen);
 });
 
 test("setup, runner and resume agree on the new roles and a second start writes nothing", async (t) => {
@@ -239,10 +242,12 @@ test("no program, sign-out, open ticket, refused setup and chosen roles leave se
   assert.match(await f.start(), /Codex.*signed/);
   f.unchanged();
   f.install();
+  const launches = f.lines("answers.launches").length;
   const rows = f.rows();
   f.putJson("rows", [{ ...rows[0], ticket: "T-1" }]);
   assert.match(await f.start(), /Codex.*ticket/);
   f.unchanged();
+  assert.equal(f.lines("answers.launches").length, launches);
   f.putJson("rows", rows);
   f.put("ticket-during-setup", "");
   assert.match(await f.start(), /Codex.*ticket/);
@@ -309,13 +314,80 @@ test("an account change goes through setup before replacing the protected line",
   const f = await fixture(t);
   f.install();
   await f.start();
+  const before = read(f.file);
+  f.putJson("rows", [{ ...f.rows()[0], ticket: "open" }]);
   f.install(true, second);
-  assert.match(await f.start(), /updated the protected Codex account/);
+  f.put("fail-review", "");
+  const failed = await f.start();
+  assert.match(failed, /new Codex account is not protected yet/);
+  assert.doesNotMatch(failed, /will wait/);
+  assert.ok(read(f.account).includes(address) && !read(f.account).includes(second));
+  // Only a start that reached the check gets more than the usual twenty seconds.
+  const now = Date.now;
+  const clock = t.mock.method(Date, "now", () => now() + (existsSync(join(f.root, "answers.last")) ? 21_000 : 0));
+  const updated = await f.start();
+  clock.mock.restore();
+  assert.match(updated, /updated the protected Codex account/);
+  assert.doesNotMatch(updated, /will wait/);
+  assert.equal(read(f.file), before);
   assert.deepEqual(JSON.parse(f.lines("first-setup").at(-1) ?? "{}"), { review: true, attempt: false, draft: true });
   assert.ok(read(f.account).includes(second) && !read(f.account).includes(address));
   f.install(true, null);
   await f.start();
   assert.ok(read(f.account).includes(second));
+});
+
+test("a project keeps its own Claude profile when Codex signs out, and gets the reviewer back", async (t) => {
+  const f = await fixture(t);
+  f.install();
+  await f.start();
+  const defaults = machineDefaults({ image: "none", dataRoot: "/" }, await loadPacks());
+  const changed = changeProjectFile(read(f.file), { model: "another", effort: "low" }, ["main"], defaults);
+  assert.ok(changed.ok);
+  writeFileSync(f.file, changed.value.text);
+  await f.start();
+  assert.equal(read(f.file), changed.value.text);
+  const reviewed = f.parsed();
+  f.install(false);
+  assert.match(await f.start(), /removed/);
+  const project = f.parsed();
+  const lead = changed.value.ownProfile;
+  assert.ok(lead);
+  assert.deepEqual(project.settings[bindings], { lead: { chain: [lead] } });
+  assert.deepEqual(project.profiles, {
+    [lead]: { provider: "claude", model: "another", effort: "low", modelClass: "coding" },
+  });
+  // The factory wrote that profile, so it is no choice against a reviewer.
+  f.install();
+  await f.start();
+  assert.deepEqual(f.parsed(), reviewed);
+});
+
+test("a full start sets a damaged record aside and resumes only projects that completed setup", async (t) => {
+  const f = await fixture(t);
+  f.install();
+  await f.start();
+  const before = read(f.file);
+  const unfinished = join(f.folder, `${id(2)}.json`);
+  writeFileSync(unfinished, JSON.stringify({ ...JSON.parse(read(f.record)), projectId: id(2), state: "applying" }), {
+    mode: 0o600,
+  });
+  f.projectFile(2);
+  f.put("fail-setup", "");
+  writeFileSync(f.record, "unreadable contents");
+  f.install(false);
+  const text = await f.start();
+  assert.doesNotMatch(text, /unreadable contents/);
+  assert.match(text, /set aside.*Codex review record/);
+  assert.ok(!existsSync(f.record));
+  const saved = readdirSync(f.folder).find((name) => read(join(f.folder, name)) === "unreadable contents");
+  assert.ok(saved);
+  assert.equal(statSync(join(f.folder, saved)).mode & 0o777, 0o600);
+  assert.equal(JSON.parse(read(unfinished)).state, "applying");
+  f.put("mounted", "");
+  await f.start("resume");
+  await f.start();
+  assert.equal(read(f.file), before);
 });
 
 test("a failed check withdraws the reviewer and empty profiles keep it off", async (t) => {

@@ -1,0 +1,27 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:ship:ReviewReturn:1
+title: ReviewReturn
+$comment: "lifecycle: draft."
+description: >-
+  Only a recorded return gives the reference and the number among all returns of the item.
+  The finding stays in the project's artifact store.
+type: object
+discriminator: { propertyName: variant }
+oneOf:
+  - type: object
+    additionalProperties: false
+    required: [variant, ref, number]
+    properties:
+      variant: { const: returned }
+      ref: { $ref: "urn:factory:common:Id:1" }
+      number: { type: integer, minimum: 1, maximum: 9007199254740991 }
+  - type: object
+    additionalProperties: false
+    required: [variant]
+    properties:
+      variant: { const: exhausted }
+  - type: object
+    additionalProperties: false
+    required: [variant]
+    properties:
+      variant: { const: not_needed }

@@ -178,8 +178,9 @@ async function freeze(
   request: TurnExecution,
   id: string,
   revision: string,
-  scope?: PushInput["scope"],
-  checks?: NamedChecks,
+  scope: PushInput["scope"] | undefined,
+  checks: NamedChecks | undefined,
+  signal: AbortSignal,
 ) {
   const { resources, content, folders } = p;
   requireHost(
@@ -207,6 +208,8 @@ async function freeze(
       mirrorPath: unsealed(resources.scratch, id),
       ...(scope && { scope }),
     },
+    (code) => host.report(code),
+    signal,
   );
   if (!checked.ok) throw new Refusal(checked.error.kind);
   requireHost(summaryDigest, "summary_missing");
@@ -235,7 +238,8 @@ async function standing(
   const delegating = final && !isHelper && (facts?.stagedRequests.length ?? 0) > 0;
   let wipCommit: string | undefined;
   let helperStartHead: string | undefined;
-  if (content.workspace) {
+  // A question comes before the work. The writer starts again with the answer, so a commit made too early is dropped.
+  if (content.workspace && turnOutcome !== "waiting_for") {
     const { baseRevision: base, start, continueFrom } = content.workspace;
     const revision = await head(box, base);
     if (isHelper) {
@@ -273,6 +277,8 @@ export async function finish(
   extra: AbortSignal,
   /** Gives the turn to the writer once more, with this added to its objective. Nothing comes back if that failed. */
   again: (note: string) => Promise<Events | undefined>,
+  /** Ends the turn. */
+  signal: AbortSignal,
 ) {
   const { resources, content, box, output } = p;
   const { logicalTurn, fence } = request;
@@ -323,6 +329,7 @@ export async function finish(
           ? { startHead: helperStartHead, allowedPaths: content.delegation.allowedPaths }
           : undefined,
         checks,
+        signal,
       );
     if (content.review) answerDigest = await keepAnswer(host, p, lastMessage);
   }

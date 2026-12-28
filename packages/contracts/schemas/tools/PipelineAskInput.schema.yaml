@@ -3,7 +3,8 @@ $id: urn:factory:tools:PipelineAskInput:1
 title: PipelineAskInput
 description: >-
   Stage a blocking question for one run, one role or an authorized human. A requested deadline can
-  shorten an agent's wait. Human questions have no deadline (rule ask-deadline).
+  shorten an agent's wait. For owner questions the server sets the wait time. The writer
+  supplies two to six choices and recommends one by position (o1 through o6).
 type: object
 additionalProperties: false
 required: [to, question]
@@ -43,3 +44,4 @@ properties:
     x-factory-set: true
     items: { $ref: "urn:factory:common:InputRef:1" }
   requestHandle: { $ref: "urn:factory:common:Id:1" }
+  recommendedOptionId: { type: string, pattern: "^o[1-6]$" }

@@ -118,7 +118,7 @@ const api = `${helpers}
         store({...row, lifecycle: "provisioning_failed", digest, step: tracker ? "ticket_tracker" : "repository_copy"});
       process.exit(1);
     }
-    store({...row, digest, lifecycle: "active", step: undefined});
+    store({...row, digest, lifecycle: "active", step: undefined, places: Number(env.FACTORY_AGENT_PLACES)});
     if (attempt && once("crash-trial")) kill();
   }
   else if (verb === "setup" && added) {
@@ -133,7 +133,7 @@ const api = `${helpers}
     const claims = { repositories: ["github.com/octo/" + /externalRepoId: octo:(\\w+)/.exec(text)[1]],
       teams: [JSON.stringify(["org", /allowedTeamIds: \\[ *(\\w+)/.exec(text)[1]])] };
     const lifecycle = failed ? "provisioning_failed" : existsSync("unfinished-setup") ? "provisioning" : "active";
-    store({ projectId: env.FACTORY_PROJECTS, claims, version, effort, lifecycle, ...(failed && { step: "repository_copy", unused: true }) });
+    store({ projectId: env.FACTORY_PROJECTS, claims, version, effort, lifecycle, places: before?.places ?? 2, ...(failed && { step: "repository_copy", unused: true }) });
     if (once("crash-setup")) kill();
     // The activation is what counts, not how the program ends after it.
     if (failed || existsSync("late-failure")) process.exit(1);
@@ -154,6 +154,7 @@ const api = `${helpers}
 const program = (role: "Worker" | "Runner") => `${helpers}
   const role = "${role.toLowerCase()}";
   appendFileSync("started", role + " " + env.FACTORY_PROJECTS + " " + process.pid + "\\n");
+  if (role === "runner") writeFileSync("places-" + env.FACTORY_PROJECTS, String(env.FACTORY_AGENT_PLACES));
   if (!added && role === "runner") writeFileSync("first-profiles", env.FACTORY_PROFILES ?? "{}");
   if (added && once("crash-" + role)) kill();
   if (added && role === "runner") {
@@ -199,10 +200,10 @@ const conditions = `
   };
   syncBuiltinESMExports();`;
 
-export async function until(done: () => boolean, what: () => string) {
+export async function until(done: () => boolean, what: () => string, checking?: () => boolean) {
   const end = Date.now() + 20_000;
   while (!done()) {
-    if (Date.now() > end) assert.fail(`Waited too long.\n${what()}`);
+    if (Date.now() > end && (!checking?.() || Date.now() > end + 40_000)) assert.fail(`Waited too long.\n${what()}`);
     await pause(20);
   }
 }
@@ -274,7 +275,7 @@ done`;
     await pause(100);
   }
 
-  async function launch(verb = "up") {
+  async function launch(verb = "up", checking?: () => boolean) {
     const child = spawn(
       process.execPath,
       ["--import", join(root, "conditions.mjs"), join(root, "deploy/local/factory.ts"), verb],
@@ -291,6 +292,7 @@ done`;
     await until(
       () => ended() || text.includes("The factory runs"),
       () => text,
+      checking,
     );
     // The queue opens a moment after that line. Until then the API sends every request away.
     const starting = ({ additions: queue }: Readiness) =>

@@ -440,3 +440,39 @@ for (const field of ["inputSchemaId", "outputSchemaId"] as const) {
     assert.equal(read.mock.callCount(), field === "inputSchemaId" ? 0 : 1);
   });
 }
+
+// A timeout must have a real fallback, and no rejected question may reach the turn.
+test("pipeline_ask requires a recommendation from two to six scanned choices", async (t) => {
+  const current = run(["pipeline_ask"]);
+  const logicalTurn = { projectId: current.assembly.projectId, assignmentId: "writer", logicalTurnSeq: 1 };
+  assert.ok(validateLogicalTurn(logicalTurn));
+  const receipt = {
+    disposition: "staged",
+    requestIdentity: { logicalTurn, publicationSlot: 1 },
+    askId: "ask",
+  } as const;
+  const pipeline_ask = t.mock.fn(async () => ok(receipt));
+  const client = await connect(t, { ...options(current), catalogue: toolCatalogue, handlers: { pipeline_ask } });
+  const call = (extra = {}) =>
+    client.callTool({
+      name: "pipeline_ask",
+      arguments: {
+        to: { variant: "human" },
+        question: "Store the version?",
+        options: ["Yes", "No"],
+        recommendedOptionId: "o2",
+        ...extra,
+      },
+    });
+  assert.deepEqual((await call()).structuredContent, receipt);
+  for (const extra of [
+    { options: ["Yes"] },
+    { options: "1234567".split("") },
+    { recommendedOptionId: undefined },
+    { recommendedOptionId: "o3" },
+    { to: { variant: "role", role: "lead" } },
+    { question: held },
+  ])
+    assert.equal((await call(extra)).isError, true);
+  assert.equal(pipeline_ask.mock.callCount(), 1);
+});
