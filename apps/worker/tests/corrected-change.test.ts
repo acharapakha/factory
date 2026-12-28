@@ -175,6 +175,9 @@ for (const [name, script] of [
   check(pushed, writer, skipped);
   // A second verified push advances the lease. A further move before sending keeps it there.
   const next = { ...proofOf(pushed), baseSha: pushed.baseRevision };
+  // An earlier pass can have made the very same commit from another one of the writer's.
+  const same = joins.at(-1);
+  joins.unshift({ ...same, request: { ...same.request, traversalId: "earlier", number: 0 }, joined: { ...same.joined, from: works[2] } });
   main = mains[2];
   const unsent = await joined(next);
   main = mains[3];

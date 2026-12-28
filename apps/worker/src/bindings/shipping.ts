@@ -505,21 +505,16 @@ export function shipping({
       const onHost = proved ? null : await lastPush(itemId, read);
       // The publication itself proves what the host has. No merge was sent for it, so there is nothing to close.
       // Another pass can have made the same commit from other work, so the join has to be of this writer's commit.
-      const made = joins.find(
-        (join) => join.headRevision === onHost?.headRevision && join.from === finished.headRevision,
-      );
+      const madeAs = (head: string | undefined) =>
+        joins.find((join) => join.headRevision === head && join.from === finished.headRevision);
+      const made = madeAs(onHost?.headRevision);
       const source = made ?? finished;
       const published =
         !!onHost?.published &&
         onHost.headRevision === source.headRevision &&
         onHost.baseRevision === source.baseRevision;
-      const parent = pushed
-        ? last
-        : published
-          ? made
-          : carried && joins.find((join) => join.headRevision === carried.headRevision);
-      if ((last && last.from !== finished.headRevision) || (parent && parent.from !== finished.headRevision))
-        return null;
+      const parent = pushed ? last : published ? made : carried && madeAs(carried.headRevision);
+      if (last && last.from !== finished.headRevision) return null;
       const { headRevision, baseRevision } = parent ?? finished;
       const afterPush = proved || published;
       // The pushed change is the first parent of a join after a push. Any other goes on top of the last push, if there is one.
