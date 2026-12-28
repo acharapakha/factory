@@ -19,6 +19,31 @@ const GIT_LIMIT_MS = 30_000;
 const SHOWN_BYTES = 4096;
 const isTest = (path: string) => /(^|\/)tests?\/|\.(test|spec)\.[^/]+$/.test(path);
 
+// Keep the container's proxy and certificates. Personal settings and caches belong to one invocation only.
+// The installed pnpm must work offline even when the pinned version isn't in the new home.
+const freshHome = `HOME=$(mktemp -d /tmp/check.XXXXXXXXXX) || exit 1
+export HOME
+trap 'rm -rf -- "$HOME"' EXIT
+if [[ -n $XDG_CONFIG_HOME ]]; then export XDG_CONFIG_HOME="$HOME/.config"; fi
+if [[ -n $XDG_CACHE_HOME ]]; then export XDG_CACHE_HOME="$HOME/.cache"; fi
+if [[ -n $XDG_DATA_HOME ]]; then export XDG_DATA_HOME="$HOME/.local/share"; fi
+if [[ -n $XDG_STATE_HOME ]]; then export XDG_STATE_HOME="$HOME/.local/state"; fi
+if [[ -n $XDG_RUNTIME_DIR ]]; then export XDG_RUNTIME_DIR="$HOME"; fi
+export pnpm_config_pm_on_fail=ignore
+"$@" 2>&1`;
+
+// Keep the image's system safe.directory for the mounted workspace.
+const prepareGit = [
+  "env",
+  "GIT_CONFIG_GLOBAL=/dev/null",
+  "GIT_NO_REPLACE_OBJECTS=1",
+  "git",
+  "-c",
+  "core.hooksPath=/dev/null",
+  "-c",
+  "core.fsmonitor=false",
+];
+
 function endOf(end: CommandEnd): End {
   if (end.kind === "exited") return { variant: "exited", exitCode: end.exitCode };
   if (end.kind === "container_lost") return { variant: "not_finished", reason: "sandbox_failed" };
@@ -81,10 +106,12 @@ export async function runNamedChecks(
   const runner = commandRunner(box);
   const until = Date.now() + LIMIT_MS;
 
-  const exec = (argv: string[], limitMs: number, head = 0, tail = 0) =>
-    runner.run({ argv, workdir: "/workspace", limitMs, keep: { head, tail } }, signal);
+  const exec = (program: string[], limitMs: number, head = 0, tail = 0) => {
+    const argv = ["bash", "-c", freshHome, "check", ...program];
+    return runner.run({ argv, workdir: "/workspace", limitMs, keep: { head, tail } }, signal);
+  };
   async function git(...args: string[]) {
-    const end = await exec(["git", ...args], GIT_LIMIT_MS, 1024 * 1024);
+    const end = await exec([...prepareGit, ...args], GIT_LIMIT_MS, 1024 * 1024);
     if (end.kind !== "exited" || end.exitCode !== 0 || end.output.dropped) return undefined;
     return Buffer.from(end.output.head).toString();
   }
@@ -99,11 +126,11 @@ export async function runNamedChecks(
     const late = { variant: "not_finished", reason: "time_limit" } as const;
     const over = () => signal.aborted || Date.now() >= until;
     if (over()) return late;
-    const prepared = await prepare();
+    const prepared = listed !== undefined && kept !== undefined && (await prepare());
     if (over()) return late;
     if (!prepared) return { variant: "not_finished", reason: "sandbox_failed" };
     const left = until - Date.now();
-    const argv = ["bash", "-c", 'exec 2>&1; exec bash -c -- "$1"', "bash", command];
+    const argv = ["bash", "-c", "--", command];
     const end = await exec(argv, left, 0, keep && SHOWN_BYTES + scanMargin);
     if (end.kind === "exited") keep?.set(command, end.output.tail);
     return endOf(end);
