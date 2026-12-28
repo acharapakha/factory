@@ -93,7 +93,8 @@ async function readSelection(host: SchedulingHost, request: ProfileChoiceRequest
   const work = packs.workTypes.find((w) => w.definition.typeId === item.workType);
   const binding = work?.stageBindings.find((b) => b.stageId === stage.stageId);
   const role = packs.roles.find((r) => r.roleId === binding?.primaryRole);
-  if (!role || (request.role !== undefined && role.roleId !== request.role)) refuse("Wrong role for this stage");
+  if (!work || !role || (request.role !== undefined && role.roleId !== request.role))
+    refuse("Wrong role for this stage");
 
   return { values: snapshot.values, manifest, role, work };
 }
