@@ -20,7 +20,7 @@ const packages = fileURLToPath(new URL("../../../packages/", import.meta.url));
 const stand = fileURLToPath(new URL("../../../packages/connectors/runtime-claude/tests/", import.meta.url));
 
 /**
- * The other stand-in plays the version. A real turn commits a file through the sandbox and then says
+ * The other stand-in plays the version and the host's short questions. A real turn commits a file through the sandbox and then says
  * what `says` returns, a JavaScript expression that can use the run's `token`.
  */
 function program(folder: string, says: string, leaks: readonly string[], version: string, research: boolean) {
@@ -35,7 +35,7 @@ function program(folder: string, says: string, leaks: readonly string[], version
 import { createHash } from "node:crypto";
 import { appendFileSync, readFileSync } from "node:fs";
 const args = process.argv.slice(2);
-if (args.includes("--version")) {
+if (!args.includes("--append-system-prompt-file")) {
   process.argv.splice(1, 1, ${JSON.stringify(join(stand, "fake-claude.ts"))}, ${JSON.stringify(control)});
   await import(process.argv[1]);
 } else {
