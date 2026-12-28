@@ -84,7 +84,7 @@ export function compatible(projects: readonly LocalProject[]) {
   if (severalPassthrough(projects)) throw new Error("Set passthrough: true in one project at most.");
 }
 
-function withPlaces(program: Program, places = 2): Program {
+export function withPlaces(program: Program, places = 2): Program {
   return { ...program, env: { ...program.env, FACTORY_AGENT_PLACES: String(places) } };
 }
 
@@ -359,6 +359,8 @@ export function launch(
   /** What an addition may do to a running factory. Repeating a call changes nothing. */
   const added = {
     bootId,
+    /** What this start reserved for a project, if it looked at the machine. */
+    planned: (id: string) => planned.get(id),
     needsSetup: (id: string) => states.get(id)?.lifecycle === "suspended",
     setUp: (id: string) => states.delete(id),
     pause(id: string) {

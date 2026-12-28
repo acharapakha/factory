@@ -516,9 +516,19 @@ async function inventoryProof(t: TestContext) {
     ),
   };
   const report = { state: "complete", projects: [pending, suspended] };
+  await owner.query(`set app.project_id='${a}'`);
+  await owner.query(
+    `insert into public.capacity_pools values
+     ($1,'main','mac','main','claude','account',3,now()),($1,'unused','mac','unused','claude','account',8,now())`,
+    [a],
+  );
+  await owner.query(`set app.project_id='${b}'`);
   const listed = spawnSync(process.execPath, ["apps/migrate/src/main.ts", "directory"], { encoding: "utf8" });
   assert.equal(listed.status, 0, listed.stderr);
-  assert.deepEqual(JSON.parse(listed.stdout), { state: "ready", projects: [{ projectId: a, lifecycle: "active" }] });
+  assert.deepEqual(JSON.parse(listed.stdout), {
+    state: "ready",
+    projects: [{ projectId: a, lifecycle: "active", places: 3 }],
+  });
   const complete = inventory();
   assert.equal(complete.status, 0);
   assert.deepEqual(JSON.parse(complete.stdout), report);
