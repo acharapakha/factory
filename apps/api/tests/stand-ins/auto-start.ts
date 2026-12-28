@@ -35,11 +35,12 @@ const queued = (key: string, priority: number, blocked = false): QueueTicket => 
   dependsOn: blocked ? [{ key: "EX-9", sourceId: "id-EX-9", state: "open" }] : [],
 });
 let tickets = [queued("EX-2", 3), queued("EX-1", 2)];
+if (mode === "two") tickets.push(queued("EX-3", 4));
 if (mode === "urgent") tickets.push(queued("EX-3", 1));
 if (mode === "blocked") tickets = [queued("EX-1", 1, true), queued("EX-2", 3)];
-if (mode === "nothing") tickets = [];
+if (mode === "nothing" || mode === "slow") tickets = [];
 
-const admission = { mode: "auto" as "auto" | "manual", draining: false, maxOpen: 2, revision: 1 };
+const admission = { mode: "auto" as "auto" | "manual", draining: false, maxOpen: mode === "two" ? 3 : 2, revision: 1 };
 // In one mode a ticket is at work already, although the tracker still lists it as not started.
 const atWork = new Map<string, Map<string, string>>([
   [first, new Map(mode === "urgent" ? [["id-EX-3", "EX-3"]] : [])],
@@ -80,13 +81,14 @@ mock.module("@acharapakha/factory-platform-db", {
       const { value } = JSON.parse(readFileSync(new URL(file, import.meta.url), "utf8"));
       return { ...value, projectId, commandId, operationName, originalSchemaId, resultingRef };
     },
-    readAdmission: async ({ projectId }: database.ProjectContext) => ({
-      ...admission,
-      activeItemIds: [...(atWork.get(projectId)?.keys() ?? [])],
-    }),
-    listStageTurns: async () => Array.from({ length: agents }, () => ({})),
     readTogether: async ({ projectId }: database.ProjectContext, work: (read: unknown) => unknown) =>
-      work({ ticketsAtWork: async () => new Map(atWork.get(projectId)) }),
+      work({
+        automaticPlaces: async () =>
+          admission.mode === "manual" || admission.draining
+            ? 0
+            : Math.min(2, admission.maxOpen) - (atWork.get(projectId)?.size ?? 0) - agents,
+        ticketsAtWork: async () => new Map(atWork.get(projectId)),
+      }),
     readProjectSetup: async () => ({
       digest: "setup",
       snapshot: { values: { "project.bindings.{role}": {}, "item.history_soft_limit": 10_000 } },

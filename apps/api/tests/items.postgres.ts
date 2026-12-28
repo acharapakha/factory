@@ -2380,6 +2380,9 @@ test("a start picks a released work type without weakening review or changing an
   });
   assert.equal(await strict.trackerReads(), 0);
   assert.equal(await storedCount(strict.asOwner), 0);
+  // A mismatch, even under a renamed key, must find the second open ticket too.
+  await strict.asOwner("insert into public.admission_policy values ($1,'manual',2,1,false)", [strict.projectId]);
+  assert.equal((await strict.start("another", "EX-2")).disposition, "applied");
   const strictDefault = await strict.start("strict-default", "EX-1");
   const strictId = strictDefault.resultingRef?.id;
   assert.ok(strictDefault.resultingRef?.kind === "item" && validateItemId(strictId));
@@ -2400,7 +2403,7 @@ test("a start picks a released work type without weakening review or changing an
         ?.recovery,
       { variant: "ref", recoveryRef: `work_type_mismatch:${strictId}` },
     );
-  assert.equal(await storedCount(strict.asOwner), 1);
+  assert.equal(await storedCount(strict.asOwner), 2);
 });
 
 // Why: matching the installed packs is insufficient once the active release has been revoked.

@@ -9,6 +9,7 @@ import {
   type QuotaAccount,
   readAdmission,
   readItemIntake,
+  readTogether,
   recordAdmission,
   recordRuntimeRelease,
   StorageRefusal,
@@ -88,15 +89,15 @@ async function setup(t: TestContext) {
     deadlines: ({ limit }: QuotaAccount) => ({ limit: limit?.retryAt ? Date.parse(limit.retryAt) : 0, outage: 0 }),
   });
   const auto = (...args: Parameters<typeof automatic>) => submitIntake(context, automatic(...args));
-  const manual = () =>
+  const manual = (id = "one") =>
     submitIntake(
       owner.context,
-      { ...command("SubmitIntake"), target: "one", payload: { ticketRef: "one" } },
-      source("one"),
-      build("one"),
+      { ...command("SubmitIntake"), commandId: `start-${id}`, target: id, payload: { ticketRef: id } },
+      source(id),
+      build(id),
       () => ({ code: "invalid_request", recovery: { variant: "none" } }),
     );
-  const enable = (maxOpen = 3) => change({ mode: "auto", maxOpen });
+  const enable = (maxOpen = 1) => change({ mode: "auto", maxOpen });
   const drain = () => change({ draining: true });
 
   // Queue both callers behind the same transaction. Observe the waits before releasing it.
@@ -193,6 +194,70 @@ for (const first of ["owner", "automatic"]) {
   });
 }
 
+for (const other of ["automatic", "owner"]) {
+  test(`an automatic start races the ${other} for two places, and draining keeps both`, async (t) => {
+    const { context, enable, auto, manual, race, drain, asOwner } = await setup(t);
+    await enable(other === "owner" ? 2 : 3);
+    const places = () => readTogether(context, (read) => read.automaticPlaces());
+    assert.equal(await places(), 2);
+    const [first, second] = await race(
+      () =>
+        other === "owner" ? manual().then((receipt) => receipt.disposition) : auto().then((answer) => answer.variant),
+      () => auto("two"),
+    );
+    assert.equal(first, "applied");
+    assert.equal(second.variant, "applied");
+    assert.equal(await places(), 0);
+    assert.deepEqual(await auto("three"), refused("agent_busy"));
+    assert.deepEqual(await asOwner("select target_ref from public.outbox order by target_ref"), [
+      { target_ref: "item-one-1" },
+      { target_ref: "item-two-1" },
+    ]);
+    if (other === "owner") assert.equal((await manual("full")).disposition, "declined");
+    await asOwner(
+      `insert into public.items_projection
+       select project_id,item_id,work_type,'running',0,'{"variant":"stable"}',null,'[]',4,'work' from public.intakes`,
+    );
+    await asOwner(
+      `insert into public.stage_turns
+       select project_id,item_id,'stage','agent',row_number() over (order by item_id),false,true,now(),'claim',now(),null
+       from public.items_projection`,
+    );
+    await drain();
+    const admission = await readAdmission(context);
+    assert.equal(admission.draining, true);
+    assert.deepEqual(admission.activeItemIds.toSorted(), ["item-one-1", "item-two-1"]);
+    assert.equal((await manual("three")).disposition, "declined");
+    assert.deepEqual(await auto("three"), refused("admission_draining"));
+    await asOwner("update public.items_projection set status='closed'");
+    await asOwner("update public.stage_turns set active=false,released_at=now() where item_id='item-one-1'");
+    assert.deepEqual((await readAdmission(context)).activeItemIds, ["item-two-1"]);
+    assert.equal(await places(), 0);
+    await asOwner("update public.stage_turns set active=false,released_at=now() where item_id='item-two-1'");
+    assert.deepEqual((await readAdmission(context)).activeItemIds, []);
+    assert.deepEqual(await auto("three"), refused("admission_draining"));
+  });
+}
+
+test("a pending ticket with its first agent claim occupies just one place", async (t) => {
+  const { enable, auto, projectId, asOwner, context } = await setup(t);
+  await enable(2);
+  assert.equal((await auto()).variant, "applied");
+  await asOwner(
+    `insert into public.items_projection values
+    ($1,'item-one-1',$2,'running',0,'{"variant":"stable"}',null,'[]',4,'work')`,
+    [projectId, workType],
+  );
+  await asOwner(
+    `insert into public.stage_turns values
+    ($1,'item-one-1','stage','agent',1,false,true,now(),'claim',now(),null)`,
+    [projectId],
+  );
+  assert.equal(await readTogether(context, (read) => read.automaticPlaces()), 1);
+  assert.equal((await auto("two")).variant, "applied");
+  assert.deepEqual(await auto("three"), refused("agent_busy"));
+});
+
 test("a drain that wins the start lock excludes a waiting automatic caller", async (t) => {
   const { enable, race, drain, auto, context } = await setup(t);
   await enable();
@@ -275,7 +340,8 @@ async function inDelivery(t: TestContext, maxOpen: number) {
 }
 
 test("an automatic start waits for a return from delivery to the agent", async (t) => {
-  const { auto, gate, waiting, projectId } = await inDelivery(t, 2);
+  const { auto, gate, waiting, projectId } = await inDelivery(t, 3);
+  assert.equal((await auto("other")).variant, "applied");
   await gate.query("begin");
   await gate.query("select from public.label_heads where project_id=$1 for update", [projectId]);
   await gate.query("update public.stage_turns set active=false,released_at=now() where project_id=$1", [projectId]);

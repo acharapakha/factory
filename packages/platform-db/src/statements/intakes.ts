@@ -168,13 +168,14 @@ export const openTries = declare<[], LatestTry>(
 );
 // A start occupies the agent before its first traversal. The intake itself holds that place,
 // so a dismissal or proved non-delivery frees it without a separate cleanup step.
-export const agentBusy = declare<[readonly string[]], boolean>(
+export const occupiedAgents = declare<[readonly string[]], number>(
   "callback",
-  `select from public.stage_turns where active and kind='agent'
-   union all select from unnest($1::varchar[]) as pending(id)
-   where not exists(select from public.stage_turns where active and kind='delivery' and item_id=pending.id)
-   limit 1`,
-  () => true,
+  `select count(*) as occupied from (
+     select item_id from public.stage_turns where active and kind='agent'
+     union select id from unnest($1::varchar[]) as pending(id)
+     where not exists(select from public.stage_turns where active and kind='delivery' and item_id=pending.id)
+   ) agents`,
+  ({ occupied }) => counter(occupied),
 );
 
 // A closed dependency with no local history needs only the tracker's proof. For a local

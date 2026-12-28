@@ -6,6 +6,7 @@ import { age } from "./status-text.ts";
 
 type Queue = Awaited<ReturnType<Client["getTicketQueue"]>>;
 type Ticket = NonNullable<Queue["answer"]>["list"]["tickets"][number];
+type Admission = Awaited<ReturnType<Client["getAdmission"]>>;
 type Item = Awaited<ReturnType<Client["listWork"]>>["items"][number];
 
 const TITLE_LIMIT = 200;
@@ -46,13 +47,14 @@ function inProgress(tickets: readonly Ticket[]): string {
 }
 
 /** Undefined also when it can't be found out. The queue is shown all the same. */
-async function openItem(
+async function admission(
   { client, operations }: { readonly client: Client; readonly operations: readonly string[] },
   call: CallOptions,
-): Promise<Item | undefined> {
-  if (!operations.includes("ListWork")) return undefined;
+): Promise<Admission | Item | undefined> {
   try {
-    // A project has one open item at most, the one started last, so the newest items hold it.
+    if (operations.includes("GetAdmission")) return await client.getAdmission(call);
+    // Older servers only allowed one open item.
+    if (!operations.includes("ListWork")) return undefined;
     const { items } = await client.listWork({}, call);
     return items.find(({ status }) => !FREE.includes(status.status));
   } catch {
@@ -60,8 +62,12 @@ async function openItem(
   }
 }
 
-function startLine(open: Item | undefined, noneReady: boolean, project: string | undefined): string {
-  if (open) {
+function startLine(open: Admission | Item | undefined, noneReady: boolean, project: string | undefined): string {
+  if (open && "activeItemIds" in open) {
+    if (open.draining) return "This project is draining. New starts are closed.";
+    if (open.activeItemIds.length >= open.maxOpen)
+      return `Open items: ${open.activeItemIds.length} of ${open.maxOpen}. See them with: ${commandLine(project, "admission", "status")}`;
+  } else if (open) {
     const see = commandLine(project, "status", open.status.itemId);
     return `No other ticket can be started now: ${open.ticket.key} is still open. See it with: ${see}`;
   }
@@ -71,7 +77,7 @@ function startLine(open: Item | undefined, noneReady: boolean, project: string |
 
 export function queueText(
   { source, asking, refreshFrom, answer, failure }: Queue,
-  open: Item | undefined,
+  open: Admission | Item | undefined,
   project: string | undefined,
 ): string {
   if (source === undefined) return "This project has no ticket tracker that the factory can read.";
@@ -122,7 +128,7 @@ export function queueVerb(commands: ReturnType<typeof createCommands>): Verb {
       return commands.read(project, ["GetTicketQueue"], async (scope, call) => {
         const queue = await scope.client.getTicketQueue(options.refresh === true ? { refresh: "now" } : {}, call);
         // Only a queue with an answer ends in a line about starting.
-        const open = queue.answer && (await openItem(scope, call));
+        const open = queue.answer && (await admission(scope, call));
         return { status: "ok", data: queue, text: queueText(queue, open, project) };
       });
     },

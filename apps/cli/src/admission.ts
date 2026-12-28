@@ -8,7 +8,7 @@ const MAX_OPEN = 2_147_483_647;
 export function admissionVerb(commands: ReturnType<typeof createCommands>): Verb {
   const usage = {
     status: "usage",
-    message: `use ${PROGRAM} admission [status], admission drain|abort [--command-id <id>], admission auto --max-open <number> [--command-id <id>] or admission manual [--command-id <id>]`,
+    message: `use ${PROGRAM} admission [status], admission drain|abort [--command-id <id>], admission auto --max-open <number> [--command-id <id>] or admission manual [--max-open <number>] [--command-id <id>]`,
   } as const;
 
   const unavailable = (project: string) =>
@@ -53,7 +53,7 @@ export function admissionVerb(commands: ReturnType<typeof createCommands>): Verb
   return {
     name: "admission",
     summary:
-      "Show open items (status), start ready tickets automatically (auto) or not (manual), close new starts (drain) or reopen them (abort). Existing work continues.",
+      "Show open items (status), start ready tickets automatically (auto) or not (manual), close new starts (drain) or reopen them (abort). Both modes accept --max-open. Two or more open places allow two agents. Existing work continues.",
     options: { "command-id": { type: "string" }, "max-open": { type: "string" } },
     async run({ args, options, project, show }) {
       const [action = "status"] = args;
@@ -62,12 +62,12 @@ export function admissionVerb(commands: ReturnType<typeof createCommands>): Verb
       const json = options.json === true;
       if (args.length > 1 || (id !== undefined && typeof id !== "string")) return usage;
 
-      if (action === "auto") {
+      if (action === "auto" || (action === "manual" && limit !== undefined)) {
         // Digits only: Number() would also take 1.5, 1e3 and an empty value.
         if (typeof limit !== "string" || !/^[0-9]+$/.test(limit)) return usage;
         const maxOpen = Number(limit);
         if (maxOpen < 1 || maxOpen > MAX_OPEN) return usage;
-        return setMode(project, id ?? randomUUID(), { mode: "auto", maxOpen }, json, show);
+        return setMode(project, id ?? randomUUID(), { mode: action, maxOpen }, json, show);
       }
       if (limit !== undefined) return usage;
 

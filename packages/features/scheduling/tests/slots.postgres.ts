@@ -38,7 +38,13 @@ if (!validateWorkTypePackEntry(ticket) || !validateRoleDefinition(validator)) th
 
 const loaded = { roles: [validator], workTypes: [ticket] };
 async function setup(t: TestContext, profiles: readonly string[], strict = false) {
-  const { projectId, actor, options } = await liveProject("scheduling");
+  const { projectId, actor, options, asOwner } = await liveProject("scheduling");
+  const limit = (maxOpen: number) =>
+    asOwner(
+      `insert into public.admission_policy values ($1,'manual',$2,1,false)
+       on conflict (project_id) do update set max_open=excluded.max_open`,
+      [projectId, maxOpen],
+    );
   const db = openRepositories(options);
   t.after(() => db.close());
   const scope = await db.resolveScope(actor, projectId);
@@ -46,14 +52,14 @@ async function setup(t: TestContext, profiles: readonly string[], strict = false
   const context = scope.value;
   const providerOf = (id: string) => (id.startsWith("other") ? ("codex" as const) : ("claude" as const));
   const accountOf = (id: string) => (providerOf(id) === "codex" ? "second" : "account");
-  const pool = (profileId: string) =>
+  const pool = (profileId: string, totalSlots = 1) =>
     recordCapacityPool(context, {
       poolId: `pool-${profileId}`,
       hostId: "mac",
       profileId,
       provider: providerOf(profileId),
       providerAccountRef: accountOf(profileId),
-      totalSlots: 1,
+      totalSlots,
       updatedAt: now,
     });
   await pool("main");
@@ -251,7 +257,7 @@ async function setup(t: TestContext, profiles: readonly string[], strict = false
     })),
   };
   const review = { ...choice, role: "validator", workerStatus };
-  return { context, pool, run, attempt, pause, cancel, choice, call, review, writer };
+  return { context, pool, limit, run, attempt, pause, cancel, choice, call, review, writer };
 }
 
 // One host slot is shared by every run, so a second run must neither start early nor lose its place for good.
@@ -278,6 +284,61 @@ test("a second run waits for the slot and gets it after the release", async (t) 
   assert.equal((await call["scheduling.admit.v1"](second)).variant, "granted");
   // A lasting refusal must stop the workflow's retries.
   await assert.rejects(call["scheduling.admit.v1"]({ ...second, profileId: "other" }), type("IDEMPOTENCY_CONFLICT"));
+});
+
+test("the default allows only one agent even across different accounts", async (t) => {
+  const { call, attempt, pool } = await setup(t, ["main", "other"]);
+  await pool("other");
+  const first = { ...(await attempt("one")), requestId: "first", profileId: "main" };
+  const second = { ...(await attempt("two")), requestId: "second", profileId: "other" };
+  const admit = call["scheduling.admit.v1"];
+  assert.equal((await admit(first)).variant, "granted");
+  assert.deepEqual(await admit(second), { variant: "unavailable", reason: "no_slot", heldBy: ["one"] });
+});
+
+test("two agents can share a profile and keep their places between turns", async (t) => {
+  const { call, attempt, pool, limit } = await setup(t, ["main", "other"]);
+  await limit(3);
+  await pool("main", 2);
+  await pool("other");
+  const first = { ...(await attempt("one")), requestId: "first", profileId: "main" };
+  const second = { ...(await attempt("two")), requestId: "second", profileId: "main" };
+  const third = { ...(await attempt("three")), requestId: "third", profileId: "other" };
+  const admit = call["scheduling.admit.v1"];
+  const release = call["scheduling.release.v1"];
+  const results = await Promise.all([admit(first), admit(second)]);
+  assert.deepEqual(
+    results.map((r) => r.variant),
+    ["granted", "granted"],
+  );
+  const full = { variant: "unavailable", reason: "no_slot", heldBy: ["one", "two"] };
+  assert.deepEqual(await admit(third), full);
+  const { projectId, runId, requestId, fence } = first;
+  await release({ projectId, runId, requestId, fence, reason: "wait" });
+  assert.deepEqual(await admit(third), full);
+  const next = { ...first, requestId: "next" };
+  assert.equal((await admit(next)).variant, "granted");
+  assert.equal((await release({ projectId, runId, requestId, fence })).variant, "already_released");
+  assert.deepEqual(await admit(third), full);
+  await release({ projectId, runId, requestId: next.requestId, fence, reason: "ended" });
+  assert.equal((await admit(third)).variant, "granted");
+});
+
+test("a late release cannot take a recovered grant away from its new attempt", async (t) => {
+  const { call, attempt } = await setup(t, ["main"]);
+  const { projectId, runId, fence, assignmentId } = await attempt("one");
+  const first = { projectId, runId, fence, requestId: "first" };
+  const second = { ...(await attempt("two")), requestId: "second", profileId: "main" };
+  const admit = call["scheduling.admit.v1"];
+  const grant = await admit({ ...first, assignmentId, profileId: "main" });
+  assert.ok(grant.variant === "granted");
+  const release = { ...first, reservationIds: grant.reservationIds, generation: grant.generation };
+  const recovered = await attempt("one", 2);
+  for (const old of [first, release])
+    assert.deepEqual(await call["scheduling.release.v1"](old), { variant: "stale_generation", currentGeneration: 2 });
+  assert.deepEqual(await admit(second), { variant: "unavailable", reason: "no_slot", heldBy: ["one"] });
+  assert.equal((await call["scheduling.release.v1"]({ ...release, fence: recovered.fence })).variant, "released");
+  assert.equal((await admit(second)).variant, "granted");
 });
 
 // The item signals its runs to resume before recording the return to running.
@@ -423,7 +484,8 @@ test("a strict binding excludes the writer for exact and role requests and refus
 // One login has several pools. Even concurrent admissions can grant only one trial, and release permits the next.
 // Without a refusal, a missing reading must not cost the free slots.
 test("an elapsed refusal permits one trial across profiles sharing the account, a missing reading none", async (t) => {
-  const { call, context, attempt, pool } = await setup(t, ["main", "spare"]);
+  const { call, context, attempt, pool, limit } = await setup(t, ["main", "spare"]);
+  await limit(2);
   await pool("spare");
   const requests = [
     { ...(await attempt("one")), requestId: "first", profileId: "main" },
@@ -463,7 +525,8 @@ test("an elapsed refusal permits one trial across profiles sharing the account, 
 // Keep the trial slot held. Only a later reading or success may open the other pool.
 for (const cause of ["early reset", "reading during outage", "refusal without readings", "distant window reset"])
   test(`the account admits a single trial before reopening both pools (${cause})`, async (t) => {
-    const { call, context, attempt, pool } = await setup(t, ["main", "spare"]);
+    const { call, context, attempt, pool, limit } = await setup(t, ["main", "spare"]);
+    await limit(2);
     await pool("spare");
     const first = { ...(await attempt("one")), requestId: "first", profileId: "main" };
     const next = { ...(await attempt("two")), requestId: "second", profileId: "spare" };

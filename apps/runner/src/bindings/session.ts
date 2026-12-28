@@ -217,6 +217,8 @@ export async function openSessionHost(
   let advice: string[] | undefined = [];
   await using opening = new AsyncDisposableStack();
   const host = await createSessionHost({
+    // Scheduling applies the project limit before a run reaches this host.
+    maxSessions: 2,
     root,
     hostId,
     projectId,

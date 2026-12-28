@@ -308,6 +308,8 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
           : next.attemptId === fenceState?.fence.attemptId),
     );
     requireValid(!expected || next.generation >= expected.value.state.fence.generation);
+    // A replacement inherits the grant. Keep its original number, but release as the new attempt.
+    if (event.type === "fence_new_attempt" && slot?.reservationIds) slot = { ...slot, fence: next };
     fenceState = { tag: expected?.value.state.tag ?? "live", fence: next };
     fenced = event.type !== "fence_new_attempt";
     return next;

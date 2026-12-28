@@ -1,7 +1,7 @@
 import type { ProjectId } from "@acharapakha/factory-contracts";
 import { commandLine } from "@acharapakha/factory-contracts/words";
 import { chooseWorkType, selectReadyTicket } from "@acharapakha/factory-features/intake/api";
-import { listStageTurns, type ProjectContext, readAdmission, readTogether } from "@acharapakha/factory-platform-db";
+import { type ProjectContext, readTogether } from "@acharapakha/factory-platform-db";
 import type { Repositories } from "./commands.ts";
 import { gateway } from "./database.ts";
 import { admitAuto, type IntakeSource } from "./intake.ts";
@@ -53,9 +53,8 @@ export function autoStarts(env: NodeJS.ProcessEnv, db: Repositories, source: Sou
       return true;
     }
     const context = opened.value;
-    const { mode, draining, maxOpen, activeItemIds } = await readAdmission(context);
-    if (mode !== "auto" || draining || activeItemIds.length >= maxOpen) return false;
-    if ((await listStageTurns(context, "agent")).length) return false;
+    let places = await readTogether(context, (read) => read.automaticPlaces());
+    if (!places) return false;
     // The normal clock can be set back, and the steady one may stand still while the machine sleeps.
     const { asked } = known;
     if (asked && Math.max(Date.now() - asked.wall, performance.now() - asked.steady) < QUEUE_GAP_MS) return false;
@@ -83,7 +82,7 @@ export function autoStarts(env: NodeJS.ProcessEnv, db: Repositories, source: Sou
     const queue = await reader.listQueue();
     const kept = { instanceId, getIssueFacts, listQueue: async () => queue };
 
-    while (!stopped) {
+    while (!stopped && places > 0) {
       const selected = await selectReadyTicket({ reader: kept, project, workType: workType.value, local });
       if (!selected.ok) {
         report(selected.error);
@@ -97,7 +96,9 @@ export function autoStarts(env: NodeJS.ProcessEnv, db: Repositories, source: Sou
       const result = await admitAuto(context, setup, ticket, ready, passed);
       if (result.variant === "applied") {
         process.stderr.write(`Started ticket ${key} automatically as item ${result.resultingRef.id}.\n`);
-        break;
+        local.set(ticket.id, "working");
+        places--;
+        continue;
       }
       // Only an ended try needs the owner, so only that line names its ticket.
       report(result.reason, result.reason === "earlier_try" ? key : undefined);

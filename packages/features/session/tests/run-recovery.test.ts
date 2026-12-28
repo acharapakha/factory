@@ -69,6 +69,18 @@ test("commits sealed work before attempting another assembly", async () => {
   assert.ok(calls.indexOf("session.commitTurn.v1") < calls.indexOf("session.teardown.v1"));
 });
 
+// The grant survives recovery. Only the attempt that took it over can give it back.
+test("a recovered turn releases its original grant under the new fence", async () => {
+  const f = fixture();
+  loseTurn(f, true);
+  assert.equal((await lab.run(f)).result.variant, "completed");
+  const release = f.releases.find((r) => r.reason === "ended");
+  assert.ok(release?.reservationIds);
+  assert.equal(release.generation, 1);
+  assert.equal(release.fence.generation, 2);
+  assert.deepEqual(release.fence, f.commits[0]?.fence);
+});
+
 // Why: the quota reader has no authority to host the run.
 test("returns to the granted host after polling another host", async () => {
   const f = fixture();
