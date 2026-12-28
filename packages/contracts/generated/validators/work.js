@@ -4640,7 +4640,7 @@ const schema81 = {
     projectId: { $ref: "urn:factory:common:ProjectId:1" },
     holder: {
       description:
-        "The change that holds the turn, even during a pause or cleanup. A running change that lost or used up its approval no longer holds it once nothing it sent is unsettled. claimedAt is when the item took the turn. stageId names the step of the work that took it.",
+        "The change that holds the turn, even during a pause or cleanup. A running change that lost its approval, or needs a new one after using it, no longer holds it once everything it sent is settled. claimedAt is when the item took the turn. stageId names the step of the work that took it.",
       type: "object",
       discriminator: { propertyName: "variant" },
       oneOf: [
