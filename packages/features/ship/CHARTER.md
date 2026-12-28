@@ -66,7 +66,7 @@ a reason and field. It is separate from the direct merge check in `gate.recordAc
   The store keeps the first result per number, with the summary of the
   joined commit. A second request with a used number is refused as `IDEMPOTENCY_CONFLICT`. An item that the owner
   stopped meanwhile keeps its join for the resume. `lastJoin(read, { itemId, traversalId })` gives the commit that ships instead of the finished one.
-  The pipeline numbers the joins over the whole item, and a pass uses only its own.
+  The pipeline numbers the joins over the whole item, and a pass uses only its own and those since the writer finished, so a joined commit that was reviewed again still ships.
   A joined commit is a new change. Whatever spoke for the earlier commit, its own tests, a favourable
   review or an approval, does not count for it: bind any such answer to the head revision. A reviewer's
   objection goes on as a warning with its reasons, because the join didn't answer it.

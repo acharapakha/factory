@@ -977,11 +977,15 @@ test("only a completed answer for this review pass, head and diff counts", async
     { ...run, traversalId: "before" },
     { ...run, phase: "cancelled" },
     { ...run, headRevision: merged },
+    { ...run, headRevision: merged, answer: { ...answer, headRevision: merged } },
     { ...run, answer: { ...answer, headRevision: merged } },
     { ...run, answer: { ...answer, diffDigest: digest("before") } },
   ]) {
     const { verdict, record, named } = await check({ traversalId, run: other });
     assert.ok(verdict.reasons.includes("abstention"));
+    // The review of a commit before a join is made again. No other missing one is.
+    const joined = other.traversalId === traversalId && other.headRevision === merged;
+    assert.equal(verdict.reviewAfterJoin, joined || undefined);
     assert.ok(record.mark?.hits.some((hit) => hit.rule === "missing_review"));
     assert.equal(named, undefined);
     assert.notEqual(verdict.approvalScope.scopeDigest, first.verdict.approvalScope.scopeDigest);
@@ -1205,7 +1209,7 @@ test("a join that takes long shows every ten seconds that it is alive", async (t
 });
 
 // Why: a ticket can pass the ship stage more than once. A join of an earlier pass is of work that was done again since.
-test("a pass ships its own last join, and an earlier pass counts only for the number", async () => {
+test("a pass ships its own last join, also after a review of it, and an earlier pass counts only for the number", async () => {
   const [from, before, now] = ["a", "b", "c"].map((digit) => digit.repeat(40));
   assert.ok(from && before && now);
   const body = (number: number, traversalId: string, headRevision: string) => ({
@@ -1214,10 +1218,14 @@ test("a pass ships its own last join, and an earlier pass counts only for the nu
     joined: { from, previousBase: before, baseRevision: now, headRevision, mirror: `item.${number}` },
   });
   const unmoved = { request: { traversalId: "second", number: 4 }, result: { variant: "unmoved" } };
-  const records = [body(3, "second", "3"), body(2, "second", "2"), unmoved, body(1, "first", "1")];
+  const records: object[] = [body(3, "second", "3"), body(2, "second", "2"), unmoved, body(1, "first", "1")];
+  const route = [
+    { stageId: "implement", traversalId: "writer" },
+    { stageId: "review", traversalId: "again" },
+  ];
   const last = (traversalId: string) =>
     lastJoin(
-      { shipRecords: async (_kind, itemId) => (itemId === "item" ? records : []) },
+      { item: async () => ({ route }), shipRecords: async (_kind, itemId) => (itemId === "item" ? records : []) },
       {
         itemId: "item",
         traversalId,
@@ -1226,6 +1234,11 @@ test("a pass ships its own last join, and an earlier pass counts only for the nu
   assert.equal((await last("second"))?.headRevision, "3");
   assert.equal((await last("first"))?.headRevision, "1");
   assert.equal(await last("third"), null);
+  records.push(
+    { ...body(5, "gone", "5"), writerTraversalId: "writer" },
+    { ...body(6, "gone", "6"), writerTraversalId: "x" },
+  );
+  assert.equal((await last("third"))?.headRevision, "5");
 });
 
 // Why: the reason is the only place where status names the files, and it must stay a valid identifier for any name.
