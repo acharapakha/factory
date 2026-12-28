@@ -428,7 +428,7 @@ const PATHS_ADDED = `
   read.openQuestions = async () => [];
   const labels = { untrusted: true, sensitive: false, uSources: ["text"], sSources: [] };
   read.approval = async () => ({ approver, waiter: { kind: "item", itemId: scope.itemId },
-    state: { scope: { kind: "gate", approvalId: "old", steps: [{ artifactRevision: head }] } },
+    state: { scope: { kind: "gate", approvalId: "old", steps: [{ action: "merge", artifactRevision: head }] } },
     bundle: { labels, items: [{ ref: { kind: "critical_mark" }, digest: digest({ hits }) }] } });
   read.item = async () => ({ status: "running", route: [writer, scope] });
   read.settingsSnapshot = async () => ({ snapshot: { policyVersion: 1 } });
@@ -481,7 +481,7 @@ const REVIEW_ACCESS = `
   read.returns = async () => [];
   read.approval = async () => ({
     approver, waiter: { kind: "item", itemId },
-    state: { scope: { kind: "gate", approvalId: "old", steps: [{ artifactRevision: head }] } },
+    state: { scope: { kind: "gate", approvalId: "old", steps: [{ action: "merge", artifactRevision: head }] } },
     bundle: { labels: { sensitive: false }, items: [
       { ref: { kind: "critical_mark" }, digest: digest({ hits }) },
       { ref, digest: digest(answer) },
@@ -686,7 +686,7 @@ test("a program's approval covers the owner's words on its card and none after i
       const hits = rules.map((rule) => ({ rule, reason: "Look.", subjects: ["one"], subjectCount: 1 }));
       const read = {
         approval: async () => ({ approver, waiter: { kind: "item", itemId: "work" },
-          state: { scope: { kind: "gate", approvalId: "old", steps: [] } },
+          state: { scope: { kind: "gate", approvalId: "old", steps: [{ action: "merge" }] } },
           bundle: { labels: { sensitive: false }, items: [{ ref: { kind: "critical_mark" }, digest: digest({ hits }) }] } }),
         item: async () => ({ status: "running", workType: "ticket", route: [{ stageId: "change" }, { stageId: "ship" }] }),
         settingsSnapshot: async () => ({ snapshot: { policyVersion: 1 } }),
