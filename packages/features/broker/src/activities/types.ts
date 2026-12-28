@@ -48,6 +48,7 @@ export type BrokerHost = Pick<
   CodeHost,
   | "manifest"
   | "liveFacts"
+  | "getChecks"
   | "render"
   | "pushBranch"
   | "openPr"

@@ -114,6 +114,7 @@ const REASONS = [
   "systemic_redesign",
   "rejected",
   "sent_back",
+  "review_after_join",
   "ship_condition_unmet",
   "still_active",
   "cleared_false_positive",

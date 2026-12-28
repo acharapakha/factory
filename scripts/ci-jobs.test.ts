@@ -68,7 +68,8 @@ test("cross-package includes file readers and the worker's whole path once", (t)
     ["packages/features/pipeline/src/workflows/index.ts", worker],
     // The test imports a helper that reads the packs.
     ["packages/packs/pack-core/CHARTER.md", "packages/domain/work/tests/pack-parity.test.ts"],
-    ["README.md", "packages/tooling/boundaries/tests/imports.test.ts"],
+    ["README.md", "packages/platform/packs/tests/packs.test.ts"],
+    ["packages/platform-db/schema/tables.schema.json", "packages/tooling/boundaries/tests/registry.test.ts"],
     ["apps/api/src/main.ts", "apps/cli/tests/terminal.live.ts"],
     ["packages/connectors/github/src/facts.ts", "apps/api/tests/auto-start.test.ts"],
     ["packages/features/gateway/src/api/tools.ts", "apps/cli/tests/terminal.live.ts"],
@@ -122,6 +123,7 @@ test("a change to a GitHub connector test leaves out unrelated readers", () => {
     "packages/contracts/tests/negative-matrix.test.ts",
   ])
     assert.ok(!found.includes(file), file);
+  assert.ok(!found.some((file) => file.startsWith("packages/tooling/boundaries/")));
   const source = readers("pull_request", ["packages/connectors/github/src/facts.ts"]);
   assert.ok(!source.includes("apps/cli/tests/terminal.live.ts"));
   assert.ok(!source.includes("packages/features/pipeline/tests/work-item.test.ts"));

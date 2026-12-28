@@ -275,6 +275,7 @@ export function terminalFixture(scenario: string) {
           "review-rejected": "failed",
           "review-delivered": "closed",
           "no-merge": "closed",
+          "merged-on-red": "closed",
         }[scenario];
         if (end) return { ...value, status: end };
         const none = { variant: "unknown" };
@@ -341,6 +342,7 @@ export function terminalFixture(scenario: string) {
           ciWaitUntil: "2026-01-02T05:04:05.000Z",
         }),
         ...(scenario === "new-reason" && { endReason: "from_a_newer_server" }),
+        ...(scenario === "merged-on-red" && { endReason: "main_red_before:unit" }),
       }),
     ],
     [

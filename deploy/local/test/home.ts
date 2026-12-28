@@ -69,6 +69,7 @@ export function recoveryHome(t: TestContext, config = stackConfig()) {
     "incident.ts",
     "images.ts",
     "launch.ts",
+    "auto-review.ts",
     "capacity.ts",
     "projects.ts",
     "additions.ts",
@@ -247,6 +248,7 @@ esac
   );
   const env = {
     PATH: `${root}/bin:/bin:/usr/bin`,
+    FACTORY_CODEX_PROGRAM: join(root, "bin/codex"),
     HOME: user,
     NODE_COMPILE_CACHE: compiled,
     FACTORY_SANDBOX_IMAGE: IMAGE,

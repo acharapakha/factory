@@ -30,6 +30,7 @@ export const SHIP_STAGE_EVENTS = [
   "approved",
   "rejected",
   "sent_back",
+  "review_after_join",
   "approval_unusable",
   "approval_lost",
   "ci_pending",
@@ -51,7 +52,6 @@ export const SHIP_STAGE_EVENTS = [
   "repair_started",
   "main_verified",
   "main_failed",
-  "main_wait_exhausted",
 ] as const;
 export const SHIP_STAGE_GUARDS = [
   "may_join",
@@ -73,6 +73,7 @@ export type ShipStageTransitionId =
   | "assessing.gate_failed.finding"
   | "assessing.gate_unusable.escalated"
   | "assessing.rejected.finding"
+  | "assessing.review_after_join.finding"
   | "assessing.sent_back.finding"
   | "assessing.target_moved.joining"
   | "assessing.target_moved.finding"
@@ -113,7 +114,6 @@ export type ShipStageTransitionId =
   | "recording.acceptance_stored_unverified.verifying_main"
   | "verifying_main.main_verified.shipped"
   | "verifying_main.main_failed.escalated"
-  | "verifying_main.main_wait_exhausted.escalated"
   | "verifying_main.repair_started.waiting_repair"
   | "waiting_repair.main_verified.shipped"
   | "waiting_repair.main_failed.escalated";
@@ -177,6 +177,9 @@ export function shipStageStep(
       }
       if (type === "rejected") {
         return { id: "assessing.rejected.finding", to: "finding" };
+      }
+      if (type === "review_after_join") {
+        return { id: "assessing.review_after_join.finding", to: "finding" };
       }
       if (type === "sent_back") {
         return { id: "assessing.sent_back.finding", to: "finding" };
@@ -300,9 +303,6 @@ export function shipStageStep(
       }
       if (type === "main_failed") {
         return { id: "verifying_main.main_failed.escalated", to: "escalated" };
-      }
-      if (type === "main_wait_exhausted") {
-        return { id: "verifying_main.main_wait_exhausted.escalated", to: "escalated" };
       }
       if (type === "repair_started") {
         return { id: "verifying_main.repair_started.waiting_repair", to: "waiting_repair" };

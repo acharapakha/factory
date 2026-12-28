@@ -91,12 +91,12 @@ export function closeCatalogue(text: string, model: string, effort: string) {
 
 export const confirmProgram = (program: Program, signal: AbortSignal) => confirm(program, filesDigest, signal);
 
-/** Reads the program behind `launcher`. Unchanged files are hashed and asked for their model list once per process. */
-export function programReader(
+function bundledReader<P extends InstalledProgram>(
   launcher: string,
-  settings: Settings,
   timeoutMs: number,
-): (signal?: AbortSignal) => Promise<Program> {
+  complete: (program: InstalledProgram, list: string) => P,
+  programFiles = files,
+) {
   /** What the program prints for a short command, in an empty home, so that no setting of the user has a say. */
   const ask = async (path: string, args: readonly string[], signal?: AbortSignal): Promise<string> => {
     const home = await mkdtemp(join(tmpdir(), "codex-ask-"));
@@ -108,15 +108,64 @@ export function programReader(
     }
   };
   return readerOf(launcher, {
-    files,
+    files: programFiles,
     digest: filesDigest,
     version: async (path, signal) => versionOf(await ask(path, ["--version"], signal), VERSION),
-    complete: async (program, signal) => {
-      const list = await ask(program.path, ["debug", "models", "--bundled"], signal);
-      const { catalogue, base } = closeCatalogue(list, settings.profile.model, settings.profile.effort);
-      const configDigest = settingsDigest(settings, digestBytes(Buffer.from(catalogue)));
-      return Object.freeze({ ...program, configDigest, catalogue, base });
-    },
+    complete: async (program, signal) =>
+      complete(program, await ask(program.path, ["debug", "models", "--bundled"], signal)),
+  });
+}
+
+export function reviewerProgram(launcher: string, timeoutMs: number, signal: AbortSignal) {
+  // Discovery can select a program from PATH without an explicit choice of the owner.
+  const trusted = async (path: string) => {
+    const found = await files(path);
+    for (const file of found) {
+      const info = await stat(file);
+      if (!info.isFile() || (info.uid !== 0 && info.uid !== process.getuid?.()) || (info.mode & 0o022) !== 0)
+        throw new HostProblem("fatal", "program_path_invalid");
+    }
+    return found;
+  };
+  return bundledReader(launcher, timeoutMs, (program, list) => ({ ...program, list }), trusted)(signal);
+}
+
+export function reviewModel(text: string, recorded?: string) {
+  const list: unknown = JSON.parse(text);
+  if (!isFields(list) || !Array.isArray(list.models))
+    throw new HostProblem("adapter_incompatible", "model_list_unknown");
+  let best: { model: string; priority: number } | undefined;
+  for (const entry of list.models) {
+    if (!isFields(entry) || entry.visibility !== "list") continue;
+    const { slug, priority } = entry;
+    if (
+      typeof slug !== "string" ||
+      !/^[a-z][a-z0-9.-]{0,63}$/.test(slug) ||
+      typeof priority !== "number" ||
+      (recorded !== undefined && slug !== recorded) ||
+      (best && priority >= best.priority)
+    )
+      continue;
+    try {
+      closeCatalogue(text, slug, "medium");
+      best = { model: slug, priority };
+    } catch {
+      // A model that cannot run closed does not rule out the others.
+    }
+  }
+  return best?.model;
+}
+
+/** Reads the program behind `launcher`. Unchanged files are hashed and asked for their model list once per process. */
+export function programReader(
+  launcher: string,
+  settings: Settings,
+  timeoutMs: number,
+): (signal?: AbortSignal) => Promise<Program> {
+  return bundledReader(launcher, timeoutMs, (program, list) => {
+    const { catalogue, base } = closeCatalogue(list, settings.profile.model, settings.profile.effort);
+    const configDigest = settingsDigest(settings, digestBytes(Buffer.from(catalogue)));
+    return Object.freeze({ ...program, configDigest, catalogue, base });
   });
 }
 
