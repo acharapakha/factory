@@ -513,8 +513,8 @@ async function overlap<A, B>({ rows }: Lane, barrier: string, first: () => Promi
     const which = blocker ? "The second" : "The first";
     if (!ended) return assert.fail(`${which} call never waited: ${barrier}`);
     // What it ended with says more than that it didn't wait.
-    const [result] = await Promise.allSettled([call]);
-    throw new Error(`${which} call ended without waiting: ${barrier}`, { cause: result });
+    const cause = await call.catch((error: unknown) => error);
+    throw new Error(`${which} call ended without waiting: ${barrier}`, { cause });
   }
   await rows("begin");
   try {
