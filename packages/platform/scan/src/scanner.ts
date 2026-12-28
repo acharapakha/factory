@@ -356,7 +356,7 @@ function checkDecodeDepth(bytes: Uint8Array, maxDepth: number): Result<null, Sca
   return ok(null);
 }
 
-/** Whether a scan with the default limits would refuse `bytes` as encoded too deeply, or as too much to decode. */
+/** Whether `bytes`, taken alone, exceed the default decoding depth or budget. */
 export function exceedsDecodeDepth(bytes: Uint8Array): boolean {
   return !checkDecodeDepth(bytes, DEFAULT_LIMITS.maxDecodeDepth).ok;
 }

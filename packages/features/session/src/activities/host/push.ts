@@ -399,6 +399,10 @@ function scanInterruption(error: ScanError): string | undefined {
 
 const linesOf = (bytes: Buffer) => bytes.toString("latin1").split("\n");
 
+/** The line without the words that alone are encoded too deeply for a scan. */
+const shallow = (line: string) =>
+  line.replace(/[^\s"'`,;:(){}[\]<>]+/g, (word) => (exceedsDecodeDepth(Buffer.from(word, "latin1")) ? "" : word));
+
 /** Tells the lines that a part only repeats. Every commit is scanned, so what stood there before one is known already. */
 async function oldLines({ git }: Collected, part: Part): Promise<(line: string) => boolean> {
   // An added line begins with a plus sign. A hunk header can quote an old line.
@@ -427,15 +431,13 @@ async function scanPush(
   for (const part of parts) {
     let result = await scanRules(part.bytes);
     const tooDeep = result?.ok === false && result.error?.kind === "decode-depth-exceeded";
-    let lines: string[] = [];
+    const lines = linesOf(part.bytes);
     let isOld = (_line: string) => false;
-    if ((part.patch || part.before) && (tooDeep || (result?.ok === true && result.value?.length))) {
+    if ((part.patch || part.before) && (tooDeep || (result?.ok === true && result.value?.length)))
       isOld = await oldLines(collected, part);
-      lines = linesOf(part.bytes).map((line) =>
-        isOld(line) && exceedsDecodeDepth(Buffer.from(line, "latin1")) ? "" : line,
-      );
-      if (tooDeep) result = await scanRules(Buffer.from(lines.join("\n"), "latin1"));
-    }
+    // Only the encoded text itself goes. What stands beside it can name a value on the next line.
+    if (tooDeep)
+      result = await scanRules(Buffer.from(lines.map((l) => (isOld(l) ? shallow(l) : l)).join("\n"), "latin1"));
     if (result?.ok !== true) {
       host.failed?.(result?.error?.kind ?? "report-malformed");
       const cause = result?.error && scanInterruption(result.error);
@@ -449,7 +451,7 @@ async function scanPush(
     const added = result.value.some(({ startLine, endLine, endColumn }) => {
       const found = lines.slice(startLine - 1, endLine);
       // gitleaks leaves the column at 0 when it doesn't know where a finding ends.
-      return endColumn < 1 || !found.length || !found.every((line) => line === "" || isOld(line));
+      return endColumn < 1 || !found.length || !found.every(isOld);
     });
     if (added) return "secret_detected";
   }
