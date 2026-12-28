@@ -37,6 +37,7 @@ export {
   repositoryPath,
   SERVED_TOOLS,
   servedTools,
+  enabledProviders,
   usedProviders,
 } from "../release.ts";
 export {
