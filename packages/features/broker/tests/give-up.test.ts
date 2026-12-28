@@ -84,8 +84,12 @@ test("a pushed change whose update never left gives the place back, and a lost u
       assert.equal(receiptState, name === "lost" ? "uncertain" : "proposed");
     }
     if (name !== "lost") {
-      baseMoves(f);
-      assert.equal((await f.dispatch(f.request("pr"))).recoveryRef, "base_moved", name);
+      f.remote.facts.base_ref = { status: "known", state: "absent" };
+      assert.partialDeepStrictEqual(
+        await f.dispatch(f.request("pr")),
+        { receiptState: "denied", recoveryRef: "base_moved" },
+        name,
+      );
     } else {
       f.hide();
       f.time.value += 6 * MINUTE;

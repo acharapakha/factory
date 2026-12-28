@@ -1049,15 +1049,17 @@ test("a failure that only the connector saw counts from then on", async () => {
   assert.deepEqual(await ask(5, "failed"), redForGood);
 });
 
-// Why: the change was made and approved for one commit of the target branch. When that branch has moved, waiting can't
-// help, also when nobody can tell yet what the new commit is. A target branch that can't be read says nothing.
-test("a target branch that moved voids the approval at once and says so", async () => {
+// Why: a known move stops the push and merge even while ancestry is unreadable. The pull request can wait for
+// that reading, but a missing branch stops every step.
+test("a moved or missing target is distinguished from one that cannot be read", async () => {
   const ancestry = { status: "unknown", reason: "ancestry_unverified" } as const;
+  const wait = ["proposed", "host_unreadable", "approved"] as const;
+  const deny = ["denied", "base_moved", "voided"] as const;
   for (const step of ["push", "pr", "merge"]) {
-    for (const [base_ref, state, reason, approval] of [
-      [{ status: "known", state: "present", sha: old }, "denied", "base_moved", "voided"],
-      [{ status: "known", state: "absent" }, "denied", "base_moved", "voided"],
-      [{ status: "unknown", reason: "timeout" }, "proposed", "host_unreadable", "approved"],
+    for (const [base_ref, expected] of [
+      [{ status: "known", state: "present", sha: old }, step === "pr" ? wait : deny],
+      [{ status: "known", state: "absent" }, deny],
+      [{ status: "unknown", reason: "timeout" }, wait],
     ] as const) {
       const f = fixture();
       await f.ready();
@@ -1067,6 +1069,7 @@ test("a target branch that moved voids the approval at once and says so", async 
       Object.assign(f.remote.facts, { base_ref, headIncludesBase: ancestry });
       const request = f.request(step);
       const answer = await f.dispatch(request);
+      const [state, reason, approval] = expected;
       assert.deepEqual([step, answer.receiptState, answer.recoveryRef], [step, state, reason]);
       assert.deepEqual(await f.dispatch(request), answer);
       assert.equal(f.store.grant?.state.tag, approval);

@@ -96,8 +96,16 @@ A fact that can't be read says nothing about the target. The step is then `propo
 its action, and the approval stays. A known change of the target voids it at once, whatever else can't be read.
 The approval also falls when a step could start a direct job missing from a known list or when a workflow listening
 for those runs changes. The broker compares the full lists even if the card only had room for part of them.
-The change was made for one commit of the target branch. Once that branch is read to be elsewhere, or gone, the approval
-falls at once, before any step, and the denied step says `base_moved`. Only a target branch that can't be read waits.
+A missing target branch voids the approval with `base_moved`. A different target commit does the same at push or merge.
+Once the operation's own push is verified, it can open or update its pull request even if the head lacks the new
+target commit. An update may also show the target commit read in the same look. After a move the planned and
+fresh workflow digests must both be present and equal, even when the jobs are unknown or the list is empty.
+The digest covers the workflow and local action directories on both the target and default branches.
+A default branch that changes while another target branch stays where it was is not compared.
+A script elsewhere on the target branch that a job calls can still change. A temporary read failure waits.
+Refreshing an older plan keeps its missing digest. That plan still works on the original base.
+The broker still checks the jobs and all other facts. Publication proof keeps the approved base. If the operation includes a merge, its refusal
+with `base_moved` lets `closeForJoin` record the base the live pull request shows.
 A first step whose approval was taken back before is denied with `approval_withdrawn`. Nothing was reserved, so the operation can be approved again.
 An approval whose giver no longer counts doesn't end the item, because the change is still good. That happens to a program's
 approval when the owner turned programs off, named another critical path or said something since. Before anything was
@@ -113,7 +121,7 @@ change, its pull request or the approval is no longer as approved. A denial with
 A proposal isn't stored without facts that are only late: the activity ends with `host_unreadable`, and the workflow
 asks again.
 If a write is refused because something couldn't be read before it, because of its checks, or by the host's own rules
-for the merge, everything is read once more. The approval stays for another attempt only if the target is unchanged and
+for the merge, everything is read once more. The approval stays for another attempt only if the target still passes these checks and
 that read explains the refusal. Each call the host refused costs one of the step's three attempts, one that never left
 costs none. Any other refusal is final.
 A call may leave within one minute of its record,
