@@ -12,6 +12,10 @@ on:
         type: string
 permissions:
   contents: read
+env:
+  # The full run keeps the result of each test. scripts/unstable-tests.ts compares them. Elsewhere this is empty.
+  NODE_OPTIONS: "${{ github.event_name == 'workflow_dispatch' && format('--test-reporter=spec --test-reporter-destination=stdout --test-reporter={0}/scripts/test-results.ts --test-reporter-destination=stdout', github.workspace) || '' }}"
+  TEST_RESULTS: /tmp/test-results
 jobs:
   typecheck:
     if: contains(fromJSON(inputs.package).scripts, 'typecheck')
@@ -93,6 +97,13 @@ jobs:
           NODE_COMPILE_CACHE: ${{ runner.temp }}/compile
           NAME: ${{ fromJSON(inputs.package).name }}
           SHARD: ${{ matrix.shard }}
+      - if: always() && github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tests-${{ github.run_attempt }}-${{ fromJSON(inputs.package).id }}-${{ strategy.job-index }}
+          path: ${{ env.TEST_RESULTS }}
+          if-no-files-found: ignore
+          retention-days: 14
 
   build:
     needs: [typecheck, test]
