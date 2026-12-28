@@ -8,6 +8,7 @@ import {
 } from "@acharapakha/factory-contracts";
 import type { ActivityName } from "@acharapakha/factory-contracts/temporal";
 import { workflowTiming } from "@acharapakha/factory-features/pipeline/activities";
+import { criticalPathsIn } from "@acharapakha/factory-features/projects/api";
 import type { RunTimingSinks } from "@acharapakha/factory-features/session/workflows";
 import {
   assertNamespaceMode,
@@ -37,7 +38,7 @@ export interface WorkerConfig {
   /** The program that checks joined changes and failed check logs for secrets. */
   readonly scanner: string;
   readonly accountFile: string;
-  /** Paths whose change always waits for the owner. They can only add to the rules. */
+  /** Paths whose change is critical, whoever approves it. They can only add to the rules. */
   readonly criticalPaths: readonly string[];
   /** Whether an approval by a program with its own login counts. */
   readonly passthrough: boolean;
@@ -47,16 +48,6 @@ export interface WorkerConfig {
 }
 
 type Env = Readonly<Record<string, string | undefined>>;
-
-function pathList(text = "[]"): string[] {
-  try {
-    const paths: unknown = JSON.parse(text);
-    if (Array.isArray(paths) && paths.every((path) => typeof path === "string" && path !== "")) return paths;
-  } catch {
-    // Refused below, like every other wrong value.
-  }
-  throw new Error("FACTORY_CRITICAL_PATHS must be a JSON list of paths");
-}
 
 /** Parses and validates the worker's environment. Refuses `shared` mode and anything but one project. */
 export function parseWorkerConfig(env: Env): WorkerConfig {
@@ -95,7 +86,7 @@ export function parseWorkerConfig(env: Env): WorkerConfig {
     image: setting("FACTORY_SANDBOX_IMAGE"),
     scanner: folder("FACTORY_SCANNER"),
     accountFile: folder("FACTORY_ACCOUNT_FILE"),
-    criticalPaths: pathList(env.FACTORY_CRITICAL_PATHS),
+    criticalPaths: criticalPathsIn(env.FACTORY_CRITICAL_PATHS),
     passthrough: programsMayApprove(env, projectId),
     helpers: env.FACTORY_HELPERS === "on",
     database: {

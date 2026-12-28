@@ -6,7 +6,7 @@ import { startMcp } from "./mcp.ts";
 import { linearTracker, type OpenTracker } from "./project-source.ts";
 import { projectReadiness } from "./readiness.ts";
 import { startRunnerAnswers } from "./runner.ts";
-import { approvalNeedsCode, programsMayApprove } from "./switches.ts";
+import { approvalNeedsCode, criticalPathsNow, programsMayApprove } from "./switches.ts";
 
 /** The outside world of the service. A test on this machine brings its own tickets. */
 export interface Outside {
@@ -22,8 +22,9 @@ export async function serve(env: NodeJS.ProcessEnv, outside: Outside = { tracker
 
   const approvalCode = await approvalNeedsCode(env, host);
   const passthrough = programsMayApprove(env, approvalCode);
+  const criticalPaths = criticalPathsNow(env);
   const readiness = projectReadiness(env, passthrough);
-  const items = await openItems(env, outside.tracker, { approvalCode, passthrough }, readiness);
+  const items = await openItems(env, outside.tracker, { approvalCode, passthrough, criticalPaths }, readiness);
   const server = await startHttp(
     {
       host,

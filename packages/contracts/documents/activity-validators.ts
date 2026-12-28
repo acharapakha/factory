@@ -180,6 +180,10 @@ export const ACTIVITY_VALIDATORS: Readonly<Record<ActivityName, ActivityValidato
     validateInput: (v) => contractErrors(["urn:factory:pipeline:StageRequest:1"], v),
     validateOutput: (v) => contractResultErrors(["urn:factory:pipeline:StageAssessment:1"], v),
   },
+  "pipeline.endWait.v1": {
+    validateInput: (v) => contractErrors(["urn:factory:pipeline:EndWaitRequest:1"], v),
+    validateOutput: (v) => contractResultErrors(["urn:factory:pipeline:EndWaitResult:1"], v),
+  },
   "pipeline.readOperationDecision.v1": {
     validateInput: (v) => contractErrors(["urn:factory:pipeline:OperationDecisionRequest:1"], v),
     validateOutput: (v) => contractResultErrors(["urn:factory:pipeline:OperationDecision:1"], v),
@@ -187,6 +191,10 @@ export const ACTIVITY_VALIDATORS: Readonly<Record<ActivityName, ActivityValidato
   "pipeline.recordTransition.v1": {
     validateInput: (v) => contractErrors(["urn:factory:pipeline:TransitionRecordRequest:1"], v),
     validateOutput: (v) => contractResultErrors(["urn:factory:pipeline:TransitionRecordReceipt:1"], v),
+  },
+  "pipeline.startWait.v1": {
+    validateInput: (v) => contractErrors(["urn:factory:pipeline:StartWaitRequest:1"], v),
+    validateOutput: (v) => contractResultErrors(["urn:factory:pipeline:StartWaitResult:1"], v),
   },
   "pipeline.takeTurn.v1": {
     validateInput: (v) => contractErrors(["urn:factory:pipeline:StageTurnRequest:1"], v),

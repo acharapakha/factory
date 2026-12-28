@@ -159,7 +159,7 @@ const SERVICE = `
   import { programReach } from "./src/bindings/program-reach.ts";
   import { workBindings } from "./src/bindings/work.ts";
   import { clientAuth as fileLogins } from "./src/bindings/logins.ts";
-  process.once("message", async ({ address, password, people, owner, approvalCode, passthrough, scan, seed, recoveryHashes, projectId, fileRoot }) => {
+  process.once("message", async ({ address, password, people, owner, approvalCode, passthrough, criticalPaths, scan, seed, recoveryHashes, projectId, fileRoot }) => {
     const repositories = chatReach(openRepositories({
       ...address, password: { revealText: () => password }, max: 8, ready: { open: true },
     }), async () => owner);
@@ -177,6 +177,7 @@ const SERVICE = `
       ready,
       approvalCode,
       passthrough,
+      criticalPaths,
       credentials: async () => ({ seed: Buffer.from(seed, "hex"), recoveryHashes }),
       files: fsArtifactStore({ root: fileRoot }),
       servingBuild: "build",
@@ -217,9 +218,16 @@ async function open(
   {
     approvalCode = true,
     passthrough,
+    criticalPaths = [],
     scan = false,
     env: settings,
-  }: { env?: NodeJS.ProcessEnv; scan?: boolean; approvalCode?: boolean; passthrough?: string | undefined } = {},
+  }: {
+    env?: NodeJS.ProcessEnv;
+    scan?: boolean;
+    approvalCode?: boolean;
+    passthrough?: string | undefined;
+    criticalPaths?: string[];
+  } = {},
 ) {
   const address = { host: "127.0.0.1", port: Number(env("POSTGRES_PORT")), database: "factory" };
   const admin = new Client({ ...address, user: "factory", password: env("POSTGRES_PASSWORD") });
@@ -285,6 +293,7 @@ async function open(
     owner: owner.actor,
     approvalCode,
     passthrough,
+    criticalPaths,
     projectId: p1,
     fileRoot,
     seed: seed.toString("hex"),
@@ -331,7 +340,7 @@ async function open(
       ticketNamed: [],
     },
     /** What the gate stored as its mark, and the digest that the approval covers. */
-    marked?: { mark: object; covered: ReturnType<typeof digest> },
+    marked?: { mark: object; covered: ReturnType<typeof digest>; old?: boolean },
     /** The change itself, for its digest. */
     change?: Uint8Array,
     /** Whether the work type leads back, the item when this is not its first request, and the request before it. */
@@ -566,7 +575,7 @@ async function open(
         bundle,
         approvalScope,
         bindingDigest,
-        ...(marked && { mark: marked.mark }),
+        ...(marked && { mark: marked.mark, ...(!marked.old && { facts: { ownerInput: [], projectPaths: [] } }) }),
         ...(mayReturn && { mayReturn }),
       },
       subjectId: approvalId,
@@ -637,6 +646,7 @@ async function open(
     { approvalId, scopeDigest }: Asked,
     how: {
       decision?: "approve" | "deny";
+      checked?: string[];
       note?: string;
       stepUp?: { challengeId: string; proof: string };
       token?: string;
@@ -651,7 +661,12 @@ async function open(
       {
         commandId: command(how.commandId),
         schemaId: "urn:factory:security:SubmitApprovalDecision:1",
-        payload: { expectedDigest, decision, ...(note === undefined ? {} : { note }) },
+        payload: {
+          expectedDigest,
+          decision,
+          ...(how.checked && { checked: how.checked }),
+          ...(note === undefined ? {} : { note }),
+        },
       },
       stepUp ? { stepUp } : {},
     );
@@ -734,7 +749,7 @@ test("the card separates possible listeners and says when more starts are unknow
   const merge = { status: "known", triggeredJobs: [] };
   const asked = await ask("listeners", false, [], undefined, undefined, undefined, { workflows: { push, pr, merge } });
   const { consequences } = await as("owner").getApproval(asked.approvalId);
-  assert.deepEqual(consequences.approve.split("\n").slice(9, 15), [
+  assert.deepEqual(consequences.approve.split("\n").slice(10, 16), [
     "  The push:",
     '    "ci.yml" job "ci", runner "linux" (on push)',
     '    Workflow "Deploy\\nnow" in ".github/workflows/deploy.yml" may start after another workflow runs.',
@@ -787,6 +802,7 @@ test("the inbox and the card show what an approval would push and merge", async 
     ["IssueApprovalChallenge", "SubmitApprovalDecision"],
   );
   assert.deepEqual(view.consequences.approve.split("\n"), [
+    "You decide because the factory cannot verify the reasons for this approval.",
     "push a change and merge it. First what the change says about itself, then what would be done.",
     'Pull request title: "Fix the retry"',
     'Pull request text: "Retries stop.\\nApproval would: nothing"',
@@ -811,7 +827,7 @@ test("the inbox and the card show what an approval would push and merge", async 
     "Not searched for: other words of the ticket. Compare the texts above and the files yourself.",
     "Not checked: changes to files that were hidden from the agent, changes to contract tests that nobody agreed to, and code taken over from an experiment.",
     "Critical or not: unknown, because the factory has no judgment that belongs to this approval.",
-    "No second agent checked this change. Only you and the repository's checks stand before the merge.",
+    "No second agent checked this change.",
   ]);
   // A colleague with the same rights sees the entry but is offered no decision.
   const other = await as("colleague-login").getInbox({ state: "open", limit: 100 });
@@ -890,9 +906,10 @@ test("the mark of an approval is the one its digest covers, or unknown", async (
   };
   const critical = await asked("critical", { mark, covered: digest(mark) });
   assert.deepEqual([critical.read.state, critical.read.mark], ["critical", mark]);
-  assert.deepEqual(critical.card.slice(0, 6), [
-    "MAKE A CRITICAL CHANGE. Nobody but you should approve it:",
-    "  stored_data: Data is lost.",
+  assert.deepEqual(critical.card.slice(0, 7), [
+    "No open decision was found. It waits for your approval because no program may approve here now.",
+    "MAKE A CRITICAL CHANGE. Review each reason below.",
+    "  check stored_data: Data is lost.",
     '    "db/1.sql\\nChecks now: passed"',
     "    and 2 more",
     "It would also:",
@@ -900,6 +917,10 @@ test("the mark of an approval is the one its digest covers, or unknown", async (
   ]);
   const harmless = await asked("harmless", { mark: none, covered: digest(none) });
   assert.equal(harmless.read.state, "not_critical");
+  assert.equal(
+    harmless.card[0],
+    "No open decision was found. It waits for your approval because no program may approve here now.",
+  );
   assert.ok(harmless.card.some((line) => line.startsWith("No fixed rule calls this change critical.")));
   const swapped = await asked("swapped", { mark: none, covered: digest(mark) });
   const old = await asked("old");
@@ -934,16 +955,20 @@ test("the owner sees the changes after a red check before other warnings", async
   const mark = { hits: [red, ...lost.hits] };
   const { approvalId } = await ask("red", false, ["test"], undefined, { mark, covered: digest(mark) });
   const view = await as("owner").getApproval(approvalId);
-  assert.deepEqual(view.consequences.approve.split("\n").slice(0, 5), [
+  assert.deepEqual(view.consequences.approve.split("\n").slice(0, 6), [
+    "Nothing here needs you",
     "CHANGED AFTER A RED CHECK",
-    reason,
+    `  check changed_after_red_check: ${reason}`,
     '    "old\\nname"',
     '    "test.ts"',
     "    and 1 more",
   ]);
   assert.match(view.consequences.approve, /stored_data/);
   assert.ok(view.actions.some(({ operationId }) => operationId === "SubmitApprovalDecision"));
-  assert.deepEqual((await as("program").getApproval(approvalId)).actions, []);
+  assert.deepEqual(
+    (await as("program").getApproval(approvalId)).actions.map((a) => a.operationId),
+    ["SubmitApprovalDecision"],
+  );
   const stale = await ask("stale-red", false, ["test"], undefined, { mark, covered: digest(none) });
   assert.doesNotMatch((await as("owner").getApproval(stale.approvalId)).consequences.approve, /CHANGED AFTER/);
 });
@@ -969,7 +994,7 @@ test("the card of a joined change says why it is asked again and names both stat
     checks: [{ command: "pnpm test", end: { variant: "exited", exitCode: 0 } }],
   });
   const card = await cardOf("joined", result, { previousBase, baseRevision: base, from });
-  assert.deepEqual(card.slice(0, 3), [
+  assert.deepEqual(card.slice(1, 4), [
     'The target branch "main" has moved. This is the same work on the new "main", so you are asked again:',
     `  before: ${previousBase}`,
     `  now:    ${base}`,
@@ -1016,9 +1041,133 @@ test("approval checks follow the right to answer and a note can time out", async
   assert.deepEqual(await decide(harmlessApproval, delegated), receipt);
 });
 
-// Why: this login answers in the owner's place. It may do that only for what no rule calls critical, it must reach nothing
-// else, and nobody may later take its answer for one of the owner.
-test("a program with its own login approves what is not critical, and nothing else", async (t) => {
+// Why: a stale list, a borrowed digest or an untrusted caller must not stand in for review.
+test("only the program that names every current check can approve and its record names the checks", async (t) => {
+  const { admin, ask, as, decide, state, terminal, sendBack } = await open(t, { approvalCode: false, passthrough: p1 });
+  const token = "program";
+  const checked = ["mode_guard", "stored_data"];
+  const mark = {
+    hits: [...lost.hits, { rule: "mode_guard", reason: "Rules changed.", subjects: ["rules.ts"], subjectCount: 1 }],
+  };
+  const asked = await ask("rules", false, undefined, undefined, { mark, covered: digest(mark) });
+  for (const list of [["stored_data"], ["mode_guard"], [...checked, "unreadable"]])
+    await assert.rejects(decide(asked, { token, checked: list }), refused("access_denied"));
+  for (const other of ["delegate", "talker", "strange-program"])
+    await assert.rejects(decide(asked, { token: other, checked }), refused("access_denied"));
+  await assert.rejects(decide(asked, { token, checked, expectedDigest: digest("old") }), refused("stale_revision"));
+  await assert.rejects(sendBack(asked, { token }), refused("access_denied"));
+  const args = ["approve", asked.approvalId, "--yes", asked.scopeDigest];
+  assert.equal((await terminal([...args, "--unless-critical"], { token })).status, 1);
+  assert.equal(await state(asked), "pending");
+  const typed = await terminal([...args, "--checked", checked.join(",")], { token });
+  assert.equal(typed.status, 0, typed.text);
+  assert.equal(await state(asked), "approved");
+  // A repeated command answers for its own list only.
+  const again = { token, commandId: "list-once" };
+  const twice = await ask("rules-twice", false, undefined, undefined, { mark, covered: digest(mark) });
+  const receipt = await decide(twice, { ...again, checked });
+  assert.deepEqual(await decide(twice, { ...again, checked }), receipt);
+  const reversed = decide(twice, { ...again, checked: checked.toReversed() });
+  await assert.rejects(reversed, refused("IDEMPOTENCY_CONFLICT"));
+  const { rows } = await admin.query(
+    `select body->>'statement' as said from public.ledger_entries
+    where project_id=$1 and body->>'factType'='approval.approved' and body->>'subjectId'=$2`,
+    [p1, asked.approvalId],
+  );
+  assert.match(String(rows[0]?.said), /program helper-one with its own login, checked mode_guard, stored_data$/);
+  assert.match((await as("owner").getApproval(asked.approvalId)).title, /Approved without you by helper-one/);
+});
+
+// Why: even naming the owner's decision alongside every check cannot give a program the owner's authority.
+test("mixed cards identify the owner's choice and offer programs no action", async (t) => {
+  const { ask, as, decide, state } = await open(t, { approvalCode: false, passthrough: p1 });
+  for (const [rule, words] of [
+    ["private_text", "publish private text"],
+    ["taken_back", "refusal or withdrawal"],
+    ["sent_back", "your instructions"],
+    ["earlier_answer_unknown", "cannot tell if you refused"],
+  ] as const) {
+    const mark = { hits: [...lost.hits, { rule, reason: "Owner decision.", subjects: ["one"], subjectCount: 1 }] };
+    const asked = await ask(rule, false, undefined, undefined, { mark, covered: digest(mark) });
+    const view = await as("program").getApproval(asked.approvalId);
+    assert.deepEqual(view.actions, []);
+    assert.ok(view.consequences.approve.split("\n")[0]?.includes(words));
+    for (const checked of [["stored_data"], ["stored_data", rule]])
+      await assert.rejects(decide(asked, { token: "program", checked }), refused("access_denied"));
+    assert.equal(await state(asked), "pending");
+  }
+});
+
+// Why: the owner can name a file critical while its card is open. A program's answer would be stored, and the worker
+// would then refuse to ship under it. So the program is refused at once, and the request stays for the owner.
+test("a card from before the project's new critical path takes no program's answer", async (t) => {
+  const settings = { approvalCode: false, passthrough: p1, criticalPaths: ["src/**"] };
+  const { ask, as, challenge, decide, sendBack, state } = await open(t, settings);
+  const token = "program";
+  const cases = [
+    [await ask("path-clear", false, undefined, undefined, harmless), undefined],
+    [await ask("path-listed", false, undefined, undefined, { mark: lost, covered: digest(lost) }), ["stored_data"]],
+  ] as const;
+  for (const [asked, checked] of cases) {
+    const view = await as(token).getApproval(asked.approvalId);
+    assert.deepEqual(view.actions, []);
+    assert.match(view.consequences.approve, /^You decide because the reasons below may leave something out\./);
+    await assert.rejects(decide(asked, { token, ...(checked && { checked: [...checked] }) }), refused("access_denied"));
+    assert.equal(await state(asked), "pending");
+  }
+  const [clear] = cases[0];
+  await assert.rejects(sendBack(clear, { token }), refused("access_denied"));
+  // What a program answered before the path was named isn't answered anew: a repeat gets the first receipt.
+  const before = await open(t, { approvalCode: false, passthrough: p1 });
+  const given = await before.ask("path-given", false, undefined, undefined, harmless);
+  const once = { token, commandId: "path-given-once" };
+  const receipt = await before.decide(given, once);
+  assert.deepEqual(await decide(given, once), receipt);
+  await assert.rejects(decide(given, { ...once, commandId: "path-given-other" }), refused("access_denied"));
+  await assert.rejects(decide(given, { ...once, token: "other-program" }), refused("access_denied"));
+  // The same ID on another approval is no repeat.
+  await assert.rejects(decide(clear, once), refused("access_denied"));
+  const returned = await before.ask("path-returned", false, undefined, undefined, harmless, undefined, {
+    mayReturn: true,
+  });
+  const back = { token, commandId: "path-returned-once", note: "Again." };
+  const sent = await before.sendBack(returned, back);
+  assert.deepEqual(await sendBack(returned, back), sent);
+  const challengeId = await challenge(clear);
+  await decide(clear, { stepUp: { challengeId, proof: "yes" } });
+  assert.equal(await state(clear), "approved");
+});
+
+// Why: an older mark can call an objection about private text a missing review, so its reasons aren't enough.
+test("a critical mark from before the rules for programs stays with the owner", async (t) => {
+  const { ask, as, decide, state } = await open(t, { approvalCode: false, passthrough: p1 });
+  for (const rule of ["missing_review", "review_objection"]) {
+    const mark = { hits: [{ rule, reason: "Look.", subjects: ["unanswered"], subjectCount: 1 }] };
+    const asked = await ask(`old-${rule}`, false, undefined, undefined, { mark, covered: digest(mark), old: true });
+    const view = await as("program").getApproval(asked.approvalId);
+    assert.deepEqual(view.actions, []);
+    assert.match(view.consequences.approve, /^You decide because the reasons below may leave something out\./);
+    await assert.rejects(decide(asked, { token: "program", checked: [rule] }), refused("access_denied"));
+    assert.equal(await state(asked), "pending");
+  }
+});
+
+// Why: what the owner said later makes the mark unknown. The card must still name the refusal that it held.
+test("a question after the mark doesn't hide an earlier refusal from the card", async (t) => {
+  const { admin, ask, as } = await open(t, { approvalCode: false, passthrough: p1 });
+  const mark = { hits: [{ rule: "taken_back", reason: "No.", subjects: ["An earlier answer"], subjectCount: 1 }] };
+  const asked = await ask("refused-then-asked", false, undefined, undefined, { mark, covered: digest(mark) });
+  await admin.query("update public.ship_records set body=jsonb_set(body,'{facts,ownerInput}',$2) where subject_id=$1", [
+    asked.approvalId,
+    JSON.stringify([{ kind: "remark", id: "gone", digest: digest("gone") }]),
+  ]);
+  const { consequences } = await as("owner").getApproval(asked.approvalId);
+  assert.equal((await as("owner").getApprovalMark(asked.approvalId)).state, "unknown");
+  assert.match(consequences.approve, /^You decide whether to reverse an earlier refusal or withdrawal\./);
+});
+
+// Why: an existing program must never approve more by omission or be mistaken for the owner.
+test("a program without checked approves what is not critical, and nothing else", async (t) => {
   const { admin, as, ask, challenge, decide, withdraw, state, signals, terminal, files } = await open(t, {
     approvalCode: false,
     passthrough: p1,
@@ -1048,7 +1197,7 @@ test("a program with its own login approves what is not critical, and nothing el
     ["alone-swapped", { mark: none, covered: digest(lost) }],
   ] as const) {
     const other = await ask(name, false, ["test"], undefined, marked);
-    assert.deepEqual((await as("program").getApproval(other.approvalId)).actions, []);
+    assert.equal((await as("program").getApproval(other.approvalId)).actions.length, name === "alone-critical" ? 1 : 0);
     await assert.rejects(decide(other, { token: "program" }), refused("access_denied"));
     const typed = await terminal(["approve", other.approvalId, "--yes", other.scopeDigest], { token: "program" });
     assert.equal(typed.status, 1, typed.text);
@@ -1148,7 +1297,7 @@ test("a chat of the owner reads an approval and has no way to answer it", async 
       'import { approvalBindings } from "./src/bindings/approvals.ts";',
       `approvalBindings({
         repositories: { resolveScope: (who, ref) => db.resolveScope(who, ref, owner) },
-        owner, ready: () => true, approvalCode: false, passthrough: ${JSON.stringify(passthrough)},
+        owner, ready: () => true, approvalCode: false, passthrough: ${JSON.stringify(passthrough)}, criticalPaths: [],
         credentials: async () => null, servingBuild: "build",
       })`,
       owner.actor,
@@ -1278,8 +1427,11 @@ test("a project that loses readiness needs the owner's code even for a pending q
   const asked = await ask("lost-ready", false, ["test"], undefined, harmless);
   const challengeId = await challenge(asked);
   const program = as("program");
+  const line = async () => (await as("owner").getApproval(asked.approvalId)).consequences.approve.split("\n")[0] ?? "";
   await program.getApproval(asked.approvalId);
+  assert.equal(await line(), "Nothing here needs you");
   publish([]);
+  assert.match(await line(), /^No open decision was found\. It waits for your approval/);
   await assert.rejects(program.getApproval(asked.approvalId), refused("access_denied"));
   await assert.rejects(decide(asked, { token: "program" }), refused("access_denied"));
   assert.equal((await as("owner").getApprovalQuestion(asked.approvalId)).method, "totp");
@@ -1291,6 +1443,8 @@ test("a project that loses readiness needs the owner's code even for a pending q
   assert.equal(await state(asked), "pending");
   await decide(asked, { stepUp: { challengeId, proof: recoveryCode() } });
   assert.equal(await state(asked), "approved");
+  // A closed approval waits for nobody.
+  assert.match(await line(), /^push a change and merge it\./);
   publish([], undefined, []);
   await assert.rejects(as("owner").getApproval(asked.approvalId), refused("access_denied"));
 });
@@ -1466,13 +1620,15 @@ test("a program's approval and send-back are judged again under the lock", async
 });
 
 // Why: an older assessment could miss even a received remark. Have the input arrive after the initial read.
-for (const opening of [true, false])
-  test(`owner input stops a stale ${opening ? "approval request" : "program decision"} under its lock`, async (t) => {
+for (const mode of ["opening", "ordinary", "checked"])
+  test(`owner input stops a stale ${mode} decision under its lock`, async (t) => {
     const { admin, as, ask, challenge, ctx, db, decide, state } = await open(t, {
       approvalCode: false,
       passthrough: p1,
     });
-    const asked = await ask(opening ? "old-request" : "old-decision", opening, ["test"], undefined, harmless);
+    const opening = mode === "opening";
+    const marked = mode === "checked" ? { mark: lost, covered: digest(lost) } : harmless;
+    const asked = await ask(`old-${mode}`, opening, ["test"], undefined, marked);
     const { itemId, approvalId, id } = asked;
     const owner = await db.resolveScope(people.owner ?? assert.fail(), p1);
     assert.ok(owner.ok);
@@ -1487,7 +1643,10 @@ for (const opening of [true, false])
     else await admin.query("select from public.approvals where approval_id=$1 for update", [approvalId]);
     const result = opening
       ? assert.rejects(Promise.resolve(asked.request()), { code: "invalid_request", details: ["late_answer"] })
-      : assert.rejects(decide(asked, { token: "program" }), refused("access_denied"));
+      : assert.rejects(
+          decide(asked, { token: "program", ...(mode === "checked" && { checked: ["stored_data"] }) }),
+          refused("access_denied"),
+        );
     const until = Date.now() + 5000;
     while (
       !(await admin.query("select from pg_locks where not granted and pg_backend_pid()=any(pg_blocking_pids(pid))"))
@@ -1662,7 +1821,7 @@ test("the exact change of an approval is read by the owner alone, and whole or n
 
   const card = await terminal(["approve", asked.approvalId]);
   assert.match(card.text, new RegExp(`^Read the exact change with: .* diff ${asked.approvalId}$`, "m"));
-  assert.match(card.text, /MAKE A CRITICAL CHANGE\..*\n\s*stored_data: Data is lost\./);
+  assert.match(card.text, /MAKE A CRITICAL CHANGE\..*\n\s*check stored_data: Data is lost\./);
   const shown = await terminal(["diff", asked.approvalId]);
   assert.equal(shown.status, 0, shown.text);
   assert.match(shown.text, /^!\+new\\u\{202e\}$/m);
@@ -1690,7 +1849,8 @@ test("a change that names its ticket says so first, and one without its commit m
   ];
   const loud = await as("owner").getApproval((await ask("loud", false, ["test"], { commits, ticketNamed })).approvalId);
   assert.equal(loud.title, "[Names its ticket] Fix the retry");
-  assert.deepEqual(loud.consequences.approve.split("\n").slice(0, 5), [
+  assert.match(loud.consequences.approve, /^You decide whether to publish private text\./);
+  assert.deepEqual(loud.consequences.approve.split("\n").slice(1, 6), [
     "PUBLISH THE TICKET'S CODE OR ADDRESS. Everyone who can read the repository could then read it, also after a later correction. It is in:",
     `  commit message "${revision}"`,
     '  file "src/a\\nb.ts"',
@@ -2333,6 +2493,9 @@ test("an automatic return and an owner return use the same allowance and only th
   assert.partialDeepStrictEqual(history.owner[0], { approvalId: second.approvalId, number: 2 });
 
   const third = await attempt(3, second.approvalId);
+  // An older mark can name the denial alone. The return still calls for confirmation.
+  const card = await as("owner").getApproval(third.approvalId);
+  assert.match(card.consequences.approve, /^You decide .*whether your instructions were met/);
   assert.partialDeepStrictEqual(await returns(third.approvalId), { state: "used_up", used: 2, limit: 2 });
   await assert.rejects(sendBack(third), refused("invalid_request"));
   assert.equal(await state(third), "pending");

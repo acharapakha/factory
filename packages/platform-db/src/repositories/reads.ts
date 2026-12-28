@@ -24,7 +24,7 @@ import { acceptedOnRoute, repairWaits, startedItems, triesOfItems } from "../sta
 import * as items from "../statements/items.ts";
 import { missingWorkflows } from "../statements/lost-items.ts";
 import { type ItemTiming, itemIntervals, itemTurnTimings } from "../statements/observations.ts";
-import { continuation, remarks } from "../statements/remarks.ts";
+import { continuation, openQuestions, remarks } from "../statements/remarks.ts";
 import { itemAttemptUsage, itemTurns, itemUsage, runReport, runResult } from "../statements/runs.ts";
 import { lastSnapshot, snapshotByRef } from "../statements/settings.ts";
 import * as ship from "../statements/ship.ts";
@@ -124,6 +124,7 @@ export function reads(tx: Tx, projectId: string) {
     runStart: async (runId: string) => (await tx.query(runStart, known(runId)))[0] ?? null,
     continuation: async (runId: string) => (await tx.query(continuation, known(runId)))[0] ?? null,
     /** All owner evidence for the gate, including inputs already received by an earlier writer. */
+    openQuestions: (itemId: string) => tx.query(openQuestions, known(itemId)),
     async ownerInput(itemId: string) {
       return (await tx.query(remarks, known(itemId))).map(({ text: _, ...entry }) => entry);
     },
@@ -162,10 +163,14 @@ export function reads(tx: Tx, projectId: string) {
     researchBrief: stageResult,
     direction: async (itemId: string) => (await tx.query(direction, known(itemId)))[0] ?? null,
     chosenBrief: (itemId: string) => chosenBrief(tx, known(itemId)),
-    /** The last review of the item's finished change, if one has started. */
-    async review(itemId: string) {
-      const [review] = await tx.query(lastReview, known(itemId));
-      if (!review) return null;
+    /**
+     * The last review of the item's finished change, if one has started. None when its runtime was withdrawn, unless
+     * `evenRevoked`: for what was decided by it before.
+     */
+    async review(itemId: string, evenRevoked = false) {
+      const [found] = await tx.query(lastReview, known(itemId));
+      if (!found || (found.revoked && !evenRevoked)) return null;
+      const { revoked: _, ...review } = found;
       // A replacement may have selected its runtime but never reached assembly.
       const [latest] = await tx.query(selectedRun, itemId, review.traversalId);
       return latest === review.runId ? review : null;

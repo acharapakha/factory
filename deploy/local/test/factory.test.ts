@@ -30,13 +30,13 @@ import { parseHostSettings, parseRunnerConfig } from "../../../apps/runner/src/b
 import { machineDefaults, parseProjectFile } from "../../../packages/features/projects/src/api/index.ts";
 import { loadPacks } from "../../../packages/platform/packs/src/index.ts";
 import { findBoard, installBoard, installNewestBoard } from "../board.ts";
+import { readBuild } from "../build.ts";
 import {
   accountProblem,
   type Machine,
   places,
   plan,
   prepare,
-  readBuild,
   readProject,
   readStack,
   stackState,
@@ -1843,7 +1843,7 @@ test("the project file says whether programs may approve, for the API and the wo
 });
 
 // Why: a line that is read wrongly would protect nothing, and nobody would notice.
-test("the project file's critical paths reach the worker only, and a wrong line stops the start", (t) => {
+test("the project file's critical paths reach the API and the worker alone, and a wrong line stops the start", (t) => {
   const user = home(t);
   const at = { ...places(user), home: user };
   const read = (line: string) => {
@@ -1869,7 +1869,13 @@ test("the project file's critical paths reach the worker only, and a wrong line 
     const told = programs.flatMap(({ name, env }) =>
       env.FACTORY_CRITICAL_PATHS === undefined ? [] : [[name, JSON.parse(env.FACTORY_CRITICAL_PATHS)]],
     );
-    assert.deepEqual(told, [["worker", paths]]);
+    assert.deepEqual(
+      told.toSorted(([a], [b]) => String(a).localeCompare(String(b))),
+      [
+        ["API", paths],
+        ["worker", paths],
+      ],
+    );
   }
   for (const line of ["criticalPaths:", "criticalPaths: infra", "criticalPaths: [1]", 'criticalPaths: [""]'])
     assert.match(String(read(line)), /criticalPaths as a list/, line);

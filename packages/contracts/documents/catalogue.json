@@ -557,7 +557,7 @@
       "family": "human-desk",
       "name": "ApprovalView",
       "major": 1,
-      "digest": "sha256:23e17a206a109e27abc4dd67463dcabc55d6eddd6bca460c6f5b99dc3a452758"
+      "digest": "sha256:7c29ba1e65bc61853ebb2472c96e2547d59bb92b42189608fb6892eb2d04106c"
     },
     "urn:factory:human-desk:AskDesk:1": {
       "family": "human-desk",
@@ -947,7 +947,7 @@
       "family": "intake",
       "name": "Admission",
       "major": 1,
-      "digest": "sha256:291898d330f65fec0b8f9230c85955ac3f255300979f9117746530e9c0b31988"
+      "digest": "sha256:c569eb9ac6294ea721ab359f47a6b924021363c734b80f8c4d78dec7f42321c3"
     },
     "urn:factory:intake:AdmissionAssessment:1": {
       "family": "intake",
@@ -1001,7 +1001,7 @@
       "family": "intake",
       "name": "SetAdmission",
       "major": 1,
-      "digest": "sha256:dde97569efb7ac317a0dcc60325d4e7361f461f5ed90cc391d5e716133253d83"
+      "digest": "sha256:1bc1e7e087eaac9c65e4e42acac51dd06ef4f5d240d01e7cd3288f650648ba8e"
     },
     "urn:factory:intake:SourceEvent:1": {
       "family": "intake",
@@ -1309,6 +1309,18 @@
       "major": 1,
       "digest": "sha256:210de578c85009b30648c2402c87573ad88ac3eda4e611d097fabcdcbb63e421"
     },
+    "urn:factory:pipeline:EndWaitRequest:1": {
+      "family": "pipeline",
+      "name": "EndWaitRequest",
+      "major": 1,
+      "digest": "sha256:8ec48bd9adb67b66d4e1e037226ac4cc4216d717638b07d31bc359c5a5097c92"
+    },
+    "urn:factory:pipeline:EndWaitResult:1": {
+      "family": "pipeline",
+      "name": "EndWaitResult",
+      "major": 1,
+      "digest": "sha256:c2eb80a2ded5d65b69479595d3624983d66a120c3f8c33dfee3c8a70f1e389c0"
+    },
     "urn:factory:pipeline:ItemState:1": {
       "family": "pipeline",
       "name": "ItemState",
@@ -1398,6 +1410,18 @@
       "name": "StageTurnResult",
       "major": 1,
       "digest": "sha256:2b7b83d0ba5b374e723e184864b597c18773544b3c621e5c5a55c57ac50dbbbe"
+    },
+    "urn:factory:pipeline:StartWaitRequest:1": {
+      "family": "pipeline",
+      "name": "StartWaitRequest",
+      "major": 1,
+      "digest": "sha256:86ac04279b0685a0e12972bd3e76963ea4b772ca0bf223d882ad13b8505cd6f9"
+    },
+    "urn:factory:pipeline:StartWaitResult:1": {
+      "family": "pipeline",
+      "name": "StartWaitResult",
+      "major": 1,
+      "digest": "sha256:c77bc9e1559c0c9ef5c12ff99475dc57ab71b12abd9db60307ccaba57105272d"
     },
     "urn:factory:pipeline:SuccessorRequestedSignal:1": {
       "family": "pipeline",
@@ -2189,7 +2213,7 @@
       "family": "security",
       "name": "SubmitApprovalDecision",
       "major": 1,
-      "digest": "sha256:4d5a3351ee1dccce1706ce19c3dc9d3a43f5c3c1e7ac992b1c14478310113a7e"
+      "digest": "sha256:f7d18b4ff68a15aeb4f38301524d0c334c96db7ebbaae547a48e01ad7e3255c5"
     },
     "urn:factory:session:ActivityRow:1": {
       "family": "session",
@@ -2741,7 +2765,7 @@
       "family": "ship",
       "name": "CriticalMark",
       "major": 1,
-      "digest": "sha256:68607e226a2280b5dd19c653614de203f3a0924b6a62e9d7728e855ea6a4461b"
+      "digest": "sha256:671112554b1f5f1044f49763b0edc599ab6c830e617c47757ba7e38738038431"
     },
     "urn:factory:ship:GateAssessment:1": {
       "family": "ship",
@@ -3371,7 +3395,7 @@
       "family": "work",
       "name": "WorkProgress",
       "major": 1,
-      "digest": "sha256:9df5fadd67e2877455297021bb54a81644f4bdd249e0d0911ea9f28eeeaf924d"
+      "digest": "sha256:4deb218423808faa9834797855377d5f9d4d72aca06a4fc3545898d26ba8f5d9"
     },
     "urn:factory:work:WorkReason:1": {
       "family": "work",
@@ -4433,6 +4457,26 @@
       "version": "1.0.0"
     },
     {
+      "id": "pipeline.endWait.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "pipeline",
+      "callers": ["pipeline.WorkItemWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:pipeline:EndWaitRequest:1",
+      "inputDigest": "sha256:8ec48bd9adb67b66d4e1e037226ac4cc4216d717638b07d31bc359c5a5097c92",
+      "output": ["urn:factory:pipeline:EndWaitResult:1"],
+      "outputDigests": {
+        "urn:factory:pipeline:EndWaitResult:1": "sha256:c2eb80a2ded5d65b69479595d3624983d66a120c3f8c33dfee3c8a70f1e389c0"
+      },
+      "identity": "requestIdentity",
+      "authority": "workflowControl",
+      "evidence": ["DeliveryWaitEnded"],
+      "failures": ["invalid_request", "access_denied", "stale_revision"],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
       "id": "pipeline.humanStepClosed.v1",
       "kind": "signal",
       "owner": "pipeline",
@@ -4675,6 +4719,26 @@
       "authority": "workflowControl",
       "evidence": [],
       "failures": [],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "pipeline.startWait.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "pipeline",
+      "callers": ["pipeline.WorkItemWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:pipeline:StartWaitRequest:1",
+      "inputDigest": "sha256:86ac04279b0685a0e12972bd3e76963ea4b772ca0bf223d882ad13b8505cd6f9",
+      "output": ["urn:factory:pipeline:StartWaitResult:1"],
+      "outputDigests": {
+        "urn:factory:pipeline:StartWaitResult:1": "sha256:c77bc9e1559c0c9ef5c12ff99475dc57ab71b12abd9db60307ccaba57105272d"
+      },
+      "identity": "requestIdentity",
+      "authority": "workflowControl",
+      "evidence": ["DeliveryWaitStarted"],
+      "failures": ["invalid_request", "access_denied", "stale_revision"],
       "lifecycle": "draft",
       "version": "1.0.0"
     },
@@ -6804,7 +6868,7 @@
       "resultSchemaId": "urn:factory:intake:Admission:1",
       "inputDigest": "sha256:5a02822255036a72e2abf8f275981d26334bf709eba5d8a6b36987ec21cbbdf2",
       "outputDigest": "sha256:1ba61c42494cce854bade8f05872776c9ef9ab532b786ddf5841450776befde6",
-      "resultDigest": "sha256:291898d330f65fec0b8f9230c85955ac3f255300979f9117746530e9c0b31988"
+      "resultDigest": "sha256:c569eb9ac6294ea721ab359f47a6b924021363c734b80f8c4d78dec7f42321c3"
     },
     {
       "operationId": "ForceReleaseLease",
@@ -6850,7 +6914,7 @@
       ],
       "status": 200,
       "outputSchemaId": "urn:factory:intake:Admission:1",
-      "outputDigest": "sha256:291898d330f65fec0b8f9230c85955ac3f255300979f9117746530e9c0b31988"
+      "outputDigest": "sha256:c569eb9ac6294ea721ab359f47a6b924021363c734b80f8c4d78dec7f42321c3"
     },
     {
       "operationId": "GetApproval",
@@ -6871,7 +6935,7 @@
       ],
       "status": 200,
       "outputSchemaId": "urn:factory:human-desk:ApprovalView:1",
-      "outputDigest": "sha256:23e17a206a109e27abc4dd67463dcabc55d6eddd6bca460c6f5b99dc3a452758"
+      "outputDigest": "sha256:7c29ba1e65bc61853ebb2472c96e2547d59bb92b42189608fb6892eb2d04106c"
     },
     {
       "operationId": "GetApprovalChallenge",
@@ -7576,7 +7640,7 @@
       ],
       "status": 200,
       "outputSchemaId": "urn:factory:work:WorkProgress:1",
-      "outputDigest": "sha256:9df5fadd67e2877455297021bb54a81644f4bdd249e0d0911ea9f28eeeaf924d"
+      "outputDigest": "sha256:4deb218423808faa9834797855377d5f9d4d72aca06a4fc3545898d26ba8f5d9"
     },
     {
       "operationId": "GetWorkReason",
@@ -8190,9 +8254,9 @@
       "inputSchemaId": "urn:factory:intake:SetAdmission:1",
       "outputSchemaId": "urn:factory:commands:CommandReceipt:1",
       "resultSchemaId": "urn:factory:intake:Admission:1",
-      "inputDigest": "sha256:dde97569efb7ac317a0dcc60325d4e7361f461f5ed90cc391d5e716133253d83",
+      "inputDigest": "sha256:1bc1e7e087eaac9c65e4e42acac51dd06ef4f5d240d01e7cd3288f650648ba8e",
       "outputDigest": "sha256:1ba61c42494cce854bade8f05872776c9ef9ab532b786ddf5841450776befde6",
-      "resultDigest": "sha256:291898d330f65fec0b8f9230c85955ac3f255300979f9117746530e9c0b31988"
+      "resultDigest": "sha256:c569eb9ac6294ea721ab359f47a6b924021363c734b80f8c4d78dec7f42321c3"
     },
     {
       "operationId": "StopWork",
@@ -8249,7 +8313,7 @@
       "stepUp": "optional",
       "inputSchemaId": "urn:factory:security:SubmitApprovalDecision:1",
       "outputSchemaId": "urn:factory:commands:CommandReceipt:1",
-      "inputDigest": "sha256:4d5a3351ee1dccce1706ce19c3dc9d3a43f5c3c1e7ac992b1c14478310113a7e",
+      "inputDigest": "sha256:f7d18b4ff68a15aeb4f38301524d0c334c96db7ebbaae547a48e01ad7e3255c5",
       "outputDigest": "sha256:1ba61c42494cce854bade8f05872776c9ef9ab532b786ddf5841450776befde6"
     },
     {

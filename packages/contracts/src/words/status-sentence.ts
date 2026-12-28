@@ -98,6 +98,8 @@ function waiting({ reason: { ciWaitUntil }, progress }: Facts, at: number, nobod
     case "code_host":
       if (over) break;
       return { now: now.codeHost, next: fill(next.codeHost, { until, nobody }) };
+    case "approval":
+      return { now: now.approvalHeld, next: next.approvalHeld, action: "end" };
     case undefined:
     case "resume": // The stopped run says it below.
       break;

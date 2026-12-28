@@ -18,7 +18,7 @@ import {
   publishedChange,
   pullRequestText,
 } from "@acharapakha/factory-features/broker/activities";
-import { checkLines } from "@acharapakha/factory-features/human-desk/api";
+import { checkLines, programApprovalHolds } from "@acharapakha/factory-features/human-desk/api";
 import { stageChange } from "@acharapakha/factory-features/pipeline/activities";
 import type { githubRepository } from "@acharapakha/factory-features/projects/api";
 import type { AssemblyHost } from "@acharapakha/factory-features/session/activities";
@@ -32,7 +32,7 @@ import {
 } from "@acharapakha/factory-features/ship/activities";
 import { scanExact } from "@acharapakha/factory-platform/scan";
 import { REPAIR_SOURCE, type Reads, StorageRefusal } from "@acharapakha/factory-platform-db";
-import { approverStillCounts, criticalFacts, touchesCritical } from "./critical.ts";
+import { approverStillCounts, criticalFacts } from "./critical.ts";
 import { copies, copiesOf, type JoiningOptions, joinChange } from "./joining.ts";
 
 type Item = NonNullable<Awaited<ReturnType<Reads["item"]>>>;
@@ -53,9 +53,9 @@ export interface ShippingOptions extends Pick<JoiningOptions, "files" | "scanner
   readonly service: ActorRef;
   /** Whether the agents of a stage change the repository. */
   readonly writes: (workType: string | null | undefined, stageId: string) => boolean;
-  /** Paths of the repository whose change always waits for the owner, as the project file names them. */
+  /** Paths of the repository that the project file calls critical. Whoever approves has to look at them. */
   readonly criticalPaths: readonly string[];
-  /** Whether a program with its own login may approve what no rule calls critical. */
+  /** Whether a program with its own login may approve what leaves the owner nothing to decide. */
   readonly passthrough: boolean;
 }
 
@@ -615,18 +615,15 @@ export function shipping({
         mirror: { path: mirrorPath, headSha: headRevision },
       };
     },
-    async access({ scope: { itemId, traversalId }, approval }, _decision, read) {
+    async access({ scope: { itemId }, approval }, _decision, read) {
       const given = approval ? await read.approval(approval.approvalId) : null;
       const item = itemId ? await read.item(itemId) : null;
       const { snapshot } = await settingsNow(read);
-      // A program may have approved before the gate counted received remarks and answers, or before a path was critical.
-      const programAllowed =
-        passthrough &&
-        given?.approver?.via !== undefined &&
-        itemId !== undefined &&
-        (await read.ownerInput(itemId)).length === 0 &&
-        (criticalPaths.length === 0 ||
-          !touchesCritical((await changeOf(itemId, traversalId, read))?.summary, criticalPaths));
+      // A program answered for the reasons of its card. What the owner said or named critical since then isn't among them.
+      let programAllowed = false;
+      if (passthrough && given?.approver?.via !== undefined && itemId !== undefined) {
+        programAllowed = await programApprovalHolds(read, given, criticalPaths);
+      }
       return {
         identity: "valid",
         access: "allow",

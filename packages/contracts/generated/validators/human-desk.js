@@ -1780,7 +1780,7 @@ const schema52 = {
   title: "CriticalMark",
   $comment: "lifecycle: draft.",
   description:
-    "Why a change must wait for its owner, by fixed rules over its commits. Without a hit no rule found a reason. The gate stores the mark with its assessment, and the approval's evidence digest covers it.",
+    "Why a change needs a closer look or its owner, by fixed rules over its commits. Without a hit no rule found a reason. The gate stores the mark with its assessment, and the approval's evidence digest covers it.",
   type: "object",
   additionalProperties: false,
   required: ["hits"],
@@ -3472,7 +3472,7 @@ const schema65 = {
   title: "ApprovalView",
   $comment: "lifecycle: draft.",
   description:
-    "One frozen scope and evidence bundle, with visible links to earlier and later approvals. Every step names the bundle operation. The bundle carries no aggregate digest or mapping from evidenceRefs to members. The producer must verify the canonical bundle against scope.evidenceDigest and resolve evidence membership before offering approval. T3 approval requires step-up.",
+    "One frozen scope and evidence bundle, with visible links to earlier and later approvals. Every step names the bundle operation. The bundle carries no aggregate digest or mapping from evidenceRefs to members. The producer must verify the canonical bundle against scope.evidenceDigest and resolve evidence membership before offering approval. stepUpRequired is about the owner, whose T3 approval requires step-up. A program with its own login sends none.",
   type: "object",
   additionalProperties: false,
   required: [

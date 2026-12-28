@@ -83,6 +83,7 @@ for (const [scenario, told] of [
     "host-wait",
     "Waiting for the code host, which can't be read at the moment.\nNext: the factory asks again until 2099-01-02 05:04 UTC.",
   ],
+  ["held-merge", "The merge is held: its approval doesn't count now.\nNext: something changed after the approval,"],
   // The merge is known a moment before the item stops waiting. Two lines must not say opposite things.
   ["just-merged", "The change is merged.\nNext: the factory waits until the checks on the target branch have passed."],
   // A worker that is off records nothing more, so a time that has passed would be shown as a wait for ever.
