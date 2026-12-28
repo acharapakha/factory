@@ -208,12 +208,24 @@ test("a stage that ships and runs a task still needs its turn before the task", 
 });
 
 test("a later delivery can finish while the first card stays unanswered", async () => {
-  await lab.item(delivery, {}, async (one) => {
+  // The only delivery turn, as storage keeps it: whoever asks first holds it.
+  let holder = "";
+  const only = (item: string): Fakes => ({
+    "pipeline.takeTurn.v1": async () => {
+      holder ||= item;
+      return holder === item ? "granted" : "waiting";
+    },
+  });
+  await lab.item(delivery, only("one"), async (one) => {
     await one.until("first approval", approvalPending);
-    await lab.item(delivery, {}, async (two) => {
+    await lab.item(delivery, only("two"), async (two) => {
       await approve(two, "appr-1");
       assert.equal((await two.result()).item.tag, "closed");
       assert.deepEqual(turns(one), []);
+      assert.deepEqual(
+        turns(two).map(({ claimId }) => claimId),
+        ["appr-1"],
+      );
       assert.equal((await one.state()).approval?.state, "pending");
     });
     await one.command({ variant: "cancel" });
