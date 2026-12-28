@@ -23,6 +23,7 @@ export type ProjectOperationId =
   | "GetAttachInstructions"
   | "GetCommand"
   | "GetConversation"
+  | "GetDeliveryOrder"
   | "GetEffectiveSettings"
   | "GetEntryEvidence"
   | "GetHumanStep"

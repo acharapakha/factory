@@ -139,6 +139,7 @@ export async function startRun(
     baseRevision,
     writing,
     withCheckpoint = false,
+    withQuestion = false,
     helper,
     reviews,
     research,
@@ -157,6 +158,7 @@ export async function startRun(
     baseRevision?: string;
     writing?: string;
     withCheckpoint?: boolean;
+    withQuestion?: boolean;
     helper?: Extract<NonNullable<LaunchContent["delegation"]>, { variant: "helper" }>;
     /** The change under review. */
     diffDigest?: Digest;
@@ -198,7 +200,11 @@ export async function startRun(
     contractRefs: [],
   });
   const tools = toolCatalogue.filter(({ name }) =>
-    name === "checkpoint" ? withCheckpoint : !research && served.includes(name),
+    name === "pipeline_ask"
+      ? withQuestion
+      : name === "checkpoint"
+        ? withCheckpoint
+        : !research && served.includes(name),
   );
   const assembly: SessionAssembly = {
     ...selectors,

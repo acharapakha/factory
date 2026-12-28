@@ -50,6 +50,7 @@ import {
   installBoard,
   installNewestBoard,
 } from "./board.ts";
+import { imageProgram, sandboxImage } from "./images.ts";
 import { compatible, directory, launch } from "./launch.ts";
 import {
   acceptPause,
@@ -1024,16 +1025,13 @@ export interface LocalProject extends Project {
   checkFile(): void;
 }
 
-async function sandboxImage(env: NodeJS.ProcessEnv, docker: boolean) {
-  const inspect = ["image", "inspect", "sandbox-base:local", "--format", "{{range .RepoDigests}}{{println .}}{{end}}"];
-  const built = docker && !env.FACTORY_SANDBOX_IMAGE ? await ask("docker", inspect, forDocker(env)) : undefined;
-  const image = env.FACTORY_SANDBOX_IMAGE ?? built?.split("\n").find((line) => line.startsWith("sandbox-base@"));
-  return { image, built };
+function imageFor(env: NodeJS.ProcessEnv, mode: "look" | "get") {
+  return sandboxImage(env.FACTORY_SANDBOX_IMAGE, imageProgram(forDocker(env)), mode);
 }
 
 type Found =
   | {
-      readonly machine: Computer;
+      readonly machine: Omit<Computer, "image">;
       readonly projects: LocalProject[];
       readonly notices: string[];
       readonly commit: string;
@@ -1143,13 +1141,6 @@ async function lookAtMachine(at: Places, env: NodeJS.ProcessEnv, docker: boolean
   missing.push(...diagnostics);
   for (const project of projects) missing.push(...(await checkProject(project, env)));
 
-  const { image, built } = await sandboxImage(env, docker);
-  if (docker && !image)
-    missing.push(
-      built === undefined
-        ? "There is no image sandbox-base:local. Run: images/build.sh sandbox-base"
-        : "Docker gives images built here no digest. Turn on its containerd image store and run: images/build.sh sandbox-base",
-    );
   const endpoint = ["context", "inspect", "--format", "{{.Endpoints.docker.Host}}"];
   const dockerSocket = /^unix:\/\/(\/.*)$/.exec((await ask("docker", endpoint, forDocker(env))) ?? "")?.[1];
   if (docker && !dockerSocket) missing.push("Docker must run on this machine, behind a local socket.");
@@ -1165,12 +1156,12 @@ async function lookAtMachine(at: Places, env: NodeJS.ProcessEnv, docker: boolean
   const checkout = await readBuild(env);
   if (!checkout?.build) missing.push("The factory runs from its Git repository, and Git gives no commit here.");
   if (missing.length > 0) return { missing, projects };
-  return image && dockerSocket && claudeProgram && scanner && plugin && checkout?.build
+  return dockerSocket && claudeProgram && scanner && plugin && checkout?.build
     ? {
         commit: checkout.commit,
         projects,
         notices,
-        machine: { build: checkout.build, dockerSocket, image, scanner, claudeProgram, linearPlugin: plugin },
+        machine: { build: checkout.build, dockerSocket, scanner, claudeProgram, linearPlugin: plugin },
       }
     : { missing, projects };
 }
@@ -1288,17 +1279,28 @@ async function storedProjects(at: Places, env: NodeJS.ProcessEnv) {
 }
 
 /** Check the machine and the project before preparing files or issuing logins. */
-export async function prerequisites(
+export function prerequisites(
   at: Places,
   env: NodeJS.ProcessEnv,
   mode: StartMode,
   homeProblem = folderProblem(at.home),
+) {
+  return checkPrerequisites(at, env, mode, homeProblem, "look");
+}
+
+async function checkPrerequisites(
+  at: Places,
+  env: NodeJS.ProcessEnv,
+  mode: StartMode,
+  homeProblem: string | undefined,
+  imageMode: "look" | "get",
 ) {
   const info = await ask("docker", ["info", "--format", "{{.ServerVersion}} {{.MemTotal}} {{.NCPU}}"], forDocker(env));
   const docker = info !== undefined;
   const [, memory = 0, processors = 0] = (info ?? "").split(/\s+/).map(Number);
   const room = [memory, processors].every((n) => Number.isSafeInteger(n) && n > 0) ? { memory, processors } : undefined;
   const found = await lookAtMachine(at, env, docker);
+  const looked = docker && imageMode === "look" ? await imageFor(env, "look") : undefined;
   const whole = !docker || mode === "update";
   let unsuitable = setProblems(at, found.projects, whole);
   if (unsuitable.length && mode === "resume") {
@@ -1321,6 +1323,7 @@ export async function prerequisites(
     ...(await problems(at, env, docker, mode)),
     ...unsuitable,
     ...("missing" in found ? found.missing : []),
+    ...listed(looked?.problem),
   ];
   if (missing.length > 0 || !("machine" in found))
     throw new Error(`The factory can't start yet:\n${missing.map((m) => `  - ${m}`).join("\n")}`);
@@ -1330,7 +1333,8 @@ export async function prerequisites(
   const config = await settings();
   if (config === undefined)
     throw new Error(`The local stack's settings are not valid.${resume ? "" : " Run: pnpm stack:up"}`);
-  const state = stackState(config, await compose(env, "ps", "--format", "json"), resume);
+  const stackNow = async () => stackState(config, await compose(env, "ps", "--format", "json"), resume);
+  const state = await stackNow();
   if (mode === "update" && state !== "up") throw new Error("The running stack must be healthy to check an update.");
   if (state === "unclear")
     throw new Error(
@@ -1342,7 +1346,15 @@ export async function prerequisites(
     for (const [role, password] of Object.entries(stack.passwords))
       checkPassword(join(at.secrets, "postgres", role), password);
   }
-  return { stack, state, ...found, config, settings, room };
+  // Only wait for an image once the owner has nothing else to put right.
+  const result = looked ?? (await imageFor(env, imageMode));
+  if (!result.image) throw new Error(`The factory can't start yet:\n  - ${result.problem}`);
+  // That took minutes. A stack that somebody started meanwhile isn't this start's own, and its stop must not end it.
+  if (result.fetched && (await stackNow()) !== state)
+    throw new Error(
+      "The local stack changed while the sandbox image was prepared. The image is there now: start again.",
+    );
+  return { stack, state, ...found, machine: { ...found.machine, image: result.image }, config, settings, room };
 }
 
 /** Starts everything and stops it on a signal. A rehearsal changes how a program reaches the outside world. */
@@ -1380,11 +1392,12 @@ export async function up(
   const resume = kind === "resume" || temporary;
   const afterUpdate = kind === "after-update";
   const mode = resume ? "resume" : "start";
-  const { stack, state, machine, projects, commit, config, settings, room } = await prerequisites(
+  const { stack, state, machine, projects, commit, config, settings, room } = await checkPrerequisites(
     at,
     env,
     mode,
     homeProblem,
+    resume ? "look" : "get",
   );
   if (choice.config && config !== choice.config) throw new Refused("The selected stack changed.");
   const unchanged = async () => {
@@ -1726,7 +1739,7 @@ export async function runProject(
   const command = recheck ? [join(import.meta.dirname, "recheck.ts"), ...args.slice(1)] : [program, "project", ...args];
   const defaults =
     args[1] === "explain" || add
-      ? { FACTORY_DATA_ROOT: at.data, FACTORY_SANDBOX_IMAGE: (await sandboxImage(stackEnv, true)).image }
+      ? { FACTORY_DATA_ROOT: at.data, FACTORY_SANDBOX_IMAGE: (await imageFor(stackEnv, "look")).image }
       : {};
   const result = spawnSync(process.execPath, command, {
     stdio: "inherit",
