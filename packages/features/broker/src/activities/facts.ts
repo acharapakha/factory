@@ -167,14 +167,14 @@ export function laggingBase({ action, live }: Snapshot, { previousBaseSha, baseR
  * reason to refuse. Who sees the repository may stay unknown as it was when the owner approved. The jobs may be
  * unknown for a lasting reason. Whether that is still what the owner approved is decided with the other changes.
  */
-export function unread(current: Snapshot, planned: Snapshot, source: Omit<ShipSource, "mirror">) {
+export function unread(current: Snapshot, planned: Snapshot, { source, viaQueue }: BrokerOperation) {
   const { live, action } = current;
-  if (!live || laggingHead(current) || laggingBase(current, source)) return true;
+  if (!live || laggingHead(current) || (!viaQueue && laggingBase(current, source))) return true;
   const { repo_visibility, ref_state, headIncludesBase, pr_state, checks_on_head } = live;
   const needed = [
     repo_visibility,
     ref_state,
-    headIncludesBase,
+    ...(viaQueue ? [] : [headIncludesBase]),
     pr_state,
     ...(action === "merge" ? [checks_on_head] : []),
   ];
@@ -204,6 +204,7 @@ export async function inspect(
   prNumber = source.openPr,
   /** Called instead of going on without facts that may be there a moment later. */
   onHiccup?: () => never,
+  prior?: Snapshot,
 ): Promise<Snapshot> {
   const { repo, branch, baseBranch, baseRevision, headRevision, labels } = source;
   const manifest = required(
@@ -235,7 +236,12 @@ export async function inspect(
     })
     .catch(() => null);
   if (onHiccup && (!read || unreadForNow(read, BOUND))) onHiccup();
-  const live = read?.ok ? read.value : null;
+  let live = read?.ok ? read.value : null;
+  // Refreshing a stored plan cannot add evidence to its approval or change its binding just because the host now supplies it.
+  if (prior && !prior.live?.triggers_executor.workflowDigest && live?.triggers_executor.workflowDigest) {
+    const { workflowDigest, ...triggers_executor } = live.triggers_executor;
+    live = { ...live, triggers_executor };
+  }
   const factsRevision = fingerprint([proposal.operationKey, step.stepId, live]);
   const checkedAt = new Date(live?.checkedAtMs ?? deps.clock.now()).toISOString();
   const reach = reachOf(declaration, paths(deps, live, source.destination));

@@ -3576,6 +3576,38 @@ function proofFor(scope: C.ApprovalScope) {
   return { issue, approve, proof, response, subject };
 }
 
+test("complete publications of one item give the broker its bodies in newest approval order", async (t) => {
+  const { owner, ctx, other } = await freshProjects(t, "publications");
+  const { projectId } = ctx;
+  await owner.query(`set app.project_id='${projectId}'`);
+  const item = "published-item";
+  for (const [id, at, itemId, state, effectClass] of [
+    ["second", 20, item, "complete", "open_pr"],
+    ["first", 10, item, "complete", "open_pr"],
+    ["other", 30, "other-item", "complete", "open_pr"],
+    ["unfinished", 40, item, "in_progress", "open_pr"],
+    ["merged", 50, item, "complete", "merge"],
+  ] as const) {
+    await owner.query("insert into public.operations values ($1,$2,$2,'digest',$3,$4,'binding',$5)", [
+      projectId,
+      id,
+      { scope: { projectId, itemId }, effectClass },
+      state,
+      { private: id },
+    ]);
+    await owner.query(
+      `insert into public.approvals(project_id,approval_id,item_id,scope,binding_digest,state,opened_at,changed_at)
+       values ($1,$2,$3,$4,'binding','consumed',$5,$5)`,
+      [projectId, id, itemId, { steps: [{ operationKey: id }, { operationKey: id }] }, at],
+    );
+  }
+  assert.deepEqual(await readTogether(ctx, (read) => read.publications(item)), [
+    { openedAt: 20, body: { private: "second" } },
+    { openedAt: 10, body: { private: "first" } },
+  ]);
+  assert.deepEqual(await readTogether(other, (read) => read.publications(item)), []);
+});
+
 // Waiters survive replacement. A second successor, wrong item, altered scope and changed receipt must all fail.
 test("approval waiters and successors stay with one item and project", async (t) => {
   const { client, context } = await desk(t, "waiter");
@@ -4267,7 +4299,10 @@ test("approval reservations serialize per step and settle only on definite resul
     /operation_already_started/,
   );
   await settle("first", false);
+  const otherWrite = (id: string) => effectTransaction(ctx, id, decode, (tx) => tx.otherWrite());
+  assert.equal(await otherWrite("another"), false);
   await Promise.all([reserve("first"), reserve("second")]);
+  assert.deepEqual([await otherWrite("another"), await otherWrite("operation")], [true, false]);
   await assert.rejects(
     change((_, grant) => {
       grant.state = { tag: "consumed", scope };
@@ -7274,6 +7309,31 @@ test("a delivery waiting for a second approval yields its claim only while runni
   await close("second");
   await b.enter(2, "fix", "agent");
   assert.equal(await a.claim("joined"), "granted");
+});
+
+// Why: the holder has pushed and may be waiting for the target branch, which only this repair makes green again.
+test("a repair takes its delivery turn beside the holder once it is approved", async (t) => {
+  const { a, b, ctx, owner, start } = await deliveryPair(t, "repair-turn", undefined, "item-red-1");
+  assert.equal((await start("red", "red")).disposition, "applied");
+  await (await b.ask("holder"))();
+  assert.equal(await b.claim("holder"), "granted");
+  await owner.query(`set app.project_id='${ctx.projectId}'`);
+  await owner.query(
+    `insert into public.operations values
+    ($1,'ship','ship','digest','{"scope":{"itemId":"b"}}','needs_owner','digest','{}')`,
+    [ctx.projectId],
+  );
+  const approve = await a.ask("repair");
+  await owner.query(
+    `update public.intakes set record=replace(record::text,'"tracker"',to_jsonb($1::text)::text)::jsonb
+     where item_id='item-red-1'`,
+    [session.REPAIR_SOURCE],
+  );
+  assert.equal(await a.claim("repair"), "waiting");
+  await approve();
+  assert.equal(await a.claim("repair"), "granted");
+  const { holder } = await session.readTogether(ctx, (read) => read.deliveryOrder());
+  assert.equal(holder.variant === "held" && holder.itemId, "b");
 });
 
 // Nobody polls while the replacement is pending. The holder itself must clear the old claim.

@@ -64,6 +64,19 @@ export function digestBytes(bytes: Uint8Array): Digest {
   return `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
 }
 
+/**
+ * The digest of a skill folder: SHA-256 over one line per file, `<sha256 of the bytes> <x or -> <path>`, in the byte
+ * order of the paths. Paths use `/` separators.
+ */
+export function skillDigest(
+  files: readonly { readonly path: string; readonly bytes: Uint8Array; readonly executable: boolean }[],
+): Digest {
+  const lines = [...files]
+    .sort((a, b) => Buffer.from(a.path).compare(Buffer.from(b.path)))
+    .map((file) => `${digestBytes(file.bytes).slice(7)} ${file.executable ? "x" : "-"} ${file.path}\n`);
+  return digestBytes(Buffer.from(lines.join("")));
+}
+
 /** The digest of a JSON value: SHA-256 over the UTF-8 bytes of its canonical form. */
 export function digest(value: JsonValue): Digest {
   return digestBytes(Buffer.from(canonicalJson(value), "utf8"));

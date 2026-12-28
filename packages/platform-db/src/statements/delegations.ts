@@ -155,42 +155,6 @@ export function validEnd(value: unknown): value is End {
     (!("reportRef" in value) || C.validateId(value.reportRef))
   );
 }
-export interface IndexedDecision {
-  mode: "indexed";
-  width: number;
-  decision: Decision;
-}
-export interface Pin {
-  runId: C.RunId;
-  head: Head;
-}
-export function validIndexed(value: unknown): value is IndexedDecision {
-  return (
-    !!value &&
-    typeof value === "object" &&
-    Object.keys(value).length === 3 &&
-    "mode" in value &&
-    value.mode === "indexed" &&
-    "width" in value &&
-    typeof value.width === "number" &&
-    Number.isSafeInteger(value.width) &&
-    value.width > 0 &&
-    "decision" in value &&
-    validDecision(value.decision)
-  );
-}
-export function validPin(value: unknown): value is Pin {
-  return (
-    !!value &&
-    typeof value === "object" &&
-    Object.keys(value).length === 2 &&
-    "runId" in value &&
-    C.validateRunId(value.runId) &&
-    "head" in value &&
-    validHead(value.head)
-  );
-}
-
 export const steps = declare<Slot, { position: number; body: unknown }>(
   "callback",
   `select position,body from public.delegation_steps where project_id=$1 and assignment_id=$2 and logical_turn_seq=$3
@@ -198,16 +162,6 @@ export const steps = declare<Slot, { position: number; body: unknown }>(
   ({ position, body }) => {
     if (typeof position !== "number" || !Number.isSafeInteger(position)) throw new Error("Invalid delegation position");
     return { position, body };
-  },
-);
-export const indexedWriters = declare<[string, string], C.RunId>(
-  "callback",
-  `select r.run_id from public.runs r join public.turns t using(project_id,run_id,assignment_id)
-   join public.delegation_steps d using(project_id,assignment_id,logical_turn_seq)
-   where r.item_id=$1 and r.traversal_id=$2 and d.position=0 and d.body->>'mode'='indexed'`,
-  ({ run_id }) => {
-    if (!C.validateRunId(run_id)) throw new Error("Invalid delegation writer");
-    return run_id;
   },
 );
 export const append = declare<[...Slot, number, string], boolean>(
@@ -249,23 +203,6 @@ export const completedLabels = declare<[string, string], C.Labels>(
     return labels;
   },
 );
-// Read the launch of the attempt that sealed the report, including after adoption.
-export const indexedReport = declare<[string], { report: C.Digest; startHead: string | null }>(
-  "callback",
-  `select t.checkpoint->>'reportDigest' as report,v.launch_content#>>'{delegation,startHead}' as start_head
-   from public.turns t
-   join public.assembly_results ar on (ar.project_id,ar.run_id,ar.generation,ar.attempt_id)=
-     (t.project_id,t.run_id,(t.checkpoint#>>'{completion,fence,generation}')::bigint,t.checkpoint#>>'{completion,fence,attemptId}')
-   join public.visible_launch_content v on (v.project_id,v.session_id)=(ar.project_id,ar.session_id)
-   where t.run_id=$1 and t.checkpoint->'outcome'->>'turnOutcome'='result' and t.checkpoint->>'reportDigest' is not null
-   order by t.logical_turn_seq desc limit 1`,
-  ({ report, start_head: startHead }) => {
-    if (!C.validateDigest(report) || (startHead !== null && !C.validateId(startHead)))
-      throw new Error("Invalid helper report");
-    return { report, startHead };
-  },
-);
-
 export interface HelperReport {
   readonly partIndex: number;
   readonly runId: C.RunId;

@@ -1,7 +1,7 @@
 // Who may answer an approval, and which one. Programs and independent reviews have separate grants.
 import { isDeepStrictEqual } from "node:util";
 import type { ActorRef, ClientPrincipal } from "@acharapakha/factory-contracts";
-import { checkedRules, criticalKind, matchProtected } from "@acharapakha/factory-domain/policy";
+import { checkedRules, criticalKind, matchProtected, mayPublish } from "@acharapakha/factory-domain/policy";
 import type { Reads } from "@acharapakha/factory-platform-db";
 import type { StoredApproval } from "./card.ts";
 import { agentReview, markOf, storedMark } from "./mark.ts";
@@ -17,6 +17,31 @@ export function roleOf(principal: ClientPrincipal, owner: ActorRef, passthrough:
   if (verifiedOwnerChannel) return isDeepStrictEqual(actor, owner) ? "owner" : null;
   const theirs = actor.onBehalfOf === owner.actorId && actor.instanceId === owner.instanceId;
   return passthrough && origin === "connector" && actor.kind === "client" && actor.via && theirs ? "program" : null;
+}
+
+const record = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+/** The gate carries withdrawals and uncertain history in the mark. A question may have opened since. */
+export async function publicationApprovalHolds(read: Reads, stored: StoredApproval) {
+  const { state, bundle, waiter } = stored;
+  if (state.tag !== "pending" && state.tag !== "approved") return false;
+  if (!bundle || waiter.kind !== "item" || state.scope.kind !== "gate" || state.scope.steps.length !== 2) return false;
+  const kept = await storedMark(read, stored);
+  if (!kept) return false;
+  const actions = state.scope.steps.map(({ action }) => action);
+  if (!mayPublish(kept.mark.hits, bundle.labels, actions).allowed) return false;
+  // A clean mark can predate the search. Check the source covered by this approval, even on a repeat.
+  const [operationKey, ...others] = new Set(state.scope.steps.map((step) => step.operationKey));
+  if (!operationKey || others.length) return false;
+  const effect = await read.effect({ operationKey });
+  if (!effect || effect.bindingDigest !== stored.bindingDigest) return false;
+  const { body } = effect;
+  if (!record(body) || !record(body.source) || !record(body.source.published)) return false;
+  const { privatePaths } = body.source.published;
+  return (
+    Array.isArray(privatePaths) && privatePaths.length === 0 && (await read.openQuestions(waiter.itemId)).length === 0
+  );
 }
 
 /**

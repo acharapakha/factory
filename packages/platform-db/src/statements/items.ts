@@ -390,7 +390,7 @@ export const deliveryClaims = declare<
   "callback",
   `select item_id, claimed_at, t.traversal_id, i.route -> -1 as visit, ${lapsedDelivery} as lapsed
    from public.stage_turns t join public.items_projection i using(project_id,item_id)
-   where t.active and not ${waiting} and t.kind='delivery' and t.claim_id is not null`,
+   where t.active and not ${waiting} and t.kind='delivery' and t.claim_id is not null order by claimed_at,item_id`,
   ({ item_id: itemId, claimed_at: at, traversal_id, visit, lapsed }) => {
     if (
       !validateItemId(itemId) ||

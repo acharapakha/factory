@@ -239,6 +239,8 @@ export interface CodeHostUnknownFact {
 /** Reasons that can be gone a moment later. The others say something lasting about the host or the login. */
 const PASSING_REASONS: ReadonlySet<CodeHostUnknownFactReason> = new Set(["timeout", "upstream_error"]);
 
+export const unknownForNow = (fact: CodeHostUnknownFact) => PASSING_REASONS.has(fact.reason);
+
 /** Whether a read failed in a way that says nothing yet about one of these facts. */
 export function unreadForNow(
   read: CodeHostResult<CodeHostLiveFacts>,
@@ -250,7 +252,7 @@ export function unreadForNow(
   }
   return names.some((name) => {
     const fact = read.value[name];
-    return fact.status === "unknown" && PASSING_REASONS.has(fact.reason);
+    return fact.status === "unknown" && unknownForNow(fact);
   });
 }
 
@@ -347,7 +349,11 @@ export type TriggersExecutorFact = (
       readonly triggeredJobs: readonly TriggeredWorkflowJob[];
     }
   | CodeHostUnknownFact
-) & { readonly listeners?: WorkflowListeners };
+) & {
+  readonly listeners?: WorkflowListeners;
+  /** Workflow and local action definitions on the target and default branches, even when jobs are unknown. */
+  readonly workflowDigest?: Sha256Digest;
+};
 
 export type RefStateFact =
   | { readonly status: "known"; readonly state: "present"; readonly sha: GitObjectId }

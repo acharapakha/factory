@@ -35,6 +35,7 @@ import type { Attempt, BrokerAccess, BrokerApproval, BrokerOperation, BrokerTran
 
 /** A check still runs. */
 export const CI_PENDING = "ci_pending";
+export const IN_MERGE_QUEUE = "in_merge_queue";
 /** The checks of the merge that failed also failed on the target commit it builds on. */
 export const CI_BASE_FAILED = "ci_base_failed";
 /** The approval was taken back before anything was sent. The workflow then asks again. */
@@ -106,10 +107,11 @@ function matches(entry: ApprovalStepScope, facts: Snapshot["facts"]) {
  * Compare the complete facts even when the card shortened a list. A repeated push may start fewer jobs because
  * its branch exists. A changed listener matters even when the direct runner was unknown.
  */
-function sameJobs(planned: Snapshot, live: CodeHostLiveFacts): boolean | null {
+function sameJobs(planned: Snapshot, live: CodeHostLiveFacts, moved: boolean): boolean | null {
   const shown = planned.live?.triggers_executor;
   const now = live.triggers_executor;
   if (unreadForNow({ ok: true, value: live }, ["triggers_executor"])) return null;
+  if (moved && (!shown?.workflowDigest || shown.workflowDigest !== now.workflowDigest)) return false;
   if (now.status === "known" && !now.triggeredJobs.length && !now.listeners) return true;
   if (!isDeepStrictEqual(now.listeners, shown?.listeners)) return false;
   if (shown?.status !== "known") return true;
@@ -123,7 +125,7 @@ function sameJobs(planned: Snapshot, live: CodeHostLiveFacts): boolean | null {
  * that can't be read: a target branch that moved is then no sign of somebody else's commit.
  */
 function mergedBefore(op: BrokerOperation, { action, facts }: Snapshot, { pr_state }: CodeHostLiveFacts) {
-  if (action !== "merge" || receipt(op, facts.stepId).attempts === 0) return false;
+  if (action !== "merge" || (!op.queued && receipt(op, facts.stepId).attempts === 0)) return false;
   if (pr_state.status !== "known") return null;
   const { merged, prNumber, headSha } = pr_state.pr;
   return merged && prNumber === op.verifiedPrNumber && headSha === op.source.headRevision;
@@ -133,10 +135,26 @@ function mergedBefore(op: BrokerOperation, { action, facts }: Snapshot, { pr_sta
 export const hasMerged = (op: BrokerOperation, planned: Snapshot, { live }: Snapshot) =>
   live !== null && mergedBefore(op, planned, live) === true;
 
+/** After a verified push, only the pull request step can use a newer target. A missing branch still stops it. */
+function movedPullRequestBase(op: BrokerOperation, { action, live }: Snapshot) {
+  const base = live?.base_ref;
+  if (
+    (action === "open_pr" || action === "update_pr") &&
+    base?.status === "known" &&
+    base.state === "present" &&
+    base.sha !== op.source.baseRevision &&
+    receipt(op, "push").tag === "verified"
+  )
+    return base.sha;
+  return undefined;
+}
+
 /** What each fact says about the approved target. One that couldn't be read says nothing and is null. */
 function targetFacts(op: BrokerOperation, planned: Snapshot, current: Snapshot): readonly (boolean | null)[] {
   const { source } = op;
   const { live, action, facts } = current;
+  // The queue tests the change on the newest target. A red one is joined with it first, because the target can be the reason.
+  const anyBase = op.viaQueue && facts.checks?.status !== "red";
   if (!live) return [null];
   const { repo_visibility, ref_state, headIncludesBase, pr_state } = live;
   // An earlier push can land after its absence was proved. The host then refuses this one, and a probe adopts that one.
@@ -145,6 +163,7 @@ function targetFacts(op: BrokerOperation, planned: Snapshot, current: Snapshot):
   // The merge moves the target branch and closes the pull request itself. The connector then sends nothing.
   const own = mergedBefore(op, planned, live);
   if (own !== false) return [own];
+  const movedBase = movedPullRequestBase(op, current);
   const pull = (): boolean | null => {
     if (action === "git_push" && source.openPr === null) return true;
     if (pr_state.status === "unknown") return null;
@@ -162,21 +181,31 @@ function targetFacts(op: BrokerOperation, planned: Snapshot, current: Snapshot):
       pr.draft === false &&
       pr.headRef === source.branch &&
       pr.baseRef === source.baseBranch &&
-      (pr.baseSha === source.baseRevision ||
+      (anyBase ||
+        pr.baseSha === source.baseRevision ||
+        (movedBase !== undefined && pr.baseSha === movedBase) ||
         (source.previousBaseSha !== undefined && pr.baseSha === source.previousBaseSha)) &&
       pr.representationDigest === text &&
       (laggingHead(current) ? null : pr.headSha === head) &&
-      (laggingBase(current, source) ? null : true)
+      (!anyBase && laggingBase(current, source) ? null : true)
     );
   };
   return [
     isDeepStrictEqual(facts.targetRef, planned.facts.targetRef),
     repo_visibility.status === "known" ? repo_visibility.defaultBranch !== source.branch : null,
     ref_state.status === "known" ? (facts.branchHead ?? null) === head : null,
-    live.base_ref.status === "known" ? !baseMoved(live, source.baseRevision) : null,
-    headIncludesBase.status === "known" ? facts.headIncludesBase === true : null,
+    anyBase ||
+      (live.base_ref.status === "known" ? movedBase !== undefined || !baseMoved(live, source.baseRevision) : null),
+    anyBase ||
+      (headIncludesBase.status === "known"
+        ? facts.headIncludesBase === true ||
+          (movedBase !== undefined &&
+            headIncludesBase.baseSha === movedBase &&
+            headIncludesBase.baseBranch === source.baseBranch &&
+            headIncludesBase.headSha === head)
+        : null),
     pull(),
-    sameJobs(planned, live),
+    sameJobs(planned, live, movedBase !== undefined),
   ];
 }
 
@@ -286,9 +315,12 @@ export function ruledOut(op: BrokerOperation, current: Snapshot) {
  * and audience as a wait. The host's refusal by itself says nothing about the checks.
  */
 export function afterRefusal(op: BrokerOperation, planned: Snapshot, current: Snapshot, reason: string) {
-  if (targetChanged(op, planned, current)) return {};
-  if (unread(current, planned, op.source)) return { awaited: HOST_UNREADABLE };
-  if (Object.values(changes(op, planned, current)).includes(false)) return {};
+  const refusal =
+    !op.viaQueue && current.live && baseMoved(current.live, op.source.baseRevision) ? { moved: true } : {};
+  if (refusal.moved && movedPullRequestBase(op, current) === undefined) return refusal;
+  if (targetChanged(op, planned, current)) return refusal;
+  if (unread(current, planned, op)) return { awaited: HOST_UNREADABLE };
+  if (Object.values(changes(op, planned, current)).includes(false)) return refusal;
   const awaited = awaitedChecks(op, current);
   if (awaited) return { awaited };
   if (failedChecks(current)) return { failed: current };

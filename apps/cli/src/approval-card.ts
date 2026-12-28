@@ -3,6 +3,9 @@ import type { Client } from "./commands.ts";
 
 export type Approval = Awaited<ReturnType<Client["getApproval"]>>;
 
+export const mergeOnly = (steps: Approval["scope"]["steps"]) =>
+  steps.length === 1 && /(^|[._])merge$/.test(steps[0]?.action ?? "");
+
 const TITLE_LIMIT = 200;
 const LINE_LIMIT = 2_000;
 const DECISION = /^(You decide |Nothing here needs you$|No open decision was found\. )/;

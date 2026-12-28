@@ -5,6 +5,7 @@ import { publishedChange } from "@acharapakha/factory-features/broker/activities
 const commit = (id: string, message: string) => ({ id, message });
 const ticket = { identifier: "EX-12", id: "0b5f7a52-1111-4222-8333-444455556666" };
 const quiet = { title: "Factory change", body: "Made by the factory.", branch: "factory/item-1" };
+const local = ["", "Users", "fixture.person"].join("/");
 
 // Why: the repository can be public and the tracker is not. The owner must hear of every place that names the ticket.
 test("each published place that names the ticket by code or address is listed once", () => {
@@ -17,8 +18,9 @@ test("each published place that names the ticket by code or address is listed on
       { path: "src/c.ts", text: "nothing" },
     ],
   };
-  assert.deepEqual(publishedChange(texts, ticket, quiet), {
+  assert.deepEqual(publishedChange(texts, ticket, quiet, local), {
     commits: texts.commits,
+    privatePaths: [],
     ticketNamed: [
       { place: "commit message", name: "a" },
       { place: "commit message", name: "c" },
@@ -29,7 +31,7 @@ test("each published place that names the ticket by code or address is listed on
   });
   const loud = { title: "EX-12", body: "Closes EX-12", branch: "factory/ex-12" };
   assert.deepEqual(
-    publishedChange({ commits: [], names: [], added: [] }, ticket, loud).ticketNamed.map(({ place }) => place),
+    publishedChange({ commits: [], names: [], added: [] }, ticket, loud, local).ticketNamed.map(({ place }) => place),
     ["title", "text", "branch"],
   );
 });
@@ -45,7 +47,7 @@ test("a message is searched in both its forms", () => {
     names: [],
     added: [],
   };
-  const { ticketNamed } = publishedChange(texts, ticket, quiet);
+  const { ticketNamed } = publishedChange(texts, ticket, quiet, local);
   assert.deepEqual(
     ticketNamed.map(({ name }) => name),
     ["a", "b"],
@@ -56,5 +58,35 @@ test("a message is searched in both its forms", () => {
 test("a longer number or word is not the ticket's code", () => {
   const text = "EX-123 HEX-12 EX-1 EX 12 EX-12b";
   const texts = { commits: [commit("a", text)], names: [text], added: [{ path: "a", text }] };
-  assert.deepEqual(publishedChange(texts, ticket, quiet).ticketNamed, []);
+  assert.deepEqual(publishedChange(texts, ticket, quiet, local).ticketNamed, []);
+});
+
+test("the worker's home folder is found in every place, and the place is named without the path", () => {
+  const hidden = `file://${local}/notes`;
+  const texts = {
+    commits: [
+      commit("a", `See ${hidden}`),
+      { ...commit("b", "Change"), declared: { encoding: "other", text: hidden } },
+      commit("c", "Read notes from home"),
+    ],
+    names: [hidden, "notes"],
+    added: [
+      { path: "notes", text: hidden },
+      { path: hidden, text: hidden },
+      { path: "clean", text: "https://example.org/home/notes" },
+    ],
+  };
+  const result = publishedChange(texts, ticket, { title: hidden, body: hidden, branch: hidden }, local);
+  assert.deepEqual(result.privatePaths, [
+    { place: "title" },
+    { place: "text" },
+    { place: "branch" },
+    { place: "commit message", name: "a" },
+    { place: "commit message", name: "b" },
+    { place: "file name" },
+    { place: "file", name: "notes" },
+    { place: "file" },
+  ]);
+  const both = publishedChange({ ...texts, names: [`${hidden}-${ticket.identifier}`] }, ticket, quiet, local);
+  assert.equal(both.ticketNamed[0]?.name, "[withheld]");
 });

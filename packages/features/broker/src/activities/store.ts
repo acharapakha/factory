@@ -14,7 +14,7 @@ import { isOperation, redUntil } from "../stored-operation.ts";
 import { fingerprint, isBoundOperation } from "./facts.ts";
 import { answered, Refusal } from "./records.ts";
 import type { PullRequestText } from "./request-text.ts";
-import { ticketNamed } from "./ticket-named.ts";
+import { publicationFindings } from "./ticket-named.ts";
 import type { BrokerAccess, BrokerOperation, BrokerStore, ShipSource } from "./types.ts";
 
 /** What the app knows beyond storage. Both run inside the operation's transaction and read storage only through `read`. */
@@ -80,7 +80,7 @@ function store(context: ProjectContext, resolver: BrokerResolver | "recovery"): 
 
 /** What the ship gate needs from a stored operation, read from the broker's private body. */
 export function readShipment(body: unknown) {
-  const { attempts, observations, plan, source, proposal, approvalId } = decode(body);
+  const { attempts, observations, plan, source, proposal, approvalId, viaQueue } = decode(body);
   const mergeStep = proposal.steps.find((s) => s.actionContract === "merge");
   const proved = (stepId: string) => plan.steps.find((s) => s.stepKey === stepId)?.receipt.tag === "verified";
   const last = attempts.findLast((a) => a.request.stepId === mergeStep?.stepId);
@@ -90,7 +90,7 @@ export function readShipment(body: unknown) {
   const merge =
     seen?.variant === "present_matching" && seen.evidence.probe === "pr_merged_at_sha" ? seen.evidence : null;
   return {
-    ticketNamed: ticketNamed(source),
+    ...publicationFindings(source),
     /** The merge was refused after everything before it had been proved. */
     mergeDenied: last?.answer?.receiptState === "denied" && before.every((s) => proved(s.stepId)),
     completion:
@@ -103,6 +103,7 @@ export function readShipment(body: unknown) {
             baseBranch: source.baseBranch,
             mergedRevision: merge.mergeCommitSha,
             firstParent: merge.firstParentSha,
+            ...(viaQueue && { queued: true as const }),
           }
         : null,
   };

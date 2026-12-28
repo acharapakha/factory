@@ -22,6 +22,7 @@ import {
   removeEndedMirrors,
 } from "@acharapakha/factory-features/session/activities/host";
 import { MIN_VALUE_BYTES, openScanner } from "@acharapakha/factory-platform/scan";
+import { readSkill } from "@acharapakha/factory-platform/skills";
 import type { HostSettings } from "./runner.ts";
 import { openTestRunner, recoverReproductions } from "./test-runner.ts";
 import type { runnerTracing } from "./tracing.ts";
@@ -264,9 +265,12 @@ export async function openSessionHost(
       if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(id)) throw new Error("Invalid repository");
       return { path: join(dataRoot, "sources", projectId, id), hosts: proxy?.hosts ?? [] };
     },
-    skill: async () => {
-      throw new Error("No skill is installed on this machine");
-    },
+    skill: (id, digest) =>
+      readSkill(id, digest).catch((error: Error) => {
+        // The host keeps the text of an error to itself.
+        report(error.message);
+        throw error;
+      }),
     readLaunch: readers.readLaunch,
     async readTurn(execution) {
       // The host compares this with what it was told to run. A file can't tell what was reserved for this attempt.

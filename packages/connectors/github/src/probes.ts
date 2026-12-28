@@ -32,8 +32,8 @@ export function validMerge(r: ProbeMergeRequest) {
     validTarget(r.repo) &&
     isPositiveInt(r.prNumber) &&
     sha(r.expectedHeadSha) &&
-    sha(r.expectedBaseSha) &&
-    r.expectedHeadSha.length === r.expectedBaseSha.length &&
+    (r.expectedBaseSha === undefined ||
+      (sha(r.expectedBaseSha) && r.expectedHeadSha.length === r.expectedBaseSha.length)) &&
     branch(r.expectedBaseRef) &&
     validDigest(r.expectedPrRepresentationDigest) &&
     (r.mergeMethod === undefined || r.mergeMethod === "merge" || r.mergeMethod === "squash")
@@ -204,7 +204,7 @@ export async function probeMerge(
   now: () => number,
   expectedMarker?: string,
 ): Promise<CodeHostProbeOutcome> {
-  if (!validMerge(req) || !req.expectedBaseSha) return failure("invalid_spec");
+  if (!validMerge(req)) return failure("invalid_spec");
   const { repo, prNumber, expectedBaseSha, expectedHeadSha, expectedBaseRef, expectedPrRepresentationDigest } = req;
   const probe = "pr_merged_at_sha";
   const result = await readPr(s, repo, prNumber);
@@ -218,11 +218,15 @@ export async function probeMerge(
   const mismatches = differences(pr, expectedHeadSha, expectedBaseRef, expectedPrRepresentationDigest);
   // The PR base SHA is a snapshot from the last head push, not the tip at merge time.
   if (!pr.merged) {
-    const live = await lookupBranchRef(s, pr.baseRef);
-    if (!live.sha) return live.error ? probeError(live.error) : failure("invalid_response");
-    if (live.sha !== expectedBaseSha)
-      mismatches.push({ field: "baseSha", expected: expectedBaseSha, actual: live.sha });
-    const evidence = { probe, observedAtMs: now(), ...snapshot(pr), baseSha: live.sha } as const;
+    let baseSha = pr.baseSha;
+    if (expectedBaseSha !== undefined) {
+      const live = await lookupBranchRef(s, pr.baseRef);
+      if (!live.sha) return live.error ? probeError(live.error) : failure("invalid_response");
+      baseSha = live.sha;
+      if (baseSha !== expectedBaseSha)
+        mismatches.push({ field: "baseSha", expected: expectedBaseSha, actual: baseSha });
+    }
+    const evidence = { probe, observedAtMs: now(), ...snapshot(pr), baseSha } as const;
     if (pr.state === "closed") mismatches.push({ field: "merged", expected: "true", actual: "false" });
     return mismatches.length ? conflict(targetId, evidence, mismatches) : absent(evidence, true);
   }
@@ -237,7 +241,7 @@ export async function probeMerge(
     if (second.sha !== expectedHeadSha)
       mismatches.push({ field: "headSha", expected: expectedHeadSha, actual: second.sha });
   } else if (others.length !== 0 || mergeMethod === "merge") return failure("invalid_response");
-  if (firstParentSha !== expectedBaseSha) {
+  if (expectedBaseSha !== undefined && firstParentSha !== expectedBaseSha) {
     mismatches.push({ field: "baseSha", expected: expectedBaseSha, actual: firstParentSha });
     mismatches.push({ field: "firstParentSha", expected: expectedBaseSha, actual: firstParentSha });
   }

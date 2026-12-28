@@ -207,7 +207,12 @@ function viewOf(projectId: ProjectId, stored: StoredApproval, shown: Card, may: 
   const title = shown.shown ? shown.title : fallback;
   const alone = approver?.via !== undefined && state.tag !== "pending";
   // A program can choose any name for its login, also one that sounds like the review.
-  const by = approver?.kind === "service" && approver.via === "agent-review" ? "an independent review" : approver?.via;
+  const by =
+    approver?.kind === "service" && approver.via === "publication-rule"
+      ? "the publication rule"
+      : approver?.kind === "service" && approver.via === "agent-review"
+        ? "an independent review"
+        : approver?.via;
   const actionTaken = state.tag === "denied" ? "Sent back" : "Approved";
   const assessment = bundle.items.find(({ ref }) => ref.kind === "gate_assessment")?.ref.provenanceRef;
   return {
@@ -286,6 +291,7 @@ export function approvalApi(deps: ApprovalApiDeps) {
   async function mayOf(principal: ClientPrincipal, role: May, ctx: ProjectContext, stored: StoredApproval) {
     if (role !== "program") return role;
     const pending = stored.state.tag === "pending";
+    if (pending && principal.actor.via === "publication-rule") return null;
     return (
       pending
         ? await readTogether(ctx, (read) => programOffer(read, stored, deps.criticalPaths(ctx.projectId)))
@@ -595,7 +601,11 @@ export function approvalApi(deps: ApprovalApiDeps) {
         const { commandId, payload } = command;
         const { expectedDigest, decision, note } = payload;
         // On this command a program can only approve, without a note or an answer to the owner's question.
-        if (!owner && (decision !== "approve" || note !== undefined || code)) return err("access_denied");
+        if (
+          !owner &&
+          (decision !== "approve" || note !== undefined || code || principal.actor.via === "publication-rule")
+        )
+          return err("access_denied");
         if (owner && payload.checked !== undefined) return err("invalid_request");
         const checked = payload.checked?.slice();
         const mayApprove = programDecision(checked, deps.criticalPaths(ctx.projectId));

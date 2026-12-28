@@ -146,7 +146,7 @@ The receipt of a start names the login in `via`, its ID in `actorId` and the own
 
 ### Approvals
 
-The worker can record an independent review as an approval. The API shows the recorded approver on the card. It has no switch or operation for granting a review that right.
+The card names the service's publication rule or independent review when it approved without the owner. The publication rule covers only a push and its pull request. The API grants neither authority.
 
 `approvalBindings({ repositories, owner, approvalCode, ready, passthrough, criticalPaths, credentials, files, servingBuild })` binds `GetApproval`, `GetInbox`, `IssueApprovalChallenge`, `GetApprovalChallenge`, `GetApprovalMark`, `GetApprovalQuestion`, `GetApprovalReturns`, `SendBackApproval`, `SubmitApprovalDecision` and `WithdrawApproval`. `owner` is the person with the first login. The terminal's `approve` and `reject` also need `GetCommand` from `commandBindings`. The service binds them once the installation has a login. `packages/platform-db/tests/postgres.sh` proves them on PostgreSQL, also from the terminal program, with a secret made for the test.
 
@@ -217,7 +217,7 @@ node apps/api/src/main.ts project setup project.yaml
 | `FACTORY_SANDBOX_IMAGE`                   | `<name>@sha256:<digest>`.                                                                                          |
 | `FACTORY_LINEAR_PLUGIN`                   | The folder of the Claude plugin with Linear. Needed when the file names a `work-source` connector.                 |
 
-In the file, a GitHub repository has the `codeHostInstanceId` `github:gh:<hostname>:<account>` and the `externalRepoId` `<owner>:<name>`. The installed `gh` supplies the login. Only the remote Git calls and one read of the target branch's rules receive it. If GitHub doesn't require checks and an up-to-date branch there, or doesn't say, the command's answer has a line about it. That never refuses a setup and changes nothing on GitHub.
+In the file, a GitHub repository has the `codeHostInstanceId` `github:gh:<hostname>:<account>` and the `externalRepoId` `<owner>:<name>`. The installed `gh` supplies the login. Only the remote Git calls and one read of the target branch's rules receive it. The command's answer says in one sentence that the factory merges an approved change itself, directly into the target branch, and which reviews and resolved conversations GitHub requires there. For a branch that requires a merge queue it says instead that the factory can't use one, so those merges will be refused. If GitHub doesn't require checks and an up-to-date branch there, the same line says so. If the rules can't be read, it says that. That never refuses a setup and changes nothing on GitHub.
 
 A `work-source` connector has the `connectorInstanceId` `linear:agent:<organization ID>:<organization name>`. Before a project opens, its login is asked for the organization and every team. Ordinary setup skips that call for an unchanged active project. The launcher uses `project setup <file> --attempt` for a changed review draft. It checks the namespace, folders, repositories, tracker and required profiles before claiming the project. A refusal here exits with 1 and leaves the prior setup intact.
 
@@ -239,7 +239,7 @@ The launcher's `project find <request> <first file> <project ID>` runs only whil
 
 `project check <file>` says whether the file is well formed and names a work type that can run. It needs no login, no database and no network. It checks the model and effort syntax of every profile with its connector. An optional `profiles` map adds named Claude, Codex or Antigravity (`agy`) profiles with `provider`, `model`, `effort` and `modelClass`. A choice in `settings` under `project.bindings.{role}` needs a nonempty `chain` for each active role.
 
-Setup requires an account address for each provider. When no ticket is open, setup skips an unreadable profile only if no role uses it. The warning names the profile and how to check the program. Without choices, every stage with an agent uses the primary Claude profile. To choose separately for implementation and review, list each role’s profiles in preference order, with the appropriate model class. For example, with `ticket_with_review`, primary profile `main` and an additional Codex profile `second` of class `review`:
+Setup requires an account address for each provider. When no ticket is open, setup skips an unreadable profile only if no role uses it. The warning names the profile and how to check the program. Without choices, every stage with an agent uses the primary Claude profile. To choose separately for implementation and review, list each role’s profiles (the ticket draws the order of their providers), with the appropriate model class. For example, with `ticket_with_review`, primary profile `main` and an additional Codex profile `second` of class `review`:
 
 ```yaml
 settings:
