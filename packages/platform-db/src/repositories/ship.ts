@@ -13,7 +13,7 @@ import { type Reads, reads } from "./reads.ts";
 import { invalid } from "./refusal.ts";
 import { json } from "./runs.ts";
 
-const JOIN_ATTEMPTS = 5;
+const JOIN_ATTEMPTS = 20;
 
 /**
  * Stores a record once and returns what is stored. `build` runs only while the ID is free, and all its reads see one
