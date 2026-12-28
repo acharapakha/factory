@@ -16726,7 +16726,7 @@ const schema163 = {
       properties: {
         kind: {
           description:
-            "run_slot is a free slot for the next run, checks are those on the pull request, and code_host is a host that can't be read at the moment. approval is a program's approval that no longer counts after the pull request was opened, so the merge is held.",
+            "run_slot is a free slot for the next run, checks are those on the pull request, and code_host is a host that can't be read at the moment. approval is one given without the owner that no longer counts after the push, so the merge is held.",
           type: "string",
           pattern: "^[a-z][a-z0-9_]{0,63}$",
           "x-factory-open": true,
