@@ -235,6 +235,20 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     identity: "requestIdentity",
   },
   {
+    id: "gate.verifyMain.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["pipeline.WorkItemWorkflow"],
+    identity: "requestIdentity",
+  },
+  {
+    id: "gate.verifyRepair.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["pipeline.WorkItemWorkflow"],
+    identity: "requestIdentity",
+  },
+  {
     id: "humanDesk.HumanStepWorkflow.v1",
     kind: "child",
     execution: "workflow",
@@ -342,6 +356,13 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     execution: "control",
     callers: ["pipeline.WorkItemWorkflow"],
     identity: "commandId",
+  },
+  {
+    id: "intake.startRepair.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["pipeline.WorkItemWorkflow"],
+    identity: "requestIdentity",
   },
   {
     id: "knowledge.recordAdr.v1",
@@ -462,6 +483,13 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     identity: "none",
   },
   {
+    id: "pipeline.endWait.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["pipeline.WorkItemWorkflow"],
+    identity: "requestIdentity",
+  },
+  {
     id: "pipeline.humanStepClosed.v1",
     kind: "signal",
     callers: ["humanDesk.dispatcher"],
@@ -545,6 +573,13 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     id: "pipeline.spawnRequested.v1",
     kind: "signal",
     callers: ["session.RunWorkflow"],
+    identity: "requestIdentity",
+  },
+  {
+    id: "pipeline.startWait.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["pipeline.WorkItemWorkflow"],
     identity: "requestIdentity",
   },
   {
@@ -1053,6 +1088,18 @@ const STATED_REQUEST_IDENTITY_FIELDS: Readonly<
     ref: "urn:factory:common:RunId:1",
     reason: "RecordSummaryRequest uses runId so repeated summary calls for the same run return the stored summary",
   },
+  "gate.verifyRepair.v1": {
+    field: "revisionRef",
+    reason: "Retries for the same accepted revision recover its repair and proof",
+  },
+  "intake.startRepair.v1": {
+    field: "revisionRef",
+    reason: "Retries for the same accepted revision recover its repair and proof",
+  },
+  "gate.verifyMain.v1": {
+    field: "revisionRef",
+    reason: "Retries for the same accepted revision recover its first green result",
+  },
   "intake.admitLinked.v1": {
     field: "intakeId",
     reason: "LinkedIntakeRequest carries the caller-allocated intakeId that keeps a repeated admission one admission",
@@ -1062,10 +1109,18 @@ const STATED_REQUEST_IDENTITY_FIELDS: Readonly<
     ref: "urn:factory:common:RunId:1",
     reason: "A writer publishes once. Its run identifies the request, with the part index for each subsequent end",
   },
+  "pipeline.endWait.v1": {
+    field: "traversalId",
+    reason: "Repeating the request for this traversal keeps its place in line or recovers its grant",
+  },
   "pipeline.spawnRequested.v1": {
     field: "requestIdentity",
     ref: "urn:factory:common:RequestIdentity:1",
     reason: "A spawn retries the same publication slot of the same logical turn at its ladder step",
+  },
+  "pipeline.startWait.v1": {
+    field: "traversalId",
+    reason: "A repeat for this traversal keeps the original wait time",
   },
   "pipeline.takeTurn.v1": {
     field: "claimId",

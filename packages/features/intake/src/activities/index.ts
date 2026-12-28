@@ -10,6 +10,7 @@ import type { Result } from "@acharapakha/factory-contracts/kernel";
 import {
   type Intake,
   type ProjectContext,
+  REPAIR_SOURCE,
   readIntake,
   recordAdmission,
   recordItemText,
@@ -18,7 +19,12 @@ import {
 import type { ArtifactStore } from "@acharapakha/factory-ports/artifact-store";
 import { ApplicationFailure, asyncLocalStorage } from "@temporalio/activity";
 
+import { type ReadFailure, startRepair } from "./repair.ts";
+
+export { type ReadFailure, startRepair };
+
 export interface IntakeOptions {
+  readonly readFailure?: ReadFailure;
   /** The one project this worker serves. */
   readonly context: ProjectContext;
   /** The identity this worker writes under. */
@@ -41,7 +47,7 @@ export const TICKET_NOT_STORED = "ticket_not_stored";
 
 const refuse = (message: string) => ApplicationFailure.nonRetryable(message, "invalid_request");
 
-export function intakeActivities({ context, producer, files, updateSource }: IntakeOptions) {
+export function intakeActivities({ context, producer, files, updateSource, readFailure }: IntakeOptions) {
   let last: Promise<unknown> = Promise.resolve();
   /**
    * One update at a time. A try that Temporal gave up can still run here when the next one comes, and the next one
@@ -80,7 +86,7 @@ export function intakeActivities({ context, producer, files, updateSource }: Int
         size: bytes.length,
         provenance: {
           provenanceId: artifactId,
-          sourceKind: "tracker",
+          sourceKind: sourceObject.connectorInstanceId === REPAIR_SOURCE ? "check" : "tracker",
           connectorInstanceId: sourceObject.connectorInstanceId,
           sourceObjectId: sourceObject.sourceObjectId,
           producer,
@@ -123,6 +129,7 @@ export function intakeActivities({ context, producer, files, updateSource }: Int
   }
 
   return registerActivities([
+    implementActivity("intake.startRepair.v1", (input) => startRepair(context, input, readFailure)),
     implementActivity("intake.dismissAdmission.v1", async ({ projectId, intakeId, reason }) => {
       if (projectId !== context.projectId) throw refuse("the intake belongs to another project");
       return assess(intakeId, reason).catch(failure);

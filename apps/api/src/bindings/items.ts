@@ -56,7 +56,15 @@ export function servedProjects(database: Database, served: () => readonly Projec
 export async function openItems(
   env: NodeJS.ProcessEnv,
   tracker: OpenTracker,
-  { approvalCode, passthrough }: { readonly approvalCode: boolean; readonly passthrough: ProjectId | undefined },
+  {
+    approvalCode,
+    passthrough,
+    criticalPaths,
+  }: {
+    readonly approvalCode: boolean;
+    readonly passthrough: ProjectId | undefined;
+    readonly criticalPaths: readonly string[];
+  },
   readiness: ProjectReadiness,
   now = () => performance.now(),
 ) {
@@ -148,6 +156,7 @@ export async function openItems(
           approvalCode,
           ready,
           passthrough,
+          criticalPaths,
           credentials: () => readApprovalCode(env),
           files,
           servingBuild,

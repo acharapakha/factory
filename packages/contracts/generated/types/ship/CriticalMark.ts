@@ -1,5 +1,5 @@
 /**
- * Why a change must wait for its owner, by fixed rules over its commits. Without a hit no rule found a reason. The gate stores the mark with its assessment, and the approval's evidence digest covers it.
+ * Why a change needs a closer look or its owner, by fixed rules over its commits. Without a hit no rule found a reason. The gate stores the mark with its assessment, and the approval's evidence digest covers it.
  */
 export interface CriticalMark {
   hits: {

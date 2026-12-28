@@ -12,7 +12,7 @@ import {
  */
 const ITEM_REASONS: readonly string[] = ["stage_time_over", "helper_time_over", "unfinishable", "workflow_failed"];
 /** An item and its tasks share this part of their names. */
-const ITEM_OR_TASK = /^(?:item-([0-9a-f]{64})|task-([0-9a-f]{64})-\d+)$/;
+const ITEM_OR_TASK = /^(?:((?:item|repair)-[0-9a-f]{64})|task-([0-9a-f]{64})-\d+)$/;
 
 const runNamedBy = (payload: unknown) =>
   payload && typeof payload === "object" && "runId" in payload ? payload.runId : undefined;
@@ -42,7 +42,9 @@ export async function readInterruption(
   if (causeRef === undefined) return undefined;
   if (ITEM_REASONS.includes(causeRef)) return { type: "run_cancelled" };
   const [, item, ofTask] = ITEM_OR_TASK.exec(causeRef) ?? [];
-  const id = `item-${item ?? ofTask}`;
-  if ((item ?? ofTask) === undefined || another(id)) return undefined;
-  return (await readItemIntake(context, id)) ? { type: "run_cancelled" } : undefined;
+  if (!item && !ofTask) return undefined;
+  const candidates = item ? [item] : [`item-${ofTask}`, `repair-${ofTask}`];
+  for (const id of candidates)
+    if (!another(id) && (await readItemIntake(context, id))) return { type: "run_cancelled" };
+  return undefined;
 }

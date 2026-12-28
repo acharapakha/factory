@@ -552,3 +552,18 @@ test("the enrollment upload publishes binary bounds and protected header authori
   );
   assert.ok(get(post, "responses", "202", "content", "application/json"));
 });
+
+// Why: older callers omit checked, and an empty or ambiguous acknowledgement must never reach the desk.
+test("the decision can name distinct checked rules without extending the published mark", () => {
+  const decision = { decision: "approve", expectedDigest: `sha256:${"a".repeat(64)}` };
+  assert.ok(contracts.validateSubmitApprovalDecision(decision));
+  assert.ok(contracts.validateSubmitApprovalDecision({ ...decision, checked: ["stored_data", "open_finding"] }));
+  for (const checked of [[], ["a", "a"], ["a,b"], [""], "a"])
+    assert.equal(contracts.validateSubmitApprovalDecision({ ...decision, checked }), false);
+  assert.equal(
+    contracts.validateCriticalMark({
+      hits: [{ rule: "stored_data", kind: "check", reason: "Data.", subjects: [], subjectCount: 0 }],
+    }),
+    false,
+  );
+});

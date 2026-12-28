@@ -58,15 +58,41 @@ test("cross-package includes file readers and the worker's whole path once", (t)
   const worker = "apps/worker/tests/whole-path/whole-path.test.ts";
   for (const [path, file] of [
     ["packages/features/projects/src/api/index.ts", critical],
+    ["packages/features/projects/src/switches.ts", critical],
+    ["packages/features/projects/CHARTER.md", critical],
     ["deploy/local/README.md", signIn],
     ["packages/contracts/schemas/bootstrap/VersionsResponse.schema.yaml", temporal],
+    ["packages/contracts/schemas/session/RunStart.schema.yaml", temporal],
+    ["packages/contracts/schemas/session/AssemblyRequest.schema.yaml", temporal],
+    ["packages/features/session/src/workflows/index.ts", worker],
     ["packages/features/pipeline/src/workflows/index.ts", worker],
     // The test imports a helper that reads the packs.
     ["packages/packs/pack-core/CHARTER.md", "packages/domain/work/tests/pack-parity.test.ts"],
-    ["README.md", "packages/contracts/tests/machines.test.ts"],
+    ["README.md", "packages/tooling/boundaries/tests/imports.test.ts"],
     ["apps/api/src/main.ts", "apps/cli/tests/terminal.live.ts"],
+    ["packages/connectors/github/src/facts.ts", "apps/api/tests/auto-start.test.ts"],
+    ["packages/features/gateway/src/api/tools.ts", "apps/cli/tests/terminal.live.ts"],
+    ["packages/packs/pack-ticket/work-types/ticket.yaml", "packages/features/pipeline/tests/work-item.test.ts"],
+    // The CLI starts a viewer, which loads the connector.
+    ["packages/connectors/attach-tmux/src/index.ts", "apps/cli/tests/attach.test.ts"],
+    // It starts "src/main.ts" in the folder of the API.
+    ["packages/features/projects/src/api/index.ts", "apps/cli/tests/project-request.test.ts"],
+    // It writes its program to the input of Node.
+    ["packages/connectors/github/src/index.ts", "apps/worker/tests/corrected-change.test.ts"],
+    // A path in parts, from the package, from a unit in it, and from the test's own folder.
+    ["packages/platform/scan/src/pin.ts", "packages/contracts/tests/ledger-recovery-remediation.test.ts"],
+    ["packages/contracts/kernel/src/result.ts", "packages/tooling/boundaries/tests/apps.test.ts"],
+    ["packages/platform/fault-hook/src/faults.ts", "packages/testkit/tests/faults.test.ts"],
+    // Its program searches for the machines of all packages.
+    ["packages/domain/work/machines/item.machine.json", "packages/contracts/tests/negative-matrix.test.ts"],
+    // The started program reads data through its own code.
+    ["packages/platform-db/schema/tables.yaml", "apps/migrate/tests/main.test.ts"],
+    ["packages/platform-db/src/catalog.sql", "apps/cli/tests/project-request.test.ts"],
+    // A shell script holds the program.
+    ["packages/domain/policy/src/index.ts", "apps/api/tests/stand-in/approvals.test.ts"],
     // It loads the packs through a function that finds them from the root of the repository.
     ["packages/packs/pack-ticket/work-types/ticket-with-review.yaml", "apps/worker/tests/shipped-commit.test.ts"],
+    ["packages/contracts/documents/mcp-catalogue.v1.json", "apps/worker/tests/shipped-commit.test.ts"],
   ] as const) {
     assert.ok(readers("pull_request", [path]).includes(file), file);
     assert.ok(!readers("merge_group", [file]).includes(file));
@@ -81,6 +107,48 @@ test("cross-package includes file readers and the worker's whole path once", (t)
   assert.ok(inFolder(folder, "readers", [gone])[0]?.includes("apps/cli/tests/attach.test.ts"));
   assert.deepEqual(readers("pull_request", ["pnpm-lock.yaml"]), []);
   assert.deepEqual(readers("push", []), []);
+});
+
+// Why: starting the API and loading the shipped packs cost minutes on an unrelated change.
+test("a change to a GitHub connector test leaves out unrelated readers", () => {
+  const found = readers("merge_group", ["packages/connectors/github/tests/facts.test.ts"]);
+  for (const file of [
+    "apps/worker/tests/shipped-commit.test.ts",
+    "apps/cli/tests/terminal.live.ts",
+    "apps/api/tests/auto-start.test.ts",
+    "packages/features/pipeline/tests/work-item.test.ts",
+    "packages/platform/temporal/tests/temporal.test.ts",
+    // It starts a program that searches, but only for machines.
+    "packages/contracts/tests/negative-matrix.test.ts",
+  ])
+    assert.ok(!found.includes(file), file);
+  const source = readers("pull_request", ["packages/connectors/github/src/facts.ts"]);
+  assert.ok(!source.includes("apps/cli/tests/terminal.live.ts"));
+  assert.ok(!source.includes("packages/features/pipeline/tests/work-item.test.ts"));
+});
+
+// Why: an import matters to a started program, but a test can also import the same code directly.
+test("readers follow program imports and keep a helper whose read is unknown", (t) => {
+  const folder = copy(t);
+  const write = (path: string, text: string) => writeFileSync(join(folder, path), text);
+  const program = "apps/cli/tests/program.test.ts";
+  const direct = "apps/cli/tests/direct.test.ts";
+  const unknown = "apps/cli/tests/unknown.test.ts";
+  const list = "apps/cli/tests/list.test.ts";
+  write(program, 'spawn(process.execPath, ["../api/src/start.ts"]);');
+  write(direct, 'import "../../api/src/start.ts"; readFileSync("deploy/local/README.md");');
+  write(unknown, 'import "../../api/src/read.ts";');
+  write(list, 'spawn(process.execPath, ["../api/src/list.ts"]);');
+  write("apps/api/src/list.ts", 'execFileSync("git", ["ls-files"]);');
+  write("apps/api/src/read.ts", 'readFileSync(new URL(name, new URL("../../../", import.meta.url)));');
+  write("apps/api/src/start.ts", 'import "./next.ts";');
+  write("apps/api/src/next.ts", 'import "./gone.ts";');
+  const [gone, other]: string[][] = inFolder(folder, "readers", ["apps/api/src/gone.ts", "README.md"]);
+  assert.ok(gone?.includes(program));
+  assert.ok(!gone?.includes(direct));
+  assert.ok(!other?.includes(program));
+  assert.ok(other?.includes(unknown));
+  assert.ok(other?.includes(list));
 });
 
 // Why: machines are scarce while a change is still being written, and its quick run must not look like the full proof.
@@ -157,6 +225,14 @@ test("the long jobs follow their subjects and proof files", () => {
   ])
     assert.deepEqual(chosen(path), [...isolation, representative], path);
   assert.deepEqual(chosen(".github/dependabot.yml", "deploy/local/README.md"), ["launcher-tests"]);
+});
+
+// Why: a test that names a whole folder led to the text first, and hid the test that reads it.
+test("a text starts the job of the proof that names it, also behind another reader of its folder", (t) => {
+  const folder = copy(t);
+  writeFileSync(join(folder, "deploy/local/test/a-folder.test.ts"), 'cpSync("deploy/local", target);');
+  const [jobs]: Jobs[] = inFolder(folder, "select", ["deploy/local/README.md"]);
+  assert.deepEqual(names(jobs ?? {}), ["launcher-tests"]);
 });
 
 // Why: a proof that no job starts would be left out without a word.

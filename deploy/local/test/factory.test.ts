@@ -30,13 +30,13 @@ import { parseHostSettings, parseRunnerConfig } from "../../../apps/runner/src/b
 import { machineDefaults, parseProjectFile } from "../../../packages/features/projects/src/api/index.ts";
 import { loadPacks } from "../../../packages/platform/packs/src/index.ts";
 import { findBoard, installBoard, installNewestBoard } from "../board.ts";
+import { readBuild } from "../build.ts";
 import {
   accountProblem,
   type Machine,
   places,
   plan,
   prepare,
-  readBuild,
   readProject,
   readStack,
   stackState,
@@ -64,6 +64,7 @@ const machine: Machine = {
     approvalCode: false,
     criticalPaths: [],
     passthrough: false,
+    reviewApproval: true,
     helpers: false,
   },
   build: "build-1",
@@ -1628,7 +1629,7 @@ test("the project file gives the runner's settings, and a missing line is named"
   const example = readFileSync(join(repository, "deploy/local/project.example.yaml"), "utf8");
   const write = (text: string) => writeFileSync(join(user, "project.yaml"), text);
   write(example);
-  assert.match(String(readProject(at)), /angle brackets, in line 5, 10, 36, /);
+  assert.match(String(readProject(at)), /angle brackets, in line 5, 10, 40, /);
   write(
     example
       .replace("<uuid>", PROJECT)
@@ -1768,6 +1769,7 @@ test("only the owner's own line switches the approval code off, and the API and 
     const project = read(line);
     assert.ok(!Array.isArray(project), line);
     assert.equal(project.approvalCode, approvalCode, line);
+    assert.equal(project.reviewApproval, !approvalCode, line);
     const programs = plan(
       places(user),
       readStack(config),
@@ -1840,10 +1842,35 @@ test("the project file says whether programs may approve, for the API and the wo
   for (const line of ["passthrough:", "passthrough: yes", 'passthrough: "true"'])
     assert.match(String(read(false, line)), /passthrough: true or passthrough: false/, line);
   assert.match(String(read(true, "passthrough: true")), /only you can approve/);
+  assert.match(String(read(true, "reviewApproval: true")), /only you can approve/);
+  assert.match(String(read(false, 'reviewApproval: "true"')), /must say reviewApproval: true or reviewApproval: false/);
+
+  // The worker alone answers from a review. A caller's environment must never override the file.
+  for (const [line, expected] of [
+    ["", PROJECT],
+    ["reviewApproval: true", PROJECT],
+    ["reviewApproval: false", "false"],
+  ] as const) {
+    const project = read(false, line);
+    assert.ok(!Array.isArray(project));
+    const programs = plan(
+      places(user),
+      readStack(config),
+      { ...machine, project },
+      { FACTORY_REVIEW_APPROVAL: "other" },
+      { stackRuns: true, token: "", boardToken: "" },
+    );
+    assert.deepEqual(
+      programs.flatMap(({ name, env }) =>
+        env.FACTORY_REVIEW_APPROVAL === undefined ? [] : [[name, env.FACTORY_REVIEW_APPROVAL]],
+      ),
+      [["worker", expected]],
+    );
+  }
 });
 
 // Why: a line that is read wrongly would protect nothing, and nobody would notice.
-test("the project file's critical paths reach the worker only, and a wrong line stops the start", (t) => {
+test("the project file's critical paths reach the API and the worker alone, and a wrong line stops the start", (t) => {
   const user = home(t);
   const at = { ...places(user), home: user };
   const read = (line: string) => {
@@ -1869,7 +1896,13 @@ test("the project file's critical paths reach the worker only, and a wrong line 
     const told = programs.flatMap(({ name, env }) =>
       env.FACTORY_CRITICAL_PATHS === undefined ? [] : [[name, JSON.parse(env.FACTORY_CRITICAL_PATHS)]],
     );
-    assert.deepEqual(told, [["worker", paths]]);
+    assert.deepEqual(
+      told.toSorted(([a], [b]) => String(a).localeCompare(String(b))),
+      [
+        ["API", paths],
+        ["worker", paths],
+      ],
+    );
   }
   for (const line of ["criticalPaths:", "criticalPaths: infra", "criticalPaths: [1]", 'criticalPaths: [""]'])
     assert.match(String(read(line)), /criticalPaths as a list/, line);

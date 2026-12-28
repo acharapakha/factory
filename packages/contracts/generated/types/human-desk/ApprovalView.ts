@@ -6,7 +6,7 @@ import type { ApprovalEvidenceBundle } from "../security/ApprovalEvidenceBundle.
 import type { ApprovalScope } from "../security/ApprovalScope.ts";
 
 /**
- * One frozen scope and evidence bundle, with visible links to earlier and later approvals. Every step names the bundle operation. The bundle carries no aggregate digest or mapping from evidenceRefs to members. The producer must verify the canonical bundle against scope.evidenceDigest and resolve evidence membership before offering approval. T3 approval requires step-up.
+ * One frozen scope and evidence bundle, with visible links to earlier and later approvals. Every step names the bundle operation. The bundle carries no aggregate digest or mapping from evidenceRefs to members. The producer must verify the canonical bundle against scope.evidenceDigest and resolve evidence membership before offering approval. stepUpRequired is about the owner, whose T3 approval requires step-up. A program with its own login sends none.
  */
 export interface ApprovalView {
   projectId: ProjectId;
