@@ -11,10 +11,10 @@ You need Node 26, pnpm, Docker with Compose (on a Mac: OrbStack), and two progra
 ```sh
 pnpm install
 images/build.sh sandbox-base
-pnpm factory:secrets
+pnpm factory:up
 ```
 
-The last command makes the private folders in `~/.factory`. It worked when it prints `The secrets folder is …` and the list of your steps.
+Run `pnpm factory:up` once before writing the account address. On the first start it makes the private folders in `~/.factory` and lists what is still missing.
 
 At each start the launcher gives the API a private folder with just the application database password and the runner key. It points the API separately to the current authenticator file, device login records and provider account addresses. Project setup still gets the database password for creating projects. Programs running as the same macOS user can still read each other's files, including that password.
 
@@ -152,7 +152,7 @@ Each line under `The factory can't start yet:` is one thing to do. Then run `pnp
 
 | It says                                                                                   | Do this                                                                              |
 | ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
-| `there is no folder …`                                                                    | `pnpm factory:secrets`                                                               |
+| `there is no folder …`                                                                    | Check the disk first. Run `pnpm factory:secrets` only if you want an empty folder.   |
 | `other users can open …` or `Only you may read …`                                         | Run the `chmod` command in the line.                                                 |
 | `Write the e-mail address …` or `… must hold one e-mail address per provider …`           | Step 1.                                                                              |
 | `Set up your approval code …` or `… must say approvalCode: true or …`                     | See "If you want a code for each approval".                                          |
@@ -395,7 +395,7 @@ node apps/cli/src/main.ts --project PROJECT cancel ITEM "End ITEM even though it
 
 The board is optional. Startup works offline and uses the installed board, unless you ask for the newest one. If the board is missing or fails a check, the factory says why and runs without it. You can still work in the terminal.
 
-After `pnpm factory:secrets`, install the latest release or choose a version to go back to.
+Once `pnpm factory:up` has made the private folders, install the latest release or choose a version to go back to.
 
 ```sh
 pnpm factory:board install
