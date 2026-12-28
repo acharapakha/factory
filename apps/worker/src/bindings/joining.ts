@@ -67,6 +67,44 @@ export async function copies(dataRoot: string, projectId: string): Promise<Copy[
   return found.flat();
 }
 
+/**
+ * One pass removes the copies of items that are no longer at work. A removal that fails is reported once and tried
+ * again with the next pass.
+ */
+export function endedCopies({
+  dataRoot,
+  projectId,
+  active,
+  report,
+  remove = (path) => rm(path, { recursive: true, force: true }),
+}: {
+  readonly dataRoot: string;
+  readonly projectId: string;
+  /** The items still at work. */
+  readonly active: () => Promise<readonly string[]>;
+  readonly report: (line: string) => void;
+  readonly remove?: (path: string) => Promise<void>;
+}) {
+  const reported = new Set<string>();
+  return async () => {
+    // The copies are read before the items: an item that begins its join in between isn't among the copies.
+    const found = await copies(dataRoot, projectId);
+    if (found.length === 0) return;
+    const atWork = new Set(await active());
+    await Promise.all(
+      found
+        .filter(({ itemId }) => !atWork.has(itemId))
+        .map(({ name }) =>
+          remove(join(copiesOf(dataRoot, projectId), name)).catch(() => {
+            if (reported.has(name)) return;
+            reported.add(name);
+            report(`Cannot remove the joined copy ${name}. Will retry.`);
+          }),
+        ),
+    );
+  };
+}
+
 export async function joinChange(
   { projectId, dataRoot, repository, files, scanner, updateSource, report }: JoiningOptions,
   change: FinishedChange,

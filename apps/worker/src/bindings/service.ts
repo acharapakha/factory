@@ -17,6 +17,7 @@ import { connectProject, outboxSink, runWorkers } from "@acharapakha/factory-pla
 import {
   isProjectActive,
   type ProjectContext,
+  readAdmission,
   readCapacityPools,
   readProjectSetup,
   readRuntimeRelease,
@@ -28,6 +29,7 @@ import { calledActivities, clock, controlActivities } from "./activities.ts";
 import { type CheckLogHost, workerGitHub } from "./check-log.ts";
 import { closeAll } from "./closing.ts";
 import { openDatabase } from "./database.ts";
+import { endedCopies } from "./joining.ts";
 import { runRelay } from "./relay.ts";
 import { controlRegistrations, type WorkerConfig } from "./worker.ts";
 
@@ -190,6 +192,12 @@ export async function serve(config: WorkerConfig, report: (line: string) => void
         connectorInstanceId: repository.connectorInstanceId,
         repositories: [{ ...place.repo, defaultBranch: baseRef }],
       };
+      const removeEndedCopies = endedCopies({
+        dataRoot,
+        projectId,
+        active: async () => (await readAdmission(context)).activeItemIds,
+        report,
+      });
       const sweep = async () => {
         while (!signal.aborted) {
           await recoverStageTurns(context, {
@@ -204,6 +212,7 @@ export async function serve(config: WorkerConfig, report: (line: string) => void
                 report(`Operation ${id} needs an owner check. Use project recheck ${projectId} ${id}`);
             },
           }).catch(() => report("Stage turn inspection unavailable. Will retry."));
+          await removeEndedCopies().catch(() => report("Joined copies could not be checked. Will retry."));
           await delay(60_000, undefined, { signal }).catch(() => {});
         }
       };
