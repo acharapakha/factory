@@ -108,9 +108,19 @@ test("after a stop right behind the first write, the next run ends with one tick
 
 // Why: an unclear write may have reached Linear, so neither this run nor the next may send it again.
 test("a lost answer ends the run with a reason, and the next run creates no second ticket", async () => {
-  const { fake, run } = open();
+  const { fake, source, run } = open();
   fake.fault = "post_commit_ambiguous";
-  const lost = stopped(await run());
+  // Linear's search can lag behind the write, so the second look does not show the ticket.
+  let looks = 0;
+  const lagging: WorkSource = {
+    ...source,
+    async listIssues(query) {
+      looks += 1;
+      const page = await source.listIssues(query);
+      return looks === 1 || !page.ok ? page : { ok: true, value: { ...page.value, issues: [] } };
+    },
+  };
+  const lost = stopped(await run({ source: lagging }));
   assert.equal(lost.key, "read");
   assert.match(lost.reason, /ambiguous_uncertain/);
   assert.equal(fake.mutations, 1);
@@ -120,6 +130,74 @@ test("a lost answer ends the run with a reason, and the next run creates no seco
   assert.ok(next.ok, JSON.stringify(next));
   assert.equal(fake.issues.size, 3);
   assert.equal(fake.mutations, 3);
+});
+
+/** Creates each ticket, then answers for the one of `write` as the connector does when it can't confirm the text. */
+function unconfirmed(source: WorkSource, afterwards: (issueId: string) => void): WorkSource {
+  return {
+    ...source,
+    async createIssue(input) {
+      const result = await source.createIssue(input);
+      const fields = input.rendered.renderedFields;
+      if (!result.ok || fields.kind !== "create_issue" || fields.title !== "Ticket write") return result;
+      afterwards(result.value.issueId);
+      return { ok: false, error: { kind: "ambiguous_uncertain", operation: "createIssue", reason: "other text" } };
+    },
+  };
+}
+
+// Why: Linear turns some words into links, and a person should not have to run the command again for each such ticket.
+test("a ticket that Linear rewrote counts as created, is named in differs, and the run goes on", async () => {
+  const { fake, source, run, journal, issueOf } = open();
+  const rewriting = unconfirmed(source, () => {
+    const issue = issueOf("write");
+    issue.description = `A rewritten text\n\n${issue.description}`;
+  });
+  const first = await run({ source: rewriting });
+  assert.ok(first.ok, JSON.stringify(first));
+  assert.deepEqual(
+    first.created,
+    KEYS.map((key) => ({
+      key,
+      issueId: issueOf(key).id,
+      identifier: issueOf(key).identifier,
+      differs: key === "write" ? ["description"] : [],
+    })),
+  );
+  assert.equal(fake.issues.size, 3);
+  assert.equal(fake.mutations, 3);
+  const written = { planId: PLAN, tickets: Object.fromEntries(KEYS.map((key) => [key, issueOf(key).id])) };
+  assert.deepEqual(journal(), written);
+
+  assert.deepEqual(await run({ source: rewriting }), first);
+  assert.equal(fake.mutations, 3);
+  assert.deepEqual(journal(), written);
+});
+
+// Why: only exactly one ticket with the marker shows what the write did; anything else needs a person.
+test("an unclear answer stops the run when the second look finds none, two or can't be read", async () => {
+  for (const second of ["none", "two", "unreadable"] as const) {
+    const { fake, source, run, journal, issueOf } = open();
+    const unclear = unconfirmed(source, (issueId) => {
+      const { title, description } = issueOf("write");
+      if (second === "none") fake.issues.delete(issueId);
+      else if (second === "two") fake.addIssue({ teamId: TEAM, title, description });
+      else fake.fault = "unavailable";
+    });
+    const result = stopped(await run({ source: unclear }));
+    assert.equal(result.key, "write", second);
+    assert.equal(
+      result.reason,
+      "look for the ticket of write in Linear and run again; if there is none, add write to retry " +
+        "(ambiguous_uncertain: other text)",
+    );
+    assert.deepEqual(
+      result.created.map(({ key }) => key),
+      ["read"],
+    );
+    assert.equal(fake.mutations, 2, second);
+    assert.deepEqual(journal(), { planId: PLAN, tickets: { read: issueOf("read").id, write: "intended" } });
+  }
 });
 
 // Why: a person's changes are theirs, and the factory only says that the ticket is not as planned.

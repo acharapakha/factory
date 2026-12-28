@@ -184,10 +184,10 @@ export async function createTickets(input: CreateTicketsInput): Promise<CreateTi
   const read = await readJournal(journalFile, planId);
   if ("problem" in read) return stop(read.problem);
   const { journal } = read;
-  const missing = planned.map(({ ticket }) => ticket).filter(({ key }) => !created.has(key));
-  const unseen = missing.find(({ key }) => journal.has(key) && !retry.includes(key));
+  const missing = planned.filter(({ ticket }) => !created.has(ticket.key));
+  const unseen = missing.find(({ ticket }) => journal.has(ticket.key) && !retry.includes(ticket.key));
   if (unseen !== undefined) {
-    const { key } = unseen;
+    const { key } = unseen.ticket;
     return stop(`look for the ticket of ${key} in Linear; only if there is none, run again with ${key} in retry`, key);
   }
 
@@ -208,20 +208,36 @@ export async function createTickets(input: CreateTicketsInput): Promise<CreateTi
   }
   if (changed && !(await writeJournal(journalFile, planId, journal))) return stop(unwritten);
 
-  for (const ticket of missing) {
+  for (const plan of missing) {
+    const { ticket, markerKey } = plan;
     const { key } = ticket;
     const rendered = render(ticket, stateId);
     if (!rendered.ok) return refused(key, rendered.error);
     journal.set(key, "intended");
     if (!(await writeJournal(journalFile, planId, journal))) return stop(unwritten, key);
     const result = await source.createIssue({ rendered: rendered.value });
-    if (!result.ok) {
-      const advice = `look for the ticket of ${key} in Linear and run again; if there is none, add ${key} to retry`;
-      return stop(`${advice} (${because(result.error)})`, key);
+    let made: CreatedTicket;
+    if (result.ok) {
+      const { issueId, identifier } = result.value;
+      // The connector confirms the title and the text of what it created.
+      made = { key, issueId, identifier, differs: [] };
+    } else {
+      // Linear may have rewritten the text, so that only the marker still shows that the ticket is there.
+      const found =
+        result.error.kind === "ambiguous_uncertain" ? await listPlanned(source, teamId, markerPrefix) : undefined;
+      const [issue, second] =
+        found === undefined || "problem" in found
+          ? []
+          : found.issues.filter(({ description }) => hasMarker(description, markerKey));
+      if (issue === undefined || second !== undefined) {
+        const advice = `look for the ticket of ${key} in Linear and run again; if there is none, add ${key} to retry`;
+        return stop(`${advice} (${because(result.error)})`, key);
+      }
+      const { id: issueId, identifier } = issue;
+      made = { key, issueId, identifier, differs: differences(issue, plan) };
     }
-    const { issueId, identifier } = result.value;
-    // The connector confirms the title and the text of what it created.
-    created.set(key, { key, issueId, identifier, differs: [] });
+    created.set(key, made);
+    const { issueId } = made;
     journal.set(key, issueId);
     if (!(await writeJournal(journalFile, planId, journal))) return stop(unwritten, key);
   }
