@@ -72,7 +72,7 @@ test("only the newest full run can post a recovery and close the issue", () => {
         if (path.includes("/issues?")) return Response.json([{number: 7}]);
         if (path.includes("/jobs?")) return Response.json({total_count: 1, jobs: [{id: 1, name: "ci-ok", conclusion: "success"}]});
         const event = new URL(path).searchParams.get("event");
-        return Response.json({total_count: 1, workflow_runs: [{event, id: 2, head_sha: "same", status: "in_progress", head_branch: "main",
+        return Response.json({total_count: 1, workflow_runs: [{event, id: 2, head_sha: "same", status: "in_progress", head_branch: "main", run_attempt: 1,
           path: ".github/workflows/ci.yml", created_at: "2026-01-02T00:00:00Z"}]});
       };`;
     return execFileSync(
@@ -92,6 +92,7 @@ const full = {
   id: 1,
   event: "workflow_dispatch",
   head_branch: "main",
+  run_attempt: 1,
   head_sha: "same",
   status: "completed",
   path: ".github/workflows/ci.yml",

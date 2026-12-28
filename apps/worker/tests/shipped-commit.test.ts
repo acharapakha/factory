@@ -110,19 +110,22 @@ test("one stored result selects the review, ship and return and excludes every c
       review: { baseRevision: base, journalId: final.journalId, diffDigest: "diff-" + final.headRevision },
     });
     assert.equal((await source(ship, read)).headRevision, final.headRevision);
-    assert.deepEqual(await writer(ship, read), { assignmentId, headRevision: final.headRevision, baseRevision: base });
+    assert.deepEqual(await writer(ship, read), {
+      assignmentId, headRevision: final.headRevision, baseRevision: base, diffDigest: "diff-" + final.headRevision,
+    });
     assert.deepEqual(await earlier({ itemId, assignmentId, traversalId: "again" }, read),
       { headRevision: final.headRevision, journalId: final.journalId });
     const returned = {
       ...read,
-      returns: async () => [{ kind: "sent_back" }],
       itemAttemptUsage: async () => [{ stageId: null, traversalId: "prior" }],
       stageFinal: async (_, pass) => pass === "prior" ? final : null,
       traversalRuns: async (_, pass) => pass === "prior" ? runs : [
         { runId: "again", assignmentId, phase: "completed", provider: "first", headRevision: "${read}" },
       ],
     };
-    assert.deepEqual((await reviewed(itemId, "t1", returned)).writers, writers);
+    for (const kind of ["sent_back", "review_return"]) {
+      assert.deepEqual((await reviewed(itemId, "t1", { ...returned, returns: async () => [{ kind }] })).writers, writers);
+    }
     for (const bad of [null, { ...final, journalId: "journal-helper" }, { ...final, headRevision: "${read}" }]) {
       const wrong = { ...read, stageFinal: async () => bad };
       assert.equal(await source(ship, wrong), null);
@@ -497,11 +500,14 @@ const CORRECTION = `
     else await assert.rejects(ships(), /non_fast_forward/);
     await assert.rejects(resolves(), /non_fast_forward/);
   }
-  history.push({ kind: "sent_back", number: 2, recordId: "owner" });
   start = revised;
   head = final;
-  assert.equal((await resume()).headRevision, revised);
-  assert.deepEqual(await check(), [pushed, revised, final]);
+  const review = { kind: "review_return", number: 2, recordId: "review" };
+  for (const last of [{ kind: "sent_back", number: 2, recordId: "owner" }, review]) {
+    history[1] = last;
+    assert.deepEqual(await resume(), { headRevision: revised, journalId: "journal-" + "2".repeat(64) });
+    assert.deepEqual(await check(), [pushed, revised, final]);
+  }
   const second = { ...proof, number: 2, traversalId: "again", approvalId: "next", headRevision: revised,
     representationDigest: digest("updated") };
   const recordId = "again";
@@ -509,6 +515,19 @@ const CORRECTION = `
   history[1] = { kind: "automatic_return", number: 2, approvalId: "next", recordId };
   assert.equal((await ships()).expectedOldRevision, revised);
   assert.equal((await resolves()).expectedPreviousRepresentationDigest, second.representationDigest);
+  history[0] = { ...review, number: 1 };
+  assert.equal((await ships()).expectedOldRevision, revised);
+  assert.equal((await resolves()).openPr, 7);
+  // Neither a review alone nor one after the owner proves a push.
+  for (const prior of [[], [{ kind: "sent_back", number: 1, recordId: "owner" }]]) {
+    history.splice(0, history.length, ...prior, { ...review, number: prior.length + 1 });
+    assert.deepEqual(await resume(), { headRevision: revised, journalId: "journal-" + "2".repeat(64) });
+    for (const answer of [await ships(), await resolves()]) {
+      assert.equal(answer.expectedOldRevision, null);
+      assert.equal(answer.openPr, null);
+      assert.equal(answer.headRevision, final);
+    }
+  }
 `;
 
 // Both sides of the rename and the ordinary edit must reach the gate, including the path absent from the full diff.

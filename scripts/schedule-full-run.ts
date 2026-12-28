@@ -5,7 +5,7 @@ async function due(get: Get, sha: string, night: boolean) {
   for (const status of ["requested", "waiting", "pending", "queued", "in_progress"]) {
     if ((await workflowRuns(get, `${dispatches}&status=${status}`)).length) return false;
   }
-  return night || (await lastFullRun(get, "completed", true))?.head_sha !== sha;
+  return night || (await lastFullRun(get, "telling", true))?.head_sha !== sha;
 }
 
 const { NIGHT, GITHUB_SHA = "" } = process.env;

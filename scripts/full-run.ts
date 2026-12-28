@@ -60,7 +60,7 @@ export function report(url: string, results: Result[], merges: Merge[] | undefin
 const git = (...args: string[]) => execFileSync("git", args, { encoding: "utf8", maxBuffer: 1e8 });
 const objectId = (id: string) => /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(id);
 async function sinceGreen() {
-  const green = await lastFullRun(github, "success");
+  const green = await lastFullRun(github, "green");
   if (!green) return;
   if (!objectId(green.head_sha)) throw new Error("Missing green commit");
   const history = git("log", "--first-parent", "--merges", "--format=%H %P %s", `${green.head_sha}..HEAD`);
@@ -128,7 +128,7 @@ async function main() {
   }
   const { action, body } = summary;
   if (action === "none") return;
-  if (action === "close" && (await lastFullRun(github))?.id !== Number(GITHUB_RUN_ID)) return;
+  if (action === "close" && (await lastFullRun(github, "any"))?.id !== Number(GITHUB_RUN_ID)) return;
   // A long list of failures can exceed GitHub's limit on one comment.
   const parts = body.match(/[\s\S]{1,60000}(?:\n|$)|[\s\S]{1,60000}/g) ?? [];
   if (action === "open") {

@@ -105,6 +105,10 @@ done
 services=(postgres)
 if [[ $part == storage ]]; then services+=(nats jaeger trace-gate); fi
 "${compose[@]}" up -d --quiet-pull --wait --wait-timeout 120 "${services[@]}"
+# This database is thrown away, so it needn't outlive a power cut. Each storage call takes a row lock, and so its commit
+# waits for the disk. On a shared machine that can take seconds, longer than the proofs wait.
+"${compose[@]}" exec -T postgres psql -qv ON_ERROR_STOP=1 -U factory -d factory \
+  -c 'alter system set fsync = off' -c 'select pg_reload_conf()' > /dev/null
 "${compose[@]}" run --rm --no-deps -T postgres-bootstrap
 address="$("${compose[@]}" port postgres 5432)"
 export PGPORT="${address##*:}" POSTGRES_PORT="${address##*:}"

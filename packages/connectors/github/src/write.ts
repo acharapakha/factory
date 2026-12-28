@@ -27,12 +27,13 @@ export const ambiguous = (operation: string) =>
 export function writeWith(writer: OpenWriter, now: () => number) {
   return async function run<T>(
     repo: CodeHostRepo,
-    operation: "open_pr" | "update_pr" | "merge",
+    operation: "open_pr" | "update_pr" | "merge" | "enqueue_pr" | "dequeue_pr",
     act: (s: ReadSession, send: Writer) => Promise<CodeHostResult<T>>,
   ): Promise<CodeHostResult<T>> {
+    const queue = operation === "enqueue_pr" || operation === "dequeue_pr";
     const until = now() + WRITE_WITHIN_MS;
     return renewOnce(async () => {
-      const access = await writer(repo, operation === "merge" ? "merge" : "pr_write");
+      const access = await writer(repo, queue || operation === "merge" ? "merge" : "pr_write");
       if (!access.ok) return access;
       const { session, write, recheck } = access.value;
       let dispatched = false;
@@ -41,7 +42,7 @@ export function writeWith(writer: OpenWriter, now: () => number) {
         const grant = await recheck?.();
         if (grant && !grant.ok) return grant;
         // Too late to send: by then an absence may already count as proof. Nobody has to know that nothing left.
-        if (now() > until) return ambiguous(operation);
+        if (now() > until) return queue ? precondition("write_deadline") : ambiguous(operation);
         dispatched = true;
         const result = await write(method, path, body);
         if (
@@ -56,7 +57,7 @@ export function writeWith(writer: OpenWriter, now: () => number) {
             case 409:
               return fail({
                 kind: "conflict",
-                resource: operation === "merge" ? "merge" : "pr",
+                resource: queue || operation === "merge" ? "merge" : "pr",
                 reason: "GitHub rejected the revision",
               });
             case 400:
@@ -73,6 +74,8 @@ export function writeWith(writer: OpenWriter, now: () => number) {
       // Only a definitive rejection can retry a dispatched request. Re-run every precondition.
       if (!result.ok && (result.error.kind === "auth_failed" || (!dispatched && session.invalidated())))
         return rejected[session.binding];
+      if (queue && !dispatched && !result.ok && result.error.kind === "precondition_failed")
+        return fail({ ...result.error, notSent: true });
       return result;
     });
   };

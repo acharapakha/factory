@@ -21,6 +21,7 @@ const run = {
   head_repository: repo,
   status: "completed",
   conclusion: "success",
+  run_attempt: 1,
 };
 const full = { ...run, id: 6, head_branch: "main", event: "workflow_dispatch", created_at: "2026-01-01T00:00:00Z" };
 const push = { ...run, id: 7, head_sha: sha, head_branch: "main", event: "push" };
@@ -38,9 +39,9 @@ const pull = {
 };
 const tested = [job("prepare (main #12)"), job("ci-ok")];
 const dispatches = `${workflow}?branch=main&event=workflow_dispatch`;
-const finished = `${dispatches}&status=completed&per_page=100`;
+const finished = `${dispatches}&per_page=100`;
 const green = `${dispatches}&status=success&per_page=100`;
-const since = `${workflow}?branch=main&status=completed&created=%3E%3D${full.created_at}&per_page=100`;
+const since = `${workflow}?branch=main&created=%3E%3D${full.created_at}&per_page=100`;
 const answers: Record<string, unknown> = {
   [`commits/${sha}`]: { parents: [{ sha: before }, { sha: head }], commit: { tree: { sha: tree } } },
   [`commits/${head}`]: { commit: { tree: { sha: tree } } },
@@ -157,6 +158,27 @@ test("only a complete green full run makes main short again", async () => {
   assert.equal(await decide(cancelled, full), 5);
   assert.equal(await decide({ ...full, id: 10 }, red), undefined);
   assert.equal(await decide(full, red), 5);
+  // GitHub forgets how a run ended while it is repeated. A first attempt that still runs hides nothing.
+  const running = { ...full, id: 11, status: "in_progress" };
+  assert.equal(await decide({ ...running, run_attempt: 2 }, full), undefined);
+  assert.equal(await decide(running, full), 5);
+  assert.equal(await decide(running, red, full), undefined);
+  assert.equal(await decide({ ...cancelled, run_attempt: 2 }, full), undefined);
+  assert.equal(await decide({ ...full, id: 6, run_attempt: 2 }), 5);
+  // A run that leaves the list between two pages moves the red one out of sight.
+  const page = Array.from({ length: 100 }, (_, i) => ({ ...cancelled, id: 100 + i }));
+  const paged = (second: number) =>
+    decision(
+      get({
+        [finished]: { total_count: 101, workflow_runs: page },
+        [`${finished}&page=2`]: { total_count: second, workflow_runs: [full] },
+      }),
+      sha,
+      before,
+      now,
+    );
+  assert.equal(await paged(101), 5);
+  assert.equal(await paged(100), undefined);
 });
 
 // Why: the same commit often runs as a draft before it is ready.
@@ -213,6 +235,19 @@ test("a short push needs a complete green full run and no later red run on main"
   assert.equal(await allow(runs(push, push, full)), false);
   assert.equal(await allow(runs(push, { ...red, conclusion: "cancelled" }, full)), false);
   assert.equal(await allow({ ...runs(push, full), total_count: 101 }), false);
+  const running = { ...red, status: "in_progress" };
+  assert.equal(await allow(runs(push, { ...running, run_attempt: 2 }, full)), false);
+  assert.equal(await allow(runs(push, running, full)), true);
+  const repeated = { ...red, event: "workflow_dispatch", conclusion: "cancelled", run_attempt: 2 };
+  assert.equal(await allow(runs(push, repeated, full)), false);
+  assert.equal(await allow(runs(push, { ...repeated, conclusion: "success" }, full)), true);
+  // A pull request from a branch called main says nothing about main.
+  assert.equal(await allow(runs(push, { ...red, event: "pull_request" }, full)), true);
+  const long = { total_count: 3, workflow_runs: [push, full] };
+  assert.equal(
+    await releaseAllowed(get({ [since]: long, [`${since}&page=2`]: { total_count: 3, workflow_runs: [red] } }), sha),
+    false,
+  );
   assert.equal(await allow(undefined), false);
   assert.equal(
     await releaseAllowed(get({ "actions/runs/6/jobs?per_page=100": jobs(job("ci-ok"), job("full-run")) }), sha),
