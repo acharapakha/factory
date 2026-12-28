@@ -64,6 +64,18 @@ export {
   type ValueSource,
 } from "./eligibility.ts";
 export {
+  type Feedback,
+  type FeedbackFinding,
+  type LeftOutComments,
+  type LeftOutReason,
+  type LeftOutThread,
+  MAX_FEEDBACK_FINDINGS,
+  MAX_FEEDBACK_TEXT_LENGTH,
+  type ReviewComment,
+  type ReviewThread,
+  sortReviewThreads,
+} from "./feedback.ts";
+export {
   type AccessGrants,
   type AuthorshipProof,
   type CapabilityId,
