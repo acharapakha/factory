@@ -711,8 +711,10 @@ async function fetchTriggersExecutor(
     if (!tree.ok && (tree.reason === "timeout" || tree.reason === "upstream_error")) return unknownFact(tree.reason);
     if (tree.ok) files = tree.files;
   }
-  const base = commits.get((await lookup(baseBranch)).sha ?? "")?.trees;
-  const main = commits.get((await lookup(defaultBranch)).sha ?? "")?.trees;
+  // Only a pull request can open after its target moved. The other steps then stop anyway.
+  const opening = target.effectClass === "open_pr" || target.effectClass === "update_pr";
+  const base = opening && commits.get((await lookup(baseBranch)).sha ?? "")?.trees;
+  const main = opening && commits.get((await lookup(defaultBranch)).sha ?? "")?.trees;
   return {
     ...fact,
     ...(base && main && { workflowDigest: digest([base, main]) }),

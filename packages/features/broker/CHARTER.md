@@ -101,6 +101,7 @@ Once the operation's own push is verified, it can open or update its pull reques
 target commit. An update may also show the target commit read in the same look. After a move the planned and
 fresh workflow digests must both be present and equal, even when the jobs are unknown or the list is empty.
 The digest covers the workflow and local action directories on both the target and default branches.
+A default branch that changes while another target branch stays where it was is not compared.
 A script elsewhere on the target branch that a job calls can still change. A temporary read failure waits.
 Refreshing an older plan keeps its missing digest. That plan still works on the original base.
 The broker still checks the jobs and all other facts. Publication proof keeps the approved base. If the operation includes a merge, its refusal

@@ -249,7 +249,7 @@ describe("connector-github liveFacts", () => {
       );
       assert.equal(facts.integrations.appInstallations.length, 1);
     }
-    assert.deepEqual(facts.triggers_executor, { status: "known", triggeredJobs: [], workflowDigest: emptyDigest });
+    assert.deepEqual(facts.triggers_executor, { status: "known", triggeredJobs: [] });
     assert.deepEqual(facts.ref_state, { status: "known", state: "present", sha: SHA_B });
     assert.equal(facts.branch_protection.status, "known");
     if (facts.branch_protection.status === "known") {
