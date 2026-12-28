@@ -56,6 +56,7 @@ import {
   installNewestBoard,
 } from "./board.ts";
 import { readBuild, sameBuild } from "./build.ts";
+import { writeClientFile } from "./client.ts";
 import { ask, type Env, PLAIN, pick } from "./command.ts";
 import { imageProgram, sandboxImage } from "./images.ts";
 import { compatible, directory, launch } from "./launch.ts";
@@ -1250,7 +1251,9 @@ export async function startLogins(
     await login("revoke", "web");
     say("Revoked the old board login web on channel api.");
   }
-  return { token, ...(await boardLogin(home, env, login)) };
+  const board = await boardLogin(home, env, login);
+  await writeClientFile(home, `http://${LOOPBACK}:${addresses(env).api}`, login, writePrivate);
+  return { token, ...board };
 }
 
 /** What the running stack's database says of each project. Undefined if it can't be asked. */
