@@ -161,7 +161,8 @@ export function additionEffects({
       say(`Project ${project.label} is set up, but the checkout changed. Start the factory again to serve it.`);
       return "down";
     }
-    const result = await programs.start(projectId, added.pair(project));
+    const places = (await stored(signal)).get(projectId)?.places;
+    const result = await programs.start(projectId, added.pair(project, places));
     if (result.is === "stopped") return "stopped";
     if (result.is === "ready") {
       const confirmed = await added.confirmed(projectId, signal);

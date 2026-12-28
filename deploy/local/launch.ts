@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import type { ProjectAdditions } from "../../apps/api/src/bindings/project-requests.ts";
 import { uuid } from "../../packages/contracts/src/formats.ts";
+import { type DockerRoom, planCapacity } from "./capacity.ts";
 import type { Claims, LocalProject, Programs } from "./factory.ts";
 import { type installation, resumeChecks } from "./recovery.ts";
 import type { Program, ProgramStage, StartupProgress } from "./supervisor.ts";
@@ -13,6 +14,7 @@ const CONFIRM_MS = 30_000;
 const lifecycles = ["active", "archived", "provisioning", "provisioning_failed", "suspended"] as const;
 type Stored = {
   readonly lifecycle: (typeof lifecycles)[number];
+  readonly places?: number;
   readonly step?: string;
   readonly claims?: Partial<Claims>;
   /** Grows with every move of the project, so also with a setup that took a changed file. */
@@ -44,10 +46,11 @@ export function inventory(
       try {
         const { projects }: { projects: (Stored & { projectId: string })[] } = JSON.parse(out);
         const states = new Map<string, Stored>();
-        for (const { projectId, lifecycle, step, claims, version, ticket, unused } of projects) {
+        for (const { projectId, lifecycle, step, claims, version, ticket, unused, places } of projects) {
           if (!uuid(projectId) || !lifecycles.includes(lifecycle) || states.has(projectId)) throw new Error();
           states.set(projectId, {
             lifecycle,
+            ...(typeof places === "number" && { places }),
             ...(typeof step === "string" && { step }),
             ...(claims && { claims }),
             ...(typeof version === "number" && { version }),
@@ -81,6 +84,10 @@ export function compatible(projects: readonly LocalProject[]) {
   if (severalPassthrough(projects)) throw new Error("Set passthrough: true in one project at most.");
 }
 
+function withPlaces(program: Program, places = 2): Program {
+  return { ...program, env: { ...program.env, FACTORY_AGENT_PLACES: String(places) } };
+}
+
 /** Plan each stage from what actually started. The API can still answer the owner when no agent can work. */
 export function launch(
   home: string,
@@ -94,7 +101,11 @@ export function launch(
   check: (projects: readonly LocalProject[]) => void,
   /** Holds additions until admission is open again, and names the projects of the update. */
   updateSet: () => readonly string[],
-  { afterUpdate, managed }: { readonly afterUpdate: boolean; readonly managed: boolean },
+  {
+    afterUpdate,
+    managed,
+    room,
+  }: { readonly afterUpdate: boolean; readonly managed: boolean; readonly room: DockerRoom | undefined },
 ) {
   const bootId = randomUUID();
   const file = join(home, "readiness.json");
@@ -129,6 +140,7 @@ export function launch(
   /** Projects of the update without a project file. */
   let lost: readonly string[] = [];
   let states = new Map<string, Stored>();
+  let planned = new Map<string, number>();
   let reopened = false;
   const findArchived = () => {
     archived = [...states].flatMap(([id, { lifecycle }]) => (lifecycle === "archived" ? [id] : []));
@@ -148,14 +160,20 @@ export function launch(
       say(`Project ${p.projectId} is ${state}. Skipping setup.`);
       return false;
     });
+    const participants = projects.filter((p) => !archived.includes(p.projectId));
+    if (participants.length) {
+      const plan = planCapacity(room, participants);
+      planned = plan.places;
+      say(plan.message);
+    }
     expected = selected.length;
     // A stopped project is served too, and its owner may start it at any time.
-    compatible([...selected, ...projects.filter((p) => paused.has(p.projectId))]);
+    compatible(participants);
     check(selected);
     for (const project of selected) project.checkFile();
     return selected.map(
       (p): Program => ({
-        ...rehearse(jobs.setup(p)),
+        ...rehearse(withPlaces(jobs.setup(p), planned.get(p.projectId))),
         name: name("project setup", p),
         ...(several && { maySitOut: "continue", sitOutCode: 1 }),
       }),
@@ -168,6 +186,14 @@ export function launch(
       const completed = selected.filter((p) => !satOut.includes(name("project setup", p)));
       if (selected.length && !completed.length) throw new Error("No project completed setup.");
       selected = completed;
+      states = await inventory(rehearse(jobs.inventory));
+      for (const { projectId, label } of selected) {
+        const installed = states.get(projectId)?.places ?? 2;
+        if (installed !== planned.get(projectId))
+          say(
+            `${label} keeps ${installed} ${installed === 1 ? "agent" : "agents"} until a start without open tickets.`,
+          );
+      }
       await binding.save(selected);
     } else {
       try {
@@ -242,7 +268,7 @@ export function launch(
       return hosts.map(
         (p): Program =>
           rehearse({
-            ...jobs[role](p),
+            ...(role === "runner" ? withPlaces(jobs.runner(p), states.get(p.projectId)?.places) : jobs.worker(p)),
             name: name(role, p),
             ...(role === "runner" && { onLine: listen(p.projectId) }),
             project: p.projectId,
@@ -363,10 +389,10 @@ export function launch(
       if (!served.includes(project.projectId)) served = [...served, project.projectId];
       publish(ready);
     },
-    pair(p: LocalProject): Program[] {
+    pair(p: LocalProject, places: number | undefined): Program[] {
       confirmed.delete(p.projectId);
       return (["worker", "runner"] as const).map((role) => ({
-        ...rehearse(jobs[role](p)),
+        ...rehearse(role === "runner" ? withPlaces(jobs.runner(p), places) : jobs.worker(p)),
         name: `${role} ${p.projectId}`,
         ...(role === "runner" && { onLine: listen(p.projectId) }),
       }));

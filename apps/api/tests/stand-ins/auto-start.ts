@@ -35,12 +35,18 @@ const queued = (key: string, priority: number, blocked = false): QueueTicket => 
   dependsOn: blocked ? [{ key: "EX-9", sourceId: "id-EX-9", state: "open" }] : [],
 });
 let tickets = [queued("EX-2", 3), queued("EX-1", 2)];
-if (mode === "two") tickets.push(queued("EX-3", 4));
+const width = mode === "four" ? 4 : 2;
+if (mode === "two" || mode === "four") for (let i = 3; i <= width + 1; i++) tickets.push(queued(`EX-${i}`, 4));
 if (mode === "urgent") tickets.push(queued("EX-3", 1));
 if (mode === "blocked") tickets = [queued("EX-1", 1, true), queued("EX-2", 3)];
 if (mode === "nothing" || mode === "slow") tickets = [];
 
-const admission = { mode: "auto" as "auto" | "manual", draining: false, maxOpen: mode === "two" ? 3 : 2, revision: 1 };
+const admission = {
+  mode: "auto" as "auto" | "manual",
+  draining: false,
+  maxOpen: Math.max(2, tickets.length),
+  revision: 1,
+};
 // In one mode a ticket is at work already, although the tracker still lists it as not started.
 const atWork = new Map<string, Map<string, string>>([
   [first, new Map(mode === "urgent" ? [["id-EX-3", "EX-3"]] : [])],
@@ -86,7 +92,7 @@ mock.module("@acharapakha/factory-platform-db", {
         automaticPlaces: async () =>
           admission.mode === "manual" || admission.draining
             ? 0
-            : Math.min(2, admission.maxOpen) - (atWork.get(projectId)?.size ?? 0) - agents,
+            : Math.min(width, admission.maxOpen) - (atWork.get(projectId)?.size ?? 0) - agents,
         ticketsAtWork: async () => new Map(atWork.get(projectId)),
       }),
     readProjectSetup: async () => ({

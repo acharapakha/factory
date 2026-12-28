@@ -84,6 +84,13 @@ test("one queue read fills both agent places in order and leaves the third ticke
   assert.deepEqual(lines, [started("EX-1"), started("EX-2")]);
 });
 
+test("one queue read fills four places and leaves the fifth ticket waiting", async (t) => {
+  const { events, lines } = await run(t, "four");
+  const tickets = ["EX-1", "EX-2", "EX-3", "EX-4"];
+  assert.deepEqual(events, ["minute", "queue", ...tickets.map((key) => `submit ${key}`), ...end]);
+  assert.deepEqual(lines, tickets.map(started));
+});
+
 test("once the owner switches it on over HTTP, the next look starts a ready ticket", async (t) => {
   const { events, lines } = await run(t, "switched");
   const command = `SetAdmission ${JSON.stringify({ mode: "auto", maxOpen: 1 })}`;
