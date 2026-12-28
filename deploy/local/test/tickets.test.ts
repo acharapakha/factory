@@ -179,6 +179,27 @@ test("with two teams one of them must be named", async (t) => {
   assert.equal(opened.length, 0);
 });
 
+test("the preview names the project file's Linear project, and its digest covers it", async (t) => {
+  const { at, fake, opened, run, digest } = await home(t);
+  const without = await run([ITEM]);
+  assert.doesNotMatch(without.out, /^Project:/m);
+
+  const name = (project: string) =>
+    writeFileSync(join(at.home, "project.yaml"), `${projectFile([TEAM])}\nlinearProjectId: ${project}\n`);
+  name("linear-project");
+  const shown = await run([ITEM]);
+  assert.equal(shown.code, 0, shown.out);
+  assert.match(shown.out, /^Project: "linear-project"$/m);
+  assert.notEqual(digest(shown.out), digest(without.out));
+
+  name("other-project");
+  const stale = await run([ITEM, "--seen", digest(shown.out)]);
+  assert.equal(stale.code, 1);
+  assert.match(stale.out, /has changed since it was shown/);
+  assert.equal(opened.length, 0);
+  assert.equal(fake.mutations, 0);
+});
+
 test("a second call finds the saved report and its journal in the same place", async (t) => {
   const { at, fake, run, digest } = await home(t);
   const file = join(at.home, "plans", `${ITEM}.json`);
