@@ -1,9 +1,11 @@
 import { parentPort, workerData } from "node:worker_threads";
-import { observeTurns } from "../src/activities/host/index.ts";
+import { observeTurns, publishTurns } from "../src/activities/host/index.ts";
 
 const mode: unknown = workerData;
+const publish = typeof mode === "object" ? publishTurns(workerData) : undefined;
 observeTurns((update) => {
   parentPort?.postMessage(update);
+  if (publish) return publish(update);
   // Outside the callback's own promise, so nothing catches it and the worker dies.
   if (mode === "crash")
     setImmediate(() => {

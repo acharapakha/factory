@@ -531,10 +531,10 @@ describe("the ship stage", () => {
     }
 
     // Why: neither a wait nor another approval can help then, and "a step was refused" would tell the owner nothing.
-    for (const [step, before] of [
-      ["push", 0],
-      ["pr", 1],
-      ["merge", 2],
+    for (const [step, before, reason] of [
+      ["push", 0, "base_moved"],
+      ["pr", 1, "base_moved"],
+      ["merge", 2, "base_moved_after_push"],
     ] as const) {
       test(`a target branch that moved before ${step} ends it with that reason`, async () => {
         const { host, fakes } = codeHost(["green"]);
@@ -550,7 +550,7 @@ describe("the ship stage", () => {
         };
         await lab.item(given, moved, async (item) => {
           await approve(item, "appr-1");
-          await endsWith(item, "base_moved");
+          await endsWith(item, reason);
           assert.equal(host.sent.length, before);
           assert.equal(item.inputs("approval.request.v1").length, 1);
         });

@@ -19,7 +19,7 @@ import {
   validateTurnExecution,
 } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
-import { type ActivityBatch, isActivity, isTiming, type TimingSample } from "./samples.ts";
+import { type ActivityBatch, isActivity, isOutput, isTiming, type OutputSample, type TimingSample } from "./samples.ts";
 
 /** Identical programs can have separate checks, even for the same model. */
 export function profileCheck(
@@ -76,6 +76,7 @@ export interface HostQuestions {
   turn(execution: TurnExecution): Promise<TurnExecution>;
   /** The messages the turn has staged. */
   staged(execution: TurnExecution): Promise<RequestIdentity[]>;
+  output?(question: OutputSample): Promise<true>;
   activity?(question: ActivityBatch): Promise<true>;
   timing?(question: TimingSample): Promise<true>;
   /** Replace the checks held in memory for new starts. */
@@ -209,6 +210,8 @@ export function ask(
   if (name === "checked")
     return reportsChecks(question) && matches(question.projectId) ? host.checked?.(question) : undefined;
   if (name === "open") return asksForProject(question) && matches(question.projectId) ? host.open(question) : undefined;
+  if (name === "output")
+    return isOutput(question) && matches(question.logicalTurn.projectId) ? host.output?.(question) : undefined;
   if (name === "activity")
     return isActivity(question) && matches(question.logicalTurn.projectId) ? host.activity?.(question) : undefined;
   if (name === "timing")

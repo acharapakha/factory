@@ -248,7 +248,7 @@ async function reserve(
     invalidate(grant, "target_changed");
     return refuse(problem ?? "source_changed");
   }
-  if (unread(attempt.snapshot, planned) && !targetChanged(op, planned, attempt.snapshot))
+  if (unread(attempt.snapshot, planned, op.source) && !targetChanged(op, planned, attempt.snapshot))
     return wait(attempt, HOST_UNREADABLE);
   const merged = hasMerged(op, planned, attempt.snapshot);
   const access = merged ? forDone(grant) : await tx.access(request, attempt.snapshot.decision);

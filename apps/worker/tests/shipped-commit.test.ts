@@ -259,7 +259,7 @@ test("a returned writer resumes the sealed change and ships the whole correction
     representationDigest: digest("previous"),
     traversalId: "red",
   };
-  for (const check of [CORRECTION, COMPARISON, LABELS]) {
+  for (const check of [CORRECTION, COMPARISON, LABELS, JOIN_PUSHED]) {
     execFileSync(process.execPath, ["--input-type=module", "--eval", RETURNED_WRITER + check], {
       cwd: new URL("../", import.meta.url),
       input: JSON.stringify({ root, journal, base, pushed, revised, final, amended, proof }),
@@ -275,6 +275,9 @@ const RETURNED_WRITER = `
   const { root, journal, base, pushed, revised, final, amended, proof } = JSON.parse(readFileSync(0, "utf8"));
   const { repo, itemId, assignmentId, projectId } = proof;
   const resolver = shipping({
+    files: { put: async () => ({ ok:true }) },
+    scanner: { scan: async () => ({ ok:true, value:[] }) },
+    updateSource: async () => ({ ok:true, value:{baseRevision:amended} }),
     projectId, dataRoot: root, writes: () => true, workTypes: [], criticalPaths: [],
     repository: { repoId: "repo", baseRef: "main", connectorInstanceId: "host", place: { repo } },
   });
@@ -307,6 +310,43 @@ const RETURNED_WRITER = `
   const resume = (overrides = {}) => resolver.earlier(writer, { ...read, ...overrides });
   const ships = () => resolver.source(scope, read);
   const resolves = () => resolver.resolve({ scope }, read);
+`;
+
+// Even if the push was itself a join, the writer remains the source and the pushed commit is the lease.
+const JOIN_PUSHED = `
+  import { cpSync } from "node:fs";
+  import { join } from "node:path";
+  import { repositoryPath } from "@acharapakha/factory-features/projects/api";
+  const mirror = join(root, projectId, "host", journal + ".git");
+  cpSync(mirror, repositoryPath(root, projectId, "repo"), {recursive:true});
+  cpSync(mirror, join(root,projectId,"joined","first"), {recursive:true});
+  history.length = 0;
+  const first = { from: head, previousBase: base, baseRevision: base, headRevision: pushed, mirror: "first" };
+  const joins = [{ request:{traversalId:"ship",number:1},result:{variant:"joined"},joined:first }];
+  const labels = {untrusted:true,sensitive:false,uSources:["text"],sSources:[]};
+  const summaries = new Map([[head,{baseRevision:base,headRevision:head,labels}],[pushed,{...first,labels}]]);
+  read.shipRecords = async () => joins;
+  read.changeSummary = async (_, id) => summaries.get(id);
+  read.settingsSnapshot = async () => ({snapshot:{values:{"policy.protected_paths":[".github/**"]}}});
+  read.settingsLayer = async () => null;
+  const before = await resolves();
+  const request = {...scope, number:2, pushed:{operationId:"op",approvalId:"yes"}};
+  const work = await resolver.join(request,read);
+  const evidence = {headRevision:pushed,baseSha:base,prNumber:7,representationDigest:proof.representationDigest};
+  assert.equal((await work({...evidence,headRevision:head})).variant,"refused");
+  const made = await work(evidence);
+  assert.equal(made.variant,"joined");
+  assert.equal(made.from,head);
+  const {headRevision,baseRevision} = made.summary;
+  summaries.set(headRevision,made.summary);
+  joins.push({request,result:{variant:"joined"},joined:{...made,headRevision,baseRevision,pushed:evidence}});
+  const after = await resolves();
+  assert.equal(after.expectedOldRevision,pushed);
+  assert.equal(after.openPr,7);
+  assert.equal(after.previousBaseSha,base);
+  assert.equal(after.expectedPreviousRepresentationDigest,proof.representationDigest);
+  assert.deepEqual([after.title,after.body],[before.title,before.body]);
+  assert.deepEqual(after.published.commits.map(c=>c.id),[pushed,headRevision]);
 `;
 
 const CORRECTION = `

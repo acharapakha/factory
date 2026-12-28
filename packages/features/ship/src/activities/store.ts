@@ -25,12 +25,14 @@ import {
 import { GIT_OBJECT_ID } from "@acharapakha/factory-ports/code-host";
 import { branchTarget } from "./accept.ts";
 import { fingerprint, IDEMPOTENCY_CONFLICT } from "./identity.ts";
-import { type JoinOutcome, joinId, joinRecord } from "./join.ts";
+import { type JoinOutcome, joinedAfterPush, joinId, joinRecord, type PushedChange } from "./join.ts";
 import { takenBack } from "./mark.ts";
 import type { MergeSnapshot, ShipSnapshot, ShipSource, ShipStore } from "./types.ts";
 
-/** What the app knows beyond storage. All run inside the store's transaction and read storage only through `read`. */
+/** What the app knows beyond storage. The storage readers use the transaction's `read`. */
 export interface ShipResolver {
+  /** Closes the earlier delivery in the broker's own transaction, before Git starts. */
+  closeForJoin(input: BaseJoinRequest): Promise<PushedChange | null>;
   /** The checked change of the current traversal and its configured destination. Null when there is no head. */
   source(input: StageRequest, read: Reads): Promise<ShipSource | null>;
   /**
@@ -40,7 +42,7 @@ export interface ShipResolver {
   join(
     input: BaseJoinRequest,
     read: Reads,
-  ): Promise<(() => Promise<JoinOutcome>) | Extract<BaseJoin, { variant: "refused" }> | null>;
+  ): Promise<((pushed?: PushedChange) => Promise<JoinOutcome>) | Extract<BaseJoin, { variant: "refused" }> | null>;
   /** The gate's inputs besides the plan, the operation and the change summary. */
   facts(
     input: GateAssessmentInput,
@@ -165,6 +167,7 @@ export function shipStore(context: ProjectContext, resolver: ShipResolver): Ship
     async join(input) {
       const activity = "gate.joinBase.v1";
       own(activity, input.projectId);
+      const spent = { variant: "refused", reason: "base_moved_after_push" } as const;
       const before = await final(
         activity,
         readTogether(context, async (read) => {
@@ -172,20 +175,25 @@ export function shipStore(context: ProjectContext, resolver: ShipResolver): Ship
           if (stored) return stored;
           // The owner can stop the item while Git works. The workflow goes on with the answer only after a resume.
           await atStage(activity, input, read, true);
+          if (await joinedAfterPush(read, input.itemId)) return { work: spent };
           return { work: await resolver.join(input, read) };
         }),
       );
       if ("body" in before) return joinedBefore(before.body, input);
       if (!before.work) refuse(activity, "change");
       if (typeof before.work !== "function") return before.work;
-      const outcome = await before.work();
+      const pushed = input.pushed ? await resolver.closeForJoin(input) : undefined;
+      if (pushed === null) return spent;
+      const outcome = await before.work(pushed);
       // Another try can have been faster. Its commit is the one that counts, and this one's copy is not used.
       const stored = await final(
         activity,
         keepShipRecord(context, "joined", joinId(input), async (read) => {
           await atStage(activity, input, read, true);
+          if (await joinedAfterPush(read, input.itemId))
+            return { body: joinRecord(input, spent), subjectId: input.itemId };
           return {
-            body: joinRecord(input, outcome),
+            body: joinRecord(input, outcome, pushed),
             subjectId: input.itemId,
             ...(outcome.variant === "joined" && { change: { itemId: input.itemId, summary: outcome.summary } }),
           };

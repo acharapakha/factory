@@ -1,4 +1,4 @@
-// Joins a finished change with a target branch that moved before the push, in copies of the repository that belong to the
+// Joins a finished change with a target branch that moved before the push or merge, in copies of the repository that belong to the
 // factory. The worker fetches the branch with the host's login, as at the start of a ticket. Nothing else has a login.
 import { randomUUID } from "node:crypto";
 import { mkdir, readdir, rm, stat } from "node:fs/promises";
@@ -28,6 +28,8 @@ export interface FinishedChange {
   readonly itemId: string;
   readonly branch: string;
   readonly mirrorPath: string;
+  readonly from: string;
+  readonly pushed: boolean;
   readonly baseRevision: string;
   readonly headRevision: string;
   /** Where the target branch stood when the change was last joined, or when it began. */
@@ -78,7 +80,7 @@ export async function joinChange(
   await mkdir(folder, { recursive: true, mode: 0o700 });
   const mirror = `${change.itemId}.${randomUUID()}`;
   const { itemId, branch, baseRevision, headRevision, labels, protectedPaths } = change;
-  // Always from the commit that the agent made, so a second join doesn't build on the first.
+  // A verified push must stay in the history, even when it was itself a join.
   const made = await joinBase(
     {
       scanner,
@@ -92,6 +94,7 @@ export async function joinChange(
       mirrorPath: join(folder, mirror),
       repository: repoId,
       branch,
+      pushed: change.pushed,
       change: { path: change.mirrorPath, baseRevision, headRevision },
       main: { path: repositoryPath(dataRoot, projectId, repoId), revision },
       labels,
@@ -102,7 +105,7 @@ export async function joinChange(
     case "joined":
       return {
         variant: "joined",
-        from: headRevision,
+        from: change.from,
         previousBase: change.latestBase,
         mirror,
         summary: made.summary,

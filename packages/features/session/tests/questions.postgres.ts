@@ -5,10 +5,19 @@ import { type BoundBatch, type JournalRef, validateLogicalTurn } from "@acharapa
 import { digestBytes } from "@acharapakha/factory-contracts/digest";
 import { deliveryTransition } from "@acharapakha/factory-domain/channel";
 import { bindBatch, readTogether, recordSettingsLayer, reserveTurn } from "@acharapakha/factory-platform-db";
-import { now, openProject, startRun } from "@acharapakha/factory-platform-db/live-run";
+import { now, openOwner, openProject, startRun } from "@acharapakha/factory-platform-db/live-run";
 import { aFence, testRunRules } from "@acharapakha/factory-testkit";
 import { liveAnswers } from "../src/activities/host/index.ts";
-import { activityBuffer, hostStore, projectSpend, serveHostQuestions } from "../src/api/index.ts";
+import {
+  activityBuffer,
+  hostStore,
+  outputBuffer,
+  projectSpend,
+  readRunOutput,
+  serveHostQuestions,
+} from "../src/api/index.ts";
+import { execution } from "./host-fixture.ts";
+import { streamText } from "./live-output.ts";
 
 const objective = digestBytes(Buffer.from("objective"));
 
@@ -372,4 +381,52 @@ test("only the current reservation can publish activity, but a replaced attempt 
     await asOwner("select attempt_id, tool_ms::int, incomplete from public.turn_timing where run_id=$1", [runId]),
     [{ attempt_id: fence.attemptId, tool_ms: 42, incomplete: true }],
   );
+});
+
+// The runtime is a stand-in. The host, worker, question, live reservation and owner read are real.
+test("only the owner's current execution can publish and show agent text", { timeout: 30_000 }, async (t) => {
+  const project = await openProject(t);
+  const { projectId, db, actor, asOwner } = project;
+  const owner = await openOwner(project);
+  const { runId, logicalTurn, fence, replace } = await startRun(project, "output");
+  const output = outputBuffer();
+  const store = hostStore({ db, principal: actor, projectId, output });
+  const put = store.output;
+  assert.ok(put);
+  const text = "I will look at the tests.";
+  const update = { logicalTurn, fence, state: "text" as const, message: { sequence: 2, at: now, text, cut: false } };
+  await assert.rejects(put(update), { code: "attempt_superseded" });
+  await asOwner("update public.run_fences set run_state=$2 where run_id=$1", [
+    runId,
+    JSON.stringify({ tag: "in_turn", runId, attachActive: false, turn: logicalTurn }),
+  ]);
+  const published = Promise.withResolvers<void>();
+  const f = await streamText(
+    t,
+    {
+      ...store,
+      async output(sample) {
+        await put(sample);
+        published.resolve();
+        return true;
+      },
+    },
+    [[text]],
+    { ...execution, logicalTurn, fence },
+  );
+  const running = f.run();
+  await published.promise;
+  assert.equal(await readRunOutput(project.context, runId, output), undefined);
+  const read = () => readRunOutput(owner.context, runId, output);
+  assert.deepEqual(
+    (await read())?.messages.map((m) => m.text),
+    [text],
+  );
+  await replace();
+  await assert.rejects(put(update), { code: "attempt_superseded" });
+  assert.equal(output.read(projectId, runId, update).messages.length, 1);
+  assert.deepEqual((await read())?.messages, []);
+  assert.equal(output.read(projectId, runId, update).state, "none");
+  f.finish();
+  assert.equal((await running).variant, "completed");
 });

@@ -3,6 +3,7 @@
 // recorded as accepted. No other path returns `shipped`. The phases are the ship_stage machine's.
 
 import type {
+  BaseJoinRequest,
   EffectProposal,
   GateVerdict,
   Id,
@@ -206,6 +207,7 @@ export async function ship(run: ItemRun, def: ValidWorkType, scope: StageScope):
           if (joined === "joined") continue;
           return joined;
         }
+        if (end === "joined") continue;
         if (end === "not_started") break;
         if (end !== "complete") return end;
         const { mergeStepId } = plan.answer;
@@ -303,21 +305,22 @@ const baseMoved = (findingId: Id, afterPush = false): Extract<GateExit, { result
 });
 
 /**
- * Joins the change with the target branch that moved before anything was sent. The joined commit is a new change, so
+ * Joins the change with the target branch that moved before the push or merge. The joined commit is a new change, so
  * the next pass plans, assesses and asks as for any other. `moved` is the end when there is nothing to join.
  */
 async function join(
   run: ItemRun,
   scope: StageScope,
   moved: Extract<GateExit, { result: "finding" }>,
+  pushed?: BaseJoinRequest["pushed"],
 ): Promise<"joined" | GateExit> {
-  if (run.state.pushTried && patched("return-failed-checks"))
+  if (!pushed && run.state.pushTried && patched("return-failed-checks"))
     return leave(run, "target_moved", baseMoved(moved.findingId, true));
   if (run.state.joins >= MAX_JOINS) return leave(run, "target_moved", moved);
   move(run, "target_moved", true);
   run.state.joins += 1;
   // The number is the record's identity, so no two joins of the item can share one, in whatever pass.
-  const request = { ...stageRequest(run, scope), number: run.state.joins };
+  const request = { ...stageRequest(run, scope), number: run.state.joins, ...(pushed && { pushed }) };
   // A pass that began beside an unfinished join would plan the old commit, and the join would then change what ships.
   const asked = await run.outlast(orFailure(run.call.joinBase(request)));
   if ("failure" in asked) {
@@ -331,6 +334,7 @@ async function join(
     move(run, "join_failed");
     return run.stop("join_failed");
   }
+  if (pushed && asked.answer.variant === "joined") await run.operationClosed();
   // The owner can have stopped the item meanwhile. Whatever the join gave waits until they let it go on.
   await run.running();
   const { answer } = asked;
@@ -413,7 +417,7 @@ async function dispatchAll(
   scope: StageScope,
   { proposal, mergeStepId }: ShipPlan,
   authority: Authority,
-): Promise<"complete" | "not_started" | "base_moved" | GateExit> {
+): Promise<"complete" | "joined" | "not_started" | "base_moved" | GateExit> {
   const { state } = run;
   const { operationId, approvalId } = authority;
   const earlierPush = state.pushTried;
@@ -510,6 +514,15 @@ async function dispatchAll(
       return lost();
     }
     if (receipt === "denied" && answer.recoveryRef === BASE_MOVED) {
+      if (
+        stepId === mergeStepId &&
+        step?.destination.effectClass === "merge" &&
+        state.pushTried &&
+        !earlierPush &&
+        plan.steps.every((s) => s.stepKey === stepId || s.receipt.tag === "verified") &&
+        patched("join-after-push")
+      )
+        return join(run, scope, baseMoved(approvalId, true), { operationId, approvalId });
       // A push that was tried can still land, also after a probe proved it absent, and a join would then go over it.
       return plan.tag === "planned" ? "base_moved" : leave(run, "target_moved", baseMoved(approvalId, earlierPush));
     }

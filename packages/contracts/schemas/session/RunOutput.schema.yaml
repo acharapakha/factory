@@ -1,0 +1,36 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:session:RunOutput:1
+title: RunOutput
+$comment: "lifecycle: draft."
+description: >-
+  The live turn's most recent agent messages, oldest first, up to 64 KiB.
+  These are untrusted statements, never proof. Show as plain text with controls escaped.
+  There is no history. Between turns the turn is null and there are no messages.
+type: object
+additionalProperties: false
+required: [projectId, runId, turn, asOf, state, omitted, messages]
+properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
+  runId: { $ref: "urn:factory:common:RunId:1" }
+  turn: { type: [integer, "null"], minimum: 0, maximum: 9007199254740991 }
+  asOf: { $ref: "urn:factory:common:Instant:1" }
+  state:
+    description: >-
+      None means no text has arrived. Text means messages are available.
+      Withheld means a scan found a possible secret. Unavailable means a scan could not be completed.
+      In either case no further text is shown for this turn.
+    type: string
+    enum: [none, text, withheld, unavailable]
+  omitted: { type: boolean, description: Some messages were dropped or have left the window. }
+  messages:
+    type: array
+    maxItems: 100
+    items:
+      type: object
+      additionalProperties: false
+      required: [sequence, at, text, cut]
+      properties:
+        sequence: { type: integer, minimum: 1, maximum: 9007199254740991 }
+        at: { $ref: "urn:factory:common:Instant:1" }
+        text: { type: string, minLength: 1, maxLength: 16384 }
+        cut: { type: boolean, description: Only the beginning fits in 16 KiB. }

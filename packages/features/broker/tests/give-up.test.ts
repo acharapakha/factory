@@ -5,6 +5,7 @@ import {
   CHECKS_CHANGED,
   type CodeHostError,
   type CodeHostLiveFacts,
+  HOST_UNREADABLE,
   type LivePrState,
 } from "@acharapakha/factory-ports/code-host";
 import { recoverShipment } from "../src/activities/index.ts";
@@ -60,6 +61,38 @@ test("a merge that was released before it left gives the place back", async () =
     assert.equal(await sweep(f), "settled", name);
     assert.equal(f.store.op.plan.tag, "abandoned", name);
     assert.equal(f.sends.length, 2, name);
+  }
+});
+
+// The branch has the new commit and the pull request still its old text. No write of the update can be under way.
+test("a pushed change whose update never left gives the place back, and a lost update keeps it", async () => {
+  for (const [name, outcome] of [
+    ["unclaimed", "settled"],
+    ["released", "settled"],
+    ["lost", "pending"],
+  ] as const) {
+    const f = fixture(true);
+    await f.ready();
+    await f.send("push");
+    if (name !== "unclaimed") {
+      f.host.updatePr = async () => {
+        if (name === "lost") throw new Error("disconnected");
+        const error = { kind: "precondition_failed", reason: HOST_UNREADABLE, expected: "a", actual: "b" } as const;
+        return { ok: false, error };
+      };
+      const { receiptState } = await f.dispatch(f.request("pr"));
+      assert.equal(receiptState, name === "lost" ? "uncertain" : "proposed");
+    }
+    if (name !== "lost") {
+      baseMoves(f);
+      assert.equal((await f.dispatch(f.request("pr"))).recoveryRef, "base_moved", name);
+    } else {
+      f.hide();
+      f.time.value += 6 * MINUTE;
+      await sweep(f);
+    }
+    assert.equal(await sweep(f), outcome, name);
+    assert.equal(f.sends.length, 1, name);
   }
 });
 

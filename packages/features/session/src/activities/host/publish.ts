@@ -3,10 +3,11 @@ import { type ActivityBatch, BATCH_SIZE, type TimingSample, WINDOW_SIZE } from "
 import { liveAnswers } from "./live.ts";
 import type { TurnObservation } from "./observer.ts";
 
-/** One host slot executes one turn at a time. Never wait for the network to acknowledge a worker message. */
+/** One host slot executes one turn at a time. Activity and timing posts proceed independently of live text. */
 export function publishTurns(options: { url: string; key: string; projectId: string }) {
   const post = liveAnswers({ ...options, timeoutMs: 1_000 });
   let turn: ActivityBatch | undefined;
+  let sendingOutput = Promise.resolve();
   let timing: TimingSample | undefined;
   let finished = false;
   let busy = false;
@@ -43,7 +44,16 @@ export function publishTurns(options: { url: string; key: string; projectId: str
     void request.then(settled, settled);
   }
 
-  return ({ logicalTurn, fence, startedAtMs, role, rows, timing: final }: TurnObservation) => {
+  return ({ logicalTurn, fence, startedAtMs, role, rows, timing: final, output }: TurnObservation) => {
+    if (output) {
+      // Preserve message order. The worker acknowledges only settled posts, so its mailbox bounds this queue.
+      const current = turn;
+      sendingOutput = sendingOutput.then(async () => {
+        if (!current || turn !== current || finished) return;
+        await post.output({ logicalTurn, fence, ...output }).catch(() => {});
+      });
+      return sendingOutput;
+    }
     if (
       !turn ||
       finished ||

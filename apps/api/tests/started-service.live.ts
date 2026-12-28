@@ -686,7 +686,14 @@ async function watchService(t: TestContext, other?: Project) {
   ];
   const startedAtMs = Date.now();
   const publish = () => live().activity({ fence, logicalTurn, role: "writer", startedAtMs, batch: 1, rows });
-  return { ...project, phase, publish, rows, startedAtMs, fence, runId, logicalTurn, replace };
+  const say = (text: string, sequence = 1) =>
+    live().output({
+      logicalTurn,
+      fence,
+      state: "text",
+      message: { sequence, text, at: new Date().toISOString(), cut: false },
+    });
+  return { ...project, phase, publish, say, rows, startedAtMs, fence, runId, logicalTurn, replace };
 }
 
 // Two viewers can share rows, but closing one login or withdrawing the owner grant takes effect on the next poll.
@@ -749,6 +756,43 @@ test("two served projects with the same run ID never share live activity", async
     [other.projectId, twin.logicalTurn.logicalTurnSeq, "absent", []],
   );
   assert.deepEqual((await owner.getRunActivity(runId)).rows, rows);
+  assert.deepEqual(await stop(), [0, null]);
+});
+
+// A second scan at the public address protects values known only to the API.
+test("live output needs the owner's own login and stays with the served project", async (t) => {
+  const other = await openProject(t);
+  const { owner, ownerFor, ownerLogin, client, asProgram, grant, phase, say, runId, stop, replace } =
+    await watchService(t, other);
+  const twin = await startRun(other, "watch");
+  const turn = { runId, tag: "in_turn", turn: twin.logicalTurn, attachActive: false };
+  await other.asOwner("update public.run_fences set run_state=$2 where run_id=$1", [runId, JSON.stringify(turn)]);
+  await phase("in_turn");
+  await grant(1);
+  const text = "I will run the tests.";
+  await say(text);
+  assert.ok((await owner.getProjectCapabilities()).operations.includes("GetRunOutput"));
+  assert.deepEqual(
+    (await owner.getRunOutput(runId)).messages.map((m) => m.text),
+    [text],
+  );
+  const chat = client(await ownerLogin("create", "chats", "--chats"));
+  const theirs = ownerFor(other.projectId);
+  for (const viewer of [chat, await asProgram(), theirs])
+    await assert.rejects(
+      viewer.getRunOutput(runId),
+      (e) => e instanceof ApiError && e.problem.code === "access_denied",
+    );
+  await grant(1, other);
+  assert.deepEqual((await theirs.getRunOutput(runId)).messages, []);
+  await say(runnerKey, 2);
+  await assert.rejects(
+    owner.getRunOutput(runId),
+    (e) => e instanceof ApiError && e.problem.code === "POLICY_STORE_UNAVAILABLE",
+  );
+  await replace();
+  const ended = await owner.getRunOutput(runId);
+  assert.deepEqual([ended.turn, ended.state, ended.messages], [null, "none", []]);
   assert.deepEqual(await stop(), [0, null]);
 });
 

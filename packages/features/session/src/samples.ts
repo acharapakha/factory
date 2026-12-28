@@ -1,8 +1,10 @@
 import {
   type ActivityRow,
+  type RunOutput,
   type TurnExecution,
   validateContract,
   validateFence,
+  validateInstant,
   validateLogicalTurn,
 } from "@acharapakha/factory-contracts";
 
@@ -94,4 +96,38 @@ export function isActivity(value: unknown): value is ActivityBatch {
     finished = row.phase === "turn" && row.status !== "working";
   }
   return true;
+}
+
+export const MESSAGE_BYTES = 16 * 1024;
+
+export type OutputUpdate =
+  { state: "text"; message: RunOutput["messages"][number] } | { state: "withheld" | "unavailable" | "omitted" };
+export type OutputSample = Execution & OutputUpdate;
+
+export function isOutput(value: unknown): value is OutputSample {
+  if (!value || typeof value !== "object" || !("state" in value)) return false;
+  if (value.state !== "text")
+    return (
+      sample(value, 3) && (value.state === "withheld" || value.state === "unavailable" || value.state === "omitted")
+    );
+  if (!sample(value, 4) || !("message" in value)) return false;
+  const { message } = value;
+  return (
+    typeof message === "object" &&
+    message !== null &&
+    !Array.isArray(message) &&
+    Object.keys(message).length === 4 &&
+    "sequence" in message &&
+    count(message.sequence) &&
+    message.sequence > 0 &&
+    "at" in message &&
+    validateInstant(message.at) &&
+    "text" in message &&
+    typeof message.text === "string" &&
+    message.text.length > 0 &&
+    message.text.isWellFormed() &&
+    Buffer.byteLength(message.text) <= MESSAGE_BYTES &&
+    "cut" in message &&
+    typeof message.cut === "boolean"
+  );
 }

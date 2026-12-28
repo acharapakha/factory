@@ -116,7 +116,7 @@ export async function openItems(
     ...intakeBindings({ db, servingBuild, source, ready, passed, researchAvailable: !!files }),
     ...workBindings(db, servingBuild),
     ...talkBindings(db, servingBuild),
-    ...(runner ? watchBindings(db, runner.activity) : []),
+    ...(runner ? watchBindings(db, runner.activity, runner.output) : []),
     ...spendBindings(db),
     ...stepBindings(db, servingBuild),
     ...commandBindings(approving),

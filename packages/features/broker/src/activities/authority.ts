@@ -27,7 +27,7 @@ import {
   unreadForNow,
 } from "@acharapakha/factory-ports/code-host";
 import { redUntil } from "../stored-operation.ts";
-import { laggingHead, unread } from "./facts.ts";
+import { laggingBase, laggingHead, unread } from "./facts.ts";
 import { move, Refusal, receipt, required, step } from "./records.ts";
 import type { Attempt, BrokerAccess, BrokerApproval, BrokerOperation, BrokerTransaction, Snapshot } from "./types.ts";
 
@@ -154,9 +154,11 @@ function targetFacts(op: BrokerOperation, planned: Snapshot, current: Snapshot):
       !pr.draft &&
       pr.headRef === source.branch &&
       pr.baseRef === source.baseBranch &&
-      pr.baseSha === source.baseRevision &&
+      (pr.baseSha === source.baseRevision ||
+        (source.previousBaseSha !== undefined && pr.baseSha === source.previousBaseSha)) &&
       pr.representationDigest === text &&
-      (laggingHead(current) ? null : pr.headSha === head)
+      (laggingHead(current) ? null : pr.headSha === head) &&
+      (laggingBase(current, source) ? null : true)
     );
   };
   return [
@@ -257,7 +259,7 @@ function changes(op: BrokerOperation, planned: Snapshot, current: Snapshot) {
  */
 export function afterRefusal(op: BrokerOperation, planned: Snapshot, current: Snapshot, reason: string) {
   if (targetChanged(op, planned, current)) return {};
-  if (unread(current, planned)) return { awaited: HOST_UNREADABLE };
+  if (unread(current, planned, op.source)) return { awaited: HOST_UNREADABLE };
   if (Object.values(changes(op, planned, current)).includes(false)) return {};
   const awaited = awaitedChecks(op, current);
   if (awaited) return { awaited };

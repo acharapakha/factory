@@ -35,6 +35,7 @@ export type ProjectOperationId =
   | "GetResearchResult"
   | "GetResult"
   | "GetRunActivity"
+  | "GetRunOutput"
   | "GetSettingsChallenge"
   | "GetSpend"
   | "GetTicket"

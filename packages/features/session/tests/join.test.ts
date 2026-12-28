@@ -268,3 +268,17 @@ test("the joined commit is scanned and checked like a push", async (t) => {
     [],
   );
 });
+
+test("a join after a push keeps that commit first and checks the change against main", async (t) => {
+  const f = fixture(t, {}, { ours: "work\n" }, { ".github/main": "main only\n" });
+  const { made, request, seen } = await f.run({ pushed: true }, ["main only"]);
+  assert.ok(made.variant === "joined", JSON.stringify(made));
+  const { headRevision, files } = made.summary;
+  assert.equal(f.git(request.mirrorPath, "log", "-1", "--format=%P", headRevision), `${f.headRevision} ${f.revision}`);
+  assert.deepEqual(
+    files.map(({ path }) => path),
+    ["ours"],
+  );
+  assert.ok(seen.some((text) => text.includes("+work")));
+  assert.equal(f.git(request.mirrorPath, "diff", "--name-only", f.revision, headRevision), "ours");
+});

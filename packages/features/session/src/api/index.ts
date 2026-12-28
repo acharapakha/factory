@@ -20,14 +20,18 @@ import {
   StorageRefusal,
 } from "@acharapakha/factory-platform-db";
 import { ask, HOST_KEY, HOST_PATH, type HostQuestions, MAX_BYTES, readJson } from "../questions.ts";
+import type { Execution } from "../samples.ts";
 import { type activityBuffer, isCurrent } from "./activity.ts";
+import type { outputBuffer } from "./output.ts";
 
 export { type HostQuestions, profileCheck, type StoredPolicy } from "../questions.ts";
 export { activityBuffer, readRunActivity } from "./activity.ts";
+export { outputBuffer, readRunOutput } from "./output.ts";
 export { projectSpend } from "./spend.ts";
 
 export interface HostStoreOptions {
   readonly db: Pick<ReturnType<typeof openRepositories>, "resolveScope">;
+  readonly output?: ReturnType<typeof outputBuffer>;
   readonly activity?: ReturnType<typeof activityBuffer>;
   readonly observations?: HostStoreOptions["db"];
   /** The service identity that opens a project. */
@@ -47,6 +51,7 @@ export function hostStore({
   projectId: served,
   checked,
   activity,
+  output,
   observations = db,
 }: HostStoreOptions): HostQuestions {
   async function scopeOf(projectId: string, store = db) {
@@ -54,6 +59,11 @@ export function hostStore({
     const scope = await store.resolveScope(principal, projectId);
     if (!scope.ok) throw new StorageRefusal("scope_mismatch");
     return scope.value;
+  }
+  async function requireCurrent(update: Execution) {
+    const scope = await scopeOf(update.logicalTurn.projectId, observations);
+    if (!isCurrent(await readRunState(scope, update.fence.runId), update))
+      throw new StorageRefusal("attempt_superseded");
   }
   return {
     binding: async (request) => checkRunTokenBinding(await scopeOf(request.projectId), request),
@@ -95,15 +105,21 @@ export function hostStore({
     ...(activity && {
       async activity(update) {
         const received = performance.now();
-        const scope = await scopeOf(update.logicalTurn.projectId, observations);
-        if (!isCurrent(await readRunState(scope, update.fence.runId), update))
-          throw new StorageRefusal("attempt_superseded");
+        await requireCurrent(update);
         activity.publish(update, received);
+        return true;
+      },
+    }),
+    ...(output && {
+      async output(update) {
+        await requireCurrent(update);
+        output.publish(update);
         return true;
       },
     }),
     async timing(sample) {
       await recordTurnTiming(await scopeOf(sample.logicalTurn.projectId, observations), sample);
+      output?.end(sample);
       return true;
     },
     async used(usage) {

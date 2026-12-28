@@ -36,7 +36,7 @@ The broker renders and dispatches steps and checks their conditions again before
 ## Interface
 
 `./activities` exports `shipActivities(store, host, ci?)` and the storage types.
-`shipStore(context, { source, join, facts, shipment })` is the store on the project's database.
+`shipStore(context, { source, join, closeForJoin, facts, shipment })` is the store on the project's database.
 The app resolves the source and the remaining facts through the `read` it receives, and passes
 the broker's `readShipment` as `shipment`. The gate reads all of them on one snapshot.
 `acceptedLookup(context)` returns a function that tells whether a revision reference was accepted for
@@ -45,7 +45,8 @@ a given item and traversal. It answers false on a miss and throws when storage f
 - `gate.planShip.v1` resolves a stage request to a push, a pull request creation or update,
   and a merge. The store pins the first answer per project and request, including the
   source behind the opaque target references. A missing head raises `stale_revision`.
-- `gate.joinBase.v1` joins the finished change with a target branch that moved before the push. After an automatic
+- `gate.joinBase.v1` joins the finished change with a target branch that moved before the push or merge.
+  After a push the store checks the whole item for a previous such join before closing the operation and again when storing the proof with the join. After an automatic
   return the app refuses before a join starts, so the store writes no join record. Otherwise the app
   makes the commit after the reads; the store keeps the first result per number, with the summary of the
   joined commit. A second request with a used number is refused as `IDEMPOTENCY_CONFLICT`. An item that the owner

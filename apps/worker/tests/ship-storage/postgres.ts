@@ -30,6 +30,7 @@ import {
   type BrokerStore,
   brokerActivities,
   brokerStore,
+  closeForJoin,
   readFailedMerge,
   readRecovery,
   readShipment,
@@ -125,7 +126,7 @@ function fakeHost(branch: string, tip: Tip, lateMerge?: string, pushed?: string)
   let landed: ReturnType<typeof digest> | null = null;
   let isMerged = false;
   const checks = { failed: false, at };
-  const pull = { head: pushed };
+  const pull = { head: pushed, base: undefined as string | undefined };
   const absent = (probe: "ref_equals_sha" | "pr_exists_matching" | "pr_merged_at_sha") =>
     ({
       ok: true,
@@ -199,7 +200,7 @@ function fakeHost(branch: string, tip: Tip, lateMerge?: string, pushed?: string)
                   headRef: branch,
                   headSha: pull.head ?? ref ?? tip.head,
                   baseRef: "main",
-                  baseSha: tip.base,
+                  baseSha: pull.base ?? tip.base,
                   title: pr.title,
                   body: pr.body,
                   representationDigest: pr.expectedRepresentationDigest,
@@ -267,7 +268,10 @@ function fakeHost(branch: string, tip: Tip, lateMerge?: string, pushed?: string)
             result: {
               variant: "present_matching",
               targetId: "org/repo#7",
-              evidence: { probe: pushed ? "pr_matches_digest" : "pr_exists_matching", ...evidence() },
+              evidence: {
+                probe: pushed || sent.includes("update") ? "pr_matches_digest" : "pr_exists_matching",
+                ...evidence(),
+              },
             },
           },
     probeMerge: async () =>
@@ -353,6 +357,10 @@ before(async () => {
       "twice",
       "joined",
       "joined-late",
+      "joined-push",
+      "joined-again-push",
+      "joined-again-pr",
+      "joined-again-merge",
       "joined-back",
       "crossed",
       "sent-back",
@@ -428,7 +436,12 @@ async function factory(t: TestContext, itemId: string, lateMerge?: string, looku
   const branch = `factory/${itemId}`;
   const tip: Tip = lookup ? { ...lookup.tip } : { head, base };
   /** What a join of the change makes, and how often one was made. */
-  const joins = { made: 0, refusal: "", outcome: (): JoinOutcome | Promise<JoinOutcome> => ({ variant: "unmoved" }) };
+  const joins = {
+    closed: 0,
+    made: 0,
+    refusal: "",
+    outcome: (): JoinOutcome | Promise<JoinOutcome> => ({ variant: "unmoved" }),
+  };
   const password = process.env.FACTORY_APP_PASSWORD;
   assert.ok(password);
   const ready = { open: true };
@@ -461,6 +474,10 @@ async function factory(t: TestContext, itemId: string, lateMerge?: string, looku
   const after: { commit?: () => Promise<unknown>; body?: object; access?: "acl_deny"; waited: number } = { waited: 0 };
   const comparison = { available: true };
   const gateStore = shipStore(service, {
+    closeForJoin: (input) => {
+      joins.closed += 1;
+      return closeForJoin(probes, input);
+    },
     source: async () => lookup?.look().source ?? shipSource(branch, tip),
     join: async () => {
       if (joins.refusal) return { variant: "refused", reason: joins.refusal };
@@ -610,21 +627,21 @@ async function factory(t: TestContext, itemId: string, lateMerge?: string, looku
     }));
   }
   let attempts = 0;
-  const dispatch = (stepId: string, { approvalScope: approved }: Asked = asked) => {
+  const dispatch = (stepId: string, { approvalScope: approved }: Asked = asked, id = operationId) => {
     const { approvalId } = approved;
     const stepScopeDigest = approved.steps.find((s) => s.stepId === stepId)?.stepScopeDigest;
     assert.ok(stepScopeDigest);
     return broker["effect.dispatch.v1"]({
-      operationId,
-      operationKey,
+      operationId: id,
+      operationKey: approved.steps[0]?.operationKey ?? operationKey,
       stepId,
       scope: proposal.scope,
       dispatchAttemptId: `try-${itemId}-${++attempts}`,
       approval: { approvalId, stepScopeDigest },
     });
   };
-  const probe = async (stepId: string, from: "observed" | "reconciling") => {
-    const found = await broker["effect.probe.v1"]({ operationId, stepId, scope: proposal.scope, from });
+  const probe = async (stepId: string, from: "observed" | "reconciling", id = operationId) => {
+    const found = await broker["effect.probe.v1"]({ operationId: id, stepId, scope: proposal.scope, from });
     assert.ok("variant" in found && found.variant === "present_matching");
     return found.evidenceRef;
   };
@@ -653,7 +670,7 @@ async function factory(t: TestContext, itemId: string, lateMerge?: string, looku
       atDesk,
       broker,
       brokerStore: stored,
-      recover: (ctx = service) => recoverShipment({ ...probes, context: ctx }, operationId),
+      recover: (ctx = service, id = operationId) => recoverShipment({ ...probes, context: ctx }, id),
       answer: (answer: "accept" | "by-hand", commit: string, ctx = desk) =>
         answerFoundPush({ ...probes, context: ctx }, operationId, { answer, commit }),
       found: async () => (await readRecovery(desk, operationId)).found,
@@ -947,9 +964,9 @@ async function shipToMerge(f: Awaited<ReturnType<typeof factory>>) {
     f.gate["gate.recordAccepted.v1"]({ scope, operationKey, approvalId: f.approvalId, mergeStepId: f.mergeStepId });
 }
 /** Proves a step whose answer got lost. */
-async function settle(f: Awaited<ReturnType<typeof factory>>, stepId: string) {
-  const probeEvidenceRef = await f.probe(stepId, "reconciling");
-  const { operationId, proposal } = f;
+async function settle(f: Awaited<ReturnType<typeof factory>>, stepId: string, operationId = f.operationId) {
+  const probeEvidenceRef = await f.probe(stepId, "reconciling", operationId);
+  const { proposal } = f;
   const settled = await f.broker["effect.reconcile.v1"]({
     ...{ variant: "probe", operationId, stepId, scope: proposal.scope, reconcileAttempt: 1, probeEvidenceRef },
   });
@@ -2035,6 +2052,121 @@ test("after a join only the joined commit ships, and an approval of the commit b
   assert.ok(verdict.variant === "owner_required", JSON.stringify(verdict));
   assert.ok(verdict.approvalScope.steps.every((step) => step.artifactRevision === joined.head));
 });
+
+/** Joins a pushed change with a branch that moved before the merge, up to the approval of the joined commit. */
+async function joinPushed(t: TestContext, itemId: string) {
+  const { root, mirror, finished, joined } = repositories(t);
+  const change = await lookup(itemId, root, finished);
+  const f = await factory(t, itemId, "8".repeat(40), change);
+  const original = change.look().input;
+  await shipToMerge(f);
+  f.pull.base = finished.base;
+  f.tip.base = joined.base;
+  assert.equal((await f.dispatch("merge")).recoveryRef, "base_moved");
+  const summary = await readTogether(f.service, (read) => read.changeSummary(itemId, finished.head));
+  assert.ok(summary);
+  f.joins.outcome = async () => {
+    assert.equal((await f.operation()).state, "abandoned");
+    return {
+      variant: "joined",
+      from: finished.head,
+      previousBase: finished.base,
+      mirror,
+      summary: { ...summary, headRevision: joined.head, baseRevision: joined.base, commitCount: 2 },
+      discard: async () => assert.fail("the copy is in use"),
+    };
+  };
+  const pushed = { operationId: f.operationId, approvalId: f.approvalId };
+  const request = { ...f.request, requestId: `join-${itemId}`, number: 1, pushed };
+  const joinBase = f.gate["gate.joinBase.v1"];
+  assert.equal((await joinBase(request)).variant, "joined");
+  assert.equal((await joinBase(request)).variant, "joined");
+  assert.deepEqual(await joinBase({ ...request, number: 2, requestId: "again" }), {
+    variant: "refused",
+    reason: "base_moved_after_push",
+  });
+  assert.equal(f.joins.made, 1);
+  assert.equal(f.joins.closed, 1);
+  assert.equal((await f.dispatch("merge")).receiptState, "denied");
+  Object.assign(f.tip, joined);
+  assert.partialDeepStrictEqual(change.look().input, {
+    expectedOldRevision: finished.head,
+    openPr: 7,
+    previousBaseSha: finished.base,
+    title: original.title,
+    body: original.body,
+  });
+  const { proposal, mergeStepId } = await f.gate["gate.planShip.v1"]({ ...f.request, requestId: `next-${itemId}` });
+  const { scope, operationKey } = proposal;
+  const { operationId } = await f.broker["effect.propose.v1"](proposal);
+  assert.ok(operationId);
+  const verdict = await f.gate["gate.assess.v1"]({
+    gateKind: "ship",
+    scope,
+    operationKey,
+    previousApprovalId: f.approvalId,
+  });
+  assert.ok(verdict.variant === "owner_required", JSON.stringify(verdict));
+  const { approvalId } = verdict.approvalScope;
+  assert.notEqual(approvalId, f.approvalId);
+  await f.approve(verdict);
+  const send = (step: string) => f.dispatch(step, verdict, operationId);
+  const accept = () => f.gate["gate.recordAccepted.v1"]({ scope, operationKey, approvalId, mergeStepId });
+  return { f, joined, operationId, send, accept };
+}
+
+test("a pushed change joins once, waits for the new pull request base and merges under a new approval", async (t) => {
+  const { f, joined, operationId, send, accept } = await joinPushed(t, "joined-push");
+  assert.equal((await send("push")).receiptState, "observed");
+  await f.probe("push", "observed", operationId);
+  for (let i = 0; i < 2; i++) assert.equal((await send("pr")).recoveryRef, "host_unreadable");
+  assert.deepEqual(f.sent, ["push", "pr", "push"]);
+  f.pull.base = joined.base;
+  assert.equal((await send("pr")).receiptState, "uncertain");
+  await settle(f, "pr", operationId);
+  assert.equal((await send("merge")).receiptState, "uncertain");
+  await settle(f, "merge", operationId);
+  await accept();
+  assert.deepEqual(f.sent, ["push", "pr", "push", "update", "merge"]);
+});
+
+// The one join is spent then, so the ticket ends. Nobody should have to free its place by hand.
+for (const [step, sent] of [
+  ["push", []],
+  ["pr", ["push"]],
+  ["merge", ["push", "update"]],
+] as const)
+  test(`a target that moves again before the ${step} of a joined push frees the place and leaves the pull request`, async (t) => {
+    const item = `joined-again-${step}`;
+    const { f, joined, operationId, send } = await joinPushed(t, item);
+    if (step !== "push") {
+      await send("push");
+      await f.probe("push", "observed", operationId);
+      f.pull.base = joined.base;
+    }
+    if (step === "merge") {
+      await send("pr");
+      await settle(f, "pr", operationId);
+    }
+    const { liveFacts } = f.host;
+    f.host.liveFacts = async (target) => {
+      const read = await liveFacts(target);
+      if (!read.ok) return read;
+      return { ok: true, value: { ...read.value, base_ref: { status: "known", state: "present", sha: foreign } } };
+    };
+    assert.partialDeepStrictEqual(await send(step), { receiptState: "denied", recoveryRef: "base_moved" });
+    await failDelivery(f.service, item);
+    // An operation that sent nothing stays planned, and holds no place.
+    const states = async () => {
+      const find = "select operation_id,state from public.operations where proposal->'scope'->>'itemId'=$1";
+      const found = new Map((await asOperator(find, [item])).map((row) => [row.operation_id, row.state]));
+      return [found.size, found.get(f.operationId), found.get(operationId)];
+    };
+    assert.deepEqual(await states(), [2, "abandoned", step === "push" ? "planned" : "in_progress"]);
+    assert.equal(await f.recover(f.service, operationId), "settled");
+    assert.deepEqual(await states(), [2, "abandoned", step === "push" ? "planned" : "abandoned"]);
+    assert.deepEqual(f.sent, ["push", "pr", ...sent]);
+  });
 
 /** A join stores its summary with it. Here it only has to be there. */
 const summaryOn = (itemId: string, { head, base }: Tip) =>

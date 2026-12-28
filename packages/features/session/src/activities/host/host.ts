@@ -20,6 +20,7 @@ import { execute, interrupted, RuntimeLoss, WORKSPACE_TOOLS } from "./execute.ts
 import { failed, failure, lossOf } from "./failures.ts";
 import { finish, keepMirror } from "./finish.ts";
 import { journal, readJournal } from "./journal.ts";
+import { liveOutput } from "./live-output.ts";
 import { removeMirrors } from "./mirrors.ts";
 import { observations } from "./observer.ts";
 import { type Checks, type Prepared, prepare } from "./prepare.ts";
@@ -174,7 +175,8 @@ export async function createSessionHost(options: SessionHostOptions) {
       endTrace = p.resources.trace((tracing) =>
         tracing.start({ logicalTurn: { ...logicalTurn }, fence: { ...fence } }, p.receipt.provider, p.content.model),
       );
-      const first = await execute(host, p, request, text, signal, usage, observe, () => {
+      const live = liveOutput(p);
+      const first = await execute(host, p, request, text, signal, usage, observe, live, () => {
         unsent = true;
       });
       // A call can outlive the program that made it, and what its output shows decides about the turn.
@@ -186,7 +188,7 @@ export async function createSessionHost(options: SessionHostOptions) {
         const objective = `${text.objective}\n\n${note}`;
         try {
           const input = { ...request, possiblySeen: true };
-          return await execute(host, p, input, { ...text, objective }, extra, usage, observe, () => {});
+          return await execute(host, p, input, { ...text, objective }, extra, usage, observe, live, () => {});
         } catch (error) {
           // The work is finished without it. Only what forbids any result still ends the turn.
           if (!(error instanceof RuntimeLoss) && !extra.aborted) throw error;

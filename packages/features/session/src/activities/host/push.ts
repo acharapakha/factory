@@ -226,7 +226,7 @@ function resolveCommitLinks(
   return { symlinks, targets, unsafeLink };
 }
 
-async function collect(input: PushInput, add: (bytes: Buffer) => void) {
+async function collect(input: PushInput, joined: boolean, add: (bytes: Buffer) => void) {
   const { baseRevision, headRevision } = input;
   const git = mirror(input.mirrorPath, headRevision.length);
   const commits = await git.fetch(input.runPath, baseRevision, headRevision);
@@ -249,7 +249,8 @@ async function collect(input: PushInput, add: (bytes: Buffer) => void) {
   }
   add(combined.patch);
   for (const { id, parent } of commits) {
-    const change = await changes(parent, id);
+    // A join can have the pushed change as first parent. Its diff against that parent belongs to main.
+    const change = joined && id === headRevision ? combined : await changes(parent, id);
     pushChanges.add(change);
     patches.push(change.patch);
     if (change !== combined) add(change.patch);
@@ -333,6 +334,7 @@ type Collected = Awaited<ReturnType<typeof collect>>;
 
 /** What a check does with the content, whoever made it. */
 interface Inspector extends Pick<PushHost, "scanner" | "stage"> {
+  readonly joined?: boolean;
   /** Compares the content with the values in use, such as the agent's login. */
   exact(bytes: Buffer): Promise<PushReason | undefined>;
   refuse(bytes: Buffer, reason: PushReason): Promise<Result<never, PushError>>;
@@ -438,7 +440,7 @@ async function inspect(host: Inspector, input: PushInput): Promise<Result<Checke
   let size = 0;
   let collected: Collected | undefined;
   try {
-    collected = await collect(input, (part) => {
+    collected = await collect(input, host.joined === true, (part) => {
       if (!part.length) return;
       size += part.length + 1;
       if (size > EXACT_LIMITS.maxInputBytes) throw new ScanOverflow(part);
@@ -540,6 +542,7 @@ export const checkJoin = (host: Pick<PushHost, "scanner" | "stage">, request: Pu
     {
       scanner: host.scanner,
       stage: (summary, bytes) => host.stage(summary, bytes),
+      joined: true,
       exact: async () => undefined,
       refuse: async (_, kind) => err({ kind }),
     },

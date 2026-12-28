@@ -1,5 +1,11 @@
 import { randomUUID } from "node:crypto";
-import type { ProbeFailure, ProbeResult, StepProbeRequest, StepReconciliation } from "@acharapakha/factory-contracts";
+import type {
+  BaseJoinRequest,
+  ProbeFailure,
+  ProbeResult,
+  StepProbeRequest,
+  StepReconciliation,
+} from "@acharapakha/factory-contracts";
 import {
   absenceSettlesAt,
   classifyProbe,
@@ -10,13 +16,14 @@ import {
 } from "@acharapakha/factory-domain/effects";
 import type { ProjectContext } from "@acharapakha/factory-platform-db";
 import {
+  BASE_MOVED,
   type CodeHostProbeObservation,
   type CodeHostProbeOutcome,
   unreadForNow,
 } from "@acharapakha/factory-ports/code-host";
 import { ApplicationFailure } from "@temporalio/activity";
-import { pushStands, settleInvocation } from "./authority.ts";
-import { listed } from "./facts.ts";
+import { invalidate, pushStands, settleInvocation } from "./authority.ts";
+import { fingerprint, listed } from "./facts.ts";
 import { answered, disposition, move, operation, Refusal, receipt, required, step } from "./records.ts";
 import { recoveryStore } from "./store.ts";
 import type {
@@ -317,15 +324,41 @@ export function reconcile(deps: BrokerDependencies, input: StepReconciliation) {
   });
 }
 
+/** After a verified push, the pull request whose update never left, so it still has the text from before the push. */
+function untouchedPr({ steps: [push, pull], source, plan, attempts, observations }: BrokerOperation) {
+  const receiptOf = (of: typeof push) => plan.steps.find((s) => s.stepKey === of?.facts.stepId)?.receipt;
+  const state = receiptOf(pull);
+  if (
+    receiptOf(push)?.tag !== "verified" ||
+    pull?.action !== "update_pr" ||
+    (state?.tag !== "proposed" && state?.tag !== "denied") ||
+    state.applied !== "not_applied" ||
+    state.attempts !== 0 ||
+    attempts.some(
+      (a) =>
+        a.request.stepId === pull.facts.stepId &&
+        (a.receipt || (a.answer?.receiptState !== "denied" && a.answer?.receiptState !== "proposed")),
+    ) ||
+    observations.some((o) => o.stepId === pull.facts.stepId)
+  )
+    return undefined;
+  const { openPr, expectedPreviousRepresentationDigest: digest } = source;
+  return openPr && digest ? { prNumber: openPr, digest } : undefined;
+}
+
 /** A released use alone cannot distinguish a refusal from a call that was judged absent. */
 async function checkDelivery(
   deps: Probes,
   tx: BrokerTransaction,
   op: BrokerOperation,
   decisionRef: string,
+  joining = false,
 ): Promise<FactoryResolution | "pending" | "needs_owner"> {
   const [push, pull, merge] = op.steps;
-  const { verifiedPrNumber: prNumber, approvalId } = op;
+  const { approvalId } = op;
+  const untouched = joining ? undefined : untouchedPr(op);
+  const prNumber = op.verifiedPrNumber ?? untouched?.prNumber;
+  const text = untouched?.digest ?? pull?.rendered?.digest;
   if (
     op.resolution ||
     op.pushAnswer ||
@@ -335,9 +368,9 @@ async function checkDelivery(
     push?.action !== "git_push" ||
     (pull?.action !== "open_pr" && pull?.action !== "update_pr") ||
     merge?.action !== "merge" ||
-    !pull.rendered?.digest ||
+    !text ||
     receipt(op, push.facts.stepId).tag !== "verified" ||
-    receipt(op, pull.facts.stepId).tag !== "verified" ||
+    (!untouched && receipt(op, pull.facts.stepId).tag !== "verified") ||
     !listed(deps, op.source) ||
     op.steps.some((s) => s.destination.connectorInstanceId !== deps.connectorInstanceId)
   )
@@ -385,11 +418,12 @@ async function checkDelivery(
     pr &&
     (pr.prNumber !== prNumber ||
       pr.merged !== false ||
+      (joining && (pr.state !== "open" || pr.draft !== false)) ||
       (pr.state !== "open" && pr.state !== "closed") ||
       pr.headRef !== branch ||
       pr.headSha !== headRevision ||
       pr.baseRef !== baseBranch ||
-      pr.representationDigest !== pull.rendered.digest)
+      pr.representationDigest !== text)
   )
     return "needs_owner";
   if (ref.status === "unknown" && !unreadForNow(read, ["ref_state"])) return "needs_owner";
@@ -402,6 +436,7 @@ async function checkDelivery(
   const use = grant.rows.find((row) => row.stepScopeDigest === entry.stepScopeDigest);
   if (claims.length ? use?.state !== "released" : use !== undefined) return "needs_owner";
 
+  if (joining) invalidate(grant, "target_changed");
   const { state: status, merged, headRef, headSha, baseRef, representationDigest } = pr;
   return {
     factory: true,
@@ -409,6 +444,7 @@ async function checkDelivery(
     evidence: {
       checkedAtMs,
       branchSha: ref.sha,
+      ...(joining && { baseSha: pr.baseSha }),
       prNumber,
       state: status,
       merged,
@@ -418,6 +454,69 @@ async function checkDelivery(
       representationDigest,
     },
   };
+}
+
+/** Close only the delivery whose merge was denied for a moved base. A retry uses the same proof. */
+export async function closeForJoin(deps: Probes & Pick<BrokerDependencies, "store">, input: BaseJoinRequest) {
+  const { pushed, projectId, itemId, traversalId } = input;
+  if (!pushed) return null;
+  const { operationId, approvalId } = pushed;
+  const decisionRef = fingerprint(input);
+  return deps.store.transaction(operationId, async (tx) => {
+    const op = tx.operation;
+    if (
+      !op ||
+      op.operationId !== operationId ||
+      op.approvalId !== approvalId ||
+      fingerprint(op.proposal.scope) !== fingerprint({ projectId, itemId, traversalId })
+    )
+      return null;
+    const merge = op.steps[2];
+    const last = op.attempts.findLast((a) => a.request.stepId === merge?.facts.stepId);
+    if (!op.resolution) {
+      if (
+        (op.plan.tag !== "in_progress" && op.plan.tag !== "needs_owner") ||
+        last?.answer?.receiptState !== "denied" ||
+        last.answer.recoveryRef !== BASE_MOVED ||
+        last.request.approval?.approvalId !== approvalId
+      )
+        return null;
+      const checked = await checkDelivery(deps, tx, op, decisionRef, true);
+      if (checked === "pending") throw new Error("Cannot verify the pushed change");
+      if (checked === "needs_owner") return null;
+      abandonDelivery(op, checked);
+    }
+    const proof = op.resolution;
+    if (!proof || !("factory" in proof) || proof.decisionRef !== decisionRef || op.plan.tag !== "abandoned")
+      return null;
+    const { headSha, baseSha, prNumber, representationDigest } = proof.evidence;
+    return baseSha ? { headRevision: headSha, baseSha, prNumber, representationDigest } : null;
+  });
+}
+
+function abandonDelivery(op: BrokerOperation, resolution: FactoryResolution) {
+  const { decisionRef } = resolution;
+  for (const { stepKey, receipt } of op.plan.steps) {
+    if (receipt.tag === "needs_owner") move(op, stepKey, { type: "owner_abandon", decisionRef });
+  }
+  op.resolution = resolution;
+  stopPartial(op);
+  if (op.plan.tag === "needs_owner") abandon(op, decisionRef);
+  if (op.plan.tag !== "abandoned") throw new Refusal("invalid_transition");
+}
+
+function stopPartial(op: BrokerOperation) {
+  if (op.plan.tag === "in_progress") {
+    const stopped = operationTransition(op.plan, { type: "item_cancelled" });
+    if (!stopped.ok) throw new Refusal("invalid_transition");
+    op.plan = stopped.value.state;
+  }
+}
+
+function abandon(op: BrokerOperation, decisionRef: string) {
+  const end = operationTransition(op.plan, { type: "owner_resolved", decision: "abandon", decisionRef });
+  if (!end.ok) throw new Refusal("invalid_transition");
+  op.plan = end.value.state;
 }
 
 /**
@@ -506,20 +605,16 @@ export async function recover(deps: Probes, tx: BrokerTransaction): Promise<"pen
     op.resolution = { owner, decisionRef, evidenceRef: observation.ref };
   }
   const { unresolved } = partialState(op.plan.steps);
-  let automatic: FactoryResolution | undefined;
   if (
     !owner &&
-    op.verifiedPrNumber &&
+    (op.verifiedPrNumber || untouchedPr(op)) &&
     !unresolved.length &&
     (op.plan.tag === "in_progress" || op.plan.tag === "needs_owner")
   ) {
     const checked = await checkDelivery(deps, tx, op, decisionRef);
     if (typeof checked === "string") return checked;
-    automatic = checked;
-    for (const { stepKey, receipt } of op.plan.steps) {
-      if (receipt.tag === "needs_owner") move(op, stepKey, { type: "owner_abandon", decisionRef });
-    }
-    op.resolution = automatic;
+    abandonDelivery(op, checked);
+    return "settled";
   }
   if (op.plan.steps.some(({ receipt }) => receipt.tag === "needs_owner")) return "needs_owner";
   // What the owner dealt with by hand stays unknown, and nobody waits for it.
@@ -528,18 +623,12 @@ export async function recover(deps: Probes, tx: BrokerTransaction): Promise<"pen
   );
   if (unresolved.some((stepKey) => !handled.has(stepKey))) return "pending";
   // A verified push can leave a partial operation when the item ends before the merge.
-  if (op.plan.tag === "in_progress") {
-    const stopped = operationTransition(op.plan, { type: "item_cancelled" });
-    if (!stopped.ok) throw new Refusal("invalid_transition");
-    op.plan = stopped.value.state;
-  }
+  stopPartial(op);
   if (op.plan.tag === "needs_owner") {
-    if (!owner && !automatic) return "needs_owner";
-    const end = operationTransition(op.plan, { type: "owner_resolved", decision: "abandon", decisionRef });
-    if (!end.ok) throw new Refusal("invalid_transition");
-    op.plan = end.value.state;
+    if (!owner) return "needs_owner";
+    abandon(op, decisionRef);
     const proof = probes.at(-1)?.observation ?? op.observations.at(-1);
-    if (owner) op.resolution = { owner, decisionRef, ...(proof && { evidenceRef: proof.ref }) };
+    op.resolution = { owner, decisionRef, ...(proof && { evidenceRef: proof.ref }) };
   }
   return "settled";
 }

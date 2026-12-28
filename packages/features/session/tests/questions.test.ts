@@ -8,8 +8,9 @@ import { validateLogicalTurn, validateProjectId } from "@acharapakha/factory-con
 import { StorageRefusal } from "@acharapakha/factory-platform-db";
 import { aFence } from "@acharapakha/factory-testkit";
 import { liveAnswers, Refusal } from "../src/activities/host/index.ts";
-import { type HostQuestions, serveHostQuestions } from "../src/api/index.ts";
-import { execution, fixtureHost, hash, scope } from "./host-fixture.ts";
+import { type HostQuestions, outputBuffer, serveHostQuestions } from "../src/api/index.ts";
+import { email, execution, fixtureHost, hash, scope } from "./host-fixture.ts";
+import { streamText } from "./live-output.ts";
 
 const { fence } = execution;
 const key = randomBytes(32).toString("base64url");
@@ -483,16 +484,19 @@ test("only closed activity and timing samples reach the selected project's store
     calls.push(sample);
     return true as const;
   };
-  const host = { ...stubHost().host, activity: accept, timing: accept };
+  const host = { ...stubHost().host, activity: accept, output: accept, timing: accept };
   const server = await serveHostQuestions(new Map([[scope.projectId, host]]), key);
   t.after(() => server.close());
   const path = `${server.url}/host/v1/projects/${scope.projectId}/`;
   const target = { logicalTurn: execution.logicalTurn, fence };
   const row = { sequence: 1, elapsedMs: 1, phase: "tool", tool: "run", call: 1, callCount: 1, status: "working" };
   const batch = { ...target, startedAtMs: 10, batch: 1, role: "writer", rows: [row] };
+  const message = { sequence: 1, at: new Date().toISOString(), text: "hello", cut: false };
+  const output = { ...target, state: "text", message };
   const timing = { ...target, startMs: 11, endMs: 12, toolMs: 1, callCount: 1, incomplete: false };
   for (const [name, sample] of [
     ["activity", batch],
+    ["output", output],
     ["timing", timing],
   ] as const) {
     for (const extra of [
@@ -515,7 +519,10 @@ test("only closed activity and timing samples reach the selected project's store
   ])
     assert.equal((await post(`${path}activity`, { ...batch, ...extra })).status, 400);
   assert.equal((await post(`${path}timing`, { ...timing, toolMs: "private" })).status, 400);
-  assert.deepEqual(calls, [batch, timing]);
+  for (const extra of [{ tool: "run" }, { cut: 0 }, { sequence: 0 }, { text: "🌍".repeat(4097) }, { text: "\ud800" }])
+    assert.equal((await post(`${path}output`, { ...output, message: { ...message, ...extra } })).status, 400);
+  assert.equal((await post(`${path}output`, { ...output, state: "withheld" })).status, 400);
+  assert.deepEqual(calls, [batch, output, timing]);
 });
 
 // Usage names no project. The short address can close while the runner is still sending the report.
@@ -573,4 +580,140 @@ test("runner routes follow the current projects without redirecting an outstandi
   finish.resolve(true);
   assert.deepEqual(await (await pending).json(), { answer: true });
   assert.deepEqual([one.asked, two.asked], [["open"], ["open", "open"]]);
+});
+
+type Output = Parameters<NonNullable<HostQuestions["output"]>>[0];
+
+async function observeText(t: TestContext, messages: string[][], waitFor: number) {
+  const questions: Output[] = [];
+  const buffer = outputBuffer();
+  const ready = Promise.withResolvers<void>();
+  const f = await streamText(
+    t,
+    {
+      ...stubHost().host,
+      async output(update) {
+        questions.push(update);
+        buffer.publish(update);
+        if (questions.length === waitFor) ready.resolve();
+        return true;
+      },
+    },
+    messages,
+  );
+  const snapshot = () => buffer.read(scope.projectId, fence.runId, execution);
+  return { ...f, snapshot, questions, ready: ready.promise };
+}
+
+const timeout = 15_000;
+test("only complete scanned messages reach the live window, clipped at a UTF-8 boundary", { timeout }, async (t) => {
+  const prefix = "x".repeat(16_383);
+  const full = `${prefix}🌍more`;
+  const f = await observeText(t, [["I will ", "look."], [full]], 2);
+  const scans: string[] = [];
+  const sink = f.options.output(f.receipt);
+  f.options.output = () => ({
+    ...sink,
+    scanner: {
+      async scan(bytes) {
+        scans.push(Buffer.from(bytes).toString());
+        return { ok: true, value: [] };
+      },
+    },
+  });
+  const running = f.run();
+  await f.ready;
+  const snapshot = f.snapshot();
+  assert.equal(snapshot.state, "text");
+  assert.deepEqual(
+    snapshot.messages.map(({ sequence, text, cut }) => [sequence, text, cut]),
+    [
+      [1, "I will look.", false],
+      [2, prefix, true],
+    ],
+  );
+  // A pattern can start at the beginning of a piece, so each text is also scanned with line breaks.
+  assert.deepEqual(scans, ["I will look.", "I will \nlook.", `I will look.${full}`, `I will \nlook.\n${full}`]);
+  assert.doesNotMatch(JSON.stringify(f.updates), /private-call|more/);
+  f.finish();
+  assert.equal((await running).variant, "completed");
+  assert.deepEqual([...f.errors, ...f.progress], []);
+});
+
+for (const split of [false, true])
+  test(`an account address in ${split ? "two messages" : "one message"} stops release before the observer`, {
+    timeout,
+  }, async (t) => {
+    const parts = split ? [[email.slice(0, 7)], [email.slice(7)]] : [[email]];
+    const f = await observeText(t, [...parts, ["later"]], parts.length);
+    const running = f.run();
+    await f.ready;
+    assert.deepEqual(
+      f.questions.map((q) => q.state),
+      split ? ["text", "withheld"] : ["withheld"],
+    );
+    assert.equal(f.snapshot().state, "withheld");
+    f.finish();
+    // Only the independent final transcript check fails the turn.
+    await assert.rejects(running, { type: "turn_lost" });
+    assert.doesNotMatch(JSON.stringify([f.updates, f.questions, f.errors, f.progress, f.advice]), /@example|later/);
+    assert.ok(f.errors.includes("protected_value_shown"));
+  });
+
+for (const fault of ["finding", "missing", "throw", "late", "hung"])
+  test(`the pattern scanner cannot expose text or block the turn (${fault})`, { timeout }, async (t) => {
+    const split = fault === "finding";
+    const pieces = split ? [["first"], ["private line"]] : [["private line"]];
+    const f = await observeText(t, [...pieces, ["later"]], pieces.length);
+    const sink = f.options.output(f.receipt);
+    const started = Promise.withResolvers<AbortSignal | undefined>();
+    const slow = Promise.withResolvers<{ ok: true; value: [] }>();
+    f.options.output = () => ({
+      ...sink,
+      scanner: {
+        async scan(bytes, signal) {
+          if (split && Buffer.from(bytes).toString() !== "first\nprivate line") return { ok: true, value: [] };
+          started.resolve(signal);
+          if (fault === "throw") throw new Error("private line");
+          if (fault === "hung" || fault === "late") return slow.promise;
+          return {
+            ok: true,
+            value: [{ kind: "rule", rule: "example", startLine: 1, startColumn: 1, endLine: 2, endColumn: 2 }],
+          };
+        },
+      },
+    });
+    if (fault === "missing") {
+      Reflect.deleteProperty(sink, "scanner");
+      f.options.output = () => sink;
+    }
+    const running = f.run();
+    const signal = await (fault === "hung" ? started.promise : f.ready);
+    if (fault === "late") slow.resolve({ ok: true, value: [] });
+    const before = f.snapshot();
+    f.finish();
+    assert.equal((await running).variant, "completed");
+    if (fault === "hung") assert.ok(signal?.aborted);
+    assert.equal(before.state, split ? "withheld" : fault === "hung" ? "none" : "unavailable");
+    assert.deepEqual(before.messages, []);
+    assert.doesNotMatch(JSON.stringify([f.updates, f.questions, f.errors, f.progress]), /private line|later/);
+    assert.deepEqual(f.errors, []);
+  });
+
+test("a burst drops the newest messages and marks the gap without waiting", { timeout }, async (t) => {
+  const f = await observeText(
+    t,
+    Array.from({ length: 12 }, (_, i) => [String(i)]),
+    9,
+  );
+  const running = f.run();
+  await f.ready;
+  f.finish();
+  assert.equal((await running).variant, "completed");
+  const { omitted, messages } = f.snapshot();
+  assert.ok(omitted);
+  assert.deepEqual(
+    messages.map((m) => m.text),
+    ["0", "1", "2", "3", "4", "5", "6", "7"],
+  );
 });

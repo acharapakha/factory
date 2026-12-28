@@ -15,6 +15,8 @@ export interface JoinRequest {
   readonly change: { readonly path: string; readonly baseRevision: string; readonly headRevision: string };
   /** The target branch now, in the factory's own bare copy. */
   readonly main: { readonly path: string; readonly revision: string };
+  /** A verified push must stay the first parent so the next push is a fast-forward. */
+  readonly pushed?: boolean;
   readonly labels: Labels;
   readonly protectedPaths: readonly string[];
   /** How large the objects of both sides together may be. A join copies them up to three times. */
@@ -36,7 +38,7 @@ export type Join =
  * Joins a finished change with a target branch that has moved, as one commit on top of the branch. Both sides are data:
  * Git runs in an empty repository of its own, without a work tree, a network or anybody's settings.
  *
- * The change's own commits stay behind. They would be published with a merge commit, and could hold what a later one
+ * Before a push the change's own commits stay behind. They would be published with a merge commit, and could hold what a later one
  * took out again, which no diff of the joined commit shows. Their messages go on, as one.
  */
 export async function joinBase(host: Pick<PushHost, "scanner" | "stage">, request: JoinRequest): Promise<Join> {
@@ -64,8 +66,15 @@ export async function joinBase(host: Pick<PushHost, "scanner" | "stage">, reques
     const merged = await git.merge(main.revision, headRevision);
     if ("clashes" in merged) return { variant: "clash", files: merged.clashes };
     if (merged.tree === (await git.treeOf(main.revision))) return { variant: "contained" };
-    const message = (await git.messages(baseRevision, headRevision)).join("\n\n");
-    const joined = await git.commitOn(main.revision, merged.tree, `${message}\n`);
+    const message = request.pushed
+      ? "Join the updated target branch"
+      : (await git.messages(baseRevision, headRevision)).join("\n\n");
+    const joined = await git.commitOn(
+      main.revision,
+      merged.tree,
+      `${message}\n`,
+      request.pushed ? headRevision : undefined,
+    );
     let summary: ChangeSummary | undefined;
     const checked = await checkJoin(
       {

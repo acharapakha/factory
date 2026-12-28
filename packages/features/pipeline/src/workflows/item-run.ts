@@ -101,6 +101,8 @@ export class ItemRun {
   readonly #inbox: { readonly rank: Rank; readonly job: () => Promise<void> }[] = [];
   /** A revocation took the stage back to selecting its runtime, and the traversal has not yet noticed. */
   #revoked: ResolutionScope["trigger"] | null = null;
+  /** A revocation that came while an effect was under way. */
+  #deferred: ReleaseRevoked | null = null;
   /** Settles when the child of each run started here has closed. */
   readonly #closed: Promise<unknown>[] = [];
   /** Why the open stage is given up: its runs are ended, its steps withdrawn, and the stage that follows a failure begins. */
@@ -426,10 +428,14 @@ export class ItemRun {
    * tasks, so no result of theirs counts. Between stages, and once a ship step may have been sent, it changes
    * nothing: the next selection sees it, and an effect that has begun must be brought to its end.
    */
-  async revoke({ revocationId, componentDigest, affectedManifestRefs }: ReleaseRevoked): Promise<void> {
+  async revoke(release: ReleaseRevoked): Promise<void> {
+    const { revocationId, componentDigest, affectedManifestRefs } = release;
     const { stage, operation } = this.state;
     if (stage === null || stage.tag === "pending" || stage.tag === "exited" || isOver(this.state.item)) return;
-    if (operation !== null && operation.tag !== "planned") return;
+    if (operation !== null && operation.tag !== "planned") {
+      this.#deferred = release;
+      return;
+    }
     if (stage.tag !== "blocked_runtime") {
       const { tag } = await this.stage({ type: "runtime_revoked", digests: affectedManifestRefs });
       if (tag !== "resolving_runtime") return;
@@ -443,6 +449,14 @@ export class ItemRun {
         this.state.revokedRuns = { ...this.state.revokedRuns, [task.assignmentId]: task.runId };
     }
     await this.cancelTasks(revocationId);
+  }
+
+  /** The effect was closed and the stage begins another, which must not run under a runtime revoked meanwhile. */
+  async operationClosed(): Promise<void> {
+    this.state.operation = null;
+    const deferred = this.#deferred;
+    this.#deferred = null;
+    if (deferred) await this.revoke(deferred);
   }
 
   taskStates(): TaskState[] {
