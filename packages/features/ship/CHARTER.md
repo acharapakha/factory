@@ -70,7 +70,8 @@ a given item and traversal. It answers false on a miss and throws when storage f
   is `changed_after_red_check` even if the trees match. A changed file that the rules did not see leaves
   the inputs unresolved. `contentMatters` tells the app which files need their texts, and `matchProtected` which of them the project's own paths name.
   The record also says whether the work type can take the change back (`mayReturn`, from the
-  app). The desk offers that way only then.
+  app). The desk offers that way only then. A `review_return` records a finding before approval
+  and counts toward the return limit. It proves neither an owner decision nor a push.
 - `gate.recordAccepted.v1` binds a verified merge to its decision and carries forward
   labels from the approved change and accepted first parent. An approval that a cancel
   voided still counts for the complete operation it was used for: the merge was sent before

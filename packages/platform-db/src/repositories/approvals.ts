@@ -8,7 +8,7 @@ import * as sql from "../statements/approvals.ts";
 import * as effects from "../statements/effects.ts";
 import { releaseFinished } from "../statements/items.ts";
 import { projectActive } from "../statements/project-active.ts";
-import { type AutomaticReturnRecord, type SentBack, save } from "../statements/ship.ts";
+import { type FindingReturnRecord, type SentBack, save } from "../statements/ship.ts";
 import { clock } from "../statements/step-up.ts";
 import { principalKey, type Tx } from "../transaction.ts";
 import { priorAnswer, recordActivityWith, rejectNul, repository } from "./activity.ts";
@@ -312,6 +312,71 @@ function bind(ctx: ProjectContext, policy: Policy, client?: C.ClientPrincipal) {
           refuse("approval_conflict", "already sent back");
         await saveApproval(tx, project, result.value.state, repo.actor, response, true);
       },
+      /** The review precedes the approval. Serialize with approval opening and every other return on the item. */
+      async reviewReturn(
+        request: C.StageRequest & { approvalId: string; headRevision: string; diffDigest: C.Digest },
+        recordId: string,
+        limit: number,
+        finding: { assignmentId: C.AssignmentId; digest: C.Digest; size: number; provenance: C.Provenance },
+      ) {
+        const { projectId, itemId, stageId, traversalId, approvalId, headRevision, diffDigest } = request;
+        const read = reads(tx, project);
+        const { cursor, ended } = await lockItem(itemId);
+        const item = await read.item(itemId);
+        const current = item?.route.at(-1);
+        if (
+          ended !== false ||
+          item?.status !== "running" ||
+          current?.stageId !== stageId ||
+          current.traversalId !== traversalId
+        )
+          return { result: "stale_revision" };
+        const records = await read.shipRecords("assessment", approvalId);
+        const [record] = records;
+        if (
+          records.length !== 1 ||
+          !record ||
+          typeof record !== "object" ||
+          !("mayReturn" in record) ||
+          record.mayReturn !== true ||
+          !("assessment" in record) ||
+          !C.validateGateAssessment(record.assessment) ||
+          record.assessment.gateKind !== "ship" ||
+          record.assessment.approvalId !== approvalId ||
+          projectId !== project ||
+          !isDeepStrictEqual(record.assessment.scope, { projectId, itemId, traversalId }) ||
+          record.assessment.headRevision !== headRevision ||
+          !("bundle" in record) ||
+          !C.validateApprovalEvidenceBundle(record.bundle) ||
+          !record.bundle.items.some(
+            (entry) => entry.variant === "diff" && entry.ref.projectId === project && entry.digest === diffDigest,
+          )
+        )
+          return { result: "invalid_request" };
+        if ((await read.approval(approvalId)) || (await tx.query(sql.gateWaits, itemId))[0])
+          return { result: "approval_conflict" };
+        const number = (await read.returns(itemId)).length + 1;
+        if (number > limit) return { result: "exhausted" };
+        rejectNul(finding);
+        const { assignmentId, provenance, digest, size } = finding;
+        const { labels, provenanceId } = provenance;
+        if (
+          provenance.sourceObjectId !== assignmentId ||
+          !labels.uSources.includes(provenanceId) ||
+          (labels.sensitive && !labels.sSources.includes(provenanceId))
+        )
+          refuse("invalid_request", "review finding");
+        const artifact = await itemText(
+          tx,
+          { itemId, kind: "stage_finding", artifactId: recordId, provenance, digest, size },
+          cursor,
+        );
+        const body = { ...request, number, artifactId: recordId, digest, assignmentId } satisfies FindingReturnRecord;
+        if (!(await tx.query(save, project, "review_return", recordId, itemId, JSON.stringify(body)))[0])
+          refuse("IDEMPOTENCY_CONFLICT");
+        await appendEntries(tx, project, repo.actor, [], [artifact]);
+        return { result: number };
+      },
       /** The broker serializes on the operation before locking its approval. Keep the same order here. */
       async automaticReturn(
         request: C.StageRequest & { approvalId: string; operationId: string; dispatchAttemptId: string },
@@ -379,7 +444,7 @@ function bind(ctx: ProjectContext, policy: Policy, client?: C.ClientPrincipal) {
           artifactId: recordId,
           digest: artifact.digest,
           assignmentId,
-        } satisfies AutomaticReturnRecord;
+        } satisfies FindingReturnRecord;
         if (!(await tx.query(save, project, "automatic_return", recordId, itemId, JSON.stringify(record)))[0])
           refuse("IDEMPOTENCY_CONFLICT");
         await saveApproval(tx, project, closed.value.state);

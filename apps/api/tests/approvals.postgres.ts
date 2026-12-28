@@ -21,6 +21,7 @@ import {
   type ProjectId,
   type StepScopeFacts,
   type TransitionRecordRequest,
+  validateAssignmentId,
   validateCommandId,
   validateEffectProposal,
   validateGateAssessment,
@@ -34,6 +35,8 @@ import { ApiError, createClient } from "@acharapakha/factory-contracts/sdk";
 import {
   approvalActivities,
   closeItemApprovals,
+  readReviewReturn,
+  recordReviewReturn,
   voidApproval,
 } from "@acharapakha/factory-features/human-desk/activities";
 import { pipelineActivities } from "@acharapakha/factory-features/pipeline/activities";
@@ -538,6 +541,8 @@ async function open(
     const approvalScope = { ...approval, scopeDigest: approvalScopeDigest(approval) };
     const assessment: unknown = {
       assessmentId,
+      approvalId,
+      scopeDigest: approvalScope.scopeDigest,
       gateKind: "ship",
       scope,
       operationKey,
@@ -1438,6 +1443,12 @@ test("a program's approval and send-back are judged again under the lock", async
        '{"approvalId":"earlier","number":1}' from public.approvals where approval_id=$1`,
       "access_denied",
     ],
+    [
+      "review",
+      `insert into public.ship_records select project_id,'review_return',item_id,item_id,
+       '{"approvalId":"earlier","number":1}' from public.approvals where approval_id=$1`,
+      "access_denied",
+    ],
   ] as const) {
     const asked = await ask(`late-${name}`, false, ["test"], undefined, harmless, undefined, { mayReturn: true });
     await admin.query("begin");
@@ -2158,6 +2169,98 @@ test("the owner sends a change back with their words, twice a ticket and never t
   ]);
   await assert.rejects(sendBack(ending), refused("stale_revision"));
   assert.equal(await state(ending), "pending");
+});
+
+test("a review before approval spends the last return after a failed check and replays once", async (t) => {
+  const { admin, ask, challenge, ctx, decide, files } = await open(t, { approvalCode: false });
+  const item = "review-return";
+  const first = await ask(item, false, undefined, undefined, undefined, undefined, { mayReturn: true });
+  const { itemId } = first;
+  await decide(first, { stepUp: { challengeId: await challenge(first), proof: "yes" } });
+  await voidApproval(ctx, first.approvalId, "digest_changed");
+  await keepShipRecord(ctx, "automatic_return", first.id, async () => ({
+    subjectId: itemId,
+    body: {
+      approvalId: first.approvalId,
+      itemId,
+      number: 1,
+      assignmentId: "implement",
+      artifactId: "check",
+      digest: digest("check"),
+    },
+  }));
+  async function prepare(name: string, headRevision: string) {
+    const next = await ask(name, true, undefined, undefined, undefined, undefined, {
+      item,
+      mayReturn: true,
+      head: headRevision,
+    });
+    const stage = { stageId: "ship", traversalId: next.input.scope.traversalId };
+    await admin.query("update public.items_projection set route=$3 where project_id=$1 and item_id=$2", [
+      p1,
+      itemId,
+      JSON.stringify([stage]),
+    ]);
+    return {
+      projectId: p1,
+      itemId,
+      ...stage,
+      requestId: next.id,
+      approvalId: next.approvalId,
+      headRevision,
+      diffDigest: next.diffDigest,
+    };
+  }
+  const assignmentId = "implement";
+  assert.ok(validateAssignmentId(assignmentId));
+  const bytes = Buffer.from("Check the retry limit.");
+  const hash = digestBytes(bytes);
+  assert.ok((await files.put(p1, bytes, hash)).ok);
+  const provenanceId = `review-${run}`;
+  const finding = {
+    assignmentId,
+    digest: hash,
+    size: bytes.length,
+    provenance: {
+      provenanceId,
+      sourceKind: "review",
+      sourceObjectId: assignmentId,
+      producer: gate,
+      parentRefs: [],
+      observedAt: new Date().toISOString(),
+      labels: { ...labels, uSources: [provenanceId] },
+    },
+  };
+  const request = await prepare("review-second", "3".repeat(40));
+  assert.equal(await readReviewReturn(ctx, request), null);
+  const save = () => recordReviewReturn(ctx, request, finding);
+  const [answer, retry] = await Promise.all([save(), save()]);
+  assert.ok(answer.variant === "returned");
+  assert.equal(answer.number, 2);
+  assert.deepEqual(retry, answer);
+  assert.equal(await readApproval(ctx, request.approvalId), null);
+  await assert.rejects(recordReviewReturn(ctx, { ...request, requestId: "changed" }, finding), {
+    code: "IDEMPOTENCY_CONFLICT",
+  });
+  const next = await prepare("review-third", "4".repeat(40));
+  assert.deepEqual(await recordReviewReturn(ctx, next, finding), { variant: "exhausted" });
+  assert.deepEqual(await readReviewReturn(ctx, next), { variant: "exhausted" });
+  assert.deepEqual(await readReviewReturn(ctx, request), answer);
+  assert.deepEqual(await save(), answer);
+  const history = await readTogether(ctx, (read) => read.returns(itemId));
+  assert.deepEqual(
+    history.map(({ kind, number }) => [kind, number]),
+    [
+      ["automatic_return", 1],
+      ["review_return", 2],
+    ],
+  );
+  const artifacts = await admin.query(
+    `select a.id,a.media_kind from public.artifacts a join public.content_nodes n using (project_id,id,kind)
+     where n.project_id=$1 and n.aggregate_id=$2 and a.media_kind='stage_finding'`,
+    [p1, itemId],
+  );
+  assert.deepEqual(artifacts.rows, [{ id: answer.ref, media_kind: "stage_finding" }]);
 });
 
 test("an automatic return and an owner return use the same allowance and only the owner has a citation", async (t) => {
