@@ -27,6 +27,13 @@ if (args[0] === "--version") {
   process.exit(leaks("versionFailed") ? 1 : 0);
 }
 
+// The one short question of the host, which only this switch marks. A session gets its rules in a file.
+if (args.includes("--system-prompt")) {
+  for await (const _ of process.stdin);
+  process.stdout.write('{"extra":false}');
+  process.exit(0);
+}
+
 const option = (name: string): string | undefined => {
   const at = args.indexOf(name);
   return at < 0 ? undefined : args[at + 1];
