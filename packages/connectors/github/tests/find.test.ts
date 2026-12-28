@@ -4,7 +4,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { findGitHubRepository, type GhExec } from "../src/index.ts";
+import { findGitHubRepositories, findGitHubRepository, type GhExec } from "../src/index.ts";
 
 const active = { host: "github.com", active: true, state: "success", login: "octo" };
 const repository = "example/docs";
@@ -208,4 +208,164 @@ esac
     );
     assert.deepEqual(await findGitHubRepository(repository), expected, output);
   }
+});
+
+const node = (nameWithOwner: string, change: object = {}) => ({
+  nameWithOwner,
+  visibility: "PRIVATE",
+  isArchived: false,
+  isDisabled: false,
+  viewerPermission: "WRITE",
+  ...change,
+});
+const choice = (name: string, visibility = "private") => ({ owner: "example", name, visibility });
+const found = (repositories: unknown[], complete = true) => ({
+  ok: true,
+  hostname: "github.com",
+  account: "octo",
+  repositories,
+  complete,
+});
+
+// Each page but the last points to the next one. `endless` also lets the last one do so.
+function listing(pages: unknown[][], { endless = false, scopes = "repo", body = facts as unknown } = {}) {
+  const base = cli({ body });
+  const calls: string[][] = [];
+  const signals = new Set<AbortSignal>();
+  let page = 0;
+  const exec: GhExec = async (command) => {
+    const { args, options } = command;
+    calls.push([...args]);
+    signals.add(options.signal);
+    if (!args.some((arg) => arg.includes("repositories("))) return base.exec(command);
+    const nodes = pages[page++];
+    const hasNextPage = endless || page < pages.length;
+    const repositories = { nodes, pageInfo: { hasNextPage, endCursor: hasNextPage ? `cursor-${page}` : null } };
+    return (
+      headers.replace("Content-Type:", `X-OAuth-Scopes: ${scopes}\r\nContent-Type:`) +
+      JSON.stringify({ data: { viewer: { login: "Octo", repositories } } })
+    );
+  };
+  return { calls, exec, signals };
+}
+
+test("all pages are listed in GitHub's order, most recently used first, under one time limit", async () => {
+  const { calls, exec, signals } = listing([
+    [node("example/new", { visibility: "PUBLIC", viewerPermission: "ADMIN" })],
+    [node("example/middle", { visibility: "INTERNAL", viewerPermission: "MAINTAIN" })],
+    [node("example/old")],
+  ]);
+  assert.deepEqual(
+    await findGitHubRepositories(undefined, exec),
+    found([choice("new", "public"), choice("middle", "internal"), choice("old")]),
+  );
+  assert.equal(signals.size, 1);
+  assert.equal(calls.length, 5);
+  const query = calls[2]?.find((arg) => arg.startsWith("query=")) ?? "";
+  assert.match(query, /affiliations: \[OWNER, COLLABORATOR, ORGANIZATION_MEMBER\]/);
+  assert.match(query, /ownerAffiliations: \[OWNER, COLLABORATOR, ORGANIZATION_MEMBER\]/);
+  assert.match(query, /orderBy: \{field: PUSHED_AT, direction: DESC\}/);
+  assert.deepEqual(
+    calls.slice(2).map((args) => args.find((arg) => arg.startsWith("after="))),
+    [undefined, "after=cursor-1", "after=cursor-2"],
+  );
+});
+
+test("a checkout's own repository is the one choice, without a listing", async () => {
+  for (const origin of [
+    "git@github.com:example/docs.git",
+    "https://github.com/example/docs",
+    "https://github.com/example/docs.git\n",
+  ]) {
+    for (const isEmpty of [false, true]) {
+      const { calls, exec, signals } = listing([], { body: { ...facts, isEmpty } });
+      assert.deepEqual(
+        await findGitHubRepositories(origin, exec),
+        found([{ owner: "Example", name: "Docs", visibility: "private" }]),
+        origin,
+      );
+      assert.equal(calls.length, 3);
+      assert.equal(signals.size, 1);
+    }
+  }
+});
+
+test("a checkout without a writable GitHub repository gets the list instead", async () => {
+  for (const body of [{ ...facts, viewerPermission: "READ" }, { ...facts, isArchived: true }, null]) {
+    const { exec, calls } = listing([[node("example/other")]], { body });
+    const result = await findGitHubRepositories("git@github.com:example/docs.git", exec);
+    // A null repository without GitHub's NOT_FOUND error is no readable answer.
+    assert.deepEqual(result, body === null ? failed : found([choice("other")]));
+    assert.equal(calls.length, body === null ? 3 : 4);
+  }
+  for (const origin of ["git@other.example:example/docs.git", "https://other.example/example/docs", "example/docs"]) {
+    const { exec, calls } = listing([[node("example/other")]]);
+    assert.deepEqual(await findGitHubRepositories(origin, exec), found([choice("other")]), origin);
+    assert.equal(calls.length, 3);
+  }
+});
+
+test("read-only, archived and disabled repositories and those beyond the token's scope are left out", async () => {
+  const nodes = [
+    node("example/read", { viewerPermission: "READ" }),
+    node("example/triage", { viewerPermission: "TRIAGE" }),
+    node("example/none", { viewerPermission: null }),
+    node("example/archived", { isArchived: true }),
+    node("example/disabled", { isDisabled: true }),
+    node("example/private"),
+    node("example/public", { visibility: "PUBLIC" }),
+  ];
+  assert.deepEqual(
+    await findGitHubRepositories(undefined, listing([nodes]).exec),
+    found([choice("private"), choice("public", "public")]),
+  );
+  assert.deepEqual(
+    await findGitHubRepositories(undefined, listing([nodes], { scopes: "public_repo" }).exec),
+    found([choice("public", "public")]),
+  );
+});
+
+test("the list is incomplete after five pages, or when it moved between two pages", async () => {
+  const pages = [1, 2, 3, 4, 5, 6].map((number) => [node(`example/${number}`)]);
+  const long = listing(pages, { endless: true });
+  assert.deepEqual(
+    await findGitHubRepositories(undefined, long.exec),
+    found(
+      ["1", "2", "3", "4", "5"].map((name) => choice(name)),
+      false,
+    ),
+  );
+  assert.equal(long.calls.length, 7);
+  assert.deepEqual(
+    await findGitHubRepositories(undefined, listing(pages.slice(0, 5)).exec),
+    found(["1", "2", "3", "4", "5"].map((name) => choice(name))),
+  );
+  const moved = listing([[node("example/a")], [node("example/a"), node("example/b")]]);
+  assert.deepEqual(await findGitHubRepositories(undefined, moved.exec), found([choice("a"), choice("b")], false));
+});
+
+test("a missing login or an unreadable answer gives no list", async () => {
+  for (const origin of [undefined, "git@github.com:example/docs.git"]) {
+    const { exec, calls } = cli({ accounts: [] });
+    assert.deepEqual(await findGitHubRepositories(origin, exec), failed);
+    assert.equal(calls.length, 1);
+    const none: GhExec = async () => Promise.reject({ code: "ENOENT" });
+    assert.deepEqual(await findGitHubRepositories(origin, none), failed);
+  }
+  for (const bad of [null, {}, node("bad/name/extra"), node("example/a", { visibility: "SECRET" })]) {
+    const { exec } = listing([[node("example/good")], [bad]]);
+    assert.deepEqual(await findGitHubRepositories(undefined, exec), failed, JSON.stringify(bad));
+  }
+  const reply = (body: unknown): GhExec => {
+    const { exec } = cli();
+    return async (command) => (command.args[1] === "graphql" ? headers + JSON.stringify(body) : await exec(command));
+  };
+  const repositories = { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } };
+  for (const body of [
+    { data: { viewer: { login: "other", repositories } } },
+    { data: { viewer: { login: "Octo", repositories } }, errors: [{}] },
+    { data: { viewer: { login: "Octo", repositories: { ...repositories, pageInfo: { hasNextPage: true } } } } },
+    { data: { viewer: { login: "Octo" } } },
+  ])
+    assert.deepEqual(await findGitHubRepositories(undefined, reply(body)), failed, JSON.stringify(body));
 });
