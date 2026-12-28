@@ -7,7 +7,7 @@ import { Worker } from "node:worker_threads";
 import { fsArtifactStore } from "@acharapakha/factory-connectors/artifacts-fs";
 import { dockerRuntime } from "@acharapakha/factory-connectors/container-docker";
 import { agyRuntime } from "@acharapakha/factory-connectors/runtime-agy";
-import { claudeRuntime } from "@acharapakha/factory-connectors/runtime-claude";
+import { askClaude, claudeRuntime } from "@acharapakha/factory-connectors/runtime-claude";
 import { codexRuntime } from "@acharapakha/factory-connectors/runtime-codex";
 import { workspaceClone } from "@acharapakha/factory-connectors/workspace-clone";
 import { type Digest, type ProjectId, registerActivities, toolCatalogue } from "@acharapakha/factory-contracts";
@@ -313,6 +313,7 @@ export async function openSessionHost(
       await put(diff);
     },
     keepArtifact: put,
+    ask: (question, timeoutMs, signal) => askClaude(claude.program, question, timeoutMs, signal),
     reproduction: {
       async read(digest) {
         // Retry only the read. The test itself must run at most once.

@@ -5,7 +5,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, test } from "node:test";
-import { readClaudeAccount } from "@acharapakha/factory-connectors/runtime-claude";
+import { askClaude, readClaudeAccount } from "@acharapakha/factory-connectors/runtime-claude";
 import { alive } from "./fake.ts";
 
 const ADDRESS = "someone@example.com";
@@ -88,4 +88,16 @@ test("a program that isn't there or whose interpreter is missing can't be starte
   const path = join(root, "broken");
   writeFileSync(path, `#!${root}/none\n`, { mode: 0o700 });
   assert.deepEqual(await readClaudeAccount(path), failed);
+});
+
+// Why: the text holds a stranger's ticket and code, so the model must have nothing to act with.
+test("a question goes to the program without tools or settings, and only a good end gives an answer", async () => {
+  const ask = (path: string, ms = 10_000) =>
+    askClaude(path, { rules: "Say yes or no.", text: "A question" }, ms, new AbortController().signal);
+  assert.equal(await ask(program("no")), "no");
+  const asked = readFileSync(join(root, "asked"), "utf8");
+  for (const part of ["--print", "--tools  --strict-mcp-config --setting-sources  --", "--no-session-persistence"])
+    assert.ok(asked.includes(part), part);
+  assert.equal(await ask(program("no", "exit 1")), undefined);
+  assert.equal(await ask(program("no", "sleep 30"), 500), undefined);
 });
