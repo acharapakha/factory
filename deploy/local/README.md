@@ -57,7 +57,7 @@ You can always change the lines `approvalCode`, `criticalPaths` and `passthrough
 
 ### Codex as a second writer and reviewer
 
-At each full start the factory checks whether Codex is installed and signed in with a ChatGPT plan. If you have chosen no profiles or roles of your own, the factory adds Codex to both roles in the project file. Claude writes and Codex reviews. When Claude has no quota left or is down, Codex writes and Claude reviews. A file that got only the reviewer from an earlier version gets the writer at the next full start. An open ticket keeps its settings until it ends. A resume leaves the file alone.
+At each full start the factory checks whether Codex is installed and signed in with a ChatGPT plan. If you have chosen no profiles or roles of your own, the factory adds Codex to both roles in the project file. Claude writes and Codex reviews. When Claude has no quota left or is down, Codex can write. Claude reviews that as soon as it is available again. A file that got only the reviewer from an earlier version gets the writer once, at the next full start. If you take the writer out again, it stays out. An open ticket keeps its settings until it ends. A resume leaves the file alone.
 
 The check runs a short model turn. If Codex fails the check, signs out or reaches its limit, the next full start restores the previous kind of work. The factory adds Codex again when it is available.
 
