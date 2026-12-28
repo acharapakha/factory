@@ -74,7 +74,7 @@ test("only the explicit secrets command fills a gap in a used home", (t) => {
   const { home, up, run } = machine(t);
   mkdirSync(home, { mode: 0o700 });
   for (const name of ["secrets", "logins", "runner", "projects"]) mkdirSync(join(home, name), { mode: 0o700 });
-  assert.match(up(), /there is no folder .*\/data\. Run: pnpm factory:secrets/);
+  assert.match(up(), /there is no folder .*\/data\. .*check its disk.* run: pnpm factory:secrets/);
   assert.ok(!existsSync(join(home, "data")));
   assert.equal(run(launcher, "secrets").status, 0);
   checkFolders(home);
@@ -89,7 +89,6 @@ test("up leaves wrong permissions alone", (t) => {
     chmodSync(path, 0o755);
     assert.ok(up().includes(`other users can open ${path}. Run: chmod 700`));
     assert.equal(lstatSync(path).mode & 0o7777, 0o755);
-    assert.ok(!existsSync(join(home, "data")));
   }
 });
 

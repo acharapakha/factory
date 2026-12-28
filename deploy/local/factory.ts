@@ -560,7 +560,8 @@ const forBoard = ({ home }: Places, own: ReturnType<typeof addresses>): Env => (
 /** Why this isn't a private folder of this user, or undefined. */
 export function folderProblem(path: string): string | undefined {
   const info = lstatSync(path, { throwIfNoEntry: false });
-  if (!info) return `there is no folder ${path}. Run: pnpm factory:secrets`;
+  if (!info)
+    return `there is no folder ${path}. If it was there before, check its disk. For an empty one, run: pnpm factory:secrets`;
   if (!info.isDirectory() || realpathSync(path) !== path) return `${path} must be a real folder, not a link or a file`;
   if (info.uid !== process.getuid?.()) return `${path} belongs to another user`;
   if ((info.mode & 0o7777) !== 0o700) return `other users can open ${path}. Run: chmod 700 '${path}'`;
@@ -701,26 +702,14 @@ function firstHome(at: Places) {
   );
 }
 
-/** Makes the missing folders, unless one that is there can't be used. */
 function makeFolders(at: Places): string | undefined {
-  const missing = privateFolders(at).filter((path) => !lstatSync(path, { throwIfNoEntry: false }));
-  const problem = () =>
-    privateFolders(at)
-      .filter((path) => !missing.includes(path))
-      .map(folderProblem)
-      .find(Boolean);
-  const found = problem();
-  if (!found) for (const path of missing.splice(0)) makeFolder(path);
-  return found ?? problem();
+  for (const path of privateFolders(at)) if (!lstatSync(path, { throwIfNoEntry: false })) makeFolder(path);
+  return privateFolders(at).map(folderProblem).find(Boolean);
 }
 
 export function makeSecrets(at: Places): string {
   const problem = makeHome(at.home) ?? makeFolders(at);
   if (problem) throw new Error(problem);
-  return secretsAdvice(at);
-}
-
-function secretsAdvice(at: Places): string {
   return [
     `The secrets folder is ${at.secrets}`,
     "",
