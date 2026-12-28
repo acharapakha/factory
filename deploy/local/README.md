@@ -134,7 +134,9 @@ With `approvalCode: false`, **a passed review approves the finished change witho
 
 The reviewer must use a different provider from every writer, including helpers and earlier passes. Its approval covers the exact commit and diff it read on this pass. It can approve critical changes too, **including changes to the approval rules themselves**. The card's title says `Approved without you by an independent review`. The repository's checks still have to pass.
 
-A doubt, a failed or missing review, a change joined with its target branch after review, or a reviewer sharing a provider with any writer leaves the change waiting for another approval. Only you can decide about private text, an earlier refusal or withdrawal, instructions you sent back or an open question.
+If the target branch moves, the factory joins it with the change and judges the new commit again. The review still counts for the latest join on this pass if it came from the reviewed commit, the diff is identical and the two sides changed separate files since the writer's original base. A moved file counts under both names. The card names the commit the reviewer read. An approval from you or a program applies only to the commit it covered.
+
+If the factory can't prove all of this, the joined change waits for another approval. So does a change with a doubt, a failed or missing review, or a reviewer sharing a provider with any writer. Only you can decide about private text, an earlier refusal or withdrawal, instructions you sent back or an open question.
 
 To turn this off, write `reviewApproval: false` in the project file. Changes count from the next start. After you switch it off, a review approval no longer counts. If nothing was pushed yet, the factory asks again. After the push the merge is held until you switch it on again and restart, and `status` says so. A project that requires a code always has review approval off.
 

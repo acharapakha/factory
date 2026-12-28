@@ -145,7 +145,7 @@ The receipt of a start names the login in `via`, its ID in `actorId` and the own
 
 ### Approvals
 
-The worker can record an independent review as an approval. The API shows the recorded approver on the card. It has no switch or operation for granting a review that right.
+The worker can record an independent review as an approval. The API shows the recorded approver on the card. When a review still counts after a join, the card identifies the commit the reviewer read. It has no switch or operation for granting a review that right.
 
 `approvalBindings({ repositories, owner, approvalCode, ready, passthrough, criticalPaths, credentials, files, servingBuild })` binds `GetApproval`, `GetInbox`, `IssueApprovalChallenge`, `GetApprovalChallenge`, `GetApprovalMark`, `GetApprovalQuestion`, `GetApprovalReturns`, `SendBackApproval`, `SubmitApprovalDecision` and `WithdrawApproval`. `owner` is the person with the first login. The terminal's `approve` and `reject` also need `GetCommand` from `commandBindings`. The service binds them once the installation has a login. `packages/platform-db/tests/postgres.sh` proves them on PostgreSQL, also from the terminal program, with a secret made for the test.
 

@@ -1,5 +1,5 @@
 // A finished change whose target branch moved before the push or merge is joined with it. The result is another commit, so the
-// next plan, assessment and approval are new. Nothing that was said of the earlier commit counts for this one.
+// next plan, assessment and approval are new.
 import {
   type BaseJoin,
   type BaseJoinRequest,
@@ -22,6 +22,7 @@ export type JoinOutcome =
       /** The name of the checked copy that holds the joined commit. */
       readonly mirror: string;
       readonly summary: ChangeSummary;
+      readonly apart?: true;
       /** Removes the copy when another attempt's join was stored instead. */
       discard(): Promise<void>;
     }
@@ -38,6 +39,7 @@ export interface PushedChange {
 /** The change that ships instead of the finished one. */
 export interface JoinedChange {
   readonly number: number;
+  readonly apart?: true;
   readonly pushed?: PushedChange;
   readonly from: string;
   readonly previousBase: string;
@@ -75,7 +77,15 @@ function joinedIn(body: unknown, traversalId?: string): JoinedChange | null {
     !validateId(mirror)
   )
     throw new Error("Invalid join");
-  const change = { number, from, previousBase, baseRevision, headRevision, mirror };
+  const change: JoinedChange = {
+    number,
+    from,
+    previousBase,
+    baseRevision,
+    headRevision,
+    mirror,
+    ...(joined.apart === true && { apart: true }),
+  };
   const { pushed } = joined;
   if (!request.pushed && pushed === undefined) return change;
   if (!request.pushed || !record(pushed)) throw new Error("Invalid pushed change");
@@ -143,7 +153,15 @@ export function joinRecord(request: BaseJoinRequest, outcome: JoinOutcome, pushe
   return {
     request,
     result: { variant: "joined", headRevision, baseRevision },
-    joined: { from, previousBase, baseRevision, headRevision, mirror, ...(pushed && { pushed }) },
+    joined: {
+      from,
+      previousBase,
+      baseRevision,
+      headRevision,
+      mirror,
+      ...(outcome.apart === true && { apart: true }),
+      ...(pushed && { pushed }),
+    },
   };
 }
 

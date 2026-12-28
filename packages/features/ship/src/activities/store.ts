@@ -238,7 +238,11 @@ export function shipStore(context: ProjectContext, resolver: ShipResolver): Ship
           const previous = item.route.at(-2);
           const reviewer =
             previous?.stageId === "review"
-              ? { traversalId: previous.traversalId, run: await read.review(itemId) }
+              ? {
+                  traversalId: previous.traversalId,
+                  run: await read.review(itemId),
+                  joins: await read.shipRecords("joined", itemId),
+                }
               : null;
           if (!reviewer && item.workType === "ticket_with_review") return null;
           const { effect, source } = found;

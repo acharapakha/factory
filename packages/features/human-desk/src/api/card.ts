@@ -291,16 +291,18 @@ async function build(read: Reads, stored: StoredApproval, programs: boolean, pat
     !bundle?.items.some(({ variant, digest }) => variant === "diff" && digest === summary.diffDigest)
   )
     return unshown("the list of changed files cannot be read.");
-  const answer = await agentReview(read, { state, bundle, waiter }, item);
-  const mark = await markOf(read, { state, bundle, waiter }, answer);
-  const joined = await joinedOf(
+  const verified = await agentReview(read, { state, bundle, waiter }, item);
+  const { verdict: answer } = verified;
+  const mark = await markOf(read, { state, bundle, waiter }, verified);
+  const found = await joinedOf(
     read,
     effect.proposal.scope.itemId,
     operation.headRevision,
     effect.proposal.scope.traversalId,
   );
-  if (joined === "stale") return unshown("the change has since been joined with the target branch.");
-  if (joined === "unreadable") return unshown("the join with the target branch cannot be read.");
+  if (found === "stale") return unshown("the change has since been joined with the target branch.");
+  if (found === "unreadable") return unshown("the join with the target branch cannot be read.");
+  const joined = found && verified.join ? { ...found, reviewed: verified.join.from } : found;
   // A later word of the owner makes the mark unknown, and still doesn't undo the reasons that it had.
   const kept = await storedMark(read, stored);
   const rules = kept?.mark.hits.map(({ rule }) => rule) ?? [];

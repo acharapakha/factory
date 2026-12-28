@@ -88,7 +88,7 @@ export async function programApprovalHolds(read: Reads, stored: StoredApproval, 
 async function reviewAnswer(read: Reads, stored: StoredApproval, paths: readonly string[], given: boolean) {
   const review = await agentReview(read, stored, undefined, given);
   const reviewRunId = stored.bundle?.items.find(({ ref }) => ref.kind === "agent_review")?.ref.id;
-  if (review !== "approve" || !reviewRunId) return null;
+  if (review.verdict !== "approve" || !reviewRunId) return null;
   const attempts = await read.itemAttemptUsage(stored.waiter.itemId);
   const reviewers = attempts.filter(({ runId }) => runId === reviewRunId);
   const provider = reviewers[0]?.provider;
@@ -97,7 +97,7 @@ async function reviewAnswer(read: Reads, stored: StoredApproval, paths: readonly
   const writers = attempts.filter(({ review }) => !review);
   if (!writers.length || writers.some((writer) => !writer.provider || writer.provider === provider)) return null;
   const rules = await programHits(read, stored, paths, review);
-  return rules && { reviewRunId, rules: [...new Set(rules)] };
+  return rules && { reviewRunId, rules: [...new Set(rules)], ...(review.join && { join: review.join }) };
 }
 
 /** Whether the review may answer now. `paths` are those that the project calls critical now. */

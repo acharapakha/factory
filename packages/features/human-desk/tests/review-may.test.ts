@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import type { Reads } from "@acharapakha/factory-platform-db";
-import { reviewApprovalHolds, reviewMay } from "../src/api/index.ts";
+import { programApprovalHolds, reviewApprovalHolds, reviewMay } from "../src/api/index.ts";
 
 const writer = { runId: "writer", review: false, provider: "first" };
 const reviewer = { runId: "reader", review: true, provider: "second" };
@@ -29,6 +29,9 @@ function judge({
   projectPaths = [],
   paths = [],
   holds = false,
+  joins = [],
+  summaryDigest = diffDigest,
+  program = false,
 }: {
   answer?: string | null;
   phase?: string;
@@ -45,6 +48,9 @@ function judge({
   projectPaths?: string[];
   paths?: string[];
   holds?: boolean;
+  joins?: object[];
+  summaryDigest?: string;
+  program?: boolean;
   attempts?: { runId: string; review: boolean; provider: string }[];
   ownerInput?: object[];
   returns?: object[];
@@ -54,13 +60,24 @@ function judge({
   const mark = { hits: rules.map((rule) => ({ rule, reason: "Look here.", subjects: ["a"], subjectCount: 1 })) };
   const read = {
     item: async () => ({
-      route: [...(stage ? [{ stageId: "review", traversalId: "visit" }] : []), { stageId: "ship" }],
+      route: [
+        ...(stage ? [{ stageId: "review", traversalId: "visit" }] : []),
+        { stageId: "ship", traversalId: "shipping" },
+      ],
     }),
     review: async (_: string, evenRevoked = false) =>
-      revoked && !evenRevoked ? null : { runId: reviewer.runId, phase, traversalId, answer: review },
-    changeSummary: async () => ({ files: files.map((path) => ({ path })), truncated: false }),
+      revoked && !evenRevoked
+        ? null
+        : { runId: reviewer.runId, phase, traversalId, headRevision: head, answer: review },
+    changeSummary: async () => ({
+      headRevision,
+      diffDigest: summaryDigest,
+      files: files.map((path) => ({ path })),
+      truncated: false,
+    }),
     itemAttemptUsage: async () => attempts,
-    shipRecords: async () => (marked ? [{ mark, facts: { ownerInput: [], projectPaths } }] : []),
+    shipRecords: async (kind: string) =>
+      kind === "joined" ? joins : marked ? [{ mark, facts: { ownerInput: [], projectPaths } }] : [],
     ownerInput: async () => ownerInput,
     openQuestions: async () => questions,
     returns: async () => returns,
@@ -79,6 +96,7 @@ function judge({
       ],
     },
   } as unknown as Parameters<typeof reviewApprovalHolds>[1];
+  if (program) return programApprovalHolds(read, stored, paths);
   return holds ? reviewApprovalHolds(read, stored, paths) : reviewMay(paths)(read, stored);
 }
 
@@ -95,6 +113,34 @@ test("only a completed yes on this pass and this exact change can answer", async
     { evidence: false, rules: ["missing_review"] },
   ])
     assert.equal(await judge(change), null, JSON.stringify(change));
+});
+
+// Why: the gate's evidence alone can't show that the writer's change survived the latest join.
+test("the desk verifies the join again both when answering and at dispatch", async () => {
+  const from = "b".repeat(40);
+  const request = { itemId: "item", traversalId: "shipping", number: 2 };
+  const joined = { from, headRevision, apart: true };
+  const join = { request, result: { variant: "joined", headRevision }, joined };
+  const later = { ...join, request: { ...request, number: 7 }, joined: { ...joined, headRevision: "later" } };
+  const change = { head: from, joins: [join] };
+  assert.deepEqual(await judge(change), { reviewRunId: reviewer.runId, rules: [], join: { from, headRevision } });
+  assert.equal(await judge({ ...change, holds: true }), true);
+  assert.equal(await judge({ ...change, program: true }), true);
+  for (const bad of [
+    { joins: [{ ...join, joined: { from, headRevision } }] },
+    { joins: [{ ...join, joined: { ...joined, from: "other" } }] },
+    { joins: [{ ...join, request: { ...request, traversalId: "earlier" } }] },
+    { joins: [later, join] },
+    { summaryDigest: digest("different") },
+    { answer: "ask_owner", rules: ["review_objection"] },
+    { ownerInput: [{ kind: "remark" }] },
+    { attempts: [writer, { ...reviewer, provider: writer.provider }] },
+  ]) {
+    const input = { ...change, ...bad };
+    assert.equal(await judge(input), null, JSON.stringify(bad));
+    assert.equal(await judge({ ...input, holds: true }), false, JSON.stringify(bad));
+  }
+  assert.equal(await judge({ ...change, program: true, joins: [] }), false);
 });
 
 // Scheduling can allow the same provider. Every helper and earlier pass matters, even with no token counts.

@@ -1,7 +1,7 @@
 import { mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import type { ChangeSummary, Labels } from "@acharapakha/factory-contracts";
-import { mirror, TooLarge } from "./git.ts";
+import { mirror, objectId, TooLarge } from "./git.ts";
 import { checkJoin, type PushHost } from "./push.ts";
 
 export interface JoinRequest {
@@ -13,6 +13,8 @@ export interface JoinRequest {
   readonly branch: string;
   /** The finished change in its sealed mirror, and where it began. */
   readonly change: { readonly path: string; readonly baseRevision: string; readonly headRevision: string };
+  /** The writer's own range when the pushed parent can itself be a join. */
+  readonly finished?: { readonly baseRevision: string; readonly headRevision: string };
   /** The target branch now, in the factory's own bare copy. */
   readonly main: { readonly path: string; readonly revision: string };
   /** A verified push must stay the first parent so the next push is a fast-forward. */
@@ -38,13 +40,30 @@ export interface JoinRequest {
 const MAX_BYTES = 4 * 1024 ** 3;
 
 export type Join =
-  | { readonly variant: "joined"; readonly summary: ChangeSummary }
+  | { readonly variant: "joined"; readonly summary: ChangeSummary; readonly apart?: true }
   | { readonly variant: "clash"; readonly files: readonly string[] }
   /** The target branch already holds everything that the change does. */
   | { readonly variant: "contained" }
   /** The target branch dropped commits that the change is built on. A join would bring them back. */
   | { readonly variant: "rewritten" }
   | { readonly variant: "refused"; readonly kind: string };
+
+/** A clean merge can still combine edits to the same file. Compare both sides from the writer's original base. */
+async function apart(git: ReturnType<typeof mirror>, { pushed, finished, change, main }: JoinRequest) {
+  const range = pushed ? finished : change;
+  if (!range) return false;
+  const { baseRevision, headRevision } = range;
+  if (!objectId(baseRevision, main.revision.length) || !objectId(headRevision, main.revision.length)) return false;
+  try {
+    const ours = await git.changes(baseRevision, headRevision);
+    const paths = new Set(ours.files.map(({ path }) => path));
+    const theirs = await git.changes(baseRevision, main.revision);
+    return theirs.files.every(({ path }) => !paths.has(path));
+  } catch {
+    // A pushed mirror may no longer contain the writer's commit. The join can still go ahead.
+    return false;
+  }
+}
 
 /**
  * Joins a finished change with a target branch that has moved, as one commit on top of the branch. Both sides are data:
@@ -130,7 +149,7 @@ export async function joinBase(host: Pick<PushHost, "scanner" | "stage">, reques
     );
     if (!checked.ok) return { variant: "refused", kind: checked.error.kind };
     if (!summary) throw new Error("The joined change has no summary");
-    return { variant: "joined", summary };
+    return { variant: "joined", summary, ...((await apart(git, request)) && { apart: true }) };
   } catch (error) {
     if (error instanceof TooLarge) return { variant: "refused", kind: "too_large" };
     throw error;

@@ -1,7 +1,8 @@
 schemaVersion: 1
 description: >-
   Implement a ticket, let a second agent read the finished change, and ship it. An independent review may approve
-  that version when the project allows it and the owner has no decision left. The repository's checks still apply.
+  that version when the project allows it and the owner has no decision left. The review can still count after a
+  factory join on this pass with the same diff and separate paths. The repository's checks still apply.
 definition:
   schemaVersion: 1
   typeId: ticket_with_review

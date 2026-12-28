@@ -485,7 +485,7 @@ const REVIEW_ACCESS = `
       { variant: "diff", digest: answer.diffDigest, ref: { kind: "diff" } },
     ] },
   });
-  read.review = async () => ({ ...stage, runId: ref.id, phase: "completed", answer });
+  read.review = async () => ({ ...stage, runId: ref.id, phase: "completed", headRevision: head, answer });
   read.itemAttemptUsage = async () => [
     { runId: ref.id, review: true, provider: "second" },
     { runId: "writer", review: false, provider: "first" },

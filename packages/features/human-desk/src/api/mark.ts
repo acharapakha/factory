@@ -2,9 +2,14 @@
 import { isDeepStrictEqual } from "node:util";
 import { type ApprovalMark, validateCriticalMark } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
-import { criticalKind } from "@acharapakha/factory-domain/policy";
+import { criticalKind, reviewAfterJoin } from "@acharapakha/factory-domain/policy";
 import type { Reads } from "@acharapakha/factory-platform-db";
 import type { StoredApproval } from "./card.ts";
+
+interface AgentReview {
+  verdict: "none" | "stale" | "missing" | "approve" | "ask_owner";
+  join?: { from: string; headRevision: string };
+}
 
 export type Mark = Pick<ApprovalMark, "state" | "mark">;
 
@@ -17,27 +22,44 @@ export async function agentReview(
   { bundle, waiter, state }: Pick<StoredApproval, "bundle" | "waiter" | "state">,
   known?: NonNullable<Awaited<ReturnType<Reads["item"]>>>,
   given = false,
-) {
+): Promise<AgentReview> {
   const item = known ?? (await read.item(waiter.itemId));
   const stage = item?.route.at(-2);
   const [named, ...others] = bundle?.items.filter(({ ref }) => ref.kind === "agent_review") ?? [];
-  if (stage?.stageId !== "review") return named || item?.workType === "ticket_with_review" ? "stale" : "none";
-  if (!named) return "missing";
+  if (stage?.stageId !== "review")
+    return { verdict: named || item?.workType === "ticket_with_review" ? "stale" : "none" };
+  if (!named) return { verdict: "missing" };
   const run = await read.review(waiter.itemId, given);
   const answer = run?.answer;
+  const [headRevision, ...otherHeads] = new Set(state.scope.steps.map((step) => step.artifactRevision));
   if (
     others.length ||
     !answer ||
     run.phase !== "completed" ||
+    run.headRevision !== answer.headRevision ||
     run.traversalId !== stage.traversalId ||
     named.ref.provenanceRef !== stage.traversalId ||
     named.ref.id !== run.runId ||
-    state.scope.steps.some((step) => step.artifactRevision !== answer.headRevision) ||
+    !headRevision ||
+    otherHeads.length ||
     !bundle?.items.some((entry) => entry.variant === "diff" && entry.digest === answer.diffDigest) ||
     digest({ ...answer }) !== named.digest
   )
-    return "stale";
-  return answer.answer;
+    return { verdict: "stale" };
+  if (headRevision === answer.headRevision) return { verdict: answer.answer };
+
+  const { itemId } = waiter;
+  const traversalId = item?.route.at(-1)?.traversalId;
+  const summary = await read.changeSummary(itemId, headRevision);
+  if (
+    !traversalId ||
+    !summary ||
+    summary.truncated ||
+    summary.headRevision !== headRevision ||
+    !reviewAfterJoin(await read.shipRecords("joined", itemId), { itemId, traversalId }, summary, answer)
+  )
+    return { verdict: "stale" };
+  return { verdict: "approve", join: { from: answer.headRevision, headRevision } };
 }
 
 const fields = (value: unknown): Readonly<Partial<Record<string, unknown>>> =>
@@ -73,7 +95,7 @@ export async function markOf(
   if (!isDeepStrictEqual(input, bound) || (input.length && !has("owner_answer") && !has("open_finding")))
     return { state: "unknown" };
   if (!has("open_question") && (await read.openQuestions(waiter.itemId)).length) return { state: "unknown" };
-  const review = answer ?? (await agentReview(read, { state, bundle, waiter }));
+  const { verdict: review } = answer ?? (await agentReview(read, { state, bundle, waiter }));
   if (
     review === "stale" ||
     (review === "missing" && !has("missing_review") && !has("review_objection")) ||

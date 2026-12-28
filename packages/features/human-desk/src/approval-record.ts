@@ -27,6 +27,7 @@ export interface ApprovalChange {
   /** The review run that approved, when the review answered. */
   readonly reviewRunId?: string | undefined;
   readonly reviewRules?: readonly string[];
+  readonly join?: { from: string; headRevision: string };
   readonly at: string;
   readonly servingBuild: string;
   readonly causation: Causation;
@@ -34,7 +35,7 @@ export interface ApprovalChange {
 }
 
 /** An approval by a program or the review must never read like one of the owner. */
-const withoutOwner = ({ state, actor, checked, reviewRunId, reviewRules }: ApprovalChange) => {
+const withoutOwner = ({ state, actor, checked, reviewRunId, reviewRules, join }: ApprovalChange) => {
   if ((state !== "approved" && state !== "sent_back") || actor.via === undefined) return "";
   const review = actor.kind === "service" && actor.via === "agent-review";
   const uncritical = "no rule calls the change critical";
@@ -42,7 +43,10 @@ const withoutOwner = ({ state, actor, checked, reviewRunId, reviewRules }: Appro
     const why = reviewRules?.length
       ? `, which these rules call critical: ${reviewRules.join(", ")}`
       : ` and ${uncritical}`;
-    return `, without the owner, because the review run ${reviewRunId} approved this exact version${why}`;
+    const version = join
+      ? `commit ${join.from}. The review counts for the joined commit ${join.headRevision}`
+      : "this exact version";
+    return `, without the owner, because the review run ${reviewRunId} approved ${version}${why}`;
   }
   const why = checked ? `checked ${checked.join(", ")}` : `because ${uncritical}`;
   return `, without the owner, by the program ${actor.via} with its own login, ${why}`;

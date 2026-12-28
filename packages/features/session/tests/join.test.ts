@@ -4,6 +4,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, sta
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { type TestContext, test } from "node:test";
+import { digestBytes } from "@acharapakha/factory-contracts/digest";
 import { ok } from "@acharapakha/factory-contracts/kernel";
 import { type JoinRequest, joinBase } from "../src/activities/host/index.ts";
 
@@ -96,7 +97,7 @@ function fixture(t: TestContext, first: Files, changed: Files, moved: Files, for
   async function joined(overrides?: Partial<JoinRequest>) {
     const { made, request } = await run(overrides);
     assert.ok(made.variant === "joined", JSON.stringify(made));
-    return { ...made.summary, mirrorPath: request.mirrorPath, diff: diffs.at(-1) ?? "" };
+    return { ...made.summary, apart: made.apart, mirrorPath: request.mirrorPath, diff: diffs.at(-1) ?? "" };
   }
   return { root, source, change, main, baseRevision, headRevision, revision, git, commit, run, joined };
 }
@@ -114,6 +115,7 @@ for (const format of ["sha1", "sha256"]) {
     );
     const first = await f.joined();
     const second = await f.joined();
+    assert.equal(first.apart, undefined, "a clean merge still combined edits of one file");
     assert.equal(first.headRevision, second.headRevision);
     assert.equal(first.diffDigest, second.diffDigest);
     assert.equal(first.baseRevision, f.revision);
@@ -125,6 +127,34 @@ for (const format of ["sha1", "sha256"]) {
     assert.equal(f.git(first.mirrorPath, "show", `${first.headRevision}:new`), "n");
   });
 }
+
+// Why: the review names the bytes of the original diff, even when the target has moved.
+test("separate paths keep the writer's exact diff", async (t) => {
+  const f = fixture(t, { f: NINE }, { f: "edited\n" }, { g: "other\n" });
+  const patch = f.git(f.source, "diff", "--no-renames", "--binary", "--full-index", f.baseRevision, f.headRevision);
+  const joined = await f.joined();
+  assert.equal(joined.apart, true);
+  assert.equal(joined.diffDigest, digestBytes(Buffer.from(`${patch}\n`)));
+});
+
+// Why: comparing only the last advance of main would forget the first edit to the writer's file.
+test("a second join still compares from the writer's base", async (t) => {
+  const f = fixture(t, { f: NINE }, { f: NINE.replace("1", "one") }, { f: NINE.replace("9", "nine") });
+  const first = await f.joined();
+  const revision = f.commit({ g: "later\n" }, "advance");
+  f.git(f.main, "fetch", "-q", f.source, "+main:main");
+  const main = { path: f.main, revision };
+  assert.equal((await f.joined({ main })).apart, undefined);
+  // A pushed join has lost the original commit. Its own diff against the last target would look safe.
+  const pushed = await f.joined({
+    main,
+    pushed: true,
+    change: { path: first.mirrorPath, baseRevision: first.baseRevision, headRevision: first.headRevision },
+    finished: { baseRevision: f.baseRevision, headRevision: f.headRevision },
+    joins: [first.headRevision],
+  });
+  assert.equal(pushed.apart, undefined);
+});
 
 // Why: a commit is published with its whole content. What the agent added and took out again is in no diff that the owner
 // saw, so it must not go out with the joined commit.
@@ -222,7 +252,8 @@ test("a file that main moved shows under its new name", async (t) => {
     { "old.ts": NINE.replace("5", "five") },
     { "old.ts": null, "lib/new.ts": NINE },
   );
-  const { files, diff } = await f.joined();
+  const { files, diff, apart } = await f.joined();
+  assert.equal(apart, undefined);
   assert.deepEqual(
     files.map(({ path, status }) => [path, status]),
     [["lib/new.ts", "modified"]],
@@ -304,8 +335,10 @@ test("a correction goes on top of the pushed join, and one that adds nothing or 
 
 test("a join after a push keeps that commit first and checks the change against main", async (t) => {
   const f = fixture(t, {}, { ours: "work\n" }, { ".github/main": "main only\n" });
-  const { made, request, seen } = await f.run({ pushed: true }, ["main only"]);
+  const finished = { baseRevision: f.baseRevision, headRevision: f.headRevision };
+  const { made, request, seen } = await f.run({ pushed: true, finished }, ["main only"]);
   assert.ok(made.variant === "joined", JSON.stringify(made));
+  assert.equal(made.apart, true);
   const { headRevision, files } = made.summary;
   assert.equal(f.git(request.mirrorPath, "log", "-1", "--format=%P", headRevision), `${f.headRevision} ${f.revision}`);
   assert.deepEqual(

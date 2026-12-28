@@ -1,8 +1,10 @@
 // Whether the change behind an approval was joined with a target branch that moved, as the ship stage stored it.
 import type { ChangeSummary } from "@acharapakha/factory-contracts";
+import { latestJoin } from "@acharapakha/factory-domain/policy";
 import type { Reads } from "@acharapakha/factory-platform-db";
 
 export interface Joined {
+  readonly reviewed?: string;
   readonly previousBase: string;
   readonly baseRevision: string;
   /** How the commands that the ticket names ended on the agent's own commit, before any join. */
@@ -20,14 +22,8 @@ export async function joinedOf(
   traversalId: string | undefined,
 ): Promise<Joined | null | "unreadable" | "stale"> {
   if (itemId === undefined) return null;
-  let latest: { number: number; head: unknown; joined: unknown } | undefined;
-  for (const body of await read.shipRecords("joined", itemId)) {
-    if (!isNode(body) || !isNode(body.result) || !isNode(body.request)) return "unreadable";
-    if (body.result.variant !== "joined" || body.request.traversalId !== traversalId) continue;
-    const { number } = body.request;
-    if (typeof number !== "number") return "unreadable";
-    if (!latest || number > latest.number) latest = { number, head: body.result.headRevision, joined: body.joined };
-  }
+  const latest = latestJoin(await read.shipRecords("joined", itemId), traversalId);
+  if (latest === "unreadable") return latest;
   if (!latest) return null;
   if (latest.head !== headRevision) return "stale";
   const { previousBase, baseRevision, from } = isNode(latest.joined) ? latest.joined : {};
@@ -38,13 +34,15 @@ export async function joinedOf(
 }
 
 export const joinLines = (
-  { previousBase, baseRevision }: Joined,
+  { previousBase, baseRevision, reviewed }: Joined,
   baseBranch: string,
   quoted: (text: string) => string,
 ) => [
-  `The target branch ${quoted(baseBranch)} has moved. This is the same work on the new ${quoted(baseBranch)}, so you are asked again:`,
+  `The target branch ${quoted(baseBranch)} has moved. The factory joined it with this change.`,
   `  before: ${previousBase}`,
   `  now:    ${baseRevision}`,
   "An approval of the earlier commit doesn't count here. Look at the list of files and the diff again: a file that was moved in the meantime can be another one now.",
-  "Nothing that the agent tried or tested was run again on this commit, and no second agent has read it. Only the repository's checks look at it before the merge.",
+  reviewed
+    ? `The review of ${reviewed} counts on, only ${quoted(baseBranch)} was joined.`
+    : "Nothing that the agent tried or tested was run again on this commit, and no second agent has read it. Only the repository's checks look at it before the merge.",
 ];

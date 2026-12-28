@@ -28,6 +28,7 @@ import {
   joinLabels,
   joinsOf,
   lastJoin,
+  reviewAfterJoin,
   type ShipResolver,
 } from "@acharapakha/factory-features/ship/activities";
 import { scanExact } from "@acharapakha/factory-platform/scan";
@@ -343,7 +344,7 @@ export function shipping({
       throw new ActivityContractError("invalid_request", activity, [NON_FAST_FORWARD]);
     return texts.value;
   }
-  // A join keeps the warning about the writer's commit, never its approval.
+  // The proposed pull request describes the review by the same rule as the gate.
   async function reviewOf({ item, itemId, headRevision, summary, joined }: Change, read: Reads) {
     const stage = item.route.at(-2);
     if (stage?.stageId !== "review") return "none" as const;
@@ -355,6 +356,13 @@ export function shipping({
     )
       return "missing" as const;
     if (joined?.headRevision === run.headRevision && run.answer.answer === "ask_owner") return "ask_owner" as const;
+    const traversalId = item.route.at(-1)?.traversalId;
+    if (
+      joined &&
+      traversalId &&
+      reviewAfterJoin(await read.shipRecords("joined", itemId), { itemId, traversalId }, summary, run.answer)
+    )
+      return "approve" as const;
     return run.headRevision === headRevision && run.answer.diffDigest === summary.diffDigest
       ? run.answer.answer
       : ("missing" as const);
@@ -471,6 +479,7 @@ export function shipping({
       const change = {
         itemId,
         from: finished.headRevision,
+        originalBase: finished.baseRevision,
         pushed: !!pushed,
         branch: branchOf(itemId),
         mirrorPath: pushed && last ? join(copiesOf(dataRoot, projectId), last.mirror) : finished.mirrorPath,

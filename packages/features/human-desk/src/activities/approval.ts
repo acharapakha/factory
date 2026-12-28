@@ -127,6 +127,7 @@ async function tryReview(deps: ApprovalRequestDeps, ctx: ProjectContext, { appro
             state: "approved",
             reviewRunId: answer.reviewRunId,
             reviewRules: answer.rules,
+            ...(answer.join && { join: answer.join }),
             actor: approver,
             labels: stored.bundle.labels,
             servingBuild: deps.servingBuild,

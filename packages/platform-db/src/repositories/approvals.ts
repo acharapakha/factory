@@ -290,9 +290,9 @@ function bind(ctx: ProjectContext, policy: Policy, client?: C.ClientPrincipal) {
         }));
         return result.tag;
       },
-      async approveByReview(
+      async approveByReview<T extends AgentReview>(
         input: C.ApprovalResponse,
-        mayApprove: (read: Reads, approval: sql.StoredApproval) => Promise<AgentReview | null>,
+        mayApprove: (read: Reads, approval: sql.StoredApproval) => Promise<T | null>,
       ) {
         const { actor } = repo;
         if (actor.kind !== "service" || actor.via !== undefined || actor.onBehalfOf !== undefined)

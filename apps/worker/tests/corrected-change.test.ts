@@ -61,7 +61,7 @@ const STEPS = `
     if (made.variant !== "joined") return made;
     const { headRevision, baseRevision } = made.summary;
     summaries.set(headRevision, made.summary);
-    joins.push({ request, result: { variant: "joined" }, joined: { ...made, headRevision, baseRevision, pushed } });
+    joins.push({ request, result: { variant: "joined", headRevision, baseRevision }, joined: { ...made, headRevision, baseRevision, pushed } });
     // Neither what the owner reads nor what is scanned names a file that only main changed.
     assert.deepEqual(made.summary.files.map(({ path }) => path), ["ours"]);
     const input = await resolves();
@@ -113,6 +113,8 @@ for (const [name, script] of [
   assert.match(first.body, /A second agent raised an objection/);
   answer.answer = "approve";
   assert.match((await resolves()).body, /No valid second review/);
+  answer.diffDigest = summaries.get(first.headRevision).diffDigest;
+  assert.match((await resolves()).body, /A second agent reviewed this change/);
 `,
   ],
   [
