@@ -1,7 +1,8 @@
 // Chooses which of the long jobs in ci.yml a change can affect, and checks at the end that exactly those ran.
-//   node scripts/ci-jobs.ts select <event>   reads the changed paths (each ended by NUL), prints the jobs as JSON
-//   node scripts/ci-jobs.ts gate <event> <changed paths file>   reads the results of all jobs (`toJSON(needs)`), and
-//                                            prints PASSED only when they are right
+//   node scripts/ci-jobs.ts select <event> <file>   prints the jobs as JSON
+//   node scripts/ci-jobs.ts gate <event> <file>     reads the results of all jobs (`toJSON(needs)`), and prints PASSED
+//                                                   only when they are right
+// The file holds the changed paths, each ended by NUL. Only a pull request needs it.
 // What a job depends on is read from the job itself: the files that its steps name, what those import and start, and so
 // on. No list has to be kept up to date by hand. A change that this can't place runs everything, and so does main.
 import { execFileSync } from "node:child_process";
@@ -291,12 +292,15 @@ const isText = (path: string) => /^docs\/.*\.md$|^[^/]+\.md$|(^|\/)README\.md$/.
 /** A file that somebody must read, though nothing shows who. Its path may be put together while a program runs. */
 function isUnexplained(path: string): boolean {
   const { jobs, used } = dependencies();
-  if (used.has(path) || /\.(test|live|postgres|conformance|sandbox)\.ts$/.test(path)) return false;
+  if (used.has(path) || path.startsWith(TERMINAL)) return false;
+  // The test runner finds the tests of a package and of scripts/ by their names.
+  if (/^(apps|packages)\/.*\.(test|live|postgres|conformance|sandbox)\.ts$|^scripts\/[^/]+\.test\.ts$/.test(path))
+    return false;
   // The job images checks the types of each program in its folder.
   if (/^images\/.*\.ts$/.test(path)) return false;
   // A job that reads the data of its own tests can hide that another one reads it, too.
   if (/(^|\/)tests?\//.test(path)) return true;
-  return !/\.[mc]?[jt]s$/.test(path) && !jobs.some(({ files }) => files.has(path));
+  return !jobs.some(({ files }) => files.has(path));
 }
 
 /** The reason why this change runs everything, if there is one. */
@@ -372,7 +376,10 @@ export function problems(needs: Needs, event: string, changed: readonly string[]
   ];
 }
 
-function paths(text: string): string[] {
+/** Only a pull request needs the changed files, so no other run can fail for want of them. */
+function changedFiles(event: string, file: string): string[] {
+  if (event !== "pull_request") return [];
+  const text = readFileSync(file, "utf8");
   const changed = text.split("\0");
   if (changed.pop() !== "") throw new Error("The list of changed files is cut off");
   return changed;
@@ -380,10 +387,9 @@ function paths(text: string): string[] {
 
 if (process.argv[1] === import.meta.filename) {
   const [command, event = "", list = ""] = process.argv.slice(2);
-  const input = readFileSync(0, "utf8");
-  if (command === "select") console.log(JSON.stringify(select(event, paths(input))));
+  if (command === "select") console.log(JSON.stringify(select(event, changedFiles(event, list))));
   else if (command === "gate") {
-    const found = problems(JSON.parse(input), event, paths(readFileSync(list, "utf8")));
+    const found = problems(JSON.parse(readFileSync(0, "utf8")), event, changedFiles(event, list));
     for (const problem of found) console.error(problem);
     if (found.length > 0) process.exitCode = 1;
     else console.log("PASSED");

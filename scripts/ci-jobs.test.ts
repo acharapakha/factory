@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, globSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { existsSync, globSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { type Jobs, live, problems, select } from "./ci-jobs.ts";
 
@@ -99,18 +100,27 @@ test("a new file that nothing names runs every job, and a new one of the images 
   const data = add("packages/connectors/runtime-codex/tests/recordings/nobody-names-this.jsonl");
   const helper = add("apps/runner/tests/nobody-names-this.ts");
   const other = add("scripts/nobody-names-this.bin");
+  const code = add("scripts/nobody-names-this.ts");
+  const terminal = add("apps/cli/src/nobody-names-this.ts");
   const image = add("images/test/nobody-names-this.ts");
   const own = add("apps/runner/tests/nobody-names-this.test.ts");
   // The files are read once, so another process looks at them.
-  const seen = (path: string): string[] => {
-    const args = ["scripts/ci-jobs.ts", "select", "pull_request"];
-    const run = spawnSync(process.execPath, args, { input: `${path}\0`, encoding: "utf8" });
+  const folder = mkdtempSync(join(tmpdir(), "ci-jobs-"));
+  t.after(() => rmSync(folder, { recursive: true }));
+  const list = join(folder, "changed");
+  const seen = (path: string, event = "pull_request"): string[] => {
+    writeFileSync(list, `${path}\0`);
+    const file = event === "push" ? join(folder, "missing") : list;
+    const run = spawnSync(process.execPath, ["scripts/ci-jobs.ts", "select", event, file], { encoding: "utf8" });
     assert.equal(run.status, 0, run.stderr);
     return names(JSON.parse(run.stdout));
   };
-  for (const path of [data, helper, other]) assert.deepEqual(seen(path), everything, path);
+  for (const path of [data, helper, other, code]) assert.deepEqual(seen(path), everything, path);
   assert.deepEqual(seen(image), ["images"]);
   assert.deepEqual(seen(own), []);
+  assert.deepEqual(seen(terminal), ["isolation features", "isolation sessions", "isolation setup"]);
+  // Only a pull request needs the list of changed files.
+  assert.deepEqual(seen("", "push"), everything);
 });
 
 // Why: ci-ok is the only required check, so a job that is silently left out would let a broken change in.
