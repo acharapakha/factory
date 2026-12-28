@@ -80,7 +80,9 @@ function waiting({ reason: { ciWaitUntil }, progress }: Facts, at: number, nobod
   const { kind, reason } = waitsFor ?? {};
   switch (kind) {
     case "approval": {
-      const end = reason?.startsWith(TURN_UNTIL) ? reason.slice(TURN_UNTIL.length) : "";
+      // Without a time the merge is held, because an approval that was given doesn't count now.
+      if (!reason?.startsWith(TURN_UNTIL)) return { now: now.approvalHeld, next: next.approvalHeld, action: "end" };
+      const end = reason.slice(TURN_UNTIL.length);
       return {
         now: Date.parse(end) > at ? fill(now.joined, { time: minute(end) }) : now.approval,
         next: next.approval,

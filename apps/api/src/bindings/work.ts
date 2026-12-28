@@ -228,6 +228,8 @@ const reviewOf = (context: ProjectContext, itemId: WorkReview["itemId"]): Promis
  * no longer than it wanted to. A step that was sent is only asked about, which has no such end.
  */
 function waitsNow(wait: StoredWait, { status, ciWaitUntil }: { status: string; ciWaitUntil: string | null }) {
+  // This wait has no end of its own, and no deadline is stored for it.
+  if (wait.kind === "approval") return status === "running" && ciWaitUntil === null;
   const end = endOf(ciWaitUntil, wait);
   return wait.step === "sent" ? end === null : status === "running" && end !== null && Date.parse(end) > Date.now();
 }

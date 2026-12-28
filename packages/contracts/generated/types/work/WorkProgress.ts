@@ -36,7 +36,7 @@ export interface WorkProgress {
    */
   waitsFor?: {
     /**
-     * run_slot is a free slot for the next run, checks are those on the pull request, code_host is a host that can't be read at the moment, and approval is a new approval for a joined change that keeps its turn.
+     * run_slot is a free slot for the next run, checks are those on the pull request, and code_host is a host that can't be read at the moment. approval is one given without the owner that no longer counts, after a step under it was begun, so the rest up to the merge is held. There may be no pull request yet. With a reason that begins with turn_until, approval is instead a new one for a joined change that keeps its turn until then.
      */
     kind: "run_slot" | "checks" | "code_host" | "approval" | (string & {});
     reason?: Id;

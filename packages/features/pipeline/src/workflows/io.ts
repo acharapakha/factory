@@ -15,6 +15,8 @@ export const HOST_UNREADABLE = "host_unreadable";
 export const BASE_MOVED = "base_moved";
 /** Why the broker denied the first step: the approval was taken back, and nothing was sent. */
 export const APPROVAL_WITHDRAWN = "approval_withdrawn";
+/** What a step waits for: something was sent, and whoever approved it may no longer do so. */
+export const APPROVAL_HELD = "approval_held";
 /** The broker's other reasons. A denial without any was the code host's. */
 export const ACCESS_WITHDRAWN = "access_withdrawn";
 export const POLICY_CHANGED = "policy_changed";

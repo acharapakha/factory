@@ -10,6 +10,7 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, matchesGlob, normalize } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 
+type Reads = Set<string> | "all";
 type Entry = Readonly<Record<string, string>>;
 /** For each job its matrix entries that must run. A job without a matrix has one entry, or none. */
 export type Jobs = Record<string, Entry[]>;
@@ -56,7 +57,7 @@ const tracked = () =>
     .filter((path) => path && existsSync(path) && statSync(path).isFile()));
 
 /** What each file names, and what can be reached from there. Whoever names a file that is gone still counts. */
-function graph(gone: readonly string[] = []) {
+export function graph(gone: readonly string[] = []) {
   const files = new Set([...tracked(), ...gone]);
   const all = [...files];
   const units = all.filter((path) => path.endsWith("/CHARTER.md")).map((path) => dirname(path));
@@ -82,10 +83,13 @@ function graph(gone: readonly string[] = []) {
       return above;
     }),
   );
+  /** Whoever names a whole unit or package says nothing about one file in it. */
+  const whole = (path: string) =>
+    !files.has(path) && (holders.has(path) || holding.has(path) || path.split("/").length < 3);
   /** Where a workspace name leads, read from each package's exports. */
   const names = new Map<string, string>();
   const packages = new Map<string, string>();
-  for (const manifest of all.filter((path) => /^(apps|packages)\/[^/]+\/package\.json$/.test(path))) {
+  for (const manifest of tracked().filter((path) => /^(apps|packages)\/[^/]+\/package\.json$/.test(path))) {
     const { name, exports = {} } = JSON.parse(readFileSync(manifest, "utf8"));
     packages.set(name, dirname(manifest));
     for (const [key, target] of Object.entries(exports))
@@ -99,13 +103,15 @@ function graph(gone: readonly string[] = []) {
     const reader = mode === "reader";
     const precise = mode === "precise";
     const owner = packageOf(folder);
+    const unit = reader ? unitOf(join(folder, "file")) : undefined;
     // A program that reads a folder doesn't start the tests and commands in it. A command does.
-    // Whoever names a whole unit or package says nothing about one file in it.
-    const vague = (path: string) => precise && (holders.has(path) || holding.has(path) || path.split("/").length < 3);
+    const vague = (path: string) => precise && whole(path);
     const inside = (path: string) =>
       (vague(path) ? [] : below(path)).filter((each) => !script || !/\.(test\.\w+|sh)$/.test(each));
     // A pattern in a program is data for it, such as a rule about paths. In a command it stands for files.
-    const plainText = script ? text.replace(/[\w./-]*\*[\w./*-]*/g, " ") : text;
+    const patternless = script ? text.replace(/[\w./-]*\*[\w./*-]*/g, " ") : text;
+    // join(ROOT, "packages", "x.ts") names packages/x.ts.
+    const plainText = reader ? `${patternless}\n${patternless.replace(/["'`]\s*,\s*["'`]/g, "/")}` : patternless;
     // What a variable holds can be a path, too.
     const known = `${plainText}\n${plainText.replace(/\$\{[^{}]*\}|\$\w+/g, "*")}`;
     for (const token of unique(known.match(/[\w@./*-]+/g) ?? [])) {
@@ -120,9 +126,9 @@ function graph(gone: readonly string[] = []) {
       if (workspace !== undefined) {
         if (reader) continue;
         const file = names.get(token);
-        const whole = packages.get(workspace);
+        const target = packages.get(workspace);
         // A name that no export explains could be any file of the package.
-        found.push(...(file ? [file] : whole && !precise ? below(whole) : []));
+        found.push(...(file ? [file] : target && !precise ? below(target) : []));
         continue;
       }
       // What stands before the first slash may be the root of the repository.
@@ -131,7 +137,7 @@ function graph(gone: readonly string[] = []) {
       // A test starts a program in its package, and names a file from there.
       const home = normalize(join(owner ?? ".", path));
       if (files.has(home)) found.push(home);
-      for (const base of unique(reader && owner ? [".", folder, owner] : [".", folder])) {
+      for (const base of unique(reader && owner ? [".", folder, owner, unit ?? owner] : [".", folder])) {
         const plain = normalize(join(base, start)).replace(/\/$/, "");
         // The folder that a program works in, or one above it, says nothing about what it reads there.
         if (/^[./]*$/.test(normalize(start)) || plain.startsWith("..")) continue;
@@ -162,34 +168,85 @@ function graph(gone: readonly string[] = []) {
     return made;
   }
 
-  // Follow helpers, but an import alone does not make a test a reader.
-  const helpers = new Map<string, { paths: string[]; imports: string[]; lists: boolean }>();
-  function readsOutside(test: string): boolean {
-    const owner = packageOf(test);
-    const next = new Set([test]);
-    for (const path of next) {
-      let helper = helpers.get(path);
-      if (!helper) {
-        const text = textOf(path).replace(/\bimport\s+type\s+[^;]+;/g, "");
-        const body = text.replace(imports, "");
-        helper = {
-          paths: named(body, dirname(path), true, "reader"),
-          imports: named((text.match(imports) ?? []).join("\n"), dirname(path), true),
-          lists: /\bls-files\b|\bglobSync\([^;]*(?:cwd:|\.\.\/|packages\/|apps\/)/.test(body),
-        };
-        helpers.set(path, helper);
-      }
-      if (helper.lists || helper.paths.some((file) => packageOf(file) !== owner)) return true;
-      // A program that the test starts reads files for it, too.
-      for (const file of helper.paths) if (existsSync(file) && /\.[mc]?[jt]s$/.test(file)) next.add(file);
-      for (const file of helper.imports) {
-        if (!existsSync(file) || !/\.[mc]?[jt]s$/.test(file)) continue;
-        // Code that finds the root of the repository reads files there for whoever calls it.
-        if (!isTest(file) && /new URL\(\s*["'](\.\.\/){3,}/.test(textOf(file))) return true;
-        if (isTest(file) || file.startsWith("packages/testkit/") || !/\/(src|generated)\//.test(file)) next.add(file);
-      }
+  const helpers = new Map<
+    string,
+    { paths: string[]; imports: string[]; always: boolean; follow: boolean; starts: boolean }
+  >();
+  function helper(path: string) {
+    const known = helpers.get(path);
+    if (known) return known;
+    const text = textOf(path).replace(/\b(?:import|export)\s+type\s+[^;]+;/g, "");
+    const body = text.replace(imports, "");
+    const paths = named(body, dirname(path), true, "reader");
+    // A program passed to Node as text, as an argument or on stdin, imports from its working directory.
+    if (/["'](?:--eval|-e|-)["']|--eval '/.test(text)) {
+      const inline = (text.match(/`[^`]*`|--eval '[^']*'|'[^'\n]*'|"[^"\n]*"/g) ?? []).flatMap(
+        (literal) => literal.match(imports) ?? [],
+      );
+      for (const cwd of [packageOf(path) ?? ".", ...paths.filter((file) => folders.has(file))])
+        paths.push(...named(inline.join("\n"), cwd, true));
     }
-    return false;
+    const starts = /\b(?:spawn|fork|execFile)(?:Sync)?\b/.test(body);
+    // A program can be named from the folder that it is started in.
+    const programs = starts
+      ? [...body.matchAll(/["']([\w-][\w./-]*\.[mc]?[jt]s)["']/g)].map(([, name = ""]) => name)
+      : [];
+    for (const cwd of paths.filter((file) => folders.has(file)))
+      for (const name of programs) if (files.has(join(cwd, name))) paths.push(join(cwd, name));
+    // A search reads what its patterns match, from a folder that only the program knows.
+    const searches = [...body.matchAll(/\bglobSync\(([^;]*)/g)].map(([, call = ""]) =>
+      [...call.replace(/\{[^{}]*\bcwd\b[^{}]*\}/g, "").matchAll(/["'`]([^"'`]*\*[^"'`]*)["'`]/g)].map(
+        ([, pattern = ""]) => `**/${pattern.replace(/\$\{[^{}]*\}/g, "*").replace(/^(\.{0,2}\/)+/, "")}`,
+      ),
+    );
+    // A pattern can find a folder, too.
+    for (const pattern of unique(searches.flat()))
+      paths.push(...all.filter((file) => matchesGlob(file, pattern) || matchesGlob(file, `${pattern}/**`)));
+    const root = /(?<!cwd: )new URL\(\s*["'`](\.\.\/){3,}/.test(body);
+    const made = {
+      paths,
+      starts,
+      imports: named((text.match(imports) ?? []).join("\n"), dirname(path), true),
+      follow: root || isTest(path) || path.startsWith("packages/testkit/") || !/\/(src|generated)\//.test(path),
+      // A root alone says nothing about which files the helper reads.
+      always:
+        /\bls-files\b/.test(body) ||
+        searches.some((patterns) => !patterns.length) ||
+        /new URL\(\s*`(\.\.\/){3,}\$\{/.test(body) ||
+        (root && !paths.length),
+    };
+    helpers.set(path, made);
+    return made;
+  }
+
+  // Follow test helpers for their reads. Only a started program also depends on its imports, and on what it starts itself.
+  const present = new Set(tracked());
+  const code = (file: string) => /\.(?:[mc]?[jt]s|sh)$/.test(file) && present.has(file);
+  function readsOutside(test: string): Reads {
+    const owner = packageOf(test);
+    const found = new Set<string>();
+    const next = new Set([test]);
+    const programs = new Set<string>();
+    function include(file: string) {
+      if (packageOf(file) !== owner) found.add(file);
+      if (!code(file) || programs.has(file)) return;
+      programs.add(file);
+      const info = helper(file);
+      if (info.follow) next.add(file);
+      for (const imported of info.imports) include(imported);
+      // Its data counts, and so does what it starts itself. Other code that it names is only text there.
+      for (const each of info.paths) if (code(each) ? info.starts : !whole(each)) include(each);
+    }
+    for (const path of next) {
+      const info = helper(path);
+      if (info.always) return "all";
+      for (const file of info.paths) {
+        if (code(file)) next.add(file);
+        include(file);
+      }
+      for (const file of info.imports) if (code(file) && helper(file).follow) next.add(file);
+    }
+    return found;
   }
   /** Everything that a change could reach these files through. */
   function reach(roots: readonly string[], standIns = false): Map<string, string> {
@@ -239,7 +296,7 @@ function graph(gone: readonly string[] = []) {
     for (const path of all) if (path.endsWith(".snapshot") && files.has(path.slice(0, -9))) found.add(path);
     return found;
   }
-  return { files, named, reach, used, unitOf, readsOutside };
+  return { files, names, named, reach, used, unitOf, readsOutside };
 }
 
 /** The text of one job in ci.yml, without its comments. */
@@ -498,7 +555,7 @@ type Needs = Record<string, { result: string; outputs: Record<string, string> }>
 
 /** A draft is a pull request that runs only the quick checks. Its ci-ok has another name, so it can't be merged. */
 const scoped = (event: string) => ["pull_request", "draft", "merge_group"].includes(event);
-const packageOf = (path: string) => /^(?:apps|packages)\/[^/]+/.exec(path)?.[0];
+export const packageOf = (path: string) => /^(?:apps|packages)\/[^/]+/.exec(path)?.[0];
 const globalChange = (path: string) =>
   path === "scripts/ci-jobs.ts" ||
   /(^|\/)(package|tsconfig[\w.-]*)\.json$/.test(path) ||
@@ -538,7 +595,7 @@ const READERS = [
   "packages/contracts/tests/cli.test.ts",
   "packages/contracts/tests/work-status.test.ts",
 ];
-const crossPackage = new Map<string, string[]>();
+const crossPackage = new Map<string, Map<string, Reads>>();
 export function readers(event: string, changed: readonly string[]): string[] {
   if (!scoped(event) || changed.some(globalChange)) return [];
   const tested = new Set(packagesOf(event, changed));
@@ -549,19 +606,26 @@ export function readers(event: string, changed: readonly string[]): string[] {
     const lost = READERS.filter((path) => !existsSync(path));
     if (lost.length > 0) throw new Error(`These cross-package tests are gone: ${lost.join(", ")}`);
     const all = graph(gone);
-    found = tracked()
-      .filter(
-        (path) =>
-          packageOf(path) &&
-          // The CLI's own tests include this one. It starts the API from its files.
-          (path.endsWith(".test.ts") || path === "apps/cli/tests/terminal.live.ts") &&
-          !path.includes("/fixtures/") &&
-          (READERS.includes(path) || all.readsOutside(path)),
-      )
-      .sort();
+    found = new Map();
+    for (const path of tracked()) {
+      // The CLI's own tests include this one. It starts the API from its files.
+      if (!packageOf(path) || path.includes("/fixtures/")) continue;
+      if (!path.endsWith(".test.ts") && path !== "apps/cli/tests/terminal.live.ts") continue;
+      const reads = READERS.includes(path) ? "all" : all.readsOutside(path);
+      if (reads === "all" || reads.size) found.set(path, reads);
+    }
     crossPackage.set(key, found);
   }
-  return found.filter((path) => !tested.has(packageOf(path) ?? ""));
+  const touched = [...changed];
+  for (const path of changed)
+    for (let folder = dirname(path); folder !== "."; folder = dirname(folder)) touched.push(folder);
+  return [...found]
+    .filter(
+      ([path, reads]) =>
+        !tested.has(packageOf(path) ?? "") && (reads === "all" || touched.some((file) => reads.has(file))),
+    )
+    .map(([path]) => path)
+    .sort();
 }
 
 /** Names as GitHub shows them, including individual matrix entries. */

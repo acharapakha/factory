@@ -10453,7 +10453,7 @@
       "ApprovalView_v1": {
         "title": "ApprovalView",
         "$comment": "lifecycle: draft.",
-        "description": "One frozen scope and evidence bundle, with visible links to earlier and later approvals. Every step names the bundle operation. The bundle carries no aggregate digest or mapping from evidenceRefs to members. The producer must verify the canonical bundle against scope.evidenceDigest and resolve evidence membership before offering approval. T3 approval requires step-up.",
+        "description": "One frozen scope and evidence bundle, with visible links to earlier and later approvals. Every step names the bundle operation. The bundle carries no aggregate digest or mapping from evidenceRefs to members. The producer must verify the canonical bundle against scope.evidenceDigest and resolve evidence membership before offering approval. stepUpRequired is about the owner, whose T3 approval requires step-up. A program with its own login sends none.",
         "type": "object",
         "additionalProperties": false,
         "required": [
@@ -12228,14 +12228,23 @@
       "SubmitApprovalDecision_v1": {
         "title": "SubmitApprovalDecision",
         "$comment": "lifecycle: draft.",
-        "description": "Answer the reviewed scope. The server supplies authority and citation. T3 approval requires both Factory-Challenge-Id and Factory-Step-Up in headers only.",
+        "description": "Answer the reviewed scope. The server supplies authority and citation. The owner's T3 approval requires both Factory-Challenge-Id and Factory-Step-Up in headers only. A program with its own login sends neither. For a critical change it names every check in checked.",
         "type": "object",
         "additionalProperties": false,
         "required": ["expectedDigest", "decision"],
         "properties": {
           "expectedDigest": { "$ref": "#/components/schemas/Digest_v1", "x-factory-digest": "canonical" },
           "decision": { "type": "string", "enum": ["approve", "deny"] },
-          "note": { "type": "string", "minLength": 1, "maxLength": 65536 }
+          "note": { "type": "string", "minLength": 1, "maxLength": 65536 },
+          "checked": {
+            "description": "A program approving a critical gate names each distinct rule it checked on this digest.",
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 64,
+            "uniqueItems": true,
+            "x-factory-set": true,
+            "items": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}$" }
+          }
         }
       },
       "ActivityRow_v1": {
@@ -12419,7 +12428,7 @@
       "CriticalMark_v1": {
         "title": "CriticalMark",
         "$comment": "lifecycle: draft.",
-        "description": "Why a change must wait for its owner, by fixed rules over its commits. Without a hit no rule found a reason. The gate stores the mark with its assessment, and the approval's evidence digest covers it.",
+        "description": "Why a change needs a closer look or its owner, by fixed rules over its commits. Without a hit no rule found a reason. The gate stores the mark with its assessment, and the approval's evidence digest covers it.",
         "type": "object",
         "additionalProperties": false,
         "required": ["hits"],
@@ -13528,7 +13537,7 @@
             "required": ["kind"],
             "properties": {
               "kind": {
-                "description": "run_slot is a free slot for the next run, checks are those on the pull request, code_host is a host that can't be read at the moment, and approval is a new approval for a joined change that keeps its turn.",
+                "description": "run_slot is a free slot for the next run, checks are those on the pull request, and code_host is a host that can't be read at the moment. approval is one given without the owner that no longer counts, after a step under it was begun, so the rest up to the merge is held. There may be no pull request yet. With a reason that begins with turn_until, approval is instead a new one for a joined change that keeps its turn until then.",
                 "type": "string",
                 "pattern": "^[a-z][a-z0-9_]{0,63}$",
                 "x-factory-open": true,

@@ -89,13 +89,14 @@ const MESSAGES = new Map<string, string>([
     "approval_digest_differs",
     "The digest in the command is not the digest of this request. Nothing was approved. Read the card above first.",
   ],
+  ["approval_checks_differ", "Name each rule on the current card exactly once with --checked. Nothing was approved."],
   [
     "approval_critical",
-    "This change is critical, for the reasons at the top of the card. Nothing was approved. Only the owner should decide it, without --unless-critical.",
+    "This change is critical, for the reasons at the top of the card. Nothing was approved. The --unless-critical option refuses every finding.",
   ],
   [
     "approval_critical_unknown",
-    "Nobody can say whether this change is critical. Nothing was approved. Only the owner should decide it, without --unless-critical.",
+    "Nobody can say whether this change is critical. Nothing was approved. The --unless-critical option refuses every finding.",
   ],
   [
     "approval_code_required",

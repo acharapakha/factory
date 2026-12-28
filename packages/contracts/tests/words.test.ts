@@ -71,6 +71,10 @@ test("a joined change shows its delivery deadline only while it keeps the turn",
   const facts = { work, progress, reason: {}, openApprovals: 1 };
   const at = Date.parse(until);
   assert.match(statusSentence(facts, at - 1).now, /keeps its turn until 2026-01-02 03:19 UTC/);
+  // The same kind without a time says that the merge is held, and then somebody has to act.
+  const held = statusSentence({ ...facts, progress: { ...progress, waitsFor: { kind: "approval" } } }, at - 1);
+  assert.match(held.now, /merge is held/);
+  assert.equal(held.action, "end");
   assert.deepEqual(statusSentence(facts, at), statusSentence({ ...facts, progress: {} }, at));
 });
 
