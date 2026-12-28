@@ -93,7 +93,9 @@ export function addresses(env: NodeJS.ProcessEnv) {
 const INSTANCE_ID = "local";
 /** The login for setup lives 30 days. The last day is left for what is under way. */
 const SETUP_LOGIN_MS = 29 * 24 * 60 * 60_000;
-const PROXY_IMAGE = "node:26-trixie-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e";
+/** CI pulls it by this name before the tests start. */
+export const PROXY_IMAGE =
+  "node:26-trixie-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e";
 
 type Env = Readonly<Record<string, string>>;
 /** Where the factory keeps what must outlive a start. Everything is under one folder outside the repository. */
