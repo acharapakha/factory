@@ -229,6 +229,10 @@ export const usedProviders = (
 ): ReadonlySet<string> =>
   new Set(Object.values(bindings ?? {}).flatMap(({ chain }) => chain.flatMap((id) => profiles?.[id]?.provider ?? [])));
 
+/** The providers beside Claude that setup switched on for a project. */
+export const enabledProviders = (values: SettingsValues | undefined): ReadonlySet<string> =>
+  new Set((["codex", "agy"] as const).filter((id) => values?.[`machine.providers.${id}`].adapter === id));
+
 /**
  * What this machine sets below every stored layer. Setup and the worker resolve with the same values, so a run gets
  * what setup has checked. `used` names the providers that a role selects beside Claude; without it, every one is on.

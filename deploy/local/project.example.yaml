@@ -4,10 +4,10 @@
 # Any new UUID in lower case. It is this project's name for ever. Make one with: uuidgen | tr A-F a-f
 projectId: <uuid>
 
-# The Claude account of this machine, and what it runs with.
+# What the agents run with: claude, codex or agy (Antigravity). Its program must be installed and signed in.
 provider: claude
 profileId: main
-model: <a model name that the Claude program knows>
+model: <a model name that this program knows>
 effort: high
 
 # How you approve a merge. false: you confirm it with a plain yes, and so can every program that has your login.

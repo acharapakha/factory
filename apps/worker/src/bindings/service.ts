@@ -5,6 +5,7 @@ import { type githubCodeHost, githubReadGuide } from "@acharapakha/factory-conne
 import { err, ok } from "@acharapakha/factory-contracts/kernel";
 import { type BrokerDependencies, recoverShipment } from "@acharapakha/factory-features/broker/activities";
 import {
+  enabledProviders,
   githubRepository,
   machineDefaults,
   repositoryPath,
@@ -81,8 +82,7 @@ async function readSetup(context: ProjectContext, { projectId, hostId, buildId }
   if (!repo || !place || others.length > 0) throw new Error(`Project ${projectId} must name one repository on GitHub`);
   const providers = release.manifest.profiles.map(({ provider }) => provider);
   const reader = stepReader(place, repo.repoId, stored);
-  const values = stored.snapshot?.values;
-  const used = new Set((["codex", "agy"] as const).filter((id) => values?.[`machine.providers.${id}`].adapter === id));
+  const used = enabledProviders(stored.snapshot?.values);
   return {
     reader,
     repoId: repo.repoId,

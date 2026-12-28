@@ -50,7 +50,7 @@ import type {
   openDirectory,
   ProjectChangeRequest,
 } from "@acharapakha/factory-platform-db/provision";
-import { machineDefaults, usedProviders } from "../release.ts";
+import { enabledProviders, machineDefaults } from "../release.ts";
 import { fileIdentity, resolveSetup, type SetupInput, setupLayers, snapshotWorkflow } from "../store.ts";
 import { checkedProjectChange } from "./proof.ts";
 
@@ -160,8 +160,7 @@ async function readInputs(
     )
       return;
   }
-  const used = usedProviders(project.values["project.bindings.{role}"], owner.values["user.model_profiles.{id}"]);
-  const defaults = machineDefaults({ image, dataRoot, used }, pack);
+  const defaults = machineDefaults({ image, dataRoot, used: enabledProviders(snapshot.values) }, pack);
   if (!latest && snapshot.snapshotRef.provenanceRef === "project-setup") {
     const workflowId = snapshotWorkflow(machineId, defaults, project, owner, machine);
     const id = await readTogether(ctx, (read) => read.settingsSnapshotId(workflowId, 0));

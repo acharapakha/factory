@@ -11,7 +11,7 @@ export function validAddress(value: string) {
 }
 
 /** Read the private file as latin1 so that every byte is checked. Never quote a line in an error. */
-export function parseAccountEmails(text: string, required: readonly string[] = ["claude"]) {
+export function parseAccountEmails(text: string, required: readonly string[] = []) {
   const invalid = () =>
     err(
       `must hold one e-mail address per provider (at least ${MIN_VALUE_BYTES} bytes each). Use a plain address for Claude alone or label each line with the provider name, a colon and a space.`,
