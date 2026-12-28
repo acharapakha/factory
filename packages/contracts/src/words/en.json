@@ -255,6 +255,7 @@
       "other": "The item is in a state that this program doesn't know: {status}.",
       "delivered": "Delivered.",
       "deliveredMerged": "Delivered. The change is merged.",
+      "deliveredNote": "Delivered. {reason}",
       "unproven": "Delivered. {reason}",
       "failed": "Failed. {reason}",
       "cancelled": "Cancelled. {reason}",

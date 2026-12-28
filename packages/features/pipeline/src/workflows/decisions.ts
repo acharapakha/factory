@@ -307,7 +307,13 @@ export function leaseRelease(
 /** How a stage leaves its gates. An escalation has a finding of no kind, which routing always escalates. */
 export type GateExit =
   | { readonly result: "clean"; readonly evidence?: StageEvidence }
-  | { readonly result: "shipped"; readonly revisionRef: Id; readonly evidence?: StageEvidence }
+  | {
+      readonly result: "shipped";
+      readonly revisionRef: Id;
+      readonly evidence?: StageEvidence;
+      /** What is wrong on the target branch, although this change isn't shown to have caused it. */
+      readonly note?: EndReason | undefined;
+    }
   | {
       readonly result: "finding";
       readonly findingId: Id;
@@ -320,14 +326,13 @@ export type GateExit =
 export const CI_WAIT = { pollMs: 60_000, maxMs: 2 * 60 * 60_000 } as const;
 
 function mainRed(prefix: "main_red:" | "main_red_before:" | "main_red_once:", check: string) {
-  return { next: "red", reason: `${prefix}${check.slice(0, 128 - prefix.length)}` } as const;
+  return { next: "verified", note: `${prefix}${check.slice(0, 128 - prefix.length)}` } as const;
 }
 
-/** A late definitive result still tells us what happened to the merge. */
+/** Only a failure that this change caused concerns its ticket. Any other is a note on the delivery. */
 export function mainDecision(answer: MainVerification | null, elapsedMs: number, failedOnce?: string) {
-  if (answer?.variant === "passed") return { next: "verified" } as const;
+  if (answer?.variant === "passed") return { next: "verified", note: undefined } as const;
   if (answer?.variant === "failed") {
-    // Recorded failures have no cause and must still end immediately with the original name.
     if (answer.cause === "caused_here") return { next: "repair", check: answer.check } as const;
     if (answer.cause === "broken_before") return mainRed("main_red_before:", answer.check);
     if (answer.cause === "maybe_chance") failedOnce = answer.check;
@@ -340,8 +345,8 @@ export function mainDecision(answer: MainVerification | null, elapsedMs: number,
     if (remaining <= 0) return mainRed("main_red_once:", failedOnce);
     return { next: "wait", ms: Math.min(5 * 60_000, remaining), failedOnce } as const;
   }
-  if (answer?.variant === "none" && elapsedMs >= 10 * 60_000) return { next: "verified" } as const;
-  if (elapsedMs >= CI_WAIT.maxMs) return { next: "unverified" } as const;
+  if (answer?.variant === "none" && elapsedMs >= 10 * 60_000) return { next: "verified", note: undefined } as const;
+  if (elapsedMs >= CI_WAIT.maxMs) return { next: "verified", note: "main_unverified" } as const;
   return { next: "wait", ms: Math.min(CI_WAIT.pollMs, CI_WAIT.maxMs - elapsedMs) } as const;
 }
 
@@ -433,7 +438,6 @@ const SHIP_STEPS = {
     repair_started: "waiting_repair",
     main_verified: "shipped",
     main_failed: "escalated",
-    main_wait_exhausted: "escalated",
   },
 } as const satisfies Partial<Record<ShipPhase, Readonly<Record<string, ShipStep>>>>;
 
@@ -579,7 +583,12 @@ export const unanswered = (at: Instant): readonly StepEvent[] => [
 
 export type NextStage =
   | { readonly to: "stage"; readonly stageId: string; readonly counters: EdgeCounters }
-  | { readonly to: "delivered"; readonly evidence: StageEvidence; readonly counters: EdgeCounters }
+  | {
+      readonly to: "delivered";
+      readonly evidence: StageEvidence;
+      readonly note?: EndReason | undefined;
+      readonly counters: EdgeCounters;
+    }
   | { readonly to: "stopped"; readonly afterMerge?: true; readonly reason: EndReason; readonly counters: EdgeCounters };
 
 /** Where an exited stage leads. A route this workflow cannot take stops the item with its reason. */
@@ -614,7 +623,7 @@ export function nextStage(
       if (!successful) return { to: "stopped", reason, counters: counted };
       // Only a stage that passed its assessment delivers, and a ship stage passes only as `shipped`.
       return outcome === "passed" && "evidence" in exit && exit.evidence !== undefined
-        ? { to: "delivered", evidence: exit.evidence, counters: counted }
+        ? { to: "delivered", evidence: exit.evidence, note: "note" in exit ? exit.note : undefined, counters: counted }
         : stop("successful_end_without_a_pass");
     }
     default:
