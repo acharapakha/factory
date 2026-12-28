@@ -17,6 +17,7 @@ activities:
   implements:
     - gate.assess.v1
     - gate.joinBase.v1
+    - gate.observePr.v1
     - gate.planPublication.v1
     - gate.planShip.v1
     - gate.recordAccepted.v1
@@ -37,12 +38,16 @@ The broker renders and dispatches steps and checks their conditions again before
 ## Interface
 
 `./activities` exports `shipActivities(store, host, ci?)` and the storage types.
-`shipStore(context, { source, join, closeForJoin, facts, ticketNamed, shipment })` is the store on the project's database.
+`shipStore(context, { source, join, closeForJoin, facts, ticketNamed, shipment, publication })` is the store on the project's database.
 The app resolves the source and the remaining facts through the `read` it receives, and passes
-the broker's `readShipment` as `shipment`. The gate reads all of them on one snapshot.
+the broker's `readShipment` as `shipment` and `readPublication` as `publication`. The gate reads all of them on one snapshot.
 `acceptedLookup(context)` returns a function that tells whether a revision reference was accepted for
 a given item and traversal. It answers false on a miss and throws when storage fails.
 
+- `gate.observePr.v1` reads a completed publication and asks the host outside the transaction.
+  The first successful observation for the request wins. Missing facts stay unknown. A failed
+  status read leaves no record. `readObservation(read, { itemId, requestId })` returns the
+  stored observation for that item or null.
 - `gate.planPublication.v1` pins a separate answer per request. It checks the gate inputs,
   including the worker's search for the ticket in the proposed public text, before planning
   the push and pull request. An ineligible or already published change gets `not_now`.

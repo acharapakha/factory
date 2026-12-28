@@ -202,6 +202,8 @@ import type { BaseJoin } from "../generated/types/ship/BaseJoin.ts";
 import type { BaseJoinRequest } from "../generated/types/ship/BaseJoinRequest.ts";
 import type { GateAssessmentInput } from "../generated/types/ship/GateAssessmentInput.ts";
 import type { GateVerdict } from "../generated/types/ship/GateVerdict.ts";
+import type { PrObservation } from "../generated/types/ship/PrObservation.ts";
+import type { PrObservationRequest } from "../generated/types/ship/PrObservationRequest.ts";
 import type { PublicationAnswer } from "../generated/types/ship/PublicationAnswer.ts";
 import type { RecordAcceptedInput } from "../generated/types/ship/RecordAcceptedInput.ts";
 import type { ShipPlan } from "../generated/types/ship/ShipPlan.ts";
@@ -231,6 +233,7 @@ export const activityNames = [
   "effect.reconcile.v1",
   "gate.assess.v1",
   "gate.joinBase.v1",
+  "gate.observePr.v1",
   "gate.planPublication.v1",
   "gate.planShip.v1",
   "gate.recordAccepted.v1",
@@ -339,6 +342,7 @@ export const activities = {
   "effect.reconcile.v1": { kind: "activity", name: "effect.reconcile.v1", execution: "control" } as const,
   "gate.assess.v1": { kind: "activity", name: "gate.assess.v1", execution: "control" } as const,
   "gate.joinBase.v1": { kind: "activity", name: "gate.joinBase.v1", execution: "control" } as const,
+  "gate.observePr.v1": { kind: "activity", name: "gate.observePr.v1", execution: "control" } as const,
   "gate.planPublication.v1": { kind: "activity", name: "gate.planPublication.v1", execution: "control" } as const,
   "gate.planShip.v1": { kind: "activity", name: "gate.planShip.v1", execution: "control" } as const,
   "gate.recordAccepted.v1": { kind: "activity", name: "gate.recordAccepted.v1", execution: "control" } as const,
@@ -516,6 +520,7 @@ export interface AllActivities {
   readonly "effect.reconcile.v1": (input: StepReconciliation) => Promise<StepDisposition>;
   readonly "gate.assess.v1": (input: GateAssessmentInput) => Promise<GateVerdict>;
   readonly "gate.joinBase.v1": (input: BaseJoinRequest) => Promise<BaseJoin>;
+  readonly "gate.observePr.v1": (input: PrObservationRequest) => Promise<PrObservation>;
   readonly "gate.planPublication.v1": (input: StageRequest) => Promise<PublicationAnswer>;
   readonly "gate.planShip.v1": (input: StageRequest) => Promise<ShipPlan>;
   readonly "gate.recordAccepted.v1": (input: RecordAcceptedInput) => Promise<AcceptedRevision>;

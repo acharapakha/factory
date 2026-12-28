@@ -1,0 +1,10 @@
+{
+  "value": {
+    "projectId": "project",
+    "itemId": "item",
+    "traversalId": "pass",
+    "stageId": "ship",
+    "requestId": "look",
+    "operationKey": "publication"
+  }
+}

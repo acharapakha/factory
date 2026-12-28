@@ -1,0 +1,12 @@
+{
+  "value": {
+    "projectId": "project",
+    "itemId": "item",
+    "traversalId": "pass",
+    "stageId": "ship",
+    "requestId": "look",
+    "operationKey": "publication",
+    "prNumber": 7
+  },
+  "rejectedBy": "schema"
+}

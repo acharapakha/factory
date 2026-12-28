@@ -1,0 +1,71 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:ship:PrObservation:1
+title: PrObservation
+$comment: "lifecycle: draft."
+description: The first successful observation under the request ID. An unavailable answer leaves the ID free.
+type: object
+discriminator: { propertyName: variant }
+oneOf:
+  - type: object
+    additionalProperties: false
+    required:
+      [
+        variant,
+        observationId,
+        observedAt,
+        operationId,
+        prNumber,
+        publishedRevision,
+        headRevision,
+        baseBranch,
+        targetBranch,
+        status,
+      ]
+    properties:
+      variant: { const: observed }
+      observationId: { $ref: "urn:factory:common:Id:1" }
+      observedAt: { $ref: "urn:factory:common:Instant:1" }
+      operationId: { $ref: "urn:factory:common:Id:1" }
+      prNumber: { type: integer, minimum: 1, maximum: 9007199254740991 }
+      publishedRevision: { type: string, pattern: "^([0-9a-f]{40}|[0-9a-f]{64})$" }
+      headRevision: { type: string, pattern: "^([0-9a-f]{40}|[0-9a-f]{64})$" }
+      baseBranch: { description: Where the approved publication goes., type: string, minLength: 1 }
+      targetBranch:
+        {
+          description: Where the pull request goes now. Another branch than baseBranch was never approved.,
+          type: string,
+          minLength: 1,
+        }
+      status:
+        type: object
+        discriminator: { propertyName: variant }
+        oneOf:
+          - type: object
+            additionalProperties: false
+            required: [variant, mergeability, review, checks, baseRevision, requiresUpToDate, route]
+            properties:
+              variant: { const: open }
+              mergeability: { type: string, enum: [mergeable, conflict, behind, blocked, calculating] }
+              review: { type: string, enum: [enough, missing, changes_requested, unknown] }
+              checks: { type: string, enum: [passed, failed, running, none, unknown] }
+              awaited: { $ref: "urn:factory:common:Id:1" }
+              baseRevision: { type: [string, "null"], pattern: "^([0-9a-f]{40}|[0-9a-f]{64})$" }
+              requiresUpToDate: { enum: [true, false, unknown] }
+              route: { type: string, enum: [direct, queue, external, unknown] }
+          - type: object
+            additionalProperties: false
+            required: [variant]
+            properties:
+              variant: { const: closed }
+          - type: object
+            additionalProperties: false
+            required: [variant, mergedRevision]
+            properties:
+              variant: { const: merged }
+              mergedRevision: { type: string, pattern: "^([0-9a-f]{40}|[0-9a-f]{64})$" }
+  - type: object
+    additionalProperties: false
+    required: [variant, reason]
+    properties:
+      variant: { const: unavailable }
+      reason: { type: string, enum: [host_unreadable, access_withdrawn] }

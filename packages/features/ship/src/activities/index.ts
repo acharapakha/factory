@@ -5,8 +5,9 @@ import { alive } from "@acharapakha/factory-platform/temporal/heartbeat";
 import { StorageRefusal } from "@acharapakha/factory-platform-db";
 import { accept } from "./accept.ts";
 import { assess } from "./assess.ts";
-import { bindInputs, type GateHost } from "./bind.ts";
+import { bindInputs } from "./bind.ts";
 import { markOf } from "./mark.ts";
+import { type ObservationHost, observePr } from "./observe.ts";
 import { planMerge, planPublication, planShip } from "./plan.ts";
 import { type CiReturns, returnCi } from "./return-ci.ts";
 import type { ShipSource, ShipStore } from "./types.ts";
@@ -16,16 +17,18 @@ export { contentMatters, joinLabels, matchProtected } from "@acharapakha/factory
 export type { GateHost } from "./bind.ts";
 export { clashReason, type JoinedChange, type JoinOutcome, joinedMirrors, joinsOf, lastJoin } from "./join.ts";
 export { takenBack } from "./mark.ts";
+export { type ObservationHost, readObservation } from "./observe.ts";
 export { matchPlan, planMerge, planPublication, planShip, stepProblem } from "./plan.ts";
 export type { CiReturns } from "./return-ci.ts";
 export { MAX_REVIEW_FINDING_BYTES, reviewFinding } from "./review-findings.ts";
 export { acceptedLookup, type ShipResolver, shipStore } from "./store.ts";
-export type { AssessmentRecord, MergeSnapshot, ShipSnapshot, ShipSource, ShipStore } from "./types.ts";
+export type { AssessmentRecord, MergeSnapshot, Publication, ShipSnapshot, ShipSource, ShipStore } from "./types.ts";
 
 const published = (source: ShipSource) => source.openPr !== null && source.expectedOldRevision === source.headRevision;
 
-export function shipActivities(store: ShipStore, host: GateHost, ci?: CiReturns) {
+export function shipActivities(store: ShipStore, host: ObservationHost, ci?: CiReturns) {
   return registerActivities([
+    implementActivity("gate.observePr.v1", (input) => observePr(store, host, input)),
     implementActivity("gate.planPublication.v1", async (input) => {
       if (input.acceptedRevisionRef !== undefined)
         throw new ActivityContractError("invalid_request", "gate.planPublication.v1", ["acceptedRevisionRef"]);

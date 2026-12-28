@@ -32,6 +32,7 @@ import {
   brokerStore,
   closeForJoin,
   readFailedMerge,
+  readPublication,
   readRecovery,
   readShipment,
   recoverShipment,
@@ -51,6 +52,8 @@ import {
   acceptedLookup,
   type JoinOutcome,
   lastJoin,
+  type ObservationHost,
+  readObservation,
   type ShipSource,
   shipActivities,
   shipStore,
@@ -139,7 +142,12 @@ function fakeHost(branch: string, tip: Tip, lateMerge?: string, pushed?: string)
     representationDigest: pr?.expectedRepresentationDigest ?? landed ?? digest("nothing"),
     observedAtMs: at,
   });
-  const host: BrokerDependencies["host"] = {
+  const host: BrokerDependencies["host"] & ObservationHost = {
+    prStatus: async () => ({
+      ok: true,
+      value: { state: "open", headSha: tip.head, baseRef: "main", mergeability: "mergeable", reviewDecision: "none" },
+    }),
+    mergeRule: async () => ({ ok: false, error: { kind: "permission_denied", reason: "rules" } }),
     manifest: () =>
       (["git_push", "open_pr", "update_pr", "merge"] as const).map((effectClass) => ({
         effectClass,
@@ -347,6 +355,7 @@ before(async () => {
     for (const itemId of [
       "item-program",
       "item-publication",
+      "item-observed",
       "item-not-started",
       "item-no-turn",
       "item-resumed",
@@ -536,6 +545,7 @@ async function factory(t: TestContext, itemId: string, lateMerge?: string, looku
       };
     },
     ticketNamed: async () => [],
+    publication: readPublication,
     shipment: (body) => readShipment(after.body ?? body),
   });
   const gate = shipActivities(gateStore, host);
@@ -866,6 +876,45 @@ test("publication pins a separate source and assessment for the same stage reque
   assert.deepEqual(await plan(f.request), answer);
   assert.deepEqual(await plan({ ...f.request, requestId: "no-summary" }), { variant: "not_now" });
   await assert.rejects(plan({ ...f.request, stageId: "build" }), { code: "IDEMPOTENCY_CONFLICT" });
+});
+
+// A plan alone proves nothing. Only a verified publication can leave a replayable observation for this item.
+test("the first observation of a completed publication survives a change on the host", async (t) => {
+  const f = await factory(t, "item-observed");
+  const plan = await f.gate["gate.planPublication.v1"](f.request);
+  assert.equal(plan.variant, "planned");
+  const { proposal } = plan.plan;
+  const { scope, operationKey } = proposal;
+  const { operationId } = await f.broker["effect.propose.v1"](proposal);
+  assert.ok(operationId);
+  const observe = f.gate["gate.observePr.v1"];
+  const request = { ...f.request, operationKey };
+  await assert.rejects(observe(request), refused("publication"));
+  const approval = await f.gate["gate.assess.v1"]({ gateKind: "ship", scope, operationKey });
+  assert.equal(approval.variant, "owner_required");
+  await f.approve(approval);
+  await f.dispatch("push", approval, operationId);
+  await f.probe("push", "observed", operationId);
+  await f.dispatch("pr", approval, operationId);
+  await settle(f, "pr", operationId);
+  await assert.rejects(observe({ ...request, stageId: "other" }), refused("stage"));
+  const [first, second] = await Promise.all([observe(request), observe(request)]);
+  assert.partialDeepStrictEqual(first, { variant: "observed", operationId, prNumber: 7, status: { checks: "passed" } });
+  assert.deepEqual(second, first);
+  f.checks.failed = true;
+  assert.deepEqual(await observe(request), first);
+  await assert.rejects(observe({ ...request, operationKey: f.proposal.operationKey }), {
+    code: "IDEMPOTENCY_CONFLICT",
+  });
+  await readTogether(f.service, async (read) => {
+    assert.deepEqual(await readObservation(read, request), first);
+    assert.equal(await readObservation(read, { ...request, itemId: "other" }), null);
+    assert.equal((await read.shipRecords("observed", request.itemId)).length, 1);
+  });
+  await asOperator("update public.ship_records set body='{}' where kind='observed' and subject_id=$1", [
+    request.itemId,
+  ]);
+  await assert.rejects(observe(request), refused("stored_observation"));
 });
 
 // Each activity commits on its own, so only the stored rows carry the approval, its uses and the proof to the end.

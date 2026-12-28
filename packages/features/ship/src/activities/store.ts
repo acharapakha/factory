@@ -29,8 +29,9 @@ import { branchTarget } from "./accept.ts";
 import { fingerprint, IDEMPOTENCY_CONFLICT, recordId } from "./identity.ts";
 import { type JoinOutcome, joinId, joinRecord, joinSpent, type PushedChange } from "./join.ts";
 import { takenBack } from "./mark.ts";
+import { observationRecordId } from "./observe.ts";
 import { planKey, planShip } from "./plan.ts";
-import type { GateInputs, MergeSnapshot, ShipSnapshot, ShipSource, ShipStore } from "./types.ts";
+import type { GateInputs, MergeSnapshot, Publication, ShipSnapshot, ShipSource, ShipStore } from "./types.ts";
 
 /** What the app knows beyond storage. The storage readers use the transaction's `read`. */
 export interface ShipResolver {
@@ -60,6 +61,7 @@ export interface ShipResolver {
   /** Search the same commits and rendered text as the broker, before it stores an operation. */
   ticketNamed(proposal: EffectProposal, read: Reads): Promise<readonly string[] | null>;
   /** The broker's reader of its own operation record. */
+  publication(body: unknown): Omit<Publication, "operationId" | "itemId" | "requiredChecks"> | null;
   shipment(body: unknown): {
     mergeDenied: boolean;
     ticketNamed: readonly string[];
@@ -82,7 +84,12 @@ const isPinned = (body: unknown): body is Pinned =>
     (validatePublicationPlan(body.plan) && body.plan.proposal.effectClass === "open_pr"));
 
 type GateActivity =
-  "gate.planPublication.v1" | "gate.joinBase.v1" | "gate.planShip.v1" | "gate.assess.v1" | "gate.recordAccepted.v1";
+  | "gate.observePr.v1"
+  | "gate.planPublication.v1"
+  | "gate.joinBase.v1"
+  | "gate.planShip.v1"
+  | "gate.assess.v1"
+  | "gate.recordAccepted.v1";
 // The same call meets the same input and the same stored record, so none of these is worth a retry.
 function refuse(activity: GateActivity, field: string): never {
   throw new ActivityContractError("invalid_request", activity, [field]);
@@ -320,6 +327,38 @@ export function shipStore(context: ProjectContext, resolver: ShipResolver): Ship
       if (stored.plan === null) return { variant: "not_now" };
       if (!isPinned(stored) || !validatePublicationPlan(stored.plan)) refuse(activity, "stored_plan");
       return { variant: "planned", plan: stored.plan };
+    },
+    async readObservation(input) {
+      const activity = "gate.observePr.v1";
+      own(activity, input.projectId);
+      return final(
+        activity,
+        readTogether(context, async (read) => {
+          const stored = await read.shipRecord("observed", observationRecordId(input.requestId));
+          if (stored) return stored;
+          await atStage(activity, input, read, true);
+          const found = await shipped(read, input.operationKey);
+          if (found?.effect.state !== "complete") return { publication: null };
+          const { effect, source } = found;
+          const { itemId } = effect.proposal.scope;
+          const proof = resolver.publication(effect.body);
+          if (!proof || !itemId) return { publication: null };
+          const { requiredChecks } = source;
+          const publication = { ...proof, itemId, operationId: effect.operationId };
+          return { publication: requiredChecks ? { ...publication, requiredChecks } : publication };
+        }),
+      );
+    },
+    async recordObservation(input, result) {
+      const activity = "gate.observePr.v1";
+      own(activity, input.projectId);
+      return final(
+        activity,
+        keepShipRecord(context, "observed", observationRecordId(input.requestId), async (read) => {
+          await atStage(activity, input, read, true);
+          return { body: { request: input, result }, subjectId: input.itemId };
+        }),
+      );
     },
     async readGate(input) {
       own("gate.assess.v1", input.scope.projectId);

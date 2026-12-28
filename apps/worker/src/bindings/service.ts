@@ -38,7 +38,7 @@ type GitHub = ReturnType<typeof githubCodeHost>;
 /** What the worker needs of a code host. A test on this machine brings another one. */
 export type WorkerHost = BrokerDependencies["host"] &
   Pick<CodeHost, "liveFacts"> &
-  Pick<GitHub, "mirrorRepository"> &
+  Pick<GitHub, "mirrorRepository" | "prStatus" | "mergeRule"> &
   CheckLogHost;
 export interface Outside {
   codeHost(place: Place): WorkerHost & { dispose?(): Promise<void> };

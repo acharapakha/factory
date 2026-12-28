@@ -3,6 +3,7 @@ import {
   type AcceptedRevision,
   type BaseJoin,
   type GateAssessmentInput,
+  type PrObservationRequest,
   type PublicationAnswer,
   type ShipPlan,
   type StageRequest,
@@ -13,6 +14,8 @@ import type { CodeHostLiveFacts, CodeHostLiveFactsTarget } from "@acharapakha/fa
 import {
   type AssessmentRecord,
   type MergeSnapshot,
+  type ObservationHost,
+  type Publication,
   type ShipSnapshot,
   type ShipSource,
   type ShipStore,
@@ -84,12 +87,33 @@ export class Store implements ShipStore {
   saved: AcceptedRevision | null = null;
   live = liveFacts();
   targets: CodeHostLiveFactsTarget[] = [];
-  run = shipActivities(this, {
+  observations = new Map<string, unknown>();
+  published: Publication | null = {
+    ...source(),
+    itemId: stage.itemId,
+    operationId: "operation",
+    prNumber: 7,
+    headRevision: base,
+    requiredChecks: ["test"],
+  };
+  async readObservation({ requestId }: PrObservationRequest) {
+    return this.observations.has(requestId)
+      ? { body: this.observations.get(requestId) }
+      : { publication: this.published };
+  }
+  async recordObservation(request: PrObservationRequest, result: unknown) {
+    if (!this.observations.has(request.requestId)) this.observations.set(request.requestId, { request, result });
+    return this.observations.get(request.requestId);
+  }
+  host: ObservationHost = {
+    prStatus: async () => assert.fail(),
+    mergeRule: async () => assert.fail(),
     liveFacts: async (target) => {
       this.targets.push(target);
       return { ok: true, value: this.live };
     },
-  });
+  };
+  run = shipActivities(this, this.host);
   async plan(input: StageRequest, build: (source: ShipSource | null) => ShipPlan) {
     const plan = this.plans.get(input.requestId) ?? build(this.source);
     this.plans.set(input.requestId, plan);

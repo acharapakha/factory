@@ -14,6 +14,8 @@ import type {
   GateAssessmentInput,
   Labels,
   OperationState,
+  PrObservation,
+  PrObservationRequest,
   PublicationAnswer,
   RecordAcceptedInput,
   ShipPlan,
@@ -135,6 +137,12 @@ export interface MergeSnapshot {
 
 export type GateInputs = Omit<ShipSnapshot, "operation" | "steps">;
 
+export type Publication = Pick<ShipSource, "repo" | "branch" | "baseBranch" | "headRevision" | "requiredChecks"> & {
+  prNumber: number;
+  operationId: string;
+  itemId: string;
+};
+
 export interface ShipStore {
   /** Joins the finished change with the target branch as it is now, and stores the first result by request ID. */
   join(input: BaseJoinRequest): Promise<BaseJoin>;
@@ -147,6 +155,11 @@ export interface ShipStore {
       facts: (proposal: EffectProposal) => Promise<GateInputs | null>,
     ) => Promise<PublicationAnswer>,
   ): Promise<PublicationAnswer>;
+  readObservation(input: PrObservationRequest): Promise<{ body: unknown } | { publication: Publication | null }>;
+  recordObservation(
+    input: PrObservationRequest,
+    result: Extract<PrObservation, { variant: "observed" }>,
+  ): Promise<unknown>;
   readGate(input: GateAssessmentInput): Promise<ShipSnapshot | null>;
   /** Resolve only on commit or identical replay. */
   recordAssessment(record: AssessmentRecord): Promise<void>;

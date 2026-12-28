@@ -1,0 +1,18 @@
+id: gate.observePr.v1
+kind: activity
+execution: control
+owner: ship
+callers:
+  - pipeline.WorkItemWorkflow
+input: urn:factory:ship:PrObservationRequest:1
+output: urn:factory:ship:PrObservation:1
+identity: requestIdentity
+authority: workflowControl
+evidence:
+  - PrObserved
+failures:
+  - invalid_request
+  - access_denied
+  - IDEMPOTENCY_CONFLICT
+lifecycle: draft
+version: 1.0.0

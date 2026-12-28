@@ -1,0 +1,155 @@
+import {
+  ActivityContractError,
+  type PrObservation,
+  type PrObservationRequest,
+  validatePrObservation,
+  validatePrObservationRequest,
+} from "@acharapakha/factory-contracts";
+import { type MergeChoice, mergeRoute } from "@acharapakha/factory-domain/decisions";
+import type { Reads } from "@acharapakha/factory-platform-db";
+import type { CodeHostError, CodeHostResult, CodeHostUnknownFact } from "@acharapakha/factory-ports/code-host";
+import type { GateHost } from "./bind.ts";
+import { fingerprint, IDEMPOTENCY_CONFLICT, recordId } from "./identity.ts";
+import type { Publication, ShipStore } from "./types.ts";
+
+type Observed = Extract<PrObservation, { variant: "observed" }>;
+type Open = Extract<Observed["status"], { variant: "open" }>;
+type Status = { headSha: string; baseRef: string } & (
+  | { state: "open"; mergeability: Open["mergeability"]; reviewDecision: "approved" | "none" | "changes_requested" }
+  | { state: "closed" }
+  | { state: "merged"; mergeCommitSha: string }
+);
+interface Rules {
+  requiresMergeQueue: boolean | CodeHostUnknownFact;
+  requiredApprovals: number | CodeHostUnknownFact;
+  requiresCodeOwnerReview: boolean | CodeHostUnknownFact;
+  requiresUpToDate?: boolean | null;
+}
+
+export interface ObservationHost extends GateHost {
+  readonly choice?: MergeChoice;
+  prStatus(repo: Publication["repo"], number: number): Promise<CodeHostResult<Status>>;
+  mergeRule(repo: Publication["repo"], branch: string): Promise<CodeHostResult<Rules>>;
+}
+
+const activity = "gate.observePr.v1";
+export const observationRecordId = (requestId: string) => recordId([activity, requestId]);
+
+function stored(body: unknown, requestId: string) {
+  if (
+    !body ||
+    typeof body !== "object" ||
+    !("request" in body) ||
+    !("result" in body) ||
+    !validatePrObservationRequest(body.request) ||
+    body.request.requestId !== requestId ||
+    !validatePrObservation(body.result) ||
+    body.result.variant !== "observed" ||
+    body.result.observationId !== requestId
+  )
+    throw new ActivityContractError("invalid_request", activity, ["stored_observation"]);
+  return { request: body.request, result: body.result };
+}
+
+export async function readObservation(read: Reads, { itemId, requestId }: { itemId: string; requestId: string }) {
+  const found = await read.shipRecord("observed", observationRecordId(requestId));
+  if (!found) return null;
+  const { request, result } = stored(found.body, requestId);
+  return request.itemId === itemId ? result : null;
+}
+
+function review({ reviewDecision, mergeability }: Extract<Status, { state: "open" }>, rules?: Rules): Open["review"] {
+  if (reviewDecision === "changes_requested") return "changes_requested";
+  if (rules?.requiredApprovals === 0 && rules.requiresCodeOwnerReview === false) return "enough";
+  if (reviewDecision === "approved") return mergeability === "mergeable" ? "enough" : "unknown";
+  return rules?.requiresCodeOwnerReview === true ||
+    (typeof rules?.requiredApprovals === "number" && rules.requiredApprovals > 0)
+    ? "missing"
+    : "unknown";
+}
+
+const withdrawn = (error: CodeHostError) =>
+  error.kind === "auth_failed" || (error.kind === "not_found" && error.resource === "repo");
+const denied = { variant: "unavailable", reason: "access_withdrawn" } as const;
+const unreadable = { variant: "unavailable", reason: "host_unreadable" } as const;
+const checks = { green: "passed", failed: "failed", pending: "running", none: "none" } as const;
+
+// A null answer means the reads disagree. Start again with the status, including all its reviews.
+async function look(
+  host: ObservationHost,
+  publication: Publication,
+  observationId: string,
+): Promise<PrObservation | null> {
+  const { repo, branch, prNumber, baseBranch, requiredChecks } = publication;
+  const status = await host.prStatus(repo, prNumber);
+  if (!status.ok) {
+    const { error } = status;
+    if (error.kind === "precondition_failed" || (error.kind === "conflict" && error.resource === "pr")) return null;
+    return withdrawn(error) || error.kind === "permission_denied" ? denied : unreadable;
+  }
+  const pr = status.value;
+  const headRevision = pr.headSha;
+  const answer = (status: Observed["status"]): Observed => ({
+    variant: "observed",
+    observationId,
+    observedAt: new Date().toISOString(),
+    operationId: publication.operationId,
+    prNumber,
+    publishedRevision: publication.headRevision,
+    headRevision,
+    baseBranch,
+    targetBranch: pr.baseRef,
+    status,
+  });
+  if (pr.state === "closed") return answer({ variant: "closed" });
+  if (pr.state === "merged") return answer({ variant: "merged", mergedRevision: pr.mergeCommitSha });
+
+  const rule = await host.mergeRule(repo, baseBranch);
+  if (!rule.ok && withdrawn(rule.error)) return denied;
+  const rules = rule.ok ? rule.value : undefined;
+  const target = { repo, branch, baseBranch, prNumber, headSha: headRevision, effectClass: "merge" } as const;
+  const live = await host.liveFacts({
+    ...target,
+    skipWorkflows: true,
+    ...(requiredChecks !== undefined && { requiredChecks }),
+  });
+  if (!live.ok) return withdrawn(live.error) || live.error.kind === "permission_denied" ? denied : unreadable;
+  const { ref_state: ref, pr_state: pull, checks_on_head: onHead, base_ref: base, headIncludesBase } = live.value;
+  const summary = onHead.status === "known" ? onHead.checks : undefined;
+  if (
+    (ref.status === "known" && ref.state === "present" && ref.sha !== headRevision) ||
+    (pull.status === "known" && (pull.pr.headSha !== headRevision || pull.pr.baseRef !== pr.baseRef)) ||
+    (summary && summary.headSha !== headRevision) ||
+    (headIncludesBase.status === "known" && headIncludesBase.headSha !== headRevision)
+  )
+    return null;
+  return answer({
+    variant: "open",
+    mergeability: pr.mergeability,
+    review: review(pr, rules),
+    checks: summary ? checks[summary.overall] : "unknown",
+    ...(summary?.awaited !== undefined && { awaited: summary.awaited }),
+    baseRevision: base.status === "known" && base.state === "present" ? base.sha : null,
+    requiresUpToDate: rules?.requiresUpToDate ?? "unknown",
+    route: mergeRoute(rules ?? { requiresMergeQueue: { status: "unknown", reason: "unreadable" } }, host.choice).route,
+  });
+}
+
+export async function observePr(store: ShipStore, host: ObservationHost, input: PrObservationRequest) {
+  const before = await store.readObservation(input);
+  const replay = (body: unknown) => {
+    const { request, result } = stored(body, input.requestId);
+    if (fingerprint(request) !== fingerprint(input))
+      throw new IDEMPOTENCY_CONFLICT("IDEMPOTENCY_CONFLICT: another request made this observation");
+    return result;
+  };
+  if ("body" in before) return replay(before.body);
+  const { publication } = before;
+  if (!publication || publication.itemId !== input.itemId)
+    throw new ActivityContractError("invalid_request", activity, ["publication"]);
+  const read = () => look(host, publication, input.requestId);
+  const result = (await read()) ?? (await read()) ?? unreadable;
+  if (result.variant === "unavailable") return result;
+  if (!validatePrObservation(result)) return unreadable;
+  return replay(await store.recordObservation(input, result));
+}

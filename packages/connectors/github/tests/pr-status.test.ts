@@ -115,6 +115,7 @@ test("says whether an open pull request can be merged", async () => {
     assert.deepEqual(await value({ mergeable, mergeable_state, draft }), {
       prNumber: 7,
       headSha: head,
+      baseRef: "main",
       state: "open",
       mergeability: expected,
       reviewDecision: "none",
@@ -199,6 +200,7 @@ test("refuses a pull request that changes between two reads", async () => {
     [closedPull, {}],
     [closedPull, mergedPull],
     [{ mergeable_state: "blocked" }, { mergeable_state: "blocked", draft: true }],
+    [{}, { base: { ref: "side", sha: "a".repeat(40), repo: repository } }],
     [{ mergeable_state: "blocked", draft: true }, { mergeable_state: "blocked" }],
     [mergedPull, { ...mergedPull, merge_commit_sha: "e".repeat(40) }],
     [{}, { mergeable: false, mergeable_state: "dirty" }],

@@ -28,6 +28,8 @@ export interface PrRequestedTeam {
 export type PrStatus = {
   readonly prNumber: number;
   readonly headSha: GitObjectId;
+  /** The branch it is for now. Somebody can change it after the publication. */
+  readonly baseRef: string;
   readonly reviewDecision: PrReviewDecision;
   /** The people and teams whose review was asked for and is outstanding. */
   readonly requestedReviewers: readonly PrRequestedReviewer[];
@@ -97,6 +99,7 @@ async function snapshot(s: ReadSession, repo: CodeHostRepo, n: number): Promise<
   const common = {
     prNumber: n,
     headSha: pr.headSha,
+    baseRef: pr.baseRef,
     reviewDecision: "none" as const,
     requestedReviewers,
     requestedTeams,
@@ -165,6 +168,7 @@ const identityOf = (reviews: DecidingReviews) =>
 function difference(before: Snapshot, after: Snapshot): string | undefined {
   const [a, b] = [before.status, after.status];
   if (a.state !== b.state) return "state";
+  if (a.baseRef !== b.baseRef) return "target branch";
   if (before.draft !== after.draft) return "draft flag";
   if (a.state === "merged" && b.state === "merged" && a.mergeCommitSha !== b.mergeCommitSha) return "merge commit";
   // The host works it out only after it is asked, so a result may follow "calculating".

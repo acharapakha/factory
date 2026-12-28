@@ -50,7 +50,7 @@ function diagnose(prepare: CiReturns["prepare"]) {
   const request = { ...stage, approvalId: "approval", operationId: "operation", dispatchAttemptId: "attempt" };
   const gate = shipActivities(
     new Store(),
-    { liveFacts: async () => assert.fail() },
+    { liveFacts: async () => assert.fail(), prStatus: async () => assert.fail(), mergeRule: async () => assert.fail() },
     {
       prior: async () => null,
       prepare,

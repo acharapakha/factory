@@ -100,6 +100,9 @@ test("a change is pushed, waits for its checks and is merged, once", async () =>
 
   value(await push(open()));
   value(await openPr(open()));
+  // A later worker must see the published head and the eventual merge without sending another write.
+  assert.partialDeepStrictEqual(value(await open().prStatus(repo, 1)), { state: "open", headSha: head });
+  assert.equal((await open().mergeRule(repo, "main")).ok, false);
   assert.equal((await merge(open())).ok, false);
   const seen: string[] = [];
   for (let reading = 0; reading < 2; reading += 1) {
@@ -112,6 +115,10 @@ test("a change is pushed, waits for its checks and is merged, once", async () =>
   assert.equal(checks.status === "known" && checks.checks.awaited, "ci_check_missing:other");
 
   const receipt = value(await merge(open()));
+  assert.partialDeepStrictEqual(value(await open().prStatus(repo, 1)), {
+    state: "merged",
+    mergeCommitSha: receipt.mergeCommitSha,
+  });
   const remote = join(folder, "repository.git");
   assert.equal(git(remote, "rev-parse", "main"), receipt.mergeCommitSha);
   assert.equal(git(remote, "rev-parse", "main^1"), base);

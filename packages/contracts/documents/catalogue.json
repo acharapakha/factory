@@ -2773,6 +2773,18 @@
       "major": 1,
       "digest": "sha256:5203ed4111f50c50d7a8aa4b17e6d2c212b643cec3adbd4943357a47c03b266a"
     },
+    "urn:factory:ship:PrObservation:1": {
+      "family": "ship",
+      "name": "PrObservation",
+      "major": 1,
+      "digest": "sha256:f04eed0df7ab89ad892632fb3486c1cb3b1062683b4c9209eca50ce31ad703cd"
+    },
+    "urn:factory:ship:PrObservationRequest:1": {
+      "family": "ship",
+      "name": "PrObservationRequest",
+      "major": 1,
+      "digest": "sha256:9b692cd69a3240f96a95dde4fa8e4f2440f0034fb252737fb7b50fdd8a17b664"
+    },
     "urn:factory:ship:PublicationAnswer:1": {
       "family": "ship",
       "name": "PublicationAnswer",
@@ -3580,6 +3592,26 @@
       "authority": "workflowControl",
       "evidence": ["BaseJoined"],
       "failures": ["invalid_request", "access_denied", "IDEMPOTENCY_CONFLICT", "stale_revision"],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "gate.observePr.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "ship",
+      "callers": ["pipeline.WorkItemWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:ship:PrObservationRequest:1",
+      "inputDigest": "sha256:9b692cd69a3240f96a95dde4fa8e4f2440f0034fb252737fb7b50fdd8a17b664",
+      "output": ["urn:factory:ship:PrObservation:1"],
+      "outputDigests": {
+        "urn:factory:ship:PrObservation:1": "sha256:f04eed0df7ab89ad892632fb3486c1cb3b1062683b4c9209eca50ce31ad703cd"
+      },
+      "identity": "requestIdentity",
+      "authority": "workflowControl",
+      "evidence": ["PrObserved"],
+      "failures": ["invalid_request", "access_denied", "IDEMPOTENCY_CONFLICT"],
       "lifecycle": "draft",
       "version": "1.0.0"
     },

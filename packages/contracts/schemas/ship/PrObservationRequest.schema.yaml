@@ -1,0 +1,15 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:ship:PrObservationRequest:1
+title: PrObservationRequest
+$comment: "lifecycle: draft."
+description: Observe the pull request proved by this item's completed publication. Reuse the request ID for a retry.
+type: object
+additionalProperties: false
+required: [projectId, itemId, traversalId, stageId, requestId, operationKey]
+properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
+  itemId: { $ref: "urn:factory:common:ItemId:1" }
+  traversalId: { $ref: "urn:factory:common:Id:1" }
+  stageId: { type: string, pattern: "^[a-z][a-z0-9_-]{0,63}$" }
+  requestId: { $ref: "urn:factory:common:Id:1" }
+  operationKey: { $ref: "urn:factory:common:Id:1" }

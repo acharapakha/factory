@@ -10,7 +10,6 @@ import { digest } from "@acharapakha/factory-contracts/digest";
 import type {
   CheckEntry,
   ChecksOnHeadFact,
-  CodeHost,
   CodeHostError,
   CodeHostRepo,
   CodeHostResult,
@@ -39,7 +38,9 @@ export interface DiskCodeHostOptions {
 
 /** The methods the factory uses on its way from an approval to a merge. */
 export type DiskCodeHost = Pick<
-  CodeHost,
+  ReturnType<typeof githubCodeHost>,
+  | "prStatus"
+  | "mergeRule"
   | "manifest"
   | "render"
   | "liveFacts"
@@ -193,6 +194,26 @@ export function diskCodeHost({ folder, repo, pendingReads }: DiskCodeHostOptions
         absenceAuthoritativeAfter: effect.absenceAuthoritativeAfter === "never" ? "never" : `${SETTLE_TIME_MS}ms`,
       })),
     render: github.render,
+
+    async prStatus(asked, prNumber) {
+      if (!known(asked)) return notHere;
+      const pull = await livePull(prNumber);
+      if (!pull) return fail({ kind: "not_found", resource: "pr", ref: String(prNumber) });
+      const { headSha, baseRef } = pull;
+      const seen = {
+        prNumber,
+        headSha,
+        baseRef,
+        reviewDecision: "none",
+        requestedTeams: [],
+        requestedReviewers: [],
+      } as const;
+      if (pull.merge)
+        return { ok: true, value: { ...seen, state: "merged", mergeCommitSha: pull.merge.mergeCommitSha } };
+      if (pull.state === "closed") return { ok: true, value: { ...seen, state: "closed" } };
+      return { ok: true, value: { ...seen, state: "open", mergeability: "calculating" } };
+    },
+    mergeRule: async () => fail({ kind: "permission_denied", reason: "rules" }),
 
     async liveFacts({ repo: asked, branch, baseBranch = repo.defaultBranch, headSha, prNumber, ...more }) {
       const { pushedCommitTree, requiredChecks } = more;

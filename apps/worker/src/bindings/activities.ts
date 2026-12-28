@@ -14,6 +14,7 @@ import {
   brokerActivities,
   brokerStore,
   closeForJoin,
+  readPublication,
   readShipment,
 } from "@acharapakha/factory-features/broker/activities";
 import { assessCheckInActivity } from "@acharapakha/factory-features/check-in/activities";
@@ -41,8 +42,8 @@ import {
 import { settingsActivities, takeSnapshot } from "@acharapakha/factory-features/settings/activities";
 import {
   acceptedLookup,
-  type GateHost,
   joinLabels,
+  type ObservationHost,
   shipActivities,
   shipStore,
 } from "@acharapakha/factory-features/ship/activities";
@@ -69,7 +70,7 @@ export interface ControlOptions extends Omit<ShippingOptions, "workTypes" | "wri
   readonly packs: Packs;
   readonly defaults: Parameters<typeof takeSnapshot>[0]["defaults"];
   readonly files: ArtifactStore;
-  readonly host: BrokerDependencies["host"] & GateHost & CheckLogHost;
+  readonly host: BrokerDependencies["host"] & ObservationHost & CheckLogHost;
 }
 
 const isInstant = (value: number): value is Instant => Number.isSafeInteger(value) && value >= 0;
@@ -235,6 +236,7 @@ export function controlActivities(options: ControlOptions): readonly Implemented
         shipStore(context, {
           ...resolver,
           shipment: readShipment,
+          publication: readPublication,
           async ticketNamed(proposal, read) {
             const { published } = await resolver.resolve(proposal, read);
             return published?.ticketNamed.map(({ place, name }) => `${place}: ${name}`) ?? null;
@@ -271,6 +273,7 @@ export const calledActivities: readonly ActivityName[] = [
   "effect.reconcile.v1",
   "gate.assess.v1",
   "gate.joinBase.v1",
+  "gate.observePr.v1",
   "gate.planPublication.v1",
   "gate.planShip.v1",
   "gate.recordAccepted.v1",
