@@ -7,6 +7,7 @@ import type {
   CodeHostRepo,
   CodeHostResult,
   CodeHostUnknownFact,
+  MergeQueue,
 } from "@acharapakha/factory-ports/code-host";
 import { type Access, type PermissionSet, renewOnce } from "./access.ts";
 import {
@@ -42,6 +43,7 @@ import {
 import { MAX_REQUEST_MS } from "./limits.ts";
 import { mirrorRepository, type RepositoryMirror } from "./mirror.ts";
 import { pullOperations } from "./pulls.ts";
+import { queueOperations } from "./queue.ts";
 import { renderPr } from "./render.ts";
 import { verifyWebhook } from "./webhook.ts";
 import type { OpenWriter } from "./write.ts";
@@ -119,7 +121,7 @@ interface Scope {
   readonly permissionSet: PermissionSet;
 }
 
-interface GitHubCodeHost extends CodeHost, CheckEvidenceReader {
+interface GitHubCodeHost extends CodeHost, CheckEvidenceReader, MergeQueue {
   readCheckEvidence(
     input: Parameters<CheckEvidenceReader["readCheckEvidence"]>[0],
     observe?: ObserveAttempts,
@@ -460,6 +462,8 @@ export function githubCodeHost(options: GitHubCodeHostOptions | GitHubCliOptions
     return result.ok ? ok(result.value.grantedPermissions) : result;
   }
 
+  const graphql = (base: string) => `${base.replace(/\/api\/v3$/, "/api")}/graphql`;
+
   async function openReadSession({ owner, name }: CodeHostRepo, shared?: Access): Promise<CodeHostResult<ReadSession>> {
     if (!base.ok) return base;
     const initial = shared ? ok(shared) : await access({ owner, name }, "read", false);
@@ -485,6 +489,7 @@ export function githubCodeHost(options: GitHubCodeHostOptions | GitHubCliOptions
           ? entry.grantedPermissions.pull === "read" &&
             ["contents", "pull_requests", "checks", "statuses", "actions"].includes(name)
           : Object.hasOwn(entry.grantedPermissions, name),
+      graphql: (body) => entry.send(graphql(base.value), "POST", body),
       get,
       getPages: (url) => pages(url, maxPages, get, aliases),
     });
@@ -502,7 +507,7 @@ export function githubCodeHost(options: GitHubCodeHostOptions | GitHubCliOptions
     return ok({
       session: session.value,
       recheck: entry.recheck,
-      write: (method, path, body) => entry.send(url + path, method, body),
+      write: (method, path, body) => entry.send(path === "/graphql" ? graphql(base.value) : url + path, method, body),
     });
   };
 
@@ -518,6 +523,7 @@ export function githubCodeHost(options: GitHubCodeHostOptions | GitHubCliOptions
       supportsBranchProtectionCheck: true,
       supportsPerRevisionEditAuthorship: false,
     }),
+    ...queueOperations(openReadSession, openWriter, now),
     ...pullOperations(openReadSession, openWriter, instanceId, now),
     ...gitOperations(verifiedToken, runner, base, now, hostname, source.guard),
     health: source.health,

@@ -53,6 +53,7 @@ export interface ReadSession {
   invalidated(): boolean;
   now(): number;
   canQuery(name: string): boolean;
+  graphql(body: unknown): Promise<CodeHostResult<Reply>>;
   get(url: string): Promise<CodeHostResult<Reply>>;
   getPages(url: string): Promise<CodeHostResult<readonly unknown[]>>;
 }
@@ -1432,6 +1433,7 @@ export {
   gitObject,
   is404,
   isCheckConclusion,
+  isNonNegativeInt,
   isPositiveInt,
   lookupBranchRef,
   matchesFullName,

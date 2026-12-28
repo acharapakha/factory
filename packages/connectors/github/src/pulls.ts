@@ -65,7 +65,7 @@ function manifest(): CodeHostEffectDeclaration[] {
   }));
 }
 
-function validPolicy(req: { pocRefDetected?: boolean; mergePolicy?: string }) {
+export function validPolicy(req: { pocRefDetected?: boolean; mergePolicy?: string }) {
   return (
     (req.pocRefDetected === undefined || typeof req.pocRefDetected === "boolean") &&
     (req.mergePolicy === undefined || req.mergePolicy === "allowed" || req.mergePolicy === "forbidden")

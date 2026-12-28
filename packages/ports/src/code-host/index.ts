@@ -64,6 +64,8 @@ export const HOST_UNREADABLE = "host_unreadable";
 export const CHECKS_NOT_GREEN = "ci_not_green_on_head";
 export const CHECKS_CHANGED = "ci_changed";
 export const HOST_REFUSED_MERGE = "host_refused_merge";
+/** The branch has no merge queue. Nothing was sent. */
+export const MERGE_QUEUE_DISABLED = "merge_queue_disabled";
 /** Reasons of a merge that was not sent. An earlier call that landed after all leaves the same traces. */
 export const BASE_SHA_MOVED = "base_sha_moved";
 export const PR_NOT_OPEN = "pr_not_open";
@@ -542,6 +544,54 @@ export interface MergePrRequest {
   readonly commitMessage?: string;
   readonly pocRefDetected?: boolean;
   readonly mergePolicy?: PrMergePolicy;
+}
+
+export interface ReadQueueRequest {
+  readonly repo: CodeHostRepo;
+  readonly prNumber: number;
+}
+
+export type EnqueuePrRequest = Omit<
+  MergePrRequest,
+  "expectedBaseSha" | "mergeMethod" | "commitTitle" | "commitMessage"
+>;
+
+export interface DequeuePrRequest extends ReadQueueRequest {
+  readonly entryId: string;
+}
+
+export interface QueueEntry {
+  readonly id: string;
+  readonly state: "queued" | "awaiting_checks" | "mergeable" | "unmergeable" | "locked";
+  readonly position: number;
+  readonly enqueuedAt: string;
+  readonly headSha: GitObjectId;
+  readonly groupBaseSha: GitObjectId | null;
+  readonly groupHeadSha: GitObjectId | null;
+}
+
+/** A host observation. A reported merge still needs its commit proof. */
+export type QueueStatus = {
+  readonly headSha: GitObjectId;
+  readonly baseRef: string;
+  readonly observedAtMs: number;
+} & (
+  | { readonly status: "waiting"; readonly entry: QueueEntry }
+  | { readonly status: "merged"; readonly mergeCommitSha: GitObjectId }
+  | {
+      readonly status: "removed";
+      readonly reason: string | null;
+      readonly removedAt: string;
+      readonly groupHeadSha: GitObjectId | null;
+    }
+  | { readonly status: "not_queued" }
+  | { readonly status: "closed" }
+);
+
+export interface MergeQueue {
+  enqueuePr(req: EnqueuePrRequest): Promise<CodeHostResult<QueueEntry>>;
+  readQueue(req: ReadQueueRequest): Promise<CodeHostResult<QueueStatus>>;
+  dequeuePr(req: DequeuePrRequest): Promise<CodeHostResult<QueueStatus>>;
 }
 
 export interface MergeReceipt {
