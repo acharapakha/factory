@@ -504,13 +504,15 @@ export function shipping({
       const proved = !!(pushed || carried);
       const onHost = proved ? null : await lastPush(itemId, read);
       // The publication itself proves what the host has. No merge was sent for it, so there is nothing to close.
-      const made = onHost?.published ? joins.find((join) => join.headRevision === onHost.headRevision) : undefined;
+      // Another pass can have made the same commit from other work, so the join has to be of this writer's commit.
+      const made = joins.find(
+        (join) => join.headRevision === onHost?.headRevision && join.from === finished.headRevision,
+      );
       const source = made ?? finished;
       const published =
         !!onHost?.published &&
         onHost.headRevision === source.headRevision &&
-        onHost.baseRevision === source.baseRevision &&
-        (!made || made.from === finished.headRevision);
+        onHost.baseRevision === source.baseRevision;
       const parent = pushed
         ? last
         : published

@@ -253,6 +253,9 @@ for (const [name, script] of [
     updates(last, sent);
     assert.deepEqual(await joined(), { variant: "unmoved" });
     sent = last;
+    // An earlier pass can have made the very same commit from another one of the writer's.
+    const same = joins.at(-1);
+    joins.unshift({ ...same, request: { ...same.request, traversalId: "earlier", number: 0 }, joined: { ...same.joined, from: works[2] } });
   }
 `,
   ],
