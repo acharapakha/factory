@@ -7,11 +7,13 @@ import {
 } from "@acharapakha/factory-contracts";
 import { type MergeChoice, mergeRoute } from "@acharapakha/factory-domain/decisions";
 import type { Reads } from "@acharapakha/factory-platform-db";
-import type {
-  ChecksSummary,
-  CodeHostError,
-  CodeHostResult,
-  CodeHostUnknownFact,
+import {
+  type CheckEntry,
+  type ChecksSummary,
+  type CodeHostError,
+  type CodeHostResult,
+  type CodeHostUnknownFact,
+  isFailedConclusion,
 } from "@acharapakha/factory-ports/code-host";
 import type { GateHost } from "./bind.ts";
 import { fingerprint, IDEMPOTENCY_CONFLICT, recordId } from "./identity.ts";
@@ -56,20 +58,28 @@ function stored(body: unknown, requestId: string) {
   return { request: body.request, result: body.result, evidence: "evidence" in body ? body.evidence : undefined };
 }
 
-const isFailed = (evidence: unknown, headSha: string): evidence is FailedChecks => {
+const isId = (id: unknown) => Number.isSafeInteger(id) && Number(id) > 0;
+const isEntry = (entry: Partial<CheckEntry> | null) =>
+  typeof entry?.name === "string" &&
+  (entry.kind === "check_run" || entry.kind === "commit_status") &&
+  (entry.status === "completed"
+    ? typeof entry.conclusion === "string"
+    : (entry.status === "queued" || entry.status === "in_progress") && entry.conclusion === null) &&
+  [entry.checkRunId, entry.suiteId, entry.appId].every((id) => id === undefined || isId(id));
+
+function isFailed(evidence: unknown, headSha: string): evidence is FailedChecks {
   const { checks, publicVisibility } = (evidence ?? {}) as { [K in keyof FailedChecks]?: Partial<FailedChecks[K]> };
+  if (typeof publicVisibility !== "boolean" || checks?.headSha !== headSha || checks.overall !== "failed") return false;
+  const { entries, failedSuites = [] } = checks;
   return (
-    typeof publicVisibility === "boolean" &&
-    checks?.headSha === headSha &&
-    checks.overall === "failed" &&
-    Array.isArray(checks.entries) &&
-    checks.entries.every((entry) => entry && typeof entry === "object" && typeof entry.name === "string") &&
-    (checks.failedSuites === undefined ||
-      (Array.isArray(checks.failedSuites) && checks.failedSuites.every((suite) => Number.isSafeInteger(suite?.id)))) &&
-    // A suite can fail without a run. With neither nobody could tell what failed.
-    checks.entries.length + (checks.failedSuites?.length ?? 0) > 0
+    Array.isArray(entries) &&
+    entries.every(isEntry) &&
+    Array.isArray(failedSuites) &&
+    failedSuites.every((suite) => isId(suite?.id) && isFailedConclusion(suite.conclusion)) &&
+    // A suite can fail without a run, and a required check also by being skipped. Without any of them nothing failed.
+    (failedSuites.length > 0 || entries.some(({ conclusion }) => conclusion !== null && conclusion !== "success"))
   );
-};
+}
 
 /** Only what is declared, so nothing else that a host gives gets into storage. */
 const kept = ({ headSha, overall, awaited, entries, failedSuites }: ChecksSummary): ChecksSummary => ({

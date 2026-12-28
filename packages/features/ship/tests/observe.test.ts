@@ -287,6 +287,10 @@ test("a failed check is kept with its run and the repository's visibility", asyn
     { checks: { ...checks, entries: [] }, publicVisibility: true },
     { checks: { ...checks, entries: [null] }, publicVisibility: true },
     { checks: { ...suite, failedSuites: [null] }, publicVisibility: true },
+    { checks: { ...suite, failedSuites: [{ id: 2 }] }, publicVisibility: true },
+    { checks: { ...checks, entries: [{ name: "test" }] }, publicVisibility: true },
+    { checks: { ...checks, entries: [{ ...entry, checkRunId: "3" }] }, publicVisibility: true },
+    { checks: { ...checks, entries: [{ ...entry, conclusion: "success" }] }, publicVisibility: true },
   ]) {
     store.observations.set(stage.requestId, { request, result, evidence: damaged });
     await assert.rejects(readFailedChecks(read, request), { details: ["stored_observation"] });
