@@ -19,6 +19,7 @@ const ITEM = `
   const labels = { untrusted: true, sensitive: false, uSources: ["text"], sSources: [] };
   const type = { definition: { typeId: "work", mergePolicy: "ship_gate", edges: [
     { from: "ship", onOutcome: "sent_back", to: { variant: "stage", stageId: "work" } }] } };
+  const text = "Ticket:\\n" + JSON.stringify({ description: { text: "- [ ] \\x60pnpm one\\x60 and \\x60pnpm two\\x60" } });
   let main, head, pass;
   const resolver = shipping({
     projectId: ids.projectId, dataRoot: root, writes: () => true, workTypes: [type], criticalPaths: [], report: () => {},
@@ -33,7 +34,7 @@ const ITEM = `
     item: async () => ({ status: "running", workType: "work", route: [{ stageId: "work", traversalId: "w" }, { stageId: "ship", traversalId: pass }] }),
     intake: async () => ({
       repository: "repo", baseRevision: began, record: { sourceObject: { sourceObjectId: "id" } },
-      ticket: { identifier: "example", objective: { labels: { uSources: [] } } },
+      ticket: { identifier: "example", objective: { text, labels: { uSources: [] } } },
     }),
     stageFinal: async () => null, delegation: async () => null, earlierLabels: async () => [], ownerInput: async () => [],
     earlierPass: async () => "w",
@@ -108,12 +109,18 @@ for (const [name, script] of [
   await returned(first);
   await corrects(works[1]);
   main = mains[1];
+  summaries.get(head).checks = [{ command: "pnpm one", end: { variant: "exited", exitCode: 1 } }];
   const second = await joined();
   updates(second, first);
   assert.deepEqual(second.published.commits.map(({ message }) => message), ["First", "Second"]);
   const facts = await resolver.facts({ scope: scope() }, second, read, first);
   assert.deepEqual(facts.critical.afterRed, { headRevision: first.headRevision, paths: ["ours"] });
   assert.deepEqual(facts.critical.files.map(({ path }) => path), ["ours"]);
+  // The join ran no command, so the results of the agent's own commit count, and so does a missing one.
+  assert.deepEqual(facts.critical.commands, [
+    { command: "pnpm one", end: { variant: "exited", exitCode: 1 } },
+    { command: "pnpm two" },
+  ]);
   // Main moves once more after the new push.
   main = mains[2];
   const third = await joined({ ...proofOf(second), baseSha: second.baseRevision });

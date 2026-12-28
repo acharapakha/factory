@@ -263,11 +263,11 @@ test("the service stops unless the approval code is set up, or switched off on t
     { ...runner, FACTORY_BOOT_ID: rootProject, FACTORY_READINESS_FILE: join(root, "ready") },
     /FACTORY_SECRETS_ROOT\/runner\/key is not available/,
   );
-  for (const projects of [rootProject, `${project},${rootProject}`])
-    refused(
-      { FACTORY_APPROVAL_CODE: "false", FACTORY_PASSTHROUGH: project, FACTORY_PROJECTS: projects, PGHOST: "x" },
-      /FACTORY_PASSTHROUGH needs exactly its own project/,
-    );
+  const among = (projects: string) => ({
+    ...{ FACTORY_APPROVAL_CODE: "false", FACTORY_PASSTHROUGH: project, FACTORY_PROJECTS: projects, PGHOST: "x" },
+  });
+  refused(among(rootProject), /FACTORY_PASSTHROUGH needs its own project/);
+  refused(among(`${rootProject},${project}`), /The database credential is not available/);
   // Switched off it asks for no such file and goes on to the next thing.
   refused({ FACTORY_APPROVAL_CODE: "false", PGHOST: "x" }, /The database credential is not available/);
 });

@@ -169,7 +169,10 @@ export function shipping({
         assignmentId: run.assignmentId,
         ticket: named,
         ownSources,
+        objective: ticket.objective.text,
         summary,
+        // A join keeps these. Its own commit has none.
+        checks: summary.checks,
         reviewStage: change?.reviewStage,
         providers: completed.map((r) => r.provider),
         headRevision,

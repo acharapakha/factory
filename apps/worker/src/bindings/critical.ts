@@ -1,6 +1,7 @@
 import { changedFiles } from "@acharapakha/factory-connectors/github";
-import type { ActorRef } from "@acharapakha/factory-contracts";
+import type { ActorRef, ChangeSummary } from "@acharapakha/factory-contracts";
 import { host_unreadable } from "@acharapakha/factory-features/broker/activities";
+import { namedCommands } from "@acharapakha/factory-features/session/activities";
 import { contentMatters } from "@acharapakha/factory-features/ship/activities";
 
 /**
@@ -31,17 +32,28 @@ interface Change {
   readonly headRevision: string;
   /** The ticket of the item and its comments. */
   readonly ownSources: readonly string[];
+  /** The ticket as the agent got it, and how its commands ended on the agent's commit. */
+  readonly objective: string;
+  readonly checks: ChangeSummary["checks"];
+}
+
+/** A command without a stored result was not run. A result counts even if the ticket no longer names its command. */
+function ticketCommands({ objective, checks = [] }: Pick<Change, "objective" | "checks">) {
+  const ran = new Set(checks.map(({ command }) => command));
+  const missing = namedCommands(objective).filter((command) => !ran.has(command));
+  return [...checks.map(({ command, end }) => ({ command, end })), ...missing.map((command) => ({ command }))];
 }
 
 /** What the rules for critical changes look at. `paths` are those that the project file calls critical. */
 export async function criticalFacts(
-  { mirrorPath, baseRevision, headRevision, ownSources }: Change,
+  change: Change,
   criticalPaths: readonly string[],
   firstFailed: { readonly headRevision: string; readonly baseRevision: string } | undefined,
 ) {
+  const { mirrorPath, baseRevision, headRevision, ownSources } = change;
   const files = await changedFiles({ mirrorPath, baseSha: baseRevision, headSha: headRevision }, contentMatters);
   if (!files.ok) throw new host_unreadable("The files of the finished change can't be read now");
-  const facts = { files: files.value, paths: criticalPaths, ownSources };
+  const facts = { files: files.value, paths: criticalPaths, ownSources, commands: ticketCommands(change) };
   if (!firstFailed) return facts;
   const changed = async (baseSha: string, headSha: string) => {
     const compared = await changedFiles({ mirrorPath, baseSha, headSha }, () => false);

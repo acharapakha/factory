@@ -57,7 +57,7 @@ You can always change the lines `approvalCode`, `criticalPaths` and `passthrough
 
 ### More than one project
 
-Keep `project.yaml` or put all the files in `~/.factory/projects/`. Give that folder mode 0700 and each YAML file mode 0600. For example, to add a project named `docs`, copy the example to `~/.factory/projects/docs.yaml` and fill it in. Give each project its own UUID, GitHub repository and Linear teams. A shared profile ID must name the same provider, model, effort and model class. Use the same `approvalCode` setting and set `passthrough: false` for all projects that run together.
+Keep `project.yaml` or put all the files in `~/.factory/projects/`. Give that folder mode 0700 and each YAML file mode 0600. For example, to add a project named `docs`, copy the example to `~/.factory/projects/docs.yaml` and fill it in. Give each project its own UUID, GitHub repository and Linear teams. A shared profile ID must name the same provider, model, effort and model class. Use the same `approvalCode` setting for all projects that run together. At most one of them may have `passthrough: true`.
 
 Startup prints the names and UUIDs. Use `--project <UUID>` in the terminal. The board shows the first project set up successfully, starting with `project.yaml` and then taking files in filename order. A ticket can start only once its worker and runner are both ready. If all projects are archived, only the API starts.
 
@@ -130,13 +130,13 @@ For a pull request that the factory didn't make, `node scripts/critical-changes.
 
 ### Let a program approve the rest
 
-With `passthrough: true` in `~/.factory/project.yaml` an agent of yours can approve a merge that no rule calls critical, while you are away. It counts for this project alone, and only if you are its owner. It needs `approvalCode: false`, and it counts from the next start. Give the agent a login of its own, never yours:
+With `passthrough: true` in the file of a project an agent of yours can approve a merge that no rule calls critical, while you are away. It counts for this project alone, also when others run beside it, and only one project may have it. It counts only if you are its owner. It needs `approvalCode: false`, and it counts from the next start. Give the agent a login of its own, never yours:
 
 ```sh
 FACTORY_LOGIN_ROOT="$HOME/.factory/logins" node apps/api/src/main.ts login create my-agent --via my-agent
 ```
 
-With this login a program can read the inbox, the card of an approval, its exact change and why it is critical or not. It can approve what no rule calls critical, and take back what it approved itself. Everything else is refused by the service, not only by the program: a critical or unclear change, a rejection, starting or cancelling work, and reading its state. The card's title and the factory's records name the program, so its approval never looks like one of yours. `status <item>` shows it, too.
+With this login a program can read the inbox, the card of an approval, its exact change and why it is critical or not. A command of the ticket that failed, did not finish or was not run on the finished commit makes a change critical, too. It can approve what no rule calls critical, and take back what it approved itself. Everything else is refused by the service, not only by the program: a critical or unclear change, a rejection, starting or cancelling work, and reading its state. The card's title and the factory's records name the program, so its approval never looks like one of yours. `status <item>` shows it, too.
 
 - To stop one program at once, run `login revoke my-agent` the same way. What it approved before stands. Take it back with `withdraw`, or end the work with `cancel`.
 - To end the mode, write `passthrough: false` and start again. What a program approved and what was not sent yet no longer counts. The work on such a ticket then stops, and you start it again.

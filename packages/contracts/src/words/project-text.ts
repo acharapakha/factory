@@ -48,7 +48,7 @@ function problemText(
     case "too_many_projects":
       return "The factory already serves as many projects as it can.";
     case "passthrough_on":
-      return "A project of this factory runs without approvals. Such a project can only be served alone.";
+      return "Two projects of this factory let a program approve. Only one project may do that.";
     case "project_files_invalid":
       return changeOf !== undefined
         ? "The project's file was edited meanwhile, or a project file on the factory's computer is not valid. Nothing was changed. Start the factory again: it takes the edited file, or says what is wrong."

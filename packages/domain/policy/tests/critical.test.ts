@@ -283,6 +283,7 @@ test("in the larger files only the code that decides who approves needs the owne
     ["packages/features/ship/src/activities/assess.ts", 3],
     ["packages/features/ship/src/activities/bind.ts", 5],
     ["packages/features/ship/src/activities/store.ts", 7],
+    ["packages/features/session/src/activities/host/finish.ts", 2],
     ["packages/features/session/src/activities/host/push.ts", 4],
     ["packages/features/projects/src/api/index.ts", 4],
     ["apps/api/src/bindings/approvals.ts", 4],
@@ -290,7 +291,7 @@ test("in the larger files only the code that decides who approves needs the owne
     ["apps/api/src/bindings/http.ts", 1],
     ["apps/api/src/bindings/items.ts", 8],
     ["apps/api/src/bindings/serve.ts", 4],
-    ["apps/worker/src/bindings/shipping.ts", 8],
+    ["apps/worker/src/bindings/shipping.ts", 10],
     ["apps/worker/src/bindings/service.ts", 2],
     ["apps/worker/src/bindings/worker.ts", 3],
     ["deploy/local/factory.ts", 9],
@@ -450,6 +451,7 @@ const facts: CriticalGateFacts = {
   ticketNamed: [],
   takenBack: false,
   sentBack: false,
+  commands: [],
   answered: [],
 };
 
@@ -484,6 +486,30 @@ test("the usual findings of the gate are not critical, and every other open one 
     assert.match(found?.reason ?? "", reason);
   }
   assert.deepEqual(said({ sentBack: true }), [["sent_back", "Your words to the agent"]]);
+});
+
+// Why: a program approves on its own what is not critical, and only the checks on GitHub would then stop a failure.
+test("a command of the ticket that did not pass is critical, and one that passed is not", () => {
+  const exited = (exitCode: number) => ({ variant: "exited", exitCode }) as const;
+  const passed = { command: "pnpm passed", end: exited(0) };
+  assert.deepEqual(criticalFindings({ ...facts, commands: [passed] }), []);
+  const [hit, ...others] = criticalFindings({
+    ...facts,
+    commands: [
+      passed,
+      { command: "pnpm failed", end: exited(1) },
+      { command: "pnpm slow", end: { variant: "not_finished", reason: "time_limit" } },
+      { command: "pnpm forgotten" },
+    ],
+  });
+  assert.deepEqual(others, []);
+  assert.equal(hit?.rule, "ticket_command");
+  assert.match(hit?.reason ?? "", /only you can approve/);
+  assert.deepEqual(hit?.subjects, [
+    "FAILED with exit code 1: pnpm failed",
+    "NOT FINISHED: pnpm slow",
+    "NOT RUN: pnpm forgotten",
+  ]);
 });
 
 // Why: a remark and an unrelated finding need different instructions on the same card.

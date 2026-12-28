@@ -1,6 +1,6 @@
 // Which changes must wait for their owner, by fixed rules: above all what can't be taken back. Nothing here judges by
 // meaning, and what can't be read counts as critical.
-import type { CriticalMark, GateAssessment, Labels } from "@acharapakha/factory-contracts";
+import type { ChangeSummary, CriticalMark, GateAssessment, Labels } from "@acharapakha/factory-contracts";
 import { matchProtected } from "./compile.ts";
 import { decidesWithin, MODE_GUARD_REASON, modeGuard } from "./mode-guard.ts";
 import { reachesOut, unclear } from "./workflows.ts";
@@ -193,6 +193,17 @@ export function criticalChange(
   return hits;
 }
 
+/** A command that the ticket names, and how it ended on the agent's finished commit. Without an end it was not run. */
+export interface TicketCommand {
+  readonly command: string;
+  readonly end?: NonNullable<ChangeSummary["checks"]>[number]["end"] | undefined;
+}
+function notPassed({ command, end }: TicketCommand): string[] {
+  if (!end) return [`NOT RUN: ${command}`];
+  if (end.variant === "not_finished") return [`NOT FINISHED: ${command}`];
+  return end.exitCode === 0 ? [] : [`FAILED with exit code ${end.exitCode}: ${command}`];
+}
+
 export interface CriticalGateFacts {
   readonly findings: GateAssessment["findings"];
   readonly labels: Labels;
@@ -204,6 +215,8 @@ export interface CriticalGateFacts {
   readonly takenBack: boolean | "unknown";
   /** The owner sent a change of this ticket back with words of their own, however long ago. */
   readonly sentBack: boolean;
+  /** Every command that the ticket names. A pass proves nothing against a hostile change, but anything else is a warning. */
+  readonly commands: readonly TicketCommand[];
   /** Questions the owner answered on this ticket, in conversation order. */
   readonly answered: readonly string[];
 }
@@ -215,7 +228,7 @@ const NOT_THERE_YET = new Set(["validation_report", "declared_scope"]);
 
 /** What the gate knows besides the files. A finding of a kind that is new here is critical. */
 export function criticalFindings(facts: CriticalGateFacts): CriticalHit[] {
-  const { findings, labels, ownSources, ticketNamed, takenBack, sentBack, answered } = facts;
+  const { findings, labels, ownSources, ticketNamed, takenBack, sentBack, commands, answered } = facts;
   const reviews: CriticalHit[] = [];
   const steers: string[] = [];
   const checkTalk = "Use factory talk to check that the change follows your remarks and answers.";
@@ -269,6 +282,11 @@ export function criticalFindings(facts: CriticalGateFacts): CriticalHit[] {
       "sent_back",
       "You sent this ticket's change back with your own words, and only you can say whether they are met.",
       sentBack ? ["Your words to the agent"] : [],
+    ),
+    ...hit(
+      "ticket_command",
+      "A command that the ticket names did not pass on the agent's finished commit, so only you can approve this change.",
+      commands.flatMap(notPassed),
     ),
     ...reviews,
     ...hit("owner_answer", checkTalk, steers.length ? [] : answered),

@@ -3,7 +3,7 @@ const MAX_LENGTH = 1000;
 
 /**
  * The commands of a ticket's description that the factory will run. It follows `namedCommands` in
- * `packages/features/session/src/activities/host/named-checks.ts`, which the terminal may not import.
+ * `packages/features/session/src/activities/named-commands.ts`, which the terminal may not import.
  */
 export function ticketCommands(description: string): string[] {
   const boxes = description.split("\n").filter((line) => /^\s*[-*] \[[ xX]\] /.test(line));

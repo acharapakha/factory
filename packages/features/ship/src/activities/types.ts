@@ -20,7 +20,7 @@ import type {
   StepScopeFacts,
 } from "@acharapakha/factory-contracts";
 import type { GateFacts } from "@acharapakha/factory-domain/decisions";
-import type { ApprovalState, ChangedFile } from "@acharapakha/factory-domain/policy";
+import type { ApprovalState, ChangedFile, TicketCommand } from "@acharapakha/factory-domain/policy";
 import type { Reads } from "@acharapakha/factory-platform-db";
 import type { CodeHostRepo, MergeMethod } from "@acharapakha/factory-ports/code-host";
 
@@ -84,6 +84,8 @@ export interface ShipSnapshot {
     ticketNamed: readonly string[];
     takenBack: boolean | "unknown";
     sentBack: boolean;
+    /** The commands that the ticket names. For a joined change, as they ended before the join. */
+    commands: readonly TicketCommand[];
   } | null;
   /** Whether the item's kind of work goes back to its agent when the owner sends this change back. */
   mayReturn: boolean;

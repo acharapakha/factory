@@ -144,12 +144,13 @@ const env = (name: string) => {
 /** The service in its own process, so its output can be searched too. A fault only closes the connection: print it. */
 const SERVICE = `
   import { fsArtifactStore } from "@acharapakha/factory-connectors/artifacts-fs";
-  import { openRepositories } from "@acharapakha/factory-platform-db";
+  import { isOwner, openRepositories } from "@acharapakha/factory-platform-db";
   import { approvalBindings } from "./src/bindings/approvals.ts";
   import { chatReach } from "./src/bindings/chat-login.ts";
   import { commandBindings } from "./src/bindings/commands.ts";
   import { OperationProblem, startHttp } from "./src/bindings/http.ts";
   import { servedProjects } from "./src/bindings/items.ts";
+  import { instanceProjects } from "./src/bindings/instance-projects.ts";
   import { projectReadiness } from "./src/bindings/readiness.ts";
   import { programReach } from "./src/bindings/program-reach.ts";
   import { workBindings } from "./src/bindings/work.ts";
@@ -159,7 +160,8 @@ const SERVICE = `
       ...address, password: { revealText: () => password }, max: 8, ready: { open: true },
     }), async () => owner);
     // As src/bindings/items.ts does it: only approvals and receipts open the project with the mode on for a program.
-    const { served, ready } = projectReadiness(process.env, passthrough);
+    const readiness = projectReadiness(process.env, passthrough);
+    const { served, ready } = readiness;
     const db = servedProjects(repositories, served);
     const approving = programReach(db, owner, passthrough, ready);
     const bindings = [...approvalBindings({
@@ -170,11 +172,17 @@ const SERVICE = `
       owner,
       ready,
       approvalCode,
-      passthrough: passthrough !== undefined,
+      passthrough,
       credentials: async () => ({ seed: Buffer.from(seed, "hex"), recoveryHashes }),
       files: fsArtifactStore({ root: fileRoot }),
       servingBuild: "build",
-    }), ...commandBindings(approving), ...workBindings(db, "build")].map(([id, handler]) => [id, async (...call) => {
+    }), ...commandBindings(approving), ...workBindings(db, "build"), ...instanceProjects({
+      owner: async () => owner, readiness, folder: undefined, db, listProjects: (caller) => db.listProjects(caller),
+      async ownsInstance(who) {
+        const instance = await repositories.resolveScope(who, "_instance");
+        return instance.ok && isOwner(instance.value);
+      },
+    })].map(([id, handler]) => [id, async (...call) => {
       try {
         return await handler(...call);
       } catch (error) {
@@ -1134,7 +1142,7 @@ test("a chat of the owner reads an approval and has no way to answer it", async 
       'import { approvalBindings } from "./src/bindings/approvals.ts";',
       `approvalBindings({
         repositories: { resolveScope: (who, ref) => db.resolveScope(who, ref, owner) },
-        owner, ready: () => true, approvalCode: false, passthrough: true,
+        owner, ready: () => true, approvalCode: false, passthrough: ${JSON.stringify(p1)},
         credentials: async () => null, servingBuild: "build",
       })`,
       owner.actor,
@@ -1348,6 +1356,74 @@ for (const [when, passthrough, grant] of [
     }
     assert.equal(await state(asked), "pending");
   });
+
+// Why: one service answers for all projects, so the switch of one must not reach the others, not even for a program that
+// is a member there. And nobody but the owner may decide which projects run.
+test("a program that may approve in one project has no say in another one or over the projects", async (t) => {
+  const { env, publish } = boot(t);
+  publish([p1, p2]);
+  const { admin, as, ask, decide, withdraw, state } = await open(t, {
+    approvalCode: false,
+    passthrough: p2,
+    env: { ...env, FACTORY_PROJECTS: `${p1},${p2}` },
+  });
+  const asked = await ask("beside", false, ["test"], undefined, harmless);
+  // The mode is on, and the other project is served as well.
+  assert.ok(await as("program", p2).getInbox({ state: "all", limit: 10 }));
+  assert.equal((await as("owner").getApprovalMark(asked.approvalId)).state, "not_critical");
+  const { instanceId, kind, actorId } = people.program?.actor ?? assert.fail();
+  const key = digest({ instanceId, kind, actorId }).slice(7);
+  const none = async () => {
+    const client = as("program");
+    for (const call of [
+      () => client.getApproval(asked.approvalId),
+      () => client.getApprovalMark(asked.approvalId),
+      () => client.getEntryEvidence(asked.approvalId, `diff-${asked.id}`),
+      () => decide(asked, { token: "program" }),
+      () => withdraw(asked, "program"),
+    ])
+      await assert.rejects(call(), refused("access_denied"));
+    assert.equal(await state(asked), "pending");
+  };
+  await none();
+  await assert.rejects(as("program").getInbox({ state: "all", limit: 10 }), refused("access_denied"));
+  await assert.rejects(as("program").getWorkStatus(asked.itemId), refused("access_denied"));
+  for (const project of [p1, p2]) {
+    const commandId = randomUUID();
+    assert.ok(validateCommandId(commandId));
+    const command = { commandId, expectedRevision: "1" };
+    const client = as("program", project);
+    for (const call of [
+      () => client.listInstanceProjects(),
+      () => client.requestProject({ requestId: randomUUID(), repository: "org/other", linearTeam: "TEAM" }),
+      () =>
+        client.changeProject({
+          ...command,
+          schemaId: "urn:factory:projects:ChangeProjectCommand:1",
+          payload: { effort: "low" },
+        }),
+      ...(["suspend", "resume"] as const).map(
+        (variant) => () =>
+          client.controlProjectLifecycle({
+            ...command,
+            schemaId: "urn:factory:projects:ProjectLifecycleCommand:1",
+            payload: { variant },
+          }),
+      ),
+    ])
+      await assert.rejects(call(), refused("access_denied"));
+  }
+  // The same questions reach their handlers for the owner.
+  assert.ok(await as("owner").listInstanceProjects());
+
+  await admin.query("insert into public.principals values (decode($1,'hex'),1,1) on conflict do nothing", [key]);
+  await admin.query("insert into public.project_grants values (decode($1,'hex'),$2,2,1,1)", [key, p1]);
+  try {
+    await none();
+  } finally {
+    await admin.query("delete from public.project_grants where principal_id=decode($1,'hex')", [key]);
+  }
+});
 
 // Why: the program's request is judged before it is stored. What changes in between must count, or a stale yes ships.
 test("a program's yes is judged again in the moment it is stored", async (t) => {
