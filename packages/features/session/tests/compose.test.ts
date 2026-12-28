@@ -7,6 +7,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readdirSync,
+  readFileSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -15,6 +16,7 @@ import fs from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { type TestContext, test } from "node:test";
+import { deflateSync, inflateSync } from "node:zlib";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import { err, ok } from "@acharapakha/factory-contracts/kernel";
 import * as session from "../src/activities/host/index.ts";
@@ -192,6 +194,8 @@ test("requires every mirror, object and ancestry proof within budget", async (t)
   const foreign = seal(2, base.headRevision, { c: "c" });
   assert.deepEqual(await run([a], { writer: { ...writer, journalId: "missing" } }), err({ kind: "missing_mirror" }));
   assert.deepEqual(await run([a, { ...b, journalId: "missing" }]), err({ kind: "missing_mirror" }));
+  mkdirSync(join(root, "empty.git"));
+  assert.deepEqual(await run([a, { ...b, journalId: "empty" }]), err({ kind: "missing_mirror" }));
   assert.deepEqual(await run([{ ...a, headRevision: "1".repeat(w.length) }]), err({ kind: "missing_object" }));
   assert.deepEqual(await run([{ ...a, startHead: "2".repeat(w.length) }]), err({ kind: "missing_object" }));
   assert.deepEqual(await run([foreign]), err({ kind: "ancestry" }));
@@ -577,4 +581,17 @@ test("exhausting the exact comparison's decode budget is a size refusal", async 
   // A URL escape and a plus make two decoded views of the same long hex string.
   const encoded = `%41+${"41".repeat(100_000)}`;
   assert.deepEqual(await run([seal(0, w, { encoded })]), err({ kind: "too_large" }));
+});
+
+// With an intact header Git names the damaged commit as it does a missing one, but still finds it.
+test("a damaged commit that Git still finds is not a missing one", async (t) => {
+  const { root, w, seal, run } = fixture(t);
+  const a = seal(0, w, { a: "one" });
+  const id = a.headRevision;
+  const file = join(root, `${a.journalId}.git`, "objects", id.slice(0, 2), id.slice(2));
+  const content = inflateSync(readFileSync(file));
+  content.write("x", content.indexOf(0) + 1);
+  rmSync(file);
+  writeFileSync(file, deflateSync(content));
+  assert.deepEqual(await run([a]), err({ kind: "interrupted" }));
 });
