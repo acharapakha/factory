@@ -186,6 +186,22 @@ test("no change returns the writer, including an intake base, and an exact head 
     assert.deepEqual(await run(parts), ok({ kind: "journal", journalId: a.journalId, headRevision: a.headRevision }));
 });
 
+// Why: Git keeps its temporary pack where it reads. In a shared copy that vanishes under another reader.
+test("a sealed copy is only read", async (t) => {
+  const { root, w, writer, seal, composed } = fixture(t);
+  const parts = [seal(0, w, { a: "a" }), seal(1, w, { b: "b" })];
+  const folders = [writer, ...parts].flatMap(({ journalId }) =>
+    ["objects", "objects/pack"].map((name) => join(root, `${journalId}.git`, name)),
+  );
+  for (const folder of folders) chmodSync(folder, 0o500);
+  try {
+    const { path } = await composed(parts);
+    assert.ok(existsSync(path));
+  } finally {
+    for (const folder of folders) chmodSync(folder, 0o700);
+  }
+});
+
 // Why: a good sibling or a cached result cannot stand in for a missing sealed input.
 test("requires every mirror, object and ancestry proof within budget", async (t) => {
   const { root, w, base, seal, run, published, writer } = fixture(t);

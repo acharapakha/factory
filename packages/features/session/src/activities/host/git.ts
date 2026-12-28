@@ -1,5 +1,5 @@
 import childProcess from "node:child_process";
-import { lstat, open, opendir } from "node:fs/promises";
+import { lstat, mkdir, open, opendir } from "node:fs/promises";
 import { join } from "node:path";
 import { debuglog } from "node:util";
 import type { ChangeSummary } from "@acharapakha/factory-contracts";
@@ -155,6 +155,7 @@ export function mirror(cwd: string, length: number) {
     args: readonly [string, ...string[]],
     input?: Buffer,
     env: NodeJS.ProcessEnv = environment,
+    source?: string,
   ): Promise<Buffer> {
     const [step] = args;
     return new Promise<Buffer>((resolve, reject) => {
@@ -189,7 +190,7 @@ export function mirror(cwd: string, length: number) {
               /^error: ([0-9a-f]+): invalid sha(?:1|256) pointer /m.exec(stderr.toString())?.[1] ??
               /^missing (?:commit|tree|blob|tag) ([0-9a-f]+)$/m.exec(stdout.toString())?.[1];
             if (!objectId(id, length)) return reject(new GitFailed(step));
-            resolve(confirmMissing(step, id, env));
+            resolve(confirmMissing(step, id, env, source));
           } else if (step === "cat-file" && args[1] === "--batch-check" && stderr.length) reject(new GitFailed(step));
           else if (error || writeFailed) reject(new GitFailed(step));
           else resolve(stdout);
@@ -209,10 +210,10 @@ export function mirror(cwd: string, length: number) {
     });
   }
 
-  async function confirmMissing(step: string, id: string, env: NodeJS.ProcessEnv): Promise<never> {
+  async function confirmMissing(step: string, id: string, env: NodeJS.ProcessEnv, source?: string): Promise<never> {
     // Both Git commands can silently skip a pack if either the pack or its index cannot be opened.
-    await openAll(env.GIT_OBJECT_DIRECTORY ?? join(cwd, "objects")).catch(filesystemFailure);
-    const answer = await git(["cat-file", "--batch-check"], Buffer.from(`${id}\n`), env);
+    await openAll(source ?? join(cwd, "objects")).catch(filesystemFailure);
+    const answer = await git(["cat-file", "--batch-check"], Buffer.from(`${id}\n`), env, source);
     if (answer.toString() === `${id} missing\n`) throw new MissingObject(step);
     throw new GitFailed(step);
   }
@@ -221,10 +222,18 @@ export function mirror(cwd: string, length: number) {
   /** Omit history already imported at base, but always charge the entire source object store. */
   async function take(repository: string, head: string, maxBytes?: number, base?: string) {
     const { objects, size } = await ownObjects(repository, maxBytes).catch(filesystemFailure);
+    // Git writes a temporary pack to its own object folder. The source stays as it is for its other readers.
+    const scratch = join(cwd, "scratch");
+    await mkdir(join(scratch, "pack"), { recursive: true }).catch(filesystemFailure);
     await git(
       ["pack-objects", "--revs", "--no-reuse-object", "--no-reuse-delta", "objects/pack/pack"],
       Buffer.from(base ? `${head}\n^${base}\n` : `${head}\n`),
-      { ...environment, GIT_OBJECT_DIRECTORY: objects },
+      {
+        ...environment,
+        GIT_OBJECT_DIRECTORY: scratch,
+        GIT_ALTERNATE_OBJECT_DIRECTORIES: JSON.stringify(objects),
+      },
+      objects,
     );
     return size;
   }
