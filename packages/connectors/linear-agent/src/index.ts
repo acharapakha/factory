@@ -114,14 +114,12 @@ const teamName = (name: string) =>
 const TEAM_PAGE_SIZE = 50;
 const MAX_TEAM_PAGES = 5;
 
-/** Discover a workspace before there is a project or a team allowlist. No ticket reads are available here. */
-export async function findLinearTeam(
-  query: string,
-  { agent: settings, run = runAgentProcess }: Pick<LinearAgentOptions, "agent" | "run">,
-) {
-  const failed = { ok: false, code: "linear_login" } as const;
-  query = query.normalize("NFC");
-  if (!teamName(query) || !ID.test(settings.plugin) || !ID.test(settings.server)) return failed;
+type DiscoveryOptions = Pick<LinearAgentOptions, "agent" | "run">;
+const DISCOVERY_FAILED = { ok: false, code: "linear_login" } as const;
+
+/** The login's workspace and the teams that Linear returns, with or without a search word. Nothing if unclear. */
+async function discoverTeams(query: string | undefined, { agent: settings, run = runAgentProcess }: DiscoveryOptions) {
+  if (!ID.test(settings.plugin) || !ID.test(settings.server)) return;
   const agent = linearAgent({ ...settings }, 60_000, Date.now, run);
   try {
     const { organization } = decodeUser(await agent.read("GetCurrentUser", { select: USER_FIELDS }));
@@ -130,7 +128,7 @@ export async function findLinearTeam(
       !ID.test(organization.slug) ||
       !validateId(`linear:agent:${organization.id}:${organization.slug}`)
     )
-      return failed;
+      return;
     const candidates = new Map<string, { id: string; key: string; name: string }>();
     const keys = new Set<string>();
     const add = ({ id, key, name, url }: { id: string; key: string; name: string; url: string }) => {
@@ -156,14 +154,16 @@ export async function findLinearTeam(
     let totalCount: number | undefined;
     let hasMore = true;
     for (let pages = 0; hasMore && pages < MAX_TEAM_PAGES; pages += 1) {
-      const { page, teams } = decodeTeamSearch(
+      const { page, teams, totalsDiffer } = decodeTeamSearch(
         await agent.read("ListTeams", {
-          query,
+          ...(query !== undefined && { query }),
           ...(offset > 0 && { limit: TEAM_PAGE_SIZE, skip: offset }),
           select: TEAM_SEARCH_FIELDS,
         }),
       );
-      if (page.offset !== offset || page.count > TEAM_PAGE_SIZE || (page.hasMore && page.count === 0)) return failed;
+      if (page.offset !== offset || page.count > TEAM_PAGE_SIZE || (page.hasMore && page.count === 0)) return;
+      // A list without a search word is taken as the whole workspace, so it refuses more than a search does.
+      if (query === undefined && (totalsDiffer || (pages > 0 && page.count === 0))) return;
       offset += page.count;
       hasMore = page.hasMore;
       totalCount ??= page.totalCount;
@@ -172,31 +172,49 @@ export async function findLinearTeam(
         ((page.totalCount !== undefined && page.totalCount !== totalCount) ||
           (hasMore ? offset >= totalCount : offset !== totalCount))
       )
-        return failed;
-      if (!teams.every(add)) return failed;
+        return;
+      if (!teams.every(add)) return;
     }
-    const wanted = query.toLowerCase();
-    // Whoever asked learns only of teams that hold their own words.
-    const teams = [...candidates.values()].filter(({ key, name }) =>
-      [key, name.normalize("NFC")].some((text) => text.toLowerCase().includes(wanted)),
-    );
-    const isMatch = ({ key, name }: (typeof teams)[number]) =>
-      key.toLowerCase() === wanted || name.normalize("NFC").toLowerCase() === wanted;
-    const matches = teams.filter(isMatch);
-    const [team] = matches;
-    if (!hasMore && team && matches.length === 1) return { ok: true, organization, team } as const;
-    // An unfinished search cannot rule out a second match, so it chooses none and offers what it saw.
-    const offered = hasMore ? [...matches, ...teams.filter((team) => !isMatch(team))] : team ? matches : teams;
-    return {
-      ok: false,
-      code: team || hasMore ? "team_ambiguous" : "team_not_found",
-      matches: offered.map(({ key, name }) => ({ key, name })),
-    } as const;
+    return { organization, teams: [...candidates.values()], hasMore };
   } catch {
-    return failed;
+    return;
   } finally {
     await agent.dispose();
   }
+}
+
+/** Discover a workspace before there is a project or a team allowlist. No ticket reads are available here. */
+export async function findLinearTeam(query: string, options: DiscoveryOptions) {
+  query = query.normalize("NFC");
+  if (!teamName(query)) return DISCOVERY_FAILED;
+  const found = await discoverTeams(query, options);
+  if (!found) return DISCOVERY_FAILED;
+  const { organization, hasMore } = found;
+  const wanted = query.toLowerCase();
+  // Whoever asked learns only of teams that hold their own words.
+  const teams = found.teams.filter(({ key, name }) =>
+    [key, name.normalize("NFC")].some((text) => text.toLowerCase().includes(wanted)),
+  );
+  const isMatch = ({ key, name }: (typeof teams)[number]) =>
+    key.toLowerCase() === wanted || name.normalize("NFC").toLowerCase() === wanted;
+  const matches = teams.filter(isMatch);
+  const [team] = matches;
+  if (!hasMore && team && matches.length === 1) return { ok: true, organization, team } as const;
+  // An unfinished search cannot rule out a second match, so it chooses none and offers what it saw.
+  const offered = hasMore ? [...matches, ...teams.filter((team) => !isMatch(team))] : team ? matches : teams;
+  return {
+    ok: false,
+    code: team || hasMore ? "team_ambiguous" : "team_not_found",
+    matches: offered.map(({ key, name }) => ({ key, name })),
+  } as const;
+}
+
+/** All teams of the login's workspace. If `complete` is false, there may be teams that are not in the list. */
+export async function listLinearTeams(options: DiscoveryOptions) {
+  const found = await discoverTeams(undefined, options);
+  if (!found) return DISCOVERY_FAILED;
+  const { organization, teams, hasMore } = found;
+  return { ok: true, organization, teams, complete: !hasMore } as const;
 }
 
 /** Creates a work source bound to one workspace and its allowed teams. */
