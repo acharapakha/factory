@@ -149,7 +149,7 @@ A change to a protected file, such as a workflow, no longer ends the work on a t
 
 ## An installed release
 
-A release has no Git repository. Its `build.json` names the commit and the digest of every file, and each start checks them. In `node_modules` the start compares only the installed versions and links, so it doesn't find an edited file inside a package. Your own files there may be `deploy/local/.env` and `deploy/local/overlay.yaml`.
+A release has no Git repository. Its `build.json` names the commit and the digest of every file, and each start checks them. In `node_modules` the start compares only the installed versions and the workspace's links, so it doesn't find an edited file inside a package. Your own files there may be `deploy/local/.env` and `deploy/local/overlay.yaml`.
 
 ## When something is missing
 
@@ -183,7 +183,7 @@ Each line under `The factory can't start yet:` is one thing to do. Then run `pnp
 | `… can't be used. Project file, line …`                                                   | Step 2. Correct that line.                                                           |
 | `The factory runs from its Git repository …`                                              | Clone with Git or install a release with its `build.json`.                           |
 | `Release file … was added`                                                                | Move that file out of the release's folder.                                          |
-| `Release file …`, `The release's node_modules …` or an error about `build.json`           | Install the same release again.                                                      |
+| `Release file/folder …`, `The release's node_modules …` or an error about `build.json`    | Install the same release again.                                                      |
 | `Another login command runs …`                                                            | Wait for it. If none runs, run the `rmdir` command in the line.                      |
 | `Another program uses port …`                                                             | Stop that program, or see `FACTORY_PORT` below.                                      |
 
