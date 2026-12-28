@@ -393,6 +393,31 @@ for (const told of [true, false])
     },
   );
 
+// Why: the item's clock would stand still for good, and nothing would bound the work after the resume.
+test("a stop during the wait for quota ends it for the item", async (t) => {
+  const lab = await ownLab(t);
+  const f = fixture();
+  let calls = 0;
+  f.fakes["scheduling.chooseProfile.v1"] = async () => {
+    if (++calls > 1) return { ...selected, skipped: [] };
+    const retryAt = new Date((await lab.env.currentTimeMs()) + 86_400_000).toISOString();
+    return { variant: "binding_exhausted", retryAt, skipped: [] };
+  };
+  f.hooks.transition = async ({ toState }) => {
+    const kind = toState === "suspended" ? "stop" : toState === "stopped" ? "resume" : undefined;
+    if (kind) await lab.handle(f).signal("session.runCommand.v1", { kind, projectId, commandKey: crypto.randomUUID() });
+  };
+  const start = { ...f.start, quotaWaitExtends: true as const };
+  const { result } = await lab.run({ ...f, start }, async () => {
+    const waits = (await (await parent(2, lab)).result()) as RunWaitSignal[];
+    assert.deepEqual(
+      waits.map(({ event }) => event.variant),
+      ["binding_exhausted", "quota_reset"],
+    );
+  });
+  assert.equal(result.variant, "completed");
+});
+
 // Even if each reset is close enough, a new delay cannot keep extending the same wait.
 test("successive resets cannot extend the profile wait past eight days", async (t) => {
   const lab = await ownLab(t);

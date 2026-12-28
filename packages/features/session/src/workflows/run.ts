@@ -415,7 +415,10 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     await clearSession(false);
   }
   /** A restart keeps its host, and a role keeps its account, also in the next history. */
-  const restarting = () => (restartHost ? { restartHost, ...(start.role && chosen && { profile: chosen }) } : {});
+  const restarting = () => ({
+    ...(restartHost && { restartHost, ...(start.role && chosen && { profile: chosen }) }),
+    ...(askUntil !== start.askUntil && { askUntil }),
+  });
   function note({ askIds }: wire.CommittedTurn) {
     pending.asks.push(...askIds.filter((askId) => !pending.asks.includes(askId)));
   }
@@ -707,6 +710,13 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       event: { variant },
     } satisfies AllSignals["pipeline.runWait.v1"]);
   }
+  async function endWait() {
+    const waited = wait?.told;
+    wait = undefined;
+    if (!waited) return;
+    if (askUntil) askUntil = new Date(Date.parse(askUntil) + Date.now() - waited.since).toISOString();
+    await tellWait(waited.waitId, "quota_reset");
+  }
   async function blocked() {
     requireValid(polling);
     if (patched(PROFILE_WAITS)) {
@@ -853,12 +863,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
           }
           return blocked();
         }
-        const waited = wait?.told;
-        wait = undefined;
-        if (waited) {
-          if (askUntil) askUntil = new Date(Date.parse(askUntil) + Date.now() - waited.since).toISOString();
-          await tellWait(waited.waitId, "quota_reset");
-        }
+        await endWait();
         requireValid(!restartHost || restartHost === hostId);
         requireValid(!replacing || (previous?.hostId ?? restartHost) === hostId);
         if (state.tag === "requested") await move({ type: "slots_granted" });
@@ -1627,7 +1632,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       }
       if (state.tag === "stopped") {
         leavingProvider = false;
-        wait = undefined;
+        await endWait();
         // A resume must start with a fresh session, even when it arrived during the stop.
         await clearAndRelease("interrupted");
         if (told) throw told;
@@ -1693,7 +1698,6 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
               effectSeq,
               fenceState,
               ...(quotaRetries > 0 && { quotaRetries }),
-              ...(askUntil !== start.askUntil && { askUntil }),
               ...(unknown ? {} : { unread }),
             } satisfies Continued);
           }
