@@ -2,14 +2,34 @@ import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, globSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
-import { test } from "node:test";
+import { dirname, join } from "node:path";
+import { type TestContext, test } from "node:test";
 import { type Jobs, live, problems, readers, select, validateSubjects } from "./ci-jobs.ts";
 
 const names = (jobs: Jobs) =>
   Object.entries(jobs).flatMap(([job, entries]) => entries.map((entry) => [job, ...Object.values(entry)].join(" ")));
 const chosen = (...paths: string[]) => names(select("pull_request", paths));
 const everything = names(select("push", []));
+/** A copy of the repository to change. Other tests read the files here at the same time. */
+function copy(t: TestContext): string {
+  const folder = mkdtempSync(join(tmpdir(), "ci-jobs-"));
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  execFileSync("git", ["checkout-index", "--all", `--prefix=${folder}/`]);
+  execFileSync("git", ["init", "-q"], { cwd: folder });
+  return folder;
+}
+/** The answer for each path alone, as a pull request in that folder gets it. */
+function inFolder(folder: string, what: "select" | "readers", paths: readonly string[]) {
+  const program = `const jobs = await import(${JSON.stringify(new URL("./ci-jobs.ts", import.meta.url).href)});
+    console.log(JSON.stringify(${JSON.stringify(paths)}.map((path) => jobs.${what}("pull_request", [path]))));`;
+  return JSON.parse(
+    execFileSync(process.execPath, ["--input-type=module", "-e", program], {
+      cwd: folder,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }),
+  );
+}
 const representative = "live-path first-ticket during the join";
 const projects = [
   "packages/features/projects/src/api/index.ts",
@@ -58,19 +78,10 @@ test("cross-package includes file readers and the worker's whole path once", (t)
   const machine = readers("pull_request", ["packages/domain/work/machines/item.machine.json"]);
   for (const file of ["cli", "work-status"])
     assert.ok(machine.includes(`packages/contracts/tests/${file}.test.ts`), file);
-  // In a copy, since other tests read these files at the same time.
-  const copy = mkdtempSync(join(tmpdir(), "readers-"));
-  t.after(() => rmSync(copy, { recursive: true, force: true }));
   const gone = "packages/contracts/fixtures/clients/watch.json";
-  execFileSync("git", ["checkout-index", "--all", `--prefix=${copy}/`]);
-  execFileSync("git", ["init", "-q"], { cwd: copy });
-  rmSync(join(copy, gone));
-  writeFileSync(join(copy, "changed"), `${gone}\0`);
-  const answer = execFileSync(process.execPath, [resolve("scripts/ci-jobs.ts"), "readers", "pull_request", "changed"], {
-    cwd: copy,
-    encoding: "utf8",
-  });
-  assert.ok(JSON.parse(answer).includes("apps/cli/tests/attach.test.ts"));
+  const folder = copy(t);
+  rmSync(join(folder, gone));
+  assert.ok(inFolder(folder, "readers", [gone])[0]?.includes("apps/cli/tests/attach.test.ts"));
   assert.deepEqual(readers("pull_request", ["pnpm-lock.yaml"]), []);
   assert.deepEqual(readers("push", []), []);
 });
@@ -127,6 +138,10 @@ test("the long jobs follow their subjects and proof files", () => {
     "packages/ports/src/test-runner/conformance.ts": ["live-path runner-session"],
     "packages/ports/src/step-up/conformance.ts": ["isolation storage"],
     "apps/runner/src/bindings/tracing.ts": ["isolation storage", "live-path runner-session"],
+    "apps/runner/src/bindings/telemetry.ts": ["isolation storage"],
+    "apps/runner/src/bindings/runner.ts": ["isolation storage"],
+    "packages/ports/src/conformance/credential-encodings.ts": ["isolation storage"],
+    "packages/connectors/stepup-local/src/index.ts": ["isolation storage"],
     "deploy/local/test/superuser-stack.yaml": ["local-stack"],
     // The proofs on a real database share it.
     "packages/testkit/src/postgres.ts": ["isolation approvals", "isolation items", "isolation features"],
@@ -178,11 +193,11 @@ test("what can change every job runs every job", () => {
 });
 
 // Why: a path can be put together while a program runs, and then no text shows who reads the file.
-test("a new file that nothing names runs every job unless a job already covers it", async (t) => {
+test("a new file that nothing names runs every job unless a job already covers it", (t) => {
+  const folder = copy(t);
   const add = (path: string) => {
     assert.ok(!existsSync(path));
-    t.after(() => rmSync(path, { force: true }));
-    writeFileSync(path, "");
+    writeFileSync(join(folder, path), "");
     return path;
   };
   const data = add("packages/connectors/runtime-codex/tests/recordings/nobody-names-this.jsonl");
@@ -192,9 +207,9 @@ test("a new file that nothing names runs every job unless a job already covers i
   const terminal = add("apps/cli/src/nobody-names-this.ts");
   const image = add("images/test/nobody-names-this.ts");
   const own = add("apps/runner/tests/nobody-names-this.test.ts");
-  // Read the graph once more with the new files present.
-  const fresh: typeof import("./ci-jobs.ts") = await import(new URL("./ci-jobs.ts?fixtures", import.meta.url).href);
-  const seen = (path: string) => names(fresh.select("pull_request", [path]));
+  const added = [data, helper, other, code, terminal, image, own];
+  const found: Jobs[] = inFolder(folder, "select", added);
+  const seen = (path: string) => names(found[added.indexOf(path)] ?? {});
   for (const path of [data, helper, other, code]) assert.deepEqual(seen(path), everything, path);
   assert.deepEqual(seen(image), ["images", "container-runtime"]);
   assert.deepEqual(seen(own), []);

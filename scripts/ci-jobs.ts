@@ -360,6 +360,10 @@ const alsoProves: Record<string, string[]> = {
     "packages/platform/bus",
     "packages/platform/temporal",
     "packages/platform/otel",
+    "packages/connectors/stepup-local",
+    // The runner's spans, from the start of the runner to the worker that sends them.
+    "apps/runner/src/bindings/runner.ts",
+    "apps/runner/src/bindings/telemetry.ts",
     "apps/runner/src/bindings/tracing.ts",
   ],
   approvals: ["packages/features/human-desk", "packages/domain/policy"],
@@ -432,7 +436,7 @@ export function dependencies(): Dependencies {
 const isText = (path: string) => path.endsWith(".md");
 /** A proof, or a helper of proofs. A shared helper starts many jobs, but it seldom changes. */
 const proofFile = (path: string) =>
-  /^(scripts|deploy\/local\/test|images\/test)\/|^packages\/testkit\/src\/leftovers\.ts$|\/tests\/|\/conformance\.ts$/.test(
+  /^(scripts|deploy\/local\/test|images\/test)\/|^packages\/testkit\/src\/leftovers\.ts$|\/tests\/|\/conformance(\.ts$|\/)/.test(
     path,
   );
 /**
@@ -481,7 +485,8 @@ export function select(event: string, changed: readonly string[]): Jobs {
       if (path === ".github/dependabot.yml") return;
       if (proofs.includes(path)) return units && files.get(path) === "" ? path : undefined;
       // Only this job runs them. The launcher's tests leave them out by name.
-      if (path.startsWith("deploy/local/test/jaeger")) return name === "trace-storage" ? path : undefined;
+      if (/^deploy\/local\/test\/jaeger(\.test\.mjs|-expiry\.yaml)$/.test(path))
+        return name === "trace-storage" ? path : undefined;
       const from = files.get(path);
       if (isText(path)) return from && proofFile(from) && readFileSync(from, "utf8").includes(path) ? path : undefined;
       if (from !== undefined && (proofFile(path) || name === "trace-storage")) return path;
