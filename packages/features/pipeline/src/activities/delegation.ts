@@ -12,6 +12,7 @@ import {
   readTogether,
   recordDelegationDecision,
   recordDelegationEnd,
+  recordIndexedDelegation,
   recordStageFinal,
 } from "@acharapakha/factory-platform-db";
 import { ApplicationFailure } from "@temporalio/activity";
@@ -88,6 +89,26 @@ export async function recoverIndexedDelegation(
     else if (saved && (typeof part === "string" || saved.outcome !== part.outcome)) return invalid();
   }
   return { ...state.schedule, starts };
+}
+
+export async function pinIndexedDelegation(
+  context: ProjectContext,
+  writerRunId: Published["runId"],
+  counts: Pick<DelegationProgress, "helpers" | "round">,
+  start: { index: number; runId: Part["runId"]; head: Published["head"] },
+) {
+  const pin = structuredClone(start);
+  const request = await readTogether(context, (read) => read.delegation(writerRunId));
+  if (!request?.indexed) return invalid();
+  if (!request.indexed.pins[pin.index]) {
+    const { starts } = await recoverIndexedDelegation(request, counts, (index) =>
+      recordIndexedDelegation(context, request, { index, end: { outcome: "skipped" } }),
+    );
+    // A committed order is a prefix of every later one. The machine keeps a chosen part running
+    // until its own end, which requires a pin. A competing pin is checked by storage on replay.
+    if (!starts.includes(pin.index)) return invalid();
+  }
+  await recordIndexedDelegation(context, request, pin);
 }
 
 /** A retry after storing the end but before storing all its skips repeats exactly that suffix. */

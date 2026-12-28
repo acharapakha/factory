@@ -249,6 +249,23 @@ export const completedLabels = declare<[string, string], C.Labels>(
     return labels;
   },
 );
+// Read the launch of the attempt that sealed the report, including after adoption.
+export const indexedReport = declare<[string], { report: C.Digest; startHead: string | null }>(
+  "callback",
+  `select t.checkpoint->>'reportDigest' as report,v.launch_content#>>'{delegation,startHead}' as start_head
+   from public.turns t
+   join public.assembly_results ar on (ar.project_id,ar.run_id,ar.generation,ar.attempt_id)=
+     (t.project_id,t.run_id,(t.checkpoint#>>'{completion,fence,generation}')::bigint,t.checkpoint#>>'{completion,fence,attemptId}')
+   join public.visible_launch_content v on (v.project_id,v.session_id)=(ar.project_id,ar.session_id)
+   where t.run_id=$1 and t.checkpoint->'outcome'->>'turnOutcome'='result' and t.checkpoint->>'reportDigest' is not null
+   order by t.logical_turn_seq desc limit 1`,
+  ({ report, start_head: startHead }) => {
+    if (!C.validateDigest(report) || (startHead !== null && !C.validateId(startHead)))
+      throw new Error("Invalid helper report");
+    return { report, startHead };
+  },
+);
+
 export interface HelperReport {
   readonly partIndex: number;
   readonly runId: C.RunId;

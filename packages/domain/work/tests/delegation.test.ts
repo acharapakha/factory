@@ -333,7 +333,7 @@ test("the width must be a positive safe integer", () => {
     assert.equal(delegationTransition(pending, { type: "decide", width }).ok, false);
 });
 
-test("width one follows the original order for every dependency graph through four parts", () => {
+test("width one keeps the writer head and follows the original order through four parts", () => {
   for (let count = 1; count <= 4; count++) {
     const edges = (count * (count - 1)) / 2;
     for (let graph = 0; graph < 2 ** edges; graph++) {
@@ -366,7 +366,7 @@ test("width one follows the original order for every dependency graph through fo
           current = step(current, event);
           assert.ok(current.tag === "helping" || current.tag === "closing");
           const { schedule, ...prefix } = current;
-          assert.deepEqual(prefix, legacy);
+          assert.deepEqual(prefix, { ...legacy, head });
         }
         assert.equal(current.tag, "closing");
         assert.deepEqual(

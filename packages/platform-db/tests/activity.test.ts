@@ -27,6 +27,7 @@ import {
   recordItemTransition,
   recordSettingsLayer,
   recordSnapshot,
+  recordStageFinal,
   recoverStageTurns,
   relayOnce,
   stageDelegation,
@@ -1453,16 +1454,38 @@ async function delegationRows(t: TestContext) {
     head_revision: "change",
     phase: "completed",
     provider: "local",
+    delegates: false,
+    startHead: "base",
   };
+  const pass = { current: true, final: false, locks: 0 };
   const ctx = await session(t, (sql, params) => {
-    if (sql.includes("published_delegation")) return params[0] === writer.runId ? [published] : [];
+    if (sql.includes("published_delegation")) {
+      if (params[0] === writer.runId || helper.delegates) return [published];
+      if (params[0] === "earlier")
+        return [
+          {
+            ...published,
+            run_id: "earlier",
+            request: { ...published.request, requestIdentity: { ...identity, publicationSlot: 2 } },
+          },
+        ];
+      return [];
+    }
+    if (sql.includes("join public.delegation_steps")) return [{ run_id: "earlier" }, { run_id: writer.runId }];
     if (sql.includes("public.run_began_at")) return [helper];
-    if (sql.includes("as report from public.turns")) return [{ report: digest("report") }];
+    if (sql.includes("as start_head")) return [{ report: digest("report"), start_head: helper.startHead }];
     if (sql.includes("as result from public.turns")) return [{ result: "journal" }];
-    if (sql.includes("lock_labels")) return [{ cursor_id: "0" }];
-    if (sql.includes("from public.items_projection")) return [{}];
-    if (sql.includes("from public.delegation_steps"))
+    if (sql.includes("lock_labels")) {
+      pass.locks++;
+      return [{ cursor_id: "0" }];
+    }
+    if (sql.includes("from public.items_projection")) return pass.current ? [{}] : [];
+    if (sql.includes("from public.stage_finals"))
+      return pass.final ? [{ run_id: "closing", head_revision: "change", journal_id: "journal" }] : [];
+    if (sql.includes("from public.delegation_steps")) {
+      if (params[3] === 2) return [{ position: 0, body: { ...indexed, decision: { reason: "disabled" } } }];
       return [...rows].sort(([a], [b]) => a - b).map(([position, body]) => ({ position, body }));
+    }
     if (sql.includes("insert into public.delegation_steps")) {
       const position = Number(params[4]);
       assert.ok(!rows.has(position));
@@ -1474,7 +1497,7 @@ async function delegationRows(t: TestContext) {
   const read = () => readTogether(ctx, (r) => r.delegation(origin.runId));
   const write = (event: Parameters<typeof recordIndexedDelegation>[2]) => recordIndexedDelegation(ctx, origin, event);
   const pin = (index: number) => ({ index, runId: aFence({ runId: `helper-${index}` }).runId, head });
-  return { ctx, origin, published, helper, rows, read, write, pin };
+  return { ctx, origin, published, pass, helper, rows, read, write, pin };
 }
 
 // Losing the reply after a high index failed must leave earlier work pinned and the skip chain repairable.
@@ -1554,13 +1577,19 @@ test("indexed delegation checks sealed evidence and keeps independent starts on 
   const head = { headRevision: "change", journalId: "journal" };
   const end = { outcome: "done", reportRef: digest("report"), head } as const;
   const finish = { index: 0, runId: pin(0).runId, end };
-  helper.provider = "other";
-  await assert.rejects(write(finish), /invalid_request/);
-  helper.provider = "local";
-  const assignment = helper.assignment_id;
-  helper.assignment_id = "other";
-  await assert.rejects(write(finish), /invalid_request/);
-  helper.assignment_id = assignment;
+  const original = { ...helper };
+  for (const change of [
+    { provider: "other" },
+    { assignment_id: "other" },
+    { phase: "running" },
+    { delegates: true },
+    { head_revision: "other" },
+    { startHead: "other" },
+  ]) {
+    Object.assign(helper, change);
+    await assert.rejects(write(finish), /Unverified helper result/, JSON.stringify(change));
+    Object.assign(helper, original);
+  }
   await assert.rejects(write({ ...finish, end: { ...end, reportRef: digest("other") } }), /invalid_request/);
   await assert.rejects(write({ ...finish, end: { ...end, head: { ...head, journalId: "other" } } }), /invalid_request/);
   await write(finish);
@@ -1568,4 +1597,82 @@ test("indexed delegation checks sealed evidence and keeps independent starts on 
   await assert.rejects(write({ ...pin(1), head }), /invalid_request/);
   await write(pin(1));
   assert.deepEqual((await read())?.indexed?.pins[1]?.head, pin(0).head);
+});
+
+// Each reason alone must fence a fresh admission. A retry of an existing decision remains safe.
+test("indexed admission locks labels and requires a completed writer on the current open pass", async (t) => {
+  const { write, published, pass } = await delegationRows(t);
+  for (const [target, change] of [
+    [published, { phase: "running" }],
+    [published, { replaced: true }],
+    [pass, { current: false }],
+    [pass, { final: true }],
+  ] as const) {
+    const saved = { ...target };
+    Object.assign(target, change);
+    await assert.rejects(write(indexed), /stale_revision/, JSON.stringify(change));
+    Object.assign(target, saved);
+  }
+  pass.locks = 0;
+  await write(indexed);
+  assert.equal(pass.locks, 1);
+  pass.current = false;
+  await write(indexed);
+});
+
+// The earlier writer declined. Only the second round can prevent reaching the change check.
+test("the final checks every indexed writer except one whose runtime was replaced", async (t) => {
+  const { ctx, published, write, pass } = await delegationRows(t);
+  await write(indexed);
+  const itemId = published.item_id;
+  assert.ok(validateItemId(itemId));
+  const close = () =>
+    recordStageFinal(
+      ctx,
+      {
+        itemId,
+        traversalId: published.traversal_id,
+        runId: aFence({ runId: "closing" }).runId,
+        headRevision: "change",
+        journalId: "journal",
+      },
+      testChannelRules,
+    );
+  await assert.rejects(close(), /Incomplete indexed delegation/);
+  published.replaced = true;
+  await assert.rejects(close(), /No completed change/);
+  pass.current = false;
+  await assert.rejects(close(), /stale_revision/);
+});
+
+test("indexed writes check the entire origin even on replay and never share runs", async (t) => {
+  const { ctx, origin, write, pin } = await delegationRows(t);
+  await write(indexed);
+  const identity = { ...origin.identity, publicationSlot: 2 };
+  for (const change of [{ identity }, { inputDigest: digest("other") }])
+    await assert.rejects(recordIndexedDelegation(ctx, { ...origin, ...change }, indexed), /IDEMPOTENCY_CONFLICT/);
+  const foreign = { ...origin.identity, logicalTurn: aLogicalTurn({ projectId: "other" }) };
+  await assert.rejects(recordIndexedDelegation(ctx, { ...origin, identity: foreign }, indexed), /invalid_request/);
+  await write(pin(0));
+  for (const runId of [origin.runId, pin(0).runId])
+    await assert.rejects(write({ ...pin(1), runId }), /Unexpected start/);
+});
+
+test("indexed reads refuse corrupt positions, missing pins and broken completion order", async (t) => {
+  const { rows, read, pin } = await delegationRows(t);
+  const end = (sequence: number) => ({ sequence, end: { outcome: "failed" } });
+  type Row = [number, unknown];
+  const start = (index: number): Row => [-index - 1, { runId: pin(index).runId, head: pin(index).head }];
+  const cases: [string, Row[]][] = [
+    ["hole", [start(0), [1, end(1)]]],
+    ["repeat", [start(0), start(1), [1, end(0)], [2, end(0)]]],
+    ["past plan", [start(4)]],
+    ["no pin", [[1, end(0)]]],
+  ];
+  for (const [name, steps] of cases) {
+    rows.clear();
+    rows.set(0, indexed);
+    for (const [position, body] of steps) rows.set(position, body);
+    await assert.rejects(read(), /Invalid delegation progress/, name);
+  }
 });

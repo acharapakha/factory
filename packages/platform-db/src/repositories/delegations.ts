@@ -5,7 +5,7 @@ import type { ProjectContext } from "../bindings.ts";
 import { currentTraversal, summary } from "../statements/assemblies.ts";
 import * as sql from "../statements/delegations.ts";
 import { traversalRuns } from "../statements/items.ts";
-import { lockCreation, runReport, runResult } from "../statements/runs.ts";
+import { lockCreation, runResult } from "../statements/runs.ts";
 import type { Tx } from "../transaction.ts";
 import { repository } from "./activity.ts";
 import { raiseSummaryLabels } from "./assemblies.ts";
@@ -168,13 +168,15 @@ async function verifyResult(
 ) {
   const runs = await tx.query(traversalRuns, [saved.itemId], [saved.traversalId]);
   const run = runs.find((r) => r.runId === runId);
+  const [result] = await tx.query(sql.indexedReport, runId);
   if (
     saved.decision?.reason !== "accepted" ||
     run?.phase !== "completed" ||
     run.assignmentId !== `helper-${saved.runId}-${index}` ||
     run.provider !== saved.decision.provider ||
     (await tx.query(sql.published, runId)).length ||
-    (await tx.query(runReport, runId))[0] !== end.reportRef ||
+    result?.report !== end.reportRef ||
+    (result.startHead !== null && result.startHead !== saved.indexed?.pins[index]?.head.headRevision) ||
     run.headRevision !== (end.head?.headRevision ?? null) ||
     (end.head && (!end.head.journalId || (await tx.query(runResult, runId))[0] !== end.head.journalId))
   )

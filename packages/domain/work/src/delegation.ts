@@ -237,9 +237,10 @@ function advance(s: Round, e: Event<"part_ended">): Round {
     if (!terminal(part)) break;
     ends.push(part);
   }
-  // Concurrent heads belong to their own parts. Keep the writer's base independent of end order.
-  const head = next.width === 1 && e.end.outcome === "done" && e.end.head ? e.end.head : s.head;
-  return { ...s, ends, head, ...(s.schedule && { schedule: next }) };
+  // Indexed parts build on their dependencies even at width one. The caller combines their heads later.
+  if (s.schedule) return { ...s, ends, schedule: next };
+  const head = e.end.outcome === "done" && e.end.head ? e.end.head : s.head;
+  return { ...s, ends, head };
 }
 
 function part(s: DelegationState, e: DelegationEvent, last: boolean) {
