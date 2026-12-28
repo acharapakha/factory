@@ -72,6 +72,14 @@ export function stepProblem(
   return undefined;
 }
 
+/** A traversal has one operation per head and base, even when it asks for another plan. */
+export function shipKey(
+  { projectId, itemId, traversalId }: Pick<StageRequest, "projectId" | "itemId" | "traversalId">,
+  { repository, headRevision, baseRevision }: Pick<ShipSource, "repository" | "headRevision" | "baseRevision">,
+) {
+  return recordId([projectId, itemId, traversalId, repository, headRevision, baseRevision]);
+}
+
 function buildPlan(scope: Scope, commandId: CommandId, source: ShipSource): ShipPlan {
   const { projectId, itemId, traversalId } = scope;
   if (!itemId || !traversalId) invalid("scope");
@@ -126,8 +134,7 @@ function buildPlan(scope: Scope, commandId: CommandId, source: ShipSource): Ship
   if (expectedOldRevision !== null && !GIT_OBJECT_ID.test(expectedOldRevision)) invalid("expectedOldRevision");
   if (openPr !== null && (!Number.isSafeInteger(openPr) || openPr < 1)) invalid("openPr");
 
-  // The broker keeps the scope of an operation, so another traversal has its own, also for the same commit.
-  const operationKey = recordId([projectId, itemId, traversalId, repository, headRevision, baseRevision]);
+  const operationKey = shipKey({ projectId, itemId, traversalId }, source);
   const subject = { system, repository, repo, branch, baseBranch, baseRevision, headRevision, openPr };
   const step = (
     stepId: keyof typeof destinations,

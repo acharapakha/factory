@@ -57,7 +57,7 @@ const MAX_VOIDS = 3;
 const MAX_APPROVALS = 20;
 /**
  * How often an item, over all its passes through the stage, joins its change with a target branch that moved before the
- * push. Each time the owner is asked again, so a branch that never rests must not keep a ticket at work for ever.
+ * push or merge. Each time the owner is asked again, so a branch that never rests must not keep a ticket at work for ever.
  */
 const MAX_JOINS = 5;
 /**
@@ -331,9 +331,13 @@ async function join(
   moved: Extract<GateExit, { result: "finding" }>,
   pushed?: BaseJoinRequest["pushed"],
 ): Promise<"joined" | GateExit> {
-  if (!pushed && run.state.pushTried && patched("return-failed-checks"))
-    return leave(run, "target_moved", baseMoved(moved.findingId, true));
-  if (run.state.joins >= MAX_JOINS) return leave(run, "target_moved", moved);
+  const atLimit = run.state.joins >= MAX_JOINS;
+  if (!pushed && run.state.pushTried && patched("return-failed-checks")) {
+    // A planned operation sent nothing. Only a proved earlier push can be its replacement's parent.
+    if (atLimit || !run.state.pushProved || !patched("join-again-after-push"))
+      return leave(run, "target_moved", baseMoved(moved.findingId, true));
+  }
+  if (atLimit) return leave(run, "target_moved", moved);
   move(run, "target_moved", true);
   run.state.joins += 1;
   // The number is the record's identity, so no two joins of the item can share one, in whatever pass.
@@ -447,7 +451,9 @@ async function dispatchAll(
 ): Promise<"complete" | "joined" | "not_started" | "base_moved" | GateExit> {
   const { state } = run;
   const { operationId, approvalId } = authority;
+  // A new send clears pushProved. Keep what was known before this operation for the merge decision.
   const earlierPush = state.pushTried;
+  const earlierProved = state.pushProved;
   const { operationKey } = proposal;
   const planned = planOperation(effectIntent(proposal), null);
   if (!planned.ok) return leave(run, "operation_stopped", escalated(`ship_plan_${planned.error.problem}`, approvalId));
@@ -545,7 +551,7 @@ async function dispatchAll(
         stepId === mergeStepId &&
         step?.destination.effectClass === "merge" &&
         state.pushTried &&
-        !earlierPush &&
+        (!earlierPush || (earlierProved && patched("join-again-after-push"))) &&
         plan.steps.every((s) => s.stepKey === stepId || s.receipt.tag === "verified") &&
         patched("join-after-push")
       )

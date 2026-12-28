@@ -364,6 +364,8 @@ before(async () => {
       "joined-again-merge",
       "joined-back",
       "joined-next",
+      "joined-twice-push",
+      "joined-twice-merge",
       "crossed",
       "sent-back",
       "rejected",
@@ -2125,10 +2127,10 @@ async function joinPushed(t: TestContext, itemId: string) {
   await f.approve(verdict);
   const send = (step: string) => f.dispatch(step, verdict, operationId);
   const accept = () => f.gate["gate.recordAccepted.v1"]({ scope, operationKey, approvalId, mergeStepId });
-  return { f, joined, operationId, send, accept };
+  return { f, finished, joined, operationId, approvalId, send, accept };
 }
 
-test("a pushed change joins once, waits for the new pull request base and merges under a new approval", async (t) => {
+test("a pushed change joins, waits for the new pull request base and merges under a new approval", async (t) => {
   const { f, joined, operationId, send, accept } = await joinPushed(t, "joined-push");
   assert.equal((await send("push")).receiptState, "observed");
   await f.probe("push", "observed", operationId);
@@ -2143,22 +2145,66 @@ test("a pushed change joins once, waits for the new pull request base and merges
   assert.deepEqual(f.sent, ["push", "pr", "push", "update", "merge"]);
 });
 
-// Why: the item has one join after a push. The correction of a change that used it still has to be joined.
-test("a later pass is joined although the join after a push is spent", async (t) => {
+// Why: the next move can come on either side of the push. Only the latter advances the branch lease and
+// needs another broker closure. Neither approval can send the replacement.
+for (const step of ["push", "merge"] as const)
+  test(`a second move at the ${step} joins from the last proved push`, async (t) => {
+    const { f, finished, joined, operationId, approvalId, send } = await joinPushed(t, `joined-twice-${step}`);
+    const { itemId } = f.request;
+    const joinBase = f.gate["gate.joinBase.v1"];
+    const request = { ...f.request, requestId: "again", number: 2 };
+    const first = await readTogether(f.service, (read) => lastJoin(read, request));
+    assert.ok(first?.pushed);
+    if (step === "merge") {
+      await send("push");
+      // A dispatch without a proof cannot be skipped by asking for the same join as before a send.
+      assert.deepEqual(await joinBase(request), { variant: "refused", reason: "base_moved_after_push" });
+      await f.probe("push", "observed", operationId);
+      f.pull.base = joined.base;
+      await send("pr");
+      await settle(f, "pr", operationId);
+    }
+    f.tip.base = foreign;
+    assert.equal((await send(step)).recoveryRef, "base_moved");
+    const summary = await readTogether(f.service, (read) => read.changeSummary(itemId, joined.head));
+    assert.ok(summary);
+    const headRevision = "7".repeat(40);
+    f.joins.outcome = () => ({
+      variant: "joined",
+      from: finished.head,
+      previousBase: joined.base,
+      mirror: "second.copy",
+      summary: { ...summary, headRevision, baseRevision: foreign },
+      discard: async () => assert.fail("the copy is in use"),
+    });
+    const input = step === "merge" ? { ...request, pushed: { operationId, approvalId } } : request;
+    const answer = { variant: "joined", headRevision, baseRevision: foreign };
+    assert.deepEqual(await joinBase(input), answer);
+    assert.deepEqual(await joinBase(input), answer);
+    const last = await readTogether(f.service, (read) => lastJoin(read, request));
+    assert.equal(last?.from, finished.head);
+    if (step === "push") assert.deepEqual(last?.pushed, first.pushed);
+    else assert.partialDeepStrictEqual(last?.pushed, { headRevision: joined.head, baseSha: joined.base, prNumber: 7 });
+    assert.equal(f.joins.closed, step === "merge" ? 2 : 1);
+    assert.equal(f.joins.made, 2);
+    assert.equal((await readApproval(f.service, approvalId))?.state.tag, "voided");
+    const operation = await readTogether(f.service, (read) => read.effect(operationId));
+    assert.equal(operation?.state, step === "push" ? "planned" : "abandoned");
+  });
+
+// Why: the correction of a pushed change starts from the writer's work and cannot claim another pass's operation.
+test("a later pass joins the correction and refuses a push from the previous pass", async (t) => {
   const { f } = await joinPushed(t, "joined-next");
   const joinBase = f.gate["gate.joinBase.v1"];
-  const request = { ...f.request, requestId: "later", number: 2 };
-  const refusal = { variant: "refused", reason: "base_moved_after_push" };
-  assert.deepEqual(await joinBase(request), refusal);
   await nextPass("joined-next");
-  const next = { ...request, traversalId: "next" };
-  assert.deepEqual(await joinBase({ ...next, pushed: { operationId: "op", approvalId: "yes" } }), refusal);
-  assert.equal(f.joins.closed, 1);
+  const next = { ...f.request, requestId: "later", number: 2, traversalId: "next" };
+  const pushed = { operationId: f.operationId, approvalId: f.approvalId };
+  assert.deepEqual(await joinBase({ ...next, pushed }), { variant: "refused", reason: "base_moved_after_push" });
   f.joins.outcome = () => ({ variant: "unmoved" });
   assert.deepEqual(await joinBase(next), { variant: "unmoved" });
 });
 
-// The one join is spent then, so the ticket ends. Nobody should have to free its place by hand.
+// Why: even if the item ends before another join, nobody should have to free its place by hand.
 for (const [step, sent] of [
   ["push", []],
   ["pr", ["push"]],

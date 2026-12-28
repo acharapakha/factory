@@ -307,9 +307,9 @@ export function healthy(): Fakes {
     "gate.planShip.v1": async (request) => shipPlan(request),
     // The target branch moves only where a test says so.
     "gate.joinBase.v1": async () => ({ variant: "unmoved" }),
-    "effect.propose.v1": async () => ({
+    "effect.propose.v1": async ({ operationKey }) => ({
       proposalId: "prop-1",
-      operationId: "opn-1",
+      operationId: operationKey.replace("op-key", "opn"),
       disposition: "allowed",
       permittedNextSteps: [],
     }),
