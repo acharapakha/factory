@@ -6,6 +6,8 @@ import { digestBytes } from "../../packages/contracts/src/digest.ts";
 import {
   generatedModel,
   generatedReviewer,
+  generatedRoles,
+  generatedWriter,
   reviewFile,
   servedTools,
 } from "../../packages/features/projects/src/api/index.ts";
@@ -236,6 +238,9 @@ export function automaticReview(
         record = prior;
         if (answer.state === "ready" && answer.model !== prior.model) {
           reason = "Codex was checked for another model";
+        } else if (answer.state === "ready" && !generatedWriter(p.project)) {
+          // This file is from before Codex wrote changes. It gets the writer in the same way as a new one.
+          account = reviewAccounts(original.toString("latin1"), answer.address);
         } else if (answer.state === "ready" || answer.state === "unknown") {
           const next =
             answer.state === "ready" && answer.address !== undefined
@@ -279,7 +284,7 @@ export function automaticReview(
       }
       signal.throwIfAborted();
       const text = account
-        ? yaml.edit("ticket_with_review", generatedReviewer(record.leadProfileId, record.model))
+        ? yaml.edit("ticket_with_review", generatedRoles(record.leadProfileId, record.model))
         : yaml.edit(record.previousWorkType);
       if (!existsSync(folder)) mkdirSync(folder, { mode: 0o700 });
       if (folderProblem(folder)) throw new Error();
@@ -327,7 +332,7 @@ export function automaticReview(
         if (account) {
           if (account.fallback) say("Codex gave no address. The factory uses the protected Claude address.");
           say(
-            `Codex reviews ${label} with ${record.model}. To turn it off, remove both roles and write profiles: {} and workType: ticket_without_validation in the project file.`,
+            `Codex writes and reviews changes in ${label} with ${record.model}. To turn it off, remove both roles and write profiles: {} and workType: ticket_without_validation in the project file.`,
           );
         } else say(`Codex review was removed from ${label} because ${reason}.`);
         const placed = await current();

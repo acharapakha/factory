@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import { err, ok } from "@acharapakha/factory-contracts/kernel";
 import type { ResolutionInputs } from "@acharapakha/factory-domain/settings";
+import { ownReviewer } from "../profiles.ts";
 import { mapping, readProjectYaml } from "../project-yaml.ts";
 import type { parseProjectFileWithLaunch } from "./index.ts";
 
@@ -27,18 +28,47 @@ export function generatedReviewer(leadProfileId: string, model: string) {
   };
 }
 
+/**
+ * Codex writes, too. The first writer keeps its place, and each reviewer follows for what the other one wrote. The
+ * effort is the one that the isolation check ran with.
+ */
+export function generatedRoles(leadProfileId: string, model: string) {
+  const reviewer = generatedReviewer(leadProfileId, model);
+  const profile = { provider: "codex", model, effort: "medium", modelClass: "coding" };
+  const writerId = `codex-write-${digest(profile).slice(7, 15)}`;
+  return {
+    profiles: { ...reviewer.profiles, [writerId]: profile },
+    bindings: {
+      lead: { chain: [leadProfileId, writerId] },
+      validator: { ...reviewer.bindings.validator, chain: [reviewer.profileId, ownReviewer(leadProfileId)] },
+    },
+  };
+}
+
 /** Compare just the declared profiles. The parser also supplies implicit Claude profiles. */
+function matchesGenerated(
+  { project }: Pick<Read, "project">,
+  { profiles, bindings }: ReturnType<typeof generatedRoles>,
+) {
+  const declared = Object.fromEntries(Object.keys(project.profileLines).map((id) => [id, project.profiles[id]]));
+  return isDeepStrictEqual(declared, profiles) && isDeepStrictEqual(project.bindings, bindings);
+}
+
+/** Whether Codex has the writer's place, too. Files from before that have only the reviewer. */
+export function generatedWriter(project: Read["project"]) {
+  const model = generatedModel(project);
+  return model !== undefined && matchesGenerated({ project }, generatedRoles(project.profileId, model));
+}
+
+/** The Codex model of a file whose roles the factory generated. */
 export function generatedModel(project: Read["project"]) {
-  const [id, other] = Object.keys(project.profileLines);
-  if (!id || other || project.workType !== "ticket_with_review") return;
-  const model = project.profiles[id]?.model;
-  if (!model) return;
-  const expected = generatedReviewer(project.profileId, model);
-  if (
-    isDeepStrictEqual({ [id]: project.profiles[id] }, expected.profiles) &&
-    isDeepStrictEqual(project.bindings, expected.bindings)
-  )
-    return model;
+  const [id] = Object.keys(project.profileLines);
+  const model = id === undefined ? undefined : project.profiles[id]?.model;
+  if (!model || project.workType !== "ticket_with_review") return;
+  const generated = [generatedRoles, generatedReviewer].some((roles) =>
+    matchesGenerated({ project }, roles(project.profileId, model)),
+  );
+  if (generated) return model;
 }
 
 /** What a change must leave alone. Compared at the end, so that a mistake here changes no file. */

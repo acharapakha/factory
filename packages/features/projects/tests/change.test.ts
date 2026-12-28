@@ -15,6 +15,8 @@ import {
   draftProjectFile,
   generatedModel,
   generatedReviewer,
+  generatedRoles,
+  generatedWriter,
   ProgramFailure,
   type ProjectFileChange,
   parseProjectFileWithLaunch,
@@ -175,7 +177,9 @@ test("a value that the file can't hold is refused", () => {
     assert.equal(changeProjectFile(file, change, [], defaults).ok, false);
 });
 
-const automatic = reviewFile(file).edit("ticket_with_review", generatedReviewer("main", "test-model"));
+const automatic = reviewFile(file).edit("ticket_with_review", generatedRoles("main", "test-model"));
+// From a start before Codex wrote changes.
+const onlyReviewer = reviewFile(file).edit("ticket_with_review", generatedReviewer("main", "test-model"));
 
 function setupDigest(project: SetupInput["project"]) {
   const { provider, profileId, workType, allowedTeamIds, configuration, settings, legacy, profiles } = project;
@@ -183,38 +187,60 @@ function setupDigest(project: SetupInput["project"]) {
   return digest(JSON.parse(JSON.stringify({ setup, settings, ...(!legacy && { profiles }) })));
 }
 
-test("a new project inherits review without inheriting the automatic reviewer", () => {
-  const first = read(automatic);
-  const { project } = first;
-  const draft = draftProjectFile(
-    first,
-    defaults,
-    {
-      digest: setupDigest(project),
-      values: project.values,
-    },
-    {
-      projectId: "11111111-aaaa-4111-8111-111111111111",
-      allowedTeamIds: ["new"],
-      configuration: project.configuration,
-    },
-  );
-  assert.ok(draft);
-  assert.equal(read(draft.text).project.workType, "ticket_with_review");
-  assert.ok(!reviewFile(draft.text).chosen);
+test("Claude and Codex can each write what the other one reviews", () => {
+  const { bindings, profiles } = read(automatic).project;
+  const provider = (role: string) =>
+    bindings[role]?.chain.map((id) => [profiles[id]?.provider, profiles[id]?.modelClass]);
+  assert.deepEqual(provider("lead"), [
+    ["claude", "coding"],
+    ["codex", "coding"],
+  ]);
+  assert.deepEqual(provider("validator"), [
+    ["codex", "review"],
+    ["claude", "review"],
+  ]);
+  assert.equal(bindings.validator?.distinct_provider_from, "lead");
+  assert.ok(generatedWriter(read(automatic).project));
+  assert.ok(!generatedWriter(read(onlyReviewer).project));
 });
 
-test("the primary model and effort can change independently of the generated reviewer", () => {
-  const { text } = changed(automatic, { model: "another", effort: "low" });
-  assert.equal(generatedModel(read(text).project), "test-model");
-  assert.deepEqual(read(text).project.model, { model: "another", effort: "low" });
-  assert.ok(!reviewFile(changed(text, { workType: "ticket_without_validation" }).text).chosen);
-  assert.deepEqual(changeProjectFile(text, { effort: "high" }, ["main"], defaults), {
-    ok: false,
-    error: { code: "custom_profiles" },
+for (const [name, generated] of Object.entries({
+  "Codex in both roles": automatic,
+  "only the reviewer": onlyReviewer,
+})) {
+  test(`a new project inherits review without inheriting the generated roles: ${name}`, () => {
+    const first = read(generated);
+    const { project } = first;
+    const draft = draftProjectFile(
+      first,
+      defaults,
+      {
+        digest: setupDigest(project),
+        values: project.values,
+      },
+      {
+        projectId: "11111111-aaaa-4111-8111-111111111111",
+        allowedTeamIds: ["new"],
+        configuration: project.configuration,
+      },
+    );
+    assert.ok(draft);
+    assert.equal(read(draft.text).project.workType, "ticket_with_review");
+    assert.ok(!reviewFile(draft.text).chosen);
   });
-  assert.equal(generatedModel(read(text.replace("distinct_provider_from: lead", "")).project), undefined);
-});
+
+  test(`the primary model and effort can change independently of the generated roles: ${name}`, () => {
+    const { text } = changed(generated, { model: "another", effort: "low" });
+    assert.equal(generatedModel(read(text).project), "test-model");
+    assert.deepEqual(read(text).project.model, { model: "another", effort: "low" });
+    assert.ok(!reviewFile(changed(text, { workType: "ticket_without_validation" }).text).chosen);
+    assert.deepEqual(changeProjectFile(text, { effort: "high" }, ["main"], defaults), {
+      ok: false,
+      error: { code: "custom_profiles" },
+    });
+    assert.equal(generatedModel(read(text.replace("distinct_provider_from: lead", "")).project), undefined);
+  });
+}
 
 test("a refused draft keeps the active row and digest until a real claim", async () => {
   const original = read(file).project;

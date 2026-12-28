@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
+import { hash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
-import { reviewFile } from "../../../packages/features/projects/src/api/index.ts";
+import { generatedReviewer, reviewFile } from "../../../packages/features/projects/src/api/index.ts";
 import { readProjectYaml } from "../../../packages/features/projects/src/project-yaml.ts";
 import { reviewAccounts } from "../auto-review.ts";
 import { PROJECT } from "./home.ts";
@@ -101,29 +102,32 @@ test("even empty profiles are a choice, but an empty role chain is not", () => {
   assert.ok(!generated.matches({ ...profiles, other: {} }, roles));
 });
 
-test("setup, runner and resume agree on the new reviewer and a second start writes nothing", async (t) => {
+test("setup, runner and resume agree on the new roles and a second start writes nothing", async (t) => {
   const f = await fixture(t);
   f.install();
   const text = await f.start();
   assert.match(text, /factory.*codex-fixture.*profiles: \{\}.*ticket_without_validation/);
   const project = f.parsed();
-  const id = Object.keys(project.profiles)[0] ?? "";
+  const [id = "", writer = "", ...rest] = Object.keys(project.profiles);
   assert.match(id, /^codex-review-[a-f0-9]{8}$/);
+  assert.match(writer, /^codex-write-[a-f0-9]{8}$/);
+  assert.deepEqual(rest, []);
   assert.equal(project.projectId, PROJECT);
   assert.equal(project.profileId, "main");
   assert.equal(project.workType, "ticket_with_review");
   assert.deepEqual(project.settings[bindings], {
-    lead: { chain: ["main"] },
-    validator: { chain: [id], distinct_provider_from: "lead" },
+    lead: { chain: ["main", writer] },
+    validator: { chain: [id, "main-review"], distinct_provider_from: "lead" },
   });
   assert.deepEqual(project.profiles[id], { provider: "codex", model, effort: "medium", modelClass: "review" });
+  assert.deepEqual(project.profiles[writer], { provider: "codex", model, effort: "medium", modelClass: "coding" });
   assert.ok(read(f.file).includes("# The Linear teams"));
   assert.ok(read(f.account).trim() === `claude: ${f.first}\ncodex: ${address}`);
   assert.deepEqual(
     f.lines("first-setup").map((line) => JSON.parse(line).review),
     [true],
   );
-  assert.deepEqual(f.read("first-profiles")[id], project.profiles[id]);
+  for (const name of [id, writer]) assert.deepEqual(f.read("first-profiles")[name], project.profiles[name]);
   assert.equal(JSON.parse(read(f.record)).state, "applied");
   assert.equal(statSync(f.folder).mode & 0o777, 0o700);
   for (const name of readdirSync(f.folder)) assert.equal(statSync(join(f.folder, name)).mode & 0o777, 0o600);
@@ -144,6 +148,38 @@ test("setup, runner and resume agree on the new reviewer and a second start writ
   f.install();
   await f.start();
   assert.equal(read(f.file), f.original);
+});
+
+test("a project with only the automatic reviewer gets the writer once, after its open ticket", async (t) => {
+  const f = await fixture(t);
+  f.install();
+  await f.start();
+  const both = read(f.file);
+  const copies = readdirSync(f.folder).length;
+  // What a start wrote before Codex wrote changes. The record is the same.
+  const earlier = reviewFile(f.original).edit("ticket_with_review", generatedReviewer("main", model));
+  assert.notEqual(earlier, both);
+  writeFileSync(f.file, earlier);
+  const rows = [{ ...f.rows()[0], digest: hash("sha256", earlier) }];
+  f.putJson("rows", [{ ...rows[0], ticket: "T-1" }]);
+  assert.match(await f.start(), /Codex.*ticket/);
+  assert.equal(read(f.file), earlier);
+  f.putJson("rows", rows);
+  f.put("tracker-down", "");
+  assert.match(await f.start(), /Keeping the current file/);
+  assert.equal(read(f.file), earlier);
+  f.remove("tracker-down");
+  assert.match(await f.start(), /Codex writes and reviews/);
+  assert.equal(read(f.file), both);
+  assert.doesNotMatch(await f.start(), /Codex writes and reviews/);
+  assert.equal(read(f.file), both);
+  assert.equal(readdirSync(f.folder).length, copies);
+  // Without Codex nothing of either role may stay.
+  writeFileSync(f.file, earlier);
+  f.install(false);
+  assert.match(await f.start(), /removed/);
+  assert.equal(f.parsed().profiles, undefined);
+  assert.equal(f.parsed().settings[bindings], undefined);
 });
 
 test("no program, sign-out, open ticket, refused setup and chosen roles leave settings alone", async (t) => {

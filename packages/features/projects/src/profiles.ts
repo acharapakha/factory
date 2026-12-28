@@ -6,6 +6,10 @@ import { mapping } from "./project-yaml.ts";
 export const profilesKey = "user.model_profiles.{id}";
 export type WorkerProfiles = SettingsValues[typeof profilesKey];
 
+/** The name of the project's own reviewer, which exists in every project whose changes are reviewed. */
+export const ownReviewer = (profileId: string) =>
+  profileId.length <= 57 ? `${profileId}-review` : `review-${digest(profileId).slice(7, 39)}`;
+
 /** Setup and the local start must agree on every profile, including the default reviewer of an old project. */
 export function readProfiles(input: Record<string, unknown>, review = input.workType === "ticket_with_review") {
   const { profileId, model, effort } = input;
@@ -19,7 +23,7 @@ export function readProfiles(input: Record<string, unknown>, review = input.work
   const profiles: WorkerProfiles = { [profileId]: primary };
   const extra = input.profiles ?? {};
   if (!mapping(extra)) return fail("invalid_profile", "profiles");
-  const reviewId = profileId.length <= 57 ? `${profileId}-review` : `review-${digest(profileId).slice(7, 39)}`;
+  const reviewId = ownReviewer(profileId);
   for (const [id, raw] of Object.entries(extra)) {
     if (id === profileId) return fail("duplicate_profile", "profiles", id);
     if (review && id === reviewId) return fail("reserved_review_profile", "profiles", id);
