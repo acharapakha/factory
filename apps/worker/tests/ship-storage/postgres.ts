@@ -345,6 +345,7 @@ async function asOperator(text: string, values: readonly unknown[]) {
 before(async () => {
   for (const table of ["items_projection", "change_summaries"])
     for (const itemId of [
+      "item-program",
       "item-not-started",
       "item-no-turn",
       "item-resumed",
@@ -509,7 +510,7 @@ async function factory(t: TestContext, itemId: string, lateMerge?: string, looku
         settings: { snapshotId: settings.snapshotId, policy: "always_ask", mergePolicy: "ship_gate" },
         validation: { status: "missing" },
         declaredScope: { globs: ["src/**"], contractTests: [], evidenceRefs: [] },
-        mayReturn: itemId.startsWith("ci-"),
+        mayReturn: itemId.startsWith("ci-") || itemId === "item-program",
         amendments: [],
         justifications: [],
         actor: control,
@@ -2245,6 +2246,104 @@ function asking(f: Awaited<ReturnType<typeof factory>>) {
   };
 }
 
+function deskCallers(f: Awaited<ReturnType<typeof factory>>) {
+  const api = approvalApi({
+    resolve: (principal, ref) =>
+      ref === "_instance"
+        ? Promise.resolve({ ok: true, value: f.desk })
+        : f.db.resolveScope(principal, ref, owner.actor),
+    owner: owner.actor,
+    passthrough: () => true,
+    approvalCode: () => false,
+    stepUp: async () => null,
+    servingBuild: "test",
+  });
+  const projectId = f.service.projectId;
+  const person = { principal: owner, projectId };
+  const principal: ClientPrincipal = {
+    kind: "client",
+    actor: { instanceId: "local", actorId: "helper", kind: "client", via: "helper", onBehalfOf: owner.actor.actorId },
+    origin: "connector",
+    verifiedOwnerChannel: false,
+    principalScopeId: "helper",
+    accountId: "account",
+    sessionId: "session",
+    clientId: "helper",
+  };
+  const program = { principal, projectId };
+  return { api, person, program };
+}
+
+// A program return remains a denial for its own pass. Only the matching note can be counted as ticket input.
+test("a repair after a program return can be ordinary until the owner sends it back", async (t) => {
+  const itemId = "item-program";
+  const f = await factory(t, itemId);
+  const { api, person, program } = deskCallers(f);
+  const assess = asking(f);
+  const first = await assess(f.tip);
+  await first.ask();
+  const back = async (id: string, caller: typeof program | typeof person) => {
+    const card = await api.get(caller, id);
+    assert.ok(card.ok);
+    const commandId = `return-${id}`;
+    assert.ok(validateCommandId(commandId));
+    const result = await api.sendBack(caller, id, {
+      commandId,
+      schemaId: "urn:factory:human-desk:SendBackApproval:1",
+      payload: { expectedDigest: card.value.scope.scopeDigest, note: "Check the retry" },
+    });
+    assert.ok(result.ok, JSON.stringify(result));
+  };
+  await back(first.id, program);
+  const corrected = { head: merged, base };
+  await summaryOn(itemId, corrected);
+  const [note] = await readTogether(f.service, (read) => read.sentBack(itemId));
+  assert.ok(note);
+  const sources = (...extra: string[]) =>
+    asOperator(
+      "update public.change_summaries set body=jsonb_set(body,'{labels,uSources}',$3) where item_id=$1 and head_revision=$2",
+      [itemId, merged, JSON.stringify(["text", note.citationRef, ...extra])],
+    );
+  await sources();
+  // An old or inconsistent record must not grant an exception, even if the approval still names the program.
+  for (const change of ["body - 'via'", `body || '{"via":"other"}'`]) {
+    await asOperator(`update public.ship_records set body=${change} where kind='sent_back' and record_id=$1`, [
+      first.id,
+    ]);
+    const unknown = await assess(corrected, first.id);
+    assert.ok(validateCriticalMark(unknown.mark));
+    assert.deepEqual(
+      unknown.mark.hits.map(({ rule }) => rule),
+      ["taken_back", "sent_back", "open_finding"],
+    );
+  }
+  await asOperator(
+    `update public.ship_records set body=body || '{"via":"helper"}' where kind='sent_back' and record_id=$1`,
+    [first.id],
+  );
+  const same = await assess(corrected, first.id);
+  await assert.rejects(Promise.resolve(same.ask()), refused("late_answer"));
+  await nextPass(itemId);
+  await sources("outside");
+  const tainted = await assess(corrected, first.id, "next");
+  assert.ok(validateCriticalMark(tainted.mark));
+  assert.deepEqual(
+    tainted.mark.hits.map(({ rule, subjects }) => ({ rule, subjects })),
+    [{ rule: "open_finding", subjects: ["tainted_change: outside"] }],
+  );
+  await sources();
+  const repair = await assess(corrected, first.id, "next");
+  assert.deepEqual(repair.mark, { hits: [] });
+  await repair.ask();
+  await back(repair.id, person);
+  const mixed = await assess({ head, base }, repair.id, "next");
+  assert.ok(validateCriticalMark(mixed.mark));
+  assert.deepEqual(
+    mixed.mark.hits.map(({ rule }) => rule),
+    ["taken_back", "sent_back"],
+  );
+});
+
 // Why: the same decision has to reach the owner and refuse the delegated login, even on an otherwise ordinary change.
 for (const [name, reason] of [
   ["not-started", /reviewer could not start/],
@@ -2316,30 +2415,7 @@ for (const [name, reason] of [
     const assess = asking(f);
     const approval = await assess(f.tip);
     await approval.ask();
-    const api = approvalApi({
-      resolve: (principal, ref) =>
-        ref === "_instance"
-          ? Promise.resolve({ ok: true, value: f.desk })
-          : f.db.resolveScope(principal, ref, owner.actor),
-      owner: owner.actor,
-      passthrough: () => true,
-      approvalCode: () => false,
-      stepUp: async () => null,
-      servingBuild: "test",
-    });
-    const projectId = f.service.projectId;
-    const person = { principal: owner, projectId };
-    const principal: ClientPrincipal = {
-      kind: "client",
-      actor: { instanceId: "local", actorId: "helper", kind: "client", via: "helper", onBehalfOf: owner.actor.actorId },
-      origin: "connector",
-      verifiedOwnerChannel: false,
-      principalScopeId: "helper",
-      accountId: "account",
-      sessionId: "session",
-      clientId: "helper",
-    };
-    const program = { principal, projectId };
+    const { api, person, program } = deskCallers(f);
     const card = await api.get(person, approval.id);
     assert.ok(card.ok);
     assert.match(card.value.consequences.approve, reason);
