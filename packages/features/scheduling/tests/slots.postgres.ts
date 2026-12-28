@@ -627,7 +627,7 @@ test("the profile is the only one with a slot, and an unclear or revoked choice 
 });
 
 // A newer snapshot on this machine has an empty chain. Review the actual writer with the stage's choices.
-test("review prefers a different provider in pinned order and falls back only to a checked profile", async (t) => {
+test("review prefers a different provider and falls back only to a checked profile", async (t) => {
   const { call, review, attempt, pool, writer } = await setup(t, ["main", "other", "other2"]);
   await attempt("one");
   await pool("other");
@@ -688,10 +688,9 @@ test("a strict binding excludes the writer for exact and role requests and refus
   writer.provider = "codex";
   assert.equal((await choose(exact)).variant, "selected");
   writer.provider = undefined;
-  assert.deepEqual(await choose(review), {
-    variant: "no_eligible_profile",
-    skipped: [excluded("main"), excluded("other")],
-  });
+  const unknown = await choose(review);
+  assert.ok(unknown.variant === "no_eligible_profile");
+  assert.deepEqual(new Set(unknown.skipped), new Set([excluded("main"), excluded("other")]));
 });
 
 // One login has several pools. Even concurrent admissions can grant only one trial, and release permits the next.

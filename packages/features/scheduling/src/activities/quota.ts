@@ -35,5 +35,13 @@ export function allowance(account: QuotaAccount | undefined, now: string) {
       reason = "quota_exhausted";
     }
   }
-  return { block: retryAt ? { retryAt, reason } : undefined, trial };
+  // The tightest window decides. One that was reset since its reading says nothing.
+  const left = readings.flatMap(({ window: { unit, remaining, resetsAt } }) =>
+    unit === "percent" && remaining !== undefined && !(resetsAt && resetsAt <= now) ? [remaining] : [],
+  );
+  return {
+    block: retryAt ? { retryAt, reason } : undefined,
+    trial,
+    ...(left.length && { remaining: Math.min(...left) }),
+  };
 }
