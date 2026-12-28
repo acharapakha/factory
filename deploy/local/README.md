@@ -138,7 +138,9 @@ If the target branch moves, the factory joins it with the change and judges the 
 
 When a join displaces a passed review, the factory sends the joined commit straight to review before asking for approval. It can do this three times per ticket. Each review uses the ticket's budget and may use the same reviewer. If the branch moves again, the factory compares against the latest reviewed version.
 
-After three returns to review, a join that loses the review leaves approval waiting. So does a doubt, a failed or missing review, a spending refusal or a reviewer sharing a provider with any writer. If a reviewer's objection sent the change back to the agent, only a new passed review of the corrected version lets a review or a program approve it. A decision only you can make goes straight to you. These include private text, an earlier refusal or withdrawal, instructions you sent back and an open question.
+If the agent can correct everything that the reviewer objects to and the objection holds nothing private, the factory first sends the change back to it, as long as the ticket has a return left. An objection to a commit that was joined with the target branch waits for your answer instead. After such a return only a new passed review of the corrected version lets a review or a program approve it.
+
+After three returns to review, a join that loses the review leaves approval waiting. So does any other doubt, a failed or missing review, a spending refusal or a reviewer sharing a provider with any writer. A decision only you can make goes straight to you. These include private text, an earlier refusal or withdrawal, instructions you sent back and an open question.
 
 To turn this off, write `reviewApproval: false` in the project file. Changes count from the next start. After you switch it off, a review approval no longer counts. If nothing was pushed yet, the factory asks again. After the push the merge is held until you switch it on again and restart, and `status` says so. A project that requires a code always has review approval off.
 

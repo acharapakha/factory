@@ -371,6 +371,13 @@ test("a join after a push keeps that commit first and checks the change against 
   assert.equal(f.git(request.mirrorPath, "diff", "--name-only", f.revision, headRevision), "ours");
 });
 
+test("a missing change object gives a fixed explanation", async (t) => {
+  const { change, baseRevision, run } = fixture(t, {}, { a: "one" }, {});
+  await assert.rejects(run({ change: { path: change, baseRevision, headRevision: "1".repeat(baseRevision.length) } }), {
+    message: "A Git object is missing",
+  });
+});
+
 // Why: an interrupted check must leave the same folders available to the activity retry.
 test("a killed fsck leaves no copy and the same join succeeds on retry", async (t) => {
   const f = fixture(t, {}, { ours: "a" }, { theirs: "b" });

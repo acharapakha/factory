@@ -24,6 +24,8 @@ mock.module("@acharapakha/factory-platform-db", {
     isOwner: () => true,
     readApproval: async () => ({ waiter: { kind: "item" }, bundle: {} }),
     readWork: async () => ({}),
+    readTogether: async (_context: unknown, read: (snapshot: object) => unknown) =>
+      read({ deliveryOrder: async () => ({ holder: { variant: "none" }, next: { variant: "ordered", itemIds: [] } }) }),
   },
 });
 mock.module("@acharapakha/factory-connectors/client-auth-file", {
