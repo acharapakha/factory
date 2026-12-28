@@ -2,10 +2,11 @@
 // that operation is exactly the one the approval covers.
 import { isDeepStrictEqual } from "node:util";
 import type { ChangeSummary, StepScopeFacts } from "@acharapakha/factory-contracts";
+import { MAX_RETURNS, ruleOf } from "@acharapakha/factory-domain/policy";
 import { type ProjectContext, type Reads, readTogether } from "@acharapakha/factory-platform-db";
 import { jobLines } from "./jobs.ts";
 import { type Joined, joinedOf, joinLines } from "./joined.ts";
-import { agentReview, hitLines, type Mark, markOf, ownerLine, storedMark } from "./mark.ts";
+import { agentReview, hitLines, type Mark, markOf, ownerLine, shownMark, storedMark } from "./mark.ts";
 import { checkLines } from "./named-checks.ts";
 import { programOffer } from "./who-approves.ts";
 
@@ -306,7 +307,7 @@ async function build(read: Reads, stored: StoredApproval, programs: boolean, pat
   const joined = found && verified.join ? { ...found, reviewed: verified.join.from } : found;
   // A later word of the owner makes the mark unknown, and still doesn't undo the reasons that it had.
   const kept = await storedMark(read, stored);
-  const rules = kept?.mark.hits.map(({ rule }) => rule) ?? [];
+  const rules = kept?.mark.hits.map(ruleOf) ?? [];
   const objection = rules.includes("review_objection");
   const review = joined && answer === "missing" && objection ? "ask_owner" : answer;
   if (
@@ -317,10 +318,11 @@ async function build(read: Reads, stored: StoredApproval, programs: boolean, pat
   )
     return unshown("the review does not match this approval.");
   const history = await read.returns(waiter.itemId);
-  const own = history.findIndex(({ approvalId }) => approvalId === scope.approvalId);
+  const own = history.findIndex(({ kind, approvalId }) => kind !== "review_return" && approvalId === scope.approvalId);
   const returns = own < 0 ? history : history.slice(0, own);
   // An older mark doesn't say what the reviewer objected to. The verified answer does.
   const objections = answer === "ask_owner" ? ((await read.review(waiter.itemId))?.answer?.reasons ?? []) : [];
+  const asking = (await read.openQuestions(waiter.itemId)).length > 0;
   // Older cards and returns that arrived after assessment can still show the owner's actual choice. A question is asked
   // only while it is open.
   const now = [
@@ -328,7 +330,7 @@ async function build(read: Reads, stored: StoredApproval, programs: boolean, pat
     ...(objections.some(({ code }) => code === "private_text") ? ["private_text"] : []),
     ...(operation.ticketNamed.length || bundle.labels.sensitive ? ["private_text"] : []),
     ...(returns.some(({ kind, program }) => kind === "sent_back" && !program) ? ["sent_back"] : []),
-    ...((await read.openQuestions(waiter.itemId)).length ? ["open_question"] : []),
+    ...(asking ? ["open_question"] : []),
   ];
   // A closed approval waits for nobody.
   const decision =
@@ -339,11 +341,25 @@ async function build(read: Reads, stored: StoredApproval, programs: boolean, pat
           programs,
         })
       : null;
+  const reviewText =
+    review === "ask_owner" && returns.length >= MAX_RETURNS
+      ? `The reviewer still objects. The change can't go back again: all ${returns.length} returns are used. Read the objection in the item's status before approving.`
+      : REVIEW[review];
   const checks = effect.steps[2]?.checks;
   const title = operation.ticketNamed.length > 0 ? `[Names its ticket] ${operation.title}` : operation.title;
   // A long message must not keep the owner from deciding. It is shortened, and the card says how long it is.
   for (const limit of MESSAGE_LIMITS) {
-    const text = describe(operation, summary, checks, mark, decision, REVIEW[review], returns, joined, limit);
+    const text = describe(
+      operation,
+      summary,
+      checks,
+      shownMark(mark, asking),
+      decision,
+      reviewText,
+      returns,
+      joined,
+      limit,
+    );
     if (lengthOf(text) <= MAX_TEXT) return { shown: true, title, text };
   }
   return unshown("the change is too large to show in full.");

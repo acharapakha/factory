@@ -21,12 +21,14 @@ import {
   type ProjectId,
   type StepScopeFacts,
   type TransitionRecordRequest,
+  validateAssignmentId,
   validateCommandId,
   validateEffectProposal,
   validateGateAssessment,
   validateId,
   validateItemId,
   validateProjectId,
+  validateRunId,
 } from "@acharapakha/factory-contracts";
 import { approvalScopeDigest, digest, digestBytes, stepScopeDigest } from "@acharapakha/factory-contracts/digest";
 import type { Instant } from "@acharapakha/factory-contracts/kernel";
@@ -34,6 +36,9 @@ import { ApiError, createClient } from "@acharapakha/factory-contracts/sdk";
 import {
   approvalActivities,
   closeItemApprovals,
+  declineReviewReturn,
+  readReviewReturn,
+  recordReviewReturn,
   voidApproval,
 } from "@acharapakha/factory-features/human-desk/activities";
 import { pipelineActivities } from "@acharapakha/factory-features/pipeline/activities";
@@ -410,7 +415,8 @@ async function open(
       checks,
     }: {
       workflows?: Record<string, object>;
-      reviewed?: boolean;
+      /** True: a yes. `missing`: the route has a review, and the approval names none. */
+      reviewed?: boolean | "ask_owner" | "missing";
       mayReturn?: boolean;
       item?: string;
       head?: string;
@@ -583,11 +589,13 @@ async function open(
       },
       digest: itemDigest,
     });
+    const said = reviewed === "ask_owner" ? "ask_owner" : "approve";
+    const review = reviewed && (await reviewRun({ id, itemId, diffDigest }, said, true));
     const bundle = {
       operationKey,
       items: [
         item("diff", summary.diffRef, diffDigest),
-        ...(reviewed ? [await reviewRun({ id, itemId, diffDigest }, "approve", true)] : []),
+        ...(review && reviewed !== "missing" ? [review] : []),
         item("gate_assessment", `review-${id}`, digest(["review", id])),
         ...(marked ? [item("critical_mark", `mark-${id}`, marked.covered)] : []),
       ],
@@ -611,6 +619,8 @@ async function open(
     const approvalScope = { ...approval, scopeDigest: approvalScopeDigest(approval) };
     const assessment: unknown = {
       assessmentId,
+      approvalId,
+      scopeDigest: approvalScope.scopeDigest,
       gateKind: "ship",
       scope,
       operationKey,
@@ -1176,6 +1186,22 @@ test("a card from before the project's new critical path takes no program's answ
   }
   const [clear] = cases[0];
   await assert.rejects(sendBack(clear, { token }), refused("access_denied"));
+  // What a program answered before the path was named isn't answered anew: a repeat gets the first receipt.
+  const before = await open(t, { approvalCode: false, passthrough: p1 });
+  const given = await before.ask("path-given", false, undefined, undefined, harmless);
+  const once = { token, commandId: "path-given-once" };
+  const receipt = await before.decide(given, once);
+  assert.deepEqual(await decide(given, once), receipt);
+  await assert.rejects(decide(given, { ...once, commandId: "path-given-other" }), refused("access_denied"));
+  await assert.rejects(decide(given, { ...once, token: "other-program" }), refused("access_denied"));
+  // The same ID on another approval is no repeat.
+  await assert.rejects(decide(clear, once), refused("access_denied"));
+  const returned = await before.ask("path-returned", false, undefined, undefined, harmless, undefined, {
+    mayReturn: true,
+  });
+  const back = { token, commandId: "path-returned-once", note: "Again." };
+  const sent = await before.sendBack(returned, back);
+  assert.deepEqual(await sendBack(returned, back), sent);
   const challengeId = await challenge(clear);
   await decide(clear, { stepUp: { challengeId, proof: "yes" } });
   assert.equal(await state(clear), "approved");
@@ -1192,6 +1218,31 @@ test("a critical mark from before the rules for programs stays with the owner", 
     assert.match(view.consequences.approve, /^You decide because the reasons below may leave something out\./);
     await assert.rejects(decide(asked, { token: "program", checked: [rule] }), refused("access_denied"));
     assert.equal(await state(asked), "pending");
+  }
+});
+
+// Why: a program may acknowledge that a review is missing. After a review found a mistake only a new review can say
+// that it is gone.
+test("a program can't acknowledge away the review of a corrected change", async (t) => {
+  const { admin, ask, decide, state } = await open(t, { approvalCode: false, passthrough: p1 });
+  for (const [rule, reviewed] of [
+    ["missing_review", "missing"],
+    ["review_objection", "ask_owner"],
+  ] as const) {
+    const mark = { hits: [{ rule, reason: "Look.", subjects: ["review"], subjectCount: 1 }] };
+    const marked = { mark, covered: digest(mark) };
+    const asked = await ask(`corrected-${rule}`, false, undefined, undefined, marked, undefined, { reviewed });
+    await admin.query(
+      `insert into public.ship_records select project_id,'review_return',item_id,item_id,
+       '{"approvalId":"earlier","number":1}' from public.approvals where approval_id=$1`,
+      [asked.approvalId],
+    );
+    await assert.rejects(decide(asked, { token: "program", checked: [rule] }), refused("access_denied"));
+    assert.equal(await state(asked), "pending");
+    // Without the return the same words are enough.
+    await admin.query("delete from public.ship_records where kind='review_return' and subject_id=$1", [asked.itemId]);
+    await decide(asked, { token: "program", checked: [rule] });
+    assert.equal(await state(asked), "approved");
   }
 });
 
@@ -1725,6 +1776,12 @@ test("a program's approval and send-back are judged again under the lock", async
     [
       "red",
       `insert into public.ship_records select project_id,'automatic_return',item_id,item_id,
+       '{"approvalId":"earlier","number":1}' from public.approvals where approval_id=$1`,
+      "access_denied",
+    ],
+    [
+      "review",
+      `insert into public.ship_records select project_id,'review_return',item_id,item_id,
        '{"approvalId":"earlier","number":1}' from public.approvals where approval_id=$1`,
       "access_denied",
     ],
@@ -2356,6 +2413,26 @@ test("a denial and a withdrawn approval reach the waiting item", async (t) => {
   assert.match(JSON.stringify(heard), /"digest_changed"/);
 });
 
+// Why: the gate asks for the approval when the answer about a stored review return is lost. That return has the same
+// approval ID, and the request must still be one that the owner can send back.
+test("a review return whose answer was lost doesn't close the request that followed it", async (t) => {
+  const { admin, as, ask, sendBack, state } = await open(t, { approvalCode: false });
+  const asked = await ask("lost-review", false, undefined, undefined, undefined, undefined, { mayReturn: true });
+  await admin.query(
+    `insert into public.ship_records select project_id,'review_return',approval_id,item_id,
+     jsonb_build_object('approvalId',approval_id,'number',1) from public.approvals where approval_id=$1`,
+    [asked.approvalId],
+  );
+  const returns = async () => {
+    const { state, used } = await as("owner").getApprovalReturns(asked.approvalId);
+    return [state, used];
+  };
+  assert.deepEqual(await returns(), ["possible", 1]);
+  await sendBack(asked);
+  assert.equal(await state(asked), "denied");
+  assert.deepEqual(await returns(), ["sent_back", 2]);
+});
+
 // Why: what the owner sent back must never ship, and the item must hear of it once. With the request closed and the
 // item not told, or the other way round, a crash would leave a ticket that waits for ever or a change that still ships.
 test("the owner sends a change back with their words, twice a ticket and never the same one again", async (t) => {
@@ -2476,6 +2553,99 @@ test("the owner sends a change back with their words, twice a ticket and never t
   ]);
   await assert.rejects(sendBack(ending), refused("stale_revision"));
   assert.equal(await state(ending), "pending");
+});
+
+test("a review before approval spends the last return after a failed check and replays once", async (t) => {
+  const { admin, ask, challenge, ctx, decide, files } = await open(t, { approvalCode: false });
+  const item = "review-return";
+  const first = await ask(item, false, undefined, undefined, undefined, undefined, { mayReturn: true });
+  const { itemId } = first;
+  await decide(first, { stepUp: { challengeId: await challenge(first), proof: "yes" } });
+  await voidApproval(ctx, first.approvalId, "digest_changed");
+  await keepShipRecord(ctx, "automatic_return", first.id, async () => ({
+    subjectId: itemId,
+    body: {
+      approvalId: first.approvalId,
+      itemId,
+      number: 1,
+      assignmentId: "implement",
+      artifactId: "check",
+      digest: digest("check"),
+    },
+  }));
+  async function prepare(name: string, headRevision: string) {
+    const next = await ask(name, true, undefined, undefined, undefined, undefined, {
+      item,
+      mayReturn: true,
+      head: headRevision,
+    });
+    const stage = { stageId: "ship", traversalId: next.input.scope.traversalId };
+    await admin.query("update public.items_projection set route=$3 where project_id=$1 and item_id=$2", [
+      p1,
+      itemId,
+      JSON.stringify([stage]),
+    ]);
+    return {
+      request: { projectId: p1, itemId, ...stage, requestId: next.id, approvalId: next.approvalId },
+      scanned: { ...finding, headRevision, diffDigest: next.diffDigest },
+    };
+  }
+  const assignmentId = "implement";
+  assert.ok(validateAssignmentId(assignmentId));
+  const bytes = Buffer.from("Check the retry limit.");
+  const hash = digestBytes(bytes);
+  assert.ok((await files.put(p1, bytes, hash)).ok);
+  const provenanceId = `review-${run}`;
+  const finding = {
+    assignmentId,
+    digest: hash,
+    size: bytes.length,
+    provenance: {
+      provenanceId,
+      sourceKind: "review",
+      sourceObjectId: assignmentId,
+      producer: gate,
+      parentRefs: [],
+      observedAt: new Date().toISOString(),
+      labels: { ...labels, uSources: [provenanceId] },
+    },
+  };
+  const review = "review";
+  assert.ok(validateRunId(review));
+  const verify = async () => review;
+  const { request, scanned } = await prepare("review-second", "3".repeat(40));
+  assert.equal(await readReviewReturn(ctx, request), null);
+  const save = () => recordReviewReturn(ctx, request, scanned, verify);
+  const [answer, retry] = await Promise.all([save(), save()]);
+  assert.ok(answer.variant === "returned");
+  assert.equal(answer.number, 2);
+  assert.deepEqual(retry, answer);
+  assert.equal(await readApproval(ctx, request.approvalId), null);
+  await assert.rejects(recordReviewReturn(ctx, { ...request, requestId: "changed" }, scanned, verify), {
+    code: "IDEMPOTENCY_CONFLICT",
+  });
+  const { request: next, scanned: third } = await prepare("review-third", "4".repeat(40));
+  assert.deepEqual(await recordReviewReturn(ctx, next, third, verify), { variant: "exhausted" });
+  assert.deepEqual(await readReviewReturn(ctx, next), { variant: "exhausted" });
+  assert.deepEqual(await readReviewReturn(ctx, request), answer);
+  assert.deepEqual(await save(), answer);
+  const { request: declined, scanned: late } = await prepare("review-declined", "5".repeat(40));
+  assert.deepEqual(await declineReviewReturn(ctx, declined), { variant: "not_needed" });
+  assert.deepEqual(await recordReviewReturn(ctx, declined, late, verify), { variant: "not_needed" });
+  const history = await readTogether(ctx, (read) => read.returns(itemId));
+  assert.deepEqual(
+    history.map(({ kind, number }) => [kind, number]),
+    [
+      ["automatic_return", 1],
+      ["review_return", 2],
+    ],
+  );
+  const artifacts = await admin.query(
+    `select a.id,a.media_kind from public.artifacts a join public.content_nodes n using (project_id,id,kind)
+     where n.project_id=$1 and n.aggregate_id=$2 and a.media_kind='stage_finding'`,
+    [p1, itemId],
+  );
+  assert.deepEqual(artifacts.rows, [{ id: answer.ref, media_kind: "stage_finding" }]);
 });
 
 test("an automatic return and an owner return use the same allowance and only the owner has a citation", async (t) => {

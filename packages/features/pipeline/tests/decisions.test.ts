@@ -330,3 +330,30 @@ test("only a pass follows an edge to a successful end", () => {
   assert.equal(to(["f-1"], { result: "finding", findingId: "f-1", kind: "ship_condition_unmet" }), "stage");
   assert.equal(to(["f-1"], { result: "escalated", findingId: "f-1", reason: "no_approval" }), "stopped");
 });
+
+describe("returning a review before approval", () => {
+  const { definition } = shippedType("ticket-with-review").entry;
+  const def = valid(definition);
+  const returned = { variant: "returned", ref: "finding", number: 2 } as const;
+
+  test("only a recorded return sends the change back", () => {
+    const decide = decisions.reviewReturn(def, "ship", { ship_sent_back: 1 });
+    assert.ok(decide);
+    assert.deepEqual(decide(returned), { result: "finding", kind: "sent_back", findingId: returned.ref });
+    assert.equal(decide({ variant: "not_needed" }), null);
+    assert.equal(decide({ variant: "exhausted" }), null);
+    assert.equal(decide(null), null);
+  });
+
+  test("neither a spent edge nor a missing route allows the call", () => {
+    assert.equal(decisions.reviewReturn(def, "ship", { ship_sent_back: 2 }), null);
+    assert.equal(decisions.reviewReturn(def, "review", {}), null);
+    const terminal = valid({
+      ...definition,
+      edges: definition.edges.map((edge) =>
+        edge.onOutcome === "sent_back" ? { ...edge, to: { variant: "terminate", outcomeId: "rejected" } } : edge,
+      ),
+    });
+    assert.equal(decisions.reviewReturn(terminal, "ship", {}), null);
+  });
+});

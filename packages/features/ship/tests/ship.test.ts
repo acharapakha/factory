@@ -1216,6 +1216,9 @@ test("an earlier no is passed on, and a mark that can't be trusted leaves it unk
   // What nobody could tell stays so. The next mark must not claim that the owner said no.
   const unsure = { hits: [{ ...no.hits[0], rule: "earlier_answer_unknown" }] };
   assert.equal(await after(unsure), "unknown");
+  // Older marks gave it the rule of a known no. Only their words tell.
+  const words = "Nobody can tell whether you already said no to this change.";
+  assert.equal(await after({ hits: [{ ...no.hits[0], reason: words }] }), "unknown");
   assert.equal(await after(unsure, unsure, { tag: "denied" }), true);
   assert.equal(await after(none, none, { tag: "denied" }), true);
   // Only a program return for this exact denial can leave the next change ordinary. It never clears history.

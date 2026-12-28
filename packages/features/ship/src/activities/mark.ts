@@ -8,7 +8,7 @@ import {
   validateDigest,
   validateId,
 } from "@acharapakha/factory-contracts";
-import { type CriticalHit, criticalChange, criticalFindings } from "@acharapakha/factory-domain/policy";
+import { type CriticalHit, criticalChange, criticalFindings, ruleOf } from "@acharapakha/factory-domain/policy";
 import type { Reads } from "@acharapakha/factory-platform-db";
 import { fingerprint, recordId } from "./identity.ts";
 import type { AssessmentFacts, ShipSnapshot } from "./types.ts";
@@ -104,6 +104,6 @@ export async function takenBack(
   const mark = typeof assessed === "object" && assessed !== null && "mark" in assessed ? assessed.mark : undefined;
   const [named, ...others] = approval?.bundle?.items.filter(({ ref }) => ref.kind === KIND) ?? [];
   if (!validateCriticalMark(mark) || others.length > 0 || named?.digest !== fingerprint(mark)) return "unknown";
-  const had = (name: string) => mark.hits.some(({ rule }) => rule === name);
+  const had = (name: string) => mark.hits.some((hit) => ruleOf(hit) === name);
   return had("taken_back") || (had("earlier_answer_unknown") && "unknown");
 }

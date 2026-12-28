@@ -20,6 +20,7 @@ activities:
     - gate.planShip.v1
     - gate.recordAccepted.v1
     - gate.returnCi.v1
+    - gate.returnReview.v1
 ---
 
 # feature-ship (feature)
@@ -35,12 +36,18 @@ The broker renders and dispatches steps and checks their conditions again before
 
 ## Interface
 
-`./activities` exports `shipActivities(store, host, ci?)` and the storage types.
+`./activities` exports `shipActivities(store, host, ci?, reviews?)` and the storage types.
 `shipStore(context, { source, join, closeForJoin, facts, shipment })` is the store on the project's database.
 The app resolves the source and the remaining facts through the `read` it receives, and passes
 the broker's `readShipment` as `shipment`. The gate reads all of them on one snapshot.
 `acceptedLookup(context)` returns a function that tells whether a revision reference was accepted for
 a given item and traversal. It answers false on a miss and throws when storage fails.
+
+`queueProof(approved, observed)` checks supplied evidence without reading the host. The queue
+must have tested and landed the same commit, with the approved head joined cleanly to its
+actual first parent. Each step back to the approved base needs its own merged pull request
+on that branch. The proof returns the landed revision and first parent or a refusal with
+a reason and field. It is separate from the direct merge check in `gate.recordAccepted.v1`.
 
 - `gate.planShip.v1` resolves a stage request to a push, a pull request creation or update,
   and a merge. The store pins the first answer per project and request, including the
@@ -74,7 +81,8 @@ a given item and traversal. It answers false on a miss and throws when storage f
   is `changed_after_red_check` even if the trees match. A changed file that the rules did not see leaves
   the inputs unresolved. `contentMatters` tells the app which files need their texts, and `matchProtected` which of them the project's own paths name.
   The record also says whether the work type can take the change back (`mayReturn`, from the
-  app). The desk offers that way only then.
+  app). The desk offers that way only then. A `review_return` records a finding before approval
+  and counts toward the return limit. It proves neither an owner decision nor a push.
 - `gate.recordAccepted.v1` binds a verified merge to its decision and carries forward
   labels from the approved change and accepted first parent. An approval that a cancel
   voided still counts for the complete operation it was used for: the merge was sent before
@@ -84,6 +92,12 @@ a given item and traversal. It answers false on a miss and throws when storage f
   the finding for the writer. A failed read can retry. Only the last attempt records an unavailable
   log. A repeat gets the first stored answer. Only a reference and ordinal or a
   fixed refusal cross the activity boundary. Without this binding the gate answers `ci_evidence_unsupported`.
+- `gate.returnReview.v1` returns a change before approval when the immediately preceding review
+  objects to that commit and diff for reasons the writer can correct. The worker supplies
+  `ReviewReturns` to scan the quoted finding and verify the change and review again under lock.
+  A repeat gets the first answer, including `not_needed` for a withheld finding or an ineligible return.
+  The finding must be safe for the writer with the review run's labels. Only `returned` sends the
+  change back. A refusal, a spent allowance or a call that fails leaves the objection on the approval's card.
 
 ## State
 

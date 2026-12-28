@@ -133,6 +133,9 @@ export function orderProblem<V extends RuntimeValues>(events: readonly RuntimeEv
         if (started > 1) return "session.started came twice";
         if (event.nativeSessionId === "" || event.cliVersion === "") return "session.started has an empty field";
         break;
+      case "working":
+        if (Object.keys(event).length !== 1) return "working carries content";
+        break;
       case "tool.requested":
         if (seen.has(event.callId)) return `call ${event.callId} was requested twice`;
         seen.add(event.callId);
@@ -253,7 +256,7 @@ export function workerRuntimeCases<V extends RuntimeValues>(
         const events = wellFormed(await settle(handle.turn(input)), false);
         const last = answersLast ? ["assistant.text"] : [];
         assert.deepEqual(
-          events.map((event) => event.type),
+          events.filter((event) => event.type !== "working").map((event) => event.type),
           ["session.started", "assistant.text", "tool.requested", "tool.completed", ...last, "usage", "turn.completed"],
         );
         await handle.close();

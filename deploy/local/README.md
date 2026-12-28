@@ -11,10 +11,10 @@ You need Node 26, pnpm, Docker with Compose (on a Mac: OrbStack), and two progra
 ```sh
 pnpm install
 images/build.sh sandbox-base
-pnpm factory:secrets
+pnpm factory:up
 ```
 
-The last command makes the private folders in `~/.factory`. It worked when it prints `The secrets folder is …` and the list of your steps.
+Run `pnpm factory:up` once before writing the account address. On the first start it makes the private folders in `~/.factory` and lists what is still missing.
 
 At each start the launcher gives the API a private folder with just the application database password and the runner key. It points the API separately to the current authenticator file, device login records and provider account addresses. Project setup still gets the database password for creating projects. Programs running as the same macOS user can still read each other's files, including that password.
 
@@ -120,7 +120,7 @@ Not quite right? `send-back <approval> "<what should be different>"` closes the 
 
 `approve <approval> --yes <digest> --unless-critical` approves only a change that no rule calls critical, also for a program. This is a promise of the program that asks: whoever has your login can leave the option out.
 
-To add files of your own, write one line into `~/.factory/project.yaml`. It counts from the next start. A change to such a file is then critical. No setting reserves a file for you: a program that may approve can also approve such a change, once it names the rule `project_path`. A card that is already open keeps its reasons. When you add one of its files, a program can't approve that card any more, and you still can. If a program or a review approved it before and nothing was pushed, the factory asks again. After the push the merge is held until you take the path out again and restart the factory, and `status` says so:
+To add files of your own, write one line into `~/.factory/project.yaml`. It counts from the next start. A change to such a file is then critical. No setting reserves a file for you: a program that may approve can also approve such a change, once it names the rule `project_path`. A card that is already open keeps its reasons. When you add one of its files, a program can't approve that card any more, and you still can. If a program or a review approved it before and the factory has not begun to push, it asks again. Once it has begun, the merge is held until you take the path out again and restart the factory, and `status` says so:
 
 ```yaml
 criticalPaths: ["infra/**", "src/billing/**"]
@@ -138,7 +138,7 @@ If the target branch moves, the factory joins it with the change and judges the 
 
 When a join displaces a passed review, the factory sends the joined commit straight to review before asking for approval. It can do this three times per ticket. Each review uses the ticket's budget and may use the same reviewer. If the branch moves again, the factory compares against the latest reviewed version.
 
-After three returns to review, a join that loses the review leaves approval waiting. So does a doubt, a failed or missing review, a spending refusal or a reviewer sharing a provider with any writer. A decision only you can make goes straight to you. These include private text, an earlier refusal or withdrawal, instructions you sent back and an open question.
+After three returns to review, a join that loses the review leaves approval waiting. So does a doubt, a failed or missing review, a spending refusal or a reviewer sharing a provider with any writer. If a reviewer's objection sent the change back to the agent, only a new passed review of the corrected version lets a review or a program approve it. A decision only you can make goes straight to you. These include private text, an earlier refusal or withdrawal, instructions you sent back and an open question.
 
 To turn this off, write `reviewApproval: false` in the project file. Changes count from the next start. After you switch it off, a review approval no longer counts. If nothing was pushed yet, the factory asks again. After the push the merge is held until you switch it on again and restart, and `status` says so. A project that requires a code always has review approval off.
 
@@ -162,7 +162,7 @@ A change is critical, too, when a command that its ticket names failed, did not 
 When the target branch moved, the factory joins it with the change, and the joined change keeps the results of the agent's commit: the ticket's commands don't run again on the joined commit. What protects there is the required CI on the joined commit, so switch this on only in a project whose CI must be green before a merge.
 
 - To stop one program at once, run `login revoke my-agent` the same way. What it approved before stands. Take it back with `withdraw`, or end the work with `cancel`.
-- To end the mode, write `passthrough: false` and start again. What a program approved and what was not merged yet no longer counts. If nothing was pushed, the factory asks you again. After the push the merge is held, and `status` says so: write `passthrough: true` again, merge the pull request yourself, or cancel the ticket.
+- To end the mode, write `passthrough: false` and start again. What a program approved and what was not merged yet no longer counts. If the factory has not begun to push, it asks you again. Once it has begun, the merge is held, and `status` says so. Write `passthrough: true` again and restart, or cancel the ticket. If its pull request is open, you can also merge it yourself. A held merge is looked at every hour, after the first day once a day, and at once when you pause and resume the ticket. As long as it is held, no other ticket of the project is merged. If the target branch or the change moves in the meantime, the approval ends and the ticket goes on as it would without the hold.
 - `withdraw <approval>` takes an approval back as long as no step under it was sent or may have been. A push whose answer got lost counts as sent. The factory asks again, and then only you can approve. Later, `cancel <item>` ends the work.
 
 A change to a protected file, such as a workflow, no longer ends the work on a ticket: it is named to whoever approves. A link that has such a name or leads to such a file is still refused. If every change must wait for you, set both `passthrough` and `reviewApproval` to `false`.
@@ -173,7 +173,7 @@ Each line under `The factory can't start yet:` is one thing to do. Then run `pnp
 
 | It says                                                                                   | Do this                                                                              |
 | ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
-| `there is no folder …`                                                                    | `pnpm factory:secrets`                                                               |
+| `there is no folder …`                                                                    | Check its disk first. Run `pnpm factory:secrets` only if you want an empty folder.   |
 | `other users can open …` or `Only you may read …`                                         | Run the `chmod` command in the line.                                                 |
 | `Write the e-mail address …` or `… must hold one e-mail address per provider …`           | Step 1.                                                                              |
 | `Set up your approval code …` or `… must say approvalCode: true or …`                     | See "If you want a code for each approval".                                          |
@@ -309,20 +309,15 @@ node apps/cli/src/main.ts --project <projectId> start <ticket>
 
 ### How many tickets and agents work at once
 
-A project has one limit: the number of its open tickets. `admission status` shows it. Set it with `admission manual --max-open 2` if you start each ticket yourself, or with `admission auto --max-open 2` if the factory should start the ready ones. Without a setting it is 1.
+At each full start the launcher checks how much memory and how many processors Docker has. It keeps 2 GiB for the stack, proxy and short helpers, then counts one agent per 2 GiB left and one per pair of processors. The smaller count wins, up to 12 agents so there are enough networks for a second stack for tests. A sandbox can still use up to 4 GiB.
 
-| Limit | What works at the same time                                                                                     |
-| ----- | --------------------------------------------------------------------------------------------------------------- |
-| 1     | One ticket, so one agent.                                                                                       |
-| 2     | Two tickets with an agent each. A ticket in delivery takes a place, too: beside it there is room for one agent. |
-| 3     | Two tickets with an agent each, and one in delivery.                                                            |
+Each project gets at least two places, even if that exceeds the estimate or Docker can't report its resources. The first project in launch order gets all the places left over. A suspended project keeps its share. Archived projects take none. Projects never borrow from each other. For example, 14 GiB and 16 processors give six places. With two projects the first gets four and the second gets two. A project added while the factory runs gets two until the next full start.
 
-There are never more than two agents in a project, whatever the limit. An automatic start waits until an agent is free. A ticket that you start above that waits for its agent. Each agent has its own sandbox and copy of the repository, but agents of the same provider share its login and its plan.
+`admission status` shows the project's limit on open tickets. It defaults to one. Use `admission manual --max-open 5` to start tickets yourself or `admission auto --max-open 5` to let the factory start ready tickets. **A ticket in delivery counts too.** With four agent places, five open tickets allow four agents and one delivery. Each project delivers one change at a time. Raising the ticket limit cannot give the project more agents.
 
-- An agent that waits for your answer or for its plan keeps its sandbox and so its place. Two of them keep every other agent waiting. Answer them, or `stop` or `cancel` the ticket.
-- **You lower the limit from 2 to 1 while two agents work:** both tickets go on to their end, and only one of their agents works at a time. No other ticket gets an agent before both have made room.
-- **You drain while two agents work:** both go on to their end, and nothing new starts.
-- The limit stays as it is when you update the factory. If an earlier version stored `auto` with a limit of 2 or more, two agents work at once from the first start of this version on. Set the limit to 1 before the update if you don't want that.
+An automatic start waits for a free agent. A ticket you start yourself can wait for one. Each agent has its own sandbox and repository copy. Agents of the same provider share its login and plan. An agent waiting for your answer or its plan keeps its place. You can answer, stop or cancel the ticket. Lowering the limit lets existing work finish and limits how many turns can run together. Draining stops new starts and lets existing work continue.
+
+An update keeps the stored mode and ticket limit. If you already use `auto` with a high limit, more agents can start as soon as the project has more places. Lower `--max-open` before updating if you want fewer. With open tickets the project keeps its old number of agents until the next full start without open tickets. A resume uses the installed number. Going back is safe because the earlier version allows at most two agents and its setup installs two again when the project is idle.
 
 ## Let an agent use the factory
 
@@ -416,7 +411,7 @@ node apps/cli/src/main.ts --project PROJECT cancel ITEM "End ITEM even though it
 
 The board is optional. Startup works offline and uses the installed board, unless you ask for the newest one. If the board is missing or fails a check, the factory says why and runs without it. You can still work in the terminal.
 
-After `pnpm factory:secrets`, install the latest release or choose a version to go back to.
+Once `pnpm factory:up` has made the private folders, install the latest release or choose a version to go back to.
 
 ```sh
 pnpm factory:board install

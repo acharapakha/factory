@@ -29,6 +29,7 @@ import {
   type GateExit,
   gateDecision,
   noteAnswer,
+  reviewReturn,
   type ShipEvent,
   saidNo,
   shipPlanProblem,
@@ -67,8 +68,13 @@ const OLD_MAX_JOINS = 5;
  * a ticket whose signal was lost would wait for ever. Often enough for that, and few enough for a wait of months.
  */
 const ANSWER_POLL_MS = 6 * 60 * 60_000;
-/** Only a person can end this wait, so it is asked about seldom. Letting a paused item go on asks at once. */
+/**
+ * Only a person can end this wait, so it is asked about every hour of the first day and then once a day. The history of
+ * the workflow then has room for years of it. Letting a paused item go on asks at once.
+ */
 const HELD_POLL_MS = 60 * 60_000;
+const HELD_POLLS = 24;
+const HELD_LATER_MS = 24 * 60 * 60_000;
 
 const SHIP_ENDS: ReadonlySet<ShipPhase> = new Set(["shipped", "finding", "escalated"]);
 
@@ -197,7 +203,6 @@ export async function ship(
       }
     }
 
-    // Set before the request: the answer may arrive before the request returns.
     const { approvalId, scopeDigest } = decision.scope;
     if (state.usedApprovals.some((used) => used.approvalId === approvalId)) {
       return leaveUnsent(run, scope, "gate_unusable", escalated("approval_reused", approvalId));
@@ -214,6 +219,23 @@ export async function ship(
       return leaveUnsent(run, scope, "gate_unusable", escalated("approvals_exhausted", approvalId));
     }
     const before = state.usedApprovals.findLast((used) => used.traversalId === scope.traversalId);
+    const decide =
+      !before && run.reviewReturn === "available" && reviewReturn(def, state.nextStageId, state.edgeCounters);
+    if (decide && patched("return-reviews")) {
+      await run.running();
+      run.reviewReturn = {};
+      const answer = await run.outlast(orNull(run.call.returnReview({ ...stageRequest(run, scope), approvalId })));
+      const { revoked } = run.reviewReturn;
+      run.reviewReturn = null;
+      const exit = decide(answer);
+      if (exit) return leave(run, "sent_back", exit);
+      const denied = await recordedNo(run, scope);
+      if (denied) return leave(run, ...saidNo(denied));
+      // A stored return ends this pass. Only an approval still needs a live runtime.
+      if (revoked) await run.revoke(revoked);
+      await run.running();
+    }
+    // Set before the request: the answer may arrive before the request returns.
     state.approval = { approvalId, scopeDigest, state: "pending" };
     state.usedApprovals.push({ operationKey, approvalId, traversalId: scope.traversalId, answer: state.approval });
     move(run, "owner_required");
@@ -534,6 +556,8 @@ async function dispatchAll(
   let awaited: Id | undefined;
   // Until when the step may wait. It also holds when a call turns out never to have happened.
   let deadline: { readonly stepId: Id; readonly at: Instant } | undefined;
+  // The attempt that is held for its approval, and how often it was. It is asked about again under the same ID.
+  let held: { readonly attemptId: Id; readonly times: number } | undefined;
   for (let next = nextStep(plan); next !== "done"; next = nextStep(plan)) {
     if (next === "blocked") return leave(run, "operation_stopped", escalated(`operation_${plan.tag}`, approvalId));
     // A pause holds the next step back, but not what a void means for the stage.
@@ -550,7 +574,7 @@ async function dispatchAll(
     // Stored again after a call that never left: the broker reads there until when it may send.
     if (until !== undefined) await run.waitsForCi(until);
     // Not `during`: a cancel must not leave between the dispatch and what is known of it.
-    const dispatchAttemptId = uuid4();
+    const dispatchAttemptId = held?.attemptId ?? uuid4();
     const dispatched = await orFailure(
       run.call.dispatchStep({
         operationId,
@@ -584,11 +608,14 @@ async function dispatchAll(
         // No time ends this one: the change is good, and what holds it can be undone. The wait for CI begins again after it.
         deadline = undefined;
         await run.waitsForCi(null);
+        held = { attemptId: dispatchAttemptId, times: (held?.times ?? 0) + 1 };
         const { pauses } = run;
-        await run.waitUntil(() => state.approval?.state !== "approved" || run.pauses !== pauses, HELD_POLL_MS);
+        const wait = held.times <= HELD_POLLS ? HELD_POLL_MS : HELD_LATER_MS;
+        await run.waitUntil(() => state.approval?.state !== "approved" || run.pauses !== pauses, wait);
         move(run, "wait_ended");
         continue;
       }
+      held = undefined;
       awaited = answer.recoveryRef;
       const at = until ?? ((now() + CI_WAIT.maxMs) as Instant);
       deadline = { stepId, at };
@@ -621,7 +648,7 @@ async function dispatchAll(
       const failed = answer.recoveryRef;
       if (failed !== undefined && isCiFailure(failed)) {
         apply(stepId, { type: "final_check_condition_unmet" });
-        return failedCheck(run, def, scope, authority, dispatchAttemptId, failed);
+        return failedCheck(run, def, scope, authority, dispatchAttemptId, failed, held !== undefined);
       }
       if (failed === ACCESS_WITHDRAWN || failed === POLICY_CHANGED || failed === "ci_dispatch_exhausted") {
         apply(stepId, { type: "final_check_denied" });
@@ -665,6 +692,7 @@ async function failedCheck(
   { operationId, approvalId }: Authority,
   dispatchAttemptId: Id,
   failed: Id,
+  afterHold: boolean,
 ): Promise<GateExit> {
   const stop = (reason: EndReason) =>
     leave(run, "ci_failed", {
@@ -686,6 +714,8 @@ async function failedCheck(
   if (back.value.edge.to.variant !== "stage") return stop(reported(failed));
 
   await run.running();
+  // Storage takes a finding back only while the item waits for CI. A hold ended that wait, so it begins anew.
+  if (afterHold) await run.waitsForCi((now() + CI_WAIT.maxMs) as Instant);
   if (state.ciWaitUntil !== null && now() >= state.ciWaitUntil) return stop("ci_wait_exhausted");
   const request = { ...stageRequest(run, scope), operationId, approvalId, dispatchAttemptId };
   const answer = await run.outlast(orNull(run.call.returnCi(request)));

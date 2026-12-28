@@ -192,6 +192,12 @@ const CHECKS = new Set([
   "open_finding",
 ]);
 
+/** The words of older marks for an earlier answer that nobody knows. Stored marks keep them, so they never change. */
+const UNKNOWN_ANSWER = "Nobody can tell whether you already said no to this change.";
+/** The rule behind a stored reason. Older marks gave an unknown earlier answer the rule of a known one. */
+export const ruleOf = ({ rule, reason }: CriticalMark["hits"][number]): string =>
+  rule === "taken_back" && reason === UNKNOWN_ANSWER ? "earlier_answer_unknown" : rule;
+
 export const criticalKind = (rule: string): CriticalHit["kind"] => (CHECKS.has(rule) ? "check" : "owner");
 
 /** One acknowledgement per distinct rule, even when two findings have the same rule. */

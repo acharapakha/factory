@@ -335,16 +335,10 @@ export function approvalApi(deps: ApprovalApiDeps) {
   }
 
   /** Programs can ask about returns only on a gate they could decide. */
-  async function openForReturn(caller: Caller, approvalId: string) {
-    const found = await open(caller, approvalId);
-    if (!found || found.owner) return found;
-    if (
-      deps.approvalCode(caller.projectId) ||
-      !(await readTogether(found.ctx, (read) => programMay(deps.criticalPaths(caller.projectId))(read, found.stored)))
-    )
-      return null;
-    return found;
-  }
+  const mayAskReturns = async ({ ctx, owner, stored }: NonNullable<Awaited<ReturnType<typeof open>>>) =>
+    owner !== null ||
+    (!deps.approvalCode(ctx.projectId) &&
+      (await readTogether(ctx, (read) => programMay(deps.criticalPaths(ctx.projectId))(read, stored))));
 
   /** `open` for a read. A chat of the owner gets no further than this, and only while the owner owns the installation. */
   async function openToRead(caller: Caller, approvalId: string) {
@@ -359,6 +353,20 @@ export function approvalApi(deps: ApprovalApiDeps) {
     const found = await open(caller, approvalId);
     return found?.owner ? { ...found, owner: found.owner } : null;
   }
+
+  /**
+   * Whether this caller gave exactly this answer before. Its right to it can have ended since, and a repeat still gets the
+   * first receipt. Asked before the command is scanned, so that a caller without the right learns nothing from the scan.
+   */
+  const answeredBefore = async (...command: Parameters<typeof replayCommand>) => {
+    try {
+      return (await replayCommand(...command)) !== undefined;
+    } catch (error) {
+      // The ID belongs to another answer of the caller, which gives no right to this one.
+      if (error instanceof StorageRefusal && error.code === "IDEMPOTENCY_CONFLICT") return false;
+      throw error;
+    }
+  };
 
   function commandOf(
     { principal, projectId }: Caller,
@@ -591,10 +599,10 @@ export function approvalApi(deps: ApprovalApiDeps) {
         if (owner && payload.checked !== undefined) return err("invalid_request");
         const checked = payload.checked?.slice();
         const mayApprove = programDecision(checked, deps.criticalPaths(ctx.projectId));
-        if (!owner && !(await readTogether(ctx, async (read) => Boolean(await mayApprove(read, stored)))))
-          return err("access_denied");
-        await command.check?.();
         const { request, identity, resultingRef } = commandOf(caller, DECIDE, approvalId, command);
+        const may = owner || (await readTogether(ctx, async (read) => Boolean(await mayApprove(read, stored))));
+        if (!may && !(await answeredBefore(ctx, request))) return err("access_denied");
+        await command.check?.();
         // A repeated command gets its first answer and spends no second code.
         const itemId = itemOf(stored);
         // First of all, so words that can't be kept don't cost a code.
@@ -678,8 +686,8 @@ export function approvalApi(deps: ApprovalApiDeps) {
 
     readReturns: (caller: Caller, approvalId: string): Answer<ApprovalReturns> =>
       answered(async () => {
-        const found = await openForReturn(caller, approvalId);
-        if (!found) return err("access_denied");
+        const found = await open(caller, approvalId);
+        if (!found || !(await mayAskReturns(found))) return err("access_denied");
         const { ctx, stored } = found;
         const returns = await readTogether(ctx, (read) => returnsOf(read, stored));
         return ok({ projectId: caller.projectId, approvalId, scopeDigest: stored.state.scope.scopeDigest, ...returns });
@@ -688,14 +696,15 @@ export function approvalApi(deps: ApprovalApiDeps) {
     /** A program's note is quoted evidence, never an instruction from the owner. */
     sendBack: (caller: Caller, approvalId: string, command: Command<SendBackApproval>): Answer<CommandReceipt> =>
       answered(async () => {
-        const found = await openForReturn(caller, approvalId);
+        const found = await open(caller, approvalId);
         if (!found) return err("access_denied");
         const { ctx, stored } = found;
         const { principal } = caller;
         const { commandId, payload } = command;
         const { expectedDigest, note } = payload;
-        await command.check?.();
         const { request, identity, resultingRef } = commandOf(caller, SEND_BACK, approvalId, command);
+        if (!(await mayAskReturns(found)) && !(await answeredBefore(ctx, request))) return err("access_denied");
+        await command.check?.();
         const itemId = itemOf(stored);
         const said = reason(ctx, principal, itemId, note);
         if (!said) return err("invalid_request");
