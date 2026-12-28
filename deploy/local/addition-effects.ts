@@ -27,7 +27,7 @@ import { validateProjectId } from "../../packages/contracts/src/index.ts";
 import { type AdditionEffects, draftDigest, FactoryChanged } from "./additions.ts";
 import { type ChangeEffects, setupProblem } from "./changes.ts";
 import { folderProblem, type LocalProject, type Programs } from "./factory.ts";
-import { compatible, inventory, type launch } from "./launch.ts";
+import { compatible, inventory, type launch, severalPassthrough } from "./launch.ts";
 import { type Draft, ProjectConflict, projectFileProblem } from "./projects.ts";
 import type { Program, Projects } from "./supervisor.ts";
 
@@ -223,7 +223,7 @@ export function additionEffects({
     try {
       compatible(next);
     } catch {
-      return checking(next.some((p) => p.passthrough) ? "passthrough_on" : "project_files_invalid");
+      return checking(severalPassthrough(next) ? "passthrough_on" : "project_files_invalid");
     }
     // A project can have lost its file or never got one, and it still works on its repository and team.
     for (const [id, { claims, unused, lifecycle }] of await stored(signal)) {

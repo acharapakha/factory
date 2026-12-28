@@ -458,7 +458,7 @@ test("every reason has a sentence of its own that names what it is about", async
       /name docs.*another name/,
     ],
     [{ step: "checking", code: "too_many_projects" }, /as many projects/],
-    [{ step: "checking", code: "passthrough_on" }, /without approvals/],
+    [{ step: "checking", code: "passthrough_on" }, /At most one project.*passthrough: true/],
     [{ step: "checking", code: "project_files_invalid" }, /project file/],
     [{ step: "checking", code: "factory_outdated" }, /changed since it started/],
     [{ step: "checking", code: "ticket_open", ticket: "DOC-12" as NonNullable<Problem["ticket"]> }, /DOC-12 is still/],

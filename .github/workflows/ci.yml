@@ -69,8 +69,8 @@ jobs:
           EVENT: ${{ github.event_name }}
         run: |
           # -z: without it, Git quotes a name with special characters, and no path would match it.
-          git diff --name-only --no-renames -z HEAD^1 HEAD > "$RUNNER_TEMP/changed"
-          jobs=$(node scripts/ci-jobs.ts select "$EVENT" < "$RUNNER_TEMP/changed")
+          if [ "$EVENT" = pull_request ]; then git diff --name-only --no-renames -z HEAD^1 HEAD > "$RUNNER_TEMP/changed"; fi
+          jobs=$(node scripts/ci-jobs.ts select "$EVENT" "$RUNNER_TEMP/changed")
           echo "jobs=$jobs" >> "$GITHUB_OUTPUT"
 
   audit:
@@ -468,14 +468,24 @@ jobs:
           GIT_CONFIG_VALUE_1: "false"
         with:
           persist-credentials: false
-          sparse-checkout: scripts/ci-jobs.ts
-          sparse-checkout-cone-mode: false
+          # As in prepare: HEAD^1 is the base, and the choice of the jobs reads the files themselves.
+          fetch-depth: 2
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          check-latest: true
+          package-manager-cache: false
       - env:
+          EVENT: ${{ github.event_name }}
           NEEDS: ${{ toJSON(needs) }}
         run: |
           echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
           # A job that prepare asked for succeeded, any other was skipped, and nothing is missing.
-          echo "$NEEDS" | node scripts/ci-jobs.ts gate
+          if [ "$EVENT" = pull_request ]; then git diff --name-only --no-renames -z HEAD^1 HEAD > "$RUNNER_TEMP/changed"; fi
+          # The word is asked for, too, so a check that did nothing can't pass.
+          verdict=$(echo "$NEEDS" | node scripts/ci-jobs.ts gate "$EVENT" "$RUNNER_TEMP/changed")
+          echo "Verdict: $verdict"
+          [ "$verdict" = PASSED ]
 
   release:
     # npm trusted publishing (OIDC, no token): npm checks this file's name (ci.yml), the

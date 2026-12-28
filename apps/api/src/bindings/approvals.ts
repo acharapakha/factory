@@ -27,8 +27,8 @@ export interface ApprovalOptions {
   /** Whether that person confirms a merge with a code, or with a plain yes. */
   readonly approvalCode: boolean;
   readonly ready: ProjectReady;
-  /** Whether a program with its own login may approve what no rule calls critical. */
-  readonly passthrough: boolean;
+  /** The one project in which a program with its own login may approve what no rule calls critical. */
+  readonly passthrough: ProjectId | undefined;
   /** Read for each check, so a new setup counts at once. Null while nothing is set up. */
   credentials(): Promise<StepUpCredentials | null>;
   /** Where the exact changes are kept. Without it nobody can read them here, and that operation is not bound. */
@@ -82,7 +82,7 @@ export function approvalBindings({
     resolve: (principal, ref) => repositories.resolveScope(principal, ref),
     owner,
     approvalCode: (projectId) => approvalCode || !ready(projectId),
-    passthrough,
+    passthrough: (projectId) => projectId === passthrough,
     async stepUp(scope, method) {
       const own: { store: StepUpStore; now(): number; monotonicNow(): number } = stepUpStore(scope);
       if (method === "yes") return localConfirmation(own);
