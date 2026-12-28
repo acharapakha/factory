@@ -169,7 +169,7 @@
     "source_update_failed": "The repository could not be updated, so the work had no current state to start from.",
     "ticket_not_stored": "The text of the ticket could not be stored. Check the factory's file folder.",
     "start_not_delivered": "The start could not be delivered. Start the ticket again.",
-    "open_item": "Another ticket of this project is still at work. Wait for its end or cancel it.",
+    "open_item": "Another ticket of this project is still open. Wait for it to finish or cancel it.",
     "project_changed": "The project got another file while the ticket was read. Start the ticket again.",
     "project_not_ready": "Nothing started. Check the project file and wait for its worker and runner to be ready.",
     "profile_missing": "The release lacks the chosen profile. Check the program and run project setup again.",
@@ -182,7 +182,7 @@
     "ticket_too_large": "The ticket and its comments are too long.",
     "work_type_release_mismatch": "Let any open ticket finish or cancel it. Then stop the factory and run pnpm factory:up again so setup can activate the installed version.",
     "review_weakened": "This work type weakens the review that the project requires for a change.",
-    "work_type_mismatch": "This ticket is already at work under another work type. Wait for its end or cancel it.",
+    "work_type_mismatch": "This ticket is already open under another work type. Wait for it to finish or cancel it.",
     "unsupported_work_type": "Choose a ticket type with or without a validator."
   },
   "prefixes": [
@@ -261,6 +261,7 @@
       "shippingWait": "Shipping: waiting for the checks or for the code host.",
       "merged": "The change is merged.",
       "approval": "The change is ready and waits for an approval.",
+      "approvalHeld": "The merge is held: its approval doesn't count now.",
       "noStage": "The work is running. Its present step is unknown.",
       "ship": "The factory is preparing or shipping the change.",
       "noAgent": "No agent is recorded at work on {work} yet.",
@@ -299,6 +300,7 @@
       "shippingWait": "the change is merged when the checks are green.{nobody} If they are not green {inTime}, nothing is merged and the item ends.",
       "merged": "the factory finishes the item.{nobody}",
       "approval": "it has to be approved or rejected. Once approved, it is merged when the checks are green.",
+      "approvalHeld": "something changed after the approval, such as the critical paths, the switch that allowed the approval, or your own words on the ticket. If you undo a setting and start the factory again, the factory looks again within an hour, or after the first day within a day. Pausing and resuming the item makes it look at once. Otherwise end the item. If its pull request is open, you can merge it yourself.",
       "noStage": "Unknown. The records name nothing it waits for.",
       "ship": "an approval is asked for if there is none yet. Once approved, the change is merged when the checks are green.{nobody}",
       "noAgent": "an agent starts on it.{nobody}",

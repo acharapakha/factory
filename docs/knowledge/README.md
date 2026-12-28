@@ -16,5 +16,5 @@ Short explanatory pages live in `docs/knowledge/`, beside the architecture decis
 - **Checked:** 2026-12-27
 - **Sources:** [ADR-0036 v2](../adr/ship-gate.v2.md) (supersedes [v1](../adr/ship-gate.v1.md)), commit `b6dd4e392`
 
-The ship gate marks changes that a revert does not undo — such as stored-data changes, breaking contract changes or outside-acting workflow jobs — as critical so only the project owner can approve them. A protected path alone asks at the gate instead of ending the work, unless only an earlier commit or a symlink touched it.
+The ship gate marks changes that a revert does not undo — such as stored-data changes, breaking contract changes or outside-acting workflow jobs — as critical, so whoever approves has to look at each reason. Only the owner's own open decisions wait for the project owner. A protected path alone asks at the gate instead of ending the work, unless only an earlier commit or a symlink touched it.
 ```

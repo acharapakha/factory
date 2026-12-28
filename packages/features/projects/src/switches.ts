@@ -1,7 +1,7 @@
 // The lines of a project file that take effect at each start of the factory.
 import { mapping } from "./project-yaml.ts";
 
-/** Whether a program with its own login may approve what no rule calls critical. Undefined when it isn't true or false. */
+/** Whether a program with its own login may approve what leaves the owner nothing to decide. Undefined when it isn't true or false. */
 export function passthroughOf(input: unknown): boolean | undefined {
   if (!mapping(input)) return undefined;
   const { passthrough = false } = input;
@@ -22,12 +22,25 @@ export function helpersOf(input: unknown): boolean | undefined {
   return typeof helpers === "boolean" ? helpers : undefined;
 }
 
-/** The paths whose change always waits for the owner. Undefined when the value is no list of patterns. */
+/** The paths whose change is critical, whoever approves it. Undefined when the value is no list of patterns. */
 export function criticalPathsOf(input: unknown): string[] | undefined {
   if (!mapping(input)) return undefined;
   const { criticalPaths = [] } = input;
   const named = (path: unknown): path is string => typeof path === "string" && path !== "";
   return Array.isArray(criticalPaths) && criticalPaths.every(named) ? criticalPaths : undefined;
+}
+
+/** The same list as a program gets it in FACTORY_CRITICAL_PATHS. Throws when it is no list, so nothing starts without it. */
+export function criticalPathsIn(setting = "[]"): readonly string[] {
+  let criticalPaths: unknown;
+  try {
+    criticalPaths = JSON.parse(setting);
+  } catch {
+    // Refused below, like every other wrong value.
+  }
+  const paths = criticalPaths === undefined ? undefined : criticalPathsOf({ criticalPaths });
+  if (!paths) throw new Error("FACTORY_CRITICAL_PATHS must be a JSON list of paths");
+  return paths;
 }
 
 /** The same hostname grammar as the runner and proxy. */

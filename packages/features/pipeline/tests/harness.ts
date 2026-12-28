@@ -298,6 +298,8 @@ export function healthy(): Fakes {
       return { itemId, revision: stored.revision, recordedAt: AT };
     },
     "pipeline.takeTurn.v1": async () => "granted",
+    "pipeline.startWait.v1": async () => ({ variant: "waiting" }),
+    "pipeline.endWait.v1": async () => ({ status: "granted" }),
     "pipeline.assessStage.v1": async ({ requestId, ...stageOf }) => ({
       variant: "passed",
       evidence: { ...stageOf, assessmentRef: `sa-${requestId}`, outputs: [], checkpoints: [] },
