@@ -320,7 +320,7 @@ test("a join after a push keeps that commit first and checks the change against 
     files.map(({ path }) => path),
     ["ours"],
   );
-  assert.ok(seen.some((text) => text === "work\n"));
+  assert.ok(seen.some((text) => text.includes("+work")));
   assert.equal(f.git(request.mirrorPath, "diff", "--name-only", f.revision, headRevision), "ours");
 });
 

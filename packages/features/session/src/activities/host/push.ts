@@ -12,7 +12,7 @@ import {
 import { digest, digestBytes } from "@acharapakha/factory-contracts/digest";
 import { err, ok, type Result } from "@acharapakha/factory-contracts/kernel";
 import { matchProtected } from "@acharapakha/factory-domain/policy";
-import { EXACT_LIMITS, type ScanError, type Scanner } from "@acharapakha/factory-platform/scan";
+import { EXACT_LIMITS, exceedsDecodeDepth, type ScanError, type Scanner } from "@acharapakha/factory-platform/scan";
 import { GIT_BRANCH_NAME, POC_BRANCH_NAME } from "@acharapakha/factory-ports/code-host";
 import {
   exhausted,
@@ -237,13 +237,12 @@ function resolveCommitLinks(
   return { symlinks, targets, unsafeLink };
 }
 
-/** Content that leaves with the push. All of it is compared with the values in use. */
+/** Content that leaves with the push. */
 interface Part {
   readonly bytes: Buffer;
-  /** A patch only repeats what the blobs and names hold, so the rules skip it. */
+  /** Each content that stood in the same file before a commit of the push, or `undefined` where the file was new. */
+  readonly before?: ReadonlySet<string | undefined>;
   readonly patch?: true;
-  /** The earlier contents of the same file. Missing for anything new. */
-  readonly before?: readonly string[] | undefined;
 }
 
 async function collect(input: PushInput, joined: boolean, add: (part: Part) => void) {
@@ -253,13 +252,9 @@ async function collect(input: PushInput, joined: boolean, add: (part: Part) => v
   const combined = await git.changes(baseRevision, headRevision);
   // Include intermediate versions and raw blob bytes, even when the final diff is empty or binary.
   const paths = new Set(combined.files.map((file) => file.path));
-  const blobs = new Map<string, string[] | undefined>();
+  const blobs = new Map<string, Set<string | undefined>>();
   function addBlobs(change: typeof combined) {
-    for (const { id, before } of change.blobs) {
-      const known = blobs.has(id) ? blobs.get(id) : [];
-      // Content that is new in one place counts as new, wherever else it stood.
-      blobs.set(id, before === undefined ? undefined : known && [...known, before]);
-    }
+    for (const { id, before } of change.blobs) blobs.set(id, (blobs.get(id) ?? new Set()).add(before));
   }
   addBlobs(combined);
   type Change = typeof combined;
@@ -404,9 +399,19 @@ function scanInterruption(error: ScanError): string | undefined {
 
 const linesOf = (bytes: Buffer) => bytes.toString("latin1").split("\n");
 
+/** Tells the lines that a part only repeats. Every commit is scanned, so what stood there before one is known already. */
+async function oldLines({ git }: Collected, part: Part): Promise<(line: string) => boolean> {
+  // An added line begins with a plus sign. A hunk header can quote an old line.
+  if (part.patch) return (line) => /^(?:[ -]|@@ )/.test(line);
+  const versions: Set<string>[] = [];
+  for (const id of part.before ?? [])
+    versions.push(new Set(id === undefined ? [] : linesOf(await git.read("blob", id))));
+  return (line) => versions.every((version) => version.has(line));
+}
+
 async function scanPush(
   host: Inspector,
-  { git }: Collected,
+  collected: Collected,
   parts: readonly Part[],
   bytes: Buffer,
 ): Promise<PushReason | "too_large" | undefined> {
@@ -420,18 +425,16 @@ async function scanPush(
     }
   }
   for (const part of parts) {
-    if (part.patch) continue;
     let result = await scanRules(part.bytes);
     const tooDeep = result?.ok === false && result.error?.kind === "decode-depth-exceeded";
-    // Lines that stood in this file before are published already. Only the others can withhold the push.
-    const old = new Set<string>();
-    if (tooDeep || (result?.ok === true && result.value?.length))
-      for (const id of part.before ?? []) for (const line of linesOf(await git.read("blob", id))) old.add(line);
-    const lines = linesOf(part.bytes);
-    if (tooDeep && old.size) {
-      // Keep the line before a new one: it can name the value that follows.
-      const fresh = lines.map((line, i) => (old.has(line) && old.has(lines[i + 1] ?? line) ? "" : line));
-      result = await scanRules(Buffer.from(fresh.join("\n"), "latin1"));
+    let lines: string[] = [];
+    let isOld = (_line: string) => false;
+    if ((part.patch || part.before) && (tooDeep || (result?.ok === true && result.value?.length))) {
+      isOld = await oldLines(collected, part);
+      lines = linesOf(part.bytes).map((line) =>
+        isOld(line) && exceedsDecodeDepth(Buffer.from(line, "latin1")) ? "" : line,
+      );
+      if (tooDeep) result = await scanRules(Buffer.from(lines.join("\n"), "latin1"));
     }
     if (result?.ok !== true) {
       host.failed?.(result?.error?.kind ?? "report-malformed");
@@ -443,9 +446,10 @@ async function scanPush(
       host.failed?.("report-malformed");
       return "scan_failed";
     }
-    const added = result.value.some(({ startLine, endLine }) => {
+    const added = result.value.some(({ startLine, endLine, endColumn }) => {
       const found = lines.slice(startLine - 1, endLine);
-      return !found.length || found.some((line) => !old.has(line));
+      // gitleaks leaves the column at 0 when it doesn't know where a finding ends.
+      return endColumn < 1 || !found.length || !found.every((line) => line === "" || isOld(line));
     });
     if (added) return "secret_detected";
   }
