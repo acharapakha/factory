@@ -51,7 +51,7 @@ test("discover expands the test shard count and defaults to one test job", (t) =
   assert.match(invalid.stderr, /ci\.testShards must be an integer/);
 });
 
-// Why: a pull request must test each package that it changes, and every package when a file outside of them all changed.
+// Why: a dependency can break a caller’s types without changing its tests.
 test("discover selects what a pull request changes", (t) => {
   const root = mkdtempSync(join(tmpdir(), "discover-change-"));
   const output = `${root}.output`;
@@ -68,7 +68,16 @@ test("discover selects what a pull request changes", (t) => {
   };
   change("package.json", JSON.stringify({ name: "root", private: true }));
   change("pnpm-workspace.yaml", "packages: [packages/*]\n");
-  for (const name of ["one", "other"]) change(`packages/${name}/package.json`, JSON.stringify({ name }));
+  for (const name of ["one", "other"])
+    change(
+      `packages/${name}/package.json`,
+      JSON.stringify({
+        name,
+        version: "1.0.0",
+        scripts: { test: "node --test", typecheck: "tsc", build: "tsc" },
+        dependencies: name === "other" ? { one: "workspace:*" } : {},
+      }),
+    );
   git("init", "-q");
   git("add", ".");
   git("commit", "-qm", "first");
@@ -81,11 +90,16 @@ test("discover selects what a pull request changes", (t) => {
     const result = spawnSync("bash", ["-c", run.replace(/^ {8}/gm, "")], { cwd: root, encoding: "utf8", env });
     assert.equal(result.status, 0, result.stderr);
     const packages = readFileSync(output, "utf8").match(/^packages=(.*)$/m)?.[1] ?? "";
-    return (JSON.parse(packages) as { name: string }[]).map(({ name }) => name);
+    return (JSON.parse(packages) as { name: string; scripts: string[]; testShards: string[] }[]).map(
+      ({ name, scripts, testShards }) => [name, scripts, testShards],
+    );
   };
   assert.deepEqual(selected("docs/page.md"), []);
-  assert.deepEqual(selected("packages/one/cases.json"), ["one"]);
-  assert.deepEqual(selected("scripts/tool.ts"), ["one", "other"]);
+  const full = (name: string) => [name, ["build", "test", "typecheck"], ["1/1"]];
+  assert.deepEqual(selected("packages/one/cases.json"), [full("one"), ["other", ["typecheck"], []]]);
+  assert.deepEqual(selected("scripts/tool.ts"), []);
+  assert.deepEqual(selected("scripts/ci-jobs.ts"), [full("one"), full("other")]);
+  assert.deepEqual(selected(".nvmrc"), [full("one"), full("other")]);
 });
 
 test("a viewer-only change selects the CLI terminal tests", (t) => {
@@ -101,7 +115,10 @@ test("a viewer-only change selects the CLI terminal tests", (t) => {
   for (const app of ["cli", "other", "viewer"]) {
     const dir = join(root, "apps", app);
     mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, "package.json"), JSON.stringify({ name: `@acharapakha/factory-${app}` }));
+    writeFileSync(
+      join(dir, "package.json"),
+      JSON.stringify({ name: `@acharapakha/factory-${app}`, scripts: { test: "node --test" } }),
+    );
   }
   git("add", "--all");
   git("commit", "-m", "Create independent apps");
@@ -115,7 +132,9 @@ test("a viewer-only change selects the CLI terminal tests", (t) => {
   const packages = readFileSync(output, "utf8").match(/^packages=(.*)$/m)?.[1];
   assert.ok(packages);
   assert.deepEqual(
-    JSON.parse(packages).map(({ id }: { id: string }) => id),
+    JSON.parse(packages)
+      .filter(({ scripts }: { scripts: string[] }) => scripts.includes("test"))
+      .map(({ id }: { id: string }) => id),
     ["cli", "viewer"],
   );
 });
