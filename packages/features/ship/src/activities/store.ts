@@ -129,9 +129,12 @@ export function shipStore(context: ProjectContext, resolver: ShipResolver): Ship
   /** The lease moves with each push. The comparison for the owner always starts at the first failure. */
   async function returnHistory(read: Reads, itemId: string) {
     const history = await read.returns(itemId);
-    const sentBack = history.some(({ kind }) => kind === "sent_back");
+    const sentBack = history.some(({ kind, program }) => kind === "sent_back" && !program);
+    const programs = history.flatMap(({ approvalId, program }) =>
+      program ? [{ approvalId, citationRef: program.citationRef }] : [],
+    );
     const first = history.find(({ kind }) => kind === "automatic_return");
-    if (!first) return { sentBack, firstFailed: undefined };
+    if (!first) return { sentBack, programs, firstFailed: undefined };
     const body = (await read.shipRecord(first.kind, first.recordId))?.body;
     if (
       !record(body) ||
@@ -143,7 +146,7 @@ export function shipStore(context: ProjectContext, resolver: ShipResolver): Ship
       !GIT_OBJECT_ID.test(body.headRevision)
     )
       refuse("gate.assess.v1", "automatic_return");
-    return { sentBack, firstFailed: { headRevision: body.headRevision, baseRevision: body.baseRevision } };
+    return { sentBack, programs, firstFailed: { headRevision: body.headRevision, baseRevision: body.baseRevision } };
   }
   /** The item is at work on the stage that the request names. */
   async function atStage(
@@ -241,7 +244,7 @@ export function shipStore(context: ProjectContext, resolver: ShipResolver): Ship
           const { effect, source } = found;
           const { proposal, state, bindingDigest, steps } = effect;
           const { mergeDenied, ticketNamed } = shipment("gate.assess.v1", effect.body);
-          const { firstFailed, sentBack } = await returnHistory(read, itemId);
+          const { firstFailed, sentBack, programs } = await returnHistory(read, itemId);
           const { critical: observed, ...facts } = await resolver.facts(input, source, read, firstFailed);
           const critical = observed?.afterRed?.headRevision === firstFailed?.headRevision ? observed : null;
           return {
@@ -249,7 +252,13 @@ export function shipStore(context: ProjectContext, resolver: ShipResolver): Ship
             critical: critical && {
               ...critical,
               ticketNamed,
-              takenBack: await takenBack(read, input.previousApprovalId),
+              // A program note is untrusted ticket input. Only its own citation is accounted for here.
+              ownSources: [...critical.ownSources, ...programs.map((p) => p.citationRef)],
+              takenBack: await takenBack(
+                read,
+                input.previousApprovalId,
+                programs.map((p) => p.approvalId),
+              ),
               sentBack,
             },
             source,

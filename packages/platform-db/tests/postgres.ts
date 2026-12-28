@@ -3732,14 +3732,19 @@ test("storage refuses a chat every write on an approval and a direction, and lis
   const yes: Write = async ({ area }) => ({
     result: await area.approveWithoutOwner({ ...answer, decision: "approve" }, async () => true),
   });
+  const back: Write = async ({ area }) => {
+    await area.sendBack({ ...answer, decision: "deny", citationRef: "words" }, async () => true);
+    return { result: true };
+  };
+  // A direct login has no program name, but a member still cannot return work as the owner.
+  const member = proofChannels("return-member");
+  await enrol(owner, member.actor, [[p1, "member"]]);
+  await assert.rejects(deskWrite(await context(p1, member), member)(back), /ineligible_approver: return/);
   const chat = await as("chat");
   const writes: Write[] = [
     yes,
     async ({ area }) => ({ result: await area.decide({ ...answer, decision: "deny" }, false) }),
-    async ({ area }) => {
-      await area.sendBack({ ...answer, decision: "deny", citationRef: "words" }, async () => true);
-      return { result: true };
-    },
+    back,
     async ({ area }) => ({ result: await area.close(approvalId, "revoked") }),
   ];
   for (const write of writes) await assert.rejects(chat.write(write), /invalid_request: approval$/);
