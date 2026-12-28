@@ -236,10 +236,14 @@ test("the card tells apart whose workflow starts a job and on which runner", () 
   const known = (event: string, source: string, runner: object = { runsOn: ["prod"] }) => {
     return { source, workflowPath: CI, jobId: "test", event, ...runner };
   };
-  const step = (...triggeredJobs: object[]) => ({ live: { triggers_executor: { status: "known", triggeredJobs } } });
-  const unknown = { live: { triggers_executor: { status: "unknown", reason: "too_many_jobs" } } };
-  const merge = step(known("push", "pushed", { runsOn: ["x64"], runnerGroup: "prod" }));
+  const step = (action: string, ...triggeredJobs: object[]) => ({
+    action,
+    live: { triggers_executor: { status: "known", triggeredJobs } },
+  });
+  const unknown = { action: "git_push", live: { triggers_executor: { status: "unknown", reason: "too_many_jobs" } } };
+  const merge = step("merge", known("push", "pushed", { runsOn: ["x64"], runnerGroup: "prod" }));
   const opening = step(
+    "open_pr",
     known("pull_request", "pushed"),
     known("pull_request", "base"),
     known("pull_request_target", "base"),
