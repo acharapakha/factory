@@ -132,6 +132,12 @@ test("a damaged record names the way to keep the reviewer off only where no role
   };
   assert.match(said("workType: ticket_without_validation\n"), /set aside.*\nTo keep Codex review off/);
   assert.doesNotMatch(said("profiles: {}\n"), /To keep Codex review off/);
+  const own = `p-${id(1).slice(0, 8)}`;
+  const profile = "{ provider: claude, model: another, effort: low, modelClass: coding }";
+  const roles = `settings: { "${bindings}": { lead: { chain: [${own}] } } }`;
+  const separate = `projectId: ${id(1)}\nworkType: ticket_without_validation\nprofiles: { ${own}: ${profile} }\n${roles}\n`;
+  assert.match(said(separate), /can add Codex again.*keep the project's own profile/);
+  assert.doesNotMatch(said(separate), /profiles: \{\}/);
 });
 
 test("setup, runner and resume agree on the new roles and a second start writes nothing", async (t) => {
