@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { ApiError, type StepUpOptions } from "@acharapakha/factory-contracts/sdk";
-import { commandLine, missingWorkflowCommand, PROGRAM } from "@acharapakha/factory-contracts/words";
+import { commandLine, deliveryLine, missingWorkflowCommand, PROGRAM } from "@acharapakha/factory-contracts/words";
 import { type Approval, approvalCard, mergeOnly } from "./approval-card.ts";
 import type { Client, createCommands } from "./commands.ts";
 import { criticalOf, criticalRefusal } from "./critical.ts";
@@ -16,7 +16,7 @@ import { returnsOf, sendBackVerb } from "./send-back.ts";
 import { statusCosts } from "./spend-text.ts";
 import { type Progress, type Reason, type Usage, workText } from "./status-text.ts";
 import { stepsVerb, stepText } from "./steps.ts";
-import { steerVerb, talkVerb } from "./talk.ts";
+import { answerVerb, steerVerb, talkVerb } from "./talk.ts";
 import { itemOfTicket } from "./ticket-item.ts";
 import type { Timing } from "./timing-text.ts";
 import { lookUntil, MAX_WAIT_SECONDS, waitSeconds } from "./wait.ts";
@@ -426,6 +426,9 @@ function readStatus(
     const approvals = open?.map((one) => ({ ...one, returns: returns.get(one.approvalId) })) ?? null;
     const usage = operations.includes("GetSpend") ? await usageOf(client, id, call) : null;
     const timing: Timing | null = operations.includes("GetWorkTiming") ? await timingOf(client, id, call) : null;
+    const deliveryOrder = operations.includes("GetDeliveryOrder")
+      ? await client.getDeliveryOrder(call).catch(() => null)
+      : null;
     const readCosts = async () => {
       if (!showCosts) return [];
       const report = operations.includes("GetProjectSpend")
@@ -450,6 +453,7 @@ function readStatus(
       returns: [...returns.values()],
       usage,
       timing,
+      deliveryOrder,
       approved: given,
     };
     const told = workText({
@@ -469,7 +473,7 @@ function readStatus(
     const answer = (costs: readonly string[]): Outcome => ({
       status: "ok",
       data,
-      text: [told, ...costs, ...givenLines].join("\n"),
+      text: [told, ...(deliveryOrder ? [deliveryLine(deliveryOrder)] : []), ...costs, ...givenLines].join("\n"),
     });
     seen?.({
       // Null means that it can't be read, which must never look like "nothing waits".
@@ -602,6 +606,7 @@ export function terminalVerbs(commands: Commands): readonly Verb[] {
     },
     talkVerb(commands),
     steerVerb(commands),
+    answerVerb(commands),
     stopVerb(commands),
     resumeVerb(commands),
     cancelVerb(commands),

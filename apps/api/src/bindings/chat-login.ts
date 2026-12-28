@@ -12,6 +12,7 @@ const ALLOWED: ReadonlySet<string> = new Set([
   "GetApprovalMark",
   "GetCapabilities",
   "GetCommand",
+  "GetDeliveryOrder",
   "GetEntryEvidence",
   "GetHumanStep",
   "GetHumanStepDetails",
@@ -28,6 +29,7 @@ const ALLOWED: ReadonlySet<string> = new Set([
   "GetWorkReason",
   "GetWorkReview",
   "GetWorkStatus",
+  // A chat can show the choices. AnswerAsk stays with the verified owner.
   "GetWriterConversation",
   "GetWriterTalk",
   "ListHumanSteps",

@@ -46,6 +46,7 @@ import { type PrStatus, prStatusReader } from "./pr-status.ts";
 import { pullOperations } from "./pulls.ts";
 import { queueOperations } from "./queue.ts";
 import { renderPr } from "./render.ts";
+import { type ReviewThread, reviewThreadReader } from "./review-threads.ts";
 import { verifyWebhook } from "./webhook.ts";
 import type { OpenWriter } from "./write.ts";
 
@@ -69,6 +70,7 @@ export type {
   PrStatus,
 } from "./pr-status.ts";
 export { type PublishedCommit, type PublishedRange, type PublishedTexts, publishedTexts } from "./published.ts";
+export type { ReviewComment, ReviewThread } from "./review-threads.ts";
 
 export const githubReadGuide = readGuide.bind(undefined, githubCodeHost);
 
@@ -135,6 +137,8 @@ interface GitHubCodeHost extends CodeHost, CheckEvidenceReader, MergeQueue {
     observe?: ObserveAttempts,
   ): Promise<GitHubEvidence>;
   checkAccess(repo: CodeHostRepo, permissionSet: PermissionSet): Promise<CodeHostResult<CodeHostGrantedPermissions>>;
+  /** The review threads of a pull request with all their comments, or an error. */
+  listReviewThreads(repo: CodeHostRepo, number: number): Promise<CodeHostResult<readonly ReviewThread[]>>;
   /** Makes or updates a bare copy of one branch on this host and gives the commit GitHub has now. */
   mirrorRepository(mirror: RepositoryMirror): Promise<CodeHostResult<{ readonly revision: string }>>;
   /** Whether a pull request can be merged, what its reviews say and whose review is missing, for one head. */
@@ -540,6 +544,7 @@ export function githubCodeHost(options: GitHubCodeHostOptions | GitHubCliOptions
     render: renderPr,
     liveFacts: (target) => gatherLiveFacts(openReadSession, now, target, runner),
     checkAccess,
+    listReviewThreads: reviewThreadReader(openReadSession, instanceId),
     async readCheckEvidence(input, observe) {
       if (!logs) return { kind: "unavailable", reason: "log_withheld" };
       const unknown = { kind: "unavailable", reason: "identity_unknown" } as const;
