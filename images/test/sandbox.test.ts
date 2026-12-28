@@ -115,7 +115,7 @@ let baseline = 0;
 let targets: Targets = { hosts: [], tcpPort: TCP_PORT, udpPort: UDP_PORT, dnsObserver: "" };
 // A credential-shaped canary: it may sit in the parent's environment and docker client
 // config, and must never reach a sandbox.
-const CANARY = "sk-ant-oat01-CANARY-parent-credential";
+const CANARY = ["sk-ant-oat01", "CANARY-parent-credential"].join("-");
 
 interface ObserverEvent {
   readonly event: string;
