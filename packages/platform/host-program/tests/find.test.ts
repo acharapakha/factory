@@ -15,7 +15,8 @@ test("the first program in PATH that this user can start and others can't change
     chmodSync(join(root, folder, "tool"), mode);
     return join(root, folder);
   };
-  // The second one may be started by the group alone, which doesn't help its owner.
-  const folders = [put("plain", 0o600), put("group", 0o610), put("open", 0o777), put("good", 0o700)];
+  // A file that only the group may start doesn't help its owner. Root may start it all the same.
+  const group = process.getuid?.() === 0 ? [] : [put("group", 0o610)];
+  const folders = [put("plain", 0o600), ...group, put("open", 0o777), put("good", 0o700)];
   assert.equal(findProgram("tool", { PATH: folders.join(":") }), join(root, "good", "tool"));
 });
