@@ -3087,6 +3087,7 @@ helpers: true
   assert.deepEqual(launch, {
     approvalCode: false,
     passthrough: false,
+    reviewApproval: false,
     helpers: false,
     criticalPaths: ["**/keys/**"],
     allowedHosts: [],
