@@ -28,6 +28,7 @@ export type { ProjectChange } from "@acharapakha/factory-domain/policy";
 export type { MergeWay } from "../merge-way.ts";
 export {
   claimsOf,
+  enabledProviders,
   githubRepository,
   machineDefaults,
   type Packs,
@@ -37,7 +38,6 @@ export {
   repositoryPath,
   SERVED_TOOLS,
   servedTools,
-  enabledProviders,
   usedProviders,
 } from "../release.ts";
 export {
