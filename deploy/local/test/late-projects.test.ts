@@ -465,18 +465,26 @@ suite("projects that are asked for later", { concurrency: 4 }, () => {
     await next.stop();
   });
 
-  // Why: the API would serve nobody. It takes a project with passthrough only alone, and a stopped one is served too.
-  test("a project with passthrough does not start beside a stopped one", async (t) => {
-    const { launch, projectFile, putJson, claims, lines } = await factory(t);
-    projectFile(1, (text) => text.replace("passthrough: false", "passthrough: true"));
-    projectFile(2);
+  // Why: the switch stands in the file of one project, and the API must learn which one, wherever it stands in the list.
+  test("one project may let a program approve beside others, and two may not", async (t) => {
+    const { root, launch, projectFile, putJson, claims, lines, readiness } = await factory(t);
+    const on = (text: string) => text.replace("passthrough: false", "passthrough: true");
+    projectFile(1);
+    projectFile(2, on);
     putJson("rows", [
       { projectId: PROJECT, lifecycle: "active", claims: claims(1) },
       { projectId: id(2), lifecycle: "suspended", claims: claims(2) },
     ]);
+    const up = await launch();
+    assert.deepEqual(readiness().served.toSorted(), [PROJECT, id(2)].toSorted(), up.text());
+    const { FACTORY_PASSTHROUGH: named } = JSON.parse(readFileSync(join(root, "api"), "utf8"));
+    assert.equal(named, id(2));
+    await up.stop();
+    const before = lines("started");
+    projectFile(1, on);
     const refused = await launch();
-    assert.match(refused.text(), /Set passthrough: false/);
-    assert.deepEqual(lines("started"), []);
+    assert.match(refused.text(), /Set passthrough: true in one project at most/);
+    assert.deepEqual(lines("started"), before);
   });
 
   // Why: the first look at what was stored can fail too. By the second one the checkout may be another.
@@ -645,7 +653,8 @@ suite("projects that are asked for later", { concurrency: 4 }, () => {
 
   // Why: a refusal is an answer, not a half-made project that the next start would trip over.
   test("a refused request leaves no project, and the next one is taken", async (t) => {
-    const { at, put, draft, lines, readiness, launch, ask, files, stored, remove } = await factory(t);
+    const { at, put, draft, lines, readiness, launch, ask, files, stored, remove, projectFile } = await factory(t);
+    projectFile(1, (text) => text.replace("passthrough: false", "passthrough: true"));
     const up = await launch();
     const record = () => readFileSync(join(at.home, "installation.json"), "utf8");
     const before = record();
@@ -661,6 +670,8 @@ suite("projects that are asked for later", { concurrency: 4 }, () => {
     await refused("team_in_use", { subject: "factory", subjectId: PROJECT });
     draft((text) => text.replace("passthrough: false", "passthrough: true"));
     await refused("passthrough_on");
+    draft((text) => text.replace("approvalCode: false", "approvalCode: true"));
+    await refused("project_files_invalid");
     draft();
     put("head", "b".repeat(40));
     const found = lines("finds");
@@ -827,13 +838,15 @@ suite("projects that are asked for later", { concurrency: 4 }, () => {
 
   // Why: the API refuses a list of projects that don't fit together, so a wrong one would take the first one along.
   test("a project that no longer fits after a crash stays out, and the first one is served", async (t) => {
-    const { at, put, projectFile, readiness, clean, launch, ask, files, stored } = await factory(t);
+    const { at, put, draft, projectFile, readiness, clean, launch, ask, files, stored } = await factory(t);
+    const on = (text: string) => text.replace("passthrough: false", "passthrough: true");
+    draft(on);
     put("crash-inventory", "");
     const up = await launch();
     const request = await ask();
     await until(up.ended, up.text);
     await clean();
-    projectFile(1, (text) => text.replace("passthrough: false", "passthrough: true"));
+    projectFile(1, on);
     const changed = await launch();
     const { projectId, problem } = await request.to("refused", changed.text);
     assert.deepEqual(problem, { step: "checking", code: "passthrough_on" });
