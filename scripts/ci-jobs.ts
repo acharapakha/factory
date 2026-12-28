@@ -57,7 +57,7 @@ const tracked = () =>
     .filter((path) => path && existsSync(path) && statSync(path).isFile()));
 
 /** What each file names, and what can be reached from there. Whoever names a file that is gone still counts. */
-function graph(gone: readonly string[] = []) {
+export function graph(gone: readonly string[] = []) {
   const files = new Set([...tracked(), ...gone]);
   const all = [...files];
   const units = all.filter((path) => path.endsWith("/CHARTER.md")).map((path) => dirname(path));
@@ -89,7 +89,7 @@ function graph(gone: readonly string[] = []) {
   /** Where a workspace name leads, read from each package's exports. */
   const names = new Map<string, string>();
   const packages = new Map<string, string>();
-  for (const manifest of all.filter((path) => /^(apps|packages)\/[^/]+\/package\.json$/.test(path))) {
+  for (const manifest of tracked().filter((path) => /^(apps|packages)\/[^/]+\/package\.json$/.test(path))) {
     const { name, exports = {} } = JSON.parse(readFileSync(manifest, "utf8"));
     packages.set(name, dirname(manifest));
     for (const [key, target] of Object.entries(exports))
@@ -296,7 +296,7 @@ function graph(gone: readonly string[] = []) {
     for (const path of all) if (path.endsWith(".snapshot") && files.has(path.slice(0, -9))) found.add(path);
     return found;
   }
-  return { files, named, reach, used, unitOf, readsOutside };
+  return { files, names, named, reach, used, unitOf, readsOutside };
 }
 
 /** The text of one job in ci.yml, without its comments. */
@@ -555,7 +555,7 @@ type Needs = Record<string, { result: string; outputs: Record<string, string> }>
 
 /** A draft is a pull request that runs only the quick checks. Its ci-ok has another name, so it can't be merged. */
 const scoped = (event: string) => ["pull_request", "draft", "merge_group"].includes(event);
-const packageOf = (path: string) => /^(?:apps|packages)\/[^/]+/.exec(path)?.[0];
+export const packageOf = (path: string) => /^(?:apps|packages)\/[^/]+/.exec(path)?.[0];
 const globalChange = (path: string) =>
   path === "scripts/ci-jobs.ts" ||
   /(^|\/)(package|tsconfig[\w.-]*)\.json$/.test(path) ||
