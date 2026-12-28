@@ -365,7 +365,8 @@ const REPAIR = `
   read.settingsLayer = async () => null;
   const source = await ships();
   const { critical, changeSet } = await resolver.facts({ scope }, source, read);
-  const { published } = await resolves();
+  const { published, repairsTarget } = await resolves();
+  assert.equal(repairsTarget, true);
   const hits = criticalFindings({
     ...critical, labels: changeSet.labels, takenBack: false, sentBack: false, answered: [],
     ticketNamed: published.ticketNamed.map(({ place, name }) => place + ": " + name),
