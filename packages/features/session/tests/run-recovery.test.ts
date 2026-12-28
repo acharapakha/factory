@@ -96,18 +96,18 @@ test("a run gives its slot back as the stored attempt whose answer it never got"
     if (lost) throw ApplicationFailure.nonRetryable("the answer was lost");
     return next;
   };
-  let free = false;
+  let released: number | undefined;
   f.fakes["scheduling.release.v1"] = async (i) => {
     assert.ok(stored);
     if (i.fence.generation < stored.generation)
       return { variant: "stale_generation", currentGeneration: stored.generation };
     assert.deepEqual(i.fence, stored);
-    free = true;
+    released = i.fence.generation;
     return { variant: "released" };
   };
   await assert.rejects(lab.run(f));
   assert.equal(stored?.generation, 2);
-  assert.ok(free);
+  assert.equal(released, 2);
 });
 
 // Why: the quota reader has no authority to host the run.

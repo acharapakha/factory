@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
-import { setImmediate } from "node:timers/promises";
+import { setTimeout as pause, setImmediate } from "node:timers/promises";
 import { validateAssemblyReceipt, validateItemId, validateTurnExecution } from "@acharapakha/factory-contracts";
 import { err, ok } from "@acharapakha/factory-contracts/kernel";
 import { aFence } from "@acharapakha/factory-testkit";
@@ -139,7 +139,7 @@ test("a reproduction takes a place beside one session, and the next run waits fo
     ready = true;
     return result.variant;
   });
-  for (let i = 0; i < 20; i++) await setImmediate();
+  await pause(100);
   assert.ok(!ready);
   over.resolve();
   assert.deepEqual((await reproduced).outcome, { variant: "refused", reason: "invalid_test" });
