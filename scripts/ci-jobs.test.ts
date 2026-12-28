@@ -11,7 +11,7 @@ const liveRuns = everything.filter((name) => name.startsWith("live-path "));
 
 // Why: a wait of minutes for jobs that a change can't break holds up every delivery.
 test("a change of the terminal program runs its proofs against the real API and no live run", () => {
-  const proofs = ["isolation features", "isolation sessions"];
+  const proofs = ["isolation approvals", "isolation items", "isolation sessions"];
   assert.deepEqual(chosen("apps/cli/src/guide.ts", "apps/cli/tests/guide.test.ts"), proofs);
   // The MCP server and the program that shows an agent are started by it.
   for (const path of ["apps/cli/src/main.ts", "apps/cli/src/mcp.ts", "apps/viewer/src/main.ts"])
@@ -53,8 +53,16 @@ test("a change runs every job that starts, imports or reads it", () => {
   }
 });
 
+// Why: a proof that no job starts would be left out without a word.
+test("each proof of the helpers has a job", () => {
+  const script = readFileSync("scripts/first-ticket-helpers.live.ts", "utf8");
+  const proofs = [...script.matchAll(/^ {2}(\w+): \["/gm)].map(([, name]) => name);
+  const parts = live.filter(({ test }) => test === "first-ticket-helpers").map(({ part }) => part);
+  assert.deepEqual(parts.toSorted(), proofs.toSorted());
+});
+
 test("what can change every job runs every job", () => {
-  assert.equal(new Set(everything).size, live.length + 10);
+  assert.equal(new Set(everything).size, live.length + 12);
   for (const path of [
     ".github/workflows/ci.yml",
     "pnpm-lock.yaml",

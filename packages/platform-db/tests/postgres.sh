@@ -2,7 +2,7 @@
 # Runs the proofs on a real PostgreSQL, NATS and Temporal, in parts. Each part has a stack of its own, so CI gives each
 # a machine of its own. Without a name, all parts run one after the other. --files prints which file belongs to which part.
 set -euo pipefail
-parts=(storage features sessions races setup)
+parts=(storage features approvals items sessions races setup)
 part="${1-}"
 
 # A new *.postgres.ts file joins the features by itself. The parts name all others.
@@ -26,13 +26,17 @@ isolation=(
 )
 temporal=(apps/worker/tests/item-start.live.ts packages/platform/temporal/tests/temporal.live.ts)
 ship=(apps/worker/tests/ship-storage/postgres.ts)
+# These two take longer than all other features together. Each is divided by name into two halves that run side by side:
+# what one half picks, the other leaves out, so a new test joins one of them by itself. Their tests share nothing.
+approvals=(apps/api/tests/approvals.postgres.ts)
+items=(apps/api/tests/items.postgres.ts)
 features=()
 while IFS= read -r file; do
-  if [[ " ${races[*]} ${setup[*]} " != *" $file "* ]]; then features+=("$file"); fi
+  if [[ " ${races[*]} ${setup[*]} ${approvals[*]} ${items[*]} " != *" $file "* ]]; then features+=("$file"); fi
 done < <(find apps packages -name node_modules -prune -o -name fixtures -prune -o -name '*.postgres.ts' -print | LC_ALL=C sort)
 
 case "$part" in
-  storage | features | sessions | races | setup) ;;
+  storage | features | approvals | items | sessions | races | setup) ;;
   '')
     status=0
     for part in "${parts[@]}"; do bash "$0" "$part" || status=$?; done
@@ -41,6 +45,8 @@ case "$part" in
   --files)
     printf 'storage %s\n' "${isolation[@]}" "${temporal[@]}" "${ship[@]}"
     printf 'features %s\n' "${features[@]}"
+    printf 'approvals %s\n' "${approvals[@]}"
+    printf 'items %s\n' "${items[@]}"
     printf 'sessions %s\n' "${sessions[@]}"
     printf 'races %s\n' "${races[@]}"
     printf 'setup %s\n' "${setup[@]}"
@@ -137,7 +143,17 @@ fi
 
 export TMPDIR="$scratch/tmp"
 node apps/migrate/src/main.ts
+# Runs the tests that match the pattern beside the others. Both must pass.
+halves() {
+  local pattern="$1" other
+  shift
+  node --test --test-skip-pattern="$pattern" "$@" > "$scratch/other.log" 2>&1 & other=$!
+  node --test --test-name-pattern="$pattern" "$@" || status=$?
+  wait "$other" || status=$?
+}
 case "$part" in
+  approvals) halves '^(the|status) ' "${approvals[@]}" ;;
+  items) halves '^(a|an) ' "${items[@]}" ;;
   features) node --test "${features[@]}" || status=$? ;;
   sessions) node --test "${sessions[@]}" || status=$? ;;
   races) node --test "${races[@]}" || status=$? ;;

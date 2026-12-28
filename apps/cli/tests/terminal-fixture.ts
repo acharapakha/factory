@@ -103,7 +103,7 @@ export async function terminalServer(t: TestContext, scenario = "pending", repor
     ],
     {
       cwd: new URL("../../api/", import.meta.url),
-      env: { SCENARIO: scenario, REPORT: JSON.stringify(report), FACTORY_LOGIN_ROOT: loginRoot },
+      env: { ...compiled, SCENARIO: scenario, REPORT: JSON.stringify(report), FACTORY_LOGIN_ROOT: loginRoot },
       stdio: ["ignore", "pipe", "pipe", "ipc"],
     },
   );
@@ -128,10 +128,14 @@ export async function terminalServer(t: TestContext, scenario = "pending", repor
   return { baseUrl, observed, output: () => Buffer.concat(output).toString() };
 }
 
+/** CI keeps the compiled modules of the terminal program for its next start. Its environment holds nothing else. */
+const cache = process.env.NODE_COMPILE_CACHE;
+export const compiled: Record<string, string> = cache ? { NODE_COMPILE_CACHE: cache } : {};
+
 export async function factoryEnvironment(t: TestContext, baseUrl: string) {
   const state = await mkdtemp(join(tmpdir(), "factory-terminal-"));
   t.after(() => rm(state, { recursive: true, force: true }));
-  return { FACTORY_API_URL: baseUrl, FACTORY_STATE_DIR: state, FACTORY_TOKEN: "synthetic-alice" };
+  return { FACTORY_API_URL: baseUrl, FACTORY_STATE_DIR: state, FACTORY_TOKEN: "synthetic-alice", ...compiled };
 }
 
 /** The terminal program and a server in the given scenario. */

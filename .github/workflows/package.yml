@@ -1,6 +1,6 @@
 name: package
 # Template: the pipeline every workspace package runs, called once per package by ci.yml.
-# typecheck -> test (one job per shard) -> build (tsc, then pnpm pack: the exact tarball a release publishes)
+# typecheck and test (one job per shard, side by side) -> build (tsc, then pnpm pack: the exact tarball a release publishes)
 # -> smoke (install that tarball in an empty folder and run each bin).
 # A stage the package has no script for is skipped, and so is what depends on it.
 on:
@@ -35,8 +35,8 @@ jobs:
           NAME: ${{ fromJSON(inputs.package).name }}
 
   test:
-    needs: typecheck
-    if: ${{ !cancelled() && !failure() && contains(fromJSON(inputs.package).scripts, 'test') }}
+    # Beside the type check: a red one of the two fails the run, and nobody waits for the other.
+    if: contains(fromJSON(inputs.package).scripts, 'test')
     name: ${{ matrix.shard == '1/1' && 'test' || format('test (shard {0})', matrix.shard) }}
     strategy:
       fail-fast: false
@@ -86,11 +86,13 @@ jobs:
           fi
           pnpm --filter "$NAME" run test
         env:
+          # Many tests start the same program again and again. Node keeps its compiled modules here.
+          NODE_COMPILE_CACHE: ${{ runner.temp }}/compile
           NAME: ${{ fromJSON(inputs.package).name }}
           SHARD: ${{ matrix.shard }}
 
   build:
-    needs: test
+    needs: [typecheck, test]
     if: ${{ !cancelled() && !failure() && contains(fromJSON(inputs.package).scripts, 'build') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5

@@ -6,6 +6,7 @@ import { createServer, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
+import { compiled } from "./terminal-fixture.ts";
 
 const APP = join(import.meta.dirname, "..");
 const SCHEMA = "urn:factory:human-desk:DiscardDraft:1";
@@ -136,6 +137,7 @@ async function fixture(t: TestContext, options: { stateDir?: string } = {}) {
           cwd: APP,
           timeout: 10_000,
           env: {
+            ...compiled,
             FACTORY_API_URL: apiUrl ?? `http://127.0.0.1:${address.port}`,
             FACTORY_TOKEN: bearer,
             FACTORY_STATE_DIR: stateDir,
