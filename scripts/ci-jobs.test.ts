@@ -58,15 +58,24 @@ test("cross-package includes file readers and the worker's whole path once", (t)
   const worker = "apps/worker/tests/whole-path/whole-path.test.ts";
   for (const [path, file] of [
     ["packages/features/projects/src/api/index.ts", critical],
+    ["packages/features/projects/src/switches.ts", critical],
+    ["packages/features/projects/CHARTER.md", critical],
     ["deploy/local/README.md", signIn],
     ["packages/contracts/schemas/bootstrap/VersionsResponse.schema.yaml", temporal],
+    ["packages/contracts/schemas/session/RunStart.schema.yaml", temporal],
+    ["packages/contracts/schemas/session/AssemblyRequest.schema.yaml", temporal],
+    ["packages/features/session/src/workflows/index.ts", worker],
     ["packages/features/pipeline/src/workflows/index.ts", worker],
     // The test imports a helper that reads the packs.
     ["packages/packs/pack-core/CHARTER.md", "packages/domain/work/tests/pack-parity.test.ts"],
     ["README.md", "packages/contracts/tests/machines.test.ts"],
     ["apps/api/src/main.ts", "apps/cli/tests/terminal.live.ts"],
+    ["packages/connectors/github/src/facts.ts", "apps/api/tests/auto-start.test.ts"],
+    ["packages/features/gateway/src/api/tools.ts", "apps/cli/tests/terminal.live.ts"],
+    ["packages/packs/pack-ticket/work-types/ticket.yaml", "packages/features/pipeline/tests/work-item.test.ts"],
     // It loads the packs through a function that finds them from the root of the repository.
     ["packages/packs/pack-ticket/work-types/ticket-with-review.yaml", "apps/worker/tests/shipped-commit.test.ts"],
+    ["packages/contracts/documents/mcp-catalogue.v1.json", "apps/worker/tests/shipped-commit.test.ts"],
   ] as const) {
     assert.ok(readers("pull_request", [path]).includes(file), file);
     assert.ok(!readers("merge_group", [file]).includes(file));
@@ -81,6 +90,46 @@ test("cross-package includes file readers and the worker's whole path once", (t)
   assert.ok(inFolder(folder, "readers", [gone])[0]?.includes("apps/cli/tests/attach.test.ts"));
   assert.deepEqual(readers("pull_request", ["pnpm-lock.yaml"]), []);
   assert.deepEqual(readers("push", []), []);
+});
+
+// Why: starting the API and loading the shipped packs cost minutes on an unrelated change.
+test("a change to a GitHub connector test leaves out unrelated readers", () => {
+  const found = readers("merge_group", ["packages/connectors/github/tests/facts.test.ts"]);
+  for (const file of [
+    "apps/worker/tests/shipped-commit.test.ts",
+    "apps/cli/tests/terminal.live.ts",
+    "apps/api/tests/auto-start.test.ts",
+    "packages/features/pipeline/tests/work-item.test.ts",
+    "packages/platform/temporal/tests/temporal.test.ts",
+  ])
+    assert.ok(!found.includes(file), file);
+  const source = readers("pull_request", ["packages/connectors/github/src/facts.ts"]);
+  assert.ok(!source.includes("apps/cli/tests/terminal.live.ts"));
+  assert.ok(!source.includes("packages/features/pipeline/tests/work-item.test.ts"));
+});
+
+// Why: an import matters to a started program, but a test can also import the same code directly.
+test("readers follow program imports and keep a helper whose read is unknown", (t) => {
+  const folder = copy(t);
+  const write = (path: string, text: string) => writeFileSync(join(folder, path), text);
+  const program = "apps/cli/tests/program.test.ts";
+  const direct = "apps/cli/tests/direct.test.ts";
+  const unknown = "apps/cli/tests/unknown.test.ts";
+  const list = "apps/cli/tests/list.test.ts";
+  write(program, 'spawn(process.execPath, ["../api/src/start.ts"]);');
+  write(direct, 'import "../../api/src/start.ts"; readFileSync("deploy/local/README.md");');
+  write(unknown, 'import "../../api/src/read.ts";');
+  write(list, 'spawn(process.execPath, ["../api/src/list.ts"]);');
+  write("apps/api/src/list.ts", 'execFileSync("git", ["ls-files"]);');
+  write("apps/api/src/read.ts", 'readFileSync(new URL(name, new URL("../../../", import.meta.url)));');
+  write("apps/api/src/start.ts", 'import "./next.ts";');
+  write("apps/api/src/next.ts", 'import "./gone.ts";');
+  const [gone, other]: string[][] = inFolder(folder, "readers", ["apps/api/src/gone.ts", "README.md"]);
+  assert.ok(gone?.includes(program));
+  assert.ok(!gone?.includes(direct));
+  assert.ok(!other?.includes(program));
+  assert.ok(other?.includes(unknown));
+  assert.ok(other?.includes(list));
 });
 
 // Why: machines are scarce while a change is still being written, and its quick run must not look like the full proof.

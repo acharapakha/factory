@@ -10,6 +10,7 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, matchesGlob, normalize } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 
+type Reads = Set<string> | "all";
 type Entry = Readonly<Record<string, string>>;
 /** For each job its matrix entries that must run. A job without a matrix has one entry, or none. */
 export type Jobs = Record<string, Entry[]>;
@@ -162,34 +163,62 @@ function graph(gone: readonly string[] = []) {
     return made;
   }
 
-  // Follow helpers, but an import alone does not make a test a reader.
-  const helpers = new Map<string, { paths: string[]; imports: string[]; lists: boolean }>();
-  function readsOutside(test: string): boolean {
-    const owner = packageOf(test);
-    const next = new Set([test]);
-    for (const path of next) {
-      let helper = helpers.get(path);
-      if (!helper) {
-        const text = textOf(path).replace(/\bimport\s+type\s+[^;]+;/g, "");
-        const body = text.replace(imports, "");
-        helper = {
-          paths: named(body, dirname(path), true, "reader"),
-          imports: named((text.match(imports) ?? []).join("\n"), dirname(path), true),
-          lists: /\bls-files\b|\bglobSync\([^;]*(?:cwd:|\.\.\/|packages\/|apps\/)/.test(body),
-        };
-        helpers.set(path, helper);
-      }
-      if (helper.lists || helper.paths.some((file) => packageOf(file) !== owner)) return true;
-      // A program that the test starts reads files for it, too.
-      for (const file of helper.paths) if (existsSync(file) && /\.[mc]?[jt]s$/.test(file)) next.add(file);
-      for (const file of helper.imports) {
-        if (!existsSync(file) || !/\.[mc]?[jt]s$/.test(file)) continue;
-        // Code that finds the root of the repository reads files there for whoever calls it.
-        if (!isTest(file) && /new URL\(\s*["'](\.\.\/){3,}/.test(textOf(file))) return true;
-        if (isTest(file) || file.startsWith("packages/testkit/") || !/\/(src|generated)\//.test(file)) next.add(file);
-      }
+  const helpers = new Map<string, { paths: string[]; imports: string[]; always: boolean; follow: boolean }>();
+  function helper(path: string) {
+    const known = helpers.get(path);
+    if (known) return known;
+    const text = textOf(path).replace(/\b(?:import|export)\s+type\s+[^;]+;/g, "");
+    const body = text.replace(imports, "");
+    const paths = named(body, dirname(path), true, "reader");
+    // A program passed to Node as text imports from its working directory.
+    if (/["'](?:--eval|-e)["']/.test(text)) {
+      const inline = (text.match(/`[^`]*`|'[^'\n]*'|"[^"\n]*"/g) ?? []).flatMap(
+        (literal) => literal.match(imports) ?? [],
+      );
+      for (const cwd of [packageOf(path) ?? ".", ...paths.filter((file) => folders.has(file))])
+        paths.push(...named(inline.join("\n"), cwd, true));
     }
-    return false;
+    const root = /(?<!cwd: )new URL\(\s*["'`](\.\.\/){3,}/.test(body);
+    const made = {
+      paths,
+      imports: named((text.match(imports) ?? []).join("\n"), dirname(path), true),
+      follow: root || isTest(path) || path.startsWith("packages/testkit/") || !/\/(src|generated)\//.test(path),
+      // A root alone says nothing about which files the helper reads.
+      always:
+        /\bls-files\b|\bglobSync\([^;]*(?:cwd:|\.\.\/|packages\/|apps\/)/.test(body) ||
+        /new URL\(\s*`(\.\.\/){3,}\$\{/.test(body) ||
+        (root && !paths.length),
+    };
+    helpers.set(path, made);
+    return made;
+  }
+
+  // Follow test helpers for their reads. Only a started program also depends on its imports.
+  const present = new Set(tracked());
+  const code = (file: string) => /\.[mc]?[jt]s$/.test(file) && present.has(file);
+  function readsOutside(test: string): Reads {
+    const owner = packageOf(test);
+    const found = new Set<string>();
+    const next = new Set([test]);
+    const programs = new Set<string>();
+    function include(file: string) {
+      if (packageOf(file) !== owner) found.add(file);
+      if (!code(file) || programs.has(file)) return;
+      programs.add(file);
+      const info = helper(file);
+      if (info.follow) next.add(file);
+      for (const imported of info.imports) include(imported);
+    }
+    for (const path of next) {
+      const info = helper(path);
+      if (info.always) return "all";
+      for (const file of info.paths) {
+        if (code(file)) next.add(file);
+        include(file);
+      }
+      for (const file of info.imports) if (code(file) && helper(file).follow) next.add(file);
+    }
+    return found;
   }
   /** Everything that a change could reach these files through. */
   function reach(roots: readonly string[], standIns = false): Map<string, string> {
@@ -538,7 +567,7 @@ const READERS = [
   "packages/contracts/tests/cli.test.ts",
   "packages/contracts/tests/work-status.test.ts",
 ];
-const crossPackage = new Map<string, string[]>();
+const crossPackage = new Map<string, Map<string, Reads>>();
 export function readers(event: string, changed: readonly string[]): string[] {
   if (!scoped(event) || changed.some(globalChange)) return [];
   const tested = new Set(packagesOf(event, changed));
@@ -549,19 +578,26 @@ export function readers(event: string, changed: readonly string[]): string[] {
     const lost = READERS.filter((path) => !existsSync(path));
     if (lost.length > 0) throw new Error(`These cross-package tests are gone: ${lost.join(", ")}`);
     const all = graph(gone);
-    found = tracked()
-      .filter(
-        (path) =>
-          packageOf(path) &&
-          // The CLI's own tests include this one. It starts the API from its files.
-          (path.endsWith(".test.ts") || path === "apps/cli/tests/terminal.live.ts") &&
-          !path.includes("/fixtures/") &&
-          (READERS.includes(path) || all.readsOutside(path)),
-      )
-      .sort();
+    found = new Map();
+    for (const path of tracked()) {
+      // The CLI's own tests include this one. It starts the API from its files.
+      if (!packageOf(path) || path.includes("/fixtures/")) continue;
+      if (!path.endsWith(".test.ts") && path !== "apps/cli/tests/terminal.live.ts") continue;
+      const reads = READERS.includes(path) ? "all" : all.readsOutside(path);
+      if (reads === "all" || reads.size) found.set(path, reads);
+    }
     crossPackage.set(key, found);
   }
-  return found.filter((path) => !tested.has(packageOf(path) ?? ""));
+  const touched = [...changed];
+  for (const path of changed)
+    for (let folder = dirname(path); folder !== "."; folder = dirname(folder)) touched.push(folder);
+  return [...found]
+    .filter(
+      ([path, reads]) =>
+        !tested.has(packageOf(path) ?? "") && (reads === "all" || touched.some((file) => reads.has(file))),
+    )
+    .map(([path]) => path)
+    .sort();
 }
 
 /** Names as GitHub shows them, including individual matrix entries. */
