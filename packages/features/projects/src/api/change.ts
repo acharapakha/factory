@@ -46,29 +46,27 @@ export function generatedRoles(leadProfileId: string, model: string) {
 }
 
 /** Compare just the declared profiles. The parser also supplies implicit Claude profiles. */
-function matchesGenerated(
-  { project }: Pick<Read, "project">,
-  { profiles, bindings }: ReturnType<typeof generatedRoles>,
-) {
-  const declared = Object.fromEntries(Object.keys(project.profileLines).map((id) => [id, project.profiles[id]]));
-  return isDeepStrictEqual(declared, profiles) && isDeepStrictEqual(project.bindings, bindings);
-}
-
-/** Whether Codex has the writer's place, too. Files from before that have only the reviewer. */
-export function generatedWriter(project: Read["project"]) {
-  const model = generatedModel(project);
-  return model !== undefined && matchesGenerated({ project }, generatedRoles(project.profileId, model));
-}
-
-/** The Codex model of a file whose roles the factory generated. */
 export function generatedModel(project: Read["project"]) {
+  const [id, other] = Object.keys(project.profileLines);
+  if (!id || other || project.workType !== "ticket_with_review") return;
+  const model = project.profiles[id]?.model;
+  if (!model) return;
+  const expected = generatedReviewer(project.profileId, model);
+  if (
+    isDeepStrictEqual({ [id]: project.profiles[id] }, expected.profiles) &&
+    isDeepStrictEqual(project.bindings, expected.bindings)
+  )
+    return model;
+}
+
+/** The same for a file with Codex in both roles. */
+export function generatedWriter(project: Read["project"]) {
   const [id] = Object.keys(project.profileLines);
   const model = id === undefined ? undefined : project.profiles[id]?.model;
   if (!model || project.workType !== "ticket_with_review") return;
-  const generated = [generatedRoles, generatedReviewer].some((roles) =>
-    matchesGenerated({ project }, roles(project.profileId, model)),
-  );
-  if (generated) return model;
+  const { profiles, bindings } = generatedRoles(project.profileId, model);
+  const declared = Object.fromEntries(Object.keys(project.profileLines).map((name) => [name, project.profiles[name]]));
+  if (isDeepStrictEqual(declared, profiles) && isDeepStrictEqual(project.bindings, bindings)) return model;
 }
 
 /** What a change must leave alone. Compared at the end, so that a mistake here changes no file. */
@@ -125,7 +123,7 @@ export function changeFile(
   }
 
   const type = workType ?? project.workType;
-  const generated = generatedModel(project);
+  const generated = generatedWriter(project) ?? generatedModel(project);
   const working = generated ? project.model : workingProfile(before.value);
   const wanted = { model: model ?? working?.model, effort: effort ?? working?.effort };
   const other = wanted.model !== working?.model || wanted.effort !== working?.effort;

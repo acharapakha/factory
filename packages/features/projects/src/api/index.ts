@@ -20,7 +20,7 @@ import { profilesKey, readProfiles } from "../profiles.ts";
 import { mapping, readProjectYaml } from "../project-yaml.ts";
 import { fileIdentity, gatedChanges } from "../store.ts";
 import { criticalPathsOf, helpersOf, isAllowedHost, passthroughOf, reviewApprovalOf } from "../switches.ts";
-import { changeFile, generatedModel, type ProjectFileChange } from "./change.ts";
+import { changeFile, generatedModel, generatedWriter, type ProjectFileChange } from "./change.ts";
 
 export type { ProjectChange } from "@acharapakha/factory-domain/policy";
 export {
@@ -329,7 +329,7 @@ export function draftProjectFile(
     else delete settings[key];
   }
   // Generated reviewers must be generated again. Only declared profiles have a line in the file.
-  const generated = generatedModel(project);
+  const generated = generatedWriter(project) ?? generatedModel(project);
   if (generated) delete settings[bindingsKey];
   const declaredIds = generated ? [] : Object.keys(project.profileLines);
   const profiles = Object.fromEntries(declaredIds.map((id) => [id, project.profiles[id]]));
