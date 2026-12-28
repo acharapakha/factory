@@ -2,7 +2,7 @@
 id: ADR-0025
 feature: settings-layers
 version: 2
-status: proposed
+status: accepted
 date: 2026-12-28
 repos: [factory]
 supersedes: settings-layers.v1.md

@@ -1,11 +1,21 @@
+import { open } from "node:fs/promises";
+import { basename } from "node:path";
 import { deviceLogins } from "@acharapakha/factory-connectors/client-auth-file";
 import { fileSecretStore } from "@acharapakha/factory-connectors/secrets-file";
 import { formats, validateProjectId, validateSettingsKey } from "@acharapakha/factory-contracts";
-import { abandonSetup, claimsOf, readProjectSetting } from "@acharapakha/factory-features/projects/api";
+import {
+  abandonSetup,
+  claimsOf,
+  machineDefaults,
+  parseProjectFile,
+  questionOffer,
+  readProjectSetting,
+} from "@acharapakha/factory-features/projects/api";
 import { loadPacks } from "@acharapakha/factory-platform/packs";
 import { ProvisionError, readiness } from "@acharapakha/factory-platform-db";
 import { openDirectory } from "@acharapakha/factory-platform-db/provision";
 import { databaseLogin, openDatabase } from "./database.ts";
+import { loadStepUpCredentials, StepUpSetupError } from "./step-up.ts";
 
 /**
  * Every message is fixed text, a setting's name or a line number. Nothing quotes a file, a login or a driver.
@@ -97,6 +107,50 @@ export async function abandonProject(projectId: string, env: Env): Promise<strin
   return `The setup of project ${projectId} is over.`;
 }
 
+const MAX_FILE = 64 * 1024;
+
+/** One byte more than a project file may have shows that it is too large, so the rest is never read. */
+async function readStart(path: string): Promise<Uint8Array> {
+  const file = await open(path);
+  try {
+    const buffer = new Uint8Array(MAX_FILE + 1);
+    let length = 0;
+    // One read may give less than asked for. Only an empty one is the end.
+    while (length < buffer.length) {
+      const { bytesRead } = await file.read(buffer, length, buffer.length - length);
+      if (bytesRead === 0) break;
+      length += bytesRead;
+    }
+    return buffer.subarray(0, length);
+  } finally {
+    await file.close();
+  }
+}
+
+export async function readProjectFile(path: string): Promise<string> {
+  try {
+    const bytes = await readStart(path);
+    if (bytes.length <= MAX_FILE) return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    throw new SetupProblem("Can't read the project file as UTF-8 text.");
+  }
+  throw new SetupProblem("The project file is larger than 64 KiB.");
+}
+
+export function projectFileReader(env: Env) {
+  return async () => {
+    const file = env.FACTORY_PROJECT_FILE;
+    if (!file) return;
+    try {
+      const defaults = machineDefaults({ image: "none", dataRoot: "/" }, await loadPacks());
+      const parsed = parseProjectFile(await readProjectFile(file), defaults);
+      if (parsed.ok) return { project: parsed.value, name: JSON.stringify(basename(file)) };
+    } catch {
+      return;
+    }
+  };
+}
+
 export async function installedDefaults(env: Env) {
   const image = env.FACTORY_SANDBOX_IMAGE?.trim();
   const dataRoot = env.FACTORY_DATA_ROOT?.trim();
@@ -114,18 +168,35 @@ export async function projectSettings(args: readonly string[], env: Env): Promis
   await using closing = new AsyncDisposableStack();
   const { db, close } = await openDatabase(await databaseLogin(env), 1);
   closing.defer(() => close().catch(() => {}));
+  const defaults = await installedDefaults(env);
   const result = await readProjectSetting(
     db,
     owner,
     projectId,
     key,
-    verb === "history" ? { verb } : { verb, defaults: await installedDefaults(env) },
+    verb === "history" ? { verb } : { verb, defaults },
   ).catch((error: unknown) => {
     if (error instanceof ProvisionError) throw error;
     throw new SetupProblem("Could not read the project's settings. Check the database and try again.");
   });
+  if (defaults && env.FACTORY_PROJECT_FILE) {
+    const revision = await questionOffer(db, owner, projectId, defaults, projectFileReader(env)).catch(() => undefined);
+    if (revision) {
+      const command = `project settings allow-questions ${projectId} ${revision}`;
+      const enrolled = await loadStepUpCredentials(env.FACTORY_SECRETS_ROOT).then(
+        () => true,
+        (error: unknown) => (error instanceof StepUpSetupError && error.code === "not_enrolled" ? false : undefined),
+      );
+      if (enrolled !== undefined) {
+        const questions = enrolled
+          ? `Agents can't ask questions here. To allow it, run ${command}`
+          : `Agents can't ask questions here and no authenticator is set up, so run stepup enroll before ${command}`;
+        return JSON.stringify({ ...result, questions }, null, 2);
+      }
+    }
+  }
   return JSON.stringify(result, null, 2);
 }
 
 export const settingsUsage =
-  "project settings explain|history <project UUID> <settings key> or project settings add <project UUID> policy.protected_paths <path> [--command-id <id>].";
+  "project settings explain|history <project UUID> <settings key> or project settings add <project UUID> policy.protected_paths <path> [--command-id <id>] or project settings allow-questions <project UUID> <revision> [--command-id <id>].";
