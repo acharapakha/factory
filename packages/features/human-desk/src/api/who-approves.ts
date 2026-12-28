@@ -49,6 +49,8 @@ async function programHits(
 ) {
   if (stored.state.scope.kind !== "gate" || stored.waiter.kind !== "item" || stored.bundle?.labels.sensitive)
     return null;
+  // Publishing alone is decided elsewhere. An answer here is about a merge.
+  if (!stored.state.scope.steps.some(({ action }) => action === "merge")) return null;
   const { mark } = await markOf(read, stored, review);
   const kept = await storedMark(read, stored);
   if (!mark || !kept) return null;

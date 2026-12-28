@@ -14,6 +14,7 @@ import type {
   GateAssessmentInput,
   Labels,
   OperationState,
+  PublicationAnswer,
   RecordAcceptedInput,
   ShipPlan,
   StageRequest,
@@ -140,11 +141,20 @@ export interface MergeSnapshot {
   parent?: AcceptedRevision;
 }
 
+export type GateInputs = Omit<ShipSnapshot, "operation" | "steps">;
+
 export interface ShipStore {
   /** Joins the finished change with the target branch as it is now, and stores the first result by request ID. */
   join(input: BaseJoinRequest): Promise<BaseJoin>;
   /** Verify the stage and pin the source and result by project and request ID on first use. */
   plan(input: StageRequest, build: (source: ShipSource | null) => ShipPlan): Promise<ShipPlan>;
+  publication(
+    input: StageRequest,
+    decide: (
+      source: ShipSource | null,
+      facts: (proposal: EffectProposal) => Promise<GateInputs | null>,
+    ) => Promise<PublicationAnswer>,
+  ): Promise<PublicationAnswer>;
   readGate(input: GateAssessmentInput): Promise<ShipSnapshot | null>;
   /** Resolve only on commit or identical replay. */
   recordAssessment(record: AssessmentRecord): Promise<void>;

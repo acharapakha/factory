@@ -48,6 +48,7 @@ const ACTIVITIES: Readonly<Record<ActivityName, ContractPlaces>> = {
   "effect.reconcile.v1": { workflows: ["work_item", "human_step", "promotion", "reconciler"], ...SCOPE },
   "gate.assess.v1": { workflows: ["work_item", "promotion"], ...SCOPE },
   "gate.joinBase.v1": { ...itemOnly, project: PROJECT, item: ITEM },
+  "gate.planPublication.v1": { ...itemOnly, project: PROJECT, item: ITEM },
   "gate.planShip.v1": { ...itemOnly, project: PROJECT, item: ITEM },
   "gate.recordAccepted.v1": { ...itemOnly, ...SCOPE },
   "gate.returnCi.v1": { ...itemOnly, project: PROJECT, item: ITEM },
@@ -85,6 +86,7 @@ const ACTIVITIES: Readonly<Record<ActivityName, ContractPlaces>> = {
   },
   "pipeline.advanceDelegation.v1": { ...itemOnly, project: PROJECT, item: ITEM },
   "pipeline.assessStage.v1": { ...itemOnly, project: PROJECT, item: ITEM },
+  "pipeline.endWait.v1": { ...itemOnly, project: PROJECT, item: ITEM },
   "pipeline.readOperationDecision.v1": { ...itemOnly, project: PROJECT, item: ITEM },
   "pipeline.recordTransition.v1": {
     ...itemOnly,
@@ -92,6 +94,7 @@ const ACTIVITIES: Readonly<Record<ActivityName, ContractPlaces>> = {
     item: ["itemId", "stageEvidence.itemId?"],
     workflowId: "workflowId",
   },
+  "pipeline.startWait.v1": { ...itemOnly, project: PROJECT, item: ITEM },
   "pipeline.takeTurn.v1": { ...itemOnly, project: PROJECT, item: ITEM },
   "projects.create.v1": promotionOnly,
   "publication.plan.v1": { ...itemOnly, project: [] },

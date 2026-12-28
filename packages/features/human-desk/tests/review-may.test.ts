@@ -30,6 +30,7 @@ function given({
   paths = [],
   joins = [],
   summaryDigest = diffDigest,
+  action = "merge",
 }: {
   answer?: string | null;
   phase?: string;
@@ -47,6 +48,7 @@ function given({
   paths?: string[];
   joins?: object[];
   summaryDigest?: string;
+  action?: string;
   attempts?: { runId: string; review: boolean; provider: string }[];
   ownerInput?: object[];
   returns?: object[];
@@ -81,7 +83,7 @@ function given({
   } as unknown as Reads;
   const stored = {
     waiter: { kind: "item", itemId: "item" },
-    state: { scope: { kind: "gate", approvalId: "gate", steps: [{ artifactRevision: headRevision }] } },
+    state: { scope: { kind: "gate", approvalId: "gate", steps: [{ action, artifactRevision: headRevision }] } },
     bundle: {
       labels: { sensitive },
       items: [
@@ -273,4 +275,13 @@ test("a fresh yes answers a mixed history in any order, and nothing replaces it"
         assert.equal(await programHolds({ ...now, ...change }), false, JSON.stringify(change));
       }
     }
+});
+
+// Why: a change can be published before its merge is asked about. A yes to that must not count as one to the merge.
+test("neither a review nor a program answers for a plan that merges nothing", async () => {
+  for (const action of ["git_push", "open_pr", "update_pr"]) {
+    assert.equal(await judge({ action }), null, action);
+    assert.equal(await judge({ action, holds: true }), false, action);
+    assert.equal(await programHolds({ action }), false, action);
+  }
 });

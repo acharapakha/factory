@@ -60,10 +60,9 @@ test("merge requires both a branch at the head and a known open pull request", a
 test("the three operations have distinct keys and preserve the original ship plan bytes", async () => {
   const {
     snapshot: { source },
-    proposal,
-    mergeStepId,
   } = await fixture(published);
-  const original = { proposal, mergeStepId };
+  const original = ship.planShip(stage, source);
+  const { proposal } = original;
   assert.equal(
     digestBytes(Buffer.from(JSON.stringify(original))),
     "sha256:1d944730aa4b521b58491ab4dbca32a42dc3637f38de296a06310cad0a216047",
@@ -106,9 +105,9 @@ test("planning again later gives the same operation, whenever an omitted step's 
   assert.deepEqual(ship.planMerge(stage, later("push", "pr")), ship.planMerge(stage, source));
 });
 
-test("the existing gate refuses to assess or record a standalone merge", async () => {
+test("the gate refuses to assess or record a standalone merge of a different PR", async () => {
   const { snapshot, assess, input, store } = await fixture(published);
-  const { proposal } = ship.planMerge(stage, snapshot.source);
+  const { proposal } = ship.planMerge(stage, { ...snapshot.source, openPr: 18 });
   assert.ok(snapshot.operation);
   snapshot.operation.proposal = proposal;
   const result = await assess({ ...input, operationKey: proposal.operationKey });
