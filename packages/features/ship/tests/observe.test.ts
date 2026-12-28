@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { digest } from "@acharapakha/factory-contracts/digest";
+import type { LivePrState, PrStateFact } from "@acharapakha/factory-ports/code-host";
 import { base, head, merged, Store, stage } from "./fixture.ts";
 
 const request = { ...stage, operationKey: "publication" };
@@ -13,6 +15,14 @@ const open = {
   reviewDecision: "approved",
 } as const;
 const rule = { requiredApprovals: 1, requiresCodeOwnerReview: false, requiresUpToDate: true, requiresMergeQueue: true };
+const pull = (change: Partial<LivePrState>): PrStateFact => {
+  const text = { title: "Title", body: "Body", representationDigest: digest("text") };
+  const refs = { headRef: "topic", headSha: head, baseRef: "main", baseSha: base };
+  return {
+    status: "known",
+    pr: { prNumber: 7, state: "open", merged: false, draft: false, ...text, ...refs, ...change },
+  };
+};
 const unreadable = { variant: "unavailable", reason: "host_unreadable" };
 
 function fixture() {
@@ -131,6 +141,21 @@ for (const twice of [false, true])
     assert.equal(store.observations.size, twice ? 0 : 1);
   });
 
+// The host answers the reads one after the other. Each can show a push, a new target branch or a merge that came between.
+for (const [what, change] of [
+  ["head of the pull request", { pr_state: pull({ headSha: base }) }],
+  ["target branch", { pr_state: pull({ baseRef: "side" }) }],
+  ["state", { pr_state: pull({ state: "closed", merged: true }) }],
+  ["branch", { ref_state: { status: "known", state: "present", sha: base } }],
+] as const)
+  test(`another ${what} in the second read is never stored`, async () => {
+    const { store, observe } = fixture();
+    store.live = { ...store.live, ...change };
+    assert.deepEqual(await observe(request), unreadable);
+    assert.equal(store.targets.length, 2);
+    assert.equal(store.observations.size, 0);
+  });
+
 // The connector can detect either a head change or a review change during its own read.
 for (const error of [
   { kind: "precondition_failed", expected: base, actual: head },
@@ -172,6 +197,14 @@ test("an approval alone cannot satisfy a protected branch", async () => {
   }
 });
 
+// The host counts the approval for the branch that the pull request points at, which can ask for less.
+test("an approval for another target branch doesn't satisfy the approved one", async () => {
+  const { host, store, observe } = fixture();
+  host.prStatus = async () => ({ ok: true, value: { ...open, baseRef: "side" } });
+  store.live = { ...store.live, pr_state: pull({ baseRef: "side" }) };
+  assert.partialDeepStrictEqual(await observe(request), { targetBranch: "side", status: { review: "unknown" } });
+});
+
 // An operation key cannot authorize a look at another item's pull request.
 test("only this item's completed publication can be observed", async () => {
   const { store, observe, host } = fixture();
@@ -191,4 +224,14 @@ test("the request ID binds the operation and stage", async () => {
   await observe(request);
   for (const change of [{ operationKey: "other" }, { stageId: "other" }])
     await assert.rejects(observe({ ...request, ...change }), { code: "IDEMPOTENCY_CONFLICT" });
+});
+
+// A stored answer decides about a merge later, so one that belongs elsewhere or has an older shape must not be used.
+test("a stored answer of another request or shape is refused", async () => {
+  const { store, observe } = fixture();
+  const result = await observe(request);
+  for (const change of [{ observationId: "other" }, { targetBranch: undefined }]) {
+    store.observations.set(stage.requestId, { request, result: { ...result, ...change } });
+    await assert.rejects(observe(request), { code: "invalid_request", details: ["stored_observation"] });
+  }
 });

@@ -58,10 +58,13 @@ export async function readObservation(read: Reads, { itemId, requestId }: { item
   return request.itemId === itemId ? result : null;
 }
 
-function review({ reviewDecision, mergeability }: Extract<Status, { state: "open" }>, rules?: Rules): Open["review"] {
+function review(pr: Extract<Status, { state: "open" }>, baseBranch: string, rules?: Rules): Open["review"] {
+  const { reviewDecision, mergeability, baseRef } = pr;
   if (reviewDecision === "changes_requested") return "changes_requested";
   if (rules?.requiredApprovals === 0 && rules.requiresCodeOwnerReview === false) return "enough";
-  if (reviewDecision === "approved") return mergeability === "mergeable" ? "enough" : "unknown";
+  // The host judges the approval by the rules of the branch that the pull request points at now.
+  if (reviewDecision === "approved")
+    return mergeability === "mergeable" && baseRef === baseBranch ? "enough" : "unknown";
   return rules?.requiresCodeOwnerReview === true ||
     (typeof rules?.requiredApprovals === "number" && rules.requiredApprovals > 0)
     ? "missing"
@@ -118,7 +121,8 @@ async function look(
   const summary = onHead.status === "known" ? onHead.checks : undefined;
   if (
     (ref.status === "known" && ref.state === "present" && ref.sha !== headRevision) ||
-    (pull.status === "known" && (pull.pr.headSha !== headRevision || pull.pr.baseRef !== pr.baseRef)) ||
+    (pull.status === "known" &&
+      (pull.pr.state !== "open" || pull.pr.headSha !== headRevision || pull.pr.baseRef !== pr.baseRef)) ||
     (summary && summary.headSha !== headRevision) ||
     (headIncludesBase.status === "known" && headIncludesBase.headSha !== headRevision)
   )
@@ -126,7 +130,7 @@ async function look(
   return answer({
     variant: "open",
     mergeability: pr.mergeability,
-    review: review(pr, rules),
+    review: review(pr, baseBranch, rules),
     checks: summary ? checks[summary.overall] : "unknown",
     ...(summary?.awaited !== undefined && { awaited: summary.awaited }),
     baseRevision: base.status === "known" && base.state === "present" ? base.sha : null,
