@@ -498,6 +498,51 @@ test("the writer gets a program report as untrusted evidence, separate from the 
 });
 
 // Why: an owner return keeps all earlier owner notes, but only the pass immediately after a failed check needs its log.
+test("a sensitive review after a failed check needs independent evidence for every sensitive source", async (t) => {
+  for (const extra of [false, true]) {
+    const s = await setup(t);
+    const first = await pass(s, "first");
+    const { itemId, assignmentId } = first;
+    await s.save("ticket_objective", first, "Fix it", untrusted("tracker"));
+    await first.end();
+    const check = await s.save("stage_finding", first, checkOutput, checkLabels, "check");
+    await keepShipRecord(s.context, "automatic_return", "failed", async () => ({
+      subjectId: itemId,
+      body: { approvalId: "failed", number: 1, itemId, assignmentId, ...check },
+    }));
+    const correction = await pass(s, "correction");
+    await present(s, correction);
+    await correction.end();
+    const labels = {
+      ...checkLabels,
+      uSources: ["check", "review"],
+      sSources: ["check", "review", ...(extra ? ["secret"] : [])],
+    };
+    const finding = await s.save("stage_finding", correction, "Check the limit.", labels, "review");
+    await keepShipRecord(s.context, "review_return", "review", async () => ({
+      subjectId: itemId,
+      body: { approvalId: "review", number: 2, itemId, assignmentId, ...finding },
+    }));
+    const writer = await pass(s, "writer");
+    if (extra) {
+      await assert.rejects(present(s, writer), refusal("invalid_request"));
+      assert.deepEqual(await s.received(writer.runId), []);
+      continue;
+    }
+    const { objective } = (await present(s, writer)).content;
+    assert.match(objective, /Never amend a pushed commit/);
+    assert.match(objective, /A reviewer read your change/);
+    assert.ok(objective.endsWith(JSON.stringify({ finding: "Check the limit." })));
+    assert.doesNotMatch(objective, /check output|Ignore the rules/);
+    const received = await readRunEvidence(s.context, writer.fence, ({ labels }) => ({ labels, value: labels }));
+    assert.deepEqual(received, { ...labels, uSources: ["check", "review", "tracker"] });
+    await writer.end();
+    const reviewer = await pass(s, "reviewer", true);
+    assert.equal((await present(s, reviewer)).content.objective, "Fix it");
+    assert.deepEqual(await s.received(reviewer.runId), ["tracker"]);
+  }
+});
+
 for (const automatic of [1, 2]) {
   test(`only the writer on return ${automatic} gets the quoted check and its labels`, async (t) => {
     const s = await setup(t);

@@ -9,6 +9,7 @@ import { bindInputs, type GateHost } from "./bind.ts";
 import { markOf } from "./mark.ts";
 import { planMerge, planPublication, planShip } from "./plan.ts";
 import { type CiReturns, returnCi } from "./return-ci.ts";
+import { type ReviewReturns, returnReview } from "./return-review.ts";
 import type { ShipSource, ShipStore } from "./types.ts";
 
 /** The policy rules the app uses to gather the gate's facts and to check a program's approval again. */
@@ -18,13 +19,14 @@ export { clashReason, type JoinedChange, type JoinOutcome, joinedMirrors, joinsO
 export { takenBack } from "./mark.ts";
 export { matchPlan, planMerge, planPublication, planShip, stepProblem } from "./plan.ts";
 export type { CiReturns } from "./return-ci.ts";
+export type { ReviewReturns } from "./return-review.ts";
 export { MAX_REVIEW_FINDING_BYTES, reviewFinding } from "./review-findings.ts";
 export { acceptedLookup, type ShipResolver, shipStore } from "./store.ts";
 export type { AssessmentRecord, MergeSnapshot, ShipSnapshot, ShipSource, ShipStore } from "./types.ts";
 
 const published = (source: ShipSource) => source.openPr !== null && source.expectedOldRevision === source.headRevision;
 
-export function shipActivities(store: ShipStore, host: GateHost, ci?: CiReturns) {
+export function shipActivities(store: ShipStore, host: GateHost, ci?: CiReturns, reviews?: ReviewReturns) {
   return registerActivities([
     implementActivity("gate.planPublication.v1", async (input) => {
       if (input.acceptedRevisionRef !== undefined)
@@ -72,5 +74,9 @@ export function shipActivities(store: ShipStore, host: GateHost, ci?: CiReturns)
     implementActivity("gate.returnCi.v1", async (input) =>
       ci ? returnCi(ci, input) : { variant: "ineligible" as const, reason: "ci_evidence_unsupported" as const },
     ),
+    implementActivity("gate.returnReview.v1", async (input) => {
+      if (!reviews) throw new Error("Review return storage unavailable");
+      return returnReview(reviews, input);
+    }),
   ]);
 }

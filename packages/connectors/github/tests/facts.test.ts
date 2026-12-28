@@ -1772,3 +1772,154 @@ test("a refusal keeps the execution identifiers and original conclusion", async 
     await host.dispose();
   }
 });
+
+describe("the checks of a commit on its branch", () => {
+  const runsPath = `/repos/acme/widget/commits/${SHA_B}/check-runs?per_page=100`;
+  const rulesPath = "/repos/acme/widget/rules/branches/main?per_page=100";
+  const branchPath = "/repos/acme/widget/branches/main";
+  const rule = (context: string) => ({
+    type: "required_status_checks",
+    parameters: { required_status_checks: [{ context }] },
+  });
+  const onMain = (more: object = {}) => json({ name: "main", protected: true, ...more });
+  const runs = (
+    ...list: {
+      readonly name: string;
+      readonly conclusion?: string;
+      readonly head_sha?: string;
+      readonly app?: object;
+    }[]
+  ) =>
+    json({
+      total_count: list.length,
+      check_runs: list.map((run, i) => ({
+        ...CHECK_RUN,
+        id: i + 1,
+        url: `https://api.github.com/repos/acme/widget/check-runs/${i + 1}`,
+        ...run,
+      })),
+    });
+  const nothing = {
+    [runsPath]: runs(),
+    [`/repos/acme/widget/commits/${SHA_B}/check-suites?per_page=100`]: suites([]),
+    [`/repos/acme/widget/commits/${SHA_B}/status?per_page=100`]: json({
+      sha: SHA_B,
+      total_count: 0,
+      repository: { full_name: "acme/widget" },
+      state: "pending",
+      statuses: [],
+    }),
+  };
+  async function read(routes: Record<string, RouteHandler | Response>, branch?: string) {
+    const { host, calls, repo } = createFactsHost(fullOrgRoutes({ [branchPath]: onMain(), ...routes }));
+    try {
+      return { result: await host.getChecks(repo, SHA_B, branch), calls };
+    } finally {
+      await host.dispose();
+    }
+  }
+  const verdict = async (routes: Record<string, RouteHandler | Response>, branch?: string) => {
+    const { overall, awaited } = okValue((await read(routes, branch)).result);
+    return [overall, awaited];
+  };
+
+  // Why: a merged commit whose required check hasn't started yet must never count as verified, or as one without checks.
+  test("a required check that isn't there is waited for, and only its own pass is a pass", async () => {
+    assert.deepEqual(await verdict({ [runsPath]: runs({ name: "other" }) }, "main"), [
+      "pending",
+      "ci_check_missing:ci",
+    ]);
+    const empty = await read(nothing, "main");
+    assert.deepEqual(okValue(empty.result).awaited, "ci_check_missing:ci");
+    assert.equal(okValue(empty.result).overall, "pending");
+    for (const path of [rulesPath, branchPath]) assert.equal(empty.calls.filter((c) => c === `GET ${path}`).length, 1);
+    assert.deepEqual(await verdict({ [runsPath]: runs({ name: "ci" }) }, "main"), ["green", undefined]);
+    assert.deepEqual(
+      await verdict({ [runsPath]: runs({ name: "ci" }, { name: "unit", conclusion: "failure" }) }, "main"),
+      ["failed", "ci_failed:unit"],
+    );
+    assert.deepEqual(await verdict({ ...nothing, [rulesPath]: json([]) }, "main"), ["none", "ci_never_started"]);
+  });
+
+  // Why: a rule can name the app that has to report the check, and another app must not stand in for it.
+  test("a check of another app isn't the required one", async () => {
+    const parameters = { required_status_checks: [{ context: "ci", integration_id: 7 }] };
+    const from = (id: number) => ({
+      [rulesPath]: json([{ type: "required_status_checks", parameters }]),
+      [runsPath]: runs({ name: "ci", app: { id } }),
+    });
+    assert.deepEqual(await verdict(from(8), "main"), ["pending", "ci_check_missing:ci"]);
+    assert.deepEqual(await verdict(from(7), "main"), ["green", undefined]);
+  });
+
+  // Why: each branch has its own rules, and a run of another commit says nothing about this one.
+  test("the rules are those of the named branch, and the runs those of the commit", async () => {
+    const release = {
+      "/repos/acme/widget/branches/release/1": json({
+        name: "release/1",
+        protected: true,
+        protection: { required_status_checks: { contexts: ["slow"] } },
+      }),
+      "/repos/acme/widget/rules/branches/release/1?per_page=100": json([]),
+    };
+    assert.deepEqual(await verdict(release, "release/1"), ["pending", "ci_check_missing:slow"]);
+    const ruled = {
+      ...release,
+      "/repos/acme/widget/branches/release/1": json({ name: "release/1", protected: true }),
+      "/repos/acme/widget/rules/branches/release/1?per_page=100": json([rule("deep")]),
+    };
+    assert.deepEqual(await verdict(ruled, "release/1"), ["pending", "ci_check_missing:deep"]);
+    const { result } = await read({ [runsPath]: runs({ name: "ci", head_sha: SHA_A }) }, "main");
+    assert.equal(errValue(result).kind, "unavailable");
+  });
+
+  // Why: a private repository on a free plan has no rules to read. Its branch says itself that nothing protects it.
+  test("rules that may not be read ask for nothing only on an unprotected branch", async () => {
+    const refused = { [rulesPath]: json({}, 403) };
+    assert.deepEqual(await verdict({ ...refused, [branchPath]: onMain({ protected: false }) }, "main"), [
+      "green",
+      undefined,
+    ]);
+    const unprotected = { [branchPath]: onMain({ protected: false }) };
+    const secondPage = "/repos/acme/widget/rules/branches/main?per_page=100&page=2";
+    const link = { link: `<https://api.github.com${secondPage}>; rel="next"` };
+    const firstThenRefused =
+      (asked = 0) =>
+      () =>
+        asked++ ? json({}, 403) : json([rule("ci")], 200, link);
+    for (const routes of [
+      refused,
+      { ...unprotected, ...nothing, [rulesPath]: firstThenRefused(), [secondPage]: json({}, 403) },
+      // The login is renewed, and the read starts again.
+      { ...unprotected, ...nothing, [rulesPath]: firstThenRefused(), [secondPage]: json({}, 401) },
+      { ...refused, ...nothing },
+      { [rulesPath]: json({}, 404) },
+      { [branchPath]: json({}, 403) },
+      { ...unprotected, [rulesPath]: json([rule("ci")], 200, link), [secondPage]: json({}, 403) },
+      { ...nothing, [rulesPath]: json([{ ...rule("ci"), type: undefined }]) },
+    ]) {
+      assert.equal(errValue((await read(routes, "main")).result).kind, "unavailable");
+    }
+  });
+
+  // Why: rules that can't be read may name a check, so neither a green nor an empty commit may be answered for.
+  test("rules that can't be read give no answer, and a wrong branch name asks nothing", async () => {
+    for (const routes of [{}, nothing]) {
+      const { result } = await read({ ...routes, [rulesPath]: json({}, 500) }, "main");
+      assert.equal(errValue(result).kind, "unavailable");
+    }
+    const { result, calls } = await read({}, "refs/heads/main");
+    assert.equal(errValue(result).kind, "invalid_spec");
+    assert.deepEqual(calls, []);
+  });
+
+  // Why: callers that name no branch keep their answer, and their reads.
+  test("without a branch the rules aren't read", async () => {
+    assert.deepEqual(await verdict({ [runsPath]: runs({ name: "other" }) }), ["green", undefined]);
+    for (const routes of [{}, nothing]) {
+      const { result, calls } = await read(routes);
+      assert.equal(okValue(result).overall, routes === nothing ? "none" : "green");
+      assert.ok(!calls.some((call) => call.includes("/branches/")));
+    }
+  });
+});
