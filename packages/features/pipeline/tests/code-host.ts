@@ -132,3 +132,13 @@ export const sendBack = async (
   main.moves = moves;
   await item.resolveApproval("denied", { approvalId, scopeDigest: approval.scopeDigest, sentBack: true });
 };
+
+/** Withdraws the item's approvals from the one with this number to the last, each as soon as it is asked for. */
+export const withdraw = async (item: Item, from: number, last: number) => {
+  for (let n = from; n <= last; n += 1) {
+    const { approval } = await item.until(`approval ${n}`, (s) => approvalPending(s) && s.usedApprovals.length === n);
+    assert.ok(approval);
+    const { approvalId, scopeDigest } = approval;
+    await item.resolveApproval("voided", { approvalId, scopeDigest, voidCause: "revoked" });
+  }
+};

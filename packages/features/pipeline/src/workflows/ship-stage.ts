@@ -57,9 +57,10 @@ const MAX_VOIDS = 3;
 const MAX_APPROVALS = 20;
 /**
  * How often an item joins its change with a target branch that moved, over all its passes through the stage. A move is no
- * fault of the change, so this only keeps the history of one run within what the server takes.
+ * fault of the change, so this only keeps the history of one run within what the server takes: 51,200 events, and up to
+ * about 1,300 for each join when its checks take the whole two hours.
  */
-const MAX_JOINS = 50;
+const MAX_JOINS = 25;
 const OLD_MAX_JOINS = 5;
 /**
  * How often storage is asked for the answer while the owner is waited for. The relay gives a signal up after a day, and
@@ -176,7 +177,7 @@ export async function ship(
     // So does an approval whose commit was replaced by a join.
     const beyond = state.usedApprovals.length - (MAX_APPROVALS + returned);
     const replaced = state.usedApprovals.filter((used) => used.joined).length;
-    if (beyond >= 0 && (beyond >= replaced || !patched("fifty-joins"))) {
+    if (beyond >= 0 && (beyond >= replaced || !patched("more-joins"))) {
       return leaveUnsent(run, scope, "gate_unusable", escalated("approvals_exhausted", approvalId));
     }
     const before = state.usedApprovals.findLast((used) => used.traversalId === scope.traversalId);
@@ -336,7 +337,7 @@ async function join(
   pushed?: BaseJoinRequest["pushed"],
 ): Promise<"joined" | GateExit> {
   const { joins } = run.state;
-  const atLimit = joins >= MAX_JOINS || (joins >= OLD_MAX_JOINS && !patched("fifty-joins"));
+  const atLimit = joins >= MAX_JOINS || (joins >= OLD_MAX_JOINS && !patched("more-joins"));
   if (!pushed && run.state.pushTried && patched("return-failed-checks")) {
     // A planned operation sent nothing. Only a proved earlier push can be its replacement's parent.
     if (atLimit || !run.state.pushProved || !patched("join-again-after-push"))
@@ -363,11 +364,11 @@ async function join(
   // Known before a revoked runtime can end this pass. The next one ships what is stored.
   const first = run.state.joinFirst;
   if (first && asked.answer.variant !== "refused") run.state.joinFirst = false;
-  // A withdrawal and a no have limits of their own.
+  // A withdrawal, a no and a return have limits of their own.
   const last = run.state.usedApprovals.at(-1);
   if (
     asked.answer.variant === "joined" &&
-    last &&
+    last?.traversalId === scope.traversalId &&
     last.answer?.state !== "denied" &&
     last.answer?.voidCause !== "revoked"
   )
