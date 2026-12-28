@@ -167,6 +167,7 @@ test("setup and runner agree on the new reviewer, a second start writes nothing,
   f.install(false);
   assert.match(await f.start(), /removed/);
   assert.equal(f.parsed().profiles, undefined);
+  assert.equal(f.parsed().settings[bindings], undefined);
   assert.equal(f.parsed().workType, "ticket_without_validation");
 });
 
@@ -183,6 +184,7 @@ test("sign-out, open ticket, failed setup and chosen roles leave settings alone"
   f.putJson("rows", rows);
   f.put("tracker-down", "");
   assert.match(await f.start(), /Codex.*setup/);
+  assert.deepEqual(f.rows(), rows);
   f.remove("tracker-down");
   f.unchanged();
   const chosen = f.original.replace("settings:\n", "settings:\n  project.bindings.{role}: {lead: {chain: [main]}}\n");
