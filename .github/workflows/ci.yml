@@ -285,6 +285,9 @@ jobs:
       - uses: $/.github/actions/setup
         with:
           mode: restore
+      # A change outside the contracts can choose their tests, and those fail in CI without the tool.
+      - if: contains(needs.prepare.outputs.readers, '"packages/contracts/')
+        uses: $/.github/actions/oasdiff
       - env:
           READERS: ${{ needs.prepare.outputs.readers }}
           SHARD: ${{ matrix.shard }}
