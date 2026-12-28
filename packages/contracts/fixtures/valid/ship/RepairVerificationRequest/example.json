@@ -1,0 +1,9 @@
+{
+  "value": {
+    "projectId": "project",
+    "itemId": "item",
+    "traversalId": "pass",
+    "revisionRef": "merge",
+    "repairItemId": "repair"
+  }
+}

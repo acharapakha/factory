@@ -2,12 +2,13 @@
 // that operation is exactly the one the approval covers.
 import { isDeepStrictEqual } from "node:util";
 import type { ChangeSummary, StepScopeFacts } from "@acharapakha/factory-contracts";
-import { MAX_RETURNS } from "@acharapakha/factory-domain/policy";
+import { MAX_RETURNS, ruleOf } from "@acharapakha/factory-domain/policy";
 import { type ProjectContext, type Reads, readTogether } from "@acharapakha/factory-platform-db";
 import { jobLines } from "./jobs.ts";
 import { type Joined, joinedOf, joinLines } from "./joined.ts";
-import { agentReview, hitLines, type Mark, markOf } from "./mark.ts";
+import { agentReview, hitLines, type Mark, markOf, ownerLine, shownMark, storedMark } from "./mark.ts";
 import { checkLines } from "./named-checks.ts";
+import { programOffer } from "./who-approves.ts";
 
 export type StoredApproval = NonNullable<Awaited<ReturnType<Reads["approval"]>>>;
 export type Card = { readonly shown: true; readonly title: string; readonly text: string } | Unshown;
@@ -142,10 +143,10 @@ const OTHER_MARKS = {
 } as const;
 
 const REVIEW = {
-  none: "No second agent checked this change. Only you and the repository's checks stand before the merge.",
-  missing: "No valid review of this change is available. Only you can approve it.",
+  none: "No second agent checked this change.",
+  missing: "No valid review of this change is available.",
   ask_owner: "The reviewer raised an objection. Read it in the item's status before approving.",
-  approve: "A second agent reviewed this change and raised no objection. That does not approve it.",
+  approve: "A second agent reviewed this change and raised no objection.",
 } as const;
 
 /** As the wire counts them. */
@@ -167,6 +168,7 @@ function describe(
   summary: ChangeSummary,
   checks: StepScopeFacts["checks"],
   mark: Mark,
+  decision: string | null,
   review: string,
   returns: Awaited<ReturnType<Reads["returns"]>>,
   joined: Joined | null,
@@ -189,10 +191,11 @@ function describe(
   const afterRed = mark.mark?.hits[0]?.rule === "changed_after_red_check";
   // Text from outside comes first. However long it is, it can't push what would really happen out of sight.
   const before = [
+    ...(decision === null ? [] : [decision]),
     ...(afterRed ? ["CHANGED AFTER A RED CHECK", ...hitLines(mark, quoted)] : []),
     ...(joined ? joinLines(joined, op.baseBranch, quoted) : []),
     ...(mark.state === "critical" && !afterRed
-      ? ["MAKE A CRITICAL CHANGE. Nobody but you should approve it:", ...hitLines(mark, quoted)]
+      ? ["MAKE A CRITICAL CHANGE. Review each reason below.", ...hitLines(mark, quoted)]
       : []),
     ...(mark.state === "critical" ? ["It would also:"] : []),
     ...(named.length > 0
@@ -245,10 +248,15 @@ function describe(
 }
 
 /** All facts of one card come from the same commit. */
-export const card = (ctx: ProjectContext, stored: StoredApproval): Promise<Card> =>
-  readTogether(ctx, (read) => build(read, stored));
+export const card = (
+  ctx: ProjectContext,
+  stored: StoredApproval,
+  programs: boolean,
+  paths: readonly string[],
+): Promise<Card> => readTogether(ctx, (read) => build(read, stored, programs, paths));
 
-async function build(read: Reads, { state, waiter, bindingDigest, bundle }: StoredApproval): Promise<Card> {
+async function build(read: Reads, stored: StoredApproval, programs: boolean, paths: readonly string[]): Promise<Card> {
+  const { state, waiter, bindingDigest, bundle } = stored;
   const { scope } = state;
   const item = await read.item(waiter.itemId);
   if (item?.status !== "running" && item?.status !== "paused") return unshown("the work item is not running.");
@@ -294,18 +302,42 @@ async function build(read: Reads, { state, waiter, bindingDigest, bundle }: Stor
   );
   if (joined === "stale") return unshown("the change has since been joined with the target branch.");
   if (joined === "unreadable") return unshown("the join with the target branch cannot be read.");
-  const objection = mark.mark?.hits.some((hit) => hit.rule === "review_objection");
+  // A later word of the owner makes the mark unknown, and still doesn't undo the reasons that it had.
+  const kept = await storedMark(read, stored);
+  const rules = kept?.mark.hits.map(ruleOf) ?? [];
+  const objection = rules.includes("review_objection");
   const review = joined && answer === "missing" && objection ? "ask_owner" : answer;
   if (
     review === "stale" ||
     (review !== "none" && item.route.at(-1)?.traversalId !== effect.proposal.scope.traversalId) ||
-    (review === "missing" && !mark.mark?.hits.some((hit) => hit.rule === "missing_review")) ||
+    (review === "missing" && !rules.includes("missing_review")) ||
     (review === "ask_owner" && !objection)
   )
     return unshown("the review does not match this approval.");
   const history = await read.returns(waiter.itemId);
   const own = history.findIndex(({ kind, approvalId }) => kind !== "review_return" && approvalId === scope.approvalId);
   const returns = own < 0 ? history : history.slice(0, own);
+  // An older mark doesn't say what the reviewer objected to. The verified answer does.
+  const objections = answer === "ask_owner" ? ((await read.review(waiter.itemId))?.answer?.reasons ?? []) : [];
+  const asking = (await read.openQuestions(waiter.itemId)).length > 0;
+  // Older cards and returns that arrived after assessment can still show the owner's actual choice. A question is asked
+  // only while it is open.
+  const now = [
+    ...rules.filter((rule) => rule !== "open_question"),
+    ...(objections.some(({ code }) => code === "private_text") ? ["private_text"] : []),
+    ...(operation.ticketNamed.length || bundle.labels.sensitive ? ["private_text"] : []),
+    ...(returns.some(({ kind, program }) => kind === "sent_back" && !program) ? ["sent_back"] : []),
+    ...(asking ? ["open_question"] : []),
+  ];
+  // A closed approval waits for nobody.
+  const decision =
+    state.tag === "pending"
+      ? ownerLine(now, {
+          known: mark.state !== "unknown",
+          complete: await programOffer(read, stored, paths),
+          programs,
+        })
+      : null;
   const reviewText =
     review === "ask_owner" && returns.length >= MAX_RETURNS
       ? `The reviewer still objects. The change can't go back again: all ${returns.length} returns are used. Read the objection in the item's status before approving.`
@@ -314,7 +346,17 @@ async function build(read: Reads, { state, waiter, bindingDigest, bundle }: Stor
   const title = operation.ticketNamed.length > 0 ? `[Names its ticket] ${operation.title}` : operation.title;
   // A long message must not keep the owner from deciding. It is shortened, and the card says how long it is.
   for (const limit of MESSAGE_LIMITS) {
-    const text = describe(operation, summary, checks, mark, reviewText, returns, joined, limit);
+    const text = describe(
+      operation,
+      summary,
+      checks,
+      shownMark(mark, asking),
+      decision,
+      reviewText,
+      returns,
+      joined,
+      limit,
+    );
     if (lengthOf(text) <= MAX_TEXT) return { shown: true, title, text };
   }
   return unshown("the change is too large to show in full.");

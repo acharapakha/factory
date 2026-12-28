@@ -1,0 +1,17 @@
+id: gate.verifyMain.v1
+kind: activity
+execution: control
+owner: ship
+callers:
+  - pipeline.WorkItemWorkflow
+input: urn:factory:ship:MainVerificationRequest:1
+output: urn:factory:ship:MainVerification:1
+identity: requestIdentity
+authority: workflowControl
+evidence:
+  - MainVerification
+failures:
+  - invalid_request
+  - access_denied
+lifecycle: draft
+version: 1.0.0

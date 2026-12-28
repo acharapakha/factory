@@ -75,6 +75,14 @@ export const ACTIVITY_VALIDATORS: Readonly<Record<ActivityName, ActivityValidato
     validateInput: (v) => contractErrors(["urn:factory:ship:ReviewReturnRequest:1"], v),
     validateOutput: (v) => contractResultErrors(["urn:factory:ship:ReviewReturn:1"], v),
   },
+  "gate.verifyMain.v1": {
+    validateInput: (v) => contractErrors(["urn:factory:ship:MainVerificationRequest:1"], v),
+    validateOutput: (v) => contractResultErrors(["urn:factory:ship:MainVerification:1"], v),
+  },
+  "gate.verifyRepair.v1": {
+    validateInput: (v) => contractErrors(["urn:factory:ship:RepairVerificationRequest:1"], v),
+    validateOutput: (v) => contractResultErrors(["urn:factory:ship:RepairVerification:1"], v),
+  },
   "humanDesk.checkInQuestion.v1": {
     validateInput: (v) => contractErrors(["urn:factory:human-desk:CheckInQuestionRequest:1"], v),
     validateOutput: (v) => contractResultErrors(["urn:factory:human-desk:CheckInQuestionReceipt:1"], v),
@@ -124,6 +132,10 @@ export const ACTIVITY_VALIDATORS: Readonly<Record<ActivityName, ActivityValidato
     validateInput: (v) => contractErrors(["urn:factory:intake:IntakeRef:1"], v),
     validateOutput: (v) => contractResultErrors(["urn:factory:intake:AdmissionAssessment:1"], v),
   },
+  "intake.startRepair.v1": {
+    validateInput: (v) => contractErrors(["urn:factory:ship:MainVerificationRequest:1"], v),
+    validateOutput: (v) => contractResultErrors(["urn:factory:ship:RepairStart:1"], v),
+  },
   "knowledge.recordAdr.v1": {
     validateInput: (v) => contractErrors(["urn:factory:work:OutcomeInputs:1"], v),
     validateOutput: (v) => contractResultErrors(["urn:factory:work:ArchitectureOutcomeRef:1"], v),
@@ -168,6 +180,10 @@ export const ACTIVITY_VALIDATORS: Readonly<Record<ActivityName, ActivityValidato
     validateInput: (v) => contractErrors(["urn:factory:pipeline:StageRequest:1"], v),
     validateOutput: (v) => contractResultErrors(["urn:factory:pipeline:StageAssessment:1"], v),
   },
+  "pipeline.endWait.v1": {
+    validateInput: (v) => contractErrors(["urn:factory:pipeline:EndWaitRequest:1"], v),
+    validateOutput: (v) => contractResultErrors(["urn:factory:pipeline:EndWaitResult:1"], v),
+  },
   "pipeline.readOperationDecision.v1": {
     validateInput: (v) => contractErrors(["urn:factory:pipeline:OperationDecisionRequest:1"], v),
     validateOutput: (v) => contractResultErrors(["urn:factory:pipeline:OperationDecision:1"], v),
@@ -175,6 +191,10 @@ export const ACTIVITY_VALIDATORS: Readonly<Record<ActivityName, ActivityValidato
   "pipeline.recordTransition.v1": {
     validateInput: (v) => contractErrors(["urn:factory:pipeline:TransitionRecordRequest:1"], v),
     validateOutput: (v) => contractResultErrors(["urn:factory:pipeline:TransitionRecordReceipt:1"], v),
+  },
+  "pipeline.startWait.v1": {
+    validateInput: (v) => contractErrors(["urn:factory:pipeline:StartWaitRequest:1"], v),
+    validateOutput: (v) => contractResultErrors(["urn:factory:pipeline:StartWaitResult:1"], v),
   },
   "pipeline.takeTurn.v1": {
     validateInput: (v) => contractErrors(["urn:factory:pipeline:StageTurnRequest:1"], v),

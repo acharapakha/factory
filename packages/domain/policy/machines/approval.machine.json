@@ -26,7 +26,7 @@
       "from": "pending",
       "event": "approve_without_owner",
       "to": "approved",
-      "guard": "gate_with_nothing_critical"
+      "guard": "gate_with_no_outstanding_rules"
     },
     {
       "from": "pending",

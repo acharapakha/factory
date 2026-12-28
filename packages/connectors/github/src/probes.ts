@@ -180,6 +180,24 @@ export async function probePr(s: ReadSession, req: ProbePrRequest, now: () => nu
     : { ok: true, result: { variant: "present_matching", targetId, evidence } };
 }
 
+export async function commitParents(s: ReadSession, revision: string) {
+  const commit = await s.get(`${s.repoUrl}/git/commits/${revision}`);
+  if (!commit.ok) return commit;
+  const body = commit.value.body;
+  if (!gitObject(body, s.repoUrl, "commits") || body.sha !== revision || !Array.isArray(body.parents))
+    return malformed();
+  const validParent = (parent: unknown): parent is { sha: string } =>
+    gitObject(parent, s.repoUrl, "commits") &&
+    sha(parent.sha) &&
+    parent.sha.length === revision.length &&
+    parent.sha !== revision;
+  const parents: unknown[] = body.parents;
+  if (!parents.every(validParent)) return malformed();
+  const [first, ...others] = parents;
+  if (!first) return malformed();
+  return ok({ firstParentSha: first.sha, others });
+}
+
 export async function probeMerge(
   s: ReadSession,
   req: ProbeMergeRequest,
@@ -210,25 +228,15 @@ export async function probeMerge(
   }
   const mergeCommitSha = raw.merge_commit_sha;
   if (!sha(mergeCommitSha) || mergeCommitSha.length !== expectedHeadSha.length) return failure("invalid_response");
-  const commit = await s.get(`${s.repoUrl}/git/commits/${mergeCommitSha}`);
-  if (!commit.ok) return probeError(commit.error);
-  const body = commit.value.body;
-  if (!gitObject(body, s.repoUrl, "commits") || body.sha !== mergeCommitSha || !Array.isArray(body.parents))
-    return failure("invalid_response");
-  const validParent = (parent: unknown): parent is { sha: string } =>
-    gitObject(parent, s.repoUrl, "commits") &&
-    sha(parent.sha) &&
-    parent.sha.length === mergeCommitSha.length &&
-    parent.sha !== mergeCommitSha;
-  const [first, second]: unknown[] = body.parents;
-  if (!validParent(first)) return failure("invalid_response");
-  const firstParentSha = first.sha;
+  const parents = await commitParents(s, mergeCommitSha);
+  if (!parents.ok) return probeError(parents.error);
+  const { firstParentSha, others } = parents.value;
   const { mergeMethod } = req;
-  if (body.parents.length === 2 && (mergeMethod === "merge" || mergeMethod === undefined)) {
-    if (!validParent(second)) return failure("invalid_response");
+  const [second] = others;
+  if (second && others.length === 1 && (mergeMethod === "merge" || mergeMethod === undefined)) {
     if (second.sha !== expectedHeadSha)
       mismatches.push({ field: "headSha", expected: expectedHeadSha, actual: second.sha });
-  } else if (body.parents.length !== 1 || mergeMethod === "merge") return failure("invalid_response");
+  } else if (others.length !== 0 || mergeMethod === "merge") return failure("invalid_response");
   if (firstParentSha !== expectedBaseSha) {
     mismatches.push({ field: "baseSha", expected: expectedBaseSha, actual: firstParentSha });
     mismatches.push({ field: "firstParentSha", expected: expectedBaseSha, actual: firstParentSha });
