@@ -35,6 +35,12 @@ after(() => {
 });
 
 // Why: the port's own rules for every connector, over real processes and pipes.
+// Why: the program shows nothing while its model thinks. Without its own limit the host would stop good work.
+test("the runtime allows far more quiet time than the longest real thought", () => {
+  const longestMs = 544_000;
+  assert.ok((fake.runtime.quietMs ?? 0) >= 3 * longestMs);
+});
+
 workerRuntimeConformance("codex", async () => {
   const installed = shared ?? assert.fail("the check did not pass");
   installed.set({ scenario: "completed", text: DECEPTIVE_TEXT });

@@ -37,6 +37,12 @@ import { ADAPTER_VERSION, EFFORTS } from "./settings.ts";
 
 const faults = faultsOf(RuntimeFault);
 
+/**
+ * With these settings the program prints nothing while the model thinks. The longest such stretch in 1,245 runs at
+ * medium and high effort was 9 minutes. The limit lies far above it, because three stops end a ticket.
+ */
+const QUIET_MS = 30 * 60_000;
+
 export interface CodexValues extends RuntimeValues {
   readonly project: ProjectId;
   readonly assignment: AssignmentId;
@@ -169,6 +175,7 @@ export function codexRuntime(options: CodexRuntimeOptions): CodexRuntime {
 
   return {
     provider: "codex",
+    quietMs: QUIET_MS,
     capabilities: () => ({ runsOn: "host", resume: false }),
     pins: (signal) => faults.outward(async () => pinsOf(await readProgram(signal))),
     health: async () => {

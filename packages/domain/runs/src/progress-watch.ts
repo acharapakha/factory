@@ -1,5 +1,6 @@
 const silenceMs = 10 * 60_000;
-const graceMs = 2 * 60_000;
+/** Without activity for this long, a turn ends. */
+const defaultQuietMs = 12 * 60_000;
 const failures = 5;
 const loop = 20;
 
@@ -15,6 +16,7 @@ type Activity =
     };
 
 interface Watch {
+  readonly graceMs: number;
   readonly last: number;
   readonly warnedAt?: number;
   readonly ended?: boolean;
@@ -22,8 +24,9 @@ interface Watch {
   readonly streak: { tool: string; status: string; count: number } | undefined;
 }
 
-export function createProgressWatch(now: number): Watch {
-  return { last: now, open: new Map(), streak: undefined };
+/** `quietMs`: how much silence ends the turn, for a program that can work longer without showing it. */
+export function createProgressWatch(now: number, quietMs = defaultQuietMs): Watch {
+  return { graceMs: quietMs - silenceMs, last: now, open: new Map(), streak: undefined };
 }
 
 type Notice =
@@ -41,12 +44,12 @@ export function observeProgress(
     const elapsedMs = now - watch.last;
     if (open.size || elapsedMs < silenceMs) return { watch };
     if (warnedAt !== undefined) {
-      if (now - warnedAt < graceMs) return { watch };
+      if (now - warnedAt < watch.graceMs) return { watch };
       return { watch: { ...watch, ended: true }, end: "progress_silent" };
     }
     return { watch: { ...watch, warnedAt: now }, notice: { kind: "silent", elapsedMs } };
   }
-  const active = { last: now, open, streak };
+  const active = { graceMs: watch.graceMs, last: now, open, streak };
   if (event.type === "tool.completed") {
     if (open.get(event.callId) !== event.tool) return { watch };
     const pending = new Map(open);

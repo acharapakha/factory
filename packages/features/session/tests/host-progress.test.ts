@@ -207,6 +207,34 @@ function silence(f: Watching) {
   };
 }
 
+// Why: a program that prints nothing while its model thinks would lose good work, and three stops end the ticket.
+test("a runtime that names a longer quiet time is interrupted only after it", { timeout: 5000 }, async (t) => {
+  const f = watching(t);
+  const { createRuntime } = f.options;
+  f.options.createRuntime = (options) => ({ ...createRuntime(options), quietMs: 30 * minute });
+  const interrupted = Promise.withResolvers<void>();
+  f.state.interrupted = interrupted.resolve;
+  const interrupts: number[] = [];
+  const count = () => interrupts.push(f.steps.filter((step) => step === "interrupt").length);
+  f.state.turn = async function* () {
+    yield f.start;
+    f.advance(10 * minute);
+    f.advance(19 * minute);
+    count();
+    yield { type: "assistant.text", text: raw };
+    f.advance(10 * minute);
+    f.advance(19 * minute);
+    count();
+    f.advance(minute);
+    count();
+    await interrupted.promise;
+  };
+  const host = await f.open();
+  await host.ready();
+  await lost(f, host, "progress_silent");
+  assert.deepEqual(interrupts, [0, 0, 1]);
+});
+
 test("silence interrupts once despite a broken terminal and the next reader hears why", {
   timeout: 5000,
 }, async (t) => {

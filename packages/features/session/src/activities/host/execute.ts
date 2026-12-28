@@ -139,7 +139,7 @@ export async function execute(
   };
   if (observation) live.start(observation.output);
   let stalled: RuntimeLoss | undefined;
-  const progress = watchProgress(host, request.fence, (reason) => {
+  const progress = watchProgress(host, request.fence, runtime.quietMs, (reason) => {
     stalled = new RuntimeLoss("transient", reason);
     stop();
   });

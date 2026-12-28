@@ -199,6 +199,8 @@ export interface SessionHandle<V extends RuntimeValues> {
  */
 export interface WorkerRuntime<V extends RuntimeValues> {
   readonly provider: ProviderId;
+  /** How long the program can work without any event before it counts as stuck. Absent: the host's own limit. */
+  readonly quietMs?: number;
   capabilities(): V["capabilities"];
   health(): Promise<RuntimeHealth>;
   probe(input: V["probeInput"]): Promise<V["probeResult"]>;

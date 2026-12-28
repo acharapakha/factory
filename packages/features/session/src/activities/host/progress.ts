@@ -6,8 +6,13 @@ import type { SessionHostOptions, Values } from "./bindings.ts";
 type Reason = NonNullable<ReturnType<typeof observeProgress>["end"]>;
 
 /** Only report what the runtime lets us see. */
-export function watchProgress(host: SessionHostOptions, { runId, generation }: Fence, stop: (reason: Reason) => void) {
-  let watch = createProgressWatch(performance.now());
+export function watchProgress(
+  host: SessionHostOptions,
+  { runId, generation }: Fence,
+  quietMs: number | undefined,
+  stop: (reason: Reason) => void,
+) {
+  let watch = createProgressWatch(performance.now(), quietMs);
   function say(message: string) {
     try {
       host.progress(`Run ${runId} (generation ${generation}) ${message}.`);
