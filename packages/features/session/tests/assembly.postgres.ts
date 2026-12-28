@@ -224,7 +224,11 @@ async function setup(t: TestContext, facts: Facts = {}) {
   );
 
   const files = new Map<string, unknown>();
-  const current: { model: string; reviewed?: Awaited<ReturnType<AssemblyHost["reviewed"]>> } = { model };
+  const current: {
+    model: string;
+    forbidQuestions?: boolean;
+    reviewed?: Awaited<ReturnType<AssemblyHost["reviewed"]>>;
+  } = { model };
   const host: AssemblyHost = {
     context,
     packs,
@@ -247,7 +251,11 @@ async function setup(t: TestContext, facts: Facts = {}) {
           user: { layer: "user", subjectId: "owner", revision: 1, values, hash: digest(values) },
         },
         request,
-        resolveTestSettings,
+        (layers) => {
+          if (!current.forbidQuestions) return resolveTestSettings(layers);
+          const values = { "policy.hard_deny": [...deny, ...denied, "tool:pipeline_ask"] };
+          return resolveTestSettings({ ...layers, project: { revision: 1, values } });
+        },
       );
     },
     artifacts: {
@@ -807,6 +815,7 @@ test("delegation writer commits without a change, helper commits report-only, an
 
   // 3. Record part end -> assemble closing run.
   await recordDelegationEnd(context, published, 0, { outcome: "done", reportRef });
+  await asOwner("insert into public.question_holds values ($1,$2,1)", [writerReq.projectId, writerReq.itemId]);
   const closingIds = aFence({ runId: "closing-run", attemptId: "c-a" });
   const closingFence = await fenceAttempt(
     context,
@@ -821,6 +830,38 @@ test("delegation writer commits without a change, helper commits report-only, an
       delegation: { variant: "closing", parentRunId: writerReq.fence.runId },
     }),
   );
+  const closingAssembly = files.get(closingReceipt.assemblyDigest);
+  assert.ok(validateSessionAssembly(closingAssembly));
+  assert.ok(!closingAssembly.resolvedComponents.some((c) => c.family === "pipeline_ask"));
   const closingLaunch = verifyLaunchContent(closingReceipt, files.get(closingReceipt.launchContentDigest));
   assert.deepEqual(closingLaunch?.delegation, { variant: "closing", parentRunId: writerReq.fence.runId });
+});
+
+test("a question hold follows the item through a new session, a resume and a restart", async (t) => {
+  const options = {
+    deny: unserved.filter((entry) => entry !== "tool:pipeline_ask"),
+    servedTools: [...served, "pipeline_ask"],
+  };
+  for (const held of [true, false]) {
+    const { attempt, assemble, asOwner, files, current } = await setup(t, options);
+    const first = await attempt("first");
+    const check = async (request: AssemblyRequest, expected = !held) => {
+      const result = assembled(await assemble(request));
+      const assembly = files.get(result.assemblyDigest);
+      assert.ok(validateSessionAssembly(assembly));
+      assert.equal(
+        assembly.resolvedComponents.some((c) => c.family === "pipeline_ask"),
+        expected,
+      );
+      return result.assemblyDigest;
+    };
+    current.forbidQuestions = held;
+    const resumeFromDigest = await check(first);
+    if (held) await asOwner("insert into public.question_holds values ($1,$2,1)", [first.projectId, first.itemId]);
+    current.forbidQuestions = false;
+    assert.equal(await check({ ...(await attempt("first", "resume")), resumeFromDigest }), resumeFromDigest);
+    await check(await attempt("restart"));
+    current.forbidQuestions = true;
+    await check(await attempt("tightened"), false);
+  }
 });

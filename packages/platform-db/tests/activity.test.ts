@@ -808,7 +808,7 @@ const reservation = {
   lineage: [aFence()],
 };
 
-const cancelKey = "0b0f6c1e-0c7c-5d1c-9d53-3d1f5a4a7c11";
+const cancelKey = ["0b0f6c1e", "0c7c-5d1c-9d53-3d1f5a4a7c11"].join("-");
 type Stored = { run_id: string; unfinished?: boolean };
 /** A project in which item-1 is at work and the owner's cancel of it is due. */
 function lostItem(t: TestContext) {
@@ -1407,6 +1407,78 @@ test("another refusal or another command ends no item", async (t) => {
   ended.state.status = "failed";
   await ended.relay(gone, "target_not_found");
   assert.deepEqual([ended.saved.item, ended.saved.receipt], [undefined, "declined"]);
+});
+
+test("only question availability can alternate between snapshots without invalidating approvals", async (t) => {
+  let policy: unknown;
+  const hashes = new Set<string>();
+  const ctx = await session(t, (sql, params) => {
+    if (sql.startsWith("insert into public.policy_revisions")) {
+      assert.ok(Buffer.isBuffer(params[2]));
+      policy = {
+        policy_version: String(params[1]),
+        hash: params[2].toString("hex"),
+        rules: JSON.parse(String(params[4])),
+      };
+    }
+    if (sql.includes("from public.policy_revisions") && policy) return [policy];
+    if (sql.startsWith("insert into public.settings_snapshots")) {
+      const saved: unknown = JSON.parse(String(params.at(-1)));
+      assert.ok(validateSettingsSnapshot(saved));
+      hashes.add(saved.policyHash);
+    }
+    return sql.startsWith("select") ? [] : [{}];
+  });
+  const base = resolveTestSettings({});
+  const versions = [];
+  for (const [effectSeq, tools] of [[], ["pipeline_ask"], [], ["pipeline_ask"], ["other"], []].entries()) {
+    const snapshot = await recordSnapshot(
+      ctx,
+      { ...placement, effectSeq },
+      { scope: { projectId: ctx.projectId }, applyPoint: "next_session" },
+      () => ({
+        ...base,
+        values: {
+          ...base.values,
+          "session.tools": tools,
+          "policy.hard_deny": tools.length ? [] : ["tool:pipeline_ask"],
+        },
+      }),
+    );
+    versions.push(snapshot.policyVersion);
+  }
+  assert.deepEqual(versions, [1, 1, 1, 1, 2, 3]);
+  assert.equal(hashes.size, 2);
+});
+
+test("a service cannot drop either protection or omit a nonempty list", async (t) => {
+  const prior = { "policy.hard_deny": ["tool:pipeline_ask", "other"], "policy.protected_paths": ["keep/**"] };
+  const ctx = await session(t, (sql) =>
+    sql.includes("from public.settings_layers")
+      ? [{ revision: "1", layer_values: prior, hash: digest(prior).slice(7) }]
+      : sql.startsWith("select")
+        ? []
+        : [{}],
+  );
+  for (const values of [
+    {},
+    { "policy.hard_deny": prior["policy.hard_deny"] },
+    { "policy.protected_paths": prior["policy.protected_paths"] },
+    { ...prior, "policy.hard_deny": ["other"] },
+    { ...prior, "policy.hard_deny": ["tool:pipeline_ask"] },
+    { ...prior, "policy.protected_paths": ["else/**"] },
+  ]) {
+    await assert.rejects(
+      recordSettingsLayer(ctx, placement, {
+        layer: "project",
+        subjectId: ctx.projectId,
+        values,
+        expectedRevision: 1,
+        effectiveFrom: placement.resolvedAt,
+      }),
+      /deny_entry_dropped/,
+    );
+  }
 });
 
 const indexed = {

@@ -422,6 +422,8 @@ before(async () => {
       "found-twice",
       "found-late",
       "found-unsure",
+      "questions-only",
+      "changed-tools",
     ])
       await asOperator(
         `insert into public.${table} select (jsonb_populate_record(t, jsonb_build_object('item_id', $1::text))).* from public.${table} t where item_id='shipped'`,
@@ -443,7 +445,13 @@ interface Lookup {
   look(): { source: ShipSource; input: Awaited<ReturnType<Parameters<typeof brokerStore>[1]["resolve"]>> };
 }
 
-async function factory(t: TestContext, itemId: string, lateMerge?: string, lookup?: Lookup) {
+async function factory(
+  t: TestContext,
+  itemId: string,
+  lateMerge?: string,
+  lookup?: Lookup,
+  initial = resolveTestSettings,
+) {
   const branch = `factory/${itemId}`;
   const tip: Tip = lookup ? { ...lookup.tip } : { head, base };
   /** What a join of the change makes, and how often one was made. */
@@ -476,7 +484,7 @@ async function factory(t: TestContext, itemId: string, lateMerge?: string, looku
     service,
     { workflowId: machineId, effectSeq: 1, machineId, resolvedAt: checkedAt, labels, provenanceRef: "settings" },
     { scope: { projectId: service.projectId }, applyPoint: "next_session" },
-    resolveTestSettings,
+    initial,
   );
   const { host, sent, land, landPush, checks, pull } = fakeHost(branch, tip, lateMerge, lookup?.pushed);
   // Runs after a commit of the broker, where a crash or another writer can come in between.
@@ -1065,6 +1073,53 @@ async function shipToMerge(f: Awaited<ReturnType<typeof factory>>) {
   return () =>
     f.gate["gate.recordAccepted.v1"]({ scope, operationKey, approvalId: f.approvalId, mergeStepId: f.mergeStepId });
 }
+
+test("the approved merge survives releasing questions but a different tool invalidates it", async (t) => {
+  // Each commit is accepted once in this database, and an earlier test accepted the usual one.
+  const commit = "c".repeat(40);
+  for (const item of ["questions-only", "changed-tools"]) {
+    const machineId = `machine-${item}`;
+    const tools = ["pipeline_ask"];
+    const f = await factory(t, item, commit, undefined, (layers) =>
+      resolveTestSettings({
+        ...layers,
+        project: { revision: 1, values: { "session.tools": tools, "policy.hard_deny": ["tool:pipeline_ask"] } },
+      }),
+    );
+    const accept = await shipToMerge(f);
+    const changed = item === "changed-tools";
+    await recordSnapshot(
+      f.service,
+      {
+        workflowId: machineId,
+        effectSeq: 2,
+        machineId,
+        resolvedAt: checkedAt,
+        labels,
+        provenanceRef: "project-change",
+      },
+      { scope: { projectId: f.service.projectId }, applyPoint: "new_items" },
+      (layers) =>
+        resolveTestSettings({
+          ...layers,
+          project: {
+            revision: 2,
+            values: { "session.tools": changed ? [...tools, "other"] : tools, "policy.hard_deny": [] },
+          },
+        }),
+    );
+    const response = await f.dispatch("merge");
+    if (changed) {
+      assert.equal(response.receiptState, "denied");
+      assert.equal((await readApproval(f.service, f.approvalId))?.state.tag, "voided");
+    } else {
+      assert.equal(response.receiptState, "uncertain");
+      await settle(f, "merge");
+      assert.equal((await accept()).target.revision, commit);
+    }
+  }
+});
+
 /** Proves a step whose answer got lost. */
 async function settle(f: Awaited<ReturnType<typeof factory>>, stepId: string, operationId = f.operationId) {
   const probeEvidenceRef = await f.probe(stepId, "reconciling", operationId);
@@ -2155,6 +2210,19 @@ test("after a join only the joined commit ships, and an approval of the commit b
   });
   assert.ok(verdict.variant === "owner_required", JSON.stringify(verdict));
   assert.ok(verdict.approvalScope.steps.every((step) => step.artifactRevision === joined.head));
+  // A second review drops the first ship pass from the route. The join stays with its writer, not with the next one.
+  for (const writer of ["work", "correction"]) {
+    await asOperator("update public.items_projection set route=$2 where item_id=$1", [
+      itemId,
+      JSON.stringify([
+        { stageId: "build", traversalId: writer },
+        { stageId: "review", traversalId: "review-again" },
+        { stageId: "ship", traversalId: "ship-again" },
+      ]),
+    ]);
+    const found = await readTogether(f.service, (read) => lastJoin(read, { itemId, traversalId: "ship-again" }));
+    assert.equal(found?.headRevision, writer === "work" ? joined.head : undefined);
+  }
 });
 
 const nextPass = (itemId: string) =>

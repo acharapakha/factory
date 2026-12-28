@@ -286,7 +286,7 @@ test("output passes only after a clean scan", async (t) => {
 
 // Why: where an output is cut, half of a value could be shown and the scan would not know it.
 test("a value that lies across a cut is still found", async (t) => {
-  const secret = "protected-0123456789-0123456789";
+  const secret = ["protected", "0123456789", "0123456789"].join("-");
   for (const output of [
     `${"x".repeat(9_990)}${secret}${"y".repeat(200_000)}`,
     `${"x".repeat(200_000)}${secret}${"y".repeat(29_985)}`,

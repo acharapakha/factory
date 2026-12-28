@@ -395,14 +395,16 @@ function checkEntry(e: KeyEntry, catalogue: Catalogue, out: Finding[]): void {
     typeof apply === "string" || "at" in apply
       ? !ordered && e.merge !== "union_deny"
       : e.merge === "union_deny"
-        ? apply.loosen === undefined
+        ? e.key === "policy.hard_deny"
+          ? apply.tighten === "immediate" && apply.loosen === "new_items"
+          : apply.loosen === undefined
         : ordered && apply.loosen !== undefined;
   if (!fits) {
     out.push(
       finding(
         "apply-kind",
         `${e.key} (merge ${e.merge}) declares apply that does not match its kind`,
-        "min and restrict take { tighten, loosen }; union_deny takes { tighten }; override and set_union_minus_deny take one apply point, or { at, when }",
+        "min and restrict take { tighten, loosen }; union_deny takes { tighten } except policy.hard_deny with immediate and new_items; override and set_union_minus_deny take one apply point, or { at, when }",
       ),
     );
   }
@@ -1073,7 +1075,7 @@ function emit(
     "  readonly defaultSource?: SettingsDefaultSource;\n" +
     `  readonly widenGate: ${GATES.map(lit).join(" | ")};\n` +
     "  readonly machineSettable: boolean;\n" +
-    "  /** Ordered keys apply a tightening and a loosening at their own points; union_deny only tightens. */\n" +
+    "  /** Ordered keys apply a tightening and a loosening at their own points; only policy.hard_deny can loosen among union_deny keys. */\n" +
     "  readonly apply:\n" +
     "    | { readonly tighten: readonly SettingsApplyPoint[]; readonly loosen?: readonly SettingsApplyPoint[] }\n" +
     "    | {\n" +
