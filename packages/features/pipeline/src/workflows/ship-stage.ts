@@ -288,9 +288,7 @@ async function verifyMain(
     const decision = mainDecision(answer, now() - started, failedOnce);
     switch (decision.next) {
       case "verified":
-        return leave(run, "main_verified", { result: "shipped", revisionRef });
-      case "red":
-        return leave(run, "main_failed", failed(decision.reason));
+        return leave(run, "main_verified", { result: "shipped", revisionRef, note: decision.note });
       case "repair": {
         const reason = `main_red:${decision.check}` as const;
         const start = await beginRepair(run, request, started);
@@ -310,8 +308,6 @@ async function verifyMain(
           failed(`main_red:${decision.check.slice(0, 118 - repairItemId.length)}:${repairItemId}`),
         );
       }
-      case "unverified":
-        return leave(run, "main_wait_exhausted", failed("main_unverified"));
       case "wait":
         failedOnce = decision.failedOnce;
         await run.settle(() => false, decision.ms);

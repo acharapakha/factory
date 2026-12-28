@@ -103,7 +103,6 @@ test("changed evidence sends the merge back to verification", async () => {
     },
   );
 });
-
 test("a pause holds delivery while the repair finishes", async () => {
   let polls = 0;
   await lab.item(
