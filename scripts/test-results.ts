@@ -1,8 +1,9 @@
-// test-results: a reporter for Node's test runner that writes the result of each test to a file of its own in the folder
-// TEST_RESULTS. Node's printed output can't say it: that names no file and no group for a test that passed.
+// test-results: a reporter for Node's test runner that writes the result of each test to a file of its own, in the folder
+// that its address names. Node's printed output can't say it: that names no file and no group for a test that passed.
 // CI adds it to all its test commands at once, beside the readable reporter, which goes on writing to the log:
 //   NODE_OPTIONS='--test-reporter=spec --test-reporter-destination=stdout
-//                 --test-reporter=<this file> --test-reporter-destination=stdout'
+//                 --test-reporter=file:///<this file>?to=<folder> --test-reporter-destination=stdout'
+// It never changes how the tests end. When it can't write, it says so and the rest is missing.
 
 import { randomUUID } from "node:crypto";
 import { appendFileSync, mkdirSync } from "node:fs";
@@ -15,37 +16,59 @@ export interface Result {
   readonly file: string;
   /** The names of its groups, from the outermost, and its own. */
   readonly path: readonly string[];
-  readonly passed: boolean;
+  /** Whether the test itself passed. Without this it didn't run, or something else decided. */
+  readonly passed?: boolean;
 }
 
-// Only the commands of CI report. A test that starts Node's test runner itself, or another program, must find the
-// environment that it expects.
-// biome-ignore lint/suspicious/noUndeclaredEnvVars: it is only taken away, for no cached task.
-delete process.env.NODE_OPTIONS;
+// Only the commands of CI report. A test, and what it starts, finds the environment that it has without this.
+// biome-ignore lint/suspicious/noUndeclaredEnvVars: this only takes away what CI added.
+const options = process.env.NODE_OPTIONS?.replace(
+  /--test-reporter=\S+ --test-reporter-destination=stdout --test-reporter=\S*\/test-results\.ts\S* --test-reporter-destination=stdout ?/,
+  "",
+);
+if (options) process.env.NODE_OPTIONS = options;
+// biome-ignore lint/suspicious/noUndeclaredEnvVars: as above.
+else delete process.env.NODE_OPTIONS;
 
-const { TEST_RESULTS: folder } = process.env;
 const root = join(import.meta.dirname, "..");
 
-// biome-ignore lint/correctness/useYield: the readable reporter has the output.
+/** Whether the test itself decided its result. */
+function decided({ type, data }: Extract<TestEvent, { type: "test:pass" | "test:fail" }>) {
+  if (data.skip !== undefined || data.todo !== undefined || data.details.type === "suite") return false;
+  // It failed with a test inside it, was cut off with another one, or its setup failed.
+  const reason = type === "test:fail" ? Object(data.details.error).failureType : undefined;
+  return !["subtestsFailed", "cancelledByParent", "hookFailed"].includes(reason);
+}
+
 export default async function* testResults(source: AsyncIterable<TestEvent>): AsyncGenerator<string> {
-  if (!folder) throw new Error("TEST_RESULTS must name the folder for the results.");
-  mkdirSync(folder, { recursive: true });
-  const results = join(folder, `${randomUUID()}.jsonl`);
+  let results: string | undefined;
+  const attempt = (write: () => void) => {
+    try {
+      write();
+    } catch (error) {
+      results = undefined;
+      console.error(`The results of the tests can't be kept: ${error}`);
+    }
+  };
+  attempt(() => {
+    const folder = new URL(import.meta.url).searchParams.get("to");
+    if (!folder) throw new Error("no folder is named");
+    mkdirSync(folder, { recursive: true });
+    results = join(folder, `${randomUUID()}.jsonl`);
+  });
   // Node reports a test right after the start of its group, whatever ran beside it.
   let path: string[] = [];
-  for await (const { type, data } of source) {
-    if (type === "test:start") path = [...path.slice(0, data.nesting), data.name];
-    if (type !== "test:pass" && type !== "test:fail") continue;
-    const { nesting, file, skip, todo, details } = data;
-    const reason = "error" in details ? Object(details.error).failureType : undefined;
-    // Not run, not expected to pass, or red only because of another test.
-    if (!file || skip !== undefined || todo !== undefined) continue;
-    if (reason === "subtestsFailed" || reason === "cancelledByParent") continue;
+  for await (const event of source) {
+    if (event.type === "test:start") path = [...path.slice(0, event.data.nesting), event.data.name];
+    if (event.type !== "test:pass" && event.type !== "test:fail") continue;
+    const { nesting, file } = event.data;
+    if (!file || !results) continue;
+    const to = results;
     const result: Result = {
       file: relative(root, file),
       path: path.slice(0, nesting + 1),
-      passed: type === "test:pass",
+      ...(decided(event) && { passed: event.type === "test:pass" }),
     };
-    appendFileSync(results, `${JSON.stringify(result)}\n`);
+    attempt(() => appendFileSync(to, `${JSON.stringify(result)}\n`));
   }
 }

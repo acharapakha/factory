@@ -40,8 +40,7 @@ concurrency:
 env:
   TURBO_TELEMETRY_DISABLED: 1
   # The full run keeps the result of each test. scripts/unstable-tests.ts compares them. Elsewhere this is empty.
-  NODE_OPTIONS: "${{ github.event_name == 'workflow_dispatch' && format('--test-reporter=spec --test-reporter-destination=stdout --test-reporter={0}/scripts/test-results.ts --test-reporter-destination=stdout', github.workspace) || '' }}"
-  TEST_RESULTS: /tmp/test-results
+  NODE_OPTIONS: "${{ github.event_name == 'workflow_dispatch' && format('--test-reporter=spec --test-reporter-destination=stdout --test-reporter=file://{0}/scripts/test-results.ts?to=/tmp/test-results --test-reporter-destination=stdout', github.workspace) || '' }}"
 jobs:
   prepare:
     # Record the target even when GitHub later drops the link to the pull request.
@@ -156,10 +155,12 @@ jobs:
       - run: pnpm exec tsc -p deploy/local
       - run: node --test 'scripts/*.test.ts'
       - if: always() && github.event_name == 'workflow_dispatch'
+        continue-on-error: true
+        timeout-minutes: 2
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: tests-${{ github.run_attempt }}-${{ github.job }}-${{ strategy.job-index }}
-          path: ${{ env.TEST_RESULTS }}
+          path: /tmp/test-results
           if-no-files-found: ignore
           retention-days: 14
 
@@ -256,10 +257,12 @@ jobs:
           SECURITY_SCANNER_BIN="$scanner" node --test scripts/security.live.ts
           node scripts/security.ts scan-diff --base "$BASE" --head HEAD --scanner "$scanner"
       - if: always() && github.event_name == 'workflow_dispatch'
+        continue-on-error: true
+        timeout-minutes: 2
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: tests-${{ github.run_attempt }}-${{ github.job }}-${{ strategy.job-index }}
-          path: ${{ env.TEST_RESULTS }}
+          path: /tmp/test-results
           if-no-files-found: ignore
           retention-days: 14
 
@@ -305,10 +308,12 @@ jobs:
           }
           JS
       - if: always() && github.event_name == 'workflow_dispatch'
+        continue-on-error: true
+        timeout-minutes: 2
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: tests-${{ github.run_attempt }}-${{ github.job }}-${{ strategy.job-index }}
-          path: ${{ env.TEST_RESULTS }}
+          path: /tmp/test-results
           if-no-files-found: ignore
           retention-days: 14
 
@@ -343,10 +348,12 @@ jobs:
         env:
           PART: ${{ matrix.part }}
       - if: always() && github.event_name == 'workflow_dispatch'
+        continue-on-error: true
+        timeout-minutes: 2
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: tests-${{ github.run_attempt }}-${{ github.job }}-${{ strategy.job-index }}
-          path: ${{ env.TEST_RESULTS }}
+          path: /tmp/test-results
           if-no-files-found: ignore
           retention-days: 14
 
@@ -379,13 +386,6 @@ jobs:
       - run: deploy/local/test/nats.test.sh --stack
       # A volume from before the Postgres roles, with workflow data, upgrades in place.
       - run: deploy/local/test/upgrade.test.sh
-      - if: always() && github.event_name == 'workflow_dispatch'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: tests-${{ github.run_attempt }}-${{ github.job }}-${{ strategy.job-index }}
-          path: ${{ env.TEST_RESULTS }}
-          if-no-files-found: ignore
-          retention-days: 14
 
   launcher-tests:
     permissions:
@@ -419,10 +419,12 @@ jobs:
           PART: ${{ matrix.part }}
         timeout-minutes: 5
       - if: always() && github.event_name == 'workflow_dispatch'
+        continue-on-error: true
+        timeout-minutes: 2
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: tests-${{ github.run_attempt }}-${{ github.job }}-${{ strategy.job-index }}
-          path: ${{ env.TEST_RESULTS }}
+          path: /tmp/test-results
           if-no-files-found: ignore
           retention-days: 14
 
@@ -448,13 +450,6 @@ jobs:
         with:
           mode: none
       - run: node deploy/local/test/jaeger.test.mjs
-      - if: always() && github.event_name == 'workflow_dispatch'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: tests-${{ github.run_attempt }}-${{ github.job }}-${{ strategy.job-index }}
-          path: ${{ env.TEST_RESULTS }}
-          if-no-files-found: ignore
-          retention-days: 14
 
   images:
     permissions:
@@ -491,10 +486,12 @@ jobs:
         if: always()
         run: docker images --format '{{.Repository}}:{{.Tag}} {{.Size}}' | grep '^sandbox-' | tee -a "$GITHUB_STEP_SUMMARY"
       - if: always() && github.event_name == 'workflow_dispatch'
+        continue-on-error: true
+        timeout-minutes: 2
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: tests-${{ github.run_attempt }}-${{ github.job }}-${{ strategy.job-index }}
-          path: ${{ env.TEST_RESULTS }}
+          path: /tmp/test-results
           if-no-files-found: ignore
           retention-days: 14
 
@@ -524,10 +521,12 @@ jobs:
       - run: pnpm --filter @acharapakha/factory-connectors run conformance
       - run: pnpm --filter @acharapakha/factory-connectors run sandbox
       - if: always() && github.event_name == 'workflow_dispatch'
+        continue-on-error: true
+        timeout-minutes: 2
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: tests-${{ github.run_attempt }}-${{ github.job }}-${{ strategy.job-index }}
-          path: ${{ env.TEST_RESULTS }}
+          path: /tmp/test-results
           if-no-files-found: ignore
           retention-days: 14
 
@@ -588,10 +587,12 @@ jobs:
           TEST: ${{ matrix.test }}
         run: node --test "scripts/${TEST}.live.ts"
       - if: always() && github.event_name == 'workflow_dispatch'
+        continue-on-error: true
+        timeout-minutes: 2
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: tests-${{ github.run_attempt }}-${{ github.job }}-${{ strategy.job-index }}
-          path: ${{ env.TEST_RESULTS }}
+          path: /tmp/test-results
           if-no-files-found: ignore
           retention-days: 14
 
@@ -794,6 +795,7 @@ jobs:
       # The full run says the same without this table.
       - if: always() && !cancelled()
         continue-on-error: true
+        timeout-minutes: 4
         run: node scripts/unstable-tests.ts >> "$GITHUB_STEP_SUMMARY"
         env:
           GH_TOKEN: ${{ github.token }}

@@ -1,8 +1,8 @@
-// unstable-tests: names the tests that failed and passed on the same files, so nothing but chance or the machine decided.
+// unstable-tests: names the tests that failed and passed on the same files.
 // It compares the attempts and runs of the full run, whose jobs keep what scripts/test-results.ts wrote as artifacts named
 // "tests-<attempt>-<job>", and prints Markdown:
 //   node scripts/unstable-tests.ts [days]     needs `gh` with `actions: read`; GITHUB_REPOSITORY names the repository
-// It names no test of whose name there are two in the same group of a file: nothing tells them apart.
+// It leaves out what nothing tells apart, such as two tests of one name in the same group of a file, and failed setups.
 
 import { execFileSync } from "node:child_process";
 import { globSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -12,10 +12,9 @@ import type { Result } from "./test-results.ts";
 
 export interface Run {
   readonly id: number;
-  readonly tree: string;
+  readonly tree: string | null;
   readonly attempt: number;
   readonly conclusion: string | null;
-  readonly created: string;
   readonly url: string;
 }
 /** What one attempt of a job left behind. */
@@ -27,12 +26,15 @@ export interface Unstable extends Pick<Result, "file" | "path"> {
   readonly job: string;
   /** How often it failed. */
   readonly times: number;
-  readonly last: Run;
+  /** Where it failed. */
+  readonly runs: ReadonlySet<Run>;
 }
 
 export function unstable(runs: readonly Run[], testedIn: (run: Run) => readonly Tested[]): Unstable[] {
   const found = new Map<string, Unstable>();
-  for (const same of Map.groupBy(runs, ({ tree }) => tree).values()) {
+  for (const [tree, same] of Map.groupBy(runs, ({ tree }) => tree)) {
+    // GitHub no longer knows the commit.
+    if (!tree) continue;
     // Tested once, or never red. An attempt before the last one can have been red, whatever the run says now.
     const again = same.some(({ attempt }) => attempt > 1);
     if (!again && (same.length === 1 || same.every(({ conclusion }) => conclusion === "success"))) continue;
@@ -49,18 +51,16 @@ export function unstable(runs: readonly Run[], testedIn: (run: Run) => readonly 
         }
       }
     for (const [key, all] of seen) {
-      const failed = all.filter(({ result }) => !result.passed);
+      const failed = all.filter(({ result }) => result.passed === false);
       const [first] = failed;
-      if (!first || failed.length === all.length || shared.has(key)) continue;
+      if (!first || !all.some(({ result }) => result.passed) || shared.has(key)) continue;
       const before = found.get(key);
-      const last = [...(before ? [before.last] : []), ...failed.map(({ run }) => run)].reduce((a, b) =>
-        a.created < b.created ? b : a,
-      );
+      const runs = new Set([...(before?.runs ?? []), ...failed.map(({ run }) => run)]);
       const { file, path } = first.result;
-      found.set(key, { file, path, job: first.job, times: (before?.times ?? 0) + failed.length, last });
+      found.set(key, { file, path, job: first.job, times: (before?.times ?? 0) + failed.length, runs });
     }
   }
-  return [...found.values()].sort((a, b) => b.times - a.times || (a.last.created < b.last.created ? 1 : -1));
+  return [...found.values()].sort((a, b) => b.times - a.times);
 }
 
 /** A test's name can hold anything. In a code span it links and mentions nobody. */
@@ -73,10 +73,10 @@ export function markdown(tests: readonly Unstable[], days: number): string {
   const lines = [`## Tests that failed and passed on the same files, last ${days} days`, ""];
   if (tests.length === 0) lines.push("None.");
   else {
-    lines.push("| Failed | Test | File | Job | Last failure |", "|---|---|---|---|---|");
-    for (const { times, path, file, job, last } of tests)
+    lines.push("| Failed | Test | File | Job | Runs |", "|---|---|---|---|---|");
+    for (const { times, path, file, job, runs } of tests)
       lines.push(
-        `| ${times} | ${code(path.join(" > "))} | ${code(file)} | ${code(job)} | [${last.created.slice(0, 10)}](${last.url}) |`,
+        `| ${times} | ${code(path.join(" > "))} | ${code(file)} | ${code(job)} | ${[...runs].map(({ id, url }) => `[${id}](${url})`).join(", ")} |`,
       );
   }
   return `${lines.join("\n")}\n`;
@@ -111,7 +111,7 @@ if (import.meta.main) {
   const since = new Date(Date.now() - days * 86_400_000).toISOString().slice(0, 19);
   const runs = list(
     `workflows/ci.yml/runs?event=workflow_dispatch&branch=main&per_page=100&created=%3E%3D${since}Z`,
-    ".workflow_runs[]|{id,tree:.head_commit.tree_id,attempt:.run_attempt,conclusion,created:.created_at,url:.html_url}|@json",
+    ".workflow_runs[]|{id,tree:.head_commit.tree_id,attempt:.run_attempt,conclusion,url:.html_url}|@json",
   ).map((line): Run => JSON.parse(line));
   const tests = unstable(runs, ({ id }) => {
     const kept = list(`runs/${id}/artifacts?per_page=100`, ".artifacts[]|select(.expired|not)|.name");

@@ -11,19 +11,18 @@ const run = (id: number, tree: string, conclusion = "success", attempt = 1): Run
   tree,
   conclusion,
   attempt,
-  created: `2026-01-0${id}T00:00:00Z`,
   url: `https://example.test/${id}`,
 });
-const result = (name: string, passed: boolean, file = "a.test.ts", group = "group"): Result => ({
+const result = (name: string, passed: boolean | undefined, file = "a.test.ts", group = "group"): Result => ({
   file,
   path: [group, name],
-  passed,
+  ...(passed !== undefined && { passed }),
 });
 const job = (...results: Result[]): Tested => ({ job: "test-0", results });
-const [good, bad] = [result("one", true), result("one", false)];
+const [good, bad, out] = [result("one", true), result("one", false), result("one", undefined)];
 const names = (runs: readonly Run[], tested: Record<number, readonly Tested[]>) =>
   unstable(runs, ({ id }) => tested[id] ?? assert.fail(`run ${id} is not needed`)).map(
-    ({ path, times, last }) => `${path.at(-1)} ${times} ${last.id}`,
+    ({ path, times, runs }) => `${path.at(-1)} ${times} ${[...runs].map(({ id }) => id)}`,
   );
 
 test("a test counts when it failed and passed on the same files, over runs, attempts and trees", () => {
@@ -32,7 +31,7 @@ test("a test counts when it failed and passed on the same files, over runs, atte
     2: [job(good, result("two", true))],
     3: [job(bad, result("two", false)), job(bad), job(good, result("two", true))],
   });
-  assert.deepEqual(found, ["one 3 3", "two 1 3"]);
+  assert.deepEqual(found, ["one 3 1,3", "two 1 3"]);
 });
 
 test("a test is not named without a pass of its own on the same files", () => {
@@ -44,8 +43,20 @@ test("a test is not named without a pass of its own on the same files", () => {
     ["another group", job(bad), job(result("one", true, "a.test.ts", "other"))],
     ["another job", job(bad), { job: "live-0", results: [good] }],
     ["two of one name", job(bad, good), job(good, good)],
+    ["two of one name, and one was left out", job(bad, out), job(out, good)],
   ] as const)
     assert.deepEqual(names(two, { 1: [first], 2: [second] }), [], what);
+  // Files that nobody knows any more.
+  assert.deepEqual(
+    names(
+      [
+        { ...run(1, "", "failure"), tree: null },
+        { ...run(2, ""), tree: null },
+      ],
+      {},
+    ),
+    [],
+  );
   // Other files, or never red: nothing is even read.
   assert.deepEqual(names([run(1, "x", "failure"), run(2, "y"), run(3, "z"), run(4, "z")], {}), []);
 });
