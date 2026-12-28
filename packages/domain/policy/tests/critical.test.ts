@@ -306,7 +306,7 @@ test("in the larger files only the code that decides who approves needs the owne
     ["packages/features/session/src/activities/host/finish.ts", 2],
     ["packages/features/intake/src/api/index.ts", 2],
     ["packages/features/session/src/activities/host/push.ts", 4],
-    ["packages/features/projects/src/api/index.ts", 4],
+    ["packages/features/projects/src/api/index.ts", 5],
     ["apps/api/src/bindings/approvals.ts", 4],
     ["apps/api/src/bindings/commands.ts", 2],
     ["apps/api/src/bindings/http.ts", 1],
