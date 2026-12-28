@@ -763,17 +763,24 @@ async function fetchRequiredChecks(
   onBranch = false,
 ): Promise<readonly RequiredCheck[] | CodeHostUnknownFact> {
   const path = encodeRefPath(branch);
+  const rulesUrl = `${session.repoUrl}/rules/branches/${path}?per_page=100`;
   const [rules, classic] = await Promise.all([
-    session.getPages(`${session.repoUrl}/rules/branches/${path}?per_page=100`),
+    session.getPages(rulesUrl),
     session.get(`${session.repoUrl}/branches/${path}`),
   ]);
   for (const read of [rules, classic]) {
     if (!read.ok && read.error.kind !== "permission_denied" && !is404(read.error))
       return unknownFact(mapErrorReason(read.error, "truncated_checks"));
   }
-  // Then only a branch that the host calls unprotected asks for nothing.
-  if (onBranch && !(classic.ok && (rules.ok || (record(classic.value.body) && classic.value.body.protected === false))))
-    return unknownFact("missing_permission");
+  // Then only a branch that the host calls unprotected asks for nothing, and only if it shows no rule at all.
+  if (onBranch) {
+    if (!classic.ok) return unknownFact("missing_permission");
+    if (!rules.ok) {
+      const unprotected = record(classic.value.body) && classic.value.body.protected === false;
+      if (!unprotected || (await session.get(rulesUrl)).ok) return unknownFact("missing_permission");
+    } else if (!rules.value.flat().every((rule) => record(rule) && isNonEmptyString(rule.type)))
+      return unknownFact("upstream_error");
+  }
   const required: RequiredCheck[] = [];
   for (const page of rules.ok ? rules.value : []) {
     if (!Array.isArray(page) || !page.every(record)) return unknownFact("upstream_error");

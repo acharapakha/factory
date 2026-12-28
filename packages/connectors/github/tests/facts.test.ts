@@ -1777,6 +1777,10 @@ describe("the checks of a commit on its branch", () => {
   const runsPath = `/repos/acme/widget/commits/${SHA_B}/check-runs?per_page=100`;
   const rulesPath = "/repos/acme/widget/rules/branches/main?per_page=100";
   const branchPath = "/repos/acme/widget/branches/main";
+  const rule = (context: string) => ({
+    type: "required_status_checks",
+    parameters: { required_status_checks: [{ context }] },
+  });
   const onMain = (more: object = {}) => json({ name: "main", protected: true, ...more });
   const runs = (...list: { readonly name: string; readonly conclusion?: string; readonly head_sha?: string }[]) =>
     json({
@@ -1818,7 +1822,10 @@ describe("the checks of a commit on its branch", () => {
       "pending",
       "ci_check_missing:ci",
     ]);
-    assert.deepEqual(await verdict(nothing, "main"), ["pending", "ci_check_missing:ci"]);
+    const empty = await read(nothing, "main");
+    assert.deepEqual(okValue(empty.result).awaited, "ci_check_missing:ci");
+    assert.equal(okValue(empty.result).overall, "pending");
+    for (const path of [rulesPath, branchPath]) assert.equal(empty.calls.filter((c) => c === `GET ${path}`).length, 1);
     assert.deepEqual(await verdict({ [runsPath]: runs({ name: "ci" }) }, "main"), ["green", undefined]);
     assert.deepEqual(
       await verdict({ [runsPath]: runs({ name: "ci" }, { name: "unit", conclusion: "failure" }) }, "main"),
@@ -1838,6 +1845,12 @@ describe("the checks of a commit on its branch", () => {
       "/repos/acme/widget/rules/branches/release/1?per_page=100": json([]),
     };
     assert.deepEqual(await verdict(release, "release/1"), ["pending", "ci_check_missing:slow"]);
+    const ruled = {
+      ...release,
+      "/repos/acme/widget/branches/release/1": json({ name: "release/1", protected: true }),
+      "/repos/acme/widget/rules/branches/release/1?per_page=100": json([rule("deep")]),
+    };
+    assert.deepEqual(await verdict(ruled, "release/1"), ["pending", "ci_check_missing:deep"]);
     const { result } = await read({ [runsPath]: runs({ name: "ci", head_sha: SHA_A }) }, "main");
     assert.equal(errValue(result).kind, "unavailable");
   });
@@ -1849,7 +1862,17 @@ describe("the checks of a commit on its branch", () => {
       "green",
       undefined,
     ]);
-    for (const routes of [refused, { ...refused, ...nothing }, { [branchPath]: json({}, 403) }]) {
+    const unprotected = { [branchPath]: onMain({ protected: false }) };
+    const secondPage = "/repos/acme/widget/rules/branches/main?per_page=100&page=2";
+    const link = { link: `<https://api.github.com${secondPage}>; rel="next"` };
+    for (const routes of [
+      refused,
+      { ...refused, ...nothing },
+      { [rulesPath]: json({}, 404) },
+      { [branchPath]: json({}, 403) },
+      { ...unprotected, [rulesPath]: json([rule("ci")], 200, link), [secondPage]: json({}, 403) },
+      { ...nothing, [rulesPath]: json([{ ...rule("ci"), type: undefined }]) },
+    ]) {
       assert.equal(errValue((await read(routes, "main")).result).kind, "unavailable");
     }
   });
