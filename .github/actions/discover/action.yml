@@ -4,9 +4,9 @@ description: >
   as JSON matrices. A package entry is {name, version, dir, id, publishable, scripts, bins, testShards};
   A package can set ci.testShards in package.json; the default is one test job.
   releases lists the publishable ones that have a build script.
-  With "since" set (a pull request), packages holds only the affected ones: those with a
+  With "since" set (pull requests and merge groups), packages holds only the affected ones: those with a
   changed file since that commit, plus every package that depends on them (pnpm's
-  "...[<since>]" filter). A changed file outside every package that could still change
+  "...[<since>]" filter). Dependents only typecheck. A changed file outside every package that could still change
   a package's result (lockfile, root config, CI) selects all of them.
   Needs pnpm, jq and the "since" commit in the checkout.
 inputs:
@@ -69,35 +69,25 @@ runs:
         releases="$(echo "$packages" | jq -c '[.[] | select(.publishable and (.scripts | index("build")))]')"
         all="$(echo "$packages" | jq length)"
         if [ -n "$SINCE" ]; then
-          # A file inside a package's folder is scoped by pnpm below. Files that change no
-          # package's result: docs, Markdown at the root, the local stack and the sandbox
-          # images (each has its own job), the tests in scripts/ (lint runs them) and dependabot.yml.
-          # Any other file (lockfile, root package.json, tsconfig.base.json, .nvmrc, turbo.json,
-          # CI, a folder under packages/ that is not a package) can change every package, so it
-          # keeps the full matrix.
-          # No "|| true" here: if listing the changed files fails, the step fails.
-          changed="$(git diff --name-only --no-renames "$SINCE" HEAD)"
-          global="$(
-            # Through a pipe: a change to thousands of files is too long for an argument.
-            printf '%s\n' "$changed" | jq -rnR --argjson packages "$packages" '
-              ($packages | map(.dir + "/")) as $dirs
-              | inputs
-              | select(. != "")
-              | select(. as $f | $dirs | any(. as $d | $f | startswith($d)) | not)
-              | select(test("^(docs/|deploy/local/|images/|scripts/[^/]+\\.test\\.ts$|[^/]+\\.md$|\\.github/dependabot\\.yml$)") | not)'
+          # Use the diff for ownership, including both sides of a rename. pnpm adds dependents.
+          touched="$(
+            git diff --name-only --no-renames -z "$SINCE" HEAD | jq -Rsc --argjson packages "$packages" '
+              split("\u0000") | map(select(length > 0)) as $files
+              | if $files | any(. == "scripts/ci-jobs.ts" or
+                  (test("^(apps/|packages/|docs/|deploy/local/|images/|scripts/|[^/]+\\.md$|\\.github/dependabot\\.yml$)") | not))
+                then null
+                else [$packages[].dir as $dir | select($files | any(startswith($dir + "/"))) | $dir]
+                  # The CLI starts the viewer as a subprocess.
+                  | if index("apps/viewer") then . + ["apps/cli"] else . end
+                end'
           )"
-          if [ -n "$global" ]; then
-            echo "Full matrix: these changed files are outside every package:"
-            echo "$global"
-          else
-            # The CLI starts the viewer as a subprocess. Its terminal tests cover both apps.
-            affected="$(
-              pnpm -r ls --depth -1 --json --filter "...[$SINCE]" \
-                | jq -c --arg root "$root" '
-                  [.[] | select(.path != $root) | .name]
-                  | if index("@acharapakha/factory-viewer") then . + ["@acharapakha/factory-cli"] else . end'
-            )"
-            packages="$(echo "$packages" | jq -c --argjson affected "$affected" '[.[] | select(.name as $n | $affected | index($n))]')"
+          if [ "$touched" != null ]; then
+            affected="$(pnpm -r ls --depth -1 --json --filter "...[$SINCE]" | jq -c '[.[].name]')"
+            packages="$(echo "$packages" | jq -c --argjson touched "$touched" --argjson affected "$affected" '
+              map(if .dir as $d | $touched | index($d) then .
+                  elif .name as $n | $affected | index($n) then
+                    .scripts |= map(select(. == "typecheck")) | .testShards = []
+                  else empty end)')"
           fi
         fi
         echo "packages=$packages" >> "$GITHUB_OUTPUT"

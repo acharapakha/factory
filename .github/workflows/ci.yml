@@ -3,18 +3,19 @@ name: ci
 #
 #   prepare ──┬── lint
 #             ├── boundaries (charter checks, workflow bundles, the checks' own fixtures, machine-file checks, scenarios, protected-paths summary)
-#             └── package / <each affected package on a PR, every package on main>:
+#             ├── cross-package (tests that read files outside their package)
+#             └── package / <typecheck dependents, full checks for touched packages and on main>:
 #                 typecheck and test (shards run in parallel) → build → smoke
 #   audit (lockfile only, runs at once)
 #   security (zizmor workflow scan, real-binary scanner tests, full-range diff secret scan; runs at once)
-#   prepare ── the long jobs, each only when the change can affect it (scripts/ci-jobs.ts reads that from what a job
-#              starts and imports; main, CI itself, deploy/, contracts, storage and protected files run all of them):
+#   prepare ── the long jobs chosen by scripts/ci-jobs.ts from their subjects and proof files:
 #              isolation / <part> (required PostgreSQL, NATS and Temporal proofs)
 #              local-stack, launcher-tests / <part> (start, stop, resume, backup and update), trace-storage
 #              images (builds the sandbox image, starts it with its container profile and checks it from inside)
 #              container-runtime (the port's conformance suite and the sandbox protections on this runner's Docker)
 #              live-path / <case> (the whole factory, with stand-ins for the model, the code host and the tracker)
-#   in a merge queue: everything, as on main, so nothing gets to main that only main would find
+#   on a draft: no long job, and no ci-ok
+#   in a merge queue: as on a PR, compared with the base named by the queue
 #   on main only: ci-ok ── release / <each publishable package> (publishes the tarball this
 #   run built and smoke-tested, when its version is not on npm yet)
 #                                          all of them ── ci-ok (the one required check)
@@ -23,6 +24,8 @@ name: ci
 # the same template (package.yml). Same template as acharapakha/skills.
 on:
   pull_request:
+    # A draft runs only the quick checks. The long jobs start once it is ready for review.
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
   # The commit that the queue would put on main. Only its own run decides whether it gets there.
@@ -31,7 +34,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   # Superseded PR runs are cancelled; runs on main finish, so a release is never cut off.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 env:
@@ -47,6 +50,7 @@ jobs:
       releases: ${{ steps.discover.outputs.releases }}
       # For each job below that not every change needs: its matrix entries that must run.
       jobs: ${{ steps.jobs.outputs.jobs }}
+      readers: ${{ steps.jobs.outputs.readers }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         env:
@@ -59,23 +63,29 @@ jobs:
           persist-credentials: false
           # Two commits: HEAD^1 is the base (the PR merge commit, or the previous main).
           fetch-depth: 2
+      - if: github.event_name == 'merge_group'
+        env:
+          BASE: ${{ github.event.merge_group.base_sha }}
+        run: git fetch --quiet --depth=1 origin "$BASE"
       - uses: $/.github/actions/setup
         with:
           mode: install
       - id: discover
         uses: $/.github/actions/discover
         with:
-          # PRs run only the packages the change affects (and their dependents); a merge queue and main run all.
-          since: ${{ github.event_name == 'pull_request' && 'HEAD^1' || '' }}
+          since: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event.merge_group.base_sha || '' }}
       - id: jobs
         # Which of the long jobs this change can affect, and why. scripts/ci-jobs.ts reads it from the files themselves.
         env:
-          EVENT: ${{ github.event_name }}
+          EVENT: ${{ github.event.pull_request.draft && 'draft' || github.event_name }}
+          BASE: ${{ github.event.merge_group.base_sha || 'HEAD^1' }}
         run: |
           # -z: without it, Git quotes a name with special characters, and no path would match it.
-          if [ "$EVENT" = pull_request ]; then git diff --name-only --no-renames -z HEAD^1 HEAD > "$RUNNER_TEMP/changed"; fi
+          if [ "$EVENT" != push ]; then git diff --name-only --no-renames -z "$BASE" HEAD > "$RUNNER_TEMP/changed"; fi
           jobs=$(node scripts/ci-jobs.ts select "$EVENT" "$RUNNER_TEMP/changed")
           echo "jobs=$jobs" >> "$GITHUB_OUTPUT"
+          readers=$(node scripts/ci-jobs.ts readers "$EVENT" "$RUNNER_TEMP/changed")
+          echo "readers=$readers" >> "$GITHUB_OUTPUT"
 
   audit:
     runs-on: ubuntu-latest
@@ -211,6 +221,46 @@ jobs:
           scanner="$(node packages/platform/scan/scripts/fetch-gitleaks.ts)"
           SECURITY_SCANNER_BIN="$scanner" node --test scripts/security.live.ts
           node scripts/security.ts scan-diff --base "$BASE" --head HEAD --scanner "$scanner"
+
+  cross-package:
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.prepare.outputs.readers)[0] && fromJSON('[0,1,2]') || fromJSON('[0]') }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        env:
+          GIT_CONFIG_COUNT: 2
+          GIT_CONFIG_KEY_0: init.defaultBranch
+          GIT_CONFIG_VALUE_0: main
+          GIT_CONFIG_KEY_1: advice.detachedHead
+          GIT_CONFIG_VALUE_1: "false"
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/setup
+        with:
+          mode: restore
+      - env:
+          READERS: ${{ needs.prepare.outputs.readers }}
+          SHARD: ${{ matrix.shard }}
+          NODE_COMPILE_CACHE: ${{ runner.temp }}/compile
+        run: |
+          node --input-type=module <<'JS'
+          import { spawnSync } from "node:child_process";
+          const files = JSON.parse(process.env.READERS).filter((_, i) => i % 3 === Number(process.env.SHARD));
+          if (!files.length) console.log("No cross-package tests to run.");
+          // Some tests start programs relative to their package.
+          for (const [cwd, tests] of Object.entries(Object.groupBy(files, file => file.split("/").slice(0, 2).join("/")))) {
+            const { status } = spawnSync(process.execPath, [
+              "--test", "--test-timeout=600000", "--test-force-exit", ...tests.map(file => file.slice(cwd.length + 1)),
+            ], { cwd, stdio: "inherit" });
+            // The tests of the other packages still run.
+            if (status !== 0) process.exitCode = 1;
+          }
+          JS
 
   isolation:
     # Each part on a machine and a database server of its own. scripts/isolation.test.ts holds the parts and their files
@@ -448,6 +498,8 @@ jobs:
     # The single status to require on main. A job passes when it succeeded, or when prepare left it out for this change
     # and it was skipped. Any failure or cancellation fails, and so does a job that should have run and didn't.
     if: always()
+    # Without a check of the required name a draft can't be merged. Skipping it would count as passed.
+    name: ${{ github.event.pull_request.draft && 'ci-ok (draft)' || 'ci-ok' }}
     needs:
       [
         prepare,
@@ -455,6 +507,7 @@ jobs:
         lint,
         boundaries,
         security,
+        cross-package,
         isolation,
         local-stack,
         launcher-tests,
@@ -484,12 +537,13 @@ jobs:
           check-latest: true
           package-manager-cache: false
       - env:
-          EVENT: ${{ github.event_name }}
+          EVENT: ${{ github.event.pull_request.draft && 'draft' || github.event_name }}
+          BASE: ${{ github.event.merge_group.base_sha || 'HEAD^1' }}
           NEEDS: ${{ toJSON(needs) }}
         run: |
           echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
-          # A job that prepare asked for succeeded, any other was skipped, and nothing is missing.
-          if [ "$EVENT" = pull_request ]; then git diff --name-only --no-renames -z HEAD^1 HEAD > "$RUNNER_TEMP/changed"; fi
+          if [ "$BASE" != "HEAD^1" ]; then git fetch --quiet --depth=1 origin "$BASE"; fi
+          if [ "$EVENT" != push ]; then git diff --name-only --no-renames -z "$BASE" HEAD > "$RUNNER_TEMP/changed"; fi
           # The word is asked for, too, so a check that did nothing can't pass.
           verdict=$(echo "$NEEDS" | node scripts/ci-jobs.ts gate "$EVENT" "$RUNNER_TEMP/changed")
           echo "Verdict: $verdict"
@@ -505,6 +559,9 @@ jobs:
       fail-fast: false
       matrix:
         package: ${{ fromJSON(needs.prepare.outputs.releases) }}
+    concurrency:
+      group: release-${{ matrix.package.id }}
+      cancel-in-progress: false
     name: release (${{ matrix.package.id }})
     runs-on: ubuntu-latest
     timeout-minutes: 5

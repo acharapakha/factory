@@ -9,10 +9,16 @@ const steps = ["ci", "package"].flatMap((name) => workflow(name).split(/^ {6}- /
 // Why: a queued commit can hold several changes, and HEAD^1 would leave all but the last one unchecked.
 test("a check of what changed compares a queued commit with the base that the queue names", () => {
   const compared = steps.filter((step) => step.includes("HEAD^1"));
-  // Only a pull request chooses its jobs. A queue runs all of them.
-  const choosing =
-    /if \[ "\$EVENT" = pull_request \]; then git diff .* HEAD\^1 |github\.event_name == 'pull_request' && 'HEAD\^1' \|\| ''/;
-  const checks = compared.filter((step) => !choosing.test(step));
+  const checks = compared.filter((step) => step.includes('--base "$BASE"'));
+  const choices = compared.filter((step) => step.includes("git diff"));
+  assert.equal(choices.length, 2);
+  for (const step of choices) {
+    assert.match(step, /BASE: .*github\.event\.merge_group\.base_sha/);
+    assert.match(step, /if \[ "\$EVENT" != push \]; then git diff .* "\$BASE" HEAD/);
+  }
+  const ci = workflow("ci");
+  assert.match(ci, /git fetch .*origin "\$BASE"[\s\S]*since: .*github\.event\.merge_group\.base_sha/);
+  assert.match(choices[1] ?? "", /git fetch .*origin "\$BASE"/);
   assert.equal(checks.length, 3);
   for (const step of checks) {
     assert.match(step, /BASE: \$\{\{ .*github\.event\.merge_group\.base_sha \|\| 'HEAD\^1' \}\}/);
@@ -35,6 +41,8 @@ test("a check of what changed compares a queued commit with the base that the qu
 test("a merge group starts the checks and never a release, and its run lets nobody release", () => {
   assert.match(workflow("release-client"), /workflows\/ci\.yml\/runs\?head_sha=\$GITHUB_SHA&event=push&branch=main/);
   const ci = workflow("ci");
+  assert.match(ci, /group: ci-\$\{\{ github.event_name == 'pull_request' && github.ref \|\| github.sha \}\}/);
+  assert.match(ci, /group: release-\$\{\{ matrix.package.id \}\}\n +cancel-in-progress: false/);
   assert.match(ci, /^ {2}merge_group:\n {4}types: \[checks_requested\]$/m);
   assert.match(ci, /^ {2}release:\n(?: {4}.*\n)*? {4}if: github\.event_name == 'push' && /m);
   // Nothing else may act outside: only the release has an environment or may do more than read.
