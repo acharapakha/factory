@@ -1,6 +1,7 @@
 import {
   checkRules,
   type ProjectConfiguration,
+  QUESTION_DENY,
   type SettingsValues,
   validateId,
   validateProjectConfiguration,
@@ -51,7 +52,7 @@ export {
 export { archiveProject } from "./archive.ts";
 export type { ProjectFileChange } from "./change.ts";
 export { checkedProjectChange, confirmProjectChange } from "./proof.ts";
-export { addProtectedPath, readProjectSetting } from "./settings.ts";
+export { addProtectedPath, allowQuestions, QuestionRefusal, questionOffer, readProjectSetting } from "./settings.ts";
 
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const fields = [
@@ -255,8 +256,14 @@ export function parseProjectFileWithLaunch(text: string, defaults: ResolutionInp
     const source = "member" in path ? ["settings", path.key, path.member] : location(path.key);
     return { ...path, gate, line: line(...source) };
   });
+  const questionIndex = patch["policy.hard_deny"]?.indexOf(QUESTION_DENY) ?? -1;
+  const node = doc.getIn(["settings", "policy.hard_deny", questionIndex], true);
   return ok({
     project: {
+      ...(questionIndex >= 0 && {
+        questionLine:
+          isNode(node) && node.range ? lines.linePos(node.range[0]).line : line("settings", "policy.hard_deny"),
+      }),
       projectId,
       provider: "claude" as const,
       profileId,
@@ -319,9 +326,13 @@ export function draftProjectFile(
   const { "project.configuration": _configuration, ...settings } = project.settings;
   // Terminal additions accept literal paths and subtrees only. Keep all snapshot-only protections.
   const declared = new Set(settings["policy.protected_paths"]);
+  const named = settings["policy.hard_deny"]?.includes(QUESTION_DENY);
+  const omit = !named && stored.values["policy.hard_deny"].includes(QUESTION_DENY);
   for (const key of ["policy.hard_deny", "policy.protected_paths"] as const) {
     const shipped = new Set(base.value.values[key]);
-    const extra = stored.values[key].filter((entry) => !shipped.has(entry));
+    const extra = stored.values[key].filter((entry) =>
+      key === "policy.hard_deny" && entry === QUESTION_DENY ? named : !shipped.has(entry),
+    );
     const entries =
       key === "policy.protected_paths" ? extra.filter((path) => !declared.has(path) || general(path)) : extra;
     if (entries.length) settings[key] = entries;
@@ -345,5 +356,11 @@ export function draftProjectFile(
   });
   const parsed = parseProjectFile(text, defaults);
   if (!parsed.ok) return;
-  return { text, skippedPaths: [...skipped] };
+  return {
+    text,
+    skippedPaths: [...skipped],
+    ...(omit && {
+      questionNotice: `The draft leaves out ${QUESTION_DENY} because the source file does not forbid questions.`,
+    }),
+  };
 }

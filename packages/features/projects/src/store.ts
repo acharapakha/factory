@@ -25,6 +25,7 @@ import {
 } from "@acharapakha/factory-domain/settings";
 import {
   hasOpenItems,
+  noteSetupFile,
   type OwnerLayer,
   type ProjectContext,
   type ProjectDirectory,
@@ -200,14 +201,19 @@ async function ensureLayer(
   current: SettingsLayerRevision | undefined,
   values: Values,
   effectiveFrom: string,
+  source?: { file: string[]; added: string[] },
 ) {
   const hash = digest(json(values));
-  if (current?.hash === hash) return current;
+  if (current?.hash === hash) {
+    if (source) await noteSetupFile(ctx, current.revision, source.file);
+    return current;
+  }
   const expectedRevision = current?.revision ?? 0;
   await recordSettingsLayer(
     ctx,
     { workflowId: `project-setup/${layer}/${subjectId}/${expectedRevision}/${hash.slice(7)}`, effectSeq: 0 },
     { layer, subjectId, expectedRevision, values, effectiveFrom },
+    source,
   );
   const stored = await readSettingsLayer(ctx, { layer, subjectId });
   if (stored?.hash !== hash) throw new Error("The settings changed meanwhile");
@@ -287,7 +293,9 @@ async function planSettings(
   };
   const effective = settled(resolve({ ...defaults, layers })).values;
   const next = projectValues(project, stored?.values ?? {}, unservedEntries(packs, effective));
-  return { machine, user, userValues, stored, next };
+  const file = [...(project.settings["policy.hard_deny"] ?? [])].sort();
+  const added = next["policy.hard_deny"]?.filter((entry) => !values["policy.hard_deny"]?.includes(entry)) ?? [];
+  return { machine, user, userValues, stored, next, source: { file, added } };
 }
 
 /** Check both the source revisions and the result. The snapshot hash alone says nothing about provenance. */
@@ -371,7 +379,7 @@ async function recordSettings(
   const { projectId } = ctx;
   const { machine } = plan;
   const user = await ensureLayer(instance, "user", owner.actorId, plan.user, plan.userValues, at);
-  const layer = await ensureLayer(ctx, "project", projectId, plan.stored, plan.next, at);
+  const layer = await ensureLayer(ctx, "project", projectId, plan.stored, plan.next, at, plan.source);
   const ownerLayer: OwnerLayer = { ...user, layer: "user" };
   // A terminal change has no setup activity to replay.
   const previous = (await readProjectSetup(ctx))?.snapshot;

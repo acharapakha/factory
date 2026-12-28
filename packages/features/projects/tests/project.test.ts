@@ -5,7 +5,13 @@ import { validateCommonPackDefaults, validatePolicyPreset } from "@acharapakha/f
 import { digest } from "@acharapakha/factory-contracts/digest";
 import type { ResolutionInputs } from "@acharapakha/factory-domain/settings";
 import { parse } from "yaml";
-import { parseProjectFile, parseProjectFileWithLaunch, SERVED_TOOLS, servedTools } from "../src/api/index.ts";
+import {
+  draftProjectFile,
+  parseProjectFile,
+  parseProjectFileWithLaunch,
+  SERVED_TOOLS,
+  servedTools,
+} from "../src/api/index.ts";
 
 function fixture<T>(path: string, check: (input: unknown) => input is T) {
   const input: unknown = parse(readFileSync(new URL(`../../../packs/pack-core/${path}.yaml`, import.meta.url), "utf8"));
@@ -57,6 +63,33 @@ test("resolve a project and report gated changes", () => {
   assert.equal(parsed.value.values["project.parallelism.max_sessions"], 4);
   assert.equal(parsed.value.values["project.configuration"], "config");
   assert.deepEqual(parsed.value.ownerProof, [{ key: "project.configuration", gate: "t3", line: 9 }]);
+});
+
+test("only a file that names the question deny passes it to a draft", () => {
+  for (const named of [false, true]) {
+    const parsed = parseProjectFileWithLaunch(
+      file + (named ? "\n  policy.hard_deny:\n    - tool:pipeline_ask" : ""),
+      defaults,
+    );
+    assert.ok(parsed.ok);
+    const { project } = parsed.value;
+    assert.equal(project.questionLine, named ? 20 : undefined);
+    const { provider, profileId, workType, allowedTeamIds, configuration, settings } = project;
+    const source = digest(
+      JSON.parse(JSON.stringify({ setup: { provider, profileId, workType, allowedTeamIds, configuration }, settings })),
+    );
+    const values = { ...project.values, "policy.hard_deny": ["tool:pipeline_ask", "effect:git_push"] };
+    const draft = draftProjectFile(
+      parsed.value,
+      defaults,
+      { digest: source, values },
+      { projectId: project.projectId, allowedTeamIds, configuration },
+    );
+    assert.ok(draft);
+    assert.equal(draft.text.includes("tool:pipeline_ask"), named);
+    assert.ok(draft.text.includes("effect:git_push"));
+    assert.equal(Boolean(draft.questionNotice), !named);
+  }
 });
 
 test("projects pin checkpoint alongside the served tools", () => {

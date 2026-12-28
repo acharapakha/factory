@@ -6,7 +6,7 @@ owner: core
 imports: []
 entries: ["./api"]
 tables:
-  owns: [project_setups, project_changes]
+  owns: [project_setups, project_changes, question_holds, project_deny_sources]
 external:
   - name: yaml
     verdict: direct
@@ -31,7 +31,7 @@ Both parsers validate the optional `allowedHosts` list against the runner's host
 
 The optional launch switch `trackerStatusTeamIds` lists distinct IDs from `allowedTeamIds`. Omitting it or supplying an empty list disables status changes. Otherwise the launcher gets those teams together with the project's work-source connector ID. This permission stays out of stored setup.
 
-`draftProjectFile` takes the first project's parsed file and stored settings, checks the setup digest and validates the new file. It keeps the work type, profiles, role bindings, approval rule and effective hard denies. Paths beginning with `**/` and protections held only in storage carry over. It lists the other file patterns it skipped. The new project has no allowed hosts, and passthrough and reviewApproval are off.
+`draftProjectFile` takes the first project's parsed file and stored settings, checks the setup digest and validates the new file. It keeps the work type, profiles, role bindings, approval rule and effective hard denies except for a denial of agent questions absent from the source file. The draft reports that omission. Paths beginning with `**/` and protections held only in storage carry over. It lists the other file patterns it skipped. The new project has no allowed hosts, and passthrough and reviewApproval are off.
 
 `changeProjectFile(text, change, taken, defaults)` edits the teams, model, effort and work type in a file and keeps its comments. If no value is new, the text stays as it is. If a profile name is `taken` by another project, a new model or effort gets profiles named `p-<first eight characters of the project ID>` and `…-review`, and the roles are bound to them. If that name is taken too, a number follows it. A removed team also leaves `trackerStatusTeamIds`. `custom_profiles` refuses all but new teams where the roles use several models or another program than Claude. The result is parsed again, and everything else must be equal.
 
@@ -48,7 +48,7 @@ Setup stores explicit bindings in the project layer and configured profiles in t
 - `checkWorkType(name, workTypes)` refuses a work type that no pack has, and names those that can run. One that requires outputs from a validator is refused, too, because nothing records them yet. A review that only says what it found can run.
 - `helpers: true` in the file switches helpers on, without a proof: the owner chose that their own line is enough. Each start reads it, and it isn't a setting, so a chat, a service or the API can't set it. A draft for another project leaves it out. `servedTools` adds `delegate` for such a project, so its release differs.
 - Every skill, and every tool outside `SERVED_TOOLS`, that the packs or the settings name goes on the project's hard-deny list.
-- An entry of `policy.hard_deny` or `policy.protected_paths` that is stored stays, even if a retry's file no longer names it. A tool that is served later stays denied to projects set up before. For `pipeline_ask` this means that only projects set up since it is served let their writer ask.
+- An entry of `policy.hard_deny` or `policy.protected_paths` that is stored stays, even if a retry's file no longer names it. A tool that is served later stays denied to projects set up before. Only the owner can remove `tool:pipeline_ask` with `allowQuestions`. The file, the current user layer and the pack can each forbid this.
 - A revoked release is refused. Open items keep their release: `setUpProject` then writes nothing and answers with the changes of the parts that differ. If a program cannot confirm one profile, the comparison uses the stored pins for that provider and reports the program as unreadable. With no open items, a changing program or an unreadable profile used by a role fails the release step with a `ProgramFailure` as its cause. Setup leaves unreadable unused profiles out of the release, reports each through `host.skippedProfile` and keeps their settings and pools. Setup answers `undefined` when the project has what is installed.
 - `host.checkTracker()` is asked in the step `ticket_tracker`, only while the project isn't active yet, because it can cost a call of the model.
 - `serviceIdentities(instanceId)` names the worker and the `gateway`, the server of the run's tools. Each gets member access to the project, the lowest right that opens one. They get it in the last step, so a setup that fails adds no access. A repeated setup adds a missing grant. Another instance ID adds that instance's services and closes none.
@@ -58,7 +58,7 @@ Setup stores explicit bindings in the project layer and configured profiles in t
 - Owner settings that change after setup don't reach the project in the first version: its services read the copy made by the last setup that finished.
 - A changed file takes an active project back into provisioning, so it never looks active with settings it doesn't have. While a ticket is open it is refused before anything is written. Once a ticket was started, the whole `configuration` and the profile ID are fixed. The copy of a repository that a ticket may have used is never replaced. An archived UUID cannot be used again.
 
-`confirmProjectChange(change, host)` checks both owner scopes and asks for a six-digit authenticator code for one protected path addition or permanent archive. It builds the terminal preview and challenge from the same subject, including the project, command, login, setup and pinned revisions. A successful answer spends the code. The caller must pass the verified state to `checkedProjectChange` with freshly read inputs and database time under the project lock. Only the returned subject may be applied.
+`confirmProjectChange(change, host)` checks both owner scopes and asks for a six-digit authenticator code for one protected path addition, permission for agents to ask questions or permanent archive. It builds the terminal preview and challenge from the same subject, including the project, command, login, setup and pinned revisions. A successful answer spends the code. The caller must pass the verified state to `checkedProjectChange` with freshly read inputs and database time under the project lock. Only the returned subject may be applied.
 
 `archiveProject` replays the owner’s command before requesting proof. A new archive needs an active or suspended standard project with no outstanding work or live connector binding. It checks the confirmed version and snapshot again under lock and takes the permanent archive transition. Setup and history stay readable.
 
@@ -66,4 +66,6 @@ Setup stores explicit bindings in the project layer and configured profiles in t
 
 `project_setups` holds one row per project. The settings and release tables belong to other features and are written through the database's own functions.
 
-`project_changes` records one use of an owner challenge per project and links it to the command receipt. Only the operator writes it. A protected path addition links the old and new project layer revisions and their settings snapshots. An archive records the old and new project versions. Services can read the project's history without the challenge ID or subject digest.
+`project_changes` records one use of an owner challenge per project and links it to the command receipt. Only the operator writes it. A protected path addition or permission to ask links the old and new project layer revisions and their settings snapshots. An archive records the old and new project versions. Services can read the project's history without the challenge ID or subject digest.
+
+Setup appends the file's deny entries and its own additions to `project_deny_sources`. The command records open tickets in `question_holds` with the previous layer revision. These tickets keep running without the tool.

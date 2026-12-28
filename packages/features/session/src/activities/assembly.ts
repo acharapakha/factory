@@ -6,6 +6,7 @@ import {
   type ComponentRef,
   implementActivity,
   type LaunchContent,
+  QUESTION_DENY,
   type RoleDefinition,
   type SessionAssembly,
   type SettingsSnapshotRequest,
@@ -309,8 +310,11 @@ async function assemble(host: AssemblyHost, request: AssemblyRequest): Promise<A
   const reviewed = reviews ? await host.reviewed(itemId, traversalId) : undefined;
   if (reviews && !reviewed) refuse("The item has no finished change to review");
   if (reviewed && !reviewed.writers) return refusal([{ rejected: "provider_independence_unproven", role: "lead" }]);
-  const stageSettings = await stored(
-    readTogether(context, (read) => read.settingsSnapshotByRef(stageRuntime.settingsSnapshotRef)),
+  const { stageSettings, questionsHeld } = await stored(
+    readTogether(context, async (read) => ({
+      stageSettings: await read.settingsSnapshotByRef(stageRuntime.settingsSnapshotRef),
+      questionsHeld: await read.questionsHeld(itemId),
+    })),
   );
   if (!stageSettings || stageSettings.machineId !== machineId) refuse("Missing stage settings on this host");
   const binding = stageSettings.values["project.bindings.{role}"][role.roleId];
@@ -373,6 +377,7 @@ async function assemble(host: AssemblyHost, request: AssemblyRequest): Promise<A
   const noTools = host.catalogue
     .filter(({ name }) => reviews || (research && name !== "checkpoint"))
     .map(({ name }) => `tool:${name}`);
+  if (questionsHeld) noTools.push(QUESTION_DENY);
   const { hardDeny } = compile(values, { hardDeny: [...packs.common.hardDenyFloor, ...noTools], protectedPaths: [] });
   const result = assembleSession({
     session: {
