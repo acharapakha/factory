@@ -143,31 +143,50 @@ function prepare(
       workType,
       releaseId: release.releaseId,
     },
-    build(tryNumber: number) {
+    /** With `writers`, one of those must be able to write. The start still names every writer of the project. */
+    build(tryNumber: number, writers?: readonly string[]) {
       const start = buildWorkItemStart({ ...project, workType }, chosen, ticket, tryNumber);
-      return project.choices || passed
-        ? checkStart(start, project.choices, chosen, release.manifest, passed?.(context.projectId))
+      let { choices } = project;
+      const lead = choices?.bindings.lead;
+      if (choices && lead && writers)
+        choices = { ...choices, bindings: { ...choices.bindings, lead: { ...lead, chain: [...writers] } } };
+      return choices || passed
+        ? checkStart(start, choices, chosen, release.manifest, passed?.(context.projectId))
         : start;
     },
   };
 }
 
+interface WriterAccount {
+  readonly account: QuotaQuery;
+  /** The profiles of the lead that use it. */
+  readonly writers: string[];
+}
+
 /** The different accounts of the lead's profiles, in the order of its list. Empty if a profile has no single pool. */
 async function leadAccounts(context: ProjectContext, { choices, profileId, provider }: IntakeSource["project"]) {
   const chain = choices ? choices.bindings.lead?.chain : [profileId];
-  const accounts: QuotaQuery[] = [];
+  const accounts: WriterAccount[] = [];
   for (const id of chain ?? []) {
     const [pool, other] = await readCapacityPools(context, id);
     const expected = choices ? choices.profiles[id]?.provider : provider;
     if (!pool || other || pool.provider !== expected) return [];
     const account = { provider: pool.provider, providerAccountRef: pool.providerAccountRef };
-    if (!accounts.some((known) => isDeepStrictEqual(known, account))) accounts.push(account);
+    const known = accounts.find((one) => isDeepStrictEqual(one.account, account));
+    if (known) known.writers.push(id);
+    else accounts.push({ account, writers: [id] });
   }
   return accounts;
 }
 
-/** Only these say something about the account. Every other refusal would be the same with the next one. */
-const ACCOUNT_BUSY: ReadonlySet<string> = new Set(["quota_limited", "provider_unavailable"]);
+/** Only these can end differently with another writer's account. */
+const NOT_THIS_WRITER: ReadonlySet<string> = new Set([
+  "quota_limited",
+  "provider_unavailable",
+  "profile_missing",
+  "profile_not_checked",
+  "unsatisfiable_diversity",
+]);
 
 /** Internal only. The gateway supplies the same setup used for selection and the current runner checks. */
 export async function admitAuto(
@@ -195,10 +214,10 @@ export async function admitAuto(
   const ticket = await readTicket(reader, project, selected.identifier, selected.workType, selected);
   if (!ticket.ok) return refused(ticket.error);
   const prepared = prepare(context, project, chosen.value, ticket.value, release, passed);
-  const submit = (account: QuotaQuery) =>
+  const submit = ({ account, writers }: WriterAccount) =>
     submitIntake(context, {
       source: { ...prepared.source, setupDigest },
-      build: prepared.build,
+      build: (tryNumber) => prepared.build(tryNumber, writers),
       ready: () => ready(context.projectId),
       blockerIds: selected.blockerIds,
       account,
@@ -206,9 +225,9 @@ export async function admitAuto(
     });
   // Admission checks one account under its lock. The session chooses again from the whole list.
   let result = await submit(first);
-  for (const account of others) {
-    if (result.variant !== "refused" || !ACCOUNT_BUSY.has(result.reason)) break;
-    result = await submit(account);
+  for (const next of others) {
+    if (result.variant !== "refused" || !NOT_THIS_WRITER.has(result.reason.split(":", 1)[0] ?? "")) break;
+    result = await submit(next);
   }
   return result;
 }
@@ -319,7 +338,7 @@ export function intakeBindings({
               trackerVersion,
               ...(setupDigest === undefined ? {} : { setupDigest }),
             },
-            prepared.build,
+            (tryNumber) => prepared.build(tryNumber),
             (reason) => refusal(reason, reason === "ticket_changed" ? "stale_revision" : "invalid_request"),
             () => ready(context.projectId),
           ),
