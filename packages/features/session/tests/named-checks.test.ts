@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { Worker } from "node:worker_threads";
@@ -35,6 +35,9 @@ const objective = (description: string, comment = "") =>
 /** A writer that has committed a change in a real repository. */
 function writer(t: TestContext, ticket: string) {
   const f = fixtureHost(t);
+  const home = join(f.root, "writer");
+  mkdirSync(home);
+  const containerEnv = { PATH: env.PATH, GIT_CONFIG_NOSYSTEM: "1", HOME: home, XDG_CONFIG_HOME: join(home, ".config") };
   const write = (path: string, body: string) => {
     mkdirSync(dirname(join(f.workspace, path)), { recursive: true });
     writeFileSync(join(f.workspace, path), body);
@@ -64,21 +67,30 @@ function writer(t: TestContext, ticket: string) {
 
   const ran: string[] = [];
   const state: { lost?: string; after?: () => void } = {};
-  /** What to start here. Only Git and one test file ever run: this is no sandbox. */
-  function programOf(argv: readonly string[]): [string, string[]] | undefined {
-    if (argv[0] === "git") return ["git", argv.slice(1)];
-    const command = argv[4];
-    if (command === undefined) return undefined;
+  /** Run the real wrapper for Git and known tests only. Never run the container's process sweep here. */
+  function programOf(argv: readonly string[]): { program: string; args: string[]; command?: string } {
+    if (argv[0] === "git") return { program: "git", args: argv.slice(1) };
+    if (argv[0] !== "bash" || argv[3] !== "check") return { program: process.execPath, args: ["--eval", ""] };
+    const wrapped = argv.slice(4);
+    if (wrapped[0] === "env") {
+      assert.equal(
+        wrapped.slice(1).find((arg) => !arg.includes("=")),
+        "git",
+      );
+      return { program: "bash", args: argv.slice(1) };
+    }
+    assert.deepEqual(wrapped.slice(0, -1), ["bash", "-c", "--"]);
+    const command = wrapped.at(-1);
+    assert.ok(command);
     ran.push(command);
     const file = /^node --test (tests\/[a-z]+\.test\.mjs)$/.exec(command)?.[1];
     assert.ok(file, `not a command of this test: ${command}`);
     // Without --test: on Linux that runner can lose part of a file's output when the file ends with an uncaught error.
-    return [process.execPath, [file]];
+    return { program: "bash", args: [...argv.slice(1, 4), process.execPath, file], command };
   }
   f.options.containers.exec = async (_id, _scope, { argv }) => {
-    const program = programOf(argv);
-    // Without one it is the host's end of a command, which has nothing to end here.
-    const child = spawn(...(program ?? [process.execPath, ["--eval", ""]]), { cwd: f.workspace, env });
+    const { program, args, command } = programOf(argv);
+    const child = spawn(program, args, { cwd: f.workspace, env: containerEnv });
     const closed = once(child, "close");
     return ok({
       id: "exec",
@@ -87,8 +99,8 @@ function writer(t: TestContext, ticket: string) {
       wait: async () => {
         const [exitCode]: unknown[] = await closed;
         assert.ok(typeof exitCode === "number");
-        if (argv[0] === "bash" && argv[4] !== undefined) {
-          if (state.lost === argv[4]) return err({ kind: "io", statusCode: null, message: "The engine is gone" });
+        if (command !== undefined) {
+          if (state.lost === command) return err({ kind: "io", statusCode: null, message: "The engine is gone" });
           state.after?.();
         }
         return ok({ exitCode, oomKilledDuringExec: false });
@@ -111,6 +123,7 @@ function writer(t: TestContext, ticket: string) {
   };
   return {
     f,
+    home,
     write,
     commit,
     ran,
@@ -148,6 +161,56 @@ test("the ticket's commands run on the clean commit, and a new test runs on the 
   ]);
   assert.deepEqual(w.ran, [PASSES, PASSES, FAILS, DIRTY]);
   assert.deepEqual(left, { head: w.f.state.head, status: "" });
+});
+
+// Why: neither the writer's settings nor a previous check should decide whether a test passes on either revision.
+test("each ticket command gets a fresh home on the finished commit and on the old code", async (t) => {
+  const w = writer(t, objective(`- [ ] \`${PASSES}\` and \`${DIRTY}\``));
+  mkdirSync(join(w.home, ".config/git"), { recursive: true });
+  writeFileSync(join(w.home, ".config/git/config"), "[test]\n  writer = yes\n");
+  writeFileSync(join(w.home, ".gitconfig"), "[core]\n  excludesFile = ~/ignore\n[diff]\n  orderFile = ~/missing\n");
+  writeFileSync(join(w.home, "ignore"), "spare.txt\n");
+  w.write("value.mjs", `export { value } from "./added.mjs";\n`);
+  w.write("tests/clean.test.mjs", `import "./new.test.mjs";\n`);
+  w.write(
+    "tests/new.test.mjs",
+    `import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { existsSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+const { HOME } = process.env;
+writeFileSync("installed/home", HOME);
+assert.ok(!existsSync(join(HOME, "ignore")));
+assert.doesNotMatch(execFileSync("git", ["config", "--list"], { encoding: "utf8" }), /test[.]writer=|core[.]excludesfile=/);
+assert.ok(!existsSync("spare.txt"));
+writeFileSync(join(HOME, "mine"), "", { flag: "wx" });
+assert.equal(process.env.pnpm_config_pm_on_fail, "ignore");
+`,
+  );
+  w.f.state.head = w.commit();
+  w.write("spare.txt", "left");
+  const homes = new Set<string>();
+  w.state.after = () => {
+    const home = readFileSync(join(w.f.workspace, "installed/home"), "utf8");
+    homes.add(home);
+  };
+  assert.deepEqual((await w.finish()).checks, [
+    { command: PASSES, end: passed, oldCode: passed },
+    { command: DIRTY, end: passed, oldCode: passed },
+  ]);
+  assert.equal(homes.size, 4);
+  for (const home of homes) assert.ok(!existsSync(home));
+  assert.equal(readFileSync(join(w.home, "ignore"), "utf8"), "spare.txt\n");
+});
+
+// Why: a failed listing must not turn a required comparison into a pass on the finished commit alone.
+test("a check cannot pass when Git cannot list the changed files", async (t) => {
+  const w = writer(t, objective(`- [ ] \`${PASSES}\``));
+  git(w.f.workspace, "config", "--local", "diff.orderFile", "missing");
+  assert.deepEqual((await w.finish()).checks, [
+    { command: PASSES, end: { variant: "not_finished", reason: "sandbox_failed" } },
+  ]);
+  assert.deepEqual(w.ran, []);
 });
 
 // Why: a test that also passes without the change is what the check on the old code is there to show.
