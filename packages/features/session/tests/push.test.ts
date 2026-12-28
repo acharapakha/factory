@@ -724,3 +724,46 @@ for (const stops of [1, Infinity]) {
     assert.deepEqual([quarantined, incidents], [[], []]);
   });
 }
+
+// Why: a slow scanner or a busy disk must not cost a finished turn. Content that no try could scan is still withheld, once.
+for (const failing of ["scan", "stage"] as const) {
+  for (const stops of [1, Infinity]) {
+    test(`a turn tries again when ${failing} fails ${stops === 1 ? "once" : "every time"}`, async (t) => {
+      const { host, commit, input, quarantined, incidents, staged } = fixture(t);
+      const request = input(commit({ file: "a" }));
+      let calls = 0;
+      const fails = () => ++calls <= stops;
+      const flaky: session.PushHost = {
+        ...host,
+        ...(failing === "scan" && {
+          scanner: { scan: async () => (fails() ? err({ kind: "timeout", limitMs: 1 }) : ok([])) },
+        }),
+        ...(failing === "stage" && {
+          stage: async (summary, bytes) => {
+            if (fails()) throw new Error("private location");
+            await host.stage(summary, bytes);
+          },
+        }),
+      };
+      const result = await session.checkPush(flaky, request);
+      if (stops === 1) assert.ok(result.ok);
+      else {
+        assert.deepEqual(result, err({ kind: `${failing}_failed` }));
+        assert.equal(calls, 3);
+      }
+      assert.equal(existsSync(request.mirrorPath), result.ok);
+      assert.equal(staged.length, result.ok ? 1 : 0);
+      const withheld = failing === "scan" && !result.ok;
+      assert.deepEqual([quarantined.length, incidents], withheld ? [1, ["scan_failed"]] : [0, []]);
+    });
+  }
+}
+
+// Why: the time that is kept for sealing a turn must not go to more tries of a turn that was stopped.
+test("a stopped turn begins no further try", async (t) => {
+  const { host, commit, input } = fixture(t);
+  const calls = interruptGit(t, "fsck", Infinity);
+  const result = await session.checkPush(host, input(commit({ file: "a" })), undefined, AbortSignal.abort());
+  assert.deepEqual(result, err({ kind: "untrusted_fetch" }));
+  assert.equal(calls(), 1);
+});

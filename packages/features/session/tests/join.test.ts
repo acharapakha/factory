@@ -340,6 +340,24 @@ test("a merge-base that cannot start interrupts the join", async (t) => {
   await assert.rejects(f.run({ onto }), { message: "merge-base: spawn failed" });
 });
 
+// Why: Git reports a full disk with the exit code of a broken object. Neither may its message, which holds a path, go on.
+for (const command of ["init", "pack-objects", "fsck", "merge-base"]) {
+  test(`a disk that is full during ${command} interrupts the join`, async (t) => {
+    const f = fixture(t, {}, { ours: "a" }, { theirs: "b" });
+    interruptGit(t, command, 1, "full");
+    await assert.rejects(f.run(), { message: `${command}: resources` });
+    await f.joined();
+  });
+}
+
+// Why: a folder that can't be made is retried, and Node's own message would carry its path into the stored failure.
+test("a folder that cannot be made gives only the code", async (t) => {
+  const f = fixture(t, {}, { ours: "a" }, { theirs: "b" });
+  await assert.rejects(f.run({ workPath: join(f.root, "missing", "work") }), {
+    message: "The file system failed: ENOENT",
+  });
+});
+
 // Why: another attempt would produce the same invalid summary. Only the step may go in the reason.
 test("an invalid summary refuses the join and names the step", async (t) => {
   const f = fixture(t, {}, { ours: "a" }, { theirs: "b" });
@@ -359,6 +377,15 @@ test("a scan timeout and a failed write interrupt a join, a finding refuses it",
   const f = fixture(t, {}, { ours: "synthetic" }, { theirs: "b" });
   const scanner = { scan: async () => err({ kind: "timeout" as const, limitMs: 1 }) };
   await assert.rejects(f.run({}, [], { scanner }), { message: "scan: timeout" });
+  for (const error of [
+    { kind: "workspace-failed" as const, code: "ENOSPC" },
+    { kind: "binary-unreadable" as const, code: "EMFILE" },
+  ])
+    await assert.rejects(f.run({}, [], { scanner: { scan: async () => err(error) } }), {
+      message: `scan: ${error.code}`,
+    });
+  const missing = { scan: async () => err({ kind: "binary-unreadable" as const, code: "ENOENT" }) };
+  assert.deepEqual((await f.run({}, [], { scanner: missing })).made, { variant: "refused", kind: "scan_failed" });
   const stage = async () => {
     throw new Error("private location");
   };

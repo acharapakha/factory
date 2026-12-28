@@ -64,11 +64,24 @@ export class GitFailed extends Error {
 
 const resources = new Set(["EMFILE", "ENFILE", "ENOMEM", "ENOSPC", "EAGAIN", "EIO", "EINTR", "EBUSY"]);
 
+/** Whether the machine had no room, memory or handles left, which says nothing about the content. */
+export const exhausted = (code: string) => resources.has(code);
+
+/** Node names the path in its message. Only the code goes on. */
 export function filesystemFailure(error: unknown): never {
-  if (error instanceof Error && "code" in error && typeof error.code === "string" && resources.has(error.code))
-    throw new Interrupted("filesystem", error.code);
+  if (error instanceof Error && "code" in error && typeof error.code === "string") {
+    if (exhausted(error.code)) throw new Interrupted("filesystem", error.code);
+    throw new Error(`The file system failed: ${error.code}`);
+  }
   throw error;
 }
+
+/**
+ * Git ends with an ordinary exit code when the machine runs out of something. Only its message tells that from a broken
+ * object. Names in the content can imitate it, which leads to another try and never to an acceptance.
+ */
+const EXHAUSTED =
+  /(?:No space left on device|Too many open files(?: in system)?|Cannot allocate memory|Resource temporarily unavailable|Input\/output error)$/m;
 
 export class ScanOverflow extends Error {
   readonly prefix: Buffer;
@@ -129,13 +142,14 @@ export function mirror(cwd: string, length: number) {
           killSignal: "SIGKILL",
           maxBuffer: EXACT_LIMITS.maxInputBytes,
         },
-        (error, stdout) => {
+        (error, stdout, stderr) => {
           // A buffer limit can also kill the child. Keep the bounded evidence for the scan.
           if (error?.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER")
             reject(stdout.length === EXACT_LIMITS.maxInputBytes ? new ScanOverflow(stdout) : new GitFailed(step));
           else if (error?.killed || error?.signal) reject(new Interrupted(step, "killed"));
           else if (error?.code === 1 && step === "merge-tree" && stdout.length) reject(new Clash(stdout));
           else if (typeof error?.code === "string") reject(new Interrupted(step, "spawn failed"));
+          else if (error && EXHAUSTED.test(stderr.toString("latin1"))) reject(new Interrupted(step, "resources"));
           else if (error || writeFailed) reject(new GitFailed(step));
           else resolve(stdout);
         },

@@ -1,7 +1,7 @@
 import { mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import type { ChangeSummary, Labels } from "@acharapakha/factory-contracts";
-import { mirror, TooLarge } from "./git.ts";
+import { filesystemFailure, mirror, TooLarge } from "./git.ts";
 import { checkJoin, type PushHost } from "./push.ts";
 
 export interface JoinRequest {
@@ -72,9 +72,9 @@ export async function joinBase(host: Pick<PushHost, "scanner" | "stage">, reques
   } = request;
   const { baseRevision, headRevision } = change;
   const dir = join(workPath, ".git");
-  await mkdir(workPath, { mode: 0o700 });
+  await mkdir(workPath, { mode: 0o700 }).catch(filesystemFailure);
   try {
-    await mkdir(dir, { mode: 0o700 });
+    await mkdir(dir, { mode: 0o700 }).catch(filesystemFailure);
     const git = mirror(dir, headRevision.length);
     await git.init();
     const taken = await git.take(change.path, headRevision, maxBytes);

@@ -178,8 +178,9 @@ async function freeze(
   request: TurnExecution,
   id: string,
   revision: string,
-  scope?: PushInput["scope"],
-  checks?: NamedChecks,
+  scope: PushInput["scope"] | undefined,
+  checks: NamedChecks | undefined,
+  signal: AbortSignal,
 ) {
   const { resources, content, folders } = p;
   requireHost(
@@ -208,6 +209,7 @@ async function freeze(
       ...(scope && { scope }),
     },
     (code) => host.report(code),
+    signal,
   );
   if (!checked.ok) throw new Refusal(checked.error.kind);
   requireHost(summaryDigest, "summary_missing");
@@ -274,6 +276,8 @@ export async function finish(
   extra: AbortSignal,
   /** Gives the turn to the writer once more, with this added to its objective. Nothing comes back if that failed. */
   again: (note: string) => Promise<Events | undefined>,
+  /** Ends the turn. */
+  signal: AbortSignal,
 ) {
   const { resources, content, box, output } = p;
   const { logicalTurn, fence } = request;
@@ -324,6 +328,7 @@ export async function finish(
           ? { startHead: helperStartHead, allowedPaths: content.delegation.allowedPaths }
           : undefined,
         checks,
+        signal,
       );
     if (content.review) answerDigest = await keepAnswer(host, p, lastMessage);
   }

@@ -12,9 +12,9 @@ import {
 import { digest, digestBytes } from "@acharapakha/factory-contracts/digest";
 import { err, ok, type Result } from "@acharapakha/factory-contracts/kernel";
 import { matchProtected } from "@acharapakha/factory-domain/policy";
-import { EXACT_LIMITS, type Scanner } from "@acharapakha/factory-platform/scan";
+import { EXACT_LIMITS, type ScanError, type Scanner } from "@acharapakha/factory-platform/scan";
 import { GIT_BRANCH_NAME, POC_BRANCH_NAME } from "@acharapakha/factory-ports/code-host";
-import { filesystemFailure, GitFailed, Interrupted, mirror, objectId, ScanOverflow } from "./git.ts";
+import { exhausted, filesystemFailure, GitFailed, Interrupted, mirror, objectId, ScanOverflow } from "./git.ts";
 import { type ScanHost, type ScanReason, scan, withhold } from "./scan.ts";
 
 type PushReason = ScanReason | "secret_detected";
@@ -343,28 +343,49 @@ interface Inspector extends Pick<PushHost, "scanner" | "stage"> {
   refuse(bytes: Buffer, reason: PushReason): Promise<Result<never, PushError>>;
 }
 
+/** The scan didn't come to an end. The bytes are what a turn withholds if no other try does. No log may print them. */
+class ScanInterrupted extends Interrupted {
+  readonly #bytes: Buffer;
+
+  constructor(cause: string, bytes: Buffer) {
+    super("scan", cause);
+    this.#bytes = bytes;
+  }
+
+  unscanned() {
+    return this.#bytes;
+  }
+}
+
+/** Why the scanner came to no result, if another try can. */
+function scanInterruption(error: ScanError): string | undefined {
+  switch (error.kind) {
+    case "aborted":
+    case "timeout":
+    case "spawn-failed":
+    case "stdin-failed":
+      return error.kind;
+    case "engine-failed":
+      return error.signal ? "killed" : undefined;
+    case "workspace-failed":
+    case "binary-unreadable":
+      return exhausted(error.code) ? error.code : undefined;
+    default:
+      return undefined;
+  }
+}
+
 async function scanPush(host: Inspector, parts: Buffer[], bytes: Buffer): Promise<PushReason | undefined> {
   for (const part of parts) {
     let result: Awaited<ReturnType<Scanner["scan"]>>;
     try {
       result = await host.scanner.scan(part);
     } catch {
-      if (host.joined) throw new Interrupted("scan", "failed");
-      return "scan_failed";
+      throw new ScanInterrupted("failed", bytes);
     }
     if (result?.ok !== true) {
-      const error = result?.error;
-      if (host.joined && error) {
-        switch (error.kind) {
-          case "aborted":
-          case "timeout":
-          case "spawn-failed":
-          case "stdin-failed":
-            throw new Interrupted("scan", error.kind);
-          case "engine-failed":
-            if (error.signal) throw new Interrupted("scan", "killed");
-        }
-      }
+      const cause = result?.error && scanInterruption(result.error);
+      if (cause) throw new ScanInterrupted(cause, bytes);
       return "scan_failed";
     }
     if (!Array.isArray(result.value)) return "scan_failed";
@@ -520,8 +541,7 @@ async function inspect(host: Inspector, input: PushInput): Promise<CheckResult> 
   try {
     await host.stage(summary, combined.patch);
   } catch {
-    if (host.joined) throw new Interrupted("stage", "failed");
-    return err({ kind: "stage_failed" });
+    throw new Interrupted("stage", "failed");
   }
   return ok({ diffDigest, verdicts, ...(POC_BRANCH_NAME.test(branch) && { poc: record }) });
 }
@@ -543,15 +563,19 @@ async function check(host: Inspector, request: PushInput): Promise<CheckResult> 
     if (error instanceof Interrupted) throw error;
     return err({ step: error instanceof GitFailed ? error.step : step });
   } finally {
-    if (cleanup) await rm(cleanup, { recursive: true, force: true }).catch(() => {});
+    if (cleanup) await rm(cleanup, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
   }
 }
 
-/** Check a frozen assignment clone. Only a successful check hands the private mirror to its caller. */
+/**
+ * Check a frozen assignment clone. Only a successful check hands the private mirror to its caller. A check that was
+ * interrupted runs again, three times at most and not after `signal`. Then the turn is refused.
+ */
 export async function checkPush(
   host: PushHost,
   request: PushInput,
   report?: (code: string) => void,
+  signal?: AbortSignal,
 ): Promise<Result<CheckedPush, PushError>> {
   const inspector: Inspector = {
     scanner: host.scanner,
@@ -568,7 +592,9 @@ export async function checkPush(
       step = result.error.step;
     } catch (error) {
       if (!(error instanceof Interrupted)) throw error;
-      if (attempt < 3) continue;
+      if (attempt < 3 && !signal?.aborted) continue;
+      if (error instanceof ScanInterrupted) return withhold(host, error.unscanned(), "scan_failed");
+      if (error.step === "stage") return err({ kind: "stage_failed" });
       step = error.step;
     }
     report?.(`untrusted_fetch:${step}`);
