@@ -128,7 +128,7 @@ export function ticketWriter(agent: LinearAgent, reader: TicketReader) {
     throw unsupported("clientSuppliedIds", "Linear's agent tools choose the ID");
   }
 
-  const changeIssue = (operation: string, issueId: string, wanted: Wanted) =>
+  const changeIssue = (operation: string, issueId: string, wanted: Wanted, revision?: string) =>
     writeOnce({
       operation,
       targets: [id(issueId, "issueId")],
@@ -138,6 +138,9 @@ export function ticketWriter(agent: LinearAgent, reader: TicketReader) {
         return differences(issue, wanted).length === 0 ? { receipt: receiptOf(issue), seen: issue } : { seen: issue };
       },
       dispatch(issue) {
+        // Linear has no conditional write, so this read is the last chance to see a change.
+        if (revision !== undefined && issue.sourceRevision !== revision)
+          throw conflict("issue", "the ticket has changed since it was read");
         const changed = differences(issue, wanted);
         const { labelIds = issue.labelIds, milestoneId } = wanted;
         const labels = [
@@ -202,8 +205,8 @@ export function ticketWriter(agent: LinearAgent, reader: TicketReader) {
       return changeIssue("updateIssue", issueId, wanted);
     }),
 
-    updateIssueStatus: shared(async (issueId: string, stateId: string) =>
-      changeIssue("updateIssueStatus", issueId, { stateId: id(stateId, "stateId") }),
+    updateIssueStatus: shared(async (issueId: string, stateId: string, revision?: string) =>
+      changeIssue("updateIssueStatus", issueId, { stateId: id(stateId, "stateId") }, revision),
     ),
 
     // Let the durable claim decide on the last read inside the ticket's turn. A lost reply still needs a read.

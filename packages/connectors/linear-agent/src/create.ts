@@ -56,7 +56,10 @@ interface Planned {
 interface Journal {
   /** For each key, `"intended"` or the ticket's ID. */
   readonly tickets: Map<string, string>;
-  /** For each key, the digest of the text right after the creation. Only for a ticket that a run saw being created. */
+  /**
+   * For each key, the digest of the text right after the creation. Only from a ticket that a run saw being created. It
+   * is never removed: it says how Linear writes the planned text, which holds for each ticket of this key.
+   */
   readonly texts: Map<string, string>;
 }
 
@@ -242,6 +245,12 @@ export async function createTickets(input: CreateTicketsInput): Promise<CreateTi
   if (twice !== undefined) {
     return stop(`two tickets have the key ${twice}; remove the marker line from all but one, then run again`, twice);
   }
+  // Text copied from one ticket into another brings its marker along. Two keys would then answer for one ticket.
+  for (const { key, issueId, identifier } of created.values()) {
+    const other = [...created.values()].find((ticket) => ticket.issueId === issueId && ticket.key !== key)?.key;
+    if (other !== undefined)
+      return stop(`${identifier} has the marker lines of ${key} and ${other}; leave only its own, then run again`, key);
+  }
   if (wrong.length > 0) return misplaced(wrong);
 
   const read = await readJournal(journalFile, planId);
@@ -267,8 +276,6 @@ export async function createTickets(input: CreateTicketsInput): Promise<CreateTi
   for (const { key, issueId } of created.values()) {
     if (journal.tickets.get(key) === issueId) continue;
     journal.tickets.set(key, issueId);
-    // No run saw this ticket being created, so somebody may have changed it already.
-    journal.texts.delete(key);
     changed = true;
   }
   if (changed && !(await writeJournal(journalFile, planId, journal))) return stop(unwritten);
@@ -278,12 +285,12 @@ export async function createTickets(input: CreateTicketsInput): Promise<CreateTi
     const { key } = ticket;
     const rendered = render(ticket, stateId);
     if (!rendered.ok) return refused(key, rendered.error);
+    const known = journal.tickets.has(key);
     journal.tickets.set(key, "intended");
-    journal.texts.delete(key);
     if (!(await writeJournal(journalFile, planId, journal))) return stop(unwritten, key);
     const result = await source.createIssue({ rendered: rendered.value });
     let made: CreatedTicket;
-    let first: string;
+    let first: string | undefined;
     let moved: readonly string[] = [];
     if (result.ok) {
       const { issueId, identifier } = result.value;
@@ -305,7 +312,8 @@ export async function createTickets(input: CreateTicketsInput): Promise<CreateTi
       }
       const { id: issueId, identifier } = issue;
       made = { key, issueId, identifier, differs: differences(issue, fieldsOf(plan)) };
-      first = textDigest(issue.title, issue.description);
+      // With an earlier entry the ticket may be an old one, which the search had missed and somebody has changed.
+      if (!known) first = textDigest(issue.title, issue.description);
       // The list is new, so every ticket of the plan in it is checked again, not only this one.
       moved = planned.flatMap((other) =>
         found === undefined || "problem" in found
@@ -318,7 +326,7 @@ export async function createTickets(input: CreateTicketsInput): Promise<CreateTi
     created.set(key, made);
     const { issueId } = made;
     journal.tickets.set(key, issueId);
-    journal.texts.set(key, first);
+    if (first !== undefined) journal.texts.set(key, first);
     if (!(await writeJournal(journalFile, planId, journal))) return stop(unwritten, key);
     if (moved.length > 0) return misplaced(moved, key);
   }

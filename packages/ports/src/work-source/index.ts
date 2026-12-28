@@ -521,6 +521,8 @@ export interface UpdateIssueInput {
 export interface UpdateIssueStatusInput {
   readonly issueId: string;
   readonly stateId: string;
+  /** If given, a ticket that has changed since this revision is not written, and the answer is a conflict. */
+  readonly sourceRevision?: string;
 }
 
 export interface CreateCommentInput {

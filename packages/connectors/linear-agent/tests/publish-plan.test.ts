@@ -360,17 +360,116 @@ test("without a remembered text, a ticket that is not as planned moves, or stays
 
 // Why: a stop between the creation and the journal leaves a ticket whose first text nobody saw.
 test("a ticket that is only found after a stop has no first text", async () => {
+  for (const keepUnknown of [false, true]) {
+    const { fake, source, publish, journalFile } = open();
+    const stopping: WorkSource = {
+      ...source,
+      async createIssue(input) {
+        await source.createIssue(input);
+        throw new Error("stopped");
+      },
+    };
+    await assert.rejects(publish({ source: stopping }), /stopped/);
+    shown(fake, "read").title = "Another title";
+    const result = await publish({ todo: true, keepUnknown });
+    assert.ok(result.ok, JSON.stringify(result));
+    assert.deepEqual(Object.keys(JSON.parse(readFileSync(journalFile, "utf8")).texts), ["write", "show"]);
+    assert.deepEqual(result.changed, keepUnknown ? [{ key: "read", differs: ["title"] }] : undefined);
+  }
+});
+
+// Why: the connector reads the ticket once more before it writes, and what it sees there may be a person's new text.
+test("a change after the comparison is compared again before the move", async () => {
+  for (const [often, moved] of [
+    [1, ["write", "read"]],
+    [Number.POSITIVE_INFINITY, []],
+  ] as const) {
+    const { fake, source, publish, states } = open();
+    let changes = 0;
+    const changing: WorkSource = {
+      ...source,
+      async updateIssueStatus(input) {
+        const issue = shown(fake, "show");
+        if (input.issueId === issue.id && changes < often) {
+          changes += 1;
+          // Once the text; without an end only something that the plan doesn't say.
+          if (often === 1) issue.title = "Another title";
+          issue.updatedAt = fake.tick();
+        }
+        return source.updateIssueStatus(input);
+      },
+    };
+    const result = await publish({ source: changing, todo: true });
+    assert.deepEqual(result.ok, often === 1, JSON.stringify(result));
+    assert.ok("moved" in result);
+    assert.deepEqual(result.moved, moved);
+    assert.deepEqual(result.changed, often === 1 ? [{ key: "show", differs: ["title"] }] : undefined);
+    assert.equal(states().filter((id) => id === state("unstarted")).length, moved.length);
+  }
+});
+
+// Why: Linear's search can miss a ticket that is there, and a retry for it must not make a person's text the first one.
+test("a retry that finds the old ticket after all keeps what is known of its first text", async () => {
+  for (const known of [true, false]) {
+    const { fake, source, publish, journalFile } = open();
+    assert.ok((await publish()).ok);
+    const { texts, ...older } = JSON.parse(readFileSync(journalFile, "utf8"));
+    if (!known) writeFileSync(journalFile, JSON.stringify(older));
+    const issue = shown(fake, "write");
+    issue.title = "Another title";
+    let lists = 0;
+    const missing: WorkSource = {
+      ...source,
+      async listIssues(query) {
+        const page = await source.listIssues(query);
+        lists += 1;
+        if (lists > 1 || !page.ok) return page;
+        return { ok: true, value: { ...page.value, issues: page.value.issues.filter(({ id }) => id !== issue.id) } };
+      },
+      // Nothing was sent, because the connector could not read the state before the write.
+      createIssue: async () => ({ ok: false, error: AMBIGUOUS }),
+    };
+    const result = await publish({ source: missing, retry: ["write"], todo: true, keepUnknown: true });
+    assert.ok(result.ok, JSON.stringify(result));
+    assert.deepEqual(result.changed, [{ key: "write", differs: ["title"] }]);
+    assert.equal(JSON.parse(readFileSync(journalFile, "utf8")).texts.write, known ? texts.write : undefined);
+  }
+});
+
+// Why: a refused retry must not cost the ticket its first text, or the next call would move what somebody changed.
+test("a retry that the connector refuses keeps the first text", async () => {
   const { fake, source, publish } = open();
-  const stopping: WorkSource = {
+  assert.ok((await publish()).ok);
+  const issue = shown(fake, "write");
+  issue.title = "Another title";
+  let hidden = true;
+  const missing: WorkSource = {
     ...source,
-    async createIssue(input) {
-      await source.createIssue(input);
-      throw new Error("stopped");
+    async listIssues(query) {
+      const page = await source.listIssues(query);
+      if (!hidden || !page.ok) return page;
+      return { ok: true, value: { ...page.value, issues: page.value.issues.filter(({ id }) => id !== issue.id) } };
     },
   };
-  await assert.rejects(publish({ source: stopping }), /stopped/);
-  shown(fake, "read").title = "Another title";
-  const result = await publish({ todo: true, keepUnknown: true });
+  const refused = await publish({ source: missing, retry: ["write"] });
+  assert.ok(!refused.ok && refused.step === "create", JSON.stringify(refused));
+  hidden = false;
+  const result = await publish({ todo: true });
   assert.ok(result.ok, JSON.stringify(result));
-  assert.deepEqual(result.changed, [{ key: "read", differs: ["title"] }]);
+  assert.deepEqual(result.changed, [{ key: "write", differs: ["title"] }]);
+});
+
+// Why: a text copied into another ticket brings its marker along, and one key would move what the other keeps.
+test("a ticket with the markers of two keys stops the plan before anything is written", async () => {
+  const { fake, publish, states } = open();
+  assert.ok((await publish()).ok);
+  const [kept, copied] = [shown(fake, "read"), shown(fake, "write")];
+  kept.description += `\n\n${copied.description}`;
+  fake.issues.delete(copied.id);
+  const written = fake.mutations;
+  const result = await publish({ todo: true });
+  assert.ok(!result.ok && result.step === "create", JSON.stringify(result));
+  assert.ok(result.reason.includes(`${kept.identifier} has the marker lines of read and write`), result.reason);
+  assert.equal(fake.mutations, written);
+  assert.deepEqual(states(), Array(2).fill(state("backlog")));
 });
