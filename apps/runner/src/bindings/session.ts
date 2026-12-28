@@ -329,7 +329,11 @@ export async function openSessionHost(
           projectId,
           hostId,
           repository,
-          protectedValues: [key, ...accountEmails, ...digests].map((s) => Buffer.from(s)),
+          protectedValues: [
+            key,
+            ...digests,
+            ...accountEmails.map((asciiCaseInsensitive) => ({ asciiCaseInsensitive })),
+          ],
         }),
     },
     progress: report,

@@ -18,7 +18,7 @@ test("the usable addresses count, and everything else is left out", async (t) =>
   await assert.rejects(readAccountEmails(root));
   // The two forms of a file that was written when an address was still required.
   assert.deepEqual(await read("one@example.com\n"), ["one@example.com"]);
-  assert.deepEqual(await read("claude: one@example.com\ncodex: two@example.com\n"), [
+  assert.deepEqual(await read("claude: one@example.com\r\ncodex: two@example.com\n"), [
     "one@example.com",
     "two@example.com",
   ]);

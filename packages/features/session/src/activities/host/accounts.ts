@@ -20,6 +20,6 @@ export async function readAccountEmails(file: string): Promise<readonly string[]
     if (error.code === "ENOENT") return "";
     throw error;
   });
-  const lines = text.split("\n");
+  const lines = text.split(/\r?\n/);
   return [...new Set(lines.map((line) => line.replace(/^(claude|codex|agy): /, "")).filter(validAddress))];
 }
