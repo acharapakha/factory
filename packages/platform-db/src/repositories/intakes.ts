@@ -1,11 +1,14 @@
 import {
+  type AcceptedRevision,
   type BoundIntakeSignal,
   type CommandReceipt,
   type IntakeRecord,
   type ItemState,
   type Labels,
+  type MainVerificationRequest,
   type QuotaQuery,
   type Ref,
+  type RepairStart,
   validateContract,
   validateId,
   validateItemId,
@@ -326,61 +329,160 @@ function startIntake(
     const itemId = start?.value.itemId ?? last?.itemId;
     if (!validateItemId(itemId)) throw new Error("Invalid item start");
 
-    const intakeId = `intake-${key}`;
-    const receivedAt = new Date().toISOString();
-    const sourceEvent = {
-      connectorInstanceId,
-      sourceEventId: key,
-      observedAt: receivedAt,
-      provenanceRef: intakeId,
-    };
-    const record: IntakeRecord = {
-      intakeId,
-      sourceObject: { projectId: ctx.projectId, connectorInstanceId, sourceObjectId },
-      sourceEvent,
-      bindingRef: connectorInstanceId,
-      contentRef: {
-        projectId,
-        kind: "ticket",
-        id: intakeId,
-        schemaId: "urn:factory:intake:IntakeRecord:1",
-        labels: ticket.objective.labels,
-        provenanceRef: intakeId,
-      },
-      ...(running ? { disposition: "dismissed", rejectionRef: DUPLICATE_START } : { disposition: "observed" }),
-    };
-    if (!validateContract("urn:factory:intake:IntakeRecord:1", record, { projectId }).ok)
-      throw new Error("Invalid intake");
-    await tx.query(
-      sql.insertIntake,
+    return saveStart(
+      tx,
       projectId,
-      intakeId,
-      connectorInstanceId,
-      sourceObjectId,
-      running ? null : tryNumber,
+      key,
+      { ...source, ticket: auto ? { ...ticket, automaticRevision: revision } : ticket },
       itemId,
-      workType,
-      JSON.stringify(record),
-      JSON.stringify(auto ? { ...ticket, automaticRevision: revision } : ticket),
-      receivedAt,
+      tryNumber,
+      start?.value,
     );
-    if (start) {
-      const signal: BoundIntakeSignal = { projectId, intakeId, bindingRef: connectorInstanceId, sourceEvent };
-      // Without the receipt's key: the receipt is settled here, and the relay only reports the delivery.
-      await enqueueIntent(tx, projectId, {
-        kind: "dispatch",
-        dedupeKey: intakeId,
-        target: itemId,
-        contract: "urn:factory:pipeline:BoundIntakeSignal:1",
-        payload: json(signal),
-        preconditions: { start: json(start.value) },
-      });
-    }
-    return {
-      variant: "applied",
-      resultingRef: itemRef(projectId, running ? "running_item" : "item", itemId, intakeId),
-    };
   };
+}
+
+async function saveStart(
+  tx: Tx,
+  projectId: ProjectContext["projectId"],
+  key: string,
+  { connectorInstanceId, sourceObjectId, ticket, workType }: Source,
+  itemId: string,
+  tryNumber: number,
+  start?: Start,
+): Promise<Decision> {
+  const running = !start;
+  const intakeId = `intake-${key}`;
+  const receivedAt = new Date().toISOString();
+  const sourceEvent = {
+    connectorInstanceId,
+    sourceEventId: key,
+    observedAt: receivedAt,
+    provenanceRef: intakeId,
+  };
+  const record: IntakeRecord = {
+    intakeId,
+    sourceObject: { projectId, connectorInstanceId, sourceObjectId },
+    sourceEvent,
+    bindingRef: connectorInstanceId,
+    contentRef: {
+      projectId,
+      kind: "ticket",
+      id: intakeId,
+      schemaId: "urn:factory:intake:IntakeRecord:1",
+      labels: ticket.objective.labels,
+      provenanceRef: intakeId,
+    },
+    ...(running ? { disposition: "dismissed", rejectionRef: DUPLICATE_START } : { disposition: "observed" }),
+  };
+  if (!validateContract("urn:factory:intake:IntakeRecord:1", record, { projectId }).ok)
+    throw new Error("Invalid intake");
+  await tx.query(
+    sql.insertIntake,
+    projectId,
+    intakeId,
+    connectorInstanceId,
+    sourceObjectId,
+    running ? null : tryNumber,
+    itemId,
+    workType,
+    JSON.stringify(record),
+    JSON.stringify(ticket),
+    receivedAt,
+  );
+  if (start) {
+    const signal: BoundIntakeSignal = { projectId, intakeId, bindingRef: connectorInstanceId, sourceEvent };
+    // Without the receipt's key: the receipt is settled here, and the relay only reports the delivery.
+    await enqueueIntent(tx, projectId, {
+      kind: "dispatch",
+      dedupeKey: intakeId,
+      target: itemId,
+      contract: "urn:factory:pipeline:BoundIntakeSignal:1",
+      payload: json(signal),
+      preconditions: { start: json(start) },
+    });
+  }
+  return {
+    variant: "applied",
+    resultingRef: itemRef(projectId, running ? "running_item" : "item", itemId, intakeId),
+  };
+}
+
+/** A synthetic source has one try for the lifetime of the original, even if the host later selects another job. */
+export const REPAIR_SOURCE = "factory-repair";
+
+type RepairSource = {
+  original: sql.Intake;
+  target: AcceptedRevision["target"];
+  start: Record<string, unknown>;
+};
+
+async function repairSource(tx: Tx, input: MainVerificationRequest): Promise<RepairSource | RepairStart> {
+  const { itemId, revisionRef, traversalId } = input;
+  const refused = { variant: "refused", reason: "ineligible" } as const;
+  const original = await intakeOf(tx, itemId);
+  if (original?.record.disposition !== "admitted" || original.record.sourceObject.connectorInstanceId === REPAIR_SOURCE)
+    return refused;
+  const merge = (await tx.query(sql.acceptedOnRoute, itemId)).find(
+    (r) => r.revisionRef === revisionRef && r.traversalId === traversalId,
+  );
+  if (!merge) return refused;
+  const [prior] = await tx.query(sql.latestTry, REPAIR_SOURCE, itemId);
+  if (prior && validateItemId(prior.itemId)) return { variant: "started", repairItemId: prior.itemId };
+  const { mode, draining } = await policy(tx);
+  if (mode !== "auto" || !(await tx.query(projectActive))[0]) return refused;
+  if (draining) return { variant: "refused", reason: "draining" };
+  const [start] = await tx.query(sql.originalStart, original.record.intakeId, itemId);
+  if (start?.kind !== "start" || start.itemId !== itemId || start.projectId !== input.projectId) return refused;
+  return { original, target: merge.target, start };
+}
+
+export function readRepairSource(ctx: ProjectContext, input: MainVerificationRequest) {
+  if (ctx.projectId !== input.projectId) invalid("Invalid repair project");
+  return repository(ctx).snapshot((tx) => repairSource(tx, input));
+}
+
+/** Repeat the checks under the same lock as policy changes. Only this path may exceed max_open. */
+export function submitRepair(
+  ctx: ProjectContext,
+  input: MainVerificationRequest,
+  jobId: number,
+  build: (source: RepairSource, key: string) => { ticket: sql.IntakeTicket; start: Start },
+): Promise<RepairStart> {
+  const { run, client, actor } = repository(ctx);
+  if (
+    client ||
+    actor.kind !== "service" ||
+    ctx.projectId !== input.projectId ||
+    !Number.isSafeInteger(jobId) ||
+    jobId < 1
+  )
+    invalid("Invalid repair");
+  return run(async (tx) => {
+    await tx.query(sql.lockStarts, ctx.projectId);
+    const source = await repairSource(tx, input);
+    if ("variant" in source) return source;
+    const key = digest([ctx.projectId, source.target.revision, jobId]).slice(7);
+    const { ticket, start } = build(source, key);
+    const repairItemId = start.itemId;
+    if (
+      ticket.tracker ||
+      repairItemId !== `repair-${key}` ||
+      !validateItemId(repairItemId) ||
+      !validateId(ticket.identifier)
+    )
+      invalid("Invalid repair");
+    rejectNul(ticket);
+    await saveStart(
+      tx,
+      ctx.projectId,
+      repairItemId,
+      { connectorInstanceId: REPAIR_SOURCE, sourceObjectId: input.itemId, ticket, workType: source.original.workType },
+      repairItemId,
+      1,
+      start,
+    );
+    return { variant: "started", repairItemId };
+  });
 }
 
 /** The intake that made the item, with the ticket's text. Give the text on only with its labels. */

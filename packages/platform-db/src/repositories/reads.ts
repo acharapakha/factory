@@ -20,11 +20,11 @@ import { agentSeconds, helperSettings, waitingForSlot } from "../statements/capa
 import { head, priorActivity } from "../statements/core.ts";
 import { helperReports, stageFinal } from "../statements/delegations.ts";
 import { bodiesOfItems, read as effect } from "../statements/effects.ts";
-import { startedItems } from "../statements/intakes.ts";
+import { acceptedOnRoute, repairWaits, startedItems, triesOfItems } from "../statements/intakes.ts";
 import * as items from "../statements/items.ts";
 import { missingWorkflows } from "../statements/lost-items.ts";
 import { type ItemTiming, itemIntervals, itemTurnTimings } from "../statements/observations.ts";
-import { continuation, remarks } from "../statements/remarks.ts";
+import { continuation, openQuestions, remarks } from "../statements/remarks.ts";
 import { itemAttemptUsage, itemTurns, itemUsage, runReport, runResult } from "../statements/runs.ts";
 import { lastSnapshot, snapshotByRef } from "../statements/settings.ts";
 import * as ship from "../statements/ship.ts";
@@ -32,7 +32,7 @@ import { itemSpendAttempts, spendAttempts, spendStarts } from "../statements/spe
 import type { Tx } from "../transaction.ts";
 import { page, repository } from "./activity.ts";
 import { delegation } from "./delegations.ts";
-import { activeTries, agentLimit, automaticPlaces, intakeOf, policy, ticketsAtWork } from "./intakes.ts";
+import { activeTries, agentLimit, automaticPlaces, intakeOf, policy, REPAIR_SOURCE, ticketsAtWork } from "./intakes.ts";
 import { bugInput, chosenBrief, outlineId, workOf, worksOf } from "./items.ts";
 import { invalid } from "./refusal.ts";
 import { latest, type Source, snapshotId } from "./settings.ts";
@@ -49,6 +49,16 @@ export function reads(tx: Tx, projectId: string) {
   const stageResult = async (itemId: string) => (await tx.query(researchResult, known(itemId), null))[0] ?? null;
   return Object.freeze({
     item: async (itemId: string) => (await tx.query(items.item, known(itemId)))[0] ?? null,
+    async repairWaits(itemIds: readonly string[]) {
+      return new Map(
+        (await tx.query(repairWaits, REPAIR_SOURCE, itemIds)).map(({ itemId, reason }) => [itemId, reason]),
+      );
+    },
+    acceptedOnRoute: (itemId: string) => tx.query(acceptedOnRoute, known(itemId)),
+    async repairIntake(itemId: string) {
+      const [row] = await tx.query(triesOfItems, [known(itemId)]);
+      return row ?? null;
+    },
     /** What the next grant would find: its own order, with lapsed claims seen as cleared. It writes and locks nothing. */
     async deliveryOrder(): Promise<Pick<DeliveryOrder, "holder" | "next">> {
       const claims = await tx.query(items.deliveryClaims);
@@ -114,6 +124,7 @@ export function reads(tx: Tx, projectId: string) {
     runStart: async (runId: string) => (await tx.query(runStart, known(runId)))[0] ?? null,
     continuation: async (runId: string) => (await tx.query(continuation, known(runId)))[0] ?? null,
     /** All owner evidence for the gate, including inputs already received by an earlier writer. */
+    openQuestions: (itemId: string) => tx.query(openQuestions, known(itemId)),
     async ownerInput(itemId: string) {
       return (await tx.query(remarks, known(itemId))).map(({ text: _, ...entry }) => entry);
     },
@@ -152,10 +163,14 @@ export function reads(tx: Tx, projectId: string) {
     researchBrief: stageResult,
     direction: async (itemId: string) => (await tx.query(direction, known(itemId)))[0] ?? null,
     chosenBrief: (itemId: string) => chosenBrief(tx, known(itemId)),
-    /** The last review of the item's finished change, if one has started. */
-    async review(itemId: string) {
-      const [review] = await tx.query(lastReview, known(itemId));
-      if (!review) return null;
+    /**
+     * The last review of the item's finished change, if one has started. None when its runtime was withdrawn, unless
+     * `evenRevoked`: for what was decided by it before.
+     */
+    async review(itemId: string, evenRevoked = false) {
+      const [found] = await tx.query(lastReview, known(itemId));
+      if (!found || (found.revoked && !evenRevoked)) return null;
+      const { revoked: _, ...review } = found;
       // A replacement may have selected its runtime but never reached assembly.
       const [latest] = await tx.query(selectedRun, itemId, review.traversalId);
       return latest === review.runId ? review : null;

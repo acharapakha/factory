@@ -35,6 +35,8 @@ import type { Attempt, BrokerAccess, BrokerApproval, BrokerOperation, BrokerTran
 export const CI_PENDING = "ci_pending";
 /** The approval was taken back before anything was sent. The workflow then asks again. */
 export const APPROVAL_WITHDRAWN = "approval_withdrawn";
+/** What a step waits for when something was sent and whoever approved it may no longer do so. */
+export const APPROVAL_HELD = "approval_held";
 
 function advance(state: AuthorizationState, event: AuthorizationEvent) {
   const result = authorize(state, event);
@@ -253,6 +255,12 @@ function changes(op: BrokerOperation, planned: Snapshot, current: Snapshot) {
       hasMerged(op, planned, current) ||
       (current.facts.audience === planned.facts.audience && widerReach(current.destination.reach, reach) === reach),
   };
+}
+
+/** Whether the change can't be merged as approved, whoever approved it: it or its target changed, or its checks failed for good. */
+export function ruledOut(op: BrokerOperation, current: Snapshot) {
+  const same = changes(op, step(op, current.facts.stepId), current);
+  return Object.values(same).includes(false) || (!awaitedChecks(op, current) && failedChecks(current) !== undefined);
 }
 
 /**

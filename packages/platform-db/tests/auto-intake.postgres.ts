@@ -1,26 +1,34 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { type TestContext, test } from "node:test";
 import { setTimeout } from "node:timers/promises";
+import { validateAcceptedRevision, validateGateAssessment, validateItemId } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import { aRelease, testRunRules } from "@acharapakha/factory-testkit";
 import { operatorClient } from "@acharapakha/factory-testkit/postgres";
 import {
   changeAdmission,
   endDeliveryWait,
+  keepShipRecord,
   type QuotaAccount,
   readAdmission,
   readItemIntake,
+  readRepairSource,
   readTogether,
   recordAdmission,
   recordCapacityPool,
+  recordItemTransition,
   recordRunTransition,
   recordRuntimeRelease,
   StorageRefusal,
   startDeliveryWait,
   submitIntake,
+  submitRepair,
+  takeStageTurn,
+  withheld,
 } from "../src/index.ts";
 import { openDirectory } from "../src/provision.ts";
-import { clean, openOwner, openProject, startRun, untrusted } from "./live-run.ts";
+import { clean, openOwner, openProject, repairObjectiveLabels, startRun, untrusted } from "./live-run.ts";
 
 const account = { provider: "claude", providerAccountRef: "host-login" };
 const setupDigest = digest("setup");
@@ -515,4 +523,152 @@ test("the unfinished tickets come in the order of their start, with only the run
   );
   for (const item of ["item-mine", "item-unhelped"])
     assert.equal((await readTogether(context, (read) => read.writers(item))).helped, true);
+});
+
+// Why: the factory never completes such a ticket itself. Without this its dependents could only be started by hand.
+test("a dependency that ended after its merge needs only the tracker's proof", async (t) => {
+  const { auto, enable, manual, asOwner, projectId, context } = await setup(t);
+  await enable();
+  const intakeId = (await manual()).resultingRef?.provenanceRef;
+  assert.ok(intakeId);
+  await recordAdmission(context, intakeId, { variant: "admitted", repository: "repo", baseRevision: "base" });
+  await asOwner(
+    `insert into public.items_projection values
+    ($1,'item-one-1',$2,'failed',0,'{"variant":"stable"}',null,'[{"stageId":"ship","traversalId":"last"}]',4,'end')`,
+    [projectId, workType],
+  );
+  const dependent = () => auto("two", ["one"]);
+  assert.deepEqual(await dependent(), refused("blocker_unknown"));
+  const scope = { projectId, itemId: "item-one-1", traversalId: "last" };
+  await keepShipRecord(context, "assessment", "assessed", async () => ({
+    subjectId: "approval",
+    body: { assessment: { approvalId: "approval", gateKind: "ship", scope } },
+  }));
+  assert.deepEqual(await dependent(), refused("blocker_unknown"));
+  await keepShipRecord(context, "accepted", "digest", async () => ({
+    subjectId: "revision",
+    body: { integrityDecisionRef: "approval", revisionRef: "revision", revisionDigest: "digest" },
+  }));
+  assert.equal((await dependent()).variant, "applied");
+});
+
+test("one concurrent repair at capacity takes the next agent turn while dependents stay blocked", async (t) => {
+  const { enable, auto, automatic, context, projectId, asOwner, race, provenance, drain } = await setup(t);
+  await enable(1);
+  const itemId = "item-one-1";
+  assert.ok(validateItemId(itemId));
+  const admitted = await submitIntake(context, {
+    ...automatic(),
+    build: () => ({ ok: true, value: { kind: "start", projectId, itemId } }),
+  });
+  assert.equal(admitted.variant, "applied");
+  const intakeId = admitted.resultingRef.provenanceRef;
+  await recordAdmission(context, intakeId, { variant: "admitted", repository: "repo", baseRevision: "base" });
+  const scope = { projectId, itemId, traversalId: "last" };
+  await asOwner(
+    `insert into public.items_projection values
+ ($1,$2,$3,'running',0,'{"variant":"stable"}',null,'[{"stageId":"ship","traversalId":"last"}]',4,'merge')`,
+    [projectId, itemId, workType],
+  );
+  await asOwner(
+    `insert into public.stage_turns values
+ ($1,$2,'last','delivery',1,false,false,now(),'claim',now(),now())`,
+    [projectId, itemId],
+  );
+  const example = (path: string): unknown =>
+    JSON.parse(readFileSync(new URL(`../../contracts/fixtures/valid/${path}.json`, import.meta.url), "utf8")).value;
+  const revision = example("security/AcceptedRevision/basic");
+  const assessment = example("ship/GateAssessment/owner-required");
+  assert.ok(validateAcceptedRevision(revision));
+  assert.ok(validateGateAssessment(assessment));
+  const input = { ...scope, revisionRef: revision.revisionRef };
+  assert.deepEqual(await readRepairSource(context, input), refused("ineligible"));
+  await keepShipRecord(context, "assessment", "assessed", async () => ({
+    subjectId: revision.integrityDecisionRef,
+    body: { assessment: { ...assessment, scope } },
+  }));
+  await keepShipRecord(context, "accepted", revision.revisionDigest, async () => ({
+    subjectId: revision.revisionRef,
+    body: revision,
+  }));
+  const repair = () =>
+    submitRepair(context, input, 42, ({ start, original, target }, key) => ({
+      start: { ...start, itemId: `repair-${key}` },
+      ticket: {
+        identifier: "repair:unit",
+        objective: {
+          text: "Quoted repair",
+          labels: repairObjectiveLabels(original.ticket.objective.labels, target),
+        },
+      },
+    }));
+  // The merged ticket gave up its place, and another one took it.
+  const filler = await auto("filler");
+  assert.equal(filler.variant, "applied");
+  const [first, second] = await race(repair, repair);
+  assert.deepEqual(first, second);
+  assert.equal(first.variant, "started");
+  const id = first.repairItemId;
+  assert.equal(id, `repair-${digest([projectId, revision.target.revision, 42]).slice(7)}`);
+  assert.deepEqual(await asOwner("select target_ref from public.outbox where target_ref=$1", [id]), [
+    { target_ref: id },
+  ]);
+  assert.deepEqual(new Set((await readAdmission(context)).activeItemIds), new Set([itemId, "item-filler-1", id]));
+  await recordAdmission(context, filler.resultingRef.provenanceRef, {
+    variant: "dismissed",
+    reason: "source_update_failed",
+  });
+  assert.equal((await readTogether(context, (read) => read.repairWaits([itemId]))).get(itemId), "main_repair:unit");
+  assert.deepEqual(await auto("blocked", ["one"]), refused("blocker_open"));
+  assert.equal((await auto("other")).variant, "refused");
+  const intake = await readItemIntake(context, id);
+  assert.ok(intake);
+  assert.equal(intake.ticket.tracker, undefined);
+  assert.deepEqual(intake.ticket.objective.labels.uSources, ["one", digest(["check", revision.target])]);
+  assert.equal(withheld({ checks: [] }, intake.ticket.objective.labels), false);
+  await recordAdmission(context, intake.record.intakeId, {
+    variant: "admitted",
+    repository: "repo",
+    baseRevision: "new-head",
+  });
+  await asOwner(
+    `insert into public.items_projection values
+ ($1,'earlier',$2,'running',0,'{"variant":"stable"}',null,'[{"stageId":"write","traversalId":"queued"}]',4,'wait')`,
+    [projectId, workType],
+  );
+  await asOwner(
+    `insert into public.stage_turns values
+ ($1,'earlier','queued','agent',2,false,true,now(),null,null,null)`,
+    [projectId],
+  );
+  const causation = { variant: "root", correlationId: "repair" } as const;
+  await recordItemTransition(
+    context,
+    {
+      projectId,
+      itemId: id,
+      workflowId: `wi/${id}`,
+      effectSeq: 1,
+      fromState: "received",
+      toState: "running",
+      causation,
+    },
+    { expectedRevision: 0, workType, turnKind: "agent", enter: { stageId: "write", traversalId: "fix" } },
+    {
+      eventId: "repair-began",
+      contexts: [{ kind: "item", id }],
+      labels: clean,
+      causation,
+      servingBuild: "worker",
+      provenance: provenance("began", clean),
+    },
+  );
+  assert.equal(
+    await takeStageTurn(context, { itemId: "earlier", traversalId: "queued", claimId: "ordinary" }),
+    "waiting",
+  );
+  assert.equal(await takeStageTurn(context, { itemId: id, traversalId: "fix", claimId: "first" }), "granted");
+  await asOwner("update public.items_projection set status='failed' where item_id=$1", [id]);
+  await drain();
+  assert.deepEqual(await repair(), first);
 });

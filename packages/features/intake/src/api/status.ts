@@ -9,7 +9,7 @@ import {
 } from "@acharapakha/factory-platform-db";
 import type { WorkflowStateInfo } from "@acharapakha/factory-ports/work-source";
 
-function desired({
+export function desired({
   status,
   accepted,
   unsettledMerge,
@@ -19,9 +19,8 @@ function desired({
   unsettledMerge: boolean;
 }): TrackerStatus | "pause" | null {
   if (status === "stopping") return "pause";
-  if (accepted) return "completed";
-  if (status === "delivered" || status === "closed") return null;
-  if (status === "cancelled" || status === "failed") return unsettledMerge ? null : "unstarted";
+  if (status === "delivered" || status === "closed") return accepted ? "completed" : null;
+  if (status === "cancelled" || status === "failed") return accepted || unsettledMerge ? null : "unstarted";
   return "started";
 }
 

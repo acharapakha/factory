@@ -10,6 +10,7 @@ import { setTimeout as pause } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import { checkRegister, type Register } from "../../apps/api/src/bindings/incident-case.ts";
 import { isProjectAdditions, type ProjectRequestHold, readHold } from "../../apps/api/src/bindings/project-requests.ts";
+import { readBuild } from "./build.ts";
 import {
   commandStart,
   databaseEnv,
@@ -22,7 +23,6 @@ import {
   places,
   previousStart,
   Refused,
-  readBuild,
   readStack,
   runningCommand,
   stackState,

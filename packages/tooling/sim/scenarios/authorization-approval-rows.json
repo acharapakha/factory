@@ -204,7 +204,7 @@
       "i": "pProgram",
       "e": "approve_without_owner",
       "g": {
-        "gate_with_nothing_critical": true
+        "gate_with_no_outstanding_rules": true
       },
       "expect": "approved"
     },

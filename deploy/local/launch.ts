@@ -306,11 +306,18 @@ export function launch(
     reportsChanged?.();
   };
   const runnerFirst = restored && !several;
+  function reviewNotice(p: LocalProject) {
+    if (p.reviewApproval)
+      say(
+        `Project ${p.projectId}: A passed review by another provider approves changes without you unless only you can decide. To turn this off, set reviewApproval: false.`,
+      );
+  }
   const start =
     (role: "worker" | "runner"): ProgramStage =>
     (progress) => {
       if (progress.satOut.includes("recovery check")) return [];
       const hosts = role === "runner" && !runnerFirst ? withWorker(progress) : selected;
+      if (role === "worker") hosts.forEach(reviewNotice);
       return hosts.map(
         (p): Program =>
           rehearse({
@@ -438,6 +445,7 @@ export function launch(
       publish(ready);
     },
     pair(p: LocalProject, places: number | undefined): Program[] {
+      reviewNotice(p);
       confirmed.delete(p.projectId);
       return (["worker", "runner"] as const).map((role) => ({
         ...rehearse(role === "runner" ? withPlaces(jobs.runner(p), places) : jobs.worker(p)),

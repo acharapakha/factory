@@ -15,6 +15,8 @@ export const HOST_UNREADABLE = "host_unreadable";
 export const BASE_MOVED = "base_moved";
 /** Why the broker denied the first step: the approval was taken back, and nothing was sent. */
 export const APPROVAL_WITHDRAWN = "approval_withdrawn";
+/** What a step waits for: something was sent, and whoever approved it may no longer do so. */
+export const APPROVAL_HELD = "approval_held";
 /** The broker's other reasons. A denial without any was the code host's. */
 export const ACCESS_WITHDRAWN = "access_withdrawn";
 export const POLICY_CHANGED = "policy_changed";
@@ -72,6 +74,8 @@ const DISPATCH: ActivityOptions = {
   heartbeatTimeout: "30s",
   retry: { ...CONTROL.retry, maximumAttempts: 125 },
 };
+// Include time in the queue so that an unanswered poll cannot hold the item open indefinitely.
+const VERIFY_MAIN: ActivityOptions = { ...STEP, scheduleToCloseTimeout: "1m" };
 /** A merge that is done must be recorded, so an outage is waited out, though not for ever. */
 const ACCEPTANCE: ActivityOptions = { ...CONTROL, scheduleToCloseTimeout: "1 day" };
 
@@ -146,6 +150,8 @@ export function declaredCalls(workflowId: string, count: () => number) {
     recordTransition: sequenced(((i) =>
       callActivity("pipeline.recordTransition.v1", CONTROL, i)) as Activity<"pipeline.recordTransition.v1">),
     takeTurn: counted(((i) => callActivity("pipeline.takeTurn.v1", CONTROL, i)) as Activity<"pipeline.takeTurn.v1">),
+    startWait: counted(((i) => callActivity("pipeline.startWait.v1", CONTROL, i)) as Activity<"pipeline.startWait.v1">),
+    endWait: counted(((i) => callActivity("pipeline.endWait.v1", CONTROL, i)) as Activity<"pipeline.endWait.v1">),
     releaseLeases: counted(((i) => callActivity("lease.release.v1", CONTROL, i)) as Activity<"lease.release.v1">),
     requestHumanStep: counted(((i) =>
       callActivity("humanDesk.requestStep.v1", CONTROL, i)) as Activity<"humanDesk.requestStep.v1">),
@@ -179,6 +185,11 @@ export function declaredCalls(workflowId: string, count: () => number) {
       callActivity("approval.readAnswer.v1", ANSWER, i)) as Activity<"approval.readAnswer.v1">),
     requestApproval: counted(((i) =>
       callActivity("approval.request.v1", CONTROL, i)) as Activity<"approval.request.v1">),
+    startRepair: counted(((i) =>
+      callActivity("intake.startRepair.v1", RETURN_CI, i)) as Activity<"intake.startRepair.v1">),
+    verifyRepair: counted(((i) =>
+      callActivity("gate.verifyRepair.v1", VERIFY_MAIN, i)) as Activity<"gate.verifyRepair.v1">),
+    verifyMain: counted(((i) => callActivity("gate.verifyMain.v1", VERIFY_MAIN, i)) as Activity<"gate.verifyMain.v1">),
     recordAccepted: counted(((i) =>
       callActivity("gate.recordAccepted.v1", ACCEPTANCE, i)) as Activity<"gate.recordAccepted.v1">),
   };
