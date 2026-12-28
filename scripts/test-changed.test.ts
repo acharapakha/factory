@@ -16,18 +16,19 @@ function repository(t: TestContext) {
     mkdirSync(join(cwd, dirname(path)), { recursive: true });
     writeFileSync(join(cwd, path), text);
   };
-  const run = (...args: string[]) =>
+  const runFrom = (folder: string, ...args: string[]) =>
     spawnSync(process.execPath, [join(import.meta.dirname, "test-changed.ts"), ...args], {
-      cwd,
+      cwd: join(cwd, folder),
       env,
       encoding: "utf8",
     });
+  const run = (...args: string[]) => runFrom(".", ...args);
   const list = (...args: string[]) => {
     const result = run("--list", ...args);
     assert.equal(result.status, 0, result.stderr);
     return result.stdout.trim().split("\n");
   };
-  return { cwd, git, write, run, list };
+  return { cwd, git, write, run, runFrom, list };
 }
 
 // Why: a change behind a shared entry point should reach only the callers of that name.
@@ -47,6 +48,18 @@ test("follows values, helpers and missing files across packages", (t) => {
   write(`${tests}/other.test.ts`, `import { type value, y } from "${name}/api";`);
   write(`${tests}/type.test.ts`, `import type { value } from "${name}/api";`);
   write(`${tests}/child.test.ts`, 'const code = `await import("../one/src/x.ts")`;');
+  write(`${tests}/eval.test.ts`, `spawn(node, ["--eval", 'import { value } from "${name}/api"']);`);
+  write(`${tests}/dynamic.test.ts`, `spawn(node, ["--eval", 'await import("${name}/api")']);`);
+  write("packages/two/unit/CHARTER.md", "");
+  write("packages/two/unit/src/main.ts", `import { value } from "${name}/api";`);
+  write("packages/two/unit/tests/unit.test.ts", 'spawn(node, [join(root, "src/main.ts")]);');
+  write(`${tests}/joined.test.ts`, 'const cli = join(root, "unit", "src", "main.ts"); spawn(node, [cli]);');
+  write(`${tests}/runner.test.ts`, 'execFileSync(node, [join(packages, "two/unit/src/main.ts")]);');
+  write(
+    `${tests}/examples.test.ts`,
+    'spawn(node, ["other.ts"]); for (const [path] of [["packages/two/unit/src/main.ts"]]) check(path);',
+  );
+  write(`${tests}/args.test.ts`, 'const args = ["packages/two/unit/src/main.ts"]; spawn(node, args);');
   write(`${tests}/query.test.ts`, 'type T = typeof import("../../one/src/x.ts");');
   write(`${tests}/all.test.ts`, `import * as api from "${name}/api";`);
   write(`${tests}/service.postgres.ts`, `await import("${name}/api");`);
@@ -60,23 +73,64 @@ test("follows values, helpers and missing files across packages", (t) => {
   const missing = run("--list");
   assert.notEqual(missing.status, 0);
   assert.match(missing.stderr.trim(), /^.*origin\/main.*--base.*$/);
+  const bad = run("--base", "nope");
+  assert.equal(bad.status, 1);
+  assert.match(bad.stderr.trim(), /^Cannot .*nope.*--base.*$/);
   write(`${source}/x.ts`, "export const x = 3;");
   git("add", ".");
   write("packages/one/CHARTER.md", "new");
   rmSync(join(cwd, tests, "gone.md"));
   write(`${tests}/new.test.ts`, 'import "./helper.ts"; throw Error("list ran a test");');
-  const via = `${source}/x.ts -> ${source}/index.ts -> ${source}/api.ts -> ${tests}`;
+  const api = `${source}/x.ts -> ${source}/index.ts -> ${source}/api.ts`;
+  const via = `${api} -> ${tests}`;
+  const main = `${api} -> packages/two/unit/src/main.ts`;
   assert.deepEqual(
     list("--base", "HEAD").sort(),
     [
       `${via}/all.test.ts`,
       `${source}/x.ts -> ${tests}/child.test.ts`,
+      `${via}/eval.test.ts`,
+      `${via}/dynamic.test.ts`,
+      `${main} -> packages/two/unit/tests/unit.test.ts`,
+      `${main} -> ${tests}/joined.test.ts`,
+      `${main} -> ${tests}/runner.test.ts`,
+      `${main} -> ${tests}/args.test.ts`,
       `${via}/value.test.ts`,
       `${tests}/gone.md -> ${tests}/helper.ts -> ${tests}/reader.test.ts`,
       `${tests}/new.test.ts`,
       `CI runs these: ${tests}/service.postgres.ts`,
     ].sort(),
   );
+});
+
+test("finds new files from a package and falls back for unknown code", (t) => {
+  const { git, write, runFrom, list } = repository(t);
+  git("init", "--template=", "-q");
+  write("packages/one/tests/scan.test.ts", "");
+  write("packages/two/tests/other.test.ts", "");
+  git("add", ".");
+  git("commit", "-qm", "base");
+  write("packages/one/tests/new.test.ts", 'throw Error("broken");');
+  const nested = runFrom("packages/one", "--base", "HEAD", "--list");
+  assert.equal(nested.status, 0, nested.stderr);
+  assert.equal(nested.stdout.trim(), "packages/one/tests/new.test.ts");
+  write("packages/one/src/new.ts", "");
+  assert.deepEqual(list("--base", "HEAD"), [
+    "packages/one/tests/new.test.ts",
+    "packages/one/src/new.ts (whole package) -> packages/one/tests/scan.test.ts",
+  ]);
+});
+
+test("lists the same pack check it runs even without a test file", (t) => {
+  const { git, write, list, run } = repository(t);
+  git("init", "--template=", "-q");
+  write("packages/contracts/scripts/cli.ts", 'console.log(process.argv.slice(2).join(" "));');
+  git("add", ".");
+  git("commit", "-qm", "base");
+  write("packages/packs/pack-core/pack.yaml", "");
+  const check = "check-pack ../packs/pack-core";
+  assert.deepEqual(list("--base", "HEAD"), [check]);
+  assert.equal(run("--base", "HEAD").stdout.trim(), check);
 });
 
 // Why: a broad change needs an explicit choice before running every local test.
@@ -121,4 +175,7 @@ test("project switches reach both tests and no connector", (t) => {
   assert.ok(lines.some((line) => line.endsWith("packages/features/projects/tests/project.test.ts")));
   assert.ok(lines.some((line) => line.endsWith("packages/domain/policy/tests/critical.test.ts")));
   assert.ok(lines.every((line) => !line.includes("packages/connectors/")));
+  assert.ok(
+    lines.every((line) => !line.endsWith("ci-jobs.test.ts") && !line.endsWith("boundaries/tests/imports.test.ts")),
+  );
 });

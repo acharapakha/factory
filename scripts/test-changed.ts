@@ -22,6 +22,7 @@ import { graph, packageOf } from "./ci-jobs.ts";
 function changes(base?: string) {
   const git = (...args: string[]) =>
     execFileSync("git", args, { encoding: "utf8", maxBuffer: 1e8, stdio: ["ignore", "pipe", "pipe"] });
+  process.chdir(git("rev-parse", "--show-toplevel").trimEnd());
   if (!base) {
     try {
       base = git("merge-base", "origin/main", "HEAD").trim();
@@ -29,7 +30,12 @@ function changes(base?: string) {
       throw new Error("Cannot find a merge base with origin/main. Pass --base <commit>.");
     }
   }
-  const diff = git("diff", "--no-renames", "--name-only", "-z", "--end-of-options", base, "--");
+  let diff: string;
+  try {
+    diff = git("diff", "--no-renames", "--name-only", "-z", "--end-of-options", base, "--");
+  } catch {
+    throw new Error(`Cannot compare with ${base}. Pass --base <commit>.`);
+  }
   const added = git("ls-files", "-z", "--others", "--exclude-standard");
   return [...new Set((diff + added).split("\0").filter(Boolean))].sort();
 }
@@ -75,7 +81,19 @@ function imports(api: API, file: string, load: (path: string, imported?: string,
   }
   // A single star passes a known name through. Several stars can compete for it.
   for (const path of stars) load(path, "", stars.length === 1 ? "*" : "");
-  let reads = body.join("\n");
+  // A command elsewhere in a file doesn't run paths in example tables or expected output.
+  const starts = /(?<!\.)\b(exec|spawn|fork|Worker)\w*\s*\(/;
+  const commands = body.filter((part) => starts.test(part));
+  let reads = body
+    .map((part) => {
+      if (!commands.length || commands.includes(part) || /\breadFile\w*\s*\(/.test(part)) return part;
+      if (!/^(?:for\b|test\(|(?:export )?const )/.test(part)) return part;
+      if (!/(?:\bof|=|:)\s*\[|\bassert\./.test(part)) return part;
+      const name = /^const (\w+)\s*=\s*\[/.exec(part)?.[1];
+      if (name && commands.some((command) => command.includes(name))) return part;
+      return part.replace(/(?<![\w./-])(?:apps|packages|scripts|deploy)\/[\w./-]+\.ts\b/g, "");
+    })
+    .join("\n");
   function dynamic(node: Node): void {
     // Keep imports inside strings that a test runs in another process.
     if (isImportTypeNode(node)) reads = reads.replace(node.getText(source), "");
@@ -90,6 +108,8 @@ function imports(api: API, file: string, load: (path: string, imported?: string,
     node.forEachChild(dynamic);
   }
   if (/\b(import|require)\s*\(/.test(text)) dynamic(source);
+  for (const [, name] of reads.matchAll(/\b(?:from|import|require)\s*\(?\s*["'`](@[\w./-]+)["'`]/g))
+    if (name) load(name);
   return reads;
 }
 
@@ -123,7 +143,11 @@ function usersOf(repo: ReturnType<typeof graph>, tests: string[], changed: strin
       }
 
       const body = imports(api, file, load);
-      const paths = repo.named(body, folder, true, "reader");
+      const joins = body.match(/\bjoin\s*\([^()]*\)/g) ?? [];
+      const text = [body, ...joins.map((call) => call.replace(/["'`]\s*,\s*["'`]/g, "/"))].join("\n");
+      const bases = new Set([folder, repo.unitOf(file) ?? folder]);
+      if (joins.some((call) => /\(\s*packages\s*,/i.test(call))) bases.add("packages");
+      const paths = new Set([...bases].flatMap((base) => repo.named(text, base, true, "reader")));
       const starts = /\b(exec|spawn|fork|Worker|import)\w*\s*\(/.test(body);
       for (const path of paths) {
         if (repo.files.has(path)) {
@@ -180,7 +204,7 @@ function choose(changed: string[], all: boolean) {
     for (const file of changed) {
       if (/\.(md|txt)$/.test(file)) continue;
       const config = /(^|\/)((package|tsconfig[\w.-]*)\.json|pnpm-lock\.yaml)$/.test(file);
-      const unknown = /\/tests\//.test(file) && !local(file) && !live(file) && !users.has(file);
+      const unknown = /(\/tests\/|\.[cm]?[jt]s$)/.test(file) && !local(file) && !live(file) && !users.has(file);
       if (!config && !unknown && /^(apps|packages|docs|deploy|images|scripts)\//.test(file)) continue;
       const owner = packageOf(file);
       if (!owner || !tests.some((test) => packageOf(test) === owner)) broad.push(file);
@@ -209,17 +233,20 @@ function main() {
   });
   const changed = changes(values.base);
   const selected = choose(changed, !!values.all);
-  if (!selected.length) return console.log("No local tests selected.");
+  // The packs share their tests with contracts and domain. Check each changed pack first.
+  const packs = ["pack-core", "pack-ticket"].filter((pack) => {
+    const dir = `packages/packs/${pack}`;
+    return (
+      (values.all && existsSync(dir)) || changed.some((path) => path.startsWith(`${dir}/`) && !path.endsWith(".md"))
+    );
+  });
+  if (!selected.length && !packs.length) return console.log("No local tests selected.");
   if (values.list) {
+    for (const pack of packs) console.log(`check-pack ../packs/${pack}`);
     for (const { reason } of selected) console.log(reason);
     return;
   }
-  // The packs share their tests with contracts and domain. Check each changed pack first.
-  for (const pack of ["pack-core", "pack-ticket"]) {
-    const dir = `packages/packs/${pack}`;
-    if ((values.all && existsSync(dir)) || changed.some((path) => path.startsWith(`${dir}/`) && !path.endsWith(".md")))
-      run("packages/contracts", "scripts/cli.ts", "check-pack", `../packs/${pack}`);
-  }
+  for (const pack of packs) run("packages/contracts", "scripts/cli.ts", "check-pack", `../packs/${pack}`);
   const groups = Map.groupBy(selected, ({ file }) => packageOf(file) ?? ".");
   for (const [cwd, tests] of groups) {
     if (cwd === "packages/platform" && !run(cwd, "scan/scripts/fetch-gitleaks.ts")) continue;
