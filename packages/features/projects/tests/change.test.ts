@@ -14,7 +14,6 @@ import {
   changeProjectFile,
   draftProjectFile,
   generatedModel,
-  generatedReviewer,
   generatedRoles,
   generatedWriter,
   ProgramFailure,
@@ -179,13 +178,32 @@ test("a value that the file can't hold is refused", () => {
 
 const automatic = reviewFile(file).edit("ticket_with_review", generatedRoles("main", "test-model"));
 // From a start before Codex wrote changes.
-const onlyReviewer = reviewFile(file).edit("ticket_with_review", generatedReviewer("main", "test-model"));
+const onlyReviewer = reviewFile(file).edit("ticket_with_review", {
+  profiles: {
+    "codex-review-e657f879": { provider: "codex", model: "test-model", effort: "medium", modelClass: "review" },
+  },
+  bindings: {
+    lead: { chain: ["main"] },
+    validator: { chain: ["codex-review-e657f879"], distinct_provider_from: "lead" },
+  },
+});
 
 function setupDigest(project: SetupInput["project"]) {
   const { provider, profileId, workType, allowedTeamIds, configuration, settings, legacy, profiles } = project;
   const setup = { provider, profileId, workType, allowedTeamIds, configuration };
   return digest(JSON.parse(JSON.stringify({ setup, settings, ...(!legacy && { profiles }) })));
 }
+
+test("the reviewer of Codex belongs to the project's own writer, whatever its name", () => {
+  for (const [id, reviewer] of [
+    ["own", /^own-review$/],
+    ["o".repeat(60), /^review-[a-f0-9]{32}$/],
+  ] as const) {
+    const roles = generatedRoles(id, "test-model").bindings;
+    assert.equal(roles.lead.chain[0], id);
+    assert.match(roles.validator.chain[1] ?? "", reviewer);
+  }
+});
 
 test("Claude and Codex can each write what the other one reviews", () => {
   const { bindings, profiles } = read(automatic).project;

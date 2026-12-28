@@ -396,27 +396,41 @@ test("a retained agent blocks new work and a local dependency needs confirmed co
 });
 
 // Who writes the next ticket depends on these rows. A review or a finished ticket must not count.
-test("the open tickets come in the order of their start, with only the runs that could write", async (t) => {
+test("the unfinished tickets come in the order of their start, with only the runs that could write", async (t) => {
   const project = await setup(t);
   const { context, asOwner, manual, change } = project;
-  await change({ mode: "manual", maxOpen: 3 });
-  for (const id of ["one", "two", "gone"]) assert.equal((await manual(id)).decline, undefined);
+  await change({ mode: "manual", maxOpen: 5 });
+  for (const id of ["one", "two", "merging", "done", "gone"]) assert.equal((await manual(id)).decline, undefined);
   const writing = "a".repeat(40);
   const run = (name: string, item: string, provider: string, rest: Parameters<typeof startRun>[2] = { writing }) =>
     startRun(project, name, { item, provider, ...rest });
-  await run("first", "two-1", "claude");
+  await run("a-first", "two-1", "claude");
   await run("review", "two-1", "codex", { reviews: writing });
-  await run("second", "two-1", "codex");
-  await run("over", "gone-1", "codex");
+  await run("b-second", "two-1", "codex");
+  for (const item of ["merging-1", "done-1", "gone-1"]) await run(item, item, "codex");
   await run("own", "mine", "claude");
-  await asOwner("update public.items_projection set status='closed' where item_id='item-gone-1'");
-  await asOwner("update public.runs set head_revision=$1 where run_id in ('run-first','run-review')", [writing]);
-  assert.deepEqual(await readTogether(context, (read) => read.writers("item-mine")), {
-    open: ["item-one-1", "item-two-1"].map((itemId) => ({ itemId, workType })),
-    runs: [
-      { itemId: "item-two-1", provider: "claude", changed: true },
-      { itemId: "item-two-1", provider: "codex", changed: false },
-      { itemId: "item-mine", provider: "claude", changed: false },
-    ],
+  for (const [item, status] of [
+    ["merging", "paused"],
+    ["done", "delivered"],
+    ["gone", "closed"],
+  ])
+    await asOwner("update public.items_projection set status=$2 where item_id=$1", [`item-${item}-1`, status]);
+  await asOwner("update public.runs set head_revision=$1 where run_id in ('run-a-first','run-review')", [writing]);
+  const { open, runs, helped } = await readTogether(context, (read) => read.writers("item-mine"));
+  assert.deepEqual(
+    open,
+    ["item-one-1", "item-two-1", "item-merging-1"].map((itemId) => ({ itemId, workType })),
+  );
+  assert.deepEqual(runs, [
+    { itemId: "item-two-1", provider: "claude", changed: true },
+    { itemId: "item-two-1", provider: "codex", changed: false },
+    { itemId: "item-merging-1", provider: "codex", changed: false },
+    { itemId: "item-mine", provider: "claude", changed: false },
+  ]);
+  assert.equal(helped, false);
+  const parentRunId = (await run("parent", "mine", "claude")).runId;
+  await run("helper", "mine", "claude", {
+    helper: { variant: "helper", parentRunId, partIndex: 0, allowedPaths: ["docs/**"] },
   });
+  assert.equal((await readTogether(context, (read) => read.writers("item-mine"))).helped, true);
 });

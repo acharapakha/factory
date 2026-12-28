@@ -418,6 +418,14 @@ export interface WriterRun {
   /** It finished a change. */
   readonly changed: boolean;
 }
+/** Whether a helper worked on the item. */
+export const helped = declare<[string], true>(
+  "callback",
+  `select from public.runs r join public.session_assemblies a on (a.project_id,a.run_id)=(r.project_id,r.run_id)
+ join public.visible_launch_content v on (v.project_id,v.session_id)=(a.project_id,a.session_id)
+ where r.item_id=$1 and v.launch_content->'delegation'->>'variant'='helper' limit 1`,
+  () => true,
+);
 /** The runs of these items that could write, the oldest first. */
 export const writerRuns = declare<[items: readonly string[]], WriterRun>(
   "callback",

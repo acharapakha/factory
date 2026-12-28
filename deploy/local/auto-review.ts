@@ -51,6 +51,8 @@ interface RecordOfReview {
   model: string;
   effort: "medium";
   time: string;
+  /** Whether Codex got the writer's place. False if the owner took it out again, and absent from before Codex wrote. */
+  writer?: boolean;
 }
 
 const workTypes = ["ticket_without_validation", "ticket_with_review"];
@@ -58,9 +60,8 @@ const workTypes = ["ticket_without_validation", "ticket_with_review"];
 function recorded(path: string, id: string): RecordOfReview | undefined {
   if (!existsSync(path)) return;
   if (fileProblem(path)) throw new Error();
-  const { version, projectId, state, previousWorkType, leadProfileId, profileId, model, effort, time } = JSON.parse(
-    readFileSync(path, "utf8"),
-  );
+  const { version, projectId, state, previousWorkType, leadProfileId, profileId, model, effort, time, writer } =
+    JSON.parse(readFileSync(path, "utf8"));
   if (
     version !== 1 ||
     projectId !== id ||
@@ -69,10 +70,22 @@ function recorded(path: string, id: string): RecordOfReview | undefined {
     !["applying", "applied", "withdrawn"].includes(state) ||
     typeof model !== "string" ||
     effort !== "medium" ||
+    (writer !== undefined && typeof writer !== "boolean") ||
     generatedReviewer(leadProfileId, model).profileId !== profileId
   )
     throw new Error();
-  return { version, projectId, state, previousWorkType, leadProfileId, profileId, model, effort, time };
+  return {
+    version,
+    projectId,
+    state,
+    previousWorkType,
+    leadProfileId,
+    profileId,
+    model,
+    effort,
+    time,
+    ...(writer !== undefined && { writer }),
+  };
 }
 
 /** Only a full setup can settle an interrupted change, including one that left the old file in place. */
@@ -87,7 +100,10 @@ export function checkReviewRecords(home: string, projects: readonly LocalProject
       if (prior?.state !== "applying") continue;
       if (phase === "after setup") {
         const state = generatedModel(project) === prior.model ? "applied" : "withdrawn";
-        writePrivate(path, JSON.stringify({ ...prior, state, time: new Date().toISOString() }));
+        // The move to both roles may have stopped before the file was replaced. Then the next start tries it again.
+        const { writer, ...rest } = prior;
+        const moved = writer === true && state === "applied" && !generatedWriter(project) ? rest : prior;
+        writePrivate(path, JSON.stringify({ ...moved, state, time: new Date().toISOString() }));
         continue;
       }
     } catch {
@@ -235,11 +251,18 @@ export function automaticReview(
         if (digestAt(accountFile) !== expected) throw new Error();
       };
       if (yaml.chosen && prior) {
-        record = prior;
+        // An owner who took the writer out again keeps it out, also when Codex goes away and comes back.
+        const both = generatedWriter(p.project);
+        record = prior.writer && !both && prior.state === "applied" ? { ...prior, writer: false } : prior;
         if (answer.state === "ready" && answer.model !== prior.model) {
           reason = "Codex was checked for another model";
-        } else if (answer.state === "ready" && !generatedWriter(p.project)) {
-          // This file is from before Codex wrote changes. It gets the writer in the same way as a new one.
+        } else if (
+          answer.state === "ready" &&
+          !both &&
+          (prior.writer === undefined || (prior.writer && prior.state === "applying"))
+        ) {
+          // This file is from before Codex wrote changes. It gets the writer once, in the same way as a new one.
+          record = { ...prior, writer: true };
           account = reviewAccounts(original.toString("latin1"), answer.address);
         } else if (answer.state === "ready" || answer.state === "unknown") {
           const next =
@@ -279,12 +302,16 @@ export function automaticReview(
           effort,
           profileId: generatedReviewer(p.profileId, model).profileId,
           time: new Date().toISOString(),
+          writer: prior?.writer !== false,
         };
         account = reviewAccounts(original.toString("latin1"), answer.address);
       }
       signal.throwIfAborted();
       const text = account
-        ? yaml.edit("ticket_with_review", generatedRoles(record.leadProfileId, record.model))
+        ? yaml.edit(
+            "ticket_with_review",
+            (record.writer ? generatedRoles : generatedReviewer)(record.leadProfileId, record.model),
+          )
         : yaml.edit(record.previousWorkType);
       if (!existsSync(folder)) mkdirSync(folder, { mode: 0o700 });
       if (folderProblem(folder)) throw new Error();
@@ -332,9 +359,9 @@ export function automaticReview(
         if (account) {
           if (account.fallback) say("Codex gave no address. The factory uses the protected Claude address.");
           say(
-            `Codex writes and reviews changes in ${label} with ${record.model}. To turn it off, remove both roles and write profiles: {} and workType: ticket_without_validation in the project file.`,
+            `${record.writer ? "Codex writes and reviews changes in" : "Codex reviews"} ${label} with ${record.model}. To turn it off, remove both roles and write profiles: {} and workType: ticket_without_validation in the project file.`,
           );
-        } else say(`Codex review was removed from ${label} because ${reason}.`);
+        } else say(`Codex was removed from ${label} because ${reason}.`);
         const placed = await current();
         if (digestAt(file) !== digestBytes(Buffer.from(text))) throw new Error();
         return placed;

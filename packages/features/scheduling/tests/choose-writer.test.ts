@@ -14,6 +14,7 @@ interface Facts {
   lead?: string[];
   reviewers?: string[];
   separate?: boolean;
+  helped?: boolean;
 }
 
 // The choice reads storage first. What storage reads is tested on a real database.
@@ -25,7 +26,7 @@ function choose(facts: Facts = {}) {
     import * as db from "@acharapakha/factory-platform-db";
     import { aFence, aRelease } from "@acharapakha/factory-testkit";
     const { open = [["mine"]], wrote = [], left = {}, failed = [], lead = ["claude", "codex"],
-      reviewers = ["codex-review", "claude-review"], separate = true } = ${JSON.stringify(facts)};
+      reviewers = ["codex-review", "claude-review"], separate = true, helped = false } = ${JSON.stringify(facts)};
     const pack = (file) => parse(readFileSync(new URL("../../packs/" + file + ".yaml", "file://" + process.cwd() + "/"), "utf8"));
     const packs = { roles: ["lead", "validator"].map((id) => pack("pack-core/roles/" + id)),
       workTypes: [pack("pack-ticket/work-types/ticket-with-review"), pack("pack-ticket/work-types/research")] };
@@ -51,7 +52,7 @@ function choose(facts: Facts = {}) {
       writers: () => ({
         open: open.map(([itemId, , workType = "ticket_with_review"]) => ({ itemId, workType })),
         runs: [...open.flatMap(([itemId, provider]) => provider ? [{ itemId, provider, changed: false }] : []),
-          ...wrote.map((provider) => ({ itemId: "mine", provider, changed: true }))] }),
+          ...wrote.map((provider) => ({ itemId: "mine", provider, changed: true }))], helped }),
     };
     mock.module("@acharapakha/factory-platform-db", { exports: { ...db,
       readRunState: async () => ({ active: true, terminal: false, ended: false, fence }),
@@ -73,7 +74,8 @@ function choose(facts: Facts = {}) {
         configDigest: adapter.digest })) };
     const answer = await calls["scheduling.chooseProfile.v1"]({ projectId: "project", itemId: "mine", traversalId: "traversal",
       assignmentId: "assignment", fence, runtimeManifestRef: "runtime", selectionRevision: 0, role: "lead", workerStatus });
-    console.log(JSON.stringify(answer.variant === "selected" ? answer.profileId : answer.variant));
+    const minutes = answer.retryAt && Math.round((Date.parse(answer.retryAt) - Date.now()) / 60_000);
+    console.log(JSON.stringify(answer.profileId ?? (minutes ? answer.variant + " " + minutes : answer.variant)));
   `;
   return JSON.parse(
     execFileSync(process.execPath, ["--experimental-test-module-mocks", "--input-type=module", "--eval", code], {
@@ -104,6 +106,8 @@ test("a writer whose change nobody could review isn't chosen while another one c
   assert.equal(choose({ failed: ["codex-review"] }), "codex");
   assert.equal(choose({ reviewers: ["codex-review"], left: { claude: 20 } }), "claude");
   assert.equal(choose({ reviewers: ["claude-review"], separate: false }), "claude");
+  // Claude can't start, so it is no reason to keep Codex away.
+  assert.equal(choose({ failed: ["claude", "claude-review"] }), "codex");
   // The owner decides then without a review.
   assert.equal(choose({ failed: ["codex-review", "claude-review"] }), "claude");
 });
@@ -111,6 +115,10 @@ test("a writer whose change nobody could review isn't chosen while another one c
 test("a correction stays with its writer and waits for that provider's quota", () => {
   const open: Facts["open"] = [["a", "codex"], ["b", "codex"], ["mine"]];
   assert.equal(choose({ open, wrote: ["codex"] }), "codex");
-  assert.equal(choose({ open, wrote: ["codex"], left: { codex: 0 } }), "binding_exhausted");
+  assert.equal(choose({ open, wrote: ["codex"], left: { codex: 0 } }), "binding_exhausted 60");
   assert.equal(choose({ wrote: ["claude", "codex"], left: { claude: 0 } }), "codex");
+  // Where a reviewer may be of the same provider, nothing has to wait, unless a helper wrote a part.
+  assert.equal(choose({ open, wrote: ["codex"], separate: false }), "codex");
+  assert.equal(choose({ wrote: ["codex"], separate: false, left: { codex: 0 } }), "claude");
+  assert.equal(choose({ wrote: ["codex"], separate: false, helped: true, left: { codex: 0 } }), "binding_exhausted 60");
 });

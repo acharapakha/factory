@@ -111,6 +111,7 @@ const WATCHED = new Map([
       "generatedRoles",
       "generatedWriter",
       "lead",
+      "ownReviewer",
       "profiles",
       "validator",
     ],

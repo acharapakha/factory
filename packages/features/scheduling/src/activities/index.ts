@@ -127,16 +127,13 @@ async function chooseProfile(host: SchedulingHost, request: ProfileChoiceRequest
       ? packs.roles.find((r) => r.roleId === "validator")
       : undefined;
   const reviewers = reviewer && values["project.bindings.{role}"][reviewer.roleId];
-  const separate =
-    reviewer?.distinctProviderFrom?.includes("lead") || reviewers?.distinct_provider_from === "lead"
-      ? (reviewers?.chain ?? [])
-      : undefined;
+  const mustDiffer = reviewer?.distinctProviderFrom?.includes("lead") || reviewers?.distinct_provider_from === "lead";
   const pins = new Map(manifest.profiles.map((p) => [p.profileId, p]));
   // Older callers without a selector require one unambiguous pool. Exact recovery never walks the chain.
   const pools = new Map<string, Awaited<ReturnType<typeof readCapacityPools>>[number]>();
   for (const { profileId, provider } of manifest.profiles) {
     if (exact && request.profileId && (request.profileId !== profileId || request.provider !== provider)) continue;
-    if (!exact && !configured?.chain.includes(profileId) && !separate?.includes(profileId)) continue;
+    if (!exact && !configured?.chain.includes(profileId) && !reviewers?.chain.includes(profileId)) continue;
     const matches = await stored(readCapacityPools(context, profileId, hostId));
     const [pool] = matches;
     if (exact && matches.length > 1) refuse("Ambiguous profile pool");
@@ -197,16 +194,19 @@ async function chooseProfile(host: SchedulingHost, request: ProfileChoiceRequest
     };
   }
   if (writes && chain.length > 1) {
-    const { open, runs } = await stored(readTogether(context, (read) => read.writers(itemId)));
+    const { open, runs, helped } = await stored(readTogether(context, (read) => read.writers(itemId)));
     const provider = (id: string) => profiles[id]?.provider;
     const wrote = runs.filter((run) => run.itemId === itemId && run.changed).map((run) => run.provider);
+    // A change with a helper's work always needs a reviewer who wrote none of it.
     const reviewed = (id: string) =>
-      separate?.some((other) => {
+      !(mustDiffer || (helped && reviewers)) ||
+      !!reviewers?.chain.some((other) => {
         const by = provider(other);
         return by !== undefined && by !== provider(id) && !wrote.includes(by) && usable(other);
-      }) ?? true;
-    // If nobody can review any of them, the change goes to the owner without a review. Then all may write it.
-    const alone = chain.some(reviewed) ? chain.filter((id) => !reviewed(id)) : [];
+      });
+    // If nobody can review a writer that can start, the change goes to the owner without a review. Then all may write it.
+    // One at its limit still counts. The ticket waits for it rather than ending without a reviewer.
+    const alone = chain.some((id) => usable(id) && reviewed(id)) ? chain.filter((id) => !reviewed(id)) : [];
     excludedProviders = manifest.profiles.map((p) => p.provider).filter((p) => alone.some((id) => provider(id) === p));
     const writing = packs.workTypes.filter((w) => w.stageBindings.some((b) => b.primaryRole === role.roleId));
     const kinds = new Set(writing.map((w) => w.definition.typeId));
