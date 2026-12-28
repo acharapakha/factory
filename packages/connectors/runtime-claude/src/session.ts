@@ -5,13 +5,14 @@ import type { Id, QuotaWindow } from "@acharapakha/factory-contracts";
 import { MAX_REPORTED_QUOTA_WAIT_MS } from "@acharapakha/factory-contracts/temporal";
 import {
   type Ended,
-  type Environment,
   failure,
+  HostProblem,
   OutputProblem,
   openTurn,
   type Reading,
   readLines,
   SERVERS,
+  sameProgram,
   stoppable,
 } from "@acharapakha/factory-platform/host-program";
 import { sameNames } from "@acharapakha/factory-platform/host-program/check";
@@ -29,7 +30,6 @@ import {
   type FolderContent,
   type NativeSession,
   programArguments,
-  type RunFolder,
   sessionEnvironment,
 } from "./settings.ts";
 
@@ -39,22 +39,12 @@ export interface SessionPlan {
   readonly tools: readonly string[];
   readonly account?: Id;
   readonly runDir: string;
-  /** Gives the program to start, or refuses when it isn't the one that was checked. */
-  program(signal: AbortSignal): Promise<Program>;
-  /** Refuses when the pass for this program was taken back in the meantime. Runs directly before the start. */
-  stillChecked?(): void;
+  readonly program: Program;
+  readProgram(signal: AbortSignal): Promise<Program>;
   content(signal: AbortSignal): Promise<FolderContent>;
   /** The session exists from here on, opened by this program. */
   onStarted?(program: Program): void;
-  /** The program answered a call of a tool it must not have. The check no longer holds. */
-  onHostTool?(): void;
-  /** Changes that only the check makes. */
-  readonly check?: {
-    prepare(folder: RunFolder): Promise<void>;
-    environment(closed: Environment): Environment;
-    readonly extraArguments: readonly string[];
-    onTools(tools: readonly string[]): void;
-  };
+  forget(): void;
 }
 
 type Init = Extract<Frame, { kind: "init" }>;
@@ -176,7 +166,6 @@ async function* readTurn(
         continue;
       }
       if (frame.kind === "init") {
-        plan.check?.onTools(frame.tools);
         checkInit(frame, plan, program);
         reading.started();
         plan.onStarted?.(program);
@@ -266,30 +255,29 @@ async function* readTurn(
 
 /** A handle for one turn. Nothing is started, written or sent before `turn` is read. */
 export function openSession(plan: SessionPlan): SessionHandle<ClaudeValues> {
-  const { check, native, profile, runDir } = plan;
+  const { native, profile, runDir } = plan;
   return openTurn<Program, Event>({
     // One message. Every part starts with a fixed line, so no text of a ticket stands where the program looks for a command.
     format: (parts) => {
       const content = parts.map((text) => ({ type: "text", text }));
       return `${JSON.stringify({ type: "user", message: { role: "user", content } })}\n`;
     },
-    ...(plan.stillChecked && { stillChecked: plan.stillChecked }),
     prepare: async (signal, keep) => {
-      const program = await stoppable(plan.program(signal), signal);
+      const { program } = plan;
       const content = await stoppable(plan.content(signal), signal);
       const folder = await createRunFolder(runDir, content);
       keep(folder);
-      await check?.prepare(folder);
       const closed = sessionEnvironment(process.env, folder.tmp);
       await stoppable(confirmProgram(program, signal), signal);
       // The launcher can stay the same while the program behind it changes during the token wait.
-      await stoppable(plan.program(signal), signal);
+      if (!sameProgram(program, await stoppable(plan.readProgram(signal), signal)))
+        throw new HostProblem("fatal", "program_changed");
       return {
         program,
         command: {
           path: program.path,
-          args: [...programArguments(profile, folder, native), ...(check?.extraArguments ?? [])],
-          env: check?.environment(closed) ?? closed,
+          args: programArguments(profile, folder, native),
+          env: closed,
           cwd: folder.cwd,
         },
       };
@@ -301,7 +289,7 @@ export function openSession(plan: SessionPlan): SessionHandle<ClaudeValues> {
         return yield* readTurn(plan, reading, program, foreign);
       } finally {
         // Also when the turn ended before the answer came: nothing then shows that the call was refused.
-        if (foreign.size > 0) plan.onHostTool?.();
+        if (foreign.size > 0) plan.forget();
       }
     },
   });

@@ -1650,7 +1650,7 @@ const reviewWithCodex = () =>
     .concat("\nprofiles:\n  second: { provider: codex, model: test, effort: low, modelClass: review }\n");
 
 // Why: the runner needs the same profiles as setup, even when YAML quoting or a generated ID matters.
-test("only the runner gets the normalized project profiles and has time to check each of them", async (t) => {
+test("only the runner gets the normalized project profiles and reserves extra time for Antigravity", async (t) => {
   const user = home(t);
   const at = places(user);
   const text = reviewWithCodex();
@@ -1692,11 +1692,11 @@ test("only the runner gets the normalized project profiles and has time to check
   // Why: each check may take three minutes, one after the other. A slow one must not keep the others from starting.
   const limit = (list: typeof programs) => list.find(({ name }) => name === "runner")?.withinMs;
   assert.equal(Object.keys(project.extraProfiles).length, 2);
-  assert.equal(limit(programs), 660_000);
+  assert.equal(limit(programs), 120_000);
   const alone = { ...local, project: { ...project, extraProfiles: {} } };
   assert.equal(
     limit(plan(at, readStack(config), alone, caller, { stackRuns: true, token: "secret", boardToken: "board" })),
-    300_000,
+    120_000,
   );
   // Why: setup pins the runner's exact tools, and the worker decides on the plan. All three must read the same line.
   assert.equal(host.helpers, false);
