@@ -103,19 +103,6 @@ test("changed evidence sends the merge back to verification", async () => {
     },
   );
 });
-test("an old red history without the repair marker replays even with a recorded cause", async () => {
-  await lab.item({ stagePlans }, { [verify]: async () => ({ ...red, cause: "unknown" }) }, async (item) => {
-    await approve(item, "appr-1");
-    assert.equal((await item.result()).lastEscalation, "main_red:unit");
-    const history = await lab.env.client.workflow.getHandle(`wi/${item.itemId}`).fetchHistory();
-    const payload = history.events
-      ?.map((e) => e.activityTaskCompletedEventAttributes?.result?.payloads?.[0])
-      .find((p) => p?.data && Buffer.from(p.data).toString().includes('"check":"unit"'));
-    assert.ok(payload);
-    payload.data = Buffer.from(JSON.stringify(red));
-    await lab.replay(history);
-  });
-});
 
 test("a pause holds delivery while the repair finishes", async () => {
   let polls = 0;

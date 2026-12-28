@@ -224,4 +224,4 @@ with fixed kinds and carry no turn content or decision evidence.
 
 ## State
 
-One plain object, passed whole to continue-as-new: intake, item, stage and task states, open runs, the ship phase, the end of the wait for CI, the approval and the effect operation, the approvals used, the replacement count, the check-ins released, the setup steps owed, the waits for human steps that are over, pending migrations, owner commands with their answers, edge counters and `effectSeq`. A state carried on by an earlier version gets the fields it lacks. Continue-as-new waits for every handler and has no run open.
+One plain object, passed whole to continue-as-new: intake, item, stage and task states, open runs, the ship phase, the end of the wait for CI, the approval and the effect operation, the approvals used, the replacement count, the check-ins released, the setup steps owed, the waits for human steps that are over, pending migrations, owner commands with their answers, edge counters and `effectSeq`. The factory is updated only while no ticket is open, so a workflow never continues on another build. Continue-as-new waits for every handler and has no run open.

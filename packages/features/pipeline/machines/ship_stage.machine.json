@@ -42,7 +42,6 @@
     "wait_exhausted",
     "ci_failed",
     "denial_stands",
-    "acceptance_stored",
     "acceptance_missing",
     "acceptance_stored_unverified",
     "repair_started",
@@ -285,11 +284,6 @@
       "from": "reassessing",
       "event": "denial_stands",
       "to": "escalated"
-    },
-    {
-      "from": "recording",
-      "event": "acceptance_stored",
-      "to": "shipped"
     },
     {
       "from": "recording",
