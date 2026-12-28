@@ -41,4 +41,8 @@ export interface CredentialIsolationEvidence {
      */
     memory: "blocked" | "exposed" | "indeterminate";
   };
+  /**
+   * A fixed reason when the routes and tool names alone cannot explain the result.
+   */
+  failure?: "run_token_found" | "token_search_unproven" | "login_sent_to_stand_in" | "tool_list_missing";
 }
