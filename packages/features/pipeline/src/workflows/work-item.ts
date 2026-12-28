@@ -14,7 +14,7 @@ import type {
   SuccessorRequestedSignal,
   WorkDefinition,
 } from "@acharapakha/factory-contracts";
-import { type ValidWorkType, validateWorkType } from "@acharapakha/factory-domain/work";
+import { type ItemEvent, type ValidWorkType, validateWorkType } from "@acharapakha/factory-domain/work";
 import { ApplicationFailure, allHandlersFinished, defineQuery, setHandler, workflowInfo } from "@temporalio/workflow";
 import {
   commandRefusal,
@@ -230,7 +230,9 @@ async function work(run: ItemRun, def: ValidWorkType): Promise<boolean> {
     }
     if (next.to === "delivered") {
       const committedOutputs = [...(state.committedOutputs ?? []), ...next.evidence.outputs.map((o) => o.outputId)];
-      await run.item({ type: "pipeline_completed", committedOutputs, dispositions: [] }, undefined, next.evidence);
+      state.lastEscalation = next.note ?? state.lastEscalation;
+      const completed: ItemEvent = { type: "pipeline_completed", committedOutputs, dispositions: [] };
+      await run.item(completed, undefined, next.evidence, next.note);
       return false;
     }
     if (next.to === "stage") state.nextStageId = next.stageId;

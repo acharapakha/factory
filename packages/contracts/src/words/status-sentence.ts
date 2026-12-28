@@ -219,6 +219,8 @@ export function statusSentence(facts: Facts, at: number): Sentence {
     case "closed":
       if (endReason?.split(":")[0] === "workflow_end_unproven")
         return { now: fill(now.unproven, { reason: reasonText(endReason) }), next: next.unproven };
+      if (endReason?.startsWith("main_"))
+        return { now: fill(now.deliveredNote, { reason: reasonText(endReason) }), next: next.delivered };
       return { now: isMerged(progress) ? now.deliveredMerged : now.delivered, next: next.delivered };
     case "failed":
     case "cancelled":

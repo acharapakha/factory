@@ -212,15 +212,18 @@ describe("the ship gate", () => {
     const minute = 60_000;
     const limit = 120 * minute;
     for (const elapsed of [0, limit, limit + 1]) {
-      assert.deepEqual(decide({ variant: "passed" }, elapsed), { next: "verified" });
-      assert.deepEqual(decide({ variant: "failed", check: "unit" }, elapsed), { next: "red", reason: "main_red:unit" });
+      assert.deepEqual(decide({ variant: "passed" }, elapsed), { next: "verified", note: undefined });
+      assert.deepEqual(decide({ variant: "failed", check: "unit" }, elapsed), {
+        next: "verified",
+        note: "main_red:unit",
+      });
     }
     assert.deepEqual(decide({ variant: "none" }, 10 * minute - 1), { next: "wait", ms: minute });
-    assert.deepEqual(decide({ variant: "none" }, 10 * minute), { next: "verified" });
+    assert.deepEqual(decide({ variant: "none" }, 10 * minute), { next: "verified", note: undefined });
     for (const answer of [null, { variant: "unavailable" }, { variant: "pending" }] as const) {
       assert.deepEqual(decide(answer, 0), { next: "wait", ms: minute });
       assert.deepEqual(decide(answer, limit - 1), { next: "wait", ms: 1 });
-      assert.deepEqual(decide(answer, limit), { next: "unverified" });
+      assert.deepEqual(decide(answer, limit), { next: "verified", note: "main_unverified" });
     }
   });
 
@@ -230,15 +233,15 @@ describe("the ship gate", () => {
     const once = { ...red, cause: "maybe_chance" } as const;
     const limit = 120 * 60_000;
     assert.deepEqual(decide({ ...red, cause: "caused_here" }, 0), { next: "repair", check: "unit" });
-    assert.deepEqual(decide({ ...red, cause: "unknown" }, 0), { next: "red", reason: "main_red:unit" });
-    assert.deepEqual(decide({ ...red, cause: "broken_before" }, 0), { next: "red", reason: "main_red_before:unit" });
+    assert.deepEqual(decide({ ...red, cause: "unknown" }, 0), { next: "verified", note: "main_red:unit" });
+    assert.deepEqual(decide({ ...red, cause: "broken_before" }, 0), { next: "verified", note: "main_red_before:unit" });
     assert.deepEqual(decide(once, 0), { next: "wait", ms: 300_000, failedOnce: "unit" });
     assert.deepEqual(decide(once, limit - 1), { next: "wait", ms: 1, failedOnce: "unit" });
-    assert.deepEqual(decide(once, limit), { next: "red", reason: "main_red_once:unit" });
+    assert.deepEqual(decide(once, limit), { next: "verified", note: "main_red_once:unit" });
     for (const answer of [null, { variant: "unavailable" }, { variant: "pending" }] as const) {
-      assert.deepEqual(decide(answer, limit, "unit"), { next: "red", reason: "main_red_once:unit" });
+      assert.deepEqual(decide(answer, limit, "unit"), { next: "verified", note: "main_red_once:unit" });
     }
-    assert.deepEqual(decide({ variant: "passed" }, limit + 1, "unit"), { next: "verified" });
+    assert.deepEqual(decide({ variant: "passed" }, limit + 1, "unit"), { next: "verified", note: undefined });
   });
 
   test("an uncertain repair start retries within the original two hours", () => {
@@ -284,24 +287,24 @@ describe("the ship gate", () => {
     const unknown = { ...red, cause: "unknown" } as const;
     const limit = decisions.CI_WAIT.maxMs;
     assert.deepEqual(decide(unknown, 300_000, "unit"), { next: "wait", ms: 300_000, failedOnce: "unit" });
-    assert.deepEqual(decide(unknown, limit, "unit"), { next: "red", reason: "main_red:other" });
-    assert.deepEqual(decide(red, 0, "unit"), { next: "red", reason: "main_red:other" });
+    assert.deepEqual(decide(unknown, limit, "unit"), { next: "verified", note: "main_red:other" });
+    assert.deepEqual(decide(red, 0, "unit"), { next: "verified", note: "main_red:other" });
     assert.deepEqual(decide({ ...red, cause: "caused_here" }, 0, "unit"), { next: "repair", check: "other" });
     assert.deepEqual(decide({ ...red, cause: "broken_before" }, 0, "unit"), {
-      next: "red",
-      reason: "main_red_before:other",
+      next: "verified",
+      note: "main_red_before:other",
     });
-    assert.deepEqual(decide({ variant: "passed" }, 0, "unit"), { next: "verified" });
+    assert.deepEqual(decide({ variant: "passed" }, 0, "unit"), { next: "verified", note: undefined });
   });
 
   test("a long recorded name survives replay and each new reason fits an identifier", () => {
     const red = { variant: "failed", check: "x".repeat(119) } as const;
     const decide = decisions.mainDecision;
-    assert.deepEqual(decide(red, 0), { next: "red", reason: `main_red:${red.check}` });
+    assert.deepEqual(decide(red, 0), { next: "verified", note: `main_red:${red.check}` });
     for (const cause of ["broken_before", "maybe_chance"] as const) {
       const result = decide({ ...red, cause }, decisions.CI_WAIT.maxMs);
-      assert.equal(result.next, "red");
-      assert.equal(result.reason.length, 128);
+      assert.equal(result.next, "verified");
+      assert.equal(result.note?.length, 128);
     }
   });
 
