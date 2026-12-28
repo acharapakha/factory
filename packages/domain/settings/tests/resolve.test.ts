@@ -21,6 +21,7 @@ import {
   type ResolutionInputs,
   type Resolved,
   resolve,
+  settingsApplyTransition,
 } from "../src/index.ts";
 import { COMMON_DEFAULTS, CORE_ROLES, HOST_DEFAULTS, PRESETS, SAMPLE_WORK_TYPE } from "./fixtures.ts";
 
@@ -814,4 +815,29 @@ test("the entry exposes the rules and no helper", async () => {
     "validateBindingChange",
     "validatePackOverrides",
   ]);
+});
+
+test("a deny removal queues for new tickets and shows the tool it releases", () => {
+  const key = "policy.hard_deny";
+  const values = { [key]: ["tool:pipeline_ask"], "session.tools": ["pipeline_ask"] };
+  const before = mustResolve(withLayers(project(values)));
+  const after = mustResolve(withLayers(project({ ...values, [key]: [] })));
+  assert.equal(applyLayerPatch("project", values, { [key]: [] }).ok, false);
+  for (const [from, to, point, tag] of [
+    [before, after, "new_items", "queued"],
+    [after, before, "immediate", "applied_live"],
+  ] as const) {
+    const changes = diff(from, to);
+    const deny = changes.find((c) => c.path.key === key);
+    assert.ok(deny);
+    assert.deepEqual(deny.applyPoints, [point]);
+    assert.ok(deny.direction !== "mixed");
+    const applied = settingsApplyTransition(
+      { tag: "pending", key, point },
+      { type: "apply_classified", direction: deny.direction },
+    );
+    assert.ok(applied.ok);
+    assert.equal(applied.value.state.tag, tag);
+    assert.deepEqual(changes.find((c) => c.path.key === "session.tools")?.next, to.values["session.tools"]);
+  }
 });

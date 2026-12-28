@@ -48,6 +48,10 @@ export interface InstanceProjects {
        */
       allowedHosts: string[];
       /**
+       * Why a draft left out the source project's denial of agent questions.
+       */
+      questionNotice?: string;
+      /**
        * Protective path patterns from the source project that were omitted.
        */
       skippedPaths: string[];

@@ -577,9 +577,11 @@ function classify(
     const n = isStrs(next) ? next : [];
     const d = p.some((x) => !n.includes(x));
     const a = n.some((x) => !p.includes(x));
+    const tighten = "tighten" in meta.apply ? meta.apply.tighten : [meta.apply.at];
+    const loosen = "loosen" in meta.apply ? (meta.apply.loosen ?? tighten) : tighten;
     return {
       direction: d && a ? "mixed" : d ? "loosen" : "tighten",
-      applyPoints: [...("tighten" in meta.apply ? meta.apply.tighten : [meta.apply.at])],
+      applyPoints: d && a ? [...new Set([...tighten, ...loosen])] : [...(d ? loosen : tighten)],
     };
   }
   if (C.isOrderedSettingsKey(k) && "tighten" in meta.apply) {
