@@ -20,20 +20,13 @@ import {
   type CodexValues,
   codexRuntime,
 } from "@acharapakha/factory-connectors/runtime-codex";
-import type {
-  AssignmentId,
-  AttemptId,
-  ProjectId,
-  RunId,
-  SessionProbeRequest,
-  SessionProbeResult,
-} from "@acharapakha/factory-contracts";
+import type { AssignmentId, AttemptId, ProjectId, RunId } from "@acharapakha/factory-contracts";
 import type { SessionSpec, TurnInput } from "@acharapakha/factory-ports/worker-runtime";
 
 export interface Control {
   version: string;
   scenario: string;
-  /** The switches this copy of the program ignores. */
+  /** Failures to simulate while reporting the version. */
   leaks: string[];
   /** Its own list of models. */
   models: unknown;
@@ -41,7 +34,6 @@ export interface Control {
   frame?: object;
   account?: object | null;
   list?: readonly object[];
-  liveReplies?: readonly ("no-result" | "no-proof" | "proven" | "exposed" | "exposed-with-limit" | "late-exposure")[];
 }
 
 /** What one start of the fake saw. */
@@ -50,7 +42,6 @@ export interface Launch {
   readonly args: readonly string[];
   readonly env: Readonly<Record<string, string | undefined>>;
   readonly cwd: string;
-  readonly checking: boolean;
 }
 
 export const TOKEN = `run-token-${"0123456789abcdef".repeat(3)}`;
@@ -94,14 +85,11 @@ export interface Installed {
   set(change: Partial<Control>): void;
   /** Replaces the program file by one with other bytes, as an update does. */
   update(version: string): void;
-  request(change?: Partial<SessionProbeRequest>): Promise<SessionProbeRequest>;
-  probe(): Promise<SessionProbeResult>;
   /** A runtime on the same program with other options. */
   open(options?: Partial<CodexRuntimeOptions>): CodexRuntime;
-  /** Every start for a session, without those of the check and the short questions. */
+  /** Every start for a session. */
   launches(): readonly Launch[];
   allLaunches(): readonly Launch[];
-  liveTurns(): readonly { readonly cwd: string; readonly mark: string; readonly token: string }[];
   /** What the last start for work was given. */
   given(): { readonly input: string; readonly instructions: string; readonly catalogue: string };
   /** Processes the program started and left running. */
@@ -130,7 +118,7 @@ export async function until(holds: () => boolean, what: string): Promise<void> {
   throw new Error(`${what} did not happen in 5 s`);
 }
 
-export function install(onHostTool = () => {}): Installed {
+export function install(): Installed {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "codex-")));
   const program = join(root, "bin", "codex");
   const home = join(root, "home");
@@ -160,7 +148,7 @@ exec '${process.execPath}' '${fake}' '${file}' "$@"\n`,
   /** The program may be writing right now. What follows the last line end is no line yet. */
   const lines = (path: string) => (existsSync(path) ? readFileSync(path, "utf8").split("\n").slice(0, -1) : []);
   const allLaunches = () => lines(`${file}.launches`).map((line): Launch => JSON.parse(line));
-  for (const folder of ["bin", "checks", "runs", "home"]) mkdirSync(join(root, folder), { mode: 0o700 });
+  for (const folder of ["bin", "runs", "home"]) mkdirSync(join(root, folder), { mode: 0o700 });
   mkdirSync(join(home, ".codex"));
   writeProgram("first");
   set({});
@@ -173,20 +161,10 @@ exec '${process.execPath}' '${fake}' '${file}' "$@"\n`,
       program,
       profile: PROFILE,
       tools: TOOLS,
-      checkFolder: join(root, "checks"),
       runToken: async () => TOKEN,
       ...options,
     });
-  const runtime = open({ onHostTool });
-  const request: Installed["request"] = async (change) => ({
-    requestId: "request-1",
-    projectId: "project-1" as ProjectId,
-    profileId: "profile-1",
-    probeGeneration: 1,
-    trigger: "probe_started",
-    ...(await runtime.pins()),
-    ...change,
-  });
+  const runtime = open();
   return {
     root,
     home,
@@ -207,15 +185,12 @@ exec '${process.execPath}' '${fake}' '${file}' "$@"\n`,
     },
     set,
     open,
-    request,
     allLaunches,
-    liveTurns: () => lines(`${file}.live`).map((line) => JSON.parse(line)),
     update: (version) => {
       set({ version });
       writeProgram(version);
     },
-    probe: async () => runtime.probe(await request()),
-    launches: () => allLaunches().filter((launch) => launch.args[0] === "exec" && !launch.checking),
+    launches: () => allLaunches().filter((launch) => launch.args[0] === "exec"),
     given: () => JSON.parse(readFileSync(`${file}.last`, "utf8")),
     children: () => lines(`${file}.children`).map(Number),
     withoutSignals: async (work) => {

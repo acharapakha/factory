@@ -15,7 +15,7 @@ What every connector needs that starts an installed agent program on this machin
 ## Boundary
 
 - **Owns** the process group, its watcher, the life of one turn, the private folder, the environment allowlist, the cutting of output into lines, and the comparison of a program's files.
-- **Does not own** a program's arguments, the meaning of its lines, how a check tries and judges its tools, or what stands in for its model. Each connector does.
+- **Does not own** a program's arguments, the meaning of its lines, how a check tries and judges its tools, or what stands in for its model. The connector supplies these.
 - **May import** the contracts and Node built-ins. It can't import ports, so its errors are `HostProblem(errorClass, reason)`. A connector turns them into the port's fault with `faultsOf`.
 
 ## Interface
@@ -26,7 +26,7 @@ What every connector needs that starts an installed agent program on this machin
 - `readLines`, `parseLine`, `readNamed`, `OutputProblem`: whole UTF-8 lines within fixed sizes. A reason is a fixed code or the names of a line's types, never output.
 - `programReader(launcher, kind)`, `confirmProgram`: the program's real file, version and digest. Unchanged files are read once.
 - `programEnvironment`, `privateFolder`, `createRunFolder`, `checkUrls`, `checkToken`, `fixSettings`: they refuse anything that isn't exactly what was meant. `removeFolder` removes the file with the run token first, by itself.
-- `./check` holds what the checks have in common. `plantFiles` and `exposures`: harmless files with a mark for each route, and which marks were seen. `openCheckServer(plan)`: two tool servers, a web address and the place of the model, which the connector plays. `runToEnd` watches one start, `liveTurn` makes one real turn and closes its session and server, `retryLive` repeats an unproven turn in a fresh folder under the original deadline, `inCheckFolder` removes what a check made, and `outcomeOf` gives the verdict: what is neither proven closed nor proven open is no pass.
+- `./check` supports the Antigravity check and manual release tests. `plantFiles` and `exposures`: harmless files with a mark for each route, and which marks were seen. `openCheckServer(plan)`: two tool servers, a web address and the place of the model, which the connector plays. `runToEnd` watches one start, `liveTurn` makes one real turn and closes its session and server, `retryLive` repeats an unproven turn in a fresh folder under the original deadline, `inCheckFolder` removes what a check made, and `outcomeOf` gives the verdict: what is neither proven closed nor proven open is no pass.
 - `isLeftBehind(error)`: a process or a folder stayed. No stop and no time limit may hide that.
 
 ## When the runner dies

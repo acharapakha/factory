@@ -1,4 +1,4 @@
-// The installed program: how its version is asked for. A pass of the check holds for exactly this file and version.
+// The installed program: how its version is asked for.
 
 import { tmpdir } from "node:os";
 import {

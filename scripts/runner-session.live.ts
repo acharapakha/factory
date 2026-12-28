@@ -117,7 +117,6 @@ async function run(
       ...SERVED_TOOLS.map((name) => `mcp__factory__${name}`),
       ...WORKSPACE_TOOL_NAMES.map((name) => `mcp__sandbox__${name}`),
     ],
-    checkFolder: home,
     runToken: async () => assert.fail("only reading the release"),
   }).pins();
   const releaseDigest = release ? digestBytes(Buffer.from(release)) : cliDigest;
@@ -469,8 +468,8 @@ test("no turn starts while the API does not answer", async (t) => {
   assert.equal(launches(), "");
 });
 
-// Why: the program updates itself, and only the version that was checked and released is known to be closed.
-test("a program that changed since the check or the release does not start, and the owner is told what to do", async (t) => {
+// Why: the program updates itself, and only the version that was released is known to be closed.
+test("a program that changed since the release does not start, and the owner is told what to do", async (t) => {
   const updated = await run(t, '"finished"');
   appendFileSync(updated.program, "// newer\n");
   await assert.rejects(updated.calls["session.runTurn.v1"](updated.execution), lost);

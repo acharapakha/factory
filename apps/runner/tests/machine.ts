@@ -15,44 +15,24 @@ export const KEY = "k".repeat(43);
 const packages = fileURLToPath(new URL("../../../packages/", import.meta.url));
 // In one piece, so that the choice of the CI jobs finds who reads this folder.
 const stand = fileURLToPath(new URL("../../../packages/connectors/runtime-claude/tests/", import.meta.url));
-const SERVED = ["checkpoint", "evidence_read", "get_work_context", "pipeline_ask", "pipeline_read", "record_evidence"];
 
 /**
- * The other stand-in plays the version and the check. A real turn commits a file through the sandbox and then says
+ * The other stand-in plays the version and the host's short questions. A real turn commits a file through the sandbox and then says
  * what `says` returns, a JavaScript expression that can use the run's `token`.
  */
-function program(
-  folder: string,
-  says: string,
-  leaks: readonly string[],
-  version: string,
-  loggedOut: boolean,
-  research: boolean,
-) {
+function program(folder: string, says: string, leaks: readonly string[], version: string, research: boolean) {
   const control = join(folder, "control.json");
   const path = join(folder, "claude.mjs");
   writeFileSync(control, JSON.stringify({ version, scenario: "completed", leaks }));
   const frames = readFileSync(join(stand, "recordings/start.jsonl"), "utf8").trim().split("\n").slice(0, -1);
-  // The startup check covers all tools. The runner test assembly pins no factory tools.
   const tools = WORKSPACE_TOOL_NAMES.map((n) => `mcp__sandbox__${n}`);
-  const checked = [...SERVED.map((n) => `mcp__factory__${n}`), ...tools];
   writeFileSync(
     path,
     `#!${process.execPath}
 import { createHash } from "node:crypto";
 import { appendFileSync, readFileSync } from "node:fs";
 const args = process.argv.slice(2);
-if (${loggedOut} && !args.includes("--version") && !process.env.ANTHROPIC_BASE_URL) {
-  const session = args[args.indexOf("--session-id") + 1];
-  const frames = readFileSync(${JSON.stringify(join(stand, "recordings/logged-out.jsonl"))}, "utf8").trim().split("\\n");
-  const { exit } = JSON.parse(frames.pop());
-  for (const line of frames) {
-    const frame = JSON.parse(line.replaceAll("{{session}}", session));
-    if (frame.subtype === "init") frame.tools = ${JSON.stringify(checked)};
-    console.log(JSON.stringify(frame));
-  }
-  process.exitCode = exit;
-} else if (args.includes("--version") || process.env.CLAUDE_CONFIG_DIR || args.includes("--no-session-persistence")) {
+if (!args.includes("--append-system-prompt-file")) {
   process.argv.splice(1, 1, ${JSON.stringify(join(stand, "fake-claude.ts"))}, ${JSON.stringify(control)});
   await import(process.argv[1]);
 } else {
@@ -94,13 +74,7 @@ if (${loggedOut} && !args.includes("--version") && !process.env.ANTHROPIC_BASE_U
 
 export function machine(
   t: TestContext,
-  {
-    says = '"finished"',
-    leaks = [] as readonly string[],
-    version = "2.1.356",
-    loggedOut = false,
-    research = false,
-  } = {},
+  { says = '"finished"', leaks = [] as readonly string[], version = "2.1.356", research = false } = {},
 ) {
   const home = realpathSync(mkdtempSync(join(tmpdir(), "runner-")));
   t.after(() => rmSync(home, { recursive: true, force: true }));
@@ -123,7 +97,7 @@ export function machine(
     FACTORY_ACCOUNT_FILE: file("account", `${ACCOUNT}\n`),
     FACTORY_CLAUDE_EFFORT: "low",
     FACTORY_CLAUDE_MODEL: "claude-haiku-5-5",
-    FACTORY_CLAUDE_PROGRAM: program(home, says, leaks, version, loggedOut, research),
+    FACTORY_CLAUDE_PROGRAM: program(home, says, leaks, version, research),
     FACTORY_DATA_ROOT: data,
     FACTORY_DOCKER_SOCKET: join(home, "no-docker"),
     FACTORY_MCP_URL: "http://127.0.0.1:1/mcp/v1",
