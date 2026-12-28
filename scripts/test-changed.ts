@@ -81,9 +81,10 @@ function imports(api: API, file: string, load: (path: string, imported?: string,
   }
   // A single star passes a known name through. Several stars can compete for it.
   for (const path of stars) load(path, "", stars.length === 1 ? "*" : "");
-  // These two only hold paths as examples and as expected output, and they are slow.
-  const examples = ["scripts/ci-jobs.test.ts", "packages/tooling/boundaries/tests/imports.test.ts"].includes(file);
-  let reads = examples ? "" : body.join("\n");
+  let reads = body.join("\n");
+  // These two are slow, and hold paths from the root of the repository only as examples and as expected output.
+  if (["scripts/ci-jobs.test.ts", "packages/tooling/boundaries/tests/imports.test.ts"].includes(file))
+    reads = reads.replace(/(?<![\w./-])(?:apps|packages|scripts|deploy|images)\/[\w./-]+/g, "");
   function dynamic(node: Node): void {
     // Keep imports inside strings that a test runs in another process.
     if (isImportTypeNode(node)) reads = reads.replace(node.getText(source), "");
