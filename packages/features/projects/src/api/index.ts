@@ -49,6 +49,7 @@ export {
   serviceIdentities,
   setUpProject,
 } from "../store.ts";
+export { criticalPathsIn } from "../switches.ts";
 
 export { archiveProject } from "./archive.ts";
 export type { ProjectFileChange } from "./change.ts";
@@ -346,7 +347,7 @@ export function draftProjectFile(
     criticalPaths: launch.criticalPaths.filter(general),
     allowedHosts: [],
     passthrough: false,
-    reviewApproval: false,
+    reviewApproval: launch.reviewApproval,
     settings,
   });
   const parsed = parseProjectFile(text, defaults);

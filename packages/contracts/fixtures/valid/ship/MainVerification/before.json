@@ -1,0 +1,7 @@
+{
+  "value": {
+    "variant": "failed",
+    "check": "unit",
+    "cause": "broken_before"
+  }
+}

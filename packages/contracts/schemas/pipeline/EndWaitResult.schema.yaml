@@ -1,0 +1,10 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:pipeline:EndWaitResult:1
+title: EndWaitResult
+$comment: "lifecycle: draft."
+description: A grant restores the ticket's place. The delivery must still claim its turn.
+type: object
+additionalProperties: false
+required: [status]
+properties:
+  status: { $ref: "urn:factory:pipeline:StageTurnResult:1" }

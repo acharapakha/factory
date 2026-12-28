@@ -17548,11 +17548,11 @@ const schema169 = {
       properties: {
         kind: {
           description:
-            "run_slot is a free slot for the next run, checks are those on the pull request, and code_host is a host that can't be read at the moment.",
+            "run_slot is a free slot for the next run, checks are those on the pull request, and code_host is a host that can't be read at the moment. approval is one given without the owner that no longer counts, after a step under it was begun, so the rest up to the merge is held. There may be no pull request yet.",
           type: "string",
           pattern: "^[a-z][a-z0-9_]{0,63}$",
           "x-factory-open": true,
-          "x-extensible-enum": ["run_slot", "checks", "code_host"],
+          "x-extensible-enum": ["run_slot", "checks", "code_host", "approval"],
         },
         reason: { $ref: "urn:factory:common:Id:1" },
       },
@@ -20727,7 +20727,7 @@ const schema187 = {
   $id: "urn:factory:work:WorkReview:1",
   title: "WorkReview",
   description:
-    "What a second agent said about the finished change of an item. It decides nothing. Every text in it is that agent's own word, so show it as a quotation.",
+    "What a second agent said about the finished change of an item. It approves the change only where the project allows it. Every text in it is that agent's own word, so show it as a quotation.",
   type: "object",
   additionalProperties: false,
   required: ["projectId", "itemId", "review"],

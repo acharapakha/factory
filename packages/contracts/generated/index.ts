@@ -216,6 +216,8 @@ export type { CheckInTurnClosedSignal } from "./types/pipeline/CheckInTurnClosed
 export type { DelegationNext } from "./types/pipeline/DelegationNext.ts";
 export type { DelegationProgress } from "./types/pipeline/DelegationProgress.ts";
 export type { DirectionReceived } from "./types/pipeline/DirectionReceived.ts";
+export type { EndWaitRequest } from "./types/pipeline/EndWaitRequest.ts";
+export type { EndWaitResult } from "./types/pipeline/EndWaitResult.ts";
 export type { ItemState } from "./types/pipeline/ItemState.ts";
 export type { LinkedOutcomeSignal } from "./types/pipeline/LinkedOutcomeSignal.ts";
 export type { MigrationRequiredSignal } from "./types/pipeline/MigrationRequiredSignal.ts";
@@ -231,6 +233,8 @@ export type { StageEvidence } from "./types/pipeline/StageEvidence.ts";
 export type { StageRequest } from "./types/pipeline/StageRequest.ts";
 export type { StageTurnRequest } from "./types/pipeline/StageTurnRequest.ts";
 export type { StageTurnResult } from "./types/pipeline/StageTurnResult.ts";
+export type { StartWaitRequest } from "./types/pipeline/StartWaitRequest.ts";
+export type { StartWaitResult } from "./types/pipeline/StartWaitResult.ts";
 export type { SuccessorRequestedSignal } from "./types/pipeline/SuccessorRequestedSignal.ts";
 export type { TransitionRecordReceipt } from "./types/pipeline/TransitionRecordReceipt.ts";
 export type { TransitionRecordRequest } from "./types/pipeline/TransitionRecordRequest.ts";
@@ -460,9 +464,14 @@ export type { GateAssessmentInput } from "./types/ship/GateAssessmentInput.ts";
 export type { GateOwnerReason } from "./types/ship/GateOwnerReason.ts";
 export type { GateReasonCode } from "./types/ship/GateReasonCode.ts";
 export type { GateVerdict } from "./types/ship/GateVerdict.ts";
+export type { MainVerification } from "./types/ship/MainVerification.ts";
+export type { MainVerificationRequest } from "./types/ship/MainVerificationRequest.ts";
 export type { PublicationAnswer } from "./types/ship/PublicationAnswer.ts";
 export type { PublicationPlan } from "./types/ship/PublicationPlan.ts";
 export type { RecordAcceptedInput } from "./types/ship/RecordAcceptedInput.ts";
+export type { RepairStart } from "./types/ship/RepairStart.ts";
+export type { RepairVerification } from "./types/ship/RepairVerification.ts";
+export type { RepairVerificationRequest } from "./types/ship/RepairVerificationRequest.ts";
 export type { ReviewReturn } from "./types/ship/ReviewReturn.ts";
 export type { ReviewReturnRequest } from "./types/ship/ReviewReturnRequest.ts";
 export type { ShipPlan } from "./types/ship/ShipPlan.ts";
@@ -803,6 +812,8 @@ export {
   validateDelegationNext,
   validateDelegationProgress,
   validateDirectionReceived,
+  validateEndWaitRequest,
+  validateEndWaitResult,
   validateItemState,
   validateLinkedOutcomeSignal,
   validateMigrationRequiredSignal,
@@ -818,6 +829,8 @@ export {
   validateStageRequest,
   validateStageTurnRequest,
   validateStageTurnResult,
+  validateStartWaitRequest,
+  validateStartWaitResult,
   validateSuccessorRequestedSignal,
   validateTransitionRecordReceipt,
   validateTransitionRecordRequest,
@@ -1075,9 +1088,14 @@ export {
   validateGateOwnerReason,
   validateGateReasonCode,
   validateGateVerdict,
+  validateMainVerification,
+  validateMainVerificationRequest,
   validatePublicationAnswer,
   validatePublicationPlan,
   validateRecordAcceptedInput,
+  validateRepairStart,
+  validateRepairVerification,
+  validateRepairVerificationRequest,
   validateReviewReturn,
   validateReviewReturnRequest,
   validateShipPlan,
