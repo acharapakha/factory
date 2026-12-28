@@ -13,6 +13,7 @@ export type { GateHost } from "./bind.ts";
 export { clashReason, type JoinedChange, type JoinOutcome, joinedMirrors, joinsOf, lastJoin } from "./join.ts";
 export { takenBack } from "./mark.ts";
 export type { CiReturns } from "./return-ci.ts";
+export { MAX_REVIEW_FINDING_BYTES, reviewFinding } from "./review-findings.ts";
 export { acceptedLookup, type ShipResolver, shipStore } from "./store.ts";
 export type { AssessmentRecord, MergeSnapshot, ShipSnapshot, ShipSource, ShipStore } from "./types.ts";
 
