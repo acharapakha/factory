@@ -1404,7 +1404,6 @@ export async function up(
     managed: !!choice.pair,
     review: {
       signal: stop.signal,
-      accountFile: accountFile(at),
       program: resume ? undefined : env.FACTORY_CODEX_PROGRAM?.trim() || installed(env, "codex"),
       read: async (draft) => (await readLocal(at, env, draft)).projects,
       bind,
