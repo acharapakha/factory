@@ -14,6 +14,7 @@ export { clashReason, type JoinedChange, type JoinOutcome, joinedMirrors, joinsO
 export { takenBack } from "./mark.ts";
 export { matchPlan, planMerge, planPublication, stepProblem } from "./plan.ts";
 export type { CiReturns } from "./return-ci.ts";
+export { MAX_REVIEW_FINDING_BYTES, reviewFinding } from "./review-findings.ts";
 export { acceptedLookup, type ShipResolver, shipStore } from "./store.ts";
 export type { AssessmentRecord, MergeSnapshot, ShipSnapshot, ShipSource, ShipStore } from "./types.ts";
 
