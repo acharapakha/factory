@@ -108,9 +108,11 @@ describe("orderProblem", () => {
   const call: RuntimeEvent<StandInValues> = { type: "tool.requested", tool: "read", callId: "c" };
   const result: RuntimeEvent<StandInValues> = { type: "tool.completed", tool: "read", callId: "c", status: "ok" };
 
+  const withContent = { type: "working", text: "words" } as const;
   // Why: the host relies on these rules to accept an event stream; each broken stream must name its problem.
   const bad: readonly (readonly [string, readonly RuntimeEvent<StandInValues>[]])[] = [
     ["no event", []],
+    ["work with content", [started, withContent, done]],
     ["a missing start", [{ type: "assistant.text", text: "x" }, done]],
     ["a second start", [started, started, done]],
     ["no terminal event", [started]],
@@ -143,7 +145,14 @@ describe("orderProblem", () => {
 
   test("accepts a whole turn, a refusal before the first frame, and an exact reset", () => {
     assert.equal(
-      orderProblem([started, call, result, { type: "usage", inputTokens: 0, quality: "exact" }, done]),
+      orderProblem([
+        started,
+        { type: "working" },
+        call,
+        result,
+        { type: "usage", inputTokens: 0, quality: "exact" },
+        done,
+      ]),
       undefined,
     );
     assert.equal(orderProblem([{ type: "error", errorClass: "auth", detail: "login_missing" }]), undefined);
