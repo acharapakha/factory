@@ -148,8 +148,10 @@ export function checkReviewRecords(
   }
 }
 
-export function reviewAccounts(text: string, address?: string) {
-  if (!parseAccountEmails(text).ok || (address !== undefined && !validAddress(address))) throw new Error();
+/** An unusable address counts as none, so it doesn't keep Codex from reviewing. */
+export function reviewAccounts(text: string, given?: string) {
+  if (!parseAccountEmails(text).ok) throw new Error();
+  const address = given !== undefined && validAddress(given) ? given : undefined;
   const lines = text.trimEnd().split("\n");
   if (lines[0] && !lines[0].includes(":")) lines[0] = `claude: ${lines[0]}`;
   const codex = lines.findIndex((line) => line.startsWith("codex: "));

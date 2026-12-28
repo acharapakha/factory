@@ -174,7 +174,7 @@ export async function askReviewer({
       if (!isFields(account)) return unknown;
       const { type, email } = account;
       if (type === "apiKey" || type === "amazonBedrock" || type === "gcp") return { state: "signed_out" };
-      if (type !== "chatgpt" || (email !== null && typeof email !== "string")) return unknown;
+      if (type !== "chatgpt") return unknown;
       if (windowsOf(limits, Date.now())?.some((window) => window.limitReached)) return { state: "limit_reached" };
       try {
         await checkUserRules();
@@ -183,7 +183,7 @@ export async function askReviewer({
       }
       const model = reviewModel(list, recorded);
       if (!model) return { state: "no_model" };
-      return { state: "ready", model, effort: "medium", ...(email !== null && { address: email }) };
+      return { state: "ready", model, effort: "medium", ...(typeof email === "string" && { address: email }) };
     } finally {
       await removeFolder({ root });
     }
