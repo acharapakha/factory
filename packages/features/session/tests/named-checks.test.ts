@@ -85,8 +85,11 @@ function writer(t: TestContext, ticket: string) {
     ran.push(command);
     const file = /^node --test (tests\/[a-z]+\.test\.mjs)$/.exec(command)?.[1];
     assert.ok(file, `not a command of this test: ${command}`);
-    // Without --test: on Linux that runner can lose part of a file's output when the file ends with an uncaught error.
-    return { program: "bash", args: [...argv.slice(1, 4), process.execPath, file], command };
+    // A real pipe, as the engine gives a command. Here spawn gives it a socket on Linux, which is full after a few
+    // hundred short lines, and an uncaught error then ends Node before it has written the rest. Node's test runner
+    // starts each file on such a socket too, so the file runs without --test.
+    const piped = ["-o", "pipefail", "-c", '"$@" | cat', "piped", ...argv.slice(0, 4), process.execPath, file];
+    return { program: "bash", args: piped, command };
   }
   f.options.containers.exec = async (_id, _scope, { argv }) => {
     const { program, args, command } = programOf(argv);
