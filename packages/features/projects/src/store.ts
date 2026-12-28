@@ -500,10 +500,10 @@ async function openWork({ project, owner }: SetupInput, { repositories }: SetupH
 }
 
 export function fileIdentity(project: Parsed) {
-  const { provider, profileId, workType, allowedTeamIds, configuration } = project;
+  const { provider, profileId, workType, allowedTeamIds, configuration, merge } = project;
   const setup: ProjectSetup = { provider, profileId, workType, allowedTeamIds, configuration };
   const fileDigest = (settings: Parsed["settings"]) =>
-    digest(json({ setup, settings, ...(!project.legacy && { profiles: project.profiles }) }));
+    digest(json({ setup, settings, ...(!project.legacy && { profiles: project.profiles }), ...(merge && { merge }) }));
   // Earlier setups with extra profiles wrote the generated defaults as if the owner had chosen them.
   const earlier =
     project.legacy || project.explicit
