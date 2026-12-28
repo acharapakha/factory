@@ -1,8 +1,15 @@
 import fs, { mkdir, mkdtemp, rename, rm } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
-import { type Digest, foldPlainPath, validateDigest, validateId } from "@acharapakha/factory-contracts";
+import {
+  type Digest,
+  foldPlainPath,
+  type SettingsValues,
+  validateDigest,
+  validateId,
+} from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import { err, ok, type Result } from "@acharapakha/factory-contracts/kernel";
+import { compile } from "@acharapakha/factory-domain/policy";
 import { EXACT_LIMITS } from "@acharapakha/factory-platform/scan";
 import { MissingObject, mirror, objectId, ScanOverflow, TooLarge, Unsupported } from "./git.ts";
 import { compositionPath, mirrorPath } from "./mirrors.ts";
@@ -25,6 +32,11 @@ export interface CompositionRequest {
   readonly maxBytes?: number;
 }
 
+/** Keep the same protected floor as a turn, plus paths added since stage selection. */
+export function compositionPaths(values: SettingsValues, protectedPaths: readonly string[]) {
+  return compile(values, { hardDeny: [], protectedPaths }).protectedPaths;
+}
+
 export interface CompositionHost extends Omit<PushHost, "stage"> {
   policy(
     headRevision: string,
@@ -41,8 +53,24 @@ export type Composition =
   | ({ readonly kind: "journal" } & Sealed)
   | { readonly kind: "composed"; readonly headRevision: string; readonly key: Digest };
 
+// checkChange only returns untrusted_fetch for rejected input or summary validation.
+// Operational Git failures throw here, before checkPush would fold them into untrusted_fetch.
+const inspectionRefusals = [
+  "untrusted_fetch",
+  "protected_path",
+  "masked_path",
+  "contract_unamended",
+  "out_of_scope",
+  "poc_branch",
+  "poc_workflow_change",
+  "poc_ancestry",
+  "poc_patch",
+  "exact_match",
+  "secret_detected",
+] as const satisfies readonly PushError["kind"][];
+
 export type CompositionError =
-  | { readonly kind: Exclude<PushError["kind"], "scan_failed" | "values_unavailable" | "stage_failed"> }
+  | { readonly kind: (typeof inspectionRefusals)[number] }
   | {
       readonly kind:
         | "invalid_input"
@@ -78,11 +106,11 @@ async function build(
     const path = part.journalId ? mirrorPath(root, part.journalId) : request.intakePath;
     try {
       if (!path || !(await fs.lstat(path)).isDirectory()) return err({ kind: "missing_mirror" });
-      remaining -= await git.take(path, part.headRevision, remaining, part === writer ? undefined : base);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return err({ kind: "missing_mirror" });
       throw error;
     }
+    remaining -= await git.take(path, part.headRevision, remaining, part === writer ? undefined : base);
   }
   for (const part of contributions) {
     pins.add(part.startHead);
@@ -150,10 +178,8 @@ async function build(
     },
   );
   if (!result.ok) {
-    const { kind } = result.error;
-    if (kind === "scan_failed" || kind === "values_unavailable" || kind === "stage_failed")
-      return err({ kind: "interrupted" });
-    return err({ kind });
+    const reason = inspectionRefusals.find((kind) => kind === result.error.kind);
+    return err({ kind: reason ?? "interrupted" });
   }
   if (reuse) return ok({ kind: "journal", headRevision, journalId: reuse.journalId });
   if (!(await publish(checked, destination, work, headRevision, tree, maxBytes))) return err({ kind: "tree_mismatch" });
@@ -189,17 +215,17 @@ async function publish(
   try {
     if (!(await fs.lstat(destination)).isDirectory()) return false;
     for (const name of ["HEAD", "config"]) if (!(await fs.lstat(join(destination, name))).isFile()) return false;
-    if (!(await fs.lstat(join(destination, "refs"))).isDirectory()) return false;
+    for (const name of ["refs", "objects"]) if (!(await fs.lstat(join(destination, name))).isDirectory()) return false;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw error;
+  }
+  try {
     await git.take(destination, head, maxBytes);
     await git.verify([head]);
     return (await git.treeOf(head)) === tree;
   } catch (error) {
-    if (
-      error instanceof MissingObject ||
-      error instanceof Unsupported ||
-      (error as NodeJS.ErrnoException).code === "ENOENT"
-    )
-      return false;
+    if (error instanceof MissingObject || error instanceof Unsupported) return false;
     throw error;
   }
 }

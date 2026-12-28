@@ -471,3 +471,42 @@ test("a disk error reading a sealed mirror is retryable", async (t) => {
   });
   assert.deepEqual(await run([]), err({ kind: "interrupted" }));
 });
+
+// A failure while withholding the bytes cannot establish what the scan would have found.
+for (const step of ["quarantine", "contain"] as const)
+  test(`an outage during ${step} interrupts composition`, async (t) => {
+    const { w, seal, host, run } = fixture(t);
+    const parts = [seal(0, w, { a: "one" })];
+    host.scanner.scan = async () => err({ kind: "timeout", limitMs: 1 });
+    host[step] = async () => {
+      throw new Error("unavailable");
+    };
+    assert.deepEqual(await run(parts), err({ kind: "interrupted" }));
+    host.scanner.scan = async () => ok([]);
+    assert.ok((await run(parts)).ok);
+  });
+
+test("a missing executable during import or publication does not prove a missing mirror", async (t) => {
+  const { w, seal, composed, run } = fixture(t);
+  const parts = [seal(0, w, { a: "one" }), seal(1, w, { b: "two" })];
+  await composed(parts);
+  const exec = childProcess.execFile;
+  let folder = ".git";
+  t.mock.method(
+    childProcess,
+    "execFile",
+    (
+      file: string,
+      args: string[],
+      options: childProcess.ExecFileOptionsWithBufferEncoding,
+      callback: (error: childProcess.ExecFileException | null, stdout: Buffer, stderr: Buffer) => void,
+    ) => {
+      if (args.includes("pack-objects") && String(options.cwd).endsWith(`/${folder}`))
+        throw Object.assign(new Error("command unavailable"), { code: "ENOENT" });
+      return exec(file, args, options, callback);
+    },
+  );
+  assert.deepEqual(await run(parts), err({ kind: "interrupted" }));
+  folder = "verify";
+  assert.deepEqual(await run(parts), err({ kind: "interrupted" }));
+});
