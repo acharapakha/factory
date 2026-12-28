@@ -237,6 +237,7 @@ export const attemptRows = `select r.project_id,r.item_id,r.traversal_id,t.run_i
    case when t.generation=g.generation then t.abandon_reason end as abandon_reason,
    t.reserved and t.generation=g.generation as reserved,
    a.assembly->>'provider' as provider,v.launch_content->>'model' as model,
+   v.launch_content->'review' is not null as review,
    u.new_input_tokens,u.cached_input_tokens,u.output_tokens,d.cache_write_tokens,d.received_at
  from public.runs r join public.turns t using(project_id,run_id)
  cross join lateral jsonb_array_elements(t.lineage) as attempt(fence)
@@ -281,16 +282,15 @@ export function itemAttempts(rows: string) {
 }
 
 /** Reservations that could execute, including those that never reported counts. */
-export const itemAttemptUsage = declare<[string], AttemptUsage & { traversalId: C.Id; stageId: C.Id | null }>(
-  "callback",
-  itemAttempts(attemptRows),
-  (row) => {
-    const { traversal_id: traversalId, stage_id: stageId } = row;
-    if (!C.validateId(traversalId) || (stageId !== null && !C.validateId(stageId)))
-      throw new Error("Invalid stored traversal");
-    return { ...decodeAttempt(row), traversalId, stageId };
-  },
-);
+export const itemAttemptUsage = declare<
+  [string],
+  AttemptUsage & { traversalId: C.Id; stageId: C.Id | null; review: boolean }
+>("callback", itemAttempts(attemptRows), (row) => {
+  const { traversal_id: traversalId, stage_id: stageId, review } = row;
+  if (!C.validateId(traversalId) || (stageId !== null && !C.validateId(stageId)) || typeof review !== "boolean")
+    throw new Error("Invalid stored traversal");
+  return { ...decodeAttempt(row), traversalId, stageId, review };
+});
 /** The turns of the item's runs, and those for which no numbers are stored. */
 export const itemTurns = declare<[string], { turns: number; uncounted: number }>(
   "callback",

@@ -237,7 +237,7 @@ export function criticalChange(
     hits.unshift({
       kind: "check",
       rule: "changed_after_red_check",
-      reason: `Only you can approve this change. Checks first failed on ${headRevision}. Changed paths: ${paths.length}.`,
+      reason: `Checks first failed on ${headRevision}, and the change was corrected since. Changed paths: ${paths.length}.`,
       subjects: paths.toSorted().slice(0, SUBJECT_LIMIT),
       subjectCount: paths.length,
     });
@@ -363,14 +363,14 @@ export function criticalFindings(facts: CriticalGateFacts): CriticalHit[] {
     ...hit(
       "ticket_command",
       commands === "unreadable"
-        ? "The ticket could not be read, so nobody knows which commands it names. Only you can approve this change."
-        : "A command that the ticket names did not pass on the agent's finished commit, so only you can approve this change.",
+        ? "The ticket could not be read, so nobody knows which commands it names."
+        : "A command that the ticket names did not pass on the agent's finished commit.",
       commands === "unreadable" ? ["The ticket's description"] : commands.flatMap(notPassed),
     ),
     ...reviews,
     ...hit("owner_answer", checkTalk, steers.length ? [] : answered),
     ...hit("open_finding", checkTalk, steers),
-    ...hit("open_finding", "The gate found something that only you can answer.", open),
+    ...hit("open_finding", "The gate found something that is still open.", open),
     ...hit(
       "unknown_finding",
       "The gate found something that has no rule here yet, so only you can answer it.",

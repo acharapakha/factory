@@ -245,7 +245,7 @@ const REVIEW = {
   none: "No second agent checked this change.",
   missing: "No valid review of this change is available.",
   ask_owner: "The reviewer raised an objection. Read it in the item's status before approving.",
-  approve: "A second agent reviewed this change and raised no objection. That does not approve it.",
+  approve: "A second agent reviewed this change and raised no objection.",
 } as const;
 
 /** As the wire counts them. */

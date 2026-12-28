@@ -25,7 +25,7 @@ import { item as storedManifest } from "../statements/releases.ts";
 import type { Tx } from "../transaction.ts";
 import { recordActivityWith, repository } from "./activity.ts";
 import { type LedgerEntry, labelCursor } from "./evidence.ts";
-import { activeTries, intakeOf, policy, takenPlaces } from "./intakes.ts";
+import { activeTries, intakeOf, policy, REPAIR_SOURCE, takenPlaces } from "./intakes.ts";
 import { enqueueIntent, type Intent } from "./outbox.ts";
 import { type CommandRequest, disposeCommand } from "./receipts.ts";
 import { conflict, invalid, stale } from "./refusal.ts";
@@ -339,7 +339,10 @@ export const itemArea = (tx: Tx, project: string) => ({
       const [previous] = active ? await tx.query(sql.releaseStageTurn, itemId, active.traversalId) : [];
       if (previous === "delivery" && (await tx.query(openOfItem, itemId)).length) stale("APPROVAL_PENDING");
       if (turnKind) {
-        const returned = previous === "delivery" && turnKind === "agent";
+        const returned =
+          turnKind === "agent" &&
+          (previous === "delivery" ||
+            (await intakeOf(tx, itemId))?.record.sourceObject.connectorInstanceId === REPAIR_SOURCE);
         await tx.query(sql.queueStageTurn, project, itemId, enter.traversalId, turnKind, returned);
       }
     } else if (active && (isOutcome(toState) || toState === "closed")) await tx.query(sql.releaseFinished, itemId);
@@ -415,6 +418,11 @@ const OUTLINE_REASONS = new Set([
   "invalid_report",
   "journal_unread",
   "local_fix",
+  "main_repair",
+  "main_red",
+  "main_red_before",
+  "main_red_once",
+  "main_unverified",
   "max_transitions",
   "merge_forbidden",
   "merge_refused",

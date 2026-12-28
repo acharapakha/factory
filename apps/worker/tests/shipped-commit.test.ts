@@ -263,7 +263,19 @@ test("a returned writer resumes the sealed change and ships the whole correction
     representationDigest: digest("previous"),
     traversalId: "red",
   };
-  for (const check of [PRIVACY, RETRY, ORDER, DESCRIPTION, CORRECTION, COMPARISON, LABELS, JOIN_PUSHED, PATHS_ADDED]) {
+  for (const check of [
+    PRIVACY,
+    REPAIR,
+    RETRY,
+    ORDER,
+    DESCRIPTION,
+    CORRECTION,
+    COMPARISON,
+    LABELS,
+    JOIN_PUSHED,
+    PATHS_ADDED,
+    REVIEW_ACCESS,
+  ]) {
     execFileSync(process.execPath, ["--input-type=module", "--eval", RETURNED_WRITER + check], {
       cwd: new URL("../", import.meta.url),
       input: JSON.stringify({ root, journal, base, pushed, revised, final, amended, proof }),
@@ -317,6 +329,42 @@ const RETURNED_WRITER = `
   const resume = (overrides = {}) => resolver.earlier(writer, { ...read, ...overrides });
   const ships = () => resolver.source(scope, read);
   const resolves = () => resolver.resolve({ scope }, read);
+`;
+
+// The commit names the original ticket. The check is the only source outside that ticket and its comments.
+const REPAIR = `
+  import { REPAIR_SOURCE } from "@acharapakha/factory-platform-db";
+  import { criticalFindings } from "@acharapakha/factory-testkit";
+  const check = digest(["check", proof]);
+  const own = ["issue", "comment"];
+  const labels = { untrusted: true, sensitive: false, uSources: [...own, check], sSources: [] };
+  const original = {
+    record: { sourceObject: { connectorInstanceId: "tracker", sourceObjectId: "issue" } },
+    ticket: { identifier: "Corrected", objective: { labels: { ...labels, uSources: own } } },
+  };
+  const repair = {
+    repository: "repo", baseRevision: base,
+    record: { sourceObject: { connectorInstanceId: REPAIR_SOURCE, sourceObjectId: "original" } },
+    ticket: { identifier: "repair:unit", objective: { text: 'Fix.\\n{"description":{"text":""}}', labels } },
+  };
+  read.intake = async id => id === itemId ? repair : id === "original" ? original : null;
+  read.changeSummary = async () => ({ baseRevision: base, headRevision: head, labels });
+  read.settingsSnapshot = async () => ({ snapshot: { values: { "policy.protected_paths": [] } } });
+  read.settingsLayer = async () => null;
+  const source = await ships();
+  const { critical, changeSet } = await resolver.facts({ scope }, source, read);
+  const { published } = await resolves();
+  const hits = criticalFindings({
+    ...critical, labels: changeSet.labels, takenBack: false, sentBack: false, answered: [],
+    ticketNamed: published.ticketNamed.map(({ place, name }) => place + ": " + name),
+    findings: [{ rule: "O3", code: "tainted_change" }],
+  });
+  assert.ok(hits.find(hit => hit.rule === "private_text").subjects.includes("commit message: " + revised));
+  assert.deepEqual(hits.find(hit => hit.rule === "open_finding").subjects, ["tainted_change: " + check]);
+  read.intake = async id => id === itemId ? repair : null;
+  assert.equal(await ships(), null);
+  assert.equal((await resolver.facts({ scope }, source, read)).critical, null);
+  await assert.rejects(resolves(), /no finished change/);
 `;
 
 // A command can come from the private ticket alone. Scan its original text and the complete proposal.
@@ -419,7 +467,7 @@ const PATHS_ADDED = `
   read.openQuestions = async () => [];
   const labels = { untrusted: true, sensitive: false, uSources: ["text"], sSources: [] };
   read.approval = async () => ({ approver, waiter: { kind: "item", itemId: scope.itemId },
-    state: { scope: { kind: "gate", approvalId: "old", steps: [{ artifactRevision: head }] } },
+    state: { scope: { kind: "gate", approvalId: "old", steps: [{ action: "merge", artifactRevision: head }] } },
     bundle: { labels, items: [{ ref: { kind: "critical_mark" }, digest: digest({ hits }) }] } });
   read.item = async () => ({ status: "running", route: [writer, scope] });
   read.settingsSnapshot = async () => ({ snapshot: { policyVersion: 1 } });
@@ -456,6 +504,57 @@ const PATHS_ADDED = `
   summary = undefined;
   assert.equal(await eligible(["docs/**"]), false);
   assert.equal(await eligible(["docs/**"], null), true);
+`;
+
+// The two grants remain independent even if a client takes the same name as the review service.
+const REVIEW_ACCESS = `
+  let projectPaths = [];
+  const stage = { stageId: "review", traversalId: "visit" };
+  const answer = { headRevision: head, diffDigest: digest("change"), answer: "approve" };
+  const ref = { kind: "agent_review", id: "reader", provenanceRef: stage.traversalId };
+  let approver;
+  let hits = [];
+  read.shipRecords = async kind => kind === "assessment" ? [{ mark: { hits }, facts: { ownerInput: [], projectPaths } }] : [];
+  read.settingsSnapshot = async () => ({ snapshot: { policyVersion: 1 } });
+  read.openQuestions = async () => [];
+  read.returns = async () => [];
+  read.approval = async () => ({
+    approver, waiter: { kind: "item", itemId },
+    state: { scope: { kind: "gate", approvalId: "old", steps: [{ action: "merge", artifactRevision: head }] } },
+    bundle: { labels: { sensitive: false }, items: [
+      { ref: { kind: "critical_mark" }, digest: digest({ hits }) },
+      { ref, digest: digest(answer) },
+      { variant: "diff", digest: answer.diffDigest, ref: { kind: "diff" } },
+    ] },
+  });
+  read.review = async () => ({ ...stage, runId: ref.id, phase: "completed", answer });
+  read.itemAttemptUsage = async () => [
+    { runId: ref.id, review: true, provider: "second" },
+    { runId: "writer", review: false, provider: "first" },
+  ];
+  read.item = async () => ({ status: "running", route: [writer, stage, scope] });
+  options.writes = (_, stage) => stage !== "review";
+  read.changeSummary = async () => ({ baseRevision: base, headRevision: head, files: [{ path: "infra/main.tf" }], truncated: false });
+  const counts = async (kind, reviewApproval, passthrough, criticalPaths = []) => {
+    approver = { kind, via: "agent-review" };
+    const { access } = shipping({ ...options, criticalPaths, reviewApproval, passthrough });
+    return (await access({ scope, approval: { approvalId: "old" } }, {}, read)).approverEligible;
+  };
+  for (const review of [true, false]) for (const programs of [true, false]) {
+    assert.equal(await counts("service", review, programs), review);
+    assert.equal(await counts("client", review, programs), programs);
+  }
+  assert.equal(await counts("service", true, true, ["docs/**"]), true);
+  assert.equal(await counts("service", true, true, ["infra/**"]), false);
+  hits = [{ rule: "project_path", reason: "Critical.", subjects: ["infra/main.tf"], subjectCount: 1 }];
+  projectPaths = ["infra/main.tf"];
+  assert.equal(await counts("service", true, false, ["infra/**"]), true);
+  read.ownerInput = async () => [{ kind: "remark" }];
+  assert.equal(await counts("service", true, true), false);
+  read.ownerInput = async () => [];
+  read.itemAttemptUsage = async () => [];
+  assert.equal(await counts("service", true, true), false);
+  assert.equal(await counts("client", false, true), true);
 `;
 
 // Even if the push was itself a join, the writer remains the source and the pushed commit is the lease.
@@ -626,7 +725,7 @@ test("a program's approval covers the owner's words on its card and none after i
       const hits = rules.map((rule) => ({ rule, reason: "Look.", subjects: ["one"], subjectCount: 1 }));
       const read = {
         approval: async () => ({ approver, waiter: { kind: "item", itemId: "work" },
-          state: { scope: { kind: "gate", approvalId: "old", steps: [] } },
+          state: { scope: { kind: "gate", approvalId: "old", steps: [{ action: "merge" }] } },
           bundle: { labels: { sensitive: false }, items: [{ ref: { kind: "critical_mark" }, digest: digest({ hits }) }] } }),
         item: async () => ({ status: "running", workType: "ticket", route: [{ stageId: "change" }, { stageId: "ship" }] }),
         settingsSnapshot: async () => ({ snapshot: { policyVersion: 1 } }),
