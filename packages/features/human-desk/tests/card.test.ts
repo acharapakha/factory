@@ -245,7 +245,8 @@ test("a merge does not claim that a draft title is published or that the title i
   assert.doesNotMatch(draft.title + draft.text, /Names its ticket|Unproved|^ {2}pull request title/im);
   Object.assign(merge.source, rendered);
   Object.assign(merge.source.published, { ticketNamed: [{ place: "title", name: rendered.title }] });
-  assert.deepEqual(merge.show().text.split("\n").slice(1, 4), [
+  assert.deepEqual(merge.show().text.split("\n").slice(0, 4), [
+    "You decide whether to merge a published change with private text.",
     "MERGE A PUBLISHED CHANGE THAT NAMES ITS TICKET. The name may enter the target branch's history in the merge message. It is in:",
     "  pull request title",
     "Specifically, it would:",

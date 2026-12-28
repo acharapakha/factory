@@ -476,6 +476,7 @@ async function buildCard(
           known: mark.state !== "unknown",
           complete: await programOffer(read, stored, paths),
           programs,
+          published: operation.kind === "merge",
         })
       : null;
   const reviewText =
