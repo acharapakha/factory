@@ -4,7 +4,6 @@ import type { AssemblyReceipt, Fence, ProvisionDisposition } from "@acharapakha/
 import { verifyLaunchContent } from "@acharapakha/factory-contracts/digest";
 import { isCurrent } from "@acharapakha/factory-domain/runs";
 import type { ContainerRuntimeResult } from "@acharapakha/factory-ports/container-runtime";
-import { validAddress } from "./accounts.ts";
 import type { SessionHostOptions } from "./bindings.ts";
 import { attemptPath, isHostProvider, Resources } from "./cleanup.ts";
 import { interrupted, RuntimeLoss } from "./execute.ts";
@@ -43,7 +42,6 @@ export async function prepare(
   const fence = { runId, attemptId, generation };
   requireHost(projectId === host.projectId && isHostProvider(receipt.provider), "provider_unsupported");
   account(host.accountKind);
-  requireHost(Array.isArray(host.accountEmails) && host.accountEmails.every(validAddress), "account_email_invalid");
   const binding = await host.readLaunch(structuredClone(receipt));
   requireHost(isDeepStrictEqual(receipt, binding.receipt), "receipt_mismatch");
   const check = profiles.get(binding.profileId);

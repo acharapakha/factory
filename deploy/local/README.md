@@ -454,7 +454,7 @@ An earlier version of the factory can't read any login once this one exists, and
 
 ## Good to know
 
-- **Keep an account's address out of everything the factory publishes.** You don't have to: the factory works without it. If you want it, write one line for each account into `~/.factory/runner/account` with mode 0600, like `claude: you@example.com` or `codex: other@example.com`, with plain addresses of at least eight characters. Then restart. Every output is checked for these addresses, ignoring letter case. A line in another form is left out.
+- **Keep an account's address out of everything the factory publishes.** You don't have to: the factory works without it. If you want it, write one line for each account, at most 16, into `~/.factory/runner/account` with mode 0600, like `claude: you@example.com` or `codex: other@example.com`, with plain addresses of at least eight characters. Then restart. Every output is checked for these addresses, ignoring letter case. A line in another form is left out.
 - Set `allowedHosts: [registry.npmjs.org]` in a project file to allow that project's sandboxes to reach that host. An empty list allows no network. If the list is absent, only `project.yaml` inherits the comma-separated `FACTORY_ALLOWED_HOSTS`. Don't list an address of an agent's provider: the agents' programs run on your machine, and a sandbox never needs one.
 - A stack that already ran before the start keeps running after it.
 - `FACTORY_PORT` is the first of the four ports that the factory uses (default `8090`). Choose it before the first start and keep it: open tickets stay with it, and so does the address of the API.

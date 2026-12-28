@@ -1086,6 +1086,7 @@ async function lookAtMachine(at: Places, env: NodeJS.ProcessEnv, docker: boolean
   const { projects, notices } = await configured(at, env, diagnostics);
   const needsFile = !projects.length && !diagnostics.length && !existsSync(join(at.home, "installation.json"));
   if (needsFile && !existsSync(projectFile(at))) missing.push(projectStep(at));
+  if (existsSync(accountFile(at))) missing.push(...listed(fileProblem(accountFile(at))));
   if (projects.length === 1 && projects[0]?.file === projectFile(at)) {
     const original = readProject(at);
     if (Array.isArray(original)) diagnostics.push(...original);
