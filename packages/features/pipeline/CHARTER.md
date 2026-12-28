@@ -70,6 +70,7 @@ workflow:
       - effect.reconcile.v1
       - gate.assess.v1
       - gate.joinBase.v1
+      - gate.planPublication.v1
       - gate.planShip.v1
       - gate.recordAccepted.v1
       - gate.returnCi.v1

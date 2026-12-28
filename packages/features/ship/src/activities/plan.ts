@@ -33,7 +33,8 @@ class stale_revision extends Error {
   readonly nonRetryable = true;
 }
 
-type PlanKind = "ship" | "publication" | "merge";
+export const PLAN_KINDS = ["ship", "publication", "merge"] as const;
+type PlanKind = (typeof PLAN_KINDS)[number];
 
 function command({ projectId, requestId }: StageRequest, kind: PlanKind): CommandId {
   const key = [projectId, requestId, "propose"];
@@ -55,7 +56,7 @@ export function planMerge(request: StageRequest, source: ShipSource): ShipPlan {
   return buildPlan(request, command(request, "merge"), source, "merge");
 }
 
-/** Existing gate activities require the full plan. Only an explicit caller can match a split operation. */
+/** Callers must explicitly opt into matching a split operation. */
 export function matchPlan(scope: Scope, proposal: EffectProposal, source: ShipSource): ShipPlan | null;
 export function matchPlan(
   scope: Scope,
@@ -72,6 +73,12 @@ export function matchPlan(scope: Scope, proposal: EffectProposal, source: ShipSo
     if (error instanceof ActivityContractError) return null;
     throw error;
   }
+}
+
+// A stored three-step plan remains valid even when a new request would plan only the merge.
+export function matchMerge(scope: Scope, proposal: EffectProposal, source: ShipSource) {
+  const plan = matchPlan(scope, proposal, source, proposal.steps?.length === 1 ? "merge" : "ship");
+  return plan && "mergeStepId" in plan ? plan : null;
 }
 
 /** Broker targets use branch coordinates until a PR number is pinned. */

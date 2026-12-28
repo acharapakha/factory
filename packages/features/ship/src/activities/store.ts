@@ -5,12 +5,14 @@ import {
   type BaseJoinRequest,
   type EffectProposal,
   type GateAssessmentInput,
+  type PublicationPlan,
   type ShipPlan,
   type StageRequest,
   validateAcceptedRevision,
   validateBaseJoin,
   validateBaseJoinRequest,
   validateGateAssessment,
+  validatePublicationPlan,
   validateShipPlan,
   validateStageRequest,
 } from "@acharapakha/factory-contracts";
@@ -24,10 +26,11 @@ import {
 } from "@acharapakha/factory-platform-db";
 import { GIT_OBJECT_ID } from "@acharapakha/factory-ports/code-host";
 import { branchTarget } from "./accept.ts";
-import { fingerprint, IDEMPOTENCY_CONFLICT } from "./identity.ts";
+import { fingerprint, IDEMPOTENCY_CONFLICT, recordId } from "./identity.ts";
 import { beforeJoin, type JoinOutcome, joinId, joinRecord, type PushedChange } from "./join.ts";
 import { takenBack } from "./mark.ts";
-import type { MergeSnapshot, ShipSnapshot, ShipSource, ShipStore } from "./types.ts";
+import { planShip, shipKey } from "./plan.ts";
+import type { GateInputs, MergeSnapshot, ShipSnapshot, ShipSource, ShipStore } from "./types.ts";
 
 /** What the app knows beyond storage. The storage readers use the transaction's `read`. */
 export interface ShipResolver {
@@ -54,6 +57,8 @@ export interface ShipResolver {
       critical: Omit<NonNullable<ShipSnapshot["critical"]>, "ticketNamed" | "takenBack" | "sentBack"> | null;
     }
   >;
+  /** Search the same commits and rendered text as the broker, before it stores an operation. */
+  ticketNamed(proposal: EffectProposal, read: Reads): Promise<readonly string[] | null>;
   /** The broker's reader of its own operation record. */
   shipment(body: unknown): {
     mergeDenied: boolean;
@@ -65,14 +70,19 @@ export interface ShipResolver {
 interface Pinned {
   request: StageRequest;
   source: ShipSource;
-  plan: ShipPlan;
+  plan: ShipPlan | PublicationPlan;
 }
 const record = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null;
 // Only this feature writes plans, and a plan is built from its source, so the source needs no second check.
 const isPinned = (body: unknown): body is Pinned =>
-  record(body) && validateStageRequest(body.request) && record(body.source) && validateShipPlan(body.plan);
+  record(body) &&
+  validateStageRequest(body.request) &&
+  record(body.source) &&
+  ((validateShipPlan(body.plan) && body.plan.proposal.effectClass === "merge") ||
+    (validatePublicationPlan(body.plan) && body.plan.proposal.effectClass === "open_pr"));
 
-type GateActivity = "gate.joinBase.v1" | "gate.planShip.v1" | "gate.assess.v1" | "gate.recordAccepted.v1";
+type GateActivity =
+  "gate.planPublication.v1" | "gate.joinBase.v1" | "gate.planShip.v1" | "gate.assess.v1" | "gate.recordAccepted.v1";
 // The same call meets the same input and the same stored record, so none of these is worth a retry.
 function refuse(activity: GateActivity, field: string): never {
   throw new ActivityContractError("invalid_request", activity, [field]);
@@ -98,7 +108,10 @@ async function shipped(read: Reads, operationKey: string) {
   if (!effect) return null;
   const pinned = (await read.shipRecords("plan", operationKey))
     .filter(isPinned)
-    .find(({ plan }) => plan.proposal.commandId === effect.proposal.commandId);
+    .find(
+      ({ plan }) =>
+        plan.proposal.operationKey === operationKey && plan.proposal.commandId === effect.proposal.commandId,
+    );
   return pinned ? { effect, source: pinned.source } : null;
 }
 
@@ -106,9 +119,9 @@ async function shipped(read: Reads, operationKey: string) {
  * An operation that is asked about again must be the one that the broker knows. So its destinations keep the time of
  * their first look. Whether they are still as they were, the broker finds out itself.
  */
-function asProposed(source: ShipSource, before: EffectProposal | undefined): ShipSource {
+function asProposed(source: ShipSource, before: ShipSource | undefined): ShipSource {
   const keep = (id: keyof ShipSource["destinations"]) => {
-    const { checkedAt } = before?.steps.find(({ stepId }) => stepId === id)?.destination ?? source.destinations[id];
+    const { checkedAt } = before?.destinations[id] ?? source.destinations[id];
     return { ...source.destinations[id], checkedAt };
   };
   return { ...source, destinations: { push: keep("push"), pr: keep("pr"), merge: keep("merge") } };
@@ -147,6 +160,43 @@ export function shipStore(context: ProjectContext, resolver: ShipResolver): Ship
     )
       refuse("gate.assess.v1", "automatic_return");
     return { sentBack, programs, firstFailed: { headRevision: body.headRevision, baseRevision: body.baseRevision } };
+  }
+  async function inputs(
+    read: Reads,
+    input: GateAssessmentInput,
+    source: ShipSource,
+    ticketNamed: readonly string[],
+  ): Promise<GateInputs | null> {
+    const { itemId } = input.scope;
+    if (!itemId) return null;
+    const item = await read.item(itemId);
+    if (!item || item.route.at(-1)?.traversalId !== input.scope.traversalId) return null;
+    const previous = item.route.at(-2);
+    const reviewer =
+      previous?.stageId === "review" ? { traversalId: previous.traversalId, run: await read.review(itemId) } : null;
+    if (!reviewer && item.workType === "ticket_with_review") return null;
+    const { firstFailed, sentBack, programs } = await returnHistory(read, itemId);
+    const { critical: observed, ...facts } = await resolver.facts(input, source, read, firstFailed);
+    const critical = observed?.afterRed?.headRevision === firstFailed?.headRevision ? observed : null;
+    return {
+      ...facts,
+      critical: critical && {
+        ...critical,
+        ticketNamed,
+        // A program note is untrusted ticket input. Only its own citation is accounted for here.
+        ownSources: [...critical.ownSources, ...programs.map((p) => p.citationRef)],
+        takenBack: await takenBack(
+          read,
+          input.previousApprovalId,
+          programs.map((p) => p.approvalId),
+        ),
+        sentBack,
+      },
+      source,
+      reviewer,
+      ownerInput: await read.ownerInput(itemId),
+      summary: await read.changeSummary(itemId, source.headRevision),
+    };
   }
   /** The item is at work on the stage that the request names. */
   async function atStage(
@@ -218,60 +268,75 @@ export function shipStore(context: ProjectContext, resolver: ShipResolver): Ship
         keepShipRecord(context, "plan", input.requestId, async (read) => {
           await atStage("gate.planShip.v1", input, read);
           const found = await resolver.source(input, read);
-          const { operationKey } = build(found).proposal;
-          const source = found && asProposed(found, (await read.effect({ operationKey }))?.proposal);
+          const { operationKey, steps } = build(found).proposal;
+          if (found && steps.length === 1) {
+            // A retry after the push must still refer to the broker's original operation. One that sent nothing is over.
+            const original = await shipped(read, shipKey(input, found));
+            if (original && original.effect.state !== "planned") {
+              const { source } = original;
+              const plan = planShip(input, source);
+              return { body: { request: input, source, plan }, subjectId: plan.proposal.operationKey };
+            }
+          }
+          const source = found && asProposed(found, (await shipped(read, operationKey))?.source);
           const plan = build(source);
           return { body: { request: input, source, plan }, subjectId: plan.proposal.operationKey };
         }),
       );
-      if (!isPinned(stored)) refuse("gate.planShip.v1", "stored_plan");
+      if (!isPinned(stored) || !validateShipPlan(stored.plan)) refuse("gate.planShip.v1", "stored_plan");
       if (fingerprint(stored.request) !== fingerprint(input))
         throw new IDEMPOTENCY_CONFLICT("IDEMPOTENCY_CONFLICT: request already planned for another stage");
       return stored.plan;
+    },
+    async publication(input, decide) {
+      const activity = "gate.planPublication.v1";
+      own(activity, input.projectId);
+      const stored = await final(
+        activity,
+        keepShipRecord(context, "plan", recordId([activity, input.requestId]), async (read) => {
+          await atStage(activity, input, read);
+          const found = await resolver.source(input, read);
+          const original = found && (await read.effect({ operationKey: shipKey(input, found) }));
+          if (original && original.state !== "planned") return { body: { request: input, source: found, plan: null } };
+          const prior = found && (await shipped(read, shipKey(input, found, "publication")));
+          const source = found && asProposed(found, prior?.source);
+          const answer = await decide(source, async (proposal) => {
+            if (!source) return null;
+            const ticketNamed = await resolver.ticketNamed(proposal, read);
+            if (!ticketNamed) return null;
+            if (prior && shipment(activity, prior.effect.body).ticketNamed.length) return null;
+            const { scope, operationKey } = proposal;
+            const previousApprovalId = await read.latestApprovalId(input.itemId);
+            return inputs(
+              read,
+              { scope, operationKey, gateKind: "ship", ...(previousApprovalId && { previousApprovalId }) },
+              source,
+              ticketNamed,
+            );
+          });
+          const plan = answer.variant === "planned" ? answer.plan : null;
+          return { body: { request: input, source, plan }, ...(plan && { subjectId: plan.proposal.operationKey }) };
+        }),
+      );
+      if (!record(stored) || !validateStageRequest(stored.request)) refuse(activity, "stored_plan");
+      if (fingerprint(stored.request) !== fingerprint(input))
+        throw new IDEMPOTENCY_CONFLICT("IDEMPOTENCY_CONFLICT: request already planned for another stage");
+      if (stored.plan === null) return { variant: "not_now" };
+      if (!isPinned(stored) || !validatePublicationPlan(stored.plan)) refuse(activity, "stored_plan");
+      return { variant: "planned", plan: stored.plan };
     },
     async readGate(input) {
       own("gate.assess.v1", input.scope.projectId);
       return final(
         "gate.assess.v1",
         readTogether(context, async (read) => {
-          const { itemId } = input.scope;
           const found = await shipped(read, input.operationKey);
-          if (!found || !itemId) return null;
-          const item = await read.item(itemId);
-          if (!item || item.route.at(-1)?.traversalId !== input.scope.traversalId) return null;
-          const previous = item.route.at(-2);
-          const reviewer =
-            previous?.stageId === "review"
-              ? { traversalId: previous.traversalId, run: await read.review(itemId) }
-              : null;
-          if (!reviewer && item.workType === "ticket_with_review") return null;
+          if (!found) return null;
           const { effect, source } = found;
           const { proposal, state, bindingDigest, steps } = effect;
           const { mergeDenied, ticketNamed } = shipment("gate.assess.v1", effect.body);
-          const { firstFailed, sentBack, programs } = await returnHistory(read, itemId);
-          const { critical: observed, ...facts } = await resolver.facts(input, source, read, firstFailed);
-          const critical = observed?.afterRed?.headRevision === firstFailed?.headRevision ? observed : null;
-          return {
-            ...facts,
-            critical: critical && {
-              ...critical,
-              ticketNamed,
-              // A program note is untrusted ticket input. Only its own citation is accounted for here.
-              ownSources: [...critical.ownSources, ...programs.map((p) => p.citationRef)],
-              takenBack: await takenBack(
-                read,
-                input.previousApprovalId,
-                programs.map((p) => p.approvalId),
-              ),
-              sentBack,
-            },
-            source,
-            operation: { proposal, state, bindingDigest, mergeDenied },
-            steps,
-            reviewer,
-            ownerInput: await read.ownerInput(itemId),
-            summary: await read.changeSummary(itemId, source.headRevision),
-          };
+          const data = await inputs(read, input, source, ticketNamed);
+          return data && { ...data, operation: { proposal, state, bindingDigest, mergeDenied }, steps };
         }),
       );
     },
