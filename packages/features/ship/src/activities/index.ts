@@ -6,7 +6,7 @@ import type { GateHost } from "./bind.ts";
 import { planShip } from "./plan.ts";
 import { type CiReturns, returnCi } from "./return-ci.ts";
 import type { ShipStore } from "./types.ts";
-import { type MainHost, verifyMain } from "./verify-main.ts";
+import { type MainHost, verifyMain, verifyRepair } from "./verify-main.ts";
 
 /** The policy rules the app uses to gather the gate's facts and to check a program's approval again. */
 export { contentMatters, joinLabels, matchProtected } from "@acharapakha/factory-domain/policy";
@@ -17,6 +17,7 @@ export type { CiReturns } from "./return-ci.ts";
 export { acceptedLookup, type ShipResolver, shipStore } from "./store.ts";
 export type { AssessmentRecord, MergeSnapshot, ShipSnapshot, ShipSource, ShipStore } from "./types.ts";
 export type { MainHost } from "./verify-main.ts";
+export { selectedFailure } from "./verify-main.ts";
 
 export function shipActivities(store: ShipStore, host: GateHost, ci?: CiReturns, main?: MainHost) {
   return registerActivities([
@@ -28,6 +29,7 @@ export function shipActivities(store: ShipStore, host: GateHost, ci?: CiReturns,
     implementActivity("gate.joinBase.v1", async (input) => alive(() => store.join(input))),
     implementActivity("gate.assess.v1", (input) => assess(store, host, input)),
     implementActivity("gate.recordAccepted.v1", (input) => accept(store, input)),
+    implementActivity("gate.verifyRepair.v1", (input) => verifyRepair(store, main, input)),
     implementActivity("gate.verifyMain.v1", (input) => verifyMain(store, main, input)),
     implementActivity("gate.returnCi.v1", async (input) =>
       ci ? returnCi(ci, input) : { variant: "ineligible" as const, reason: "ci_evidence_unsupported" as const },

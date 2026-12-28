@@ -89,6 +89,7 @@ export type ShipPhase =
   | "reassessing"
   | "recording"
   | "verifying_main"
+  | "waiting_repair"
   | "shipped"
   | "finding"
   | "escalated";

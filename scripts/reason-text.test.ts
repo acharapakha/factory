@@ -37,6 +37,8 @@ test("the terminal and board explain known beginnings and keep the full reason c
 });
 
 test("a failed check after the merge names the check and where to look", () => {
+  assert.match(reasonText("main_repair:unit"), /merged.*broke.*check.*repair is under way.*unit/);
+  assert.match(reasonText("main_red:unit:repair-example"), /merged.*main_red:unit:repair-example/);
   assert.match(reasonText("main_red:unit"), /change is merged.*check failed on the target branch.*main_red:unit/);
   assert.match(
     reasonText("main_red_before:unit"),

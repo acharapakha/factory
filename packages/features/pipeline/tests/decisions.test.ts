@@ -229,14 +229,41 @@ describe("the ship gate", () => {
     const red = { variant: "failed", check: "unit" } as const;
     const once = { ...red, cause: "maybe_chance" } as const;
     const limit = 120 * 60_000;
-    for (const cause of ["unknown", "caused_here"] as const)
-      assert.deepEqual(decide({ ...red, cause }, 0), { next: "red", reason: "main_red:unit" });
+    assert.deepEqual(decide({ ...red, cause: "caused_here" }, 0), { next: "repair", check: "unit" });
+    assert.deepEqual(decide({ ...red, cause: "unknown" }, 0), { next: "red", reason: "main_red:unit" });
     assert.deepEqual(decide({ ...red, cause: "broken_before" }, 0), { next: "red", reason: "main_red_before:unit" });
     assert.deepEqual(decide(once, 0), { next: "wait", ms: 300_000, failedOnce: "unit" });
     assert.deepEqual(decide(once, limit - 1), { next: "wait", ms: 1, failedOnce: "unit" });
     assert.deepEqual(decide(once, limit), { next: "red", reason: "main_red_once:unit" });
     assert.deepEqual(decide(null, limit, "unit"), { next: "red", reason: "main_red_once:unit" });
     assert.deepEqual(decide({ variant: "passed" }, limit + 1, "unit"), { next: "verified" });
+  });
+
+  test("a repair may wait seven days, but its start can only wait out the original drain window", () => {
+    const minute = 60_000;
+    const { repairDecision: poll, repairStartDecision: start } = decisions;
+    const drain = { variant: "refused", reason: "draining" } as const;
+    assert.deepEqual(start(drain, 119 * minute), { next: "retry", ms: minute });
+    assert.deepEqual(start(drain, 120 * minute), { next: "red" });
+    assert.deepEqual(start({ ...drain, reason: "evidence_changed" }, 0), { next: "recheck" });
+    assert.deepEqual(start({ ...drain, reason: "ineligible" }, 0), { next: "red" });
+    assert.deepEqual(start(null, 0), { next: "red" });
+    const end = 7 * 24 * 60 * minute;
+    assert.deepEqual(poll({ variant: "waiting" }, 59 * minute), { next: "wait", ms: minute });
+    assert.deepEqual(poll(null, 60 * minute), { next: "wait", ms: 15 * minute });
+    assert.deepEqual(poll(null, end - 1), { next: "wait", ms: 1 });
+    assert.deepEqual(poll(null, end), { next: "red" });
+    assert.deepEqual(poll({ variant: "failed" }, 0), { next: "red" });
+    assert.deepEqual(poll({ variant: "repaired" }, end - 1), { next: "verified" });
+    assert.deepEqual(poll({ variant: "repaired" }, end), { next: "red" });
+    let count = 0;
+    for (let elapsed = 0; elapsed < end; ) {
+      const next = poll(null, elapsed);
+      assert.equal(next.next, "wait");
+      elapsed += next.ms;
+      count++;
+    }
+    assert.equal(count, 728);
   });
 
   test("a long recorded name survives replay and each new reason fits an identifier", () => {
@@ -273,7 +300,7 @@ describe("the ship gate", () => {
       readFileSync(new URL("../machines/ship_stage.machine.json", import.meta.url), "utf8"),
     );
     // The merge landed, so its acceptance is stored whatever becomes of the runtime.
-    const without = new Set<ShipPhase>(["recording", "verifying_main", ...final]);
+    const without = new Set<ShipPhase>(["recording", "verifying_main", "waiting_repair", ...final]);
     for (const phase of states)
       for (const mayAskAgain of [true, false])
         assert.equal(

@@ -11,6 +11,7 @@
     "reassessing",
     "recording",
     "verifying_main",
+    "waiting_repair",
     "shipped",
     "finding",
     "escalated"
@@ -44,6 +45,7 @@
     "acceptance_stored",
     "acceptance_missing",
     "acceptance_stored_unverified",
+    "repair_started",
     "main_verified",
     "main_failed",
     "main_wait_exhausted"
@@ -313,6 +315,9 @@
       "from": "verifying_main",
       "event": "main_wait_exhausted",
       "to": "escalated"
-    }
+    },
+    { "from": "verifying_main", "event": "repair_started", "to": "waiting_repair" },
+    { "from": "waiting_repair", "event": "main_verified", "to": "shipped" },
+    { "from": "waiting_repair", "event": "main_failed", "to": "escalated" }
   ]
 }

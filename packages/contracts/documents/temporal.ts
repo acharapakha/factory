@@ -205,6 +205,9 @@ import type { GateVerdict } from "../generated/types/ship/GateVerdict.ts";
 import type { MainVerification } from "../generated/types/ship/MainVerification.ts";
 import type { MainVerificationRequest } from "../generated/types/ship/MainVerificationRequest.ts";
 import type { RecordAcceptedInput } from "../generated/types/ship/RecordAcceptedInput.ts";
+import type { RepairStart } from "../generated/types/ship/RepairStart.ts";
+import type { RepairVerification } from "../generated/types/ship/RepairVerification.ts";
+import type { RepairVerificationRequest } from "../generated/types/ship/RepairVerificationRequest.ts";
 import type { ShipPlan } from "../generated/types/ship/ShipPlan.ts";
 import type { AssessmentOutcome } from "../generated/types/tools/AssessmentOutcome.ts";
 import type { HumanStepRef } from "../generated/types/tools/HumanStepRef.ts";
@@ -236,6 +239,7 @@ export const activityNames = [
   "gate.recordAccepted.v1",
   "gate.returnCi.v1",
   "gate.verifyMain.v1",
+  "gate.verifyRepair.v1",
   "humanDesk.checkInQuestion.v1",
   "humanDesk.notifyStep.v1",
   "humanDesk.observeStep.v1",
@@ -248,6 +252,7 @@ export const activityNames = [
   "intake.admitLinked.v1",
   "intake.dismissAdmission.v1",
   "intake.prepareAdmission.v1",
+  "intake.startRepair.v1",
   "knowledge.recordAdr.v1",
   "lease.acquire.v1",
   "lease.release.v1",
@@ -344,6 +349,7 @@ export const activities = {
   "gate.recordAccepted.v1": { kind: "activity", name: "gate.recordAccepted.v1", execution: "control" } as const,
   "gate.returnCi.v1": { kind: "activity", name: "gate.returnCi.v1", execution: "control" } as const,
   "gate.verifyMain.v1": { kind: "activity", name: "gate.verifyMain.v1", execution: "control" } as const,
+  "gate.verifyRepair.v1": { kind: "activity", name: "gate.verifyRepair.v1", execution: "control" } as const,
   "humanDesk.checkInQuestion.v1": {
     kind: "activity",
     name: "humanDesk.checkInQuestion.v1",
@@ -364,6 +370,7 @@ export const activities = {
   "intake.admitLinked.v1": { kind: "activity", name: "intake.admitLinked.v1", execution: "control" } as const,
   "intake.dismissAdmission.v1": { kind: "activity", name: "intake.dismissAdmission.v1", execution: "control" } as const,
   "intake.prepareAdmission.v1": { kind: "activity", name: "intake.prepareAdmission.v1", execution: "control" } as const,
+  "intake.startRepair.v1": { kind: "activity", name: "intake.startRepair.v1", execution: "control" } as const,
   "knowledge.recordAdr.v1": { kind: "activity", name: "knowledge.recordAdr.v1", execution: "control" } as const,
   "lease.acquire.v1": { kind: "activity", name: "lease.acquire.v1", execution: "control" } as const,
   "lease.release.v1": { kind: "activity", name: "lease.release.v1", execution: "control" } as const,
@@ -521,6 +528,7 @@ export interface AllActivities {
   readonly "gate.recordAccepted.v1": (input: RecordAcceptedInput) => Promise<AcceptedRevision>;
   readonly "gate.returnCi.v1": (input: AutomaticReturnRequest) => Promise<AutomaticReturn>;
   readonly "gate.verifyMain.v1": (input: MainVerificationRequest) => Promise<MainVerification>;
+  readonly "gate.verifyRepair.v1": (input: RepairVerificationRequest) => Promise<RepairVerification>;
   readonly "humanDesk.checkInQuestion.v1": (input: CheckInQuestionRequest) => Promise<CheckInQuestionReceipt>;
   readonly "humanDesk.notifyStep.v1": (input: StepNotificationRequest) => Promise<StepNotificationReceipt>;
   readonly "humanDesk.observeStep.v1": (input: HumanStepObservationRequest) => Promise<ExternalObservation>;
@@ -533,6 +541,7 @@ export interface AllActivities {
   readonly "intake.admitLinked.v1": (input: LinkedIntakeRequest) => Promise<AdmissionResult>;
   readonly "intake.dismissAdmission.v1": (input: AdmissionDismissal) => Promise<AdmissionAssessment>;
   readonly "intake.prepareAdmission.v1": (input: IntakeRef) => Promise<AdmissionAssessment>;
+  readonly "intake.startRepair.v1": (input: MainVerificationRequest) => Promise<RepairStart>;
   readonly "knowledge.recordAdr.v1": (input: OutcomeInputs) => Promise<ArchitectureOutcomeRef>;
   readonly "lease.acquire.v1": (input: LeaseRequest) => Promise<LeaseDisposition>;
   readonly "lease.release.v1": (input: LeaseReleaseActivityInput) => Promise<LeaseReleaseDisposition>;

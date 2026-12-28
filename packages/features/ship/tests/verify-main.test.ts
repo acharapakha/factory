@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { validateItemId } from "@acharapakha/factory-contracts";
 import type { CheckEntry, ChecksSummary } from "@acharapakha/factory-ports/code-host";
 import { temporalLog } from "@acharapakha/factory-testkit/temporal-log";
 import { MockActivityEnvironment } from "@temporalio/testing";
@@ -156,4 +157,64 @@ test("foreign requests, malformed branch targets and mismatched proofs are refus
   await f.store.keepProof("merge", { ...target, revision: "0".repeat(40), time: new Date().toISOString() });
   await assert.rejects(f.run(), refusal);
   assert.equal(f.reads(), 0);
+});
+
+function repairFixture() {
+  const f = fixture({ overall: "green" });
+  const repairItemId = "repair";
+  assert.ok(validateItemId(repairItemId));
+  const fixed = { ...target, revision: "4".repeat(40) };
+  f.store.readRepair = async () => ({ target: fixed, proof: { ...fixed, time: "2026-01-01T00:00:00.000Z" } });
+  const activities = shipActivities(f.store, { liveFacts: async () => assert.fail() }, undefined, f.host);
+  return { ...f, fixed, poll: () => activities["gate.verifyRepair.v1"]({ ...request, repairItemId }) };
+}
+
+test("repair proof names both commits and survives a lost answer", async () => {
+  const f = repairFixture();
+  f.host.includesCommit = async (repo, branch, base, head) => {
+    assert.deepEqual(
+      [repo, branch, base, head],
+      [{ owner: "org", name: "repo" }, "release/main", merged, f.fixed.revision],
+    );
+    return true;
+  };
+  assert.deepEqual(await f.poll(), { variant: "repaired" });
+  assert.partialDeepStrictEqual(f.saved(), {
+    body: { ...target, repairRevision: f.fixed.revision, repairItemId: "repair" },
+  });
+  f.host.includesCommit = async () => null;
+  assert.deepEqual(await f.poll(), { variant: "repaired" });
+  assert.equal(f.reads(), 0);
+});
+test("a green branch cannot replace a repair or its own proof", async () => {
+  const f = repairFixture();
+  f.store.readRepair = async () => "waiting";
+  assert.deepEqual(await f.poll(), { variant: "waiting" });
+  f.store.readRepair = async () => "failed";
+  assert.deepEqual(await f.poll(), { variant: "failed" });
+  assert.equal(f.reads(), 0);
+  assert.equal(f.saved(), null);
+});
+test("green proof for the original or the wrong repair commit cannot finish the wait", async () => {
+  const f = repairFixture();
+  f.host.includesCommit = async () => true;
+  f.store.readRepair = async () => ({ target: f.fixed, proof: { ...target, time: new Date().toISOString() } });
+  assert.deepEqual(await f.poll(), { variant: "failed" });
+  assert.equal(f.saved(), null);
+
+  const g = repairFixture();
+  assert.deepEqual(await g.run(), { variant: "passed" });
+  assert.deepEqual(await g.poll(), { variant: "failed" });
+});
+test("an unknown comparison waits and a disjoint repair fails", async () => {
+  const f = repairFixture();
+  for (const result of [null, false]) {
+    f.host.includesCommit = async () => result;
+    assert.deepEqual(await f.poll(), { variant: result === null ? "waiting" : "failed" });
+  }
+  f.host.includesCommit = async () => {
+    throw new Error("offline");
+  };
+  assert.deepEqual(await f.poll(), { variant: "waiting" });
+  assert.equal(f.saved(), null);
 });

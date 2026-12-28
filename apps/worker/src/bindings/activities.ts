@@ -50,7 +50,7 @@ import type { loadPacks } from "@acharapakha/factory-platform/packs";
 import { type ProjectContext, readQuotaAccount, readTogether } from "@acharapakha/factory-platform-db";
 import type { ArtifactStore } from "@acharapakha/factory-ports/artifact-store";
 import type { CodeHost } from "@acharapakha/factory-ports/code-host";
-import { type CheckLogHost, readMainEvidence } from "./check-log.ts";
+import { type CheckLogHost, readMainEvidence, repairFailure } from "./check-log.ts";
 import { ciReturns } from "./ci-return.ts";
 import { type ShippingOptions, shipping, writesIn } from "./shipping.ts";
 
@@ -206,7 +206,15 @@ export function controlActivities(options: ControlOptions): readonly Implemented
       }),
     ),
     ...listed(messagingActivities({ context, files })),
-    ...listed(intakeActivities({ context, producer: service, files, updateSource: options.updateSource })),
+    ...listed(
+      intakeActivities({
+        context,
+        producer: service,
+        files,
+        updateSource: options.updateSource,
+        readFailure: (target) => repairFailure(options, target),
+      }),
+    ),
     ...listed(
       pipelineActivities({
         joinLabels,
@@ -243,6 +251,7 @@ export function controlActivities(options: ControlOptions): readonly Implemented
         {
           system: repository.connectorInstanceId,
           getChecks: (...args) => host.getChecks(...args),
+          includesCommit: async (...args) => host.includesCommit?.(...args) ?? null,
           async readEvidence(repo, checks) {
             const expected = repository.place.repo;
             if (repo.owner !== expected.owner || repo.name !== expected.name) return null;
@@ -281,6 +290,7 @@ export const calledActivities: readonly ActivityName[] = [
   "gate.recordAccepted.v1",
   "gate.returnCi.v1",
   "gate.verifyMain.v1",
+  "gate.verifyRepair.v1",
   "humanDesk.notifyStep.v1",
   "humanDesk.observeStep.v1",
   "humanDesk.openStep.v1",
@@ -291,6 +301,7 @@ export const calledActivities: readonly ActivityName[] = [
   "humanDesk.withdrawWaiter.v1",
   "intake.dismissAdmission.v1",
   "intake.prepareAdmission.v1",
+  "intake.startRepair.v1",
   "lease.release.v1",
   "messaging.bindBatch.v1",
   "messaging.present.v1",

@@ -17,7 +17,14 @@ import {
   type Reading,
   readEvidence,
 } from "./check-evidence.ts";
-import { fetchMergeRule, fetchRepoVisibility, gatherLiveFacts, type MergeRule, type ReadSession } from "./facts.ts";
+import {
+  fetchHeadIncludesBase,
+  fetchMergeRule,
+  fetchRepoVisibility,
+  gatherLiveFacts,
+  type MergeRule,
+  type ReadSession,
+} from "./facts.ts";
 import { type GhLogin, ghBase, ghCredentials } from "./gh.ts";
 import { gitOperations } from "./git.ts";
 import { type GitExec, gitRunner } from "./git-runner.ts";
@@ -123,6 +130,7 @@ interface Scope {
 }
 
 interface GitHubCodeHost extends CodeHost, CheckEvidenceReader {
+  includesCommit(repo: CodeHostRepo, branch: string, base: string, head: string): Promise<boolean | null>;
   firstParent(repo: CodeHostRepo, revision: string): Promise<string | null>;
   readCheckEvidence(input: EvidenceRequest, observe?: ObserveAttempts): Promise<GitHubEvidence>;
   checkAccess(repo: CodeHostRepo, permissionSet: PermissionSet): Promise<CodeHostResult<CodeHostGrantedPermissions>>;
@@ -525,6 +533,18 @@ export function githubCodeHost(options: GitHubCodeHostOptions | GitHubCliOptions
     render: renderPr,
     liveFacts: (target) => gatherLiveFacts(openReadSession, now, target, runner),
     checkAccess,
+    async includesCommit(repo, branch, base, head) {
+      if (!sha(base) || !sha(head)) return null;
+      const comparison = await readWith(openReadSession)(repo, async (session, repo) =>
+        ok(
+          await fetchHeadIncludesBase(session, { repo, branch, effectClass: "merge", headSha: head }, branch, {
+            state: "present",
+            sha: base,
+          }),
+        ),
+      );
+      return comparison.ok && comparison.value.status === "known" ? comparison.value.includesBase : null;
+    },
     async firstParent(repo, revision) {
       if (!sha(revision)) return null;
       const parents = await readWith(openReadSession)(repo, (session) => commitParents(session, revision));

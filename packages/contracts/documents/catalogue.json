@@ -2791,6 +2791,24 @@
       "major": 1,
       "digest": "sha256:1063589efb4575bd410ffc788e536ce878169698a049fa87ec061f1a735b78ae"
     },
+    "urn:factory:ship:RepairStart:1": {
+      "family": "ship",
+      "name": "RepairStart",
+      "major": 1,
+      "digest": "sha256:3c7f9558a95be764b9f7063781358f1e36fd5ed93ed9f603a3d61176a75867a8"
+    },
+    "urn:factory:ship:RepairVerification:1": {
+      "family": "ship",
+      "name": "RepairVerification",
+      "major": 1,
+      "digest": "sha256:41e6e83105e83192c7cbb976ecbdaff12a24bc45ea5f27edb85beafc497721ac"
+    },
+    "urn:factory:ship:RepairVerificationRequest:1": {
+      "family": "ship",
+      "name": "RepairVerificationRequest",
+      "major": 1,
+      "digest": "sha256:78c9731b0c728cb452ace6764a562d667fabbe1fe622ecbe9bd758eb2c0351f0"
+    },
     "urn:factory:ship:ShipPlan:1": {
       "family": "ship",
       "name": "ShipPlan",
@@ -3664,6 +3682,26 @@
       "version": "1.0.0"
     },
     {
+      "id": "gate.verifyRepair.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "ship",
+      "callers": ["pipeline.WorkItemWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:ship:RepairVerificationRequest:1",
+      "inputDigest": "sha256:78c9731b0c728cb452ace6764a562d667fabbe1fe622ecbe9bd758eb2c0351f0",
+      "output": ["urn:factory:ship:RepairVerification:1"],
+      "outputDigests": {
+        "urn:factory:ship:RepairVerification:1": "sha256:41e6e83105e83192c7cbb976ecbdaff12a24bc45ea5f27edb85beafc497721ac"
+      },
+      "identity": "requestIdentity",
+      "authority": "workflowControl",
+      "evidence": ["RepairVerification"],
+      "failures": ["invalid_request", "access_denied"],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
       "id": "humanDesk.HumanStepWorkflow.v1",
       "kind": "child",
       "execution": "workflow",
@@ -3972,6 +4010,26 @@
       "authority": "workflowControl",
       "evidence": ["IntakePrepared"],
       "failures": ["invalid_request", "access_denied", "project_required", "unroutable"],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "intake.startRepair.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "intake",
+      "callers": ["pipeline.WorkItemWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:ship:MainVerificationRequest:1",
+      "inputDigest": "sha256:b91fe026f974c5c9eea7515dc7c380f15756989f8a2c75d2f539b107239e9d1b",
+      "output": ["urn:factory:ship:RepairStart:1"],
+      "outputDigests": {
+        "urn:factory:ship:RepairStart:1": "sha256:3c7f9558a95be764b9f7063781358f1e36fd5ed93ed9f603a3d61176a75867a8"
+      },
+      "identity": "requestIdentity",
+      "authority": "workflowControl",
+      "evidence": ["RepairStart"],
+      "failures": ["invalid_request", "access_denied"],
       "lifecycle": "draft",
       "version": "1.0.0"
     },

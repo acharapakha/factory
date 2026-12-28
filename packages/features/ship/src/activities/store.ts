@@ -18,6 +18,7 @@ import { digest } from "@acharapakha/factory-contracts/digest";
 import {
   keepShipRecord,
   type ProjectContext,
+  REPAIR_SOURCE,
   type Reads,
   readTogether,
   StorageError,
@@ -213,6 +214,27 @@ export function shipStore(context: ProjectContext, resolver: ShipResolver): Ship
         const accepted = await acceptedFor(read, input.revisionRef);
         if (!accepted) return null;
         return { ...accepted, proof: await read.shipRecord("verified", input.revisionRef) };
+      });
+    },
+    async readRepair({ projectId, itemId, repairItemId }) {
+      if (projectId !== context.projectId) return "failed";
+      return readTogether(context, async (read) => {
+        const row = await read.repairIntake(repairItemId);
+        if (
+          !row ||
+          row.record.sourceObject.connectorInstanceId !== REPAIR_SOURCE ||
+          row.record.sourceObject.sourceObjectId !== itemId ||
+          row.record.disposition === "dismissed" ||
+          row.undelivered ||
+          row.status === "failed" ||
+          row.status === "cancelled"
+        )
+          return "failed" as const;
+        if (row.status !== "delivered" && row.status !== "closed") return "waiting" as const;
+        const [accepted] = await read.acceptedOnRoute(repairItemId);
+        if (!accepted) return "failed" as const;
+        const proof = await read.shipRecord("verified", accepted.revisionRef);
+        return proof ? { target: accepted.target, proof: proof.body } : ("failed" as const);
       });
     },
     keepProof(ref, body) {

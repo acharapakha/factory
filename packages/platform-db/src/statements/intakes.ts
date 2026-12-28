@@ -1,4 +1,5 @@
 import {
+  type AcceptedRevision,
   type IntakeRecord,
   type ItemId,
   type ItemState,
@@ -192,6 +193,49 @@ const acceptance = `public.ship_records a join public.ship_records r on r.kind='
       and a.body#>>'{assessment,scope,itemId}'=p.item_id
       and exists(select from jsonb_array_elements(p.route) e
         where e->>'traversalId'=a.body#>>'{assessment,scope,traversalId}')`;
+
+/** An acceptance on the item's route. The caller still checks which traversal and revision it needs. */
+export const acceptedOnRoute = declare<
+  [string],
+  {
+    revisionRef: string;
+    traversalId: string;
+    target: AcceptedRevision["target"];
+  }
+>(
+  "callback",
+  `select proof.* from public.items_projection p cross join lateral
+   (select r.body revision,a.body->'assessment' assessment from ${acceptance}) proof
+   where p.item_id=$1`,
+  ({ revision, assessment }) => {
+    if (!validateAcceptedRevision(revision) || !validateGateAssessment(assessment) || !assessment.scope.traversalId)
+      throw new Error("Invalid acceptance");
+    return { revisionRef: revision.revisionRef, traversalId: assessment.scope.traversalId, target: revision.target };
+  },
+);
+
+export const repairWaits = declare<[string, readonly string[]], { itemId: string; reason: string }>(
+  "callback",
+  `select source_object_id,ticket->>'identifier' as identifier from public.intakes
+ where connector_id=$1 and source_object_id=any($2) and try_number=1`,
+  ({ source_object_id: itemId, identifier }) => {
+    if (!validateItemId(itemId) || !validateId(identifier) || !identifier.startsWith("repair:"))
+      throw new Error("Invalid repair");
+    return { itemId, reason: `main_${identifier}` };
+  },
+);
+
+export const originalStart = declare<[string, string], Record<string, unknown>>(
+  "callback",
+  `select o.preconditions->'start' as input from public.outbox o
+ join public.items_projection p on p.item_id=o.target_ref and p.project_id=o.project_id
+ where o.kind=1 and o.dedupe_key=$1 and o.target_ref=$2 and o.contract='urn:factory:pipeline:BoundIntakeSignal:1'
+ and p.status in ('running','paused')`,
+  ({ input }) => {
+    if (!input || typeof input !== "object") throw new Error("Invalid original start");
+    return { ...input };
+  },
+);
 
 // A closed dependency with no local history needs only the tracker's proof. For a local
 // predecessor, require confirmation for the latest try, never a previous one. After a merge that ended without

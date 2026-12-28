@@ -73,9 +73,11 @@ workflow:
       - gate.recordAccepted.v1
       - gate.returnCi.v1
       - gate.verifyMain.v1
+      - gate.verifyRepair.v1
       - humanDesk.requestStep.v1
       - intake.dismissAdmission.v1
       - intake.prepareAdmission.v1
+      - intake.startRepair.v1
       - lease.release.v1
       - pipeline.advanceDelegation.v1
       - pipeline.assessStage.v1
@@ -156,7 +158,7 @@ with fixed kinds and carry no turn content or decision evidence.
 - **The item moves when its move is stored.** Each record names the number of the last one, so a record that arrives late is refused. After a refusal the workflow still knows what storage has.
 - **Ownership follows from state.** Held slots are the running tasks, waiters are the tasks waiting for a step, and each change of a task owes at most one lease release.
 - **A ship stage passes one way:** the approval with the asked ID and digest, a dispatch under it, a probe that finds each step's effect on its own target, and a stored acceptance that names the same approval. An approval ID is asked for once in the item's life. Everything else reworks or stops the item.
-- After recording a merge, the workflow checks its revision on the target branch every minute. A green result or ten minutes without checks lets delivery proceed. A failed check or two hours without a result ends the item. A cancel waits for the result too.
+- After recording a merge, the workflow checks its revision on the target branch every minute. A green result or ten minutes without checks lets delivery proceed. A cancel waits for that result too. A new repeated failure can start one independent repair through intake. During the next seven days the item polls for proof every minute for an hour and then every fifteen minutes. Cancellation ends that wait immediately and leaves the repair running. Other failures or two hours without a result end the item.
 - **What ships is planned when it ships.** `gate.planShip.v1` is asked at every pass, so a new head has a new operation key and needs a new approval. Without a head no approval is asked for.
 - **Before admission**, a missing GitHub login or read permission holds the ticket without a task. One child checks access. Its success lets the same intake fetch once more. Cancellation withdraws the waiter and waits for the child to end.
 - **An admission has 30 minutes**, because it updates the copy of the repository first. Its heartbeat tells of a killed worker within a minute.

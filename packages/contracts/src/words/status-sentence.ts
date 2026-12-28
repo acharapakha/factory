@@ -59,6 +59,8 @@ function waiting({ reason: { ciWaitUntil }, progress }: Facts, at: number, nobod
   const inTime = time ? fill(words.status.by, { time }) : words.status.inTime;
   const { kind, reason } = waitsFor ?? {};
   switch (kind) {
+    case "main_repair":
+      return { now: reasonText(reason ?? "main_repair"), next: next.repair };
     case "run_slot":
       return { now: now.slot, next: fill(next.slot, { nobody }) };
     case "checks": {

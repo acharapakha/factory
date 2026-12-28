@@ -14,6 +14,8 @@ import type {
   PipelineApprovalResolved,
   ProblemCode,
   ReceiptState,
+  RepairStart,
+  RepairVerification,
   RunOutcome,
   ShipPlan,
   StageEvidence,
@@ -325,6 +327,7 @@ export function mainDecision(answer: MainVerification | null, elapsedMs: number,
   if (answer?.variant === "passed") return { next: "verified" } as const;
   if (answer?.variant === "failed") {
     // Recorded failures have no cause and must still end immediately with the original name.
+    if (answer.cause === "caused_here") return { next: "repair", check: answer.check } as const;
     if (answer.cause === "broken_before") return mainRed("main_red_before:", answer.check);
     if (answer.cause !== "maybe_chance") return mainRed("main_red:", answer.check);
     failedOnce = answer.check;
@@ -338,6 +341,23 @@ export function mainDecision(answer: MainVerification | null, elapsedMs: number,
   if (answer?.variant === "none" && elapsedMs >= 10 * 60_000) return { next: "verified" } as const;
   if (elapsedMs >= CI_WAIT.maxMs) return { next: "unverified" } as const;
   return { next: "wait", ms: Math.min(CI_WAIT.pollMs, CI_WAIT.maxMs - elapsedMs) } as const;
+}
+
+export function repairStartDecision(answer: RepairStart | null, elapsedMs: number) {
+  if (answer?.variant === "started") return { next: "poll", repairItemId: answer.repairItemId } as const;
+  if (answer?.reason === "evidence_changed" && elapsedMs < CI_WAIT.maxMs) return { next: "recheck" } as const;
+  if (answer?.reason === "draining" && elapsedMs < CI_WAIT.maxMs)
+    return { next: "retry", ms: Math.min(CI_WAIT.pollMs, CI_WAIT.maxMs - elapsedMs) } as const;
+  return { next: "red" } as const;
+}
+
+const HOUR = 60 * 60_000;
+export const REPAIR_LIMIT = 7 * 24 * HOUR;
+
+export function repairDecision(answer: RepairVerification | null, elapsedMs: number) {
+  if (elapsedMs >= REPAIR_LIMIT || answer?.variant === "failed") return { next: "red" } as const;
+  if (answer?.variant === "repaired") return { next: "verified" } as const;
+  return { next: "wait", ms: Math.min(elapsedMs < HOUR ? 60_000 : 15 * 60_000, REPAIR_LIMIT - elapsedMs) } as const;
 }
 
 /** Where an event with a condition leads. The conditions are `may_ask_again` and `may_join`. */
@@ -404,7 +424,13 @@ const SHIP_STEPS = {
     acceptance_stored_unverified: "verifying_main",
     acceptance_missing: "escalated",
   },
-  verifying_main: { main_verified: "shipped", main_failed: "escalated", main_wait_exhausted: "escalated" },
+  waiting_repair: { main_verified: "shipped", main_failed: "escalated" },
+  verifying_main: {
+    repair_started: "waiting_repair",
+    main_verified: "shipped",
+    main_failed: "escalated",
+    main_wait_exhausted: "escalated",
+  },
 } as const satisfies Partial<Record<ShipPhase, Readonly<Record<string, ShipStep>>>>;
 
 type KeysOf<T> = T extends unknown ? keyof T : never;

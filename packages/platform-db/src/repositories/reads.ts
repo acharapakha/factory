@@ -15,7 +15,7 @@ import { agentSeconds, waitingForSlot } from "../statements/capacity.ts";
 import { head, priorActivity } from "../statements/core.ts";
 import { helperReports, stageFinal } from "../statements/delegations.ts";
 import { bodiesOfItems, read as effect } from "../statements/effects.ts";
-import { startedItems } from "../statements/intakes.ts";
+import { acceptedOnRoute, repairWaits, startedItems, triesOfItems } from "../statements/intakes.ts";
 import * as items from "../statements/items.ts";
 import { missingWorkflows } from "../statements/lost-items.ts";
 import { type ItemTiming, itemIntervals, itemTurnTimings } from "../statements/observations.ts";
@@ -27,7 +27,7 @@ import { itemSpendAttempts, spendAttempts, spendStarts } from "../statements/spe
 import type { Tx } from "../transaction.ts";
 import { page, repository } from "./activity.ts";
 import { delegation } from "./delegations.ts";
-import { activeTries, automaticPlaces, intakeOf, ticketsAtWork } from "./intakes.ts";
+import { activeTries, automaticPlaces, intakeOf, REPAIR_SOURCE, ticketsAtWork } from "./intakes.ts";
 import { bugInput, chosenBrief, outlineId, workOf, worksOf } from "./items.ts";
 import { invalid } from "./refusal.ts";
 import { latest, type Source, snapshotId } from "./settings.ts";
@@ -44,6 +44,16 @@ export function reads(tx: Tx, projectId: string) {
   const stageResult = async (itemId: string) => (await tx.query(researchResult, known(itemId), null))[0] ?? null;
   return Object.freeze({
     item: async (itemId: string) => (await tx.query(items.item, known(itemId)))[0] ?? null,
+    async repairWaits(itemIds: readonly string[]) {
+      return new Map(
+        (await tx.query(repairWaits, REPAIR_SOURCE, itemIds)).map(({ itemId, reason }) => [itemId, reason]),
+      );
+    },
+    acceptedOnRoute: (itemId: string) => tx.query(acceptedOnRoute, known(itemId)),
+    async repairIntake(itemId: string) {
+      const [row] = await tx.query(triesOfItems, [known(itemId)]);
+      return row ?? null;
+    },
     /** The ticket of an item and where its work starts from. */
     intake: async (itemId: string) => (await intakeOf(tx, known(itemId))) ?? null,
     /** What `readWork` gives. */

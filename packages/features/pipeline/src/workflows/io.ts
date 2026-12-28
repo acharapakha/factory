@@ -178,6 +178,10 @@ export function declaredCalls(workflowId: string, count: () => number) {
       callActivity("approval.readAnswer.v1", ANSWER, i)) as Activity<"approval.readAnswer.v1">),
     requestApproval: counted(((i) =>
       callActivity("approval.request.v1", CONTROL, i)) as Activity<"approval.request.v1">),
+    startRepair: counted(((i) =>
+      callActivity("intake.startRepair.v1", RETURN_CI, i)) as Activity<"intake.startRepair.v1">),
+    verifyRepair: counted(((i) =>
+      callActivity("gate.verifyRepair.v1", VERIFY_MAIN, i)) as Activity<"gate.verifyRepair.v1">),
     verifyMain: counted(((i) => callActivity("gate.verifyMain.v1", VERIFY_MAIN, i)) as Activity<"gate.verifyMain.v1">),
     recordAccepted: counted(((i) =>
       callActivity("gate.recordAccepted.v1", ACCEPTANCE, i)) as Activity<"gate.recordAccepted.v1">),

@@ -49,6 +49,7 @@ import {
   POLICY_CHANGED,
 } from "./io.ts";
 import { type ItemRun, RuntimeRevoked } from "./item-run.ts";
+import { beginRepair, waitForRepair } from "./main-repair.ts";
 import { type EndReason, reported } from "./reasons.ts";
 import type { Approval, ShipPhase } from "./types.ts";
 
@@ -267,6 +268,26 @@ async function verifyMain(
         return leave(run, "main_verified", { result: "shipped", revisionRef });
       case "red":
         return leave(run, "main_failed", failed(decision.reason));
+      case "repair": {
+        const reason = `main_red:${decision.check}` as const;
+        if (!patched("repair-merged-change")) return leave(run, "main_failed", failed(reason));
+        const start = await beginRepair(run, request, started);
+        if (start.next === "recheck") {
+          failedOnce = undefined;
+          continue;
+        }
+        if (start.next === "red") return leave(run, "main_failed", failed(reason));
+        move(run, "repair_started");
+        const { repairItemId } = start;
+        if (await waitForRepair(run, { ...request, repairItemId }))
+          return leave(run, "main_verified", { result: "shipped", revisionRef });
+        // Keep the entire repair ID within the reason's 128 characters.
+        return leave(
+          run,
+          "main_failed",
+          failed(`main_red:${decision.check.slice(0, 118 - repairItemId.length)}:${repairItemId}`),
+        );
+      }
       case "unverified":
         return leave(run, "main_wait_exhausted", failed("main_unverified"));
       case "wait":

@@ -1,0 +1,17 @@
+id: intake.startRepair.v1
+kind: activity
+execution: control
+owner: intake
+callers:
+  - pipeline.WorkItemWorkflow
+input: urn:factory:ship:MainVerificationRequest:1
+output: urn:factory:ship:RepairStart:1
+identity: requestIdentity
+authority: workflowControl
+evidence:
+  - RepairStart
+failures:
+  - invalid_request
+  - access_denied
+lifecycle: draft
+version: 1.0.0

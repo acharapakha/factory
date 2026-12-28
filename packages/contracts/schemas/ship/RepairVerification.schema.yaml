@@ -1,0 +1,9 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:ship:RepairVerification:1
+title: RepairVerification
+$comment: "lifecycle: draft."
+type: object
+additionalProperties: false
+required: [variant]
+properties:
+  variant: { type: string, enum: [waiting, repaired, failed] }

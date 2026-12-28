@@ -7,12 +7,14 @@ import {
   type ObserveAttempts,
 } from "@acharapakha/factory-connectors/github";
 import { fileSecretStore } from "@acharapakha/factory-connectors/secrets-file";
-import { type Labels, validateId } from "@acharapakha/factory-contracts";
+import { type AcceptedRevision, type Labels, validateId } from "@acharapakha/factory-contracts";
+import { digest } from "@acharapakha/factory-contracts/digest";
 import { parseAccountEmails } from "@acharapakha/factory-features/session/activities/host";
+import { selectedFailure } from "@acharapakha/factory-features/ship/activities";
 import type { Scanner } from "@acharapakha/factory-platform/scan";
 
 type GitHub = ReturnType<typeof githubCodeHost>;
-export type CheckLogHost = Partial<Pick<GitHub, "readCheckEvidence" | "firstParent">>;
+export type CheckLogHost = Partial<Pick<GitHub, "readCheckEvidence" | "firstParent" | "includesCommit">>;
 
 export function workerGitHub(
   options: Pick<GitHubCliOptions, "gh" | "transport">,
@@ -78,7 +80,7 @@ export async function readMainEvidence(
   return { kind, head, base };
 }
 
-type Request = Omit<EvidenceRequest, "preferNewFailure"> & {
+type Request = EvidenceRequest & {
   readonly provenanceId: string;
   /** Visibility proved at the merge refusal. */
   readonly publicVisibility?: boolean;
@@ -98,4 +100,50 @@ export async function readCheckLog(host: CheckLogHost, { provenanceId, publicVis
   };
   const { kind, failed, passed, stepNumber, extract, head, base } = evidence;
   return { kind, failed, passed, stepNumber, extract, labels, head, base };
+}
+
+export async function repairFailure(
+  {
+    host,
+    repository,
+  }: {
+    host: CheckLogHost & Pick<GitHub, "getChecks">;
+    repository: { place: { repo: EvidenceRequest["repo"] }; connectorInstanceId: string; baseRef: string };
+  },
+  target: AcceptedRevision["target"],
+) {
+  const { repo } = repository.place;
+  const { revision: headSha } = target;
+  if (
+    target.system !== repository.connectorInstanceId ||
+    target.object !== `${repo.owner}/${repo.name}:refs/heads/${repository.baseRef}`
+  )
+    return null;
+  const current = await host.getChecks(repo, headSha, repository.baseRef);
+  if (!current.ok || current.value.headSha !== headSha) return null;
+  const checks = current.value;
+  if (checks.overall !== "failed") return "evidence_changed" as const;
+  const baseSha = await host.firstParent?.(repo, headSha);
+  if (!baseSha) return null;
+  const evidence = await readCheckLog(host, {
+    repo,
+    checks,
+    headSha,
+    baseSha,
+    preferNewFailure: true,
+    provenanceId: digest(["check", target]),
+  });
+  if (evidence.kind !== "available") return evidence.reason === "base_failed" ? ("evidence_changed" as const) : null;
+  const selected = selectedFailure(checks, evidence);
+  const job = evidence.head[0];
+  if (!job || !selected || evidence.failed.jobId !== job.jobId || evidence.failed.checkRunId !== job.checkRunId)
+    return null;
+  if (selected.cause !== "caused_here") return "evidence_changed" as const;
+  return {
+    jobId: job.jobId,
+    name: job.name,
+    check: selected.check,
+    extract: evidence.extract,
+    labels: evidence.labels,
+  };
 }

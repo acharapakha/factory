@@ -463,6 +463,9 @@ export type { GateVerdict } from "./types/ship/GateVerdict.ts";
 export type { MainVerification } from "./types/ship/MainVerification.ts";
 export type { MainVerificationRequest } from "./types/ship/MainVerificationRequest.ts";
 export type { RecordAcceptedInput } from "./types/ship/RecordAcceptedInput.ts";
+export type { RepairStart } from "./types/ship/RepairStart.ts";
+export type { RepairVerification } from "./types/ship/RepairVerification.ts";
+export type { RepairVerificationRequest } from "./types/ship/RepairVerificationRequest.ts";
 export type { ShipPlan } from "./types/ship/ShipPlan.ts";
 export type { AssessmentOutcome } from "./types/tools/AssessmentOutcome.ts";
 export type { CheckInInput } from "./types/tools/CheckInInput.ts";
@@ -1075,6 +1078,9 @@ export {
   validateMainVerification,
   validateMainVerificationRequest,
   validateRecordAcceptedInput,
+  validateRepairStart,
+  validateRepairVerification,
+  validateRepairVerificationRequest,
   validateShipPlan,
 } from "./validators/ship.js";
 export {

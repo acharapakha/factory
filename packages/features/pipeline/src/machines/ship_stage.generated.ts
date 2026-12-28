@@ -10,6 +10,7 @@ export const SHIP_STAGE_STATES = [
   "reassessing",
   "recording",
   "verifying_main",
+  "waiting_repair",
   "shipped",
   "finding",
   "escalated",
@@ -47,6 +48,7 @@ export const SHIP_STAGE_EVENTS = [
   "acceptance_stored",
   "acceptance_missing",
   "acceptance_stored_unverified",
+  "repair_started",
   "main_verified",
   "main_failed",
   "main_wait_exhausted",
@@ -111,7 +113,10 @@ export type ShipStageTransitionId =
   | "recording.acceptance_stored_unverified.verifying_main"
   | "verifying_main.main_verified.shipped"
   | "verifying_main.main_failed.escalated"
-  | "verifying_main.main_wait_exhausted.escalated";
+  | "verifying_main.main_wait_exhausted.escalated"
+  | "verifying_main.repair_started.waiting_repair"
+  | "waiting_repair.main_verified.shipped"
+  | "waiting_repair.main_failed.escalated";
 
 export const SHIP_STAGE_INITIAL = "planning" satisfies ShipStageTag;
 
@@ -298,6 +303,17 @@ export function shipStageStep(
       }
       if (type === "main_wait_exhausted") {
         return { id: "verifying_main.main_wait_exhausted.escalated", to: "escalated" };
+      }
+      if (type === "repair_started") {
+        return { id: "verifying_main.repair_started.waiting_repair", to: "waiting_repair" };
+      }
+      return null;
+    case "waiting_repair":
+      if (type === "main_verified") {
+        return { id: "waiting_repair.main_verified.shipped", to: "shipped" };
+      }
+      if (type === "main_failed") {
+        return { id: "waiting_repair.main_failed.escalated", to: "escalated" };
       }
       return null;
     default:

@@ -4,6 +4,8 @@ import {
   type GateAssessment,
   type MainVerification,
   type MainVerificationRequest,
+  type RepairVerification,
+  type RepairVerificationRequest,
   validateInstant,
 } from "@acharapakha/factory-contracts";
 import { type CheckResult, classifyMainFailure } from "@acharapakha/factory-domain/decisions";
@@ -23,7 +25,11 @@ export interface MainStore {
   readMain(
     input: MainVerificationRequest,
   ): Promise<{ scope: GateAssessment["scope"]; target: Target; proof: { body: unknown } | null } | null>;
-  keepProof(ref: string, body: Target & { time: string }): Promise<unknown>;
+  readRepair(input: RepairVerificationRequest): Promise<"waiting" | "failed" | { target: Target; proof: unknown }>;
+  keepProof(
+    ref: string,
+    body: Target & { time: string; repairItemId?: string; repairRevision?: string },
+  ): Promise<unknown>;
 }
 type MainEvidence =
   | { kind: "available"; head: readonly (CheckResult & { checkRunId: number })[]; base: readonly CheckResult[] }
@@ -31,6 +37,7 @@ type MainEvidence =
 
 export interface MainHost extends Pick<CodeHost, "getChecks"> {
   system: string;
+  includesCommit?(repo: CodeHostRepo, branch: string, base: string, head: string): Promise<boolean | null>;
   readEvidence?(repo: CodeHostRepo, checks: ChecksSummary): Promise<MainEvidence | null>;
 }
 
@@ -38,20 +45,23 @@ function invalid(field: string): never {
   throw new ActivityContractError("invalid_request", "gate.verifyMain.v1", [field]);
 }
 
+function validProof(target: Target, body: unknown): body is Target & { time: string } {
+  return (
+    typeof body === "object" &&
+    body !== null &&
+    "revision" in body &&
+    body.revision === target.revision &&
+    "system" in body &&
+    body.system === target.system &&
+    "object" in body &&
+    body.object === target.object &&
+    "time" in body &&
+    validateInstant(body.time)
+  );
+}
+
 function proved(target: Target, body: unknown): MainVerification {
-  if (
-    typeof body !== "object" ||
-    body === null ||
-    !("revision" in body) ||
-    body.revision !== target.revision ||
-    !("system" in body) ||
-    body.system !== target.system ||
-    !("object" in body) ||
-    body.object !== target.object ||
-    !("time" in body) ||
-    !validateInstant(body.time)
-  )
-    invalid("proof");
+  if (!validProof(target, body)) invalid("proof");
   return { variant: "passed" };
 }
 
@@ -75,12 +85,31 @@ async function evidenceFor(host: MainHost, repo: CodeHostRepo, checks: ChecksSum
   }
 }
 
-function red(name: string, cause: ReturnType<typeof classifyMainFailure>): MainVerification {
+function red(
+  name: string,
+  cause: ReturnType<typeof classifyMainFailure>,
+): Extract<MainVerification, { variant: "failed" }> {
   const check = name
     .replace(/[^A-Za-z0-9._~-]+/g, "_")
     .replace(/^_+|_+$/g, "")
     .slice(0, 128 - "main_red_before:".length);
   return { variant: "failed", check: check || "check", cause };
+}
+
+export function selectedFailure(checks: ChecksSummary, evidence: Extract<MainEvidence, { kind: "available" }>) {
+  const job = evidence.head[0];
+  if (
+    job &&
+    checks.entries.some(
+      (entry) =>
+        entry.kind === "check_run" &&
+        entry.conclusion === "failure" &&
+        entry.checkRunId === job.checkRunId &&
+        entry.name === job.name &&
+        hasFailed(entry),
+    )
+  )
+    return red(job.name, classifyMainFailure(evidence.head, evidence.base));
 }
 
 async function failure(host: MainHost, repo: CodeHostRepo, checks: ChecksSummary): Promise<MainVerification> {
@@ -103,9 +132,8 @@ async function failure(host: MainHost, repo: CodeHostRepo, checks: ChecksSummary
   const selected = (id: number) =>
     failed.find((entry) => entry.kind === "check_run" && entry.conclusion === "failure" && entry.checkRunId === id);
   if (evidence?.kind === "available") {
-    const job = evidence.head[0];
-    if (job && selected(job.checkRunId)?.name === job.name)
-      return red(job.name, classifyMainFailure(evidence.head, evidence.base));
+    const selectedJob = selectedFailure(checks, evidence);
+    if (selectedJob) return selectedJob;
   } else if (evidence?.reason === "base_failed") {
     const job = evidence.checkRunId === undefined ? first : selected(evidence.checkRunId);
     if (job) return red(job.name, "broken_before");
@@ -143,4 +171,63 @@ export async function verifyMain(
   if (overall === "failed") return failure(host, parsed.repo, result.value);
   if (overall !== "green") return { variant: overall };
   return proved(target, await store.keepProof(input.revisionRef, { ...target, time: new Date().toISOString() }));
+}
+
+/** A green observation of the original or of a moving branch cannot stand in for the repair. */
+export async function verifyRepair(
+  store: MainStore,
+  host: MainHost | undefined,
+  input: RepairVerificationRequest,
+): Promise<RepairVerification> {
+  const failed = { variant: "failed" } as const;
+  const waiting = { variant: "waiting" } as const;
+  const original = await store.readMain(input);
+  if (
+    !original ||
+    original.scope.projectId !== input.projectId ||
+    original.scope.itemId !== input.itemId ||
+    original.scope.traversalId !== input.traversalId
+  )
+    return failed;
+  const { target, proof } = original;
+  const parsed = parseBranchTarget(target.object);
+  if (!parsed || !GIT_OBJECT_ID.test(target.revision)) return failed;
+  const { repairItemId } = input;
+  const repair = await store.readRepair(input);
+  if (typeof repair === "string") return { variant: repair };
+  const repairRevision = repair.target.revision;
+  if (
+    repair.target.object !== target.object ||
+    repair.target.system !== target.system ||
+    !GIT_OBJECT_ID.test(repairRevision) ||
+    repairRevision === target.revision
+  )
+    return failed;
+  if (!validProof(repair.target, repair.proof)) return failed;
+  function result(body: unknown): RepairVerification {
+    return validProof(target, body) &&
+      "repairItemId" in body &&
+      body.repairItemId === repairItemId &&
+      "repairRevision" in body &&
+      body.repairRevision === repairRevision
+      ? { variant: "repaired" }
+      : failed;
+  }
+  if (proof) return result(proof.body);
+  if (!host?.includesCommit || host.system !== target.system) return waiting;
+  let contains: boolean | null;
+  try {
+    contains = await host.includesCommit(parsed.repo, parsed.branch, target.revision, repairRevision);
+  } catch {
+    return waiting;
+  }
+  if (contains !== true) return contains === false ? failed : waiting;
+  return result(
+    await store.keepProof(input.revisionRef, {
+      ...target,
+      repairRevision,
+      repairItemId,
+      time: new Date().toISOString(),
+    }),
+  );
 }
