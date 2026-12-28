@@ -1,0 +1,194 @@
+import assert from "node:assert/strict";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { type TestContext, test } from "node:test";
+import { reviewFile } from "../../../packages/features/projects/src/api/index.ts";
+import { readProjectYaml } from "../../../packages/features/projects/src/project-yaml.ts";
+import { checkReviewRecords, reviewAccounts } from "../auto-review.ts";
+import type { LocalProject } from "../factory.ts";
+import { id, PROJECT } from "./home.ts";
+import { factory } from "./launcher.ts";
+
+const address = "reviewer@example.invalid";
+const model = "codex-fixture";
+const bindings = "project.bindings.{role}";
+const read = (file: string) => readFileSync(file, "utf8");
+
+async function fixture(t: TestContext) {
+  const f = await factory(t);
+  const { home, runner } = f.at;
+  const file = join(home, "project.yaml");
+  const account = join(runner, "account");
+  const folder = join(home, "automatic-review");
+  const record = join(folder, `${PROJECT}.json`);
+  const original = read(file);
+  const first = read(account);
+  mkdirSync(join(f.env.HOME, ".codex"), { mode: 0o700 });
+  const install = (signedIn = true) => {
+    // The test's program is first on PATH. With none, keep the harness's explicit missing path.
+    Reflect.deleteProperty(f.env, "FACTORY_CODEX_PROGRAM");
+    f.put(
+      "bin/codex",
+      `#!/bin/sh
+exec '${process.execPath}' '${f.root}/packages/connectors/runtime-codex/tests/fake-codex.ts' '${f.root}/answers' "$@"\n`,
+    );
+    f.putJson("answers", {
+      version: "0.179.0",
+      leaks: [],
+      account: signedIn ? { type: "chatgpt", email: address } : null,
+      models: {
+        models: [
+          {
+            slug: model,
+            visibility: "list",
+            priority: 1,
+            tool_mode: "code_mode_only",
+            base_instructions: "test",
+            supported_reasoning_levels: [{ effort: "medium" }],
+            apply_patch_tool_type: null,
+            experimental_supported_tools: [],
+          },
+        ],
+      },
+    });
+  };
+  const launch = (verb = "up") => {
+    const checked = join(f.root, "answers.last");
+    if (existsSync(checked)) f.remove("answers.last");
+    return f.launch(verb, () => existsSync(checked));
+  };
+  const start = async (verb = "up") => {
+    const up = await launch(verb);
+    const safe = (text: string) => assert.ok(!text.includes(address) && !text.includes(first));
+    safe(up.text());
+    assert.ok(!up.ended(), up.text());
+    safe(read(join(home, "readiness.json")));
+    if (existsSync(record)) safe(read(record));
+    assert.deepEqual(f.readiness().ready, [PROJECT]);
+    await up.stop();
+    safe(up.text());
+    assert.ok(!read(account).includes(address));
+    return up.text();
+  };
+  const parsed = () => {
+    const result = readProjectYaml(read(file));
+    assert.ok(result.ok);
+    return result.value.doc.toJS();
+  };
+  const unchanged = () => {
+    assert.equal(read(file), original);
+    assert.ok(read(account) === first);
+    assert.ok(!existsSync(record));
+  };
+  return { ...f, launch, start, file, account, folder, record, original, first, install, parsed, unchanged };
+}
+
+test("an address that stands in the file stays, and a missing one repeats the Claude address", () => {
+  const before = "agy: another@example.invalid\ncodex: prior@example.invalid\nclaude: primary@example.invalid\n";
+  assert.ok(reviewAccounts(before) === before);
+  const both = "claude: primary@example.invalid\ncodex: primary@example.invalid\n";
+  assert.ok(reviewAccounts("primary@example.invalid\n") === both);
+});
+
+test("even empty profiles are a choice, but an empty role chain is not", () => {
+  assert.ok(reviewFile("profiles: {}").chosen);
+  const empty = "settings:\n  project.bindings.{role}: {lead: {chain: []}}";
+  assert.ok(!reviewFile(empty).chosen);
+  const profiles = { reviewer: { provider: "codex" } };
+  const roles = { validator: { chain: ["reviewer"], distinct_provider_from: "lead" } };
+  const text = reviewFile(empty).edit("ticket_with_review", { profiles, bindings: roles });
+  assert.ok(reviewFile(text).chosen);
+});
+
+test("a damaged record names the way to keep the reviewer off only where no roles are chosen", (t) => {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), "review-record-")));
+  t.after(() => rmSync(home, { recursive: true }));
+  const folder = join(home, "automatic-review");
+  mkdirSync(folder, { mode: 0o700 });
+  const file = join(home, "project.yaml");
+  const said = (text: string) => {
+    writeFileSync(file, text);
+    writeFileSync(join(folder, `${id(1)}.json`), "damaged", { mode: 0o600 });
+    const lines: string[] = [];
+    const project = { projectId: id(1), label: "demo", file } as LocalProject;
+    checkReviewRecords(home, [project], "after setup", (line) => lines.push(line));
+    return lines.join("\n");
+  };
+  assert.match(said("workType: ticket_without_validation\n"), /set aside.*\nTo keep Codex review off/);
+  assert.doesNotMatch(said("profiles: {}\n"), /To keep Codex review off/);
+});
+
+test("setup and runner agree on the new reviewer, a second start writes nothing, and a sign-out takes it back", async (t) => {
+  const f = await fixture(t);
+  f.install();
+  const text = await f.start();
+  assert.match(text, /factory.*codex-fixture.*profiles: \{\}.*ticket_without_validation/);
+  const project = f.parsed();
+  const id = Object.keys(project.profiles)[0] ?? "";
+  assert.match(id, /^codex-review-[a-f0-9]{8}$/);
+  assert.equal(project.projectId, PROJECT);
+  assert.equal(project.profileId, "main");
+  assert.equal(project.workType, "ticket_with_review");
+  assert.deepEqual(project.settings[bindings], {
+    lead: { chain: ["main"] },
+    validator: { chain: [id], distinct_provider_from: "lead" },
+  });
+  assert.deepEqual(project.profiles[id], { provider: "codex", model, effort: "medium", modelClass: "review" });
+  assert.ok(read(f.file).includes("# The Linear teams"));
+  assert.ok(read(f.account).trim() === `claude: ${f.first}\ncodex: ${f.first}`);
+  assert.deepEqual(
+    f.lines("first-setup").map((line) => JSON.parse(line).review),
+    [true],
+  );
+  assert.deepEqual(f.read("first-profiles")[id], project.profiles[id]);
+  assert.equal(JSON.parse(read(f.record)).state, "applied");
+  assert.equal(statSync(f.folder).mode & 0o777, 0o700);
+  for (const name of readdirSync(f.folder)) assert.equal(statSync(join(f.folder, name)).mode & 0o777, 0o600);
+  assert.ok(readdirSync(f.folder).some((name) => read(join(f.folder, name)) === f.original));
+  const snapshot = () => [
+    read(f.file),
+    read(f.account),
+    ...readdirSync(f.folder).map((name) => read(join(f.folder, name))),
+  ];
+  const before = snapshot();
+  await f.start();
+  assert.ok(JSON.stringify(snapshot()) === JSON.stringify(before));
+  f.install(false);
+  assert.match(await f.start(), /removed/);
+  assert.equal(f.parsed().profiles, undefined);
+  assert.equal(f.parsed().settings[bindings], undefined);
+  assert.equal(f.parsed().workType, "ticket_without_validation");
+});
+
+test("sign-out, open ticket, failed setup and chosen roles leave settings alone", async (t) => {
+  const f = await fixture(t);
+  f.install(false);
+  assert.match(await f.start(), /Codex.*signed/);
+  f.unchanged();
+  f.install();
+  const rows = f.rows();
+  f.putJson("rows", [{ ...rows[0], ticket: "T-1" }]);
+  assert.match(await f.start(), /Codex.*ticket/);
+  f.unchanged();
+  f.putJson("rows", rows);
+  f.put("tracker-down", "");
+  assert.match(await f.start(), /Codex.*setup/);
+  assert.deepEqual(f.rows(), rows);
+  f.remove("tracker-down");
+  f.unchanged();
+  const chosen = f.original.replace("settings:\n", "settings:\n  project.bindings.{role}: {lead: {chain: [main]}}\n");
+  writeFileSync(f.file, chosen);
+  assert.doesNotMatch(await f.start(), /Codex/);
+  assert.equal(read(f.file), chosen);
+});

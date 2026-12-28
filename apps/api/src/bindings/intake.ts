@@ -211,12 +211,13 @@ export async function admitAuto(
   const { choices: _, ...own } = project;
   const [first, ...others] = await leadAccounts(context, research ? own : project);
   if (!first) return refused("provider_unavailable");
+  const trackerVersion = await readTrackerVersion(context);
   const ticket = await readTicket(reader, project, selected.identifier, selected.workType, selected);
   if (!ticket.ok) return refused(ticket.error);
   const prepared = prepare(context, project, chosen.value, ticket.value, release, passed);
   const submit = ({ account, writers }: WriterAccount) =>
     submitIntake(context, {
-      source: { ...prepared.source, setupDigest },
+      source: { ...prepared.source, setupDigest, trackerVersion },
       build: (tryNumber) => prepared.build(tryNumber, writers),
       ready: () => ready(context.projectId),
       blockerIds: selected.blockerIds,

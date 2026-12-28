@@ -12,6 +12,7 @@ import {
 import { canonicalJson, verifyReviewAnswer } from "@acharapakha/factory-contracts/digest";
 import type { SessionHostOptions } from "./bindings.ts";
 import type { execute } from "./execute.ts";
+import { leanLook } from "./lean-look.ts";
 import { check as findingIn } from "./live-output.ts";
 import { head } from "./materialize.ts";
 import { mirrorPath } from "./mirrors.ts";
@@ -292,7 +293,17 @@ export async function finish(
   const ran = await check(now);
   let checks = ran?.checks;
   const clean = async (text: string | Uint8Array) => !(await findingIn(output, text, extra).catch(() => "unavailable"));
-  const note = ran && (await failedChecks(ran, clean));
+  // A correction has its own points to follow, so only the first pass gets the look.
+  const { baseRevision, start } = content.workspace ?? {};
+  const looks = now.final && !now.isHelper && !now.delegating && !start;
+  const notes = [
+    ran && (await failedChecks(ran, clean)),
+    looks &&
+      baseRevision &&
+      now.wipCommit &&
+      (await leanLook(host, box, objective, { baseRevision, revision: now.wipCommit }, clean, extra)),
+  ];
+  const note = notes.filter(Boolean).join("\n\n");
   if (note) {
     const second = await again(note);
     quota = second?.quota ?? quota;

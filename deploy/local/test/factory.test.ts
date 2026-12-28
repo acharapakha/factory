@@ -1585,7 +1585,7 @@ test("the project file gives the runner's settings, and a missing line is named"
   const example = readFileSync(join(repository, "deploy/local/project.example.yaml"), "utf8");
   const write = (text: string) => writeFileSync(join(user, "project.yaml"), text);
   write(example);
-  assert.match(String(readProject(at)), /angle brackets, in line 5, 10, 40, /);
+  assert.match(String(readProject(at)), /angle brackets, in line 5, 10, 42, /);
   write(
     example
       .replace("<uuid>", PROJECT)
@@ -2544,6 +2544,35 @@ test("a setting is added only under the start lock or while the factory runs", (
   assert.equal(settings("add", "tools/**").stdout, "held\n");
 });
 
+test("the owner allows questions with the project and the revision alone", (t) => {
+  const { user, operator, env, args } = projectLauncher(t);
+  writeFileSync(operator, `console.log(JSON.stringify({args: process.argv.slice(2), env: process.env}));`);
+  const file = join(user, "project.yaml");
+  writeFileSync(file, reviewWithCodex(), { mode: 0o600 });
+  const settings = (...rest: string[]) =>
+    spawnSync(process.execPath, [...args, "settings", ...rest], {
+      cwd: repository,
+      env,
+      encoding: "utf8",
+      timeout: 15_000,
+    });
+  const projectId = /^projectId: (.+)$/m.exec(reviewWithCodex())?.[1] ?? assert.fail();
+  const stranger = settings("allow-questions", crypto.randomUUID(), "7");
+  assert.equal(stranger.stdout, "");
+  assert.match(stranger.stderr, /No project file names/);
+  for (const command of [
+    ["allow-questions", projectId, "7"],
+    ["explain", projectId, "policy.hard_deny"],
+  ]) {
+    const { stdout, stderr } = settings(...command);
+    assert.ok(stdout, stderr);
+    const received = JSON.parse(stdout);
+    assert.deepEqual(received.args, ["project", "settings", ...command]);
+    assert.equal(received.env.FACTORY_PROJECT_FILE, file);
+    assert.equal(received.env.FACTORY_DATA_ROOT, join(user, "data"));
+  }
+});
+
 // Explain needs the exact defaults used at setup. A missing image must never hide project history.
 test("settings explain and add receive the setup image and data root", (t) => {
   const { user, operator, env, args } = projectLauncher(t);
@@ -2567,4 +2596,36 @@ test("settings explain and add receive the setup image and data root", (t) => {
       verb !== "history" ? `sandbox-base@sha256:${"a".repeat(64)}` : undefined,
     );
   }
+});
+
+test("a late, killed or unsuccessful trial lets ordinary setup run", async (t) => {
+  let ordinary = false;
+  const { result } = await run(t, () => [
+    async (_, trial) => {
+      for (const code of ["process.exit(13)", 'process.kill(process.pid, "SIGKILL")', "setInterval(() => {}, 1000)"])
+        assert.equal(await trial({ ...step("trial", code), withinMs: 300 }), false);
+      ordinary = true;
+      return [step("ordinary", "")];
+    },
+  ]);
+  assert.equal(result, "stopped");
+  assert.ok(ordinary);
+});
+
+test("a failed process record ends a trial with the recording error", async (t) => {
+  const { result } = await run(
+    t,
+    () => [
+      async (_, trial) => {
+        await trial(step("trial", "")).catch(() => false);
+        return [];
+      },
+    ],
+    {
+      running: (all) => {
+        if (all.length) throw new Error("Cannot write the process record");
+      },
+    },
+  );
+  assert.equal(result, "Cannot write the process record");
 });

@@ -44,6 +44,7 @@ import { startLimitMs } from "../../packages/features/session/src/activities/hos
 import { loadPacks } from "../../packages/platform/packs/src/index.ts";
 import { additionEffects } from "./addition-effects.ts";
 import { additions } from "./additions.ts";
+import { checkReviewRecords } from "./auto-review.ts";
 import {
   type Board,
   boardLogin,
@@ -1366,14 +1367,15 @@ export async function up(
     if (missing.length) throw new Error(`The factory can't start yet:\n${missing.map((m) => `  - ${m}`).join("\n")}`);
   };
   if (restored) {
+    checkReviewRecords(at.home, restored, "resume", say);
     compatible(restored);
     check(restored);
   }
   if (!continueStartup()) return;
   prepare(at, stack);
   // Before the logins, which pin the board for this whole start.
-  const installed = newestBoard ? await installNewestBoard(at.home, env) : undefined;
-  if (installed) say(installed);
+  const boardLine = newestBoard ? await installNewestBoard(at.home, env) : undefined;
+  if (boardLine) say(boardLine);
   const logins = await startLogins(at, env, say, !resume);
   const closesAt = Date.now() + SETUP_LOGIN_MS;
 
@@ -1400,6 +1402,13 @@ export async function up(
     afterUpdate,
     room,
     managed: !!choice.pair,
+    review: {
+      signal: stop.signal,
+      accountFile: accountFile(at),
+      program: resume ? undefined : env.FACTORY_CODEX_PROGRAM?.trim() || installed(env, "codex"),
+      read: async (draft) => (await readLocal(at, env, draft)).projects,
+      bind,
+    },
   });
   const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
   for (const signal of signals) process.on(signal, ownerStop);
@@ -1632,23 +1641,28 @@ export async function runProject(
     args[0] === "settings" &&
     args[1] === "add" &&
     (args.length === 5 || (args.length === 7 && args[5] === "--command-id"));
+  const questions =
+    args[0] === "settings" &&
+    args[1] === "allow-questions" &&
+    (args.length === 4 || (args.length === 6 && args[4] === "--command-id"));
   const archive = args[0] === "archive";
   if (
     !recheck &&
     !abandon &&
     !settings &&
     !add &&
+    !questions &&
     !archive &&
     (args.length !== 1 || (args[0] !== "inventory" && args[0] !== "idle"))
   )
     throw new Error(
-      "Use factory.ts project inventory, idle, abandon <project UUID>, archive <project UUID> [--command-id <id>], recheck <project UUID> <operation> [accept|by-hand <commit>], settings explain|history <project UUID> <settings key> or settings add <project UUID> policy.protected_paths <path> [--command-id <id>].",
+      "Use factory.ts project inventory, idle, abandon <project UUID>, archive <project UUID> [--command-id <id>], recheck <project UUID> <operation> [accept|by-hand <commit>], settings explain|history <project UUID> <settings key> or settings add <project UUID> policy.protected_paths <path> [--command-id <id>] or settings allow-questions <project UUID> <revision> [--command-id <id>].",
     );
   const problem = folderProblem(at.home);
   if (problem) throw new Error(problem);
   const { FACTORY_TOKEN, ...stackEnv } = env;
   if (!FACTORY_TOKEN) throw new Error("Set FACTORY_TOKEN to the owner's terminal login.");
-  using _held = archive ? onlyStart(at) : add ? await lockSettings(at) : undefined;
+  using _held = archive ? onlyStart(at) : add || questions ? await lockSettings(at) : undefined;
   if (archive) {
     const found = await previousStart(at, stackEnv, "stopped");
     if (found.length) throw new Refused(`Stop the factory before archiving. ${found.join("\n")}`);
@@ -1690,15 +1704,25 @@ export async function runProject(
   }
   const command = recheck ? [join(import.meta.dirname, "recheck.ts"), ...args.slice(1)] : [program, "project", ...args];
   const defaults =
-    args[1] === "explain" || add
+    args[1] === "explain" || add || questions
       ? { FACTORY_DATA_ROOT: at.data, FACTORY_SANDBOX_IMAGE: (await imageFor(stackEnv, "look")).image }
       : {};
+  // An unreadable project file must not hide a setting, but nothing is allowed without it.
+  const local =
+    questions || args[1] === "explain"
+      ? await readLocal(at, stackEnv).catch((error: unknown) => {
+          if (questions) throw error;
+        })
+      : undefined;
+  const file = local?.projects.find(({ projectId }) => projectId === args[2])?.file;
+  if (questions && !file) throw new Refused(`No project file names ${args[2]}.`);
   const result = spawnSync(process.execPath, command, {
     stdio: "inherit",
     env: {
       ...pick(env, PLAIN),
       ...databaseEnv(at, stack),
       ...defaults,
+      ...(file && { FACTORY_PROJECT_FILE: file }),
       ...(abandon && { FACTORY_INSTANCE_ID: INSTANCE_ID }),
       FACTORY_LOGIN_ROOT: at.logins,
       FACTORY_TOKEN,

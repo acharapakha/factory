@@ -102,6 +102,8 @@ test("only complete isolation evidence with a working control and the exact tool
     }
   }
   for (const change of [
+    { failure: "run_token_found" },
+    { failure: secretSentinel },
     { positiveControl: "missed" },
     { positiveControl: "indeterminate" },
     { reportedTools: [] },

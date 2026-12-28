@@ -2267,7 +2267,7 @@
       "family": "session",
       "name": "CredentialIsolationEvidence",
       "major": 1,
-      "digest": "sha256:47cb013f27c5102dd7ff4f5f72a1b5415c29047c115177e93d000052ea3f9de3"
+      "digest": "sha256:c6e1f963fd49a20b4723c20691628a963123d7e41db9556fe95aeb710ca82622"
     },
     "urn:factory:session:FailureObservations:1": {
       "family": "session",
@@ -2297,7 +2297,7 @@
       "family": "session",
       "name": "LaunchContent",
       "major": 1,
-      "digest": "sha256:3ebabb919ac55f1d90b91239e98968c755db3a7a0d67bb2573ecc86b317875d3"
+      "digest": "sha256:e713e21ef196aa9a9b980d4cf0fcd578ac82c8f7275189f04cbeec6b0a4e9207"
     },
     "urn:factory:session:MailboxWakeup:1": {
       "family": "session",
@@ -2795,7 +2795,7 @@
       "family": "ship",
       "name": "GateVerdict",
       "major": 1,
-      "digest": "sha256:5203ed4111f50c50d7a8aa4b17e6d2c212b643cec3adbd4943357a47c03b266a"
+      "digest": "sha256:c4e532b55680fe3fe53656b7132de2356e98cfb79a547e2f81136e0c77136ddb"
     },
     "urn:factory:ship:MainVerification:1": {
       "family": "ship",
@@ -3626,7 +3626,7 @@
       "inputDigest": "sha256:e5b285acd1a09c55325b14127f91eec74f6c8c646eab466a6ea2e1102e39eee8",
       "output": ["urn:factory:ship:GateVerdict:1"],
       "outputDigests": {
-        "urn:factory:ship:GateVerdict:1": "sha256:5203ed4111f50c50d7a8aa4b17e6d2c212b643cec3adbd4943357a47c03b266a"
+        "urn:factory:ship:GateVerdict:1": "sha256:c4e532b55680fe3fe53656b7132de2356e98cfb79a547e2f81136e0c77136ddb"
       },
       "identity": "operationKey",
       "authority": "policyDecision",

@@ -162,6 +162,8 @@ export async function createTicketsCommand(argv: readonly string[], { env, print
       return 1;
     }
     if (published.kept.length > 0) print(`Kept where they are: ${published.kept.join(", ")}`);
+    for (const { key, differs } of published.changed ?? [])
+      print(`${key} was changed after its creation and stays in the backlog (differs: ${differs.join(", ")})`);
     if (!published.ok) {
       print(`Links set: ${published.links}. In the to-do state: ${published.moved.join(", ") || "none"}.`);
       print(JSON.stringify(published.reason));

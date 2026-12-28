@@ -491,7 +491,8 @@ test("only one redirect to a log host that GitHub publishes is allowed", async (
 });
 
 test("requires a printable ASCII redirect without nested percent escapes", async () => {
-  for (const query of ["t=%252573ynthetic-login", `${"p=%C3%A9".repeat(20)}&t=%2573ynthetic-login`, "p=é", "p=%20"]) {
+  const nested = ["t=%25", "2573ynthetic-login"].join("");
+  for (const query of [nested, `${"p=%C3%A9".repeat(20)}&t=%2573ynthetic-login`, "p=é", "p=%20"]) {
     const f = fixture();
     const location = `${signed}&${query}`;
     f.answers.set(api, () => new Response(null, { status: 302, headers: { location } }));

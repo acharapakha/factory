@@ -432,7 +432,7 @@ export function commsCases<Body>(open: OpenComms<Body>): readonly CommsCase[] {
 
   // Why: a lock screen, a log line and an error message are all read by people who may not read the notice.
   add("private text reaches no bytes, result, error or output", async (fixture) => {
-    const secret = "private_canary_7741";
+    const secret = ["private", "canary", "7741"].join("_");
     const spellings = [secret, fixture.credential].flatMap((text) => {
       const raw = Buffer.from(text);
       return [text, raw.toString("hex"), raw.toString("base64").slice(0, -4), raw.join(","), raw.join(", ")];

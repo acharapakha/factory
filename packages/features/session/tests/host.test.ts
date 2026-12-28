@@ -81,6 +81,14 @@ const causes: readonly (readonly [
   ["a tool that isn't ours", { check: "failed", evidence: { reportedTools: ["Read"] } }, "own_tools_on"],
   ["a tool that is missing", { check: "failed", evidence: { reportedTools: [] } }, "check_failed"],
   ["a check that saw nothing", { check: "failed", evidence: { positiveControl: "missed" } }, "check_failed"],
+  [
+    "a missing tool list",
+    {
+      check: "inconclusive",
+      evidence: { failure: "tool_list_missing", positiveControl: "indeterminate", reportedTools: [] },
+    },
+    "tool_list_missing",
+  ],
   ["no verdict", { check: "inconclusive" }, "check_failed"],
   ["another code", fault("program_changed"), "check_failed"],
 ];
@@ -94,6 +102,10 @@ for (const [name, state, code] of causes)
     // The installed program goes away after the request was built.
     const answer = await a.check(1, "profile", () => Object.assign(f.state, { pinsFault }));
     assert.notEqual(answer.outcome, "isolated");
+    if (code === "tool_list_missing") {
+      assert.equal(answer.outcome, "inconclusive");
+      assert.match(f.advice[0] ?? "", /model did not give its tool list/);
+    }
     assert.deepEqual(f.errors, [code]);
     assert.match(f.advice[0] ?? "", /start again/i);
     assert.equal(f.advice[0]?.includes("Code: program_changed."), name === "another code");

@@ -8,11 +8,13 @@ import {
 import { approvalScopeDigest, digest, stepScopeDigest } from "@acharapakha/factory-contracts/digest";
 import type { Instant } from "@acharapakha/factory-contracts/kernel";
 import {
+  type ChecksSummary,
   CODE_HOST_EFFECT_CLASSES,
   CODE_HOST_REACH_FACTS,
   type CodeHostEffectClass,
   type CodeHostLiveFacts,
   type CodeHostLiveFactsTarget,
+  type CodeHostResult,
   type MergePrRequest,
   type OpenPrRequest,
   type PushBranchRequest,
@@ -235,6 +237,8 @@ export function fixture(existing = false, branch = defaultBranch) {
     prBase: string;
     bodyDigest: ReturnType<typeof digest>;
     ci: "green" | "failed" | "none" | "pending";
+    /** The checks of the target commit under the change. */
+    baseChecks: CodeHostResult<ChecksSummary>;
     checksHead: string;
     target: string;
     facts: { -readonly [K in keyof CodeHostLiveFacts]?: CodeHostLiveFacts[K] };
@@ -244,6 +248,7 @@ export function fixture(existing = false, branch = defaultBranch) {
     prBase: base,
     bodyDigest: digest("previous"),
     ci: "green",
+    baseChecks: { ok: true, value: { headSha: base, overall: "green", entries: [] } },
     checksHead: head,
     target: `refs/heads/${branch}`,
     facts: {},
@@ -281,6 +286,10 @@ export function fixture(existing = false, branch = defaultBranch) {
         absenceAuthoritativeAfter: settleTimes[effectClass],
         probe: probes[effectClass],
       })),
+    getChecks: async (_repo, sha) => {
+      assert.equal(sha, base);
+      return remote.baseChecks;
+    },
     liveFacts: async (input) => {
       reads.push(input);
       return {
