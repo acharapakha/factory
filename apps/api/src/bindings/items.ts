@@ -115,14 +115,15 @@ export async function openItems(
       throw error;
     });
   const source = async (context: ProjectContext) => (archived.has(context.projectId) ? undefined : tickets(context));
-  const auto = autoStarts(env, db, source, { served: () => served?.() ?? [], ready, passed });
   // Only approvals and a program's own receipts go through this.
   const approving = programReach(db, owner, passthrough, ready);
   const files = data === undefined ? undefined : fsArtifactStore({ root: join(data, "artifacts") });
+  const researchAvailable = !!files;
+  const auto = autoStarts(env, db, source, { served: () => served?.() ?? [], ready, passed, researchAvailable });
   const bindings = [
     ...admissionBindings(db, servingBuild),
     ...resultBindings(db, files, servingBuild),
-    ...intakeBindings({ db, servingBuild, source, ready, passed, researchAvailable: !!files }),
+    ...intakeBindings({ db, servingBuild, source, ready, passed, researchAvailable }),
     ...workBindings(db, servingBuild),
     ...talkBindings(db, servingBuild),
     ...(runner ? watchBindings(db, runner.activity, runner.output) : []),

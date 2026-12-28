@@ -1965,15 +1965,15 @@ test("a start that can't work says everything that is missing and starts nothing
   assert.equal(status, 1);
   assert.equal(stdout, "");
   assert.match(stderr, /Docker does not answer/);
-  assert.match(stderr, /there is no folder .*secrets\. Run: pnpm factory:secrets/);
+  assert.doesNotMatch(stderr, /there is no folder/);
   // What only the owner can do. Whether there is a code to set up is said in the file that is still missing.
   for (const own of [/runner\/account/, /project\.yaml/]) assert.match(stderr, own);
   assert.doesNotMatch(stderr, /stepup enroll/);
   assert.match(stderr, /Claude program is not installed/);
   assert.match(stderr, /No Claude plugin brings Linear/);
-  // It asked and changed nothing.
+  // It checked Docker without starting the stack.
   assert.deepEqual(new Set(readFileSync(join(user, "calls"), "utf8").trim().split("\n")), new Set(["info", "context"]));
-  assert.equal(existsSync(join(user, ".factory")), false);
+  assert.ok(statSync(join(user, ".factory/secrets")).isDirectory());
 });
 
 // Why: two starts at once would both find nothing running, and the second would replace the first one's key. The ports

@@ -85,6 +85,7 @@ async function transcript(
         if (failure) return failure;
         break;
       }
+      case "working":
       case "tool.requested":
       case "tool.completed":
       case "usage":

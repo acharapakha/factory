@@ -8,6 +8,7 @@ import { validAddress } from "./accounts.ts";
 import type { SessionHostOptions } from "./bindings.ts";
 import { attemptPath, isHostProvider, Resources } from "./cleanup.ts";
 import { interrupted, RuntimeLoss } from "./execute.ts";
+import type { freshStarts } from "./fresh-start.ts";
 import { author, localSource, stageSkills } from "./materialize.ts";
 import { hash, privateParent, Refusal, read, requireHost, take } from "./private.ts";
 import type { checks } from "./probe.ts";
@@ -35,6 +36,7 @@ export async function prepare(
   host: SessionHostOptions,
   profiles: ReadonlyMap<string, Checks>,
   receipt: AssemblyReceipt,
+  fresh: ReturnType<typeof freshStarts>,
   cleanup: (resources: Resources) => Promise<string[]>,
 ) {
   const { projectId, runId, attemptId, generation, sessionId, assemblyDigest } = receipt;
@@ -125,6 +127,9 @@ export async function prepare(
     made(host, await containers.start(container.id, scope), "start_failed");
     const box = { runtime: containers, containerId: container.id, scope };
     if (resources.plan.workspace === "isolated_clone") await author(box);
+    const revision = source.repository?.baseRevision;
+    const writer = content.writer && resources.plan.workspace === "isolated_clone";
+    const note = await fresh.take(receipt, revision, writer ? box : undefined);
     resources.move("materialize");
     await resources.issued();
     resources.move("issue");
@@ -149,8 +154,8 @@ export async function prepare(
         // The proxy's login is in the container's environment, so a list of that shows nothing new.
         const reason = await scan(output, bytes);
         if (reason === "exact_match" && (await scan({ ...output, activeValues: () => values(false) }, bytes))) {
-          host.report("protected_value_shown", "The agent had a value that no output may contain. The turn failed");
           exposed.abort(new Refusal("protected_value_shown"));
+          host.report("protected_value_shown", "The agent had a value that no output may contain. The turn failed");
         }
         // The bytes stay here. Only the containment reason goes back to the runner.
       },
@@ -207,6 +212,8 @@ export async function prepare(
       receipt,
       ready,
       box,
+      revision,
+      note,
       content,
       factoryTools: binding.factoryTools,
       folders,

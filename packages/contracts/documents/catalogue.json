@@ -2779,6 +2779,18 @@
       "major": 1,
       "digest": "sha256:1063589efb4575bd410ffc788e536ce878169698a049fa87ec061f1a735b78ae"
     },
+    "urn:factory:ship:ReviewReturn:1": {
+      "family": "ship",
+      "name": "ReviewReturn",
+      "major": 1,
+      "digest": "sha256:b2b10308aa9b806440743d2a9c781c8ec3ff6227f79d7ea6e8611b34d4bddb11"
+    },
+    "urn:factory:ship:ReviewReturnRequest:1": {
+      "family": "ship",
+      "name": "ReviewReturnRequest",
+      "major": 1,
+      "digest": "sha256:77cf9ca63a9a3945ceec47795f9ac071425d735c3849c9ac8e509d722fe339f8"
+    },
     "urn:factory:ship:ShipPlan:1": {
       "family": "ship",
       "name": "ShipPlan",
@@ -3627,6 +3639,26 @@
       "identity": "requestIdentity",
       "authority": "workflowControl",
       "evidence": ["AutomaticReturn"],
+      "failures": ["invalid_request", "access_denied", "IDEMPOTENCY_CONFLICT"],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "gate.returnReview.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "ship",
+      "callers": ["pipeline.WorkItemWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:ship:ReviewReturnRequest:1",
+      "inputDigest": "sha256:77cf9ca63a9a3945ceec47795f9ac071425d735c3849c9ac8e509d722fe339f8",
+      "output": ["urn:factory:ship:ReviewReturn:1"],
+      "outputDigests": {
+        "urn:factory:ship:ReviewReturn:1": "sha256:b2b10308aa9b806440743d2a9c781c8ec3ff6227f79d7ea6e8611b34d4bddb11"
+      },
+      "identity": "requestIdentity",
+      "authority": "workflowControl",
+      "evidence": ["ReviewReturn"],
       "failures": ["invalid_request", "access_denied", "IDEMPOTENCY_CONFLICT"],
       "lifecycle": "draft",
       "version": "1.0.0"
