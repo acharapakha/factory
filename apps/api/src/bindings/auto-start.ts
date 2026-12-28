@@ -1,4 +1,5 @@
 import type { ProjectId } from "@acharapakha/factory-contracts";
+import { commandLine } from "@acharapakha/factory-contracts/words";
 import { chooseWorkType, selectReadyTicket } from "@acharapakha/factory-features/intake/api";
 import { listStageTurns, type ProjectContext, readAdmission, readTogether } from "@acharapakha/factory-platform-db";
 import type { Repositories } from "./commands.ts";
@@ -45,7 +46,7 @@ export function autoStarts(env: NodeJS.ProcessEnv, db: Repositories, source: Sou
   let stopped = false;
 
   /** Returns false if there was nothing to decide, which says nothing about an earlier reason. */
-  async function lookAt(projectId: ProjectId, known: Known, report: (reason: string) => void) {
+  async function lookAt(projectId: ProjectId, known: Known, report: (reason: string, key?: string) => void) {
     const opened = await db.resolveScope(principal, projectId);
     if (!opened.ok) {
       report(opened.error);
@@ -98,7 +99,8 @@ export function autoStarts(env: NodeJS.ProcessEnv, db: Repositories, source: Sou
         process.stderr.write(`Started ticket ${key} automatically as item ${result.resultingRef.id}.\n`);
         break;
       }
-      report(result.reason);
+      // Only an ended try needs the owner, so only that line names its ticket.
+      report(result.reason, result.reason === "earlier_try" ? key : undefined);
       if (!ONE_TICKET.has(result.reason)) break;
       local.set(ticket.id, "failed");
     }
@@ -111,14 +113,19 @@ export function autoStarts(env: NodeJS.ProcessEnv, db: Repositories, source: Sou
       const known = projects.get(projectId) ?? { said: new Set<string>() };
       projects.set(projectId, known);
       const reasons = new Set<string>();
-      const report = (reason: string) => {
+      const report = (reason: string, key?: string) => {
         // A stop cancels reads. What fails because of that is nothing to tell.
         if (stopped) return;
         // Only the code. What may follow it is not needed here.
         const [code = reason] = reason.split(":", 1);
-        if (!known.said.has(code) && !reasons.has(code))
-          process.stderr.write(`No automatic start for ${projectId} (${code}).\n`);
-        reasons.add(code);
+        const entry = key === undefined ? code : `${code} ${key}`;
+        if (!known.said.has(entry) && !reasons.has(entry))
+          process.stderr.write(
+            key === undefined
+              ? `No automatic start for ${projectId} (${code}).\n`
+              : `Ticket ${key} is not started by itself, because an earlier try has ended. Start it with: ${commandLine(projectId, "start", key)}\n`,
+          );
+        reasons.add(entry);
       };
       try {
         if (ready(projectId) && (await lookAt(projectId, known, report))) known.said = reasons;
