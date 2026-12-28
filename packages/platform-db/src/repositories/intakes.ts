@@ -93,6 +93,8 @@ const MAX_TRIES = 3;
 const FINAL = new Set([
   "rejected",
   "direction_declined",
+  // It can have been a no.
+  "answer_unreadable",
   "workflow_gone",
   "workflow_gone_while_shipping",
   "workflow_end_unproven",
@@ -322,7 +324,7 @@ function startIntake(
     const [last] = await tx.query(sql.latestTry, connectorInstanceId, sourceObjectId);
     const active = await activeTries(tx.query);
     const running = last !== undefined && active.some(({ itemId }) => itemId === last.itemId);
-    if (auto && last && (running || !mayTryAgain(last) || (await tx.query(sql.mergedOrDeclined, last.itemId))[0]))
+    if (auto && last && (running || !mayTryAgain(last) || (await tx.query(sql.ruledOut, last.itemId))[0]))
       return { variant: "refused", reason: "earlier_try", itemId: last.itemId, intakeId: last.record.intakeId };
     const { working, count } = await takenPlaces(tx, active);
     if (auto) {
@@ -355,12 +357,12 @@ function startIntake(
     if (start && !start.ok) return refused(start.error);
     const itemId = start?.value.itemId ?? last?.itemId;
     if (!validateItemId(itemId)) throw new Error("Invalid item start");
-    const automatic = digest([projectId, connectorInstanceId, sourceObjectId, ...(last ? [tryNumber] : [])]);
 
     return saveStart(
       tx,
       projectId,
-      command ?? `auto-${automatic.slice(7)}`,
+      command ??
+        `auto-${digest([projectId, connectorInstanceId, sourceObjectId, ...(last ? [tryNumber] : [])]).slice(7)}`,
       { ...source, ticket: auto ? { ...ticket, automaticRevision: revision } : ticket },
       itemId,
       tryNumber,

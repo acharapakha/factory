@@ -4,7 +4,7 @@ import test from "node:test";
 import { PROGRAM_LIMIT_MS } from "./fixtures/programs.ts";
 
 // Automatic admission has no HTTP route. Exercise the binding up to the transaction it requests.
-function run(
+function admit(
   active: boolean,
   chain?: string[],
   workType = "ticket_without_validation",
@@ -15,7 +15,7 @@ function run(
   failed: string[] = [],
   /** The profiles that the release of the runner does not know. */
   missing: string[] = [],
-): { result: unknown; reads: number; tried: string[]; versions: number[] } {
+): { result: unknown; reads: number; tried: string[] } {
   const code = `
     import { mock } from "node:test";
     import * as db from "@acharapakha/factory-platform-db";
@@ -25,7 +25,7 @@ function run(
     const { project, shippedPacks } = source;
     const chain = ${JSON.stringify(chain)};
     const refusals = ${JSON.stringify(refusals)};
-    const tried = [], versions = [];
+    const tried = [];
     const profiles = {
       "profile-1": { provider: "claude" }, writer: { provider: "codex" }, backup: { provider: "codex" },
       split: { provider: "codex" }, other: { provider: "codex" },
@@ -54,7 +54,7 @@ function run(
         return id === "unknown" ? [] : id === "split" ? [pool, pool] : [pool];
       },
       submitIntake: async (_, { account, build, source: { trackerVersion } }) => {
-        versions.push(trackerVersion);
+        if (trackerVersion !== 7) throw new Error("The start names another tracker version");
         const name = account.provider + ":" + account.providerAccountRef;
         tried.push(name);
         const reason = refusals[name];
@@ -76,7 +76,7 @@ function run(
       sourceRevision: "rev-1", blockerIds: [], workType: "${workType}" };
     const result = await admitAuto({ projectId }, { ...source, setupDigest: "setup" }, ticket, () => true,
       () => new Set(checks), ${researchAvailable});
-    console.log(JSON.stringify({ result, reads: source.asked.get("EX-1") ?? 0, tried, versions }));
+    console.log(JSON.stringify({ result, reads: source.asked.get("EX-1") ?? 0, tried }));
   `;
   return JSON.parse(
     execFileSync(process.execPath, ["--experimental-test-module-mocks", "--input-type=module", "--eval", code], {
@@ -87,15 +87,10 @@ function run(
   );
 }
 
-const admit = (...args: Parameters<typeof run>) => {
-  const { versions: _, ...answer } = run(...args);
-  return answer;
-};
-
 // Why: the factory moves a failed ticket back to To Do. Storage refuses a start that can't show that it read the ticket
 // after that, so without the version no second try would ever start.
 test("an automatic start says which of the factory's own changes it saw before it read the ticket", () => {
-  assert.deepEqual(run(true).versions, [7]);
+  assert.deepEqual(admit(true).result, claude);
 });
 
 test("a suspended project still marked ready never asks the tracker for a start", () => {

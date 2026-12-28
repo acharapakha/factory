@@ -219,15 +219,23 @@ test("a failed ticket starts again by itself, at most twice, and only if nothing
        on conflict (project_id,operation_id,step_id) do update set receipt=excluded.receipt`,
       [projectId, JSON.stringify(receipt)],
     );
-  await step({ tag: "verified", applied: "applied" });
+  await step({ tag: "verified", applied: "unknown" });
   assert.deepEqual(await again(), stays, "the change is merged");
   await step({ tag: "denied", applied: "not_applied" });
+  const attempts = (body: unknown) =>
+    asOwner("update public.operations set body=$1::jsonb where proposal#>>'{scope,itemId}'='item-one-1'", [
+      JSON.stringify(body),
+    ]);
+  await attempts({ attempts: [{ request: { stepId: "merge" }, receipt: {} }] });
+  assert.deepEqual(await again(), stays, "the host reported the merge after a probe");
+  await attempts({ attempts: [{ request: { stepId: "merge" } }] });
   const ended = (status: string, reason: string) =>
     asOwner("update public.items_projection set status=$1,end_reason=$2 where item_id='item-one-1'", [status, reason]);
   for (const reason of [
     "rejected",
     "runtime_revoked:rejected",
     "direction_declined",
+    "answer_unreadable",
     "workflow_gone",
     "workflow_gone_while_shipping:ship",
     "workflow_end_unproven",
@@ -243,6 +251,16 @@ test("a failed ticket starts again by itself, at most twice, and only if nothing
     assert.deepEqual(await again(), stays, status);
   }
   await ended("failed", "base_clash:package.json");
+
+  // The owner's cancel of the only run ends the item as failed.
+  await asOwner(
+    `insert into public.outbox select (jsonb_populate_record(o,jsonb_build_object('dedupe_key','cancel',
+       'contract','urn:factory:pipeline:OwnerCommand:1','payload','{"variant":"cancel","runId":"run"}'::jsonb))).*
+     from public.outbox o where dedupe_key=$1`,
+    [intakeId],
+  );
+  assert.deepEqual(await again(), stays, "cancelled");
+  await asOwner("delete from public.outbox where dedupe_key='cancel'");
 
   await asOwner(
     `insert into public.tracker_updates values
@@ -260,9 +278,14 @@ test("a failed ticket starts again by itself, at most twice, and only if nothing
     reason: "source_update_failed",
   });
   const third = await again();
-  assert.equal(third.variant === "applied" && third.resultingRef.id, "item-one-3");
+  assert.equal(third.variant, "applied");
+  assert.equal(third.resultingRef.id, "item-one-3");
   await ends(3, "scan_failed");
-  assert.equal((await again()).variant, "refused");
+  assert.deepEqual(await again(), {
+    ...refused("earlier_try"),
+    itemId: "item-one-3",
+    intakeId: third.resultingRef.provenanceRef,
+  });
 
   const other = await auto("two");
   assert.equal(other.variant, "applied");
