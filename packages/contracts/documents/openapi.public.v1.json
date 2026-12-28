@@ -12107,7 +12107,16 @@
         "properties": {
           "expectedDigest": { "$ref": "#/components/schemas/Digest_v1", "x-factory-digest": "canonical" },
           "decision": { "type": "string", "enum": ["approve", "deny"] },
-          "note": { "type": "string", "minLength": 1, "maxLength": 65536 }
+          "note": { "type": "string", "minLength": 1, "maxLength": 65536 },
+          "checked": {
+            "description": "A program approving a critical gate names each distinct rule it checked on this digest.",
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 64,
+            "uniqueItems": true,
+            "x-factory-set": true,
+            "items": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}$" }
+          }
         }
       },
       "ActivityRow_v1": {

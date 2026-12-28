@@ -5,7 +5,7 @@ import type { ChangeSummary, StepScopeFacts } from "@acharapakha/factory-contrac
 import { type ProjectContext, type Reads, readTogether } from "@acharapakha/factory-platform-db";
 import { jobLines } from "./jobs.ts";
 import { type Joined, joinedOf, joinLines } from "./joined.ts";
-import { agentReview, hitLines, type Mark, markOf } from "./mark.ts";
+import { agentReview, hitLines, type Mark, markOf, ownerLine } from "./mark.ts";
 import { checkLines } from "./named-checks.ts";
 
 export type StoredApproval = NonNullable<Awaited<ReturnType<Reads["approval"]>>>;
@@ -141,8 +141,8 @@ const OTHER_MARKS = {
 } as const;
 
 const REVIEW = {
-  none: "No second agent checked this change. Only you and the repository's checks stand before the merge.",
-  missing: "No valid review of this change is available. Only you can approve it.",
+  none: "No second agent checked this change.",
+  missing: "No valid review of this change is available.",
   ask_owner: "The reviewer raised an objection. Read it in the item's status before approving.",
   approve: "A second agent reviewed this change and raised no objection. That does not approve it.",
 } as const;
@@ -166,6 +166,7 @@ function describe(
   summary: ChangeSummary,
   checks: StepScopeFacts["checks"],
   mark: Mark,
+  decision: string,
   review: string,
   returns: Awaited<ReturnType<Reads["returns"]>>,
   joined: Joined | null,
@@ -188,10 +189,11 @@ function describe(
   const afterRed = mark.mark?.hits[0]?.rule === "changed_after_red_check";
   // Text from outside comes first. However long it is, it can't push what would really happen out of sight.
   const before = [
+    decision,
     ...(afterRed ? ["CHANGED AFTER A RED CHECK", ...hitLines(mark, quoted)] : []),
     ...(joined ? joinLines(joined, op.baseBranch, quoted) : []),
     ...(mark.state === "critical" && !afterRed
-      ? ["MAKE A CRITICAL CHANGE. Nobody but you should approve it:", ...hitLines(mark, quoted)]
+      ? ["MAKE A CRITICAL CHANGE. Review each reason below.", ...hitLines(mark, quoted)]
       : []),
     ...(mark.state === "critical" ? ["It would also:"] : []),
     ...(named.length > 0
@@ -305,11 +307,17 @@ async function build(read: Reads, { state, waiter, bindingDigest, bundle }: Stor
   const history = await read.returns(waiter.itemId);
   const own = history.findIndex(({ approvalId }) => approvalId === scope.approvalId);
   const returns = own < 0 ? history : history.slice(0, own);
+  // Older cards and returns that arrived after assessment can still show the owner's actual choice.
+  const decision = ownerLine(mark, [
+    ...(operation.ticketNamed.length || bundle.labels.sensitive ? ["private_text"] : []),
+    ...(returns.some(({ kind, program }) => kind === "sent_back" && !program) ? ["sent_back"] : []),
+    ...(!mark.mark && (await read.openQuestions(waiter.itemId)).length ? ["open_question"] : []),
+  ]);
   const checks = effect.steps[2]?.checks;
   const title = operation.ticketNamed.length > 0 ? `[Names its ticket] ${operation.title}` : operation.title;
   // A long message must not keep the owner from deciding. It is shortened, and the card says how long it is.
   for (const limit of MESSAGE_LIMITS) {
-    const text = describe(operation, summary, checks, mark, REVIEW[review], returns, joined, limit);
+    const text = describe(operation, summary, checks, mark, decision, REVIEW[review], returns, joined, limit);
     if (lengthOf(text) <= MAX_TEXT) return { shown: true, title, text };
   }
   return unshown("the change is too large to show in full.");

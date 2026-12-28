@@ -60,7 +60,9 @@ export const markOf = (
   ownerInput: ShipSnapshot["ownerInput"],
 ): CriticalMark => {
   const answered = ownerInput.flatMap((entry) => (entry.kind === "answer" ? [entry.askId] : []));
-  return { hits: [...changes, ...criticalFindings({ ...known, findings, labels, answered })] };
+  const hits = [...changes, ...criticalFindings({ ...known, findings, labels, answered })];
+  // The wire mark and its digest keep the original four fields.
+  return { hits: hits.map(({ kind: _, ...hit }) => hit) };
 };
 
 const KIND = "critical_mark";

@@ -19,7 +19,7 @@ import { startedItems } from "../statements/intakes.ts";
 import * as items from "../statements/items.ts";
 import { missingWorkflows } from "../statements/lost-items.ts";
 import { type ItemTiming, itemIntervals, itemTurnTimings } from "../statements/observations.ts";
-import { continuation, remarks } from "../statements/remarks.ts";
+import { continuation, openQuestions, remarks } from "../statements/remarks.ts";
 import { itemAttemptUsage, itemTurns, itemUsage, runReport, runResult } from "../statements/runs.ts";
 import { lastSnapshot, snapshotByRef } from "../statements/settings.ts";
 import * as ship from "../statements/ship.ts";
@@ -76,6 +76,7 @@ export function reads(tx: Tx, projectId: string) {
     runStart: async (runId: string) => (await tx.query(runStart, known(runId)))[0] ?? null,
     continuation: async (runId: string) => (await tx.query(continuation, known(runId)))[0] ?? null,
     /** All owner evidence for the gate, including inputs already received by an earlier writer. */
+    openQuestions: (itemId: string) => tx.query(openQuestions, known(itemId)),
     async ownerInput(itemId: string) {
       return (await tx.query(remarks, known(itemId))).map(({ text: _, ...entry }) => entry);
     },

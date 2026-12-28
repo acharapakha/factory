@@ -28,7 +28,7 @@ export const APPROVAL_EVENTS = [
 ] as const;
 export const APPROVAL_GUARDS = [
   "eligible_approver_with_step_up",
-  "gate_with_nothing_critical",
+  "gate_with_no_outstanding_rules",
   "kind_action",
   "scopes_remain",
 ] as const;
@@ -82,7 +82,7 @@ export function approvalStep(
         return null;
       }
       if (type === "approve_without_owner") {
-        if (guard("gate_with_nothing_critical")) return { id: "pending.approve_without_owner.approved", to: "approved" };
+        if (guard("gate_with_no_outstanding_rules")) return { id: "pending.approve_without_owner.approved", to: "approved" };
         return null;
       }
       if (type === "deny") {

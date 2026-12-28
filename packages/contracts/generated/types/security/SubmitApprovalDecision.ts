@@ -7,4 +7,11 @@ export interface SubmitApprovalDecision {
   expectedDigest: Digest;
   decision: "approve" | "deny";
   note?: string;
+  /**
+   * A program approving a critical gate names each distinct rule it checked on this digest.
+   *
+   * @minItems 1
+   * @maxItems 64
+   */
+  checked?: string[];
 }

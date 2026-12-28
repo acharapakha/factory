@@ -277,3 +277,26 @@ for (const state of ["empty", "pending", "voided", "approved", "revoked", "start
     t.assert.snapshot(result.stderr);
   });
 }
+
+// Why: legacy automation must never opt in by accident, even with a decision action on the card.
+test("--checked sends only an explicit matching list with the approval", async (t) => {
+  const { run, observed } = await setup(t, "program-critical");
+  const digest = /Digest: (sha256:[a-f0-9]{64})/.exec((await run("approve", "appr-1")).stderr)?.[1] ?? "";
+  const args = ["approve", "appr-1", "--yes", digest];
+  for (const flags of [
+    [],
+    ["--unless-critical"],
+    ["--checked", "stored_data", "--unless-critical"],
+    ["--checked", "other"],
+    ["--checked", "stored_data,stored_data"],
+    ["--checked", "stored_data,"],
+  ])
+    assert.notEqual((await run(...args, ...flags)).status, 0);
+  assert.deepEqual((await observed()).writes, []);
+  const result = await run(...args, "--checked", "stored_data");
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(
+    (await observed()).writes.map((w) => w.payload),
+    [{ expectedDigest: digest, decision: "approve", checked: ["stored_data"] }],
+  );
+});

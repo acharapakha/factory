@@ -2189,7 +2189,7 @@
       "family": "security",
       "name": "SubmitApprovalDecision",
       "major": 1,
-      "digest": "sha256:4d5a3351ee1dccce1706ce19c3dc9d3a43f5c3c1e7ac992b1c14478310113a7e"
+      "digest": "sha256:a28dcd4afc1aaf10b7b36feb87958cb9fde4b8d3b4e6391065de36c75bb6395c"
     },
     "urn:factory:session:ActivityRow:1": {
       "family": "session",
@@ -8064,7 +8064,7 @@
       "stepUp": "optional",
       "inputSchemaId": "urn:factory:security:SubmitApprovalDecision:1",
       "outputSchemaId": "urn:factory:commands:CommandReceipt:1",
-      "inputDigest": "sha256:4d5a3351ee1dccce1706ce19c3dc9d3a43f5c3c1e7ac992b1c14478310113a7e",
+      "inputDigest": "sha256:a28dcd4afc1aaf10b7b36feb87958cb9fde4b8d3b4e6391065de36c75bb6395c",
       "outputDigest": "sha256:1ba61c42494cce854bade8f05872776c9ef9ab532b786ddf5841450776befde6"
     },
     {

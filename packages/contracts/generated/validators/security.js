@@ -7900,6 +7900,15 @@ const schema123 = {
     expectedDigest: { $ref: "urn:factory:common:Digest:1", "x-factory-digest": "canonical" },
     decision: { type: "string", enum: ["approve", "deny"] },
     note: { type: "string", minLength: 1, maxLength: 65536 },
+    checked: {
+      description: "A program approving a critical gate names each distinct rule it checked on this digest.",
+      type: "array",
+      minItems: 1,
+      maxItems: 64,
+      uniqueItems: true,
+      "x-factory-set": true,
+      items: { type: "string", pattern: "^[a-z][a-z0-9_]{0,63}$" },
+    },
   },
 };
 function validate57(
@@ -7948,7 +7957,7 @@ function validate57(
       errors++;
     }
     for (const key0 in data) {
-      if (!(key0 === "expectedDigest" || key0 === "decision" || key0 === "note")) {
+      if (!(key0 === "expectedDigest" || key0 === "decision" || key0 === "note" || key0 === "checked")) {
         const err2 = {
           instancePath,
           schemaPath: "#/additionalProperties",
@@ -8080,8 +8089,121 @@ function validate57(
         errors++;
       }
     }
+    if (data.checked !== undefined) {
+      let data3 = data.checked;
+      if (Array.isArray(data3)) {
+        if (data3.length > 64) {
+          const err10 = {
+            instancePath: instancePath + "/checked",
+            schemaPath: "#/properties/checked/maxItems",
+            keyword: "maxItems",
+            params: { limit: 64 },
+            message: "must NOT have more than 64 items",
+          };
+          if (vErrors === null) {
+            vErrors = [err10];
+          } else {
+            vErrors.push(err10);
+          }
+          errors++;
+        }
+        if (data3.length < 1) {
+          const err11 = {
+            instancePath: instancePath + "/checked",
+            schemaPath: "#/properties/checked/minItems",
+            keyword: "minItems",
+            params: { limit: 1 },
+            message: "must NOT have fewer than 1 items",
+          };
+          if (vErrors === null) {
+            vErrors = [err11];
+          } else {
+            vErrors.push(err11);
+          }
+          errors++;
+        }
+        const len0 = data3.length;
+        for (let i0 = 0; i0 < len0; i0++) {
+          let data4 = data3[i0];
+          if (typeof data4 === "string") {
+            if (!pattern19.test(data4)) {
+              const err12 = {
+                instancePath: instancePath + "/checked/" + i0,
+                schemaPath: "#/properties/checked/items/pattern",
+                keyword: "pattern",
+                params: { pattern: "^[a-z][a-z0-9_]{0,63}$" },
+                message: 'must match pattern "' + "^[a-z][a-z0-9_]{0,63}$" + '"',
+              };
+              if (vErrors === null) {
+                vErrors = [err12];
+              } else {
+                vErrors.push(err12);
+              }
+              errors++;
+            }
+          } else {
+            const err13 = {
+              instancePath: instancePath + "/checked/" + i0,
+              schemaPath: "#/properties/checked/items/type",
+              keyword: "type",
+              params: { type: "string" },
+              message: "must be string",
+            };
+            if (vErrors === null) {
+              vErrors = [err13];
+            } else {
+              vErrors.push(err13);
+            }
+            errors++;
+          }
+        }
+        let i1 = data3.length;
+        let j0;
+        if (i1 > 1) {
+          const indices0 = {};
+          for (; i1--; ) {
+            let item0 = data3[i1];
+            if (typeof item0 !== "string") {
+              continue;
+            }
+            if (typeof indices0[item0] == "number") {
+              j0 = indices0[item0];
+              const err14 = {
+                instancePath: instancePath + "/checked",
+                schemaPath: "#/properties/checked/uniqueItems",
+                keyword: "uniqueItems",
+                params: { i: i1, j: j0 },
+                message: "must NOT have duplicate items (items ## " + j0 + " and " + i1 + " are identical)",
+              };
+              if (vErrors === null) {
+                vErrors = [err14];
+              } else {
+                vErrors.push(err14);
+              }
+              errors++;
+              break;
+            }
+            indices0[item0] = i1;
+          }
+        }
+      } else {
+        const err15 = {
+          instancePath: instancePath + "/checked",
+          schemaPath: "#/properties/checked/type",
+          keyword: "type",
+          params: { type: "array" },
+          message: "must be array",
+        };
+        if (vErrors === null) {
+          vErrors = [err15];
+        } else {
+          vErrors.push(err15);
+        }
+        errors++;
+      }
+    }
   } else {
-    const err10 = {
+    const err16 = {
       instancePath,
       schemaPath: "#/type",
       keyword: "type",
@@ -8089,9 +8211,9 @@ function validate57(
       message: "must be object",
     };
     if (vErrors === null) {
-      vErrors = [err10];
+      vErrors = [err16];
     } else {
-      vErrors.push(err10);
+      vErrors.push(err16);
     }
     errors++;
   }

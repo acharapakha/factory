@@ -136,9 +136,8 @@ export function terminalFixture(scenario: string) {
       digest: digest({ hits }),
       ref: { ...diff.ref, kind: "critical_mark", id: "mark-1" },
     });
-  // What the service offers a program with its own login: no question, and nothing at all for a critical change.
-  if (scenario === "program") pending.actions = [action];
-  if (scenario === "program-critical") pending.actions = [];
+  // A program may be offered the decision, but never a challenge.
+  if (scenario === "program" || scenario === "program-critical") pending.actions = [action];
   if (scenario === "review-rejected") Object.assign(pending, { state: "denied", actions: [] });
   if (scenario === "given") {
     pending.state = "approved";

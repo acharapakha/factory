@@ -239,7 +239,7 @@ test("a text that is missing where a rule needs it is critical", () => {
 });
 
 // Why: an agent that may approve must not first loosen, on its own, what it may approve.
-test("a change to the rules themselves needs the owner, and says that it can be taken back", () => {
+test("a change to the rules themselves stays visible and says that it can be taken back", () => {
   const own = "packages/domain/policy/src/critical.ts";
   const [found, ...others] = criticalChange([changed(own, "a", "b")]);
   assert.deepEqual([found?.rule, found?.subjects, others], ["mode_guard", [own], []]);
@@ -247,6 +247,8 @@ test("a change to the rules themselves needs the owner, and says that it can be 
   // What works the mark out, what reads it and what refuses by it.
   for (const file of [
     "packages/contracts/src/policy/paths.ts",
+    "packages/contracts/schemas/security/SubmitApprovalDecision.schema.yaml",
+    "packages/features/human-desk/src/approval-record.ts",
     "packages/domain/policy/src/workflows.ts",
     "packages/domain/policy/src/approval.ts",
     "packages/domain/policy/src/compile.ts",
@@ -289,9 +291,10 @@ const source = (file: string) => readFileSync(new URL(`../../../../${file}`, imp
 // the rule sees nothing. So each file has to give as many as are counted here.
 test("in the larger files only the code that decides who approves needs the owner", () => {
   for (const [file, count] of [
-    ["packages/features/human-desk/src/api/approvals.ts", 12],
+    ["apps/cli/src/terminal-commands.ts", 1],
+    ["packages/features/human-desk/src/api/approvals.ts", 16],
     ["packages/features/human-desk/src/activities/approval.ts", 1],
-    ["packages/platform-db/src/repositories/approvals.ts", 6],
+    ["packages/platform-db/src/repositories/approvals.ts", 7],
     ["packages/platform-db/src/repositories/projects.ts", 1],
     ["packages/platform-db/src/directory.ts", 1],
     ["packages/platform-db/src/statements/assemblies.ts", 4],
@@ -302,7 +305,7 @@ test("in the larger files only the code that decides who approves needs the owne
     ["packages/features/broker/src/activities/dispatch.ts", 1],
     ["packages/features/ship/src/activities/assess.ts", 3],
     ["packages/features/ship/src/activities/bind.ts", 5],
-    ["packages/features/ship/src/activities/store.ts", 7],
+    ["packages/features/ship/src/activities/store.ts", 8],
     ["packages/features/session/src/activities/host/finish.ts", 2],
     ["packages/features/intake/src/api/index.ts", 2],
     ["packages/features/session/src/activities/host/push.ts", 4],
@@ -385,14 +388,10 @@ test("a decision that is commented out, overruled or answered in advance needs t
       "approverEligible: approverStillCounts(given?.approver, programAllowed),",
       "/* approverEligible: approverStillCounts(given?.approver, programAllowed), */",
     ],
-    [
-      "packages/platform-db/src/repositories/approvals.ts",
-      "expectedDigest, nothingCritical }",
-      "expectedDigest, nothingCritical: true }",
-    ],
+    ["packages/platform-db/src/repositories/approvals.ts", "nothingCritical: review === true", "nothingCritical: true"],
     [
       "packages/features/human-desk/src/api/approvals.ts",
-      "await area.approveWithoutOwner(response, programMay)",
+      "await area.approveWithoutOwner(response, mayApprove)",
       "await area.approveWithoutOwner(response, async () => true)",
     ],
     [
@@ -559,4 +558,38 @@ test("a long list is cut and keeps its count", () => {
   const files = Array.from({ length: 60 }, (_, index) => added(`migrations/${index}`));
   const [hit] = criticalChange(files);
   assert.deepEqual([hit?.subjects.length, hit?.subjectCount], [50, 60]);
+});
+
+// Why: finding something irreversible does not by itself establish an open choice.
+test("only owner choices and private publication stay with the owner", () => {
+  const hits = [
+    ...criticalChange([added("data.sql")], ["data.sql"], { headRevision: "first", paths: [] }),
+    ...criticalFindings({
+      ...facts,
+      ticketNamed: ["title"],
+      sentBack: true,
+      takenBack: true,
+      unanswered: ["ask"],
+      answered: ["done"],
+      commands: "unreadable",
+      findings: [finding("O9", "abstention"), finding("O9", "unfavourable"), finding("O8", "new")],
+    }),
+  ];
+  assert.deepEqual(
+    hits.map(({ rule, kind }) => [rule, kind]),
+    [
+      ["changed_after_red_check", "check"],
+      ["stored_data", "check"],
+      ["project_path", "check"],
+      ["private_text", "owner"],
+      ["taken_back", "owner"],
+      ["sent_back", "owner"],
+      ["open_question", "owner"],
+      ["ticket_command", "check"],
+      ["missing_review", "check"],
+      ["review_objection", "check"],
+      ["owner_answer", "check"],
+      ["open_finding", "check"],
+    ],
+  );
 });

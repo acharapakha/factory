@@ -882,7 +882,7 @@ test("undefined evidence never reaches the canonical encoder", async () => {
 });
 
 // Why: receipt says nothing about compliance. Only the owner can judge the result, even after answering without steering.
-test("remarks stay open for O6 and an answer alone also reserves approval for the owner", async () => {
+test("remarks stay open for O6 and an answer alone also needs review", async () => {
   const { snapshot, assess, store } = await fixture();
   for (const item of snapshot.evidence)
     item.ref.labels = { untrusted: false, sensitive: false, uSources: [], sSources: [] };
@@ -1037,6 +1037,8 @@ test("the mark is stored with the assessment and is part of what the approval co
     [{ critical: { ...critical, ticketNamed: ["title: x"] } }, "private_text"],
     [{ critical: { ...critical, takenBack: true } }, "taken_back"],
     [{ critical: { ...critical, sentBack: true } }, "sent_back"],
+    // A question still waiting for its owner must be covered by the same digest as the change.
+    [{ critical: { ...critical, unanswered: ["ask"] } }, "open_question"],
     [{ critical: { ...critical, commands: [{ command: "pnpm test" }] } }, "ticket_command"],
     // The change itself is not private, but the evidence is.
     [{ evidence }, "private_text"],
@@ -1047,7 +1049,7 @@ test("the mark is stored with the assessment and is part of what the approval co
   }
 });
 
-// A correction can restore the first failed tree. Even then the owner must see why only they can decide.
+// A correction can restore the first failed tree. Even then the approver must see the comparison.
 test("the first failure and the paths since it lead the approval mark, even for an empty comparison", async () => {
   const { snapshot, assess, store } = await fixture();
   assert.ok(snapshot.critical);

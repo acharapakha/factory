@@ -49,7 +49,15 @@ import { type Card, card, type StoredApproval } from "./card.ts";
 import { changeOf } from "./change.ts";
 import { markOf } from "./mark.ts";
 import { mayReturn, returnsOf } from "./returns.ts";
-import { programMay, programMayWithdraw, type Role, readsFor, roleOf } from "./who-approves.ts";
+import {
+  programDecision,
+  programMay,
+  programMayWithdraw,
+  programOffer,
+  type Role,
+  readsFor,
+  roleOf,
+} from "./who-approves.ts";
 
 export type ApprovalProblem =
   | "invalid_request"
@@ -66,7 +74,7 @@ export interface ApprovalApiDeps {
   resolve(principal: ActorRef | ClientPrincipal, ref: string): Promise<Result<ProjectContext, "not_found">>;
   /** The one person who may approve everything. Nobody else can, whatever they may open. */
   readonly owner: ActorRef;
-  /** Whether a program with a login of its own may approve in this project what no rule calls critical. */
+  /** Whether a program with a login of its own may approve gates in this project. */
   passthrough(projectId: ProjectId): boolean;
   /** False when the owner confirms the merge of a change with a plain yes. Everything else still needs a code. */
   approvalCode(projectId: ProjectId): boolean;
@@ -270,7 +278,7 @@ export function approvalApi(deps: ApprovalApiDeps) {
     const pending = stored.state.tag === "pending";
     return (
       pending
-        ? await readTogether(ctx, (read) => programMay(read, stored))
+        ? await readTogether(ctx, (read) => programOffer(read, stored))
         : programMayWithdraw(principal, stored.approver)
     )
       ? role
@@ -570,8 +578,11 @@ export function approvalApi(deps: ApprovalApiDeps) {
         const { expectedDigest, decision, note } = payload;
         // On this command a program can only approve, without a note or an answer to the owner's question.
         if (!owner && (decision !== "approve" || note !== undefined || code)) return err("access_denied");
-        // A program may read a critical card but has no right to decide it. Storage checks again at the write.
-        if (!owner && !(await readTogether(ctx, (read) => programMay(read, stored)))) return err("access_denied");
+        if (owner && payload.checked !== undefined) return err("invalid_request");
+        const checked = payload.checked?.slice();
+        const mayApprove = programDecision(checked);
+        if (!owner && !(await readTogether(ctx, async (read) => Boolean(await mayApprove(read, stored)))))
+          return err("access_denied");
         await command.check?.();
         const { request, identity, resultingRef } = commandOf(caller, DECIDE, approvalId, command);
         // A repeated command gets its first answer and spends no second code.
@@ -629,7 +640,7 @@ export function approvalApi(deps: ApprovalApiDeps) {
             };
             const state = owner
               ? await area.decide(response, true, proof)
-              : await area.approveWithoutOwner(response, programMay);
+              : await area.approveWithoutOwner(response, mayApprove);
             // The project may have stopped serving while this answer waited for the approval lock.
             if ((!owner || proof?.method === "yes") && deps.approvalCode(ctx.projectId))
               throw new StorageRefusal("step_up_required");
@@ -640,6 +651,7 @@ export function approvalApi(deps: ApprovalApiDeps) {
               scopeDigest: expectedDigest,
               state: state === "approved" ? "approved" : "denied",
               method: proof?.method,
+              checked,
               labels: PLAIN,
               actor: principal.actor,
               servingBuild: deps.servingBuild,

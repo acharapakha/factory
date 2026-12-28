@@ -18,6 +18,7 @@ export interface ApprovalChange {
   readonly itemId: string;
   readonly state: "requested" | "approved" | "denied" | "withdrawn" | "sent_back";
   /** How the owner confirmed an approval. */
+  readonly checked?: readonly string[] | undefined;
   readonly method?: keyof typeof CONFIRMED | undefined;
   readonly scopeDigest: string;
   readonly labels: Labels;
@@ -29,9 +30,10 @@ export interface ApprovalChange {
 }
 
 /** An approval by a program must never read like one of the owner. */
-const withoutOwner = ({ state, actor }: ApprovalChange) =>
+const withoutOwner = ({ state, actor, checked }: ApprovalChange) =>
   (state === "approved" || state === "sent_back") && actor.via !== undefined
-    ? `, without the owner, by the program ${actor.via} with its own login, because no rule calls the change critical`
+    ? `, without the owner, by the program ${actor.via} with its own login` +
+      (checked ? `, checked ${checked.join(", ")}` : ", because no rule calls the change critical")
     : "";
 
 /** The fact of the request. Everything the owner reads about an approval names it as its origin. */

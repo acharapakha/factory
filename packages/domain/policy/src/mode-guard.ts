@@ -11,6 +11,8 @@ export const MODE_GUARD_REASON =
 /** What exists only to work the mark out, to pass it on, to refuse by it or to read the switches. Any change counts. */
 const GUARDED = [
   "packages/contracts/src/policy/paths.ts",
+  "packages/contracts/schemas/security/SubmitApprovalDecision.schema.yaml",
+  "packages/features/human-desk/src/approval-record.ts",
   "packages/domain/policy/machines/approval.machine.json",
   "packages/domain/policy/src/machines/approval.generated.ts",
   "packages/domain/policy/src/approval.ts",
@@ -57,6 +59,10 @@ const WATCHED = new Map([
       "openToRead",
       "ownerScope",
       "programMay",
+      "programDecision",
+      "mayApprove",
+      "programOffer",
+      "checked",
       "programMayWithdraw",
       "readsFor",
       "roleOf",
@@ -67,7 +73,7 @@ const WATCHED = new Map([
   ["packages/platform-db/src/directory.ts", ["active"]],
   [
     "packages/platform-db/src/repositories/approvals.ts",
-    ["approveWithoutOwner", "chatOf", "mayApprove", "nothingCritical", "ownerInput", "projectActive"],
+    ["approveWithoutOwner", "chatOf", "mayApprove", "nothingCritical", "review", "ownerInput", "projectActive"],
   ],
   ["packages/platform-db/src/repositories/projects.ts", ["projectActive"]],
   ["packages/platform-db/src/statements/assemblies.ts", ["insertSummary", "lastReview", "selectedRun", "summary"]],
@@ -81,11 +87,12 @@ const WATCHED = new Map([
   ["packages/features/ship/src/activities/bind.ts", ["critical", "markInputs", "ownerInput", "review", "reviewer"]],
   [
     "packages/features/ship/src/activities/store.ts",
-    ["critical", "ownerInput", "review", "reviewer", "sentBack", "takenBack", "ticketNamed"],
+    ["critical", "ownerInput", "review", "reviewer", "openQuestions", "sentBack", "takenBack", "ticketNamed"],
   ],
   ["packages/features/session/src/activities/host/finish.ts", ["checks", "runNamedChecks"]],
   ["packages/features/session/src/activities/host/push.ts", ["leadsToOne", "protectedPaths", "unnamed", "unsafeLink"]],
   ["packages/features/projects/src/api/index.ts", ["approvalCode", "criticalPathsOf", "passthrough", "passthroughOf"]],
+  ["apps/cli/src/terminal-commands.ts", ["checked"]],
   ["apps/api/src/bindings/approvals.ts", ["approvalCode", "owner", "passthrough", "ready"]],
   ["apps/api/src/bindings/commands.ts", ["isChat", "openForOwnerOrChat"]],
   ["apps/api/src/bindings/http.ts", ["mayCall"]],

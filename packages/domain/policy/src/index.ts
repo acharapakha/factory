@@ -50,9 +50,11 @@ export {
   type ChangedFile,
   type CriticalGateFacts,
   type CriticalHit,
+  checkedRules,
   contentMatters,
   criticalChange,
   criticalFindings,
+  criticalKind,
   STORED_DATA,
   type TicketCommand,
 } from "./critical.ts";

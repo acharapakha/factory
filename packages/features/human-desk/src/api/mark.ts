@@ -1,6 +1,8 @@
 // Whether the change behind an approval is critical, as the gate stored it. Nothing here judges anew.
+import { isDeepStrictEqual } from "node:util";
 import { type ApprovalMark, validateCriticalMark } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
+import { criticalKind } from "@acharapakha/factory-domain/policy";
 import type { Reads } from "@acharapakha/factory-platform-db";
 import type { StoredApproval } from "./card.ts";
 
@@ -47,19 +49,54 @@ export async function markOf(
   const stored = digest({ hits: hits.map((hit) => ({ ...hit })) });
   const named = bundle?.items.filter(({ ref }) => ref.kind === "critical_mark") ?? [];
   if (named.length !== 1 || named[0]?.digest !== stored) return { state: "unknown" };
-  // An older empty mark can predate the rule for owner input. It cannot authorize a program.
-  if (!hits.length) {
-    if ((await read.ownerInput(waiter.itemId)).length) return { state: "unknown" };
-    const review = answer ?? (await agentReview(read, { state, bundle, waiter }));
-    if (review !== "none" && review !== "approve") return { state: "unknown" };
-  }
+  // A nonempty mark can also predate owner input. Ignore only delivery state, as at approval opening.
+  const input = (await read.ownerInput(waiter.itemId)).map(({ runId, sequence, state, ...entry }) => entry);
+  const facts = record && typeof record === "object" && "facts" in record ? record.facts : null;
+  const bound = facts && typeof facts === "object" && "ownerInput" in facts ? facts.ownerInput : [];
+  const has = (rule: string) => hits.some((hit) => hit.rule === rule);
+  if (!isDeepStrictEqual(input, bound) || (input.length && !has("owner_answer") && !has("open_finding")))
+    return { state: "unknown" };
+  if (!has("open_question") && (await read.openQuestions(waiter.itemId)).length) return { state: "unknown" };
+  const review = answer ?? (await agentReview(read, { state, bundle, waiter }));
+  if (
+    review === "stale" ||
+    (review === "missing" && !has("missing_review") && !has("review_objection")) ||
+    (review === "ask_owner" && !has("review_objection"))
+  )
+    return { state: "unknown" };
   return { state: hits.length > 0 ? "critical" : "not_critical", mark };
+}
+
+/** One line, with no words from the ticket or conversation. */
+export function ownerLine({ mark }: Mark, live: readonly string[]): string {
+  if (!mark && !live.length) return "You decide because the factory cannot verify the reasons for this approval.";
+  const decisions = new Set<string>();
+  for (const rule of [...(mark?.hits.map((hit) => hit.rule) ?? []), ...live]) {
+    if (criticalKind(rule) === "check") continue;
+    switch (rule) {
+      case "taken_back":
+        decisions.add("whether to reverse an earlier refusal or withdrawal");
+        break;
+      case "sent_back":
+        decisions.add("whether your instructions were met");
+        break;
+      case "open_question":
+        decisions.add("how to answer the agent’s open question in factory talk");
+        break;
+      case "private_text":
+        decisions.add("whether to publish private text");
+        break;
+      default:
+        decisions.add(`how to resolve ${rule}`);
+    }
+  }
+  return decisions.size ? `You decide ${[...decisions].join(" and ")}.` : "Nothing here needs you";
 }
 
 /** Why the change is critical, in words. `quoted` keeps text from the change from passing for a line of the card. */
 export function hitLines({ mark }: Mark, quoted: (text: string) => string): string[] {
   return (mark?.hits ?? []).flatMap(({ rule, reason, subjects, subjectCount }) => [
-    rule === "changed_after_red_check" ? reason : `  ${rule}: ${reason}`,
+    `  ${criticalKind(rule)} ${rule}: ${reason}`,
     ...subjects.map((subject) => `    ${quoted(subject)}`),
     ...(subjectCount > subjects.length ? [`    and ${subjectCount - subjects.length} more`] : []),
   ]);

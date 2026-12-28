@@ -252,6 +252,7 @@ export function shipStore(context: ProjectContext, resolver: ShipResolver): Ship
             critical: critical && {
               ...critical,
               ticketNamed,
+              unanswered: await read.openQuestions(itemId),
               // A program note is untrusted ticket input. Only its own citation is accounted for here.
               ownSources: [...critical.ownSources, ...programs.map((p) => p.citationRef)],
               takenBack: await takenBack(

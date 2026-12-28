@@ -1,4 +1,4 @@
-// Which changes must wait for their owner, by fixed rules: above all what can't be taken back. Nothing here judges by
+// Which changes need a closer look, by fixed rules: above all what can't be taken back. Nothing here judges by
 // meaning, and what can't be read counts as critical.
 import type { ChangeSummary, CriticalMark, GateAssessment, Labels } from "@acharapakha/factory-contracts";
 import { matchProtected } from "./compile.ts";
@@ -13,7 +13,7 @@ export interface ChangedFile {
   readonly before?: string;
   readonly after?: string;
 }
-export type CriticalHit = CriticalMark["hits"][number];
+export type CriticalHit = CriticalMark["hits"][number] & { readonly kind: "owner" | "check" };
 
 /** Stored data: a revert does not bring it back. */
 export const STORED_DATA = ["**/migrations/**", "**/*.sql"];
@@ -181,10 +181,42 @@ const RULES: readonly Rule[] = [
   },
 ];
 
+// Derive the kind on both sides of storage. The published mark is closed. An unfamiliar rule cannot grant authority.
+const CHECKS = new Set([
+  ...RULES.map(({ rule }) => rule),
+  "changed_after_red_check",
+  "ticket_command",
+  "missing_review",
+  "review_objection",
+  "owner_answer",
+  "open_finding",
+]);
+
+export const criticalKind = (rule: string): CriticalHit["kind"] => (CHECKS.has(rule) ? "check" : "owner");
+
+/** One acknowledgement per distinct rule, even when two findings have the same rule. */
+export function checkedRules(rules: readonly string[], checked: readonly string[]): boolean {
+  if (!Array.isArray(rules) || !Array.isArray(checked) || !rules.length) return false;
+  const left = new Set(rules);
+  return (
+    checked.length === left.size &&
+    checked.every((rule) => criticalKind(rule) === "check" && left.delete(rule)) &&
+    !left.size
+  );
+}
+
 const hit = (rule: string, reason: string, subjects: readonly string[]): CriticalHit[] =>
   subjects.length === 0
     ? []
-    : [{ rule, reason, subjects: subjects.slice(0, SUBJECT_LIMIT), subjectCount: subjects.length }];
+    : [
+        {
+          kind: criticalKind(rule),
+          rule,
+          reason,
+          subjects: subjects.slice(0, SUBJECT_LIMIT),
+          subjectCount: subjects.length,
+        },
+      ];
 
 /** What the files of a change say. `criticalPaths` can only add. */
 export function criticalChange(
@@ -193,10 +225,11 @@ export function criticalChange(
   afterRed?: { readonly headRevision: string; readonly paths: readonly string[] },
 ): CriticalHit[] {
   const hits = RULES.flatMap(({ rule, reason, find }) => hit(rule, reason, find(files, criticalPaths)));
-  // Even an empty commit or a return to the original tree needs the owner's decision.
+  // Even an empty commit or a return to the original tree needs review.
   if (afterRed) {
     const { headRevision, paths } = afterRed;
     hits.unshift({
+      kind: "check",
       rule: "changed_after_red_check",
       reason: `Only you can approve this change. Checks first failed on ${headRevision}. Changed paths: ${paths.length}.`,
       subjects: paths.toSorted().slice(0, SUBJECT_LIMIT),
@@ -236,6 +269,8 @@ export interface CriticalGateFacts {
   readonly commands: readonly TicketCommand[] | "unreadable";
   /** Questions the owner answered on this ticket, in conversation order. */
   readonly answered: readonly string[];
+  /** Posted questions that are still open, without their text. */
+  readonly unanswered?: readonly string[];
 }
 
 /** Findings that every change of such a project has, or that a rule above judges by itself. */
@@ -266,6 +301,7 @@ export function criticalFindings(facts: CriticalGateFacts): CriticalHit[] {
                   ? "The change was joined with the target branch after its review."
                   : "The reviewer gave no valid answer for this change.";
       reviews.push({
+        kind: "check",
         rule: code === "abstention" ? "missing_review" : "review_objection",
         reason,
         subjects,
@@ -299,6 +335,11 @@ export function criticalFindings(facts: CriticalGateFacts): CriticalHit[] {
       "sent_back",
       "You sent this ticket's change back with your own words, and only you can say whether they are met.",
       sentBack ? ["Your words to the agent"] : [],
+    ),
+    ...hit(
+      "open_question",
+      "The agent is waiting for your answer. Read the question in factory talk.",
+      facts.unanswered ?? [],
     ),
     ...hit(
       "ticket_command",

@@ -2,6 +2,8 @@
 
 ## 1.2.0
 
+- A program with approval enabled can pass `checked` on `submitApprovalDecision` to name every distinct check rule on the current digest. The card identifies decisions reserved for the owner. The shared words treat “Nothing here needs you” as ordinary text. Omitting the list still requires a clear mark for programs.
+
 - A program allowed to approve an ordinary change can also use `getApprovalReturns` and `sendBackApproval` on it. Later cards quote the program’s note as untrusted text. An owner’s return still reserves later approvals for the owner.
 - The words for the refusal `passthrough_on` say that at most one project may have `passthrough: true`. Such a project can now run beside others.
 
