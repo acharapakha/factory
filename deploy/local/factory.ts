@@ -1370,8 +1370,8 @@ export async function up(
   if (!continueStartup()) return;
   prepare(at, stack);
   // Before the logins, which pin the board for this whole start.
-  const installed = newestBoard ? await installNewestBoard(at.home, env) : undefined;
-  if (installed) say(installed);
+  const boardLine = newestBoard ? await installNewestBoard(at.home, env) : undefined;
+  if (boardLine) say(boardLine);
   const logins = await startLogins(at, env, say, !resume);
   const closesAt = Date.now() + SETUP_LOGIN_MS;
 
