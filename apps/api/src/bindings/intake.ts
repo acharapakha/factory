@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import {
   type CommandReceipt,
   type ProblemCode,
@@ -151,20 +152,22 @@ function prepare(
   };
 }
 
-/** The session can choose later in the chain. Admission can lock only one account. */
-async function leadAccount(context: ProjectContext, { choices, profileId, provider }: IntakeSource["project"]) {
+/** The different accounts of the lead's profiles, in the order of its list. Empty if a profile has no single pool. */
+async function leadAccounts(context: ProjectContext, { choices, profileId, provider }: IntakeSource["project"]) {
   const chain = choices ? choices.bindings.lead?.chain : [profileId];
-  let account: QuotaQuery | undefined;
+  const accounts: QuotaQuery[] = [];
   for (const id of chain ?? []) {
     const [pool, other] = await readCapacityPools(context, id);
     const expected = choices ? choices.profiles[id]?.provider : provider;
-    if (!pool || other || pool.provider !== expected) return undefined;
-    if (account && (account.provider !== pool.provider || account.providerAccountRef !== pool.providerAccountRef))
-      return undefined;
-    account = { provider: pool.provider, providerAccountRef: pool.providerAccountRef };
+    if (!pool || other || pool.provider !== expected) return [];
+    const account = { provider: pool.provider, providerAccountRef: pool.providerAccountRef };
+    if (!accounts.some((known) => isDeepStrictEqual(known, account))) accounts.push(account);
   }
-  return account;
+  return accounts;
 }
+
+/** Only these say something about the account. Every other refusal would be the same with the next one. */
+const ACCOUNT_BUSY: ReadonlySet<string> = new Set(["quota_limited", "provider_unavailable"]);
 
 /** Internal only. The gateway supplies the same setup used for selection and the current runner checks. */
 export async function admitAuto(
@@ -173,28 +176,41 @@ export async function admitAuto(
   selected: ReadyTicket,
   ready: ProjectReady,
   passed: NonNullable<Options["passed"]>,
+  researchAvailable?: boolean,
 ) {
   const refused = (reason: string) => ({ variant: "refused", reason }) as const;
   if (!setupDigest || context.projectId !== project.projectId || !ready(context.projectId))
     return refused("project_not_ready");
   if (!(await isProjectActive(context))) return refused("project_suspended");
-  const chosen = chooseWorkType(project.workType, workTypes);
+  const chosen = chooseWorkType(project.workType, workTypes, selected.workType);
   if (!chosen.ok) return refused(chosen.error);
+  const research = chosen.value.definition.typeId === "research";
+  if (research && !researchAvailable) return refused("result_unavailable");
   const release = await matchingRelease(context, shippedPacks);
   if (!release) return refused(WORK_TYPE_RELEASE_MISMATCH);
-  const account = await leadAccount(context, project);
-  if (!account) return refused("provider_unavailable");
-  const ticket = await readTicket(reader, project, selected.identifier, project.workType, selected);
+  // Research runs on the project's own profile, whatever the lead is bound to.
+  const { choices: _, ...own } = project;
+  const [first, ...others] = await leadAccounts(context, research ? own : project);
+  if (!first) return refused("provider_unavailable");
+  const ticket = await readTicket(reader, project, selected.identifier, selected.workType, selected);
   if (!ticket.ok) return refused(ticket.error);
   const prepared = prepare(context, project, chosen.value, ticket.value, release, passed);
-  return submitIntake(context, {
-    source: { ...prepared.source, setupDigest },
-    build: prepared.build,
-    ready: () => ready(context.projectId),
-    blockerIds: selected.blockerIds,
-    account,
-    deadlines: trackerDeadlines,
-  });
+  const submit = (account: QuotaQuery) =>
+    submitIntake(context, {
+      source: { ...prepared.source, setupDigest },
+      build: prepared.build,
+      ready: () => ready(context.projectId),
+      blockerIds: selected.blockerIds,
+      account,
+      deadlines: trackerDeadlines,
+    });
+  // Admission checks one account under its lock. The session chooses again from the whole list.
+  let result = await submit(first);
+  for (const account of others) {
+    if (result.variant !== "refused" || !ACCOUNT_BUSY.has(result.reason)) break;
+    result = await submit(account);
+  }
+  return result;
 }
 
 /** Starts a ticket. The receipt is stored with the start, and the relay hands the start to the workflow. */

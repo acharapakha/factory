@@ -12,7 +12,12 @@ import {
 } from "@acharapakha/factory-contracts";
 import { type Digest, digestBytes } from "@acharapakha/factory-contracts/digest";
 import { err, ok, type ProjectId } from "@acharapakha/factory-contracts/kernel";
-import { assessCandidate, type LocalCandidateState, validateWorkType } from "@acharapakha/factory-domain/work";
+import {
+  assessCandidate,
+  isPlanTitle,
+  type LocalCandidateState,
+  validateWorkType,
+} from "@acharapakha/factory-domain/work";
 import type {
   IssueFacts,
   ObjectAuthorshipEvidence,
@@ -58,6 +63,8 @@ export interface ReadyTicket
   extends Pick<Ticket, "projectId" | "connectorInstanceId" | "id" | "identifier" | "teamId"> {
   readonly sourceRevision: string;
   readonly blockerIds: readonly string[];
+  /** The kind of work that the title asks for. */
+  readonly workType: string;
 }
 
 export async function readTicket(
@@ -380,6 +387,8 @@ export async function selectReadyTicket({ reader, project, workType, local }: Re
       teamId: issue.teamId,
       sourceRevision: issue.sourceRevision,
       blockerIds: [...refs.keys()],
+      // The issue has the revision of the queue entry, so this is that entry's title.
+      workType: isPlanTitle(candidate.title) ? "research" : project.workType,
     };
     const start = buildWorkItemStart(project, workType, ticket);
     if (!start.ok) return start;
