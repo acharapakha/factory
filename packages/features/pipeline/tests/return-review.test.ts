@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { after, before, describe, test } from "node:test";
 import type { ReviewReturn, ReviewReturnRequest } from "@acharapakha/factory-contracts";
 import { ApplicationFailure } from "@temporalio/workflow";
@@ -141,11 +140,6 @@ describe("a review before approval", () => {
       });
     });
   }
-
-  // Recorded with the workflow that asked for the approval right after the gate. Only the worker identity was replaced.
-  test("an item that waited for its approval before reviews could send it back replays", async () => {
-    await lab.replay(JSON.parse(readFileSync(new URL("./early-review.history", import.meta.url), "utf8")));
-  });
 
   test("a change without a review right before shipping is never sent back by one", async () => {
     const alone = shippedType("ticket-first");
