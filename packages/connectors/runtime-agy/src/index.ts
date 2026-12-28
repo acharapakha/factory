@@ -11,6 +11,7 @@ export {
   type AgyRuntime,
   type AgyRuntimeOptions,
   type AgyValues,
+  agyProvider,
   agyRuntime,
 } from "./runtime.ts";
 export { ADAPTER_VERSION, fixSettings, type Settings } from "./settings.ts";

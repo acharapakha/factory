@@ -63,7 +63,7 @@ function windowsOf(answer: Fields, now: number): QuotaWindow[] | undefined {
 
 const line = (message: object) => `${JSON.stringify(message)}\n`;
 
-async function ask(path: string, cwd: string, home: string, signal: AbortSignal, readAccount = false) {
+export async function ask(path: string, cwd: string, home: string, signal: AbortSignal, readAccount = false) {
   const env = { ...programEnvironment(process.env, cwd), HOME: cwd, CODEX_HOME: home };
   signal.throwIfAborted();
   const running = await launch({ path, args: quotaArguments(cwd), env, cwd, input: null });

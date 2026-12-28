@@ -86,7 +86,7 @@ A unit is a folder with a charter. It is a folder of the package that holds its 
       - contracts imports kernel;
       - domain imports kernel and contracts;
       - ports imports kernel and contracts;
-      - a connector imports kernel, contracts, ports, and platform except platform-temporal;
+      - a connector imports kernel, contracts, ports, and platform except platform-temporal. Only `connector-providers`, the list that joins the providers, also imports connectors;
       - platform imports kernel, contracts and platform;
       - a control-activities zone imports kernel, contracts, its declared domains, ports and platform;
       - a host zone imports kernel, contracts, its declared domains, ports, platform-otel and platform-scan;

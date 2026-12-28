@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import type { Id, QuotaObservation, QuotaWindow } from "@acharapakha/factory-contracts";
 import { isFields, runBriefly } from "@acharapakha/factory-platform/host-program";
-import { sessionEnvironment, usageArguments } from "./settings.ts";
+import { commandArguments, sessionEnvironment } from "./settings.ts";
 
 /**
  * The windows that hold for every model, under the names that a turn reports. A window of one model alone is left out:
@@ -32,7 +32,13 @@ function windowsOf(said: string | undefined): QuotaWindow[] {
 }
 
 export async function readQuota(path: string, account: Id, timeoutMs: number): Promise<QuotaObservation> {
-  const command = { path, args: usageArguments, env: sessionEnvironment(process.env, tmpdir()), cwd: "/", input: "" };
+  const command = {
+    path,
+    args: commandArguments("/usage"),
+    env: sessionEnvironment(process.env, tmpdir()),
+    cwd: "/",
+    input: "",
+  };
   const windows = windowsOf(await runBriefly(command, timeoutMs));
   const about = { provider: "claude", providerAccountRef: account, observedAt: new Date().toISOString() };
   if (windows.length === 0) return { ...about, variant: "unavailable" };

@@ -97,9 +97,9 @@ export const questionArguments = (rules: string): readonly string[] => [
   ...["--system-prompt", rules],
 ];
 
-/** The program's own answer about the plan. `--disable-slash-commands` would turn the question off. */
-export const usageArguments: readonly string[] = [
-  ...["--print", "/usage"],
+/** A question that the program answers itself, without a model turn. `--disable-slash-commands` would turn it off. */
+export const commandArguments = (command: "/usage" | `/model ${string}`): readonly string[] => [
+  ...["--print", command],
   ...["--output-format", "json"],
   ...["--tools", ""],
   "--strict-mcp-config",
