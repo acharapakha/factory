@@ -2,10 +2,11 @@ import assert from "node:assert/strict";
 import { type TestContext, test } from "node:test";
 import { validateItemId } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
-import { aLogicalTurn, approvalPolicy } from "@acharapakha/factory-testkit";
+import { aFence, aLogicalTurn, approvalPolicy, testRunRules } from "@acharapakha/factory-testkit";
 import { Pool } from "pg";
 import { openRepositories, readTogether, recordApproval } from "../src/index.ts";
 
+const { runId } = aFence();
 const { projectId, assignmentId } = aLogicalTurn({ projectId: "10000000-0000-4000-8000-000000000001" });
 const worker = { kind: "service", actorId: "worker", instanceId: "local" } as const;
 const itemId = "item";
@@ -16,11 +17,14 @@ const request = {
   stageId: "ship",
   requestId: "request",
   approvalId: "approval",
+};
+const change = {
   headRevision: "a".repeat(40),
   diffDigest: digest("diff"),
 };
 const labels = { untrusted: true, sensitive: false, uSources: ["review"], sSources: [] };
 const finding = {
+  ...change,
   assignmentId,
   digest: digest("finding"),
   size: 9,
@@ -42,7 +46,7 @@ const assessed = {
     scope,
     gateKind: "ship",
     operationKey: "ship",
-    headRevision: request.headRevision,
+    headRevision: change.headRevision,
     inputDigest: digest("input"),
     ci: "green",
     verdict: "owner_required",
@@ -56,7 +60,7 @@ const assessed = {
     items: [
       {
         variant: "diff",
-        digest: request.diffDigest,
+        digest: change.diffDigest,
         ref: {
           projectId,
           kind: "diff",
@@ -115,6 +119,7 @@ async function session(t: TestContext, history: string[]) {
       return [{ body: assessment }];
     }
     if (sql.includes("from public.approvals")) return [];
+    if (sql.includes("public.run_labels")) return [{ value: { ...labels, sensitive: true, sSources: ["private"] } }];
     if (sql.includes("public.item_evidence")) return [{ evidence: { artifacts: [], entries: [] } }];
     if (sql.includes("insert into public.ship_records")) {
       writes.push([params[1], JSON.parse(String(params[4]))]);
@@ -148,12 +153,12 @@ async function session(t: TestContext, history: string[]) {
   const opened = await db.resolveScope(worker, projectId);
   assert.ok(opened.ok);
   const ctx = opened.value;
-  const save = (input = request) =>
+  const save = (input = request, evidence = finding, verify = async (): Promise<typeof runId | null> => runId) =>
     recordApproval(
       ctx,
       { workflowId: "return", effectSeq: 0, operation: "approval.reviewReturn", input },
       approvalPolicy,
-      ({ area }) => area.reviewReturn(input, "finding", 2, finding),
+      ({ area }) => area.reviewReturn(input, "finding", 2, evidence, verify, testRunRules.joinLabels),
     );
   return { ctx, writes, locks, item, assessment, save };
 }
@@ -193,17 +198,23 @@ test("only the gate assessment for this item and pass can allow the return", asy
 
 test("the stored assessment binds the review to its head, diff and writer's finding", async (t) => {
   const { save, writes } = await session(t, ["automatic_return"]);
-  assert.equal(await save({ ...request, diffDigest: digest("other") }), "invalid_request");
-  assert.equal(await save({ ...request, headRevision: "b".repeat(40) }), "invalid_request");
+  assert.equal(await save(request, { ...finding, diffDigest: digest("other") }), "invalid_request");
+  assert.equal(await save(request, { ...finding, headRevision: "b".repeat(40) }), "invalid_request");
   assert.equal(await save(), 2);
   assert.deepEqual(writes[0], [
     "review_return",
-    { ...request, number: 2, artifactId: "finding", digest: finding.digest, assignmentId },
+    { ...request, ...change, number: 2, artifactId: "finding", digest: finding.digest, assignmentId },
   ]);
   assert.partialDeepStrictEqual(writes[1], {
     mediaKind: "stage_finding",
     id: "finding",
-    labels,
-    provenance: finding.provenance,
+    labels: { ...labels, sensitive: true, sSources: ["private", "review"] },
+    provenance: { provenanceId: "review" },
   });
+});
+
+test("a review replaced during scanning closes the request without spending a return", async (t) => {
+  const { save, writes } = await session(t, []);
+  assert.equal(await save(request, finding, async () => null), "stale_revision");
+  assert.deepEqual(writes, []);
 });

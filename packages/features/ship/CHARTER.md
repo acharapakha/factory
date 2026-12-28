@@ -20,6 +20,7 @@ activities:
     - gate.planShip.v1
     - gate.recordAccepted.v1
     - gate.returnCi.v1
+    - gate.returnReview.v1
 ---
 
 # feature-ship (feature)
@@ -35,7 +36,7 @@ The broker renders and dispatches steps and checks their conditions again before
 
 ## Interface
 
-`./activities` exports `shipActivities(store, host, ci?)` and the storage types.
+`./activities` exports `shipActivities(store, host, ci?, reviews?)` and the storage types.
 `shipStore(context, { source, join, closeForJoin, facts, shipment })` is the store on the project's database.
 The app resolves the source and the remaining facts through the `read` it receives, and passes
 the broker's `readShipment` as `shipment`. The gate reads all of them on one snapshot.
@@ -81,6 +82,10 @@ a given item and traversal. It answers false on a miss and throws when storage f
   the finding for the writer. A failed read can retry. Only the last attempt records an unavailable
   log. A repeat gets the first stored answer. Only a reference and ordinal or a
   fixed refusal cross the activity boundary. Without this binding the gate answers `ci_evidence_unsupported`.
+- `gate.returnReview.v1` returns a change before approval when the immediately preceding review
+  objects to that commit and diff for reasons the writer can correct. The worker supplies
+  `ReviewReturns` to scan the quoted finding and verify the change and review again under lock.
+  A repeat gets the first answer, including `not_needed` for a withheld finding or an ineligible return.
 
 ## State
 

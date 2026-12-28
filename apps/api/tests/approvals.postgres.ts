@@ -28,6 +28,7 @@ import {
   validateId,
   validateItemId,
   validateProjectId,
+  validateRunId,
 } from "@acharapakha/factory-contracts";
 import { approvalScopeDigest, digest, digestBytes, stepScopeDigest } from "@acharapakha/factory-contracts/digest";
 import type { Instant } from "@acharapakha/factory-contracts/kernel";
@@ -35,6 +36,7 @@ import { ApiError, createClient } from "@acharapakha/factory-contracts/sdk";
 import {
   approvalActivities,
   closeItemApprovals,
+  declineReviewReturn,
   readReviewReturn,
   recordReviewReturn,
   voidApproval,
@@ -2202,13 +2204,8 @@ test("a review before approval spends the last return after a failed check and r
       JSON.stringify([stage]),
     ]);
     return {
-      projectId: p1,
-      itemId,
-      ...stage,
-      requestId: next.id,
-      approvalId: next.approvalId,
-      headRevision,
-      diffDigest: next.diffDigest,
+      request: { projectId: p1, itemId, ...stage, requestId: next.id, approvalId: next.approvalId },
+      scanned: { ...finding, headRevision, diffDigest: next.diffDigest },
     };
   }
   const assignmentId = "implement";
@@ -2231,22 +2228,28 @@ test("a review before approval spends the last return after a failed check and r
       labels: { ...labels, uSources: [provenanceId] },
     },
   };
-  const request = await prepare("review-second", "3".repeat(40));
+  const review = "review";
+  assert.ok(validateRunId(review));
+  const verify = async () => review;
+  const { request, scanned } = await prepare("review-second", "3".repeat(40));
   assert.equal(await readReviewReturn(ctx, request), null);
-  const save = () => recordReviewReturn(ctx, request, finding);
+  const save = () => recordReviewReturn(ctx, request, scanned, verify);
   const [answer, retry] = await Promise.all([save(), save()]);
   assert.ok(answer.variant === "returned");
   assert.equal(answer.number, 2);
   assert.deepEqual(retry, answer);
   assert.equal(await readApproval(ctx, request.approvalId), null);
-  await assert.rejects(recordReviewReturn(ctx, { ...request, requestId: "changed" }, finding), {
+  await assert.rejects(recordReviewReturn(ctx, { ...request, requestId: "changed" }, scanned, verify), {
     code: "IDEMPOTENCY_CONFLICT",
   });
-  const next = await prepare("review-third", "4".repeat(40));
-  assert.deepEqual(await recordReviewReturn(ctx, next, finding), { variant: "exhausted" });
+  const { request: next, scanned: third } = await prepare("review-third", "4".repeat(40));
+  assert.deepEqual(await recordReviewReturn(ctx, next, third, verify), { variant: "exhausted" });
   assert.deepEqual(await readReviewReturn(ctx, next), { variant: "exhausted" });
   assert.deepEqual(await readReviewReturn(ctx, request), answer);
   assert.deepEqual(await save(), answer);
+  const { request: declined, scanned: late } = await prepare("review-declined", "5".repeat(40));
+  assert.deepEqual(await declineReviewReturn(ctx, declined), { variant: "not_needed" });
+  assert.deepEqual(await recordReviewReturn(ctx, declined, late, verify), { variant: "not_needed" });
   const history = await readTogether(ctx, (read) => read.returns(itemId));
   assert.deepEqual(
     history.map(({ kind, number }) => [kind, number]),

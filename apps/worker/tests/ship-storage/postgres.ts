@@ -19,6 +19,7 @@ import {
   validateDigest,
   validateId,
   validateItemId,
+  validateLabels,
   validateProjectId,
   validateStageRequest,
 } from "@acharapakha/factory-contracts";
@@ -346,6 +347,7 @@ before(async () => {
   for (const table of ["items_projection", "change_summaries"])
     for (const itemId of [
       "item-program",
+      "item-review-return",
       "item-not-started",
       "item-no-turn",
       "item-resumed",
@@ -510,7 +512,7 @@ async function factory(t: TestContext, itemId: string, lateMerge?: string, looku
         settings: { snapshotId: settings.snapshotId, policy: "always_ask", mergePolicy: "ship_gate" },
         validation: { status: "missing" },
         declaredScope: { globs: ["src/**"], contractTests: [], evidenceRefs: [] },
-        mayReturn: itemId.startsWith("ci-") || itemId === "item-program",
+        mayReturn: itemId.startsWith("ci-") || itemId === "item-program" || itemId === "item-review-return",
         amendments: [],
         justifications: [],
         actor: control,
@@ -2706,12 +2708,13 @@ async function failedMerge(t: TestContext, itemId: string) {
 }
 
 /** Invoke the registered worker in its own process. A second delivery can finish during the first log read. */
-const RETURN_CI = `
+const RETURN_WORKER = `
   import assert from "node:assert/strict";
   import { fsArtifactStore } from "@acharapakha/factory-connectors/artifacts-fs";
   import { openRepositories, keepShipRecord } from "@acharapakha/factory-platform-db";
   import { controlActivities } from "./src/bindings/activities.ts";
-  const { port, request, service, root, failed, passed, extract, mode, head, base, from } = JSON.parse(process.env.GIVEN);
+  const given = JSON.parse(process.env.GIVEN);
+  const { port, request, service, root } = given;
   const { projectId, itemId } = request;
   const db = openRepositories({
     host: "127.0.0.1", port, database: "factory", max: 1, ready: { open: true },
@@ -2720,6 +2723,16 @@ const RETURN_CI = `
   const scope = await db.resolveScope(service, projectId);
   assert.ok(scope.ok);
   const context = scope.value;
+  const activitiesFor = (host, options = {}) => controlActivities({
+    context, brokerContext: context, projectId, service, files: fsArtifactStore({ root }), host, dataRoot: root,
+    packs: { workTypes: [], roles: [], shippedPacks: [] },
+    repository: { repoId: "repo", baseRef: "main", connectorInstanceId: "host", place: { repo: { owner: "org", name: "repo" } } },
+    ...options,
+  });
+`;
+
+const RETURN_CI = `${RETURN_WORKER}
+  const { failed, passed, extract, mode, head, base, from } = given;
   const join = () => keepShipRecord(context, "joined", itemId, async () => ({
     subjectId: itemId,
     body: {
@@ -2742,11 +2755,7 @@ const RETURN_CI = `
       return { kind: "available", publicVisibility: true, failed, passed, extract, stepNumber: 2 };
     },
   };
-  const activities = controlActivities({
-    context, brokerContext: context, projectId, service, files: fsArtifactStore({ root }), host, dataRoot: root,
-    packs: { workTypes: [], roles: [], shippedPacks: [] },
-    repository: { repoId: "repo", baseRef: "main", connectorInstanceId: "host", place: { repo: { owner: "org", name: "repo" } } },
-  });
+  const activities = activitiesFor(host);
   const { run } = activities.find(({ name }) => name === "gate.returnCi.v1");
   if (mode === "joined" || mode === "own-join") await join();
   const answer = await run(request);
@@ -2756,16 +2765,7 @@ const RETURN_CI = `
   await db.close();
 `;
 
-async function returnCheck(t: TestContext, mode: string) {
-  const itemId = `ci-${mode}`;
-  const { f, request, finding, history, approval } = await failedMerge(t, itemId);
-  const { assignmentId, passed } = finding;
-  const failed = { ...finding.failed, attempt: 2 };
-  const route = [
-    { stageId: "build", traversalId: "work" },
-    { stageId: "ship", traversalId: "pass" },
-  ];
-  await asOperator("update public.items_projection set route=$2 where item_id=$1", [itemId, JSON.stringify(route)]);
+async function completedWriter(itemId: string, assignmentId: string, written: string) {
   const record = {
     intakeId: itemId,
     bindingRef: "binding",
@@ -2800,7 +2800,6 @@ async function returnCheck(t: TestContext, mode: string) {
     projectId,
     itemId,
   ]);
-  const written = mode === "other-head" || mode === "own-join" ? "f".repeat(40) : head;
   if (written !== head) await summaryOn(itemId, { head: written, base });
   await asOperator("insert into public.runs values ($1,$2,$2,'work',$3,'agent',$4)", [
     projectId,
@@ -2814,6 +2813,126 @@ async function returnCheck(t: TestContext, mode: string) {
     itemId,
     { outcome: { turnOutcome: "result", resultRef: "journal" } },
   ]);
+}
+
+const RETURN_REVIEW = `${RETURN_WORKER}
+  let scans = 0;
+  const activities = activitiesFor({}, {
+    packs: {
+      workTypes: [{ definition: { typeId: "task" }, stageBindings: [{ stageId: "review", primaryRole: "reader" }] }],
+      roles: [{ roleId: "reader", writeAccess: "read_only" }], shippedPacks: [],
+    },
+    accountEmails: async () => ["reader@example.org"],
+    scanner: { scan: async () => { scans++; return { ok: true, value: [] }; } },
+  });
+  const { run } = activities.find(({ name }) => name === "gate.returnReview.v1");
+  const answer = await run(request);
+  assert.deepEqual(await run(request), answer);
+  console.log(JSON.stringify({ answer, scans }));
+  await db.close();
+`;
+
+test("the worker returns only current review objections, once per pass and twice per item", async (t) => {
+  const item = "review-return";
+  const itemId = `item-${item}`;
+  const f = await factory(t, itemId);
+  const assess = asking(f);
+  const assignmentId = "writer-review";
+  await completedWriter(itemId, assignmentId, head);
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "review-return-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const diffDigest = digestBytes(Buffer.from("diff"));
+  for (const [index, outcome] of ["approve", "stale", "first", "second", "third"].entries()) {
+    const name = `return-${index}`;
+    const traversalId = `ship-${index}`;
+    const reviews = outcome === "stale" ? "f".repeat(40) : head;
+    const { runId } = await startRun(
+      { projectId: f.service.projectId, context: f.service, asOwner: asOperator },
+      name,
+      { item, reviews, diffDigest },
+    );
+    const review = {
+      schemaVersion: 1,
+      headRevision: reviews,
+      diffDigest,
+      answer: outcome === "approve" ? "approve" : "ask_owner",
+      summary: `Review ${index}`,
+      reasons: outcome === "approve" ? [] : [{ code: "weaker_test", text: "Restore the assertion.", paths: [] }],
+      lookedAt: [],
+    };
+    await asOperator(
+      `update public.turns set reserved=false,checkpoint_id='checkpoint-'||run_id,command_digest=$2,checkpoint=$3
+       where run_id=$1`,
+      [runId, Buffer.alloc(32), { review }],
+    );
+    await asOperator("update public.run_fences set run_state=$2 where run_id=$1", [runId, { tag: "completed" }]);
+    await asOperator("update public.items_projection set route=$2 where item_id=$1", [
+      itemId,
+      JSON.stringify([
+        { stageId: "build", traversalId: "work" },
+        { stageId: "review", traversalId: `traversal-${name}` },
+        { stageId: "ship", traversalId },
+      ]),
+    ]);
+    const { id: approvalId } = await assess(f.tip, undefined, traversalId);
+    const request = { ...f.request, traversalId, requestId: name, approvalId };
+    const output = execFileSync(process.execPath, ["--input-type=module", "--eval", RETURN_REVIEW], {
+      cwd: new URL("../../", import.meta.url),
+      env: {
+        PATH: process.env.PATH,
+        FACTORY_APP_PASSWORD: process.env.FACTORY_APP_PASSWORD,
+        GIVEN: JSON.stringify({ port: Number(process.env.POSTGRES_PORT), request, service: control, root }),
+      },
+      encoding: "utf8",
+    });
+    const { answer, scans }: { answer: unknown; scans: number } = JSON.parse(output);
+    const ref = digest(["review_return", itemId, traversalId]);
+    const stored = await readTogether(f.service, (read) => read.shipRecord("review_return", ref));
+    const nodes = await asOperator("select labels,provenance_id from public.content_nodes where id=$1", [ref]);
+    if (outcome === "approve" || outcome === "stale" || outcome === "third") {
+      assert.deepEqual(answer, { variant: outcome === "third" ? "exhausted" : "not_needed" });
+      assert.equal(stored, null);
+      assert.deepEqual(nodes, []);
+      if (outcome !== "third") assert.equal(scans, 0);
+      continue;
+    }
+    const number = outcome === "first" ? 1 : 2;
+    assert.deepEqual(answer, { variant: "returned", ref, number });
+    assert.equal(scans, 1);
+    const text = JSON.stringify({ summary: review.summary, reasons: review.reasons, omittedReasons: 0 });
+    const hash = digestBytes(Buffer.from(text));
+    assert.deepEqual(stored?.body, {
+      ...request,
+      assignmentId,
+      headRevision: head,
+      diffDigest,
+      number,
+      artifactId: ref,
+      digest: hash,
+    });
+    const file = await fsArtifactStore({ root }).get(projectId, hash);
+    assert.ok(file.ok);
+    assert.equal(Buffer.from(file.value).toString(), text);
+    assert.equal(nodes.length, 1);
+    const node = nodes[0];
+    assert.ok(node && validateLabels(node.labels) && validateId(node.provenance_id));
+    assert.ok(node.labels.untrusted && node.labels.uSources.includes(node.provenance_id));
+  }
+  assert.equal((await readTogether(f.service, (read) => read.returns(itemId))).length, 2);
+});
+
+async function returnCheck(t: TestContext, mode: string) {
+  const itemId = `ci-${mode}`;
+  const { f, request, finding, history, approval } = await failedMerge(t, itemId);
+  const { assignmentId, passed } = finding;
+  const failed = { ...finding.failed, attempt: 2 };
+  const route = [
+    { stageId: "build", traversalId: "work" },
+    { stageId: "ship", traversalId: "pass" },
+  ];
+  await asOperator("update public.items_projection set route=$2 where item_id=$1", [itemId, JSON.stringify(route)]);
+  const written = mode === "other-head" || mode === "own-join" ? "f".repeat(40) : head;
+  await completedWriter(itemId, assignmentId, written);
   const root = realpathSync(mkdtempSync(join(tmpdir(), "check-log-")));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const extract = JSON.stringify({ job: "test", log: "private step output" });
