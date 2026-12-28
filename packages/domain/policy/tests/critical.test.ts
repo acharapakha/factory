@@ -255,6 +255,7 @@ test("a change to the rules themselves stays visible and says that it can be tak
     "packages/platform-db/src/statements/ship.ts",
     "packages/domain/policy/src/workflows.ts",
     "packages/domain/policy/src/approval.ts",
+    "packages/domain/policy/src/publication.ts",
     "packages/domain/policy/src/compile.ts",
     "packages/domain/policy/src/machine.ts",
     "packages/domain/policy/machines/approval.machine.json",
@@ -296,11 +297,11 @@ const source = (file: string) => readFileSync(new URL(`../../../../${file}`, imp
 test("in the larger files only the code that decides who approves needs the owner", () => {
   for (const [file, count] of [
     ["apps/cli/src/terminal-commands.ts", 3],
-    ["packages/features/human-desk/src/api/index.ts", 2],
+    ["packages/features/human-desk/src/api/index.ts", 3],
     ["packages/domain/decisions/src/bind-facts.ts", 2],
     ["packages/features/human-desk/src/api/approvals.ts", 17],
-    ["packages/features/human-desk/src/activities/approval.ts", 6],
-    ["packages/platform-db/src/repositories/approvals.ts", 13],
+    ["packages/features/human-desk/src/activities/approval.ts", 10],
+    ["packages/platform-db/src/repositories/approvals.ts", 14],
     ["packages/platform-db/src/statements/runs.ts", 4],
     ["packages/platform-db/src/repositories/projects.ts", 1],
     ["packages/platform-db/src/directory.ts", 1],
@@ -321,7 +322,7 @@ test("in the larger files only the code that decides who approves needs the owne
     ["apps/api/src/bindings/http.ts", 1],
     ["apps/api/src/bindings/items.ts", 9],
     ["apps/api/src/bindings/serve.ts", 6],
-    ["apps/worker/src/bindings/shipping.ts", 13],
+    ["apps/worker/src/bindings/shipping.ts", 14],
     ["apps/worker/src/bindings/activities.ts", 2],
     ["apps/worker/src/bindings/service.ts", 3],
     ["apps/worker/src/bindings/worker.ts", 5],
@@ -342,8 +343,8 @@ test("in the larger files only the code that decides who approves needs the owne
   }
 });
 
-// Why: these names let a review approve. The code that will have them must ask from its first change on.
-test("code that lets a review approve needs the owner", () => {
+// These names grant approvals without the owner. Cover changes from the first use of each name.
+test("code that lets a review or the publication rule approve needs the owner", () => {
   const desk = "packages/features/human-desk/src/activities/approval.ts";
   for (const [file, name] of [
     ["apps/worker/src/bindings/shipping.ts", "reviewApproval"],
@@ -362,6 +363,12 @@ test("code that lets a review approve needs the owner", () => {
     ["apps/worker/src/bindings/activities.ts", "approvalDeps"],
     ["apps/worker/src/bindings/shipping.ts", "reviewApprovalHolds"],
     ["apps/worker/src/bindings/shipping.ts", "byReview"],
+    ["apps/worker/src/bindings/shipping.ts", "publicationApprovalHolds"],
+    ["packages/platform-db/src/repositories/approvals.ts", "approveByPublicationRule"],
+    [desk, "approveByPublicationRule"],
+    [desk, "publicationApprovalHolds"],
+    [desk, "answerAutomatically"],
+    [desk, "tryPublication"],
     [desk, "reviewMay"],
     [desk, "tryReview"],
     [desk, "answerFromReview"],

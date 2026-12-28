@@ -49,8 +49,10 @@ import {
   postRemark,
   readApproval,
   readTogether,
+  recordApproval,
 } from "@acharapakha/factory-platform-db";
 import { openProject, startRun } from "@acharapakha/factory-platform-db/live-run";
+import { approvalPolicy } from "@acharapakha/factory-testkit";
 import { Client } from "pg";
 import { chatOf } from "./fixtures/client-sessions.ts";
 import { callHandlers } from "./fixtures/handlers.ts";
@@ -1496,6 +1498,83 @@ test("a chat of the owner reads an approval and has no way to answer it", async 
       await assert.rejects(client.getApproval(asked.approvalId), refused("access_denied"));
   } finally {
     await installation(1);
+  }
+});
+
+test("the publication rule answers a safe push and pull request once, before the review", async (t) => {
+  const { admin, ctx, ask, as, reviewActivity, signals } = await open(t);
+  const unsafe = { hits: [{ ...lost.hits[0], rule: "outside_effect" }] };
+  for (const [kind, mark, expected] of [
+    ["publication", none, "approved"],
+    ["publication", unsafe, "pending"],
+    ["mixed", none, "pending"],
+  ] as const) {
+    const asked = await ask(
+      `rule-${kind}-${expected}`,
+      true,
+      undefined,
+      undefined,
+      { mark, covered: digest(mark) },
+      undefined,
+      { kind, reviewed: expected === "approved" },
+    );
+    const { approvalId, input } = asked;
+    if (expected === "approved") {
+      // Fail after the locked decision, before its fact commits. A repeat must find the same pending approval.
+      let calls = 0;
+      const [interrupted] = approvalActivities({
+        context: async () => ctx,
+        actor: gate,
+        servingBuild: "build",
+        clock: {
+          now() {
+            if (++calls === 2) throw new Error("clock unavailable");
+            return Date.now() as Instant;
+          },
+        },
+      });
+      assert.equal((await interrupted.run(input)).state, "pending");
+      assert.equal(calls, 2);
+      assert.equal((await readApproval(ctx, approvalId))?.state.tag, "pending");
+      assert.deepEqual(await signals(asked), []);
+      assert.equal((await reviewActivity.run(input)).state, "pending");
+    } else assert.equal((await asked.request()).state, "pending");
+    assert.equal((await asked.request()).state, expected);
+    const stored = await readApproval(ctx, approvalId);
+    assert.equal(stored?.state.tag, expected);
+    assert.equal((await signals(asked)).length, expected === "approved" ? 1 : 0);
+    if (kind === "mixed") {
+      // Even a predicate that always allows must not be able to grant the merge.
+      const commandId = digest(approvalId);
+      assert.ok(validateCommandId(commandId));
+      const response = { approvalId, commandId, expectedDigest: asked.scopeDigest, decision: "approve" } as const;
+      await assert.rejects(
+        recordApproval(
+          ctx,
+          { workflowId: approvalId, effectSeq: 0, operation: "mixed", input: response },
+          approvalPolicy,
+          async ({ area }) => {
+            await area.approveByPublicationRule(response, async () => true);
+            return { result: approvalId };
+          },
+        ),
+        { code: "ineligible_approver" },
+      );
+    }
+    if (expected === "pending") continue;
+    assert.deepEqual(stored?.approver, { ...gate, via: "publication-rule" });
+    const { rows } = await admin.query(
+      `select body->>'statement' as said from public.ledger_entries
+       where project_id=$1 and body->>'factType'='approval.approved' and body->>'subjectId'=$2`,
+      [p1, approvalId],
+    );
+    assert.equal(rows.length, 1);
+    assert.match(String(rows[0]?.said), /without the owner.*publication rule.*merge still needs approval/);
+    const owner = as("owner");
+    assert.match((await owner.getApproval(approvalId)).title, /^\[Approved without you by the publication rule\]/);
+    assert.ok(
+      !(await owner.getInbox({ state: "open", limit: 100 })).entries.some((entry) => entry.entryId === approvalId),
+    );
   }
 });
 

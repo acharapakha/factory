@@ -275,6 +275,7 @@ test("a returned writer resumes the sealed change and ships the whole correction
     JOIN_PUSHED,
     PATHS_ADDED,
     REVIEW_ACCESS,
+    PUBLICATION_ACCESS,
   ]) {
     execFileSync(process.execPath, ["--input-type=module", "--eval", RETURNED_WRITER + check], {
       cwd: new URL("../", import.meta.url),
@@ -504,6 +505,36 @@ const PATHS_ADDED = `
   summary = undefined;
   assert.equal(await eligible(["docs/**"]), false);
   assert.equal(await eligible(["docs/**"], null), true);
+`;
+
+const PUBLICATION_ACCESS = `
+  const mark = { hits: [] };
+  const labels = { untrusted: false, sensitive: false, uSources: [], sSources: [] };
+  const bundle = { labels, items: [{ ref: { kind: "critical_mark" }, digest: digest(mark) }] };
+  read.shipRecords = async () => [{ mark }];
+  read.settingsSnapshot = async () => ({ snapshot: { policyVersion: 1 } });
+  read.openQuestions = async () => [];
+  read.returns = async () => [];
+  read.item = async () => ({ status: "running", route: [writer, scope] });
+  const counts = async (kind, actions, enabled = false) => {
+    const steps = actions.map(action => ({ action, artifactRevision: head }));
+    read.approval = async () => ({
+      approver: { kind, via: "publication-rule" }, waiter: { kind: "item", itemId },
+      state: { tag: "approved", scope: { kind: "gate", approvalId: "gate", steps } }, bundle,
+    });
+    const { access } = shipping({ ...options, reviewApproval: enabled, passthrough: enabled });
+    return (await access({ scope, approval: { approvalId: "gate" } }, {}, read)).approverEligible;
+  };
+  const plan = ["git_push", "open_pr"];
+  assert.equal(await counts("service", plan), true);
+  assert.equal(await counts("service", ["git_push", "update_pr"]), true);
+  for (const enabled of [false, true]) {
+    assert.equal(await counts("service", ["merge"], enabled), false);
+    assert.equal(await counts("service", [...plan, "merge"], enabled), false);
+    assert.equal(await counts("client", plan, enabled), false);
+  }
+  bundle.items[0].digest = digest("changed");
+  assert.equal(await counts("service", plan, true), false);
 `;
 
 // The two grants remain independent even if a client takes the same name as the review service.
