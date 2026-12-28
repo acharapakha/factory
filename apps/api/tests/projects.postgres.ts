@@ -1034,7 +1034,7 @@ for (const holds of ["author", "file"] as const)
   test(`setup refuses the second account address in a repository's ${holds}`, async () => {
     const { projectId, refused } = project(`names-${holds}`);
     const text = await refused({ holds });
-    assert.match(text, /provider account address appears in this repository.*isn't open yet/);
+    assert.match(text, /provider account address appears in this repository.*Take the address out of .*isn't open yet/);
     assert.doesNotMatch(text, /owner@example/i);
     assert.equal(await lifecycle(projectId), 5);
   });
@@ -2377,11 +2377,8 @@ test("setup pins every profile, shares components and keeps the pools across cha
     appendFileSync(file, `profiles:\n  ${entries.join("\n  ")}\n`);
   };
   configure(extras);
-  const single = join(root, "single");
-  writeFileSync(single, "owner@example.invalid", { mode: 0o600 });
-  assert.match(await refused({ env: { ...env, FACTORY_ACCOUNT_FILE: single } }), /FACTORY_ACCOUNT_FILE.*per provider/);
-  assert.equal(await lifecycle(projectId), undefined);
-  await run({ env: { ...env, FACTORY_AGENT_PLACES: "4" } });
+  // Nobody named an account address, and setup asks for none.
+  await run({ env: { ...env, FACTORY_AGENT_PLACES: "4", FACTORY_ACCOUNT_FILE: join(root, "missing") } });
   const { db, scope } = await open("worker", projectId);
   t.after(() => db.close());
   assert.ok(scope.ok);

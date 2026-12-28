@@ -190,20 +190,15 @@ test("without an answer the runner asks again, and then doesn't claim that nothi
 });
 
 // Why: without the address or the key the host could not find them in an output, or could not ask for the live run.
-test("a missing or readable private file stops the start and names its place", (t) => {
-  for (const name of ["account", "key"]) {
-    const { env, home } = machine(t);
-    const path = join(home, name);
-    writeFileSync(path, "a@b.co");
-    assert.match(start(env), /at least 8 bytes/);
-    chmodSync(path, 0o644);
-    assert.ok(start(env).includes(`chmod 600 '${path}'`));
-    rmSync(path);
-    assert.ok(start(env).includes(`(${path})`));
-  }
+test("a missing or readable key stops the start and names its place", (t) => {
   const { env, home } = machine(t);
-  writeFileSync(join(home, "account"), "not an address");
-  assert.match(start(env), /account must hold one e-mail address/);
+  const path = join(home, "key");
+  writeFileSync(path, "short");
+  assert.match(start(env), /at least 8 bytes/);
+  chmodSync(path, 0o644);
+  assert.ok(start(env).includes(`chmod 600 '${path}'`));
+  rmSync(path);
+  assert.ok(start(env).includes(`(${path})`));
 });
 
 // Why: each forgotten setting must be named at the start, not in the middle of the first run.

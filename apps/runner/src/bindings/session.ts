@@ -17,8 +17,8 @@ import { contentReaders } from "@acharapakha/factory-features/messaging/activiti
 import {
   createSessionHost,
   liveAnswers,
-  parseAccountEmails,
   profileCheck,
+  readAccountEmails,
   removeEndedMirrors,
 } from "@acharapakha/factory-features/session/activities/host";
 import { MIN_VALUE_BYTES, openScanner } from "@acharapakha/factory-platform/scan";
@@ -153,8 +153,8 @@ function observe(url: string, key: string, projectId: ProjectId, opening: AsyncD
 
 /**
  * Opens the session host of one project on this machine and checks each configured profile before any work is taken.
- * The values that no output may contain are the run's token with its digest, the runner's key and all listed account
- * addresses. A sandbox gets no secret, so there is no secret store to read.
+ * The values that no output may contain are the run's token with its digest, the runner's key and all known
+ * account addresses. A sandbox gets no secret, so there is no secret store to read.
  */
 export async function openSessionHost(
   settings: HostSettings,
@@ -166,11 +166,7 @@ export async function openSessionHost(
   tracing?: ReturnType<typeof runnerTracing>,
 ) {
   const { dataRoot, live, proxy, image, claudeProgram } = settings;
-  const accounts = parseAccountEmails(
-    await privateText(settings.accountFile, "Write the provider addresses into this file"),
-    Object.values(settings.profiles).map(({ provider }) => provider),
-  );
-  if (!accounts.ok) throw new Error(`${settings.accountFile} ${accounts.error}`);
+  const accountEmails = await readAccountEmails(settings.accountFile);
   const key = await runnerKey(live.keyFile);
   if (key.length < MIN_VALUE_BYTES) throw new Error(`${live.keyFile} must hold at least ${MIN_VALUE_BYTES} bytes`);
   const answers = liveAnswers({ url: live.url, key, projectId });
@@ -237,7 +233,7 @@ export async function openSessionHost(
       reports?.invalidate(id);
     },
     accountKind: "cli_login",
-    accountEmails: accounts.value,
+    accountEmails,
     gatewayUrl: settings.toolsUrl,
     factoryTools: toolCatalogue.flatMap(({ name }) =>
       SERVED_TOOLS.includes(name) || (settings.helpers && name === "delegate") ? [name] : [],
@@ -293,7 +289,7 @@ export async function openSessionHost(
       contain: async (reason) => report(`Output of run ${runId} was withheld: ${reason}`),
     }),
     ...observe(live.url, key, projectId, opening),
-    ...tracing?.(key, accounts.value),
+    ...tracing?.(key, accountEmails),
     used: answers.used,
     async facts(execution) {
       const staged = await answers.staged(execution);
@@ -333,7 +329,11 @@ export async function openSessionHost(
           projectId,
           hostId,
           repository,
-          protectedValues: [key, ...accounts.value, ...digests].map((s) => Buffer.from(s)),
+          protectedValues: [
+            key,
+            ...digests,
+            ...accountEmails.map((asciiCaseInsensitive) => ({ asciiCaseInsensitive })),
+          ],
         }),
     },
     progress: report,

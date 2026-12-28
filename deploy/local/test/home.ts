@@ -262,7 +262,6 @@ esac
   const run = (verb: string, ...args: string[]) =>
     spawnSync(process.execPath, [...command(verb), ...args], { cwd: root, env, encoding: "utf8", timeout: 15_000 });
   assert.equal(run("secrets").status, 0);
-  writeFileSync(join(at.runner, "account"), "owner@example.com", { mode: 0o600 });
   const projectFile = (n: number, change = (text: string) => text) => {
     const folder = join(at.home, "projects");
     if (n !== 1 && !existsSync(folder)) mkdirSync(folder, { mode: 0o700 });

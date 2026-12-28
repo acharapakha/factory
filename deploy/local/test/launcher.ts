@@ -184,11 +184,6 @@ const conditions = `
     writeFileSync(file, full ? "" : text, ...args);
     if (full) throw new Error("No space left");
   };
-  const rename = fs.renameSync;
-  fs.renameSync = (from, to) => {
-    rename(from, to);
-    if (String(to).endsWith("/runner/account") && fs.existsSync("crash-account")) process.kill(process.pid, "SIGKILL");
-  };
   syncBuiltinESMExports();`;
 
 export async function until(done: () => boolean, what: () => string, checking?: () => boolean) {
