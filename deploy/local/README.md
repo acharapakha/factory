@@ -148,7 +148,7 @@ A change is critical, too, when a command that its ticket names failed, did not 
 When the target branch moved, the factory joins it with the change, and the joined change keeps the results of the agent's commit: the ticket's commands don't run again on the joined commit. What protects there is the required CI on the joined commit, so switch this on only in a project whose CI must be green before a merge.
 
 - To stop one program at once, run `login revoke my-agent` the same way. What it approved before stands. Take it back with `withdraw`, or end the work with `cancel`.
-- To end the mode, write `passthrough: false` and start again. What a program approved and what was not sent yet no longer counts. The work on such a ticket then stops, and you start it again.
+- To end the mode, write `passthrough: false` and start again. What a program approved and what was not merged yet no longer counts. If nothing was pushed, the factory asks you again. After the push the merge is held, and `status` says so: write `passthrough: true` again, merge the pull request yourself, or cancel the ticket.
 - `withdraw <approval>` takes an approval back as long as no step under it was sent or may have been. A push whose answer got lost counts as sent. The factory asks again, and then only you can approve. Later, `cancel <item>` ends the work.
 
 A change to a protected file, such as a workflow, no longer ends the work on a ticket: it is named to whoever approves. A link that has such a name or leads to such a file is still refused. If every change must wait for you, leave `passthrough` at `false`.

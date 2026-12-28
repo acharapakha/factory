@@ -223,6 +223,7 @@ test("the clients recognise every kind of wait that the factory gives", () => {
     checks: "Waiting for the checks on the pull request.",
     resume: "The agent's run on the change was stopped. It doesn't go on by itself.",
     code_host: "Waiting for the code host, which can't be read at the moment.",
+    approval: "The merge is held: its approval doesn't count now.",
   };
   // The contract's list is open, so the server can give one that the contract doesn't name.
   const named = /^\s+enum: \[(.*)\]$/m.exec(read("packages/contracts/schemas/work/WorkProgress.schema.yaml"))?.[1];
