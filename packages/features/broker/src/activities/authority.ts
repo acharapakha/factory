@@ -19,6 +19,7 @@ import {
   type ChecksSummary,
   CI_FAILED,
   type CodeHostLiveFacts,
+  type CodeHostResult,
   HOST_REFUSED_MERGE,
   HOST_UNREADABLE,
   hasFailed,
@@ -33,6 +34,8 @@ import type { Attempt, BrokerAccess, BrokerApproval, BrokerOperation, BrokerTran
 
 /** A check still runs. */
 export const CI_PENDING = "ci_pending";
+/** The checks of the merge that failed also failed on the target commit it builds on. */
+export const CI_BASE_FAILED = "ci_base_failed";
 /** The approval was taken back before anything was sent. The workflow then asks again. */
 export const APPROVAL_WITHDRAWN = "approval_withdrawn";
 /** What a step waits for when something was sent and whoever approved it may no longer do so. */
@@ -244,6 +247,19 @@ export function failedChecks({ facts, live }: Snapshot): string | undefined {
   return fact.checks.awaited ?? CI_FAILED;
 }
 
+/**
+ * What a merge that failed for good still waits for because of its target commit, or null if only the change can be at
+ * fault. The approval names that commit, so a target that moves on ends the wait.
+ */
+export function awaitedTarget({ live }: Snapshot, target: CodeHostResult<ChecksSummary>): string | null {
+  const fact = live?.checks_on_head;
+  if (!target.ok) return HOST_UNREADABLE;
+  const failed = fact?.status === "known" ? fact.checks.entries.filter(hasFailed) : [];
+  const before = target.value.entries.filter(hasFailed);
+  if (failed.length > 0 && failed.every((check) => before.some(sameCheck(check)))) return CI_BASE_FAILED;
+  return target.value.overall === "pending" ? CI_PENDING : null;
+}
+
 /** Whether what the owner approved is no longer what the step would do. */
 function changes(op: BrokerOperation, planned: Snapshot, current: Snapshot) {
   const { reach } = planned.destination;
@@ -286,6 +302,7 @@ export function check(
   grant: BrokerApproval,
   access: BrokerAccess,
   current: Snapshot,
+  target: string | null = null,
 ) {
   const { stepId, dispatchAttemptId } = attempt.request;
   const planned = step(op, stepId);
@@ -350,7 +367,7 @@ export function check(
   const event = finalCheckEvent(auth, final);
   // The workflow waits for running or failed checks before making another attempt.
   if (event.type === "final_check_condition_unmet") {
-    const awaited = awaitedChecks(op, current);
+    const awaited = awaitedChecks(op, current) ?? target;
     if (awaited) return awaited;
   }
   attempt.authorization = advance(auth, event);

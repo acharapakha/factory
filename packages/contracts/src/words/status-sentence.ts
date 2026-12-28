@@ -61,6 +61,8 @@ function missingCheck(reason: string | undefined): string {
       return checks.neverStarted;
     case "ci_check_missing":
       return fill(checks.missing, { names: name.length ? `: ${name.join(":")}` : "" });
+    case "ci_base_failed":
+      return checks.targetBroken;
     case "ci_only_skipped":
       return checks.onlySkipped;
     default:

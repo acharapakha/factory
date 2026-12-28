@@ -562,6 +562,38 @@ test("a merge whose check failed waits under its approval and goes out once a ne
   await f.send("merge");
 });
 
+// Why: nobody can repair the target branch in the change, so an approved one must not be thrown away for it. A failure of
+// its own must still go back to the writer, and one failed read of the target decides nothing.
+test("a merge whose failed check also fails on the target waits until the target moves", async () => {
+  const failed = { ...passedCheck("test"), conclusion: "failure" } as const;
+  const target = (overall: ChecksSummary["overall"], ...entries: ChecksSummary["entries"]) =>
+    ({ ok: true, value: { headSha: base, overall, entries } }) as const;
+  const f = await atMerge();
+  const ask = mergeAsker(f);
+  f.remote.baseChecks = target("failed", failed);
+  assert.deepEqual(await ask(0, "failed"), red);
+  assert.deepEqual(await ask(6, "failed"), ["proposed", "ci_base_failed"]);
+  assert.deepEqual(readChange(f.store.op).wait, { step: "proposed", kind: "checks", reason: "ci_base_failed" });
+  f.remote.baseChecks = { ok: false, error: { kind: "ambiguous", operation: "read", reason: "down" } };
+  assert.deepEqual(await ask(7, "failed"), ["proposed", "host_unreadable"]);
+  f.remote.baseChecks = target("pending", { ...failed, status: "in_progress", conclusion: null });
+  assert.deepEqual(await ask(8, "failed"), ["proposed", undefined]);
+  f.remote.baseChecks = target("failed", failed);
+  assert.deepEqual(await ask(60, "failed"), ["proposed", "ci_base_failed"]);
+  assert.deepEqual([f.store.grant?.state.tag, f.sends.length], ["approved", 2]);
+  f.remote.facts.base_ref = { status: "known", state: "present", sha: old };
+  assert.deepEqual(await ask(61, "failed"), ["denied", "base_moved"]);
+  assert.equal(f.sends.length, 2);
+
+  for (const own of [target("green", passedCheck("test")), target("failed", { ...failed, name: "other" })]) {
+    const f = await atMerge();
+    const ask = mergeAsker(f);
+    f.remote.baseChecks = own;
+    assert.deepEqual(await ask(0, "failed"), red);
+    assert.deepEqual(await ask(6, "failed"), redForGood);
+  }
+});
+
 // Why: nobody can tell from the checks when a new run began. So the last look at the failure decides, not the clock.
 test("a new run that is first seen after the wait counts only if the failure wasn't read again before", async () => {
   for (const [readAgain, answer] of [

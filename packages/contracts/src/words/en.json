@@ -221,6 +221,7 @@
     "checks": {
       "neverStarted": " No check has appeared for the commit yet.",
       "missing": " A check that the merge needs has not passed yet{names}.",
+      "targetBroken": " The same check failed on the target branch, too. The factory goes on by itself when a new commit there is under the change.",
       "onlySkipped": " So far every check was skipped or neutral.",
       "other": " Reason: {reason}."
     },
