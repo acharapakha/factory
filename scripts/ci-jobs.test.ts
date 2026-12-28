@@ -1,0 +1,115 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+import { type Jobs, live, problems, select } from "./ci-jobs.ts";
+
+const names = (jobs: Jobs) =>
+  Object.entries(jobs).flatMap(([job, entries]) => entries.map((entry) => [job, ...Object.values(entry)].join(" ")));
+const chosen = (...paths: string[]) => names(select("pull_request", paths));
+const everything = names(select("push", []));
+const liveRuns = everything.filter((name) => name.startsWith("live-path "));
+
+// Why: a wait of minutes for jobs that a change can't break holds up every delivery.
+test("a change of the terminal program runs its proofs against the real API and no live run", () => {
+  const proofs = ["isolation features", "isolation sessions"];
+  assert.deepEqual(chosen("apps/cli/src/guide.ts", "apps/cli/tests/guide.test.ts"), proofs);
+  // The MCP server and the program that shows an agent are started by it.
+  for (const path of ["apps/cli/src/main.ts", "apps/cli/src/mcp.ts", "apps/viewer/src/main.ts"])
+    assert.deepEqual(chosen(path), proofs, path);
+});
+
+test("text for people and the tests of one package run none of the long jobs", () => {
+  assert.deepEqual(chosen("README.md", "docs/adr/ship-gate.v1.md"), []);
+  assert.deepEqual(chosen("apps/worker/tests/joining.test.ts", "scripts/board-words.test.ts"), []);
+});
+
+// Why: these reach the running factory in ways that no list of folders showed.
+test("a change runs every job that starts, imports or reads it", () => {
+  const reached = {
+    "packages/features/session/src/activities/index.ts": [
+      ...liveRuns,
+      "isolation races",
+      "isolation sessions",
+      "images",
+    ],
+    "apps/worker/src/bindings/joining.ts": [...liveRuns, "isolation storage"],
+    // Its path is put together when the factory starts.
+    "packages/packs/pack-ticket/work-types/ticket-with-review.yaml": liveRuns,
+    "scripts/runner-reproduction.live.ts": ["live-path runner-session"],
+    "scripts/first-ticket-program.ts": ["live-path projects crash", "live-path first-ticket after the push"],
+    "apps/api/src/bindings/project-requests.ts": ["launcher-tests", "local-stack", "live-path projects update"],
+    "apps/migrate/src/main.ts": ["local-stack", "isolation setup"],
+    "apps/proxy/src/main.ts": ["images", ...liveRuns],
+    "packages/connectors/container-docker/src/index.ts": ["images", "container-runtime", ...liveRuns],
+    "images/sandbox-base/Dockerfile": ["images", "container-runtime", ...liveRuns],
+    // A test of the ports runs inside the sandbox.
+    "packages/ports/tests/checks.test.ts": ["images"],
+  };
+  for (const [path, jobs] of Object.entries(reached)) {
+    const found = chosen(path);
+    for (const job of jobs) assert.ok(found.includes(job), `${path} must run ${job}`);
+  }
+});
+
+test("what can change every job runs every job", () => {
+  assert.equal(new Set(everything).size, live.length + 10);
+  for (const path of [
+    ".github/workflows/ci.yml",
+    "pnpm-lock.yaml",
+    "apps/cli/package.json",
+    "deploy/local/README.md",
+    "packages/contracts/src/words/en.json",
+    "packages/platform-db/src/index.ts",
+    "packages/domain/policy/src/index.ts",
+    "scripts/ci-jobs.ts",
+    "apps/worker/CHARTER.md",
+    "new-surface/file.ts",
+    // A deleted file: who used it can't be seen any more.
+    "apps/cli/src/gone.ts",
+  ])
+    assert.deepEqual(chosen("README.md", path), everything, path);
+  assert.deepEqual(chosen(), everything);
+  assert.deepEqual(names(select("push", ["README.md"])), everything);
+});
+
+// Why: ci-ok is the only required check, so a job that is silently left out would let a broken change in.
+test("ci-ok passes only when exactly the chosen jobs ran", () => {
+  const ci = readFileSync(".github/workflows/ci.yml", "utf8");
+  const [, list = ""] = /\n {2}ci-ok:[\s\S]*?needs:\s*\[([^\]]+)\]/.exec(ci) ?? [];
+  const jobs = select("pull_request", ["apps/cli/src/guide.ts"]);
+  const outputs = { jobs: JSON.stringify(jobs), packages: '[{"id":"cli"}]' };
+  const results = Object.fromEntries(
+    list.split(",").flatMap((each) => {
+      const name = each.trim();
+      const skipped = name in jobs && jobs[name]?.length === 0;
+      return name
+        ? [[name, { result: skipped ? "skipped" : "success", outputs: name === "prepare" ? outputs : {} }]]
+        : [];
+    }),
+  );
+  assert.deepEqual(problems(results), []);
+  const change = (name: string, result: string) => ({ ...results, [name]: { result, outputs: {} } });
+  for (const [name, result] of [
+    ["isolation", "skipped"],
+    ["isolation", "failure"],
+    ["package", "skipped"],
+    ["package", "cancelled"],
+    ["lint", "skipped"],
+    ["security", "failure"],
+    ["live-path", "failure"],
+    ["live-path", "success"],
+    ["prepare", "failure"],
+  ] as const)
+    assert.equal(problems(change(name, result)).length, 1, `${name} ${result}`);
+  // Every other job of the workflow is a part of it, and it knows each of them.
+  const all = [...ci.slice(ci.indexOf("\njobs:")).matchAll(/^ {2}([\w-]+):$/gm)].map(([, name = ""]) => name);
+  assert.deepEqual(Object.keys(results).sort(), all.filter((name) => !["ci-ok", "release"].includes(name)).sort());
+  const { images: _, ...without } = results;
+  assert.deepEqual(problems(without), ["images is not a part of ci-ok"]);
+  assert.equal(problems({ ...results, extra: { result: "success", outputs: {} } }).length, 1);
+  for (const lost of [
+    { ...outputs, jobs: "" },
+    { ...outputs, packages: "" },
+  ])
+    assert.notDeepEqual(problems({ ...results, prepare: { result: "success", outputs: lost } }), []);
+});

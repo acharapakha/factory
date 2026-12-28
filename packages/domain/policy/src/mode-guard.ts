@@ -36,7 +36,7 @@ const GUARDED = [
   "apps/worker/src/bindings/critical.ts",
   "apps/cli/src/critical.ts",
   "scripts/critical-changes.ts",
-  "scripts/isolation.ts",
+  "scripts/ci-jobs.ts",
 ];
 /**
  * Larger files that also do other things, and the names in them by which they decide or pass a decision on. A change

@@ -240,7 +240,7 @@ test("a change to the rules themselves needs the owner, and says that it can be 
     "packages/domain/policy/src/machines/approval.generated.ts",
     "packages/features/projects/src/switches.ts",
     "apps/api/src/bindings/switches.ts",
-    "scripts/isolation.ts",
+    "scripts/ci-jobs.ts",
     "apps/api/src/bindings/chat-login.ts",
     "apps/api/src/bindings/program-reach.ts",
     "apps/api/src/bindings/readiness.ts",
