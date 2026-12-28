@@ -82,14 +82,15 @@ export async function orderTickets(input: OrderTicketsInput): Promise<OrderTicke
     const issueId = idOf(key);
     const issue = await source.getIssue({ kind: "id", id: issueId });
     if (!issue.ok) return stop(`run again once the ticket of ${key} can be read (${because(issue.error)})`, key);
+    // In any state: a ticket of the plan in another project stops the plan.
+    const wrong = elsewhere(projectId, key, issue.value);
+    if (wrong.length > 0) return stop(misplacedReason(projectId, wrong), key);
     const { archived, state } = issue.value;
     if (archived || (state.category !== "backlog" && state.category !== "unstarted")) {
       kept.push(key);
       continue;
     }
     if (state.category === "backlog") {
-      const wrong = elsewhere(projectId, key, issue.value);
-      if (wrong.length > 0) return stop(misplacedReason(projectId, wrong), key);
       const result = await source.updateIssueStatus({ issueId, stateId: todoStateId });
       if (!result.ok) {
         const advice = `look at the state of the ticket of ${key} in Linear, then run again`;

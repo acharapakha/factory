@@ -220,6 +220,32 @@ test("a ticket that changes its project before the move stays in the backlog", a
   }
 });
 
+// Why: such a ticket needs no move, but it still shows that the plan's tickets are not where they should be.
+test("a ticket that has left the project stops the plan in any state", async () => {
+  for (const change of [{ stateId: state("unstarted") }, { stateId: state("started") }, { archived: true }]) {
+    const { fake, source, publish } = open();
+    let relations = 0;
+    const moving: WorkSource = {
+      ...source,
+      async createBlockingRelation(input) {
+        const result = await source.createBlockingRelation(input);
+        relations += 1;
+        const shown = [...fake.issues.values()].find(({ title }) => title === "Ticket show");
+        if (relations === 3 && shown !== undefined) Object.assign(shown, { projectId: PROJECT_A }, change);
+        return result;
+      },
+    };
+    const result = await publish({ source: moving, projectId: PROJECT_B, todo: true });
+    assert.ok(!result.ok && result.step === "order", JSON.stringify(result));
+    assert.deepEqual([result.key, result.moved, result.kept], ["show", [], []]);
+    const others = [...fake.issues.values()].filter(({ title }) => title !== "Ticket show");
+    assert.deepEqual(
+      others.map(({ stateId }) => stateId),
+      Array(2).fill(state("backlog")),
+    );
+  }
+});
+
 // Why: the list that is read after a lost answer can show that an earlier ticket has left the project.
 test("after an unclear answer, an earlier ticket in another project stops the plan", async () => {
   const { fake, source, publish, titles, links } = open();
