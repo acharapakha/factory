@@ -68,7 +68,7 @@ test("cross-package includes file readers and the worker's whole path once", (t)
     ["packages/features/pipeline/src/workflows/index.ts", worker],
     // The test imports a helper that reads the packs.
     ["packages/packs/pack-core/CHARTER.md", "packages/domain/work/tests/pack-parity.test.ts"],
-    ["README.md", "packages/contracts/tests/machines.test.ts"],
+    ["README.md", "packages/tooling/boundaries/tests/imports.test.ts"],
     ["apps/api/src/main.ts", "apps/cli/tests/terminal.live.ts"],
     ["packages/connectors/github/src/facts.ts", "apps/api/tests/auto-start.test.ts"],
     ["packages/features/gateway/src/api/tools.ts", "apps/cli/tests/terminal.live.ts"],
@@ -79,6 +79,12 @@ test("cross-package includes file readers and the worker's whole path once", (t)
     ["packages/features/projects/src/api/index.ts", "apps/cli/tests/project-request.test.ts"],
     // It writes its program to the input of Node.
     ["packages/connectors/github/src/index.ts", "apps/worker/tests/corrected-change.test.ts"],
+    // A path in parts, from the package, from a unit in it, and from the test's own folder.
+    ["packages/platform/scan/src/pin.ts", "packages/contracts/tests/ledger-recovery-remediation.test.ts"],
+    ["packages/contracts/kernel/src/result.ts", "packages/tooling/boundaries/tests/apps.test.ts"],
+    ["packages/platform/fault-hook/src/faults.ts", "packages/testkit/tests/faults.test.ts"],
+    // Its program searches for the machines of all packages.
+    ["packages/domain/work/machines/item.machine.json", "packages/contracts/tests/negative-matrix.test.ts"],
     // A shell script holds the program.
     ["packages/domain/policy/src/index.ts", "apps/api/tests/stand-in/approvals.test.ts"],
     // It loads the packs through a function that finds them from the root of the repository.
@@ -109,6 +115,8 @@ test("a change to a GitHub connector test leaves out unrelated readers", () => {
     "apps/api/tests/auto-start.test.ts",
     "packages/features/pipeline/tests/work-item.test.ts",
     "packages/platform/temporal/tests/temporal.test.ts",
+    // It starts a program that searches, but only for machines.
+    "packages/contracts/tests/negative-matrix.test.ts",
   ])
     assert.ok(!found.includes(file), file);
   const source = readers("pull_request", ["packages/connectors/github/src/facts.ts"]);

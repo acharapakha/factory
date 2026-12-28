@@ -100,13 +100,16 @@ function graph(gone: readonly string[] = []) {
     const reader = mode === "reader";
     const precise = mode === "precise";
     const owner = packageOf(folder);
+    const unit = reader ? unitOf(join(folder, "file")) : undefined;
     // A program that reads a folder doesn't start the tests and commands in it. A command does.
     // Whoever names a whole unit or package says nothing about one file in it.
     const vague = (path: string) => precise && (holders.has(path) || holding.has(path) || path.split("/").length < 3);
     const inside = (path: string) =>
       (vague(path) ? [] : below(path)).filter((each) => !script || !/\.(test\.\w+|sh)$/.test(each));
     // A pattern in a program is data for it, such as a rule about paths. In a command it stands for files.
-    const plainText = script ? text.replace(/[\w./-]*\*[\w./*-]*/g, " ") : text;
+    const patternless = script ? text.replace(/[\w./-]*\*[\w./*-]*/g, " ") : text;
+    // join(ROOT, "packages", "x.ts") names packages/x.ts.
+    const plainText = reader ? `${patternless}\n${patternless.replace(/["'`]\s*,\s*["'`]/g, "/")}` : patternless;
     // What a variable holds can be a path, too.
     const known = `${plainText}\n${plainText.replace(/\$\{[^{}]*\}|\$\w+/g, "*")}`;
     for (const token of unique(known.match(/[\w@./*-]+/g) ?? [])) {
@@ -132,7 +135,7 @@ function graph(gone: readonly string[] = []) {
       // A test starts a program in its package, and names a file from there.
       const home = normalize(join(owner ?? ".", path));
       if (files.has(home)) found.push(home);
-      for (const base of unique(reader && owner ? [".", folder, owner] : [".", folder])) {
+      for (const base of unique(reader && owner ? [".", folder, owner, unit ?? owner] : [".", folder])) {
         const plain = normalize(join(base, start)).replace(/\/$/, "");
         // The folder that a program works in, or one above it, says nothing about what it reads there.
         if (/^[./]*$/.test(normalize(start)) || plain.startsWith("..")) continue;
@@ -181,13 +184,20 @@ function graph(gone: readonly string[] = []) {
       for (const cwd of [packageOf(path) ?? ".", ...paths.filter((file) => folders.has(file))])
         paths.push(...named(inline.join("\n"), cwd, true));
     }
-    const starts = /\b(?:spawn|fork|execFile)(?:Sync)?\(/.test(body);
+    const starts = /\b(?:spawn|fork|execFile)(?:Sync)?\b/.test(body);
     // A program can be named from the folder that it is started in.
     const programs = starts
       ? [...body.matchAll(/["']([\w-][\w./-]*\.[mc]?[jt]s)["']/g)].map(([, name = ""]) => name)
       : [];
     for (const cwd of paths.filter((file) => folders.has(file)))
       for (const name of programs) if (files.has(join(cwd, name))) paths.push(join(cwd, name));
+    // A search reads what its patterns match, from a folder that only the program knows.
+    const searches = [...body.matchAll(/\bglobSync\(([^;]*)/g)].map(([, call = ""]) =>
+      [...call.replace(/\{[^{}]*\bcwd\b[^{}]*\}/g, "").matchAll(/["'`]([^"'`]*\*[^"'`]*)["'`]/g)].map(
+        ([, pattern = ""]) => `**/${pattern.replace(/\$\{[^{}]*\}/g, "*").replace(/^(\.{0,2}\/)+/, "")}`,
+      ),
+    );
+    for (const pattern of unique(searches.flat())) paths.push(...all.filter((file) => matchesGlob(file, pattern)));
     const root = /(?<!cwd: )new URL\(\s*["'`](\.\.\/){3,}/.test(body);
     const made = {
       paths,
@@ -196,7 +206,8 @@ function graph(gone: readonly string[] = []) {
       follow: root || isTest(path) || path.startsWith("packages/testkit/") || !/\/(src|generated)\//.test(path),
       // A root alone says nothing about which files the helper reads.
       always:
-        /\bls-files\b|\bglobSync\([^;]*(?:cwd:|\.\.\/|packages\/|apps\/)/.test(body) ||
+        /\bls-files\b/.test(body) ||
+        searches.some((patterns) => !patterns.length) ||
         /new URL\(\s*`(\.\.\/){3,}\$\{/.test(body) ||
         (root && !paths.length),
     };
