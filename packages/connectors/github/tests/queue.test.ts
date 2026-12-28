@@ -27,7 +27,7 @@ const removed = {
   __typename: "RemovedFromMergeQueueEvent",
   createdAt: "2026-01-01T00:01:00Z",
   beforeCommit: { oid: group },
-  reason: "Checks failed",
+  reason: "failed_checks",
 };
 const timeline = (...nodes: unknown[]) => ({ nodes, pageInfo: { hasPreviousPage: false, hasNextPage: false } });
 const dequeued = () => Response.json({ data: { dequeuePullRequest: { mergeQueueEntry: { id: entry.id } } } });
@@ -216,6 +216,33 @@ for (const [fields, result] of [
   });
 }
 
+// Why: GitHub writes a removal for a merge too, seconds before the pull request says so, and sometimes it never does.
+// Taken for a failure, the same change would be queued and merged again.
+test("a merge that the pull request doesn't show yet is neither removed nor closed", async () => {
+  const timelineItems = timeline(added, { ...removed, reason: "merged" });
+  for (const state of ["OPEN", "CLOSED"]) {
+    const { host, writes } = fixture({ state, timelineItems });
+    assert.partialDeepStrictEqual(await host.readQueue(target), {
+      error: { kind: "unavailable", retryable: true, reason: "queue_merge_unconfirmed" },
+    });
+    assert.partialDeepStrictEqual(await host.enqueuePr(enqueue), { error: { notSent: true } });
+    assert.equal((await host.dequeuePr(dequeue)).ok, false);
+    assert.equal(writes.length, 0);
+  }
+  // Somebody queued it again, and that attempt failed.
+  const later = (event: object) => ({ ...event, createdAt: "2026-01-01T00:02:00Z" });
+  const again = timeline(added, { ...removed, reason: "merged" }, later(added), later(removed));
+  assert.equal((await fixture({ timelineItems: again }).host.readQueue(target)).ok, false);
+  const merged = fixture({ state: "MERGED", mergeCommit: { oid: group }, timelineItems });
+  assert.partialDeepStrictEqual(await merged.host.readQueue(target), { value: { status: "merged" } });
+});
+
+// Why: GitHub's times have whole seconds, and a conflict can throw a pull request out at once.
+test("a removal in the second of its addition counts by its place", async () => {
+  const { host } = fixture({ timelineItems: timeline(added, { ...removed, createdAt: added.createdAt }) });
+  assert.partialDeepStrictEqual(await host.readQueue(target), { value: { status: "removed" } });
+});
+
 // Why: neither partial data nor an old removal proves absence.
 test("incomplete or contradictory queue reads stay unknown", async () => {
   for (const fields of [
@@ -229,7 +256,16 @@ test("incomplete or contradictory queue reads stay unknown", async () => {
     assert.equal((await fixture(fields).host.readQueue(target)).ok, false);
   const { host, replies } = fixture();
   replies.read = () => Response.json({ data: null, errors: [{ type: "FORBIDDEN" }] });
-  assert.equal((await host.readQueue(target)).ok, false);
+  assert.partialDeepStrictEqual(await host.readQueue(target), { error: { kind: "unavailable", retryable: true } });
+});
+
+// Why: GitHub's answer may leave the entry out. Then only another look tells.
+test("dequeue looks again if the answer names no entry", async () => {
+  const { host, replies, writes } = fixture(waiting);
+  replies.write = () => Response.json({ data: { dequeuePullRequest: { mergeQueueEntry: null } } });
+  replies.next = { isInMergeQueue: false, mergeQueueEntry: null, timelineItems: timeline(added, removed) };
+  assert.deepEqual(await host.dequeuePr(dequeue), { ok: true, value: { ...seen, ...removal } });
+  assert.equal(writes.length, 1);
 });
 
 // Why: GitHub accepts only the PR ID, so a replacement entry must be caught before sending.

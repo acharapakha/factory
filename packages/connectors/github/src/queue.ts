@@ -4,14 +4,15 @@ import {
   type MergeQueue,
   PR_CHANGED,
   PR_NOT_OPEN,
+  QUEUE_MERGE_UNCONFIRMED,
   type QueueEntry,
   type QueueStatus,
   type ReadQueueRequest,
 } from "@acharapakha/factory-ports/code-host";
 import { isNonNegativeInt, isPositiveInt, type OpenReadSession, type ReadSession } from "./facts.ts";
-import { fail, invalid, ok, record } from "./http.ts";
+import { fail, invalid, ok, record, unavailable } from "./http.ts";
 import { assessMerge } from "./merge.ts";
-import { branch, malformed, readWith, sha, timestamp, validTarget } from "./pr-read.ts";
+import { branch, readWith, sha, timestamp, validTarget } from "./pr-read.ts";
 import { validDigest } from "./probes.ts";
 import { validPolicy } from "./pulls.ts";
 import { ambiguous, type OpenWriter, precondition, unreadable, violation, type Writer, writeWith } from "./write.ts";
@@ -63,7 +64,10 @@ function entry(raw: unknown, headSha: string): QueueEntry | undefined {
   return { id: key, state, position, enqueuedAt, headSha, groupBaseSha, groupHeadSha };
 }
 
-function status(pr: Record<string, unknown>, observedAtMs: number): QueueStatus | undefined {
+function status(
+  pr: Record<string, unknown>,
+  observedAtMs: number,
+): QueueStatus | typeof QUEUE_MERGE_UNCONFIRMED | undefined {
   const { headRefOid: headSha, baseRefName: baseRef, state, isInMergeQueue, mergeQueueEntry, timelineItems } = pr;
   const mergeCommitSha = oid(pr.mergeCommit);
   if (
@@ -80,6 +84,7 @@ function status(pr: Record<string, unknown>, observedAtMs: number): QueueStatus 
   const { nodes, pageInfo } = timelineItems;
   if (pageInfo.hasNextPage !== false || typeof pageInfo.hasPreviousPage !== "boolean") return;
   let added: string | undefined;
+  let landed = false;
   let removal: Extract<QueueStatus, { status: "removed" }> | undefined;
   for (const event of nodes) {
     if (!record(event) || !timestamp(event.createdAt)) return;
@@ -92,6 +97,7 @@ function status(pr: Record<string, unknown>, observedAtMs: number): QueueStatus 
       const groupHeadSha = oid(event.beforeCommit);
       if ((reason !== null && typeof reason !== "string") || groupHeadSha === undefined) return;
       if (removal && removedAt <= removal.removedAt) return;
+      landed ||= reason === "merged";
       removal = { ...seen, status: "removed", reason, removedAt, groupHeadSha };
     } else return;
   }
@@ -103,12 +109,18 @@ function status(pr: Record<string, unknown>, observedAtMs: number): QueueStatus 
   if (mergeQueueEntry !== null) return;
   if (state === "MERGED" && mergeCommitSha) return { ...seen, status: "merged", mergeCommitSha };
   if (mergeCommitSha !== null) return;
+  // GitHub writes this removal before it marks the pull request as merged, and in rare cases it never marks it.
+  if (landed) return QUEUE_MERGE_UNCONFIRMED;
   if (state === "CLOSED") return { ...seen, status: "closed" };
   if (state !== "OPEN") return;
   // Only the newest page matters if it contains both sides of the last attempt.
   if (!nodes.length && !pageInfo.hasPreviousPage) return { ...seen, status: "not_queued" };
-  if (removal && added && removal.removedAt > added) return removal;
+  // The times have whole seconds, so within one the order of the events counts.
+  if (removal && added && removal.removedAt >= added) return removal;
 }
+
+// GitHub answers a used-up limit or a failed part with 200, so another look can succeed.
+const incomplete = () => unavailable("Incomplete GitHub queue answer");
 
 async function look(s: ReadSession, { repo, prNumber }: ReadQueueRequest) {
   const variables = {
@@ -123,11 +135,12 @@ async function look(s: ReadSession, { repo, prNumber }: ReadQueueRequest) {
   if (!response.ok) return response;
   const { body, status: code } = response.value;
   if (code !== 200 || !record(body) || "errors" in body || !record(body.data) || !record(body.data.repository))
-    return malformed();
+    return incomplete();
   const pr = body.data.repository.pullRequest;
-  if (!record(pr) || !id(pr.id) || typeof pr.isMergeQueueEnabled !== "boolean") return malformed();
+  if (!record(pr) || !id(pr.id) || typeof pr.isMergeQueueEnabled !== "boolean") return incomplete();
   const current = status(pr, s.now());
-  return current ? ok({ current, pullRequestId: pr.id, enabled: pr.isMergeQueueEnabled }) : malformed();
+  if (current === QUEUE_MERGE_UNCONFIRMED) return unavailable(current);
+  return current ? ok({ current, pullRequestId: pr.id, enabled: pr.isMergeQueueEnabled }) : incomplete();
 }
 
 type Mutation = { id: string } | { pullRequestId: string; expectedHeadOid: string; jump: false };
@@ -221,7 +234,8 @@ export function queueOperations(open: OpenReadSession, writer: OpenWriter, now: 
         if (current.entry.id !== entryId) return precondition("queue_entry_changed");
         const result = await mutate(send, { id: pullRequestId });
         if (!result.ok) return result;
-        if (!record(result.value) || result.value.id !== entryId) return ambiguous("dequeue_pr");
+        if (result.value !== null && (!record(result.value) || result.value.id !== entryId))
+          return ambiguous("dequeue_pr");
         const after = await look(s, req);
         if (!after.ok || after.value.pullRequestId !== pullRequestId || s.invalidated()) return ambiguous("dequeue_pr");
         const observed = after.value.current;

@@ -66,6 +66,11 @@ export const CHECKS_CHANGED = "ci_changed";
 export const HOST_REFUSED_MERGE = "host_refused_merge";
 /** The branch has no merge queue. Nothing was sent. */
 export const MERGE_QUEUE_DISABLED = "merge_queue_disabled";
+/**
+ * The queue says that it merged the pull request, and the pull request doesn't show it. That mostly lasts seconds, but it
+ * can stay. Only the commits of the base branch then prove the merge. It must not be queued again.
+ */
+export const QUEUE_MERGE_UNCONFIRMED = "queue_merge_unconfirmed";
 /** Reasons of a merge that was not sent. An earlier call that landed after all leaves the same traces. */
 export const BASE_SHA_MOVED = "base_sha_moved";
 export const PR_NOT_OPEN = "pr_not_open";
