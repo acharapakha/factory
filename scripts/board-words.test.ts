@@ -108,6 +108,18 @@ const LINES: readonly (readonly [source: string | null, example: string, place: 
     "text",
   ],
   ["Checks now: ….", "Checks now: failed.", "box"],
+  ["The factory ran none of the ticket's commands on this commit.", "", "box"],
+  ["The factory ran the ticket's own commands on this commit, in the agent's sandbox:", "", "box"],
+  ["  passed: …", '  passed: "node --test a.test.ts"', "box"],
+  ["  FAILED with exit code …: …", '  FAILED with exit code 1: "pnpm run boundaries"', "box"],
+  ["  NOT FINISHED (…): …", '  NOT FINISHED (time limit): "pnpm test"', "box"],
+  [". On the old code it failed, as it should.", '  passed: "a". On the old code it failed, as it should.', "box"],
+  [
+    ". ON THE OLD CODE IT PASSED TOO, so its tests may not prove the change.",
+    '  passed: "a". ON THE OLD CODE IT PASSED TOO, so its tests may not prove the change.',
+    "box",
+  ],
+  [". On the old code it did not finish.", '  passed: "a". On the old code it did not finish.', "box"],
   [
     "The ticket's code and address were searched for in all of this and in every added line, and not found.",
     "",
@@ -139,13 +151,16 @@ const LINES: readonly (readonly [source: string | null, example: string, place: 
 // Why: whoever decides reads the box and may skip the rest. A warning that is only in the long text is easily missed.
 test("the board puts every warning of an approval's card into its box, also one that is new", () => {
   const code = (name: string) => read(`packages/features/human-desk/src/api/${name}.ts`);
+  // These are put into a line and are none of their own.
+  const parts = ["pull request", "time limit", "output limit", "sandbox failed"];
   const written = [
     ...textsIn(part(code("card"), "const OTHER_MARKS", "/** As the wire counts")),
     ...textsIn(part(code("card"), "function describe(", "/** All facts of one card")),
     ...textsIn(part(code("jobs"), "export function jobLines", "\n}\n")),
     ...textsIn(part(code("mark"), "export function hitLines", "\n}\n")),
     ...textsIn(part(code("joined"), "export const joinLines", "\n];\n")),
-  ].filter((text) => text !== "pull request");
+    ...textsIn(part(code("named-checks"), "export function checkLines", "\n}\n")),
+  ].filter((text) => !parts.includes(text));
   // A line that is new or has changed gets its place in the list above.
   assert.deepEqual(LINES.flatMap(([source]) => source ?? []).toSorted(), written.toSorted());
 

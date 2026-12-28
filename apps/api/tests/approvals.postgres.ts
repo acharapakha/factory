@@ -782,6 +782,7 @@ test("the inbox and the card show what an approval would push and merge", async 
     `3. Merge it into "main" at ${base} (method: squash).`,
     'Checks before the merge: these must pass: "test". Every check that the target branch requires must be there. No check may fail or still be running. Others may be skipped or neutral.',
     "Checks now: passed.",
+    "The factory ran none of the ticket's commands on this commit.",
     "The ticket's code and address were searched for in all of this and in every added line, and not found.",
     "Not searched for: other words of the ticket. Compare the texts above and the files yourself.",
     "Not checked: changes to files that were hidden from the agent, changes to contract tests that nobody agreed to, and code taken over from an experiment.",
