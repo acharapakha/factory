@@ -35,6 +35,8 @@ test("the runner reads the program before it connects", (t) => {
 for (const missing of ["claude", "codex", "agy"])
   test(`the runner still connects when only ${missing} is missing`, (t) => {
     const { env, home } = machine(t);
+    const address = "worker@example.invalid";
+    writeFileSync(join(home, "account"), `claude: ${address}\ncodex: ${address}\nagy: ${address}\n`);
     const program = join(home, "codex");
     const model = "gpt-6-luna";
     if (missing === "claude") {
@@ -129,16 +131,15 @@ test("a failed connection or missing version clears all projects before and afte
 // Why: Claude updates itself. If the runner then took the API down, nobody could see or cancel the
 // open ticket. Exit code 75 tells the start to go on without the runner. Without open work nothing is lost by stopping.
 test("with open work a runner without a usable program sits out and says why", async (t) => {
-  for (const [made, why] of [[{ version: "none" }, "claude --version"]] as const) {
-    const { code, last } = await startBeside(t, () => true, made);
-    assert.equal(code, 75, last);
-    assert.match(last, /^Runner stopped: .*No configured profile.*No agent runs.*open ticket/);
-    assert.ok(last.includes(why), last);
-    // The last line is what the owner sees of a start that ended, so there it must say what to do, too.
-    const closed = await startBeside(t, () => false, made);
-    assert.equal(closed.code, 1, closed.last);
-    assert.ok(closed.last.includes(why) && !closed.last.includes("open ticket"), closed.last);
-  }
+  const made = { version: "none" };
+  const { code, last } = await startBeside(t, () => true, made);
+  assert.equal(code, 75, last);
+  assert.match(last, /^Runner stopped: .*No configured profile.*No agent runs.*open ticket/);
+  assert.ok(last.includes("claude --version"), last);
+  // The last line is what the owner sees of a start that ended, so there it must say what to do, too.
+  const closed = await startBeside(t, () => false, made);
+  assert.equal(closed.code, 1, closed.last);
+  assert.ok(closed.last.includes("claude --version") && !closed.last.includes("open ticket"), closed.last);
 });
 
 // Why: the login is shared. A ticket in either project must keep the board available.

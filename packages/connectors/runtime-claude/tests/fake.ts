@@ -79,7 +79,6 @@ export interface Installed {
   open(options?: Partial<ClaudeRuntimeOptions>): ClaudeRuntime;
   /** Every start for a session. */
   launches(): readonly Launch[];
-  allLaunches(): readonly Launch[];
   /** Does `work` while no signal ends a process of the program, and then ends them. */
   withoutSignals(work: () => Promise<void>): Promise<void>;
   /** Processes the program started and left running. */
@@ -127,7 +126,7 @@ exec '${process.execPath}' '${fake}' '${file}' "$@"\n`,
   };
   /** The program may be writing right now. What follows the last line end is no line yet. */
   const lines = (path: string) => (existsSync(path) ? readFileSync(path, "utf8").split("\n").slice(0, -1) : []);
-  const allLaunches = () => lines(`${file}.launches`).map((line): Launch => JSON.parse(line));
+  const launches = () => lines(`${file}.launches`).map((line): Launch => JSON.parse(line));
   writeProgram("first");
   set({});
   mkdirSync(join(root, "runs"), { mode: 0o700 });
@@ -148,12 +147,11 @@ exec '${process.execPath}' '${fake}' '${file}' "$@"\n`,
     control,
     set,
     open,
-    allLaunches,
+    launches,
     update: (version) => {
       set({ version });
       writeProgram(version);
     },
-    launches: () => allLaunches(),
     withoutSignals: async (work) => {
       const kill = process.kill.bind(process);
       const deaf = mock.method(process, "kill", (pid: number, signal?: NodeJS.Signals | 0) =>
@@ -164,7 +162,7 @@ exec '${process.execPath}' '${fake}' '${file}' "$@"\n`,
       } finally {
         deaf.mock.restore();
         const left = () =>
-          [...lines(`${file}.children`).map(Number), ...allLaunches().map(({ pid }) => pid)].filter(alive);
+          [...lines(`${file}.children`).map(Number), ...launches().map(({ pid }) => pid)].filter(alive);
         for (const pid of left()) kill(pid, "SIGKILL");
         await until(() => left().length === 0, "the end of what stayed");
       }

@@ -186,7 +186,6 @@ switch (args[0]) {
         assert.deepEqual(message, { method: "initialized" });
       } else if (step === 3 && control.account !== undefined) {
         assert.deepEqual(message, { id: 2, method: "account/read", params: { refreshToken: false } });
-        if (control.scenario === "silent") await hold();
         await line({ id: 2, result: { account: control.account } });
       } else {
         const id = step - 1;
@@ -202,7 +201,7 @@ switch (args[0]) {
         await line(control.frame ?? { id, error: { code: -32600, message: "private" } });
       }
     }
-    assert.equal(step, 3);
+    assert.equal(step, control.account === undefined ? 3 : 4);
     process.exit(control.scenario === "failed_exit" ? 1 : 0);
     break;
   }
