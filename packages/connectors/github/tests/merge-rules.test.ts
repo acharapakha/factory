@@ -17,8 +17,9 @@ const reviews = (count: number, owners: boolean, resolve: boolean) => ({
 const denied = { status: "unknown", reason: "missing_permission" };
 const invalid = { status: "unknown", reason: "upstream_error" };
 
-async function read(rules: Response, summary = bare, protection = json({}, 404)) {
+async function read(rules: Response, summary = bare, protection = json({}, 404), live = json({}, 403)) {
   const { host, repo } = createFactsHost({
+    "/graphql": live,
     "/repos/acme/widget/rules/branches/main?per_page=100": rules,
     [branch]: summary,
     [`${branch}/protection`]: protection,
@@ -129,7 +130,7 @@ test("unreadable rules leave each unproven requirement unknown", async () => {
   });
 });
 
-// Why: only active rules can require a queue, even when the branch read fails.
+// Why: a rule that asks for a queue counts, whatever a classic protection says.
 test("a queue remains known when the branch cannot be read", async () => {
   assert.partialDeepStrictEqual(await read(json([queue]), json({}, 502)), {
     requiresMergeQueue: true,
@@ -137,6 +138,20 @@ test("a queue remains known when the branch cannot be read", async () => {
     requiresCodeOwnerReview: invalid,
     requiresConversationResolution: invalid,
   });
+});
+
+// Why: a classic protection can require a queue too, and no REST answer shows it.
+test("a queue of a classic protection is found, and never guessed away", async () => {
+  const live = (mergeQueue: unknown, more = {}) => json({ data: { repository: { mergeQueue } }, ...more });
+  for (const [answer, requiresMergeQueue] of [
+    [live({ id: "queue" }), true],
+    [live(null), false],
+    [live(null, { errors: [{ type: "FORBIDDEN" }] }), invalid],
+    [live(undefined), invalid],
+    [json({ data: { repository: null } }), invalid],
+    [json({}, 403), denied],
+  ] as const)
+    assert.partialDeepStrictEqual(await read(json([]), protectedBranch, json({}), answer), { requiresMergeQueue });
 });
 
 // Why: malformed fields prove neither zero approvals nor permission to leave threads open.
@@ -156,7 +171,7 @@ test("bad review fields leave the other fields intact", async () => {
 // Why: a rule without a type could be a queue or another review rule.
 test("an unidentified rule cannot prove the absence of a requirement", async () => {
   assert.partialDeepStrictEqual(await read(json([{}, reviews(1, false, true)])), {
-    requiresMergeQueue: invalid,
+    requiresMergeQueue: denied,
     requiredApprovals: invalid,
     requiresCodeOwnerReview: invalid,
     requiresConversationResolution: true,
@@ -166,7 +181,7 @@ test("an unidentified rule cannot prove the absence of a requirement", async () 
 // Why: a missing protection flag gives no evidence that classic reviews are off.
 test("an incomplete branch summary cannot rule out classic requirements", async () => {
   assert.partialDeepStrictEqual(await read(json([]), json({ name: "main" })), {
-    requiresMergeQueue: false,
+    requiresMergeQueue: denied,
     requiredApprovals: invalid,
     requiresCodeOwnerReview: invalid,
     requiresConversationResolution: invalid,

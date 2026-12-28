@@ -459,6 +459,8 @@ export function githubCodeHost(options: GitHubCodeHostOptions | GitHubCliOptions
     return result.ok ? ok(result.value.grantedPermissions) : result;
   }
 
+  const graphql = (base: string) => `${base.replace(/\/api\/v3$/, "/api")}/graphql`;
+
   async function openReadSession({ owner, name }: CodeHostRepo, shared?: Access): Promise<CodeHostResult<ReadSession>> {
     if (!base.ok) return base;
     const initial = shared ? ok(shared) : await access({ owner, name }, "read", false);
@@ -484,6 +486,7 @@ export function githubCodeHost(options: GitHubCodeHostOptions | GitHubCliOptions
           ? entry.grantedPermissions.pull === "read" &&
             ["contents", "pull_requests", "checks", "statuses", "actions"].includes(name)
           : Object.hasOwn(entry.grantedPermissions, name),
+      graphql: (body) => entry.send(graphql(base.value), "POST", body),
       get,
       getPages: (url) => pages(url, maxPages, get, aliases),
     });
@@ -576,7 +579,7 @@ export function githubCodeHost(options: GitHubCodeHostOptions | GitHubCliOptions
     },
     async mergeRule(repo, branch) {
       const session = await openReadSession(repo);
-      return session.ok ? ok(await fetchMergeRule(session.value, branch)) : session;
+      return session.ok ? ok(await fetchMergeRule(session.value, repo, branch)) : session;
     },
     dispose,
     async verifyWebhook(input) {

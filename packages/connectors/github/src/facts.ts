@@ -53,6 +53,7 @@ export interface ReadSession {
   invalidated(): boolean;
   now(): number;
   canQuery(name: string): boolean;
+  graphql(body: unknown): Promise<CodeHostResult<Reply>>;
   get(url: string): Promise<CodeHostResult<Reply>>;
   getPages(url: string): Promise<CodeHostResult<readonly unknown[]>>;
 }
@@ -845,23 +846,39 @@ async function mergeChecks(session: ReadSession, source: BranchRules): Promise<M
   return { requiresChecks, requiresUpToDate: typeof strict === "boolean" ? strict : null };
 }
 
+/** Whether the branch surely has no classic protection. A ruleset alone makes a branch protected, too. */
+function withoutClassic({ classic, branch }: BranchRules): boolean {
+  const body = classic.ok ? classic.value.body : undefined;
+  if (!record(body) || body.name !== branch) return false;
+  return body.protected === false || (record(body.protection) && body.protection.enabled === false);
+}
+
+/** A classic protection can require a queue as well, and only GraphQL tells. */
+async function liveQueue(session: ReadSession, repo: CodeHostRepo, branch: string): Promise<Requirement> {
+  const query = `query Queue($owner: String!, $name: String!, $branch: String!) {
+  repository(owner: $owner, name: $name, followRenames: false) { mergeQueue(branch: $branch) { id } }
+}`;
+  const reply = await session.graphql({ query, variables: { owner: repo.owner, name: repo.name, branch } });
+  if (!reply.ok) return unknownFact(mapErrorReason(reply.error));
+  const { body } = reply.value;
+  const repository = record(body) && !("errors" in body) && record(body.data) ? body.data.repository : undefined;
+  const queue = record(repository) ? repository.mergeQueue : undefined;
+  return queue === null ? false : record(queue) ? true : unknownFact("upstream_error");
+}
+
 interface Reviews {
   readonly count: unknown;
   readonly owners: unknown;
   readonly resolve: unknown;
 }
 
-async function classicReviews(
-  session: ReadSession,
-  { classic, branch, path }: BranchRules,
-): Promise<Reviews | CodeHostUnknownFact> {
+async function classicReviews(session: ReadSession, source: BranchRules): Promise<Reviews | CodeHostUnknownFact> {
+  const { classic, branch, path } = source;
   if (!classic.ok) return unknownFact(mapErrorReason(classic.error));
   const { body } = classic.value;
   if (!record(body) || body.name !== branch || typeof body.protected !== "boolean")
     return unknownFact("upstream_error");
-  // A ruleset alone makes a branch protected too. Then the classic protection is off and has no details.
-  if (!body.protected || (record(body.protection) && body.protection.enabled === false))
-    return { count: 0, owners: false, resolve: false };
+  if (withoutClassic(source)) return { count: 0, owners: false, resolve: false };
   const endpoint = `/branches/${path}/protection`;
   const detail = await session.get(session.repoUrl + endpoint);
   if (!detail.ok) return unknownFact(mapErrorReason(detail.error));
@@ -875,7 +892,7 @@ async function classicReviews(
   };
 }
 
-export async function fetchMergeRule(session: ReadSession, branch: string): Promise<MergeRule> {
+export async function fetchMergeRule(session: ReadSession, repo: CodeHostRepo, branch: string): Promise<MergeRule> {
   const source = await fetchBranchRules(session, branch);
   const [checks, classic] = await Promise.all([mergeChecks(session, source), classicReviews(session, source)]);
   const invalid = unknownFact("upstream_error");
@@ -924,6 +941,8 @@ export async function fetchMergeRule(session: ReadSession, branch: string): Prom
   }
   // Classic protection can ask for at most six approvals.
   addReviews(classic, 6);
+  if (requiresMergeQueue !== true && (requiresMergeQueue !== false || !withoutClassic(source)))
+    requiresMergeQueue = await liveQueue(session, repo, branch);
   return { ...checks, requiresMergeQueue, requiredApprovals, requiresCodeOwnerReview, requiresConversationResolution };
 }
 
