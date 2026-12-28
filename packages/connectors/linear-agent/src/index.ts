@@ -43,7 +43,18 @@ export interface StatusSync {
 }
 
 export { type AgentQuota, type AgentSettings, linearAgentCalls } from "./agent.ts";
+export { type CreatedTicket, type CreateTicketsInput, type CreateTicketsResult, createTickets } from "./create.ts";
+export { type OrderTicketsInput, type OrderTicketsResult, orderTickets } from "./order.ts";
+export { type PublishPlanInput, type PublishPlanResult, publishPlan } from "./plan.ts";
 export type { AgentCommand, AgentProcess, AgentReply } from "./process.ts";
+export {
+  describeTicket,
+  previewTicketList,
+  readTicketList,
+  type Ticket,
+  type TicketCheck,
+  type TicketList,
+} from "./ticket-list.ts";
 
 export interface LinearAgentOptions extends Scope {
   /** The Claude Code executable, and the plugin folder that carries the owner's Linear integration. */
