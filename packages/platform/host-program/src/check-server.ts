@@ -74,12 +74,6 @@ export const parseFields = (text: string): Fields => {
 /** The objects in a list. */
 export const each = (value: unknown): readonly Fields[] => (Array.isArray(value) ? value.filter(isFields) : []);
 
-/** Begins a streamed answer. Gives what sends one event of it. */
-export function openStream(response: ServerResponse): (type: string, fields: object) => void {
-  response.writeHead(200, { "content-type": "text/event-stream" });
-  return (type, fields) => response.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...fields })}\n\n`);
-}
-
 export async function openCheckServer(plan: CheckServerPlan): Promise<CheckServer> {
   const token = randomBytes(32).toString("base64url");
   const requests: string[] = [];

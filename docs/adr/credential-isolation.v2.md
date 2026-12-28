@@ -15,6 +15,8 @@ knowledge_links: []
 
 Source: architecture review, 2026-12; credential probe runs in the sandbox images, 2026-12.
 
+> **Amended 2026-12-28.** For `claude` and `codex` the probe no longer runs at each start of the runner. `scripts/start-options.live.ts` tests their closed start settings by hand, once for each new version of the program, before a release. A turn that still uses a tool of the host fails. Where this record requires the probe before an adapter is enabled, that now holds for `agy` only.
+
 ## What changed from v1
 
 - **Native mode for every provider.** v1 kept the readable-token exception off and preferred `proxy_injected`. The owner has now taken the exception for `claude`, `codex` and `agy`: each runs native on its own login, with narrowed preconditions. `proxy_injected` is kept as a fallback and is not built in the first milestones.

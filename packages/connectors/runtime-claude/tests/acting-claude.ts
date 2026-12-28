@@ -1,6 +1,5 @@
 // A stand-in for the Claude program that does a small piece of work through the run's two tool servers, as a model
-// would: `node acting-claude.ts <control file> <the program's own arguments>`. The version and the check are played
-// by the other stand-in, so a session starts only after the same check as with the real program. What to change is in
+// would: `node acting-claude.ts <control file> <the program's own arguments>`. What to change is in
 // the control file's `work`, and in its `corrected` once the prompt holds what the owner wrote. It repeats safely: what an earlier turn already did is not done again.
 
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -29,8 +28,7 @@ const option = (name: string): string => {
   const at = args.indexOf(name);
   return (at < 0 ? undefined : args[at + 1]) ?? "";
 };
-if (args[0] === "--version" || args.includes("--no-session-persistence") || process.env.CLAUDE_CONFIG_DIR !== undefined)
-  await import("./fake-claude.ts");
+if (args[0] === "--version") await import("./fake-claude.ts");
 else await act();
 
 async function act(): Promise<void> {
