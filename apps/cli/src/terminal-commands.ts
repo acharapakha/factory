@@ -17,6 +17,7 @@ import { statusCosts } from "./spend-text.ts";
 import { type Progress, type Reason, type Usage, workText } from "./status-text.ts";
 import { stepsVerb, stepText } from "./steps.ts";
 import { steerVerb, talkVerb } from "./talk.ts";
+import { itemOfTicket } from "./ticket-item.ts";
 import { lookUntil, MAX_WAIT_SECONDS, waitSeconds } from "./wait.ts";
 import { withdrawVerb } from "./withdraw.ts";
 
@@ -461,6 +462,19 @@ function readStatus(
   });
 }
 
+/** A ticket's key. The factory's own item IDs begin with a small letter. */
+const TICKET_KEY = /^[A-Z][A-Z0-9]*-[1-9][0-9]*$/;
+
+/** The newest item of the ticket, as `data.itemId` of an `ok` outcome. */
+function findItem(commands: Commands, project: string | undefined, key: string): Promise<Outcome> {
+  return commands.read(project, ["ListWork"], async ({ client }, call) => {
+    const itemId = await itemOfTicket(client, key, call);
+    if (itemId !== undefined) return { status: "ok", data: { itemId }, text: "" };
+    const sentence = `No work on this ticket was started in this project. See the tickets with: ${commandLine(project, "queue")}`;
+    return { status: "refused", code: "ticket_not_started", sentence };
+  });
+}
+
 function cancelVerb(commands: Commands): Verb {
   return {
     name: "cancel",
@@ -530,8 +544,8 @@ export function terminalVerbs(commands: Commands): readonly Verb[] {
     {
       name: "status",
       summary:
-        "Show progress on <item>. With --wait <seconds> it looks until the item needs somebody, has ended or the time is over.",
-      usage: "<item> [--wait <seconds>] [--json]",
+        "Show progress on <item>, or on the newest item of a ticket's key. With --wait <seconds> it looks until the item needs somebody, has ended or the time is over.",
+      usage: "<item|ticket> [--wait <seconds>] [--json]",
       options: { wait: { type: "string" } },
       run: async ({ args, project, options }) => {
         const [id] = args;
@@ -540,17 +554,23 @@ export function terminalVerbs(commands: Commands): readonly Verb[] {
         if (args.length !== 1 || id === undefined || !ID.test(id) || wrongWait)
           return {
             status: "usage",
-            message: `use ${PROGRAM} status <item> [--wait <1 to ${MAX_WAIT_SECONDS} seconds>]`,
+            message: `use ${PROGRAM} status <item|ticket> [--wait <1 to ${MAX_WAIT_SECONDS} seconds>]`,
           };
+        let itemId = id;
+        if (TICKET_KEY.test(id)) {
+          const found = await findItem(commands, project, id);
+          if (found.status !== "ok") return found;
+          ({ itemId } = found.data as { itemId: string });
+        }
         const json = options.json === true;
         const shown = { json, showCosts: !json };
-        if (seconds === undefined) return readStatus(commands, project, id, shown);
+        if (seconds === undefined) return readStatus(commands, project, itemId, shown);
         let last: Look | undefined;
         const seen = (look: Look) => {
           last = look;
         };
         const outcome = await lookUntil(
-          () => readStatus(commands, project, id, { ...shown, seen }),
+          () => readStatus(commands, project, itemId, { ...shown, seen }),
           seconds,
           () => last?.goesOn === true,
         );
