@@ -147,7 +147,7 @@ export function approvalScope(approvalId: string, stepIds = STEPS, operationKey 
 }
 
 /** A shipped work type or a test definition, with one task in each stage that does not ship. */
-export function shippedType(file: "ticket" | "ticket-first" | "ticket-with-review" | "research" | "bug") {
+export function shippedType(file: "ticket-first" | "ticket-with-review" | "research" | "bug") {
   const url = new URL(
     file === "bug" ? "./bug.yaml" : `../../../packs/pack-ticket/work-types/${file}.yaml`,
     import.meta.url,

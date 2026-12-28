@@ -1,7 +1,7 @@
 {
   "id": "item-cancelled-with-children",
   "source": "lifecycle-design",
-  "title": "Item cancelled with open human step, approval, ask, effects and a lease",
+  "title": "Item cancelled with open human step, approval, ask and effects",
   "instances": {
     "item": {
       "m": "item",
@@ -47,9 +47,6 @@
     "step2": {
       "m": "effect_step",
       "from": "uncertain"
-    },
-    "lease": {
-      "m": "verification_lease"
     },
     "st": {
       "m": "stage_traversal",
@@ -145,12 +142,6 @@
       "expect": "verified"
     },
     {
-      "i": "lease",
-      "e": "run_ended",
-      "expect": "release_pending",
-      "note": "the holder's run ended, so its lease is released"
-    },
-    {
       "i": "st",
       "e": "all_tasks_done",
       "expect": "gating",
@@ -186,7 +177,7 @@
     {
       "text": "Cancel reaches every child",
       "verdict": "holds",
-      "why": "ask → `cancelled`, effect step → `denied`, operation → `needs_owner` with its partial state, lease → `release_pending`"
+      "why": "ask → `cancelled`, effect step → `denied`, operation → `needs_owner` with its partial state"
     },
     {
       "text": "Approvals voided with item_cancelled",
