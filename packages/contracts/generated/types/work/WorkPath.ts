@@ -12,6 +12,10 @@ import type { CheckpointInput } from "../tools/CheckpointInput.ts";
 export interface WorkPath {
   projectId: ProjectId;
   itemId: ItemId;
+  /**
+   * This try was given the finished change of the one before, which clashed with the target branch.
+   */
+  earlierChange?: true;
   passes: {
     traversalId: Id;
     stageId: string | null;

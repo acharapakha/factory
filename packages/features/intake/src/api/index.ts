@@ -170,6 +170,13 @@ export async function readTicket(
   });
 }
 
+/** Whether two objectives quote the same ticket. The tracker's revision also moves with the ticket's state. */
+export function sameTicket(a: string, b: string): boolean {
+  // A quote inside the ticket's own text is escaped, so this names only the fields around it.
+  const words = (text: string) => text.replaceAll(/"revision":"[^"]*"/g, "");
+  return words(a) === words(b);
+}
+
 interface Project extends Scope {
   provider: "claude";
   profileId: string;

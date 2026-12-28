@@ -440,6 +440,7 @@ function readStatus(
     const approvals = open?.map((one) => ({ ...one, returns: returns.get(one.approvalId) })) ?? null;
     const usage = operations.includes("GetSpend") ? await usageOf(client, id, call) : null;
     const timing: Timing | null = operations.includes("GetWorkTiming") ? await timingOf(client, id, call) : null;
+    const path = operations.includes("GetWorkPath") ? await client.getWorkPath(id, call).catch(() => null) : null;
     const deliveryOrder = operations.includes("GetDeliveryOrder")
       ? await client.getDeliveryOrder(call).catch(() => null)
       : null;
@@ -467,6 +468,7 @@ function readStatus(
       returns: [...returns.values()],
       usage,
       timing,
+      earlierChange: path?.earlierChange,
       deliveryOrder,
       approved: given,
     };
@@ -481,6 +483,7 @@ function readStatus(
       approvals,
       usage,
       timing,
+      earlierChange: path?.earlierChange,
       readable: operations.includes(READ_CHANGE),
       project: step ? scope.project : project,
     });

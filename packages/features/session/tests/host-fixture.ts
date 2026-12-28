@@ -13,7 +13,7 @@ import {
   validateFence,
   validateLogicalTurn,
 } from "@acharapakha/factory-contracts";
-import { digest, digestBytes } from "@acharapakha/factory-contracts/digest";
+import { digest, digestBytes, type JsonValue } from "@acharapakha/factory-contracts/digest";
 import { err, ok } from "@acharapakha/factory-contracts/kernel";
 import type { SandboxCreateSpec } from "@acharapakha/factory-ports/container-runtime";
 import {
@@ -59,6 +59,8 @@ export const lookup = {
   fence: attempt(2),
 };
 
+export const launchDigest = (launch: LaunchContent) => digest(launch as unknown as JsonValue);
+
 export function fixtureHost(t: TestContext, existingRoot?: string, target = execution) {
   const {
     fence,
@@ -80,7 +82,7 @@ export function fixtureHost(t: TestContext, existingRoot?: string, target = exec
     provider: "claude",
     authorityCeilingRef: "ceiling",
     assemblyDigest: hash("assembly"),
-    launchContentDigest: digest({ ...launch }),
+    launchContentDigest: launchDigest(launch),
   };
   const pins: Pins = {
     provider: "claude",
@@ -334,7 +336,7 @@ export function fixtureHost(t: TestContext, existingRoot?: string, target = exec
     },
   };
   async function open(probe = true) {
-    receipt.launchContentDigest = digest({ ...launch });
+    receipt.launchContentDigest = launchDigest(launch);
     const host = await createSessionHost(options);
     const calls = registerActivities(host.activities);
     async function check(probeGeneration = 1, profileId = firstProfile(), before = () => {}) {
