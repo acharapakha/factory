@@ -235,7 +235,8 @@ async function standing(
   const delegating = final && !isHelper && (facts?.stagedRequests.length ?? 0) > 0;
   let wipCommit: string | undefined;
   let helperStartHead: string | undefined;
-  if (content.workspace) {
+  // A question comes before the work. The writer starts again with the answer, so a commit made too early is dropped.
+  if (content.workspace && turnOutcome !== "waiting_for") {
     const { baseRevision: base, start, continueFrom } = content.workspace;
     const revision = await head(box, base);
     if (isHelper) {

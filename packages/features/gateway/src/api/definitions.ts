@@ -82,7 +82,7 @@ export const definitions = [
   {
     name: "pipeline_ask",
     description:
-      "Before building, ask the owner only about a choice still open and hard to undo later, such as stored data, published material or an interface others rely on. Otherwise decide and say in the change what you decided. Recommend one option (o1 for the first, o2 for the second, etc.). It applies if time runs out. After staging one question, end this turn immediately.",
+      "Before building, ask the owner about a fork, and nothing else. A fork came up in the work, neither the architecture nor common sense decides it, and it has at least two approaches that pull later work in directions that don't fit together. A hard or critical change that follows the design is not a fork. Decide everything else and say in the change what you decided. Recommend one option (o1 for the first, o2 for the second, etc.). It applies if time runs out. You can ask once, before your first commit: a commit made earlier in this run is dropped. After asking, end this turn immediately.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
