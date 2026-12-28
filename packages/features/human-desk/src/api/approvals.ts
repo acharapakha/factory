@@ -356,8 +356,15 @@ export function approvalApi(deps: ApprovalApiDeps) {
    * Whether this caller gave exactly this answer before. Its right to it can have ended since, and a repeat still gets the
    * first receipt. Asked before the command is scanned, so that a caller without the right learns nothing from the scan.
    */
-  const answeredBefore = async (...command: Parameters<typeof replayCommand>) =>
-    (await replayCommand(...command)) !== undefined;
+  const answeredBefore = async (...command: Parameters<typeof replayCommand>) => {
+    try {
+      return (await replayCommand(...command)) !== undefined;
+    } catch (error) {
+      // The ID belongs to another answer of the caller, which gives no right to this one.
+      if (error instanceof StorageRefusal && error.code === "IDEMPOTENCY_CONFLICT") return false;
+      throw error;
+    }
+  };
 
   function commandOf(
     { principal, projectId }: Caller,

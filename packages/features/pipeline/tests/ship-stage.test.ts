@@ -252,6 +252,9 @@ describe("the ship stage", () => {
         const { operationId, stepId, dispatchAttemptId } = request;
         // The first look finds CI at work, and the approval stops counting after it.
         const later = stepId === "merge" && host.checks.length === 1 && asked.length < 30;
+        // The held attempt never sends. It only says that the hold is over.
+        const over = asked.some(({ id }) => id === dispatchAttemptId);
+        if (!later && over) return { operationId, stepId, receiptState: "proposed", observationRefs: [] };
         if (!later) return dispatch(request);
         asked.push({ id: dispatchAttemptId, at: await clock() });
         return { operationId, stepId, receiptState: "proposed", recoveryRef: "approval_held", observationRefs: [] };

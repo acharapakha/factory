@@ -788,6 +788,38 @@ test("a hold still ends for what rules the change out, and putting it back doesn
   assert.deepEqual((await f.dispatch(held)).recoveryRef, "ci_failed:test");
 });
 
+// Why: the answer to a merge can get lost, and the merge can still land while its approval is held. It is done then, so it
+// must be adopted, although its checks are red by now. The held attempt itself may not reserve.
+test("a merge that lands late during a hold is adopted by a new attempt", async () => {
+  const f = await atMerge();
+  const { mergePr, liveFacts } = f.host;
+  f.host.mergePr = async () => {
+    throw new Error("lost");
+  };
+  assert.equal((await f.dispatch(f.request("merge"))).receiptState, "uncertain");
+  const show = f.hide();
+  f.time.value += minutes(5);
+  assert.partialDeepStrictEqual(await f.probe("merge", "reconciling"), { variant: "absent", authoritative: true });
+  show();
+  f.host.mergePr = mergePr;
+  f.store.access.approverEligible = false;
+  f.remote.ci = "failed";
+  const held = f.request("merge");
+  assert.equal((await f.dispatch(held)).recoveryRef, "approval_held");
+  f.time.value += minutes(5);
+  f.host.liveFacts = async (target) => {
+    const read = await liveFacts(target);
+    assert.ok(read.ok && read.value.pr_state.status === "known");
+    const pr = { ...read.value.pr_state.pr, state: "closed", merged: true } as const;
+    return { ok: true, value: { ...read.value, pr_state: { status: "known", pr } } };
+  };
+  const over = await f.dispatch(held);
+  assert.deepEqual([over.receiptState, over.recoveryRef], ["proposed", undefined]);
+  // Its answer leads to the probe, which proves the merge.
+  assert.equal((await f.dispatch(f.request("merge"))).receiptState, "uncertain");
+  assert.partialDeepStrictEqual(await f.probe("merge", "reconciling"), { variant: "present_matching" });
+});
+
 const proofRequest = (operationId: string, dispatchAttemptId: string) => ({
   projectId: "project",
   itemId: "item",

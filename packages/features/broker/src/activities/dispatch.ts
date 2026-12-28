@@ -266,7 +266,8 @@ async function reserve(
     return refuse("no_approver", APPROVAL_WITHDRAWN);
   }
   if (!readable && !(onlyApprover && stops)) return wait(attempt, HOST_UNREADABLE);
-  if (prior && !stops) return wait(attempt, CI_PENDING);
+  // A merge that is seen to be done is adopted by a new attempt, too, whatever its checks say now.
+  if (prior && (merged || !stops)) return wait(attempt, CI_PENDING);
   // What rules the change out counts also while its approver is missing. Otherwise it could be undone unseen.
   const reason = check(
     op,

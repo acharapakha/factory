@@ -2798,7 +2798,7 @@ test("the card's first line names a private objection and only an open question"
   assert.match(await text(), /owner open_question: The agent had asked a question. It is closed now./);
   // An older mark gave an unknown answer the rule of a known no. Its words tell the two apart.
   REASONS.taken_back = "Nobody can tell whether you already said no to this change.";
-  await older(mark("taken_back"));
+  await older(mark("review_objection", "taken_back"));
   assert.match(await line(), /cannot tell if you refused this change before/);
   assert.doesNotMatch(await text(), /taken_back/);
 });

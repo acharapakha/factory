@@ -1118,7 +1118,11 @@ test("a card from before the project's new critical path takes no program's answ
   assert.deepEqual(await decide(given, once), receipt);
   await assert.rejects(decide(given, { ...once, commandId: "path-given-other" }), refused("access_denied"));
   await assert.rejects(decide(given, { ...once, token: "other-program" }), refused("access_denied"));
-  const returned = await before.ask("path-returned", false, undefined, undefined, harmless);
+  // The same ID on another approval is no repeat.
+  await assert.rejects(decide(clear, once), refused("access_denied"));
+  const returned = await before.ask("path-returned", false, undefined, undefined, harmless, undefined, {
+    mayReturn: true,
+  });
   const back = { token, commandId: "path-returned-once", note: "Again." };
   const sent = await before.sendBack(returned, back);
   assert.deepEqual(await sendBack(returned, back), sent);
