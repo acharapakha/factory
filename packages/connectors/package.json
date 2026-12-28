@@ -17,6 +17,7 @@
     "./github": "./github/src/index.ts",
     "./linear": "./linear/src/index.ts",
     "./linear-agent": "./linear-agent/src/index.ts",
+    "./providers": "./providers/src/index.ts",
     "./runtime-agy": "./runtime-agy/src/index.ts",
     "./runtime-claude": "./runtime-claude/src/index.ts",
     "./runtime-codex": "./runtime-codex/src/index.ts",

@@ -15,17 +15,20 @@ import type {
 import {
   checkUrls,
   faultsOf,
+  findProgram,
   fixSettings,
   HostProblem,
   receiveToken,
   type ServerUrls,
 } from "@acharapakha/factory-platform/host-program";
 import {
+  type ProviderConnector,
   RuntimeFault,
   type RuntimeValues,
   type SessionProfile,
   type WorkerRuntime,
 } from "@acharapakha/factory-ports/worker-runtime";
+import { readModels } from "./models.ts";
 import { confirmProgram, type Program, programReader, quotaHome } from "./program.ts";
 import { readQuota } from "./quota.ts";
 import { openSession } from "./session.ts";
@@ -152,3 +155,11 @@ export function codexRuntime(options: CodexRuntimeOptions): CodexRuntime {
       ),
   };
 }
+
+export const codexProvider: ProviderConnector<typeof codexRuntime> = {
+  id: "codex",
+  title: "Codex",
+  find: (env) => findProgram("codex", env),
+  models: readModels,
+  open: codexRuntime,
+};

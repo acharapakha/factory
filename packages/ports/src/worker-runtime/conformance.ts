@@ -4,8 +4,10 @@
 // inside a test process.
 
 import assert from "node:assert/strict";
-import { describe, test } from "node:test";
+import { isAbsolute } from "node:path";
+import { describe, type TestContext, test } from "node:test";
 import {
+  type ProviderConnector,
   REASON_CODE,
   RUNTIME_ERROR_CLASSES,
   type RuntimeEvent,
@@ -486,5 +488,42 @@ export function workerRuntimeConformance<V extends RuntimeValues>(label: string,
       // Why: the reason is the case's own `why`.
       test(`${name} (${why})`, run);
     }
+  });
+}
+
+/** A provider under test, with a stand-in for its program. */
+export interface ConformanceProvider {
+  readonly connector: ProviderConnector;
+  /** An environment in which `find` sees the program. */
+  readonly env: Readonly<Record<string, string>>;
+  /** From now on the program is signed out. */
+  signOut(): void;
+}
+
+/** Registers what every provider must fulfil to join the pool, also one that isn't in this repository. */
+export function providerConformance(label: string, open: (t: TestContext) => ConformanceProvider): void {
+  describe(`provider conformance: ${label}`, () => {
+    // Why: a name that isn't an absolute path would start another program in another folder.
+    test("the program is found by its absolute path, and only where it is installed", (t) => {
+      const { connector, env } = open(t);
+      assert.match(connector.id, /^[a-z][a-z0-9_-]{0,63}$/);
+      assert.ok(connector.title);
+      assert.ok(isAbsolute(connector.find(env) ?? ""));
+      assert.equal(connector.find({ PATH: "/nonexistent" }), undefined);
+    });
+    // Why: a draw between two entries of one model would be no draw.
+    test("each model is named once and complete", async (t) => {
+      const { connector, env } = open(t);
+      const models = await connector.models(connector.find(env) ?? "", AbortSignal.timeout(30_000));
+      assert.ok(models.length > 0);
+      assert.equal(new Set(models.map(({ model }) => model)).size, models.length);
+      for (const { model, effort, description } of models) assert.ok(model && effort && description);
+    });
+    // Why: a program that can't work must stay out of the pool, and its user has to learn why.
+    test("a signed-out program names no model and says why", async (t) => {
+      const { connector, env, signOut } = open(t);
+      signOut();
+      await assert.rejects(connector.models(connector.find(env) ?? "", AbortSignal.timeout(30_000)), RuntimeFault);
+    });
   });
 }

@@ -1,0 +1,11 @@
+{
+  "name": "@fixture/connectors",
+  "private": true,
+  "exports": {
+    "./providers": "./providers/src/index.ts",
+    "./runtime-one": "./runtime-one/src/index.ts"
+  },
+  "dependencies": {
+    "@fixture/ports": "workspace:*"
+  }
+}
