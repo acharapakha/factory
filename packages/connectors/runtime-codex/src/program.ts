@@ -130,7 +130,7 @@ export function reviewerProgram(launcher: string, timeoutMs: number, signal: Abo
   return bundledReader(launcher, timeoutMs, (program, list) => ({ ...program, list }), trusted)(signal);
 }
 
-export function reviewModel(text: string) {
+export function reviewModel(text: string, recorded?: string) {
   const list: unknown = JSON.parse(text);
   if (!isFields(list) || !Array.isArray(list.models))
     throw new HostProblem("adapter_incompatible", "model_list_unknown");
@@ -142,6 +142,7 @@ export function reviewModel(text: string) {
       typeof slug !== "string" ||
       !/^[a-z][a-z0-9.-]{0,63}$/.test(slug) ||
       typeof priority !== "number" ||
+      (recorded !== undefined && slug !== recorded) ||
       (best && priority >= best.priority)
     )
       continue;

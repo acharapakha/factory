@@ -100,6 +100,19 @@ const WATCHED = new Map([
     "packages/features/projects/src/api/index.ts",
     ["approvalCode", "criticalPathsOf", "passthrough", "passthroughOf", "reviewApproval"],
   ],
+  [
+    "packages/features/projects/src/api/change.ts",
+    [
+      "bindings",
+      "chain",
+      "distinct_provider_from",
+      "generatedModel",
+      "generatedReviewer",
+      "lead",
+      "profiles",
+      "validator",
+    ],
+  ],
   ["apps/api/src/bindings/approvals.ts", ["approvalCode", "owner", "passthrough", "ready"]],
   ["apps/api/src/bindings/commands.ts", ["isChat", "openForOwnerOrChat"]],
   ["apps/api/src/bindings/http.ts", ["mayCall"]],
@@ -142,10 +155,7 @@ const WATCHED = new Map([
     ],
   ],
   // The validator supplies the review that can count towards approval.
-  [
-    "deploy/local/auto-review.ts",
-    ["bindings", "chain", "checkFile", "distinct_provider_from", "lead", "profiles", "reviewFile", "validator"],
-  ],
+  ["deploy/local/auto-review.ts", ["checkFile", "generatedModel", "generatedReviewer", "reviewFile"]],
   // Decides which project joins the running ones.
   [
     "deploy/local/addition-effects.ts",

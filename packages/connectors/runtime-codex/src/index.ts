@@ -1,6 +1,10 @@
 // Codex on the host: the program that is installed and logged in on this machine, started with its own tools off
 // so that it acts only through the factory's tool servers.
 
+import { randomUUID } from "node:crypto";
+import { mkdtempDisposable } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type {
   AssignmentId,
   Fence,
@@ -31,11 +35,48 @@ import {
 } from "@acharapakha/factory-ports/worker-runtime";
 import { runCheck } from "./check.ts";
 import { checkUserRules, confirmProgram, type Program, programReader, quotaHome } from "./program.ts";
-import { readQuota } from "./quota.ts";
+import { askReviewer, type CodexReviewer, readQuota } from "./quota.ts";
 import { openSession } from "./session.ts";
 import { ADAPTER_VERSION, EFFORTS } from "./settings.ts";
 
-export { type CodexReviewer, findCodexReviewer } from "./quota.ts";
+export type { CodexReviewer } from "./quota.ts";
+
+/** Check the proposed profile once, independently of the short questions about the account. */
+export async function findCodexReviewer(
+  options: Parameters<typeof askReviewer>[0] & { tools: readonly string[]; checkTimeoutMs?: number },
+): Promise<CodexReviewer> {
+  const answer = await askReviewer(options);
+  if (answer.state !== "ready") return answer;
+  try {
+    await using folder = await mkdtempDisposable(join(tmpdir(), "codex-review-check-"));
+    const { program, tools, checkTimeoutMs = 180_000, signal } = options;
+    const timeout = AbortSignal.timeout(checkTimeoutMs);
+    const checkSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
+    const runtime = codexRuntime({
+      program,
+      tools,
+      checkSignal,
+      checkTimeoutMs,
+      profile: { model: answer.model, effort: answer.effort },
+      checkFolder: folder.path,
+      runToken: async () => {
+        throw new Error("No run during a check");
+      },
+    });
+    const result = await runtime.probe({
+      ...(await runtime.pins(checkSignal)),
+      requestId: randomUUID(),
+      projectId: randomUUID() as ProjectId,
+      profileId: "reviewer",
+      probeGeneration: 1,
+      trigger: "probe_started",
+    });
+    if (result.outcome === "isolated" && !checkSignal.aborted) return answer;
+  } catch {
+    // Program output can include the account address.
+  }
+  return { state: "check_failed" };
+}
 
 const faults = faultsOf(RuntimeFault);
 
@@ -72,6 +113,7 @@ export interface CodexRuntimeOptions {
   readonly runToken: (fence: Fence, signal: AbortSignal) => Promise<string | (() => Promise<string>)>;
   /** Longest the whole check may take. Default: 3 minutes. */
   readonly checkTimeoutMs?: number;
+  readonly checkSignal?: AbortSignal;
   /** Longest one short question to the program may take. Default: 20 seconds. */
   readonly askTimeoutMs?: number;
 }
@@ -131,7 +173,8 @@ export function codexRuntime(options: CodexRuntimeOptions): CodexRuntime {
   const check = async (request: SessionProbeRequest, own: number): Promise<SessionProbeResult> => {
     const { requestId, projectId, profileId, probeGeneration } = request;
     const answer = { requestId, projectId, profileId, probeGeneration };
-    const signal = AbortSignal.timeout(checkTimeoutMs);
+    const timeout = AbortSignal.timeout(checkTimeoutMs);
+    const signal = options.checkSignal ? AbortSignal.any([options.checkSignal, timeout]) : timeout;
     try {
       // One reading: what is compared, checked and reported is the same file.
       const program = await readProgram(signal);

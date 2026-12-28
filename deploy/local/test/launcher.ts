@@ -2,7 +2,7 @@
 // of the real ones. The API's part is its own handlers over HTTP, with a stand-in for the database.
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { hash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
@@ -97,16 +97,29 @@ const api = `${helpers}
   } else if (verb === "abandon") {
     store({ ...rows().find((r) => r.projectId === request), lifecycle: "provisioning_failed", step: "access", unused: true });
   } else if (verb === "setup" && !added) {
-    const review = readFileSync(request, "utf8").includes("codex-review-");
+    const text = readFileSync(request, "utf8");
+    const review = text.includes("codex-review-");
+    const attempt = projectOrProfile === "--attempt";
+    const digest = (await import("node:crypto")).hash("sha256", text);
+    const row = rows().find((r) => r.projectId === env.FACTORY_PROJECTS);
+    const changed = row.digest !== digest;
+    const tracker = existsSync("tracker-down") && (attempt || changed || row.lifecycle !== "active");
     if (review && !readFileSync(env.FACTORY_ACCOUNT_FILE, "utf8").includes("codex: ")) process.exit(1);
-    appendFileSync("first-setup", JSON.stringify({ review }) + "\\n");
+    appendFileSync("first-setup", JSON.stringify({ review, attempt, draft: env.FACTORY_ACCOUNT_FILE.endsWith("account.draft") }) + "\\n");
     if (review && once("ticket-during-setup")) {
-      store({...rows()[0], ticket: "T-2"});
+      store({...row, ticket: "T-2"});
       process.exit(1);
     }
-    if (once("fail-first-setup") || (review && once("fail-review"))) {
+    const failed = tracker || once("fail-first-setup") || (review && once("fail-review"));
+    if (failed && attempt) process.exit(1);
+    if (changed) store({...row, lifecycle: "provisioning", digest});
+    if (failed) {
+      if (changed || row.lifecycle !== "active")
+        store({...row, lifecycle: "provisioning_failed", digest, step: tracker ? "ticket_tracker" : "repository_copy"});
       process.exit(1);
     }
+    store({...row, digest, lifecycle: "active", step: undefined});
+    if (attempt && once("crash-trial")) kill();
   }
   else if (verb === "setup" && added) {
     appendFileSync("setups", env.FACTORY_PROJECTS + "\\n");
@@ -221,7 +234,8 @@ export async function factory(t: TestContext) {
   };
   draft();
   const claims = (n: number) => ({ repositories: [`github.com/octo/repo${n}`], teams: [`["org","team${n}"]`] });
-  putJson("rows", [{ projectId: PROJECT, lifecycle: "active", claims: claims(1) }]);
+  const digest = hash("sha256", readFileSync(join(at.home, "project.yaml")));
+  putJson("rows", [{ projectId: PROJECT, lifecycle: "active", claims: claims(1), digest }]);
   put("conditions.mjs", conditions);
   put("apps/api/src/main.ts", api);
   put("apps/worker/src/main.ts", program("Worker"));

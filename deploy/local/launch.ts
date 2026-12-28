@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import type { ProjectAdditions } from "../../apps/api/src/bindings/project-requests.ts";
 import { uuid } from "../../packages/contracts/src/formats.ts";
-import { automaticReview, type ReviewOptions } from "./auto-review.ts";
+import { automaticReview, checkReviewRecords, type ReviewOptions } from "./auto-review.ts";
 import type { Claims, LocalProject, Programs } from "./factory.ts";
 import { type installation, resumeChecks } from "./recovery.ts";
 import type { Program, ProgramStage, StartupProgress } from "./supervisor.ts";
@@ -170,10 +170,18 @@ export function launch(
         const { command, ...job } = rehearse(jobs.inventory);
         return (await inventory({ ...job, command: [...command, id] }, review.signal)).get(id)?.ticket !== undefined;
       },
-      (project, account) => {
+      (project, account, attempt) => {
         const job = jobs.setup(project);
-        return trySetup(rehearse({ ...job, env: { ...job.env, FACTORY_ACCOUNT_FILE: account } }));
+        return trySetup(
+          rehearse({
+            ...job,
+            command: attempt ? [...job.command, "--attempt"] : job.command,
+            env: { ...job.env, FACTORY_ACCOUNT_FILE: account },
+          }),
+        );
       },
+      selected,
+      archived,
     );
     const ordinary: LocalProject[] = [];
     let changed = false;
@@ -208,6 +216,7 @@ export function launch(
       if (selected.length && !completed.length) throw new Error("No project completed setup.");
       selected = completed;
       await binding.save(selected);
+      checkReviewRecords(home, selected, "after setup");
     } else {
       try {
         states = await directory(jobs.migration.env);

@@ -32,6 +32,7 @@ helpers: false
 # agent reads the finished change before you are asked. "status" shows what it says, and it decides nothing.
 # If Codex is signed in and this file has no profiles or roles, the next start makes Codex that second agent by itself.
 workType: ticket_without_validation
+# To keep Codex review off, remove both roles and write profiles: {} and workType: ticket_without_validation.
 
 # The Linear teams whose tickets may be started, by their IDs.
 allowedTeamIds: [<team ID>]

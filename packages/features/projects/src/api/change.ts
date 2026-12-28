@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { digest } from "@acharapakha/factory-contracts/digest";
 import { err, ok } from "@acharapakha/factory-contracts/kernel";
 import type { ResolutionInputs } from "@acharapakha/factory-domain/settings";
 import { mapping, readProjectYaml } from "../project-yaml.ts";
@@ -15,6 +16,30 @@ export interface ProjectFileChange {
 const bindingsKey = "project.bindings.{role}";
 type Parse = typeof parseProjectFileWithLaunch;
 type Read = Extract<ReturnType<Parse>, { ok: true }>["value"];
+
+export function generatedReviewer(leadProfileId: string, model: string) {
+  const profile = { provider: "codex", model, effort: "medium", modelClass: "review" };
+  const profileId = `codex-review-${digest(profile).slice(7, 15)}`;
+  return {
+    profileId,
+    profiles: { [profileId]: profile },
+    bindings: { lead: { chain: [leadProfileId] }, validator: { chain: [profileId], distinct_provider_from: "lead" } },
+  };
+}
+
+/** Compare just the declared profiles. The parser also supplies implicit Claude profiles. */
+export function generatedModel(project: Read["project"]) {
+  const [id, other] = Object.keys(project.profileLines);
+  if (!id || other || project.workType !== "ticket_with_review") return;
+  const model = project.profiles[id]?.model;
+  if (!model) return;
+  const expected = generatedReviewer(project.profileId, model);
+  if (
+    isDeepStrictEqual({ [id]: project.profiles[id] }, expected.profiles) &&
+    isDeepStrictEqual(project.bindings, expected.bindings)
+  )
+    return model;
+}
 
 /** What a change must leave alone. Compared at the end, so that a mistake here changes no file. */
 function untouched({ project, launch }: Read) {
@@ -70,13 +95,14 @@ export function changeFile(
   }
 
   const type = workType ?? project.workType;
-  const working = workingProfile(before.value);
+  const generated = generatedModel(project);
+  const working = generated ? project.model : workingProfile(before.value);
   const wanted = { model: model ?? working?.model, effort: effort ?? working?.effort };
   const other = wanted.model !== working?.model || wanted.effort !== working?.effort;
   if (other || type !== project.workType) {
-    if (!working) return err({ code: "custom_profiles" });
+    if (!working || (generated && other && taken.includes(project.profileId))) return err({ code: "custom_profiles" });
     doc.set("workType", type);
-    if (project.explicit || (other && shared)) {
+    if (!generated && (project.explicit || (other && shared))) {
       const work = defaults.pack.workTypes?.find(({ definition }) => definition.typeId === type);
       if (!work) return err({ code: "unknown_work_type" });
       const bound: Record<string, { chain: string[] }> = {};
@@ -94,6 +120,10 @@ export function changeFile(
     } else {
       doc.set("model", wanted.model);
       doc.set("effort", wanted.effort);
+      if (generated && type === "ticket_without_validation") {
+        doc.delete("profiles");
+        doc.deleteIn(["settings", bindingsKey]);
+      }
     }
   }
 

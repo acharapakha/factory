@@ -141,14 +141,16 @@ export async function readQuota(
 
 export type CodexReviewer =
   | { state: "ready"; model: string; effort: "medium"; address?: string }
-  | { state: "signed_out" | "limit_reached" | "user_rules" | "no_model" | "unknown" };
+  | { state: "signed_out" | "limit_reached" | "user_rules" | "no_model" | "check_failed" | "unknown" };
 
-export async function findCodexReviewer({
+export async function askReviewer({
   program,
+  model: recorded,
   askTimeoutMs = 20_000,
   signal: stop,
 }: {
   program: string;
+  model?: string;
   askTimeoutMs?: number;
   signal?: AbortSignal;
 }): Promise<CodexReviewer> {
@@ -174,7 +176,7 @@ export async function findCodexReviewer({
       } catch {
         return { state: "user_rules" };
       }
-      const model = reviewModel(list);
+      const model = reviewModel(list, recorded);
       if (!model) return { state: "no_model" };
       return { state: "ready", model, effort: "medium", ...(email !== null && { address: email }) };
     } finally {

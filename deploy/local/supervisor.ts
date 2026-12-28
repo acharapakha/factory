@@ -48,7 +48,7 @@ export interface StartupProgress {
   readonly satOut: readonly string[];
 }
 
-/** Runs a step that may fail with exit 1, under the same stop and process tracking as the rest of startup. */
+/** Runs a step that may fail or time out, under the same stop and process tracking as the rest of startup. */
 export type TrySetup = (program: Program) => Promise<boolean>;
 
 /** Plans the next group once all earlier programs are ready, done, or have opted out. */
@@ -325,7 +325,7 @@ export async function supervise(options: Supervision): Promise<void> {
     try {
       await record();
     } catch (error) {
-      if (!lines) stop();
+      if (!lines) finish(error instanceof Error ? error : new Error(String(error)));
       throw error;
     }
     if (mayRun(started)) started.letGo();
@@ -351,7 +351,8 @@ export async function supervise(options: Supervision): Promise<void> {
       return undefined;
     }
     if (typeof first !== "string" || first === "stop") return first;
-    if (trial && first !== "late" && started.child.exitCode === 1) {
+    if (trial) {
+      if (first === "late") await end(started);
       active.delete(started);
       return "sits out";
     }

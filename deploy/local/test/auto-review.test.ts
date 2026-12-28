@@ -9,6 +9,7 @@ import { PROJECT } from "./home.ts";
 import { factory } from "./launcher.ts";
 
 const address = "reviewer@example.invalid";
+const second = "second@example.invalid";
 const model = "codex-fixture";
 const bindings = "project.bindings.{role}";
 const read = (file: string) => readFileSync(file, "utf8");
@@ -53,7 +54,8 @@ exec '${process.execPath}' '${f.root}/packages/connectors/runtime-codex/tests/fa
   };
   const start = async (verb = "up") => {
     const up = await f.launch(verb);
-    const safe = (text: string) => assert.ok(!text.includes(address) && !text.includes(first));
+    const safe = (text: string) =>
+      assert.ok(!text.includes(address) && !text.includes(second) && !text.includes(first));
     safe(up.text());
     assert.ok(!up.ended(), up.text());
     safe(read(join(home, "readiness.json")));
@@ -103,7 +105,7 @@ test("setup, runner and resume agree on the new reviewer and a second start writ
   const f = await fixture(t);
   f.install();
   const text = await f.start();
-  assert.match(text, /factory.*codex-fixture.*profiles.*ticket_without_validation/);
+  assert.match(text, /factory.*codex-fixture.*profiles: \{\}.*ticket_without_validation/);
   const project = f.parsed();
   const id = Object.keys(project.profiles)[0] ?? "";
   assert.match(id, /^codex-review-[a-f0-9]{8}$/);
@@ -161,8 +163,10 @@ test("no program, sign-out, open ticket, refused setup and chosen roles leave se
   assert.match(await f.start(), /Codex.*ticket/);
   f.unchanged();
   f.putJson("rows", rows);
-  f.put("fail-review", "");
+  f.put("tracker-down", "");
   assert.match(await f.start(), /Codex.*setup/);
+  assert.deepEqual(f.rows(), rows);
+  f.remove("tracker-down");
   assert.deepEqual(
     f
       .lines("first-setup")
@@ -214,4 +218,47 @@ test("the first replacement can survive a crash without looking like an owner op
   assert.ok(f.parsed().profiles);
   assert.equal(JSON.parse(read(f.record)).state, "applied");
   assert.equal(readdirSync(f.folder).length, 2);
+});
+
+test("an account change goes through setup before replacing the protected line", async (t) => {
+  const f = await fixture(t);
+  f.install();
+  await f.start();
+  f.install(true, second);
+  assert.match(await f.start(), /updated the protected Codex account/);
+  assert.deepEqual(JSON.parse(f.lines("first-setup").at(-1) ?? "{}"), { review: true, attempt: false, draft: true });
+  assert.ok(read(f.account).includes(second) && !read(f.account).includes(address));
+  f.install(true, null);
+  await f.start();
+  assert.ok(read(f.account).includes(second));
+});
+
+test("a failed check withdraws the reviewer and empty profiles keep it off", async (t) => {
+  const f = await fixture(t);
+  f.install();
+  await f.start();
+  f.putJson("answers", { ...f.read("answers"), leaks: ["lazyModel"] });
+  assert.match(await f.start(), /removed.*did not pass/);
+  assert.equal(f.parsed().profiles, undefined);
+  writeFileSync(f.file, `${f.original}\nprofiles: {}\n`);
+  f.install();
+  await f.start();
+  assert.deepEqual(f.parsed().profiles, {});
+  assert.equal(JSON.parse(read(f.record)).state, "withdrawn");
+});
+
+test("resume refuses a crash after the database change and before either replacement", async (t) => {
+  const f = await fixture(t);
+  await f.start();
+  f.install();
+  f.put("crash-trial", "");
+  assert.ok((await f.launch()).ended());
+  await f.clean();
+  assert.equal(read(f.file), f.original);
+  assert.ok(read(f.account) === f.first);
+  assert.equal(JSON.parse(read(f.record)).state, "applying");
+  f.put("mounted", "");
+  const resume = await f.launch("resume");
+  assert.ok(resume.ended());
+  assert.match(resume.text(), /pnpm factory:up/);
 });

@@ -41,6 +41,7 @@ import { startLimitMs } from "../../packages/features/session/src/activities/hos
 import { loadPacks } from "../../packages/platform/packs/src/index.ts";
 import { additionEffects } from "./addition-effects.ts";
 import { additions } from "./additions.ts";
+import { checkReviewRecords } from "./auto-review.ts";
 import { type Board, boardLogin, boardProgram, boardStatus, findBoard, installBoard } from "./board.ts";
 import { compatible, directory, launch } from "./launch.ts";
 import {
@@ -1346,6 +1347,7 @@ export async function up(
   const bind = (projects: readonly LocalProject[]) =>
     installation(at, config, env, { machine, projects, commit }, own.host, PROXY_IMAGE, writePrivate, unchanged);
   const binding = bind(projects);
+  if (resume) checkReviewRecords(at.home, projects, "resume");
   const restored = resume ? await binding.check(state === "up") : undefined;
   if (!resume && choice.pair) binding.checkStack(state === "up");
   const check = (selected: readonly LocalProject[]) => {

@@ -460,3 +460,14 @@ test("find answers what a chat asked for and leaves a readable refusal", async (
     assert.equal(readFileSync(other, "utf8"), "unrelated");
   });
 });
+
+test("a review draft can use the repository of an archived project", (t) => {
+  const { home, folder, write } = installation(t);
+  mkdirSync(folder, { mode: 0o700 });
+  write("projects/old.yaml", file(1));
+  const replaces = write("project.yaml", file(2).replace("octo:repo2", "octo:repo1"));
+  const draft = { file: write("review.yaml", readFileSync(replaces, "utf8")), replaces };
+  assert.throws(() => readProjects(home, defaults, "", draft), ProjectConflict);
+  const archived = ["11111111-aaaa-4111-8111-111111111111"];
+  assert.equal(readProjects(home, defaults, "", { ...draft, archived }).projects.length, 2);
+});

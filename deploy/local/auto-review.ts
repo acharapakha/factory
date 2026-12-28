@@ -2,9 +2,15 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { type CodexReviewer, findCodexReviewer } from "../../packages/connectors/runtime-codex/src/index.ts";
-import { digest, digestBytes } from "../../packages/contracts/src/digest.ts";
-import { reviewFile } from "../../packages/features/projects/src/api/index.ts";
+import { digestBytes } from "../../packages/contracts/src/digest.ts";
+import {
+  generatedModel,
+  generatedReviewer,
+  reviewFile,
+  servedTools,
+} from "../../packages/features/projects/src/api/index.ts";
 import { parseAccountEmails, validAddress } from "../../packages/features/session/src/activities/host/accounts.ts";
+import { WORKSPACE_TOOL_NAMES } from "../../packages/features/session/src/activities/host/workspace-tools/index.ts";
 import { digestAt } from "./addition-effects.ts";
 import { fileProblem, folderProblem, type LocalProject, writePrivate } from "./factory.ts";
 import type { Draft } from "./projects.ts";
@@ -15,6 +21,7 @@ const reasons = {
   signed_out: "Codex is not signed in with a ChatGPT plan",
   limit_reached: "Codex has reached its plan limit",
   user_rules: "Codex has personal instructions that would apply to the review",
+  check_failed: "Codex did not pass the runner’s check",
   no_model: "Codex has no suitable review model",
   unknown: "Codex did not give a clear answer",
 };
@@ -31,8 +38,6 @@ interface RecordOfReview {
   time: string;
 }
 
-const definition = (model: string, effort: string) => ({ provider: "codex", model, effort, modelClass: "review" });
-const nameOf = (model: string, effort: string) => `codex-review-${digest(definition(model, effort)).slice(7, 15)}`;
 const workTypes = ["ticket_without_validation", "ticket_with_review"];
 
 function recorded(path: string, id: string): RecordOfReview | undefined {
@@ -49,17 +54,33 @@ function recorded(path: string, id: string): RecordOfReview | undefined {
     !["applying", "applied", "withdrawn"].includes(state) ||
     typeof model !== "string" ||
     effort !== "medium" ||
-    nameOf(model, effort) !== profileId
+    generatedReviewer(leadProfileId, model).profileId !== profileId
   )
     throw new Error();
   return { version, projectId, state, previousWorkType, leadProfileId, profileId, model, effort, time };
 }
 
-function choices({ leadProfileId, profileId, model, effort }: RecordOfReview) {
-  return {
-    profiles: { [profileId]: definition(model, effort) },
-    bindings: { lead: { chain: [leadProfileId] }, validator: { chain: [profileId], distinct_provider_from: "lead" } },
-  };
+/** Only a full setup can settle an interrupted change, including one that left the old file in place. */
+export function checkReviewRecords(home: string, projects: readonly LocalProject[], phase: "resume" | "after setup") {
+  const folder = join(home, "automatic-review");
+  if (!existsSync(folder)) return;
+  for (const { projectId, project } of projects) {
+    const path = join(folder, `${projectId}.json`);
+    try {
+      if (folderProblem(folder)) throw new Error();
+      const prior = recorded(path, projectId);
+      if (prior?.state !== "applying") continue;
+      if (phase === "after setup") {
+        const state = generatedModel(project) === prior.model ? "applied" : "withdrawn";
+        writePrivate(path, JSON.stringify({ ...prior, state, time: new Date().toISOString() }));
+        continue;
+      }
+    } catch {
+      // A full start already reported the unreadable record. Resume cannot tell how far setup got.
+      if (phase === "after setup") continue;
+    }
+    throw new Error("A change to Codex review may be unfinished. Run pnpm factory:up.");
+  }
 }
 
 export function reviewAccounts(text: string, address?: string) {
@@ -88,7 +109,9 @@ export function automaticReview(
   { signal, accountFile, program, read }: ReviewOptions,
   say: (line: string) => void,
   open: (id: string) => Promise<boolean>,
-  setup: (project: LocalProject, account: string) => Promise<boolean>,
+  setup: (project: LocalProject, account: string, attempt: boolean) => Promise<boolean>,
+  selected: readonly LocalProject[],
+  archived: readonly string[],
 ) {
   const folder = join(home, "automatic-review");
   const draft = join(folder, "project.draft.yaml");
@@ -103,7 +126,8 @@ export function automaticReview(
     }
   };
   try {
-    if (existsSync(folder) && !folderProblem(folder)) {
+    if (existsSync(folder)) {
+      if (folderProblem(folder)) throw new Error();
       clean();
       for (const name of readdirSync(folder))
         if (/^(project\.draft\.yaml|account\.draft|[a-f0-9-]{36}\.(json|yaml))\.[a-f0-9]{16}\.new$/.test(name))
@@ -113,6 +137,25 @@ export function automaticReview(
     say("The factory could not check old Codex review drafts. It will keep the current settings.");
     return async () => undefined;
   }
+  // An existing reviewer decides which model to check even if a new project comes first.
+  let model: string | undefined;
+  for (const p of selected) {
+    const found = generatedModel(p.project);
+    if (!found) continue;
+    try {
+      const prior = recorded(join(folder, `${p.projectId}.json`), p.projectId);
+      if (prior?.model === found && prior.leadProfileId === p.profileId) {
+        model = found;
+        break;
+      }
+    } catch {
+      // The project's own turn will report an unreadable record.
+    }
+  }
+  const tools = [
+    ...servedTools(selected.some((p) => p.helpers)).map((name) => `mcp__factory__${name}`),
+    ...WORKSPACE_TOOL_NAMES.map((name) => `mcp__sandbox__${name}`),
+  ];
   let answer: Reviewer | undefined;
   let explained = false;
 
@@ -139,14 +182,16 @@ export function automaticReview(
       const prior = recorded(path, projectId);
       if (yaml.chosen) {
         if (!prior || prior.leadProfileId !== p.profileId) return;
-        const { profiles, bindings } = choices(prior);
-        if (!yaml.matches(profiles, bindings)) return;
+        if (generatedModel(p.project) !== prior.model) return;
       } else if (prior?.state === "applied") {
         say(`You turned off Codex review for ${label}. It will stay off.`);
         return;
       }
 
-      answer ??= program && existsSync(program) ? await findCodexReviewer({ program, signal }) : { state: "missing" };
+      answer ??=
+        program && existsSync(program)
+          ? await findCodexReviewer({ program, signal, tools, ...(model && { model }) })
+          : { state: "missing" };
       signal.throwIfAborted();
       if (!yaml.chosen && answer.state !== "ready") {
         if (!explained) say(`${reasons[answer.state]}. No automatic reviewer was added.`);
@@ -163,12 +208,39 @@ export function automaticReview(
       let account: ReturnType<typeof reviewAccounts> | undefined;
       if (fileProblem(accountFile)) throw new Error();
       const original = readFileSync(accountFile);
+      const unchanged = () => {
+        if (digestAt(file) !== digestBytes(before) || digestAt(accountFile) !== digestBytes(original))
+          throw new Error();
+      };
+      const replaceAccount = (next: string) => {
+        const expected = digestBytes(Buffer.from(next));
+        if (fileProblem(accounts) || digestAt(accounts) !== expected) throw new Error();
+        unchanged();
+        renameSync(accounts, accountFile);
+        if (digestAt(accountFile) !== expected) throw new Error();
+      };
       if (yaml.chosen && prior) {
         record = prior;
-        if (answer.state === "ready" || answer.state === "unknown") {
-          if (await setup(p, accountFile)) {
-            if (prior.state === "applying") save(prior, "applied");
-            return p;
+        if (answer.state === "ready" && answer.model !== prior.model) {
+          reason = "Codex was checked for another model";
+        } else if (answer.state === "ready" || answer.state === "unknown") {
+          const next =
+            answer.state === "ready" && answer.address !== undefined
+              ? reviewAccounts(original.toString("latin1"), answer.address).next
+              : undefined;
+          const changed = next !== undefined && next !== original.toString("latin1");
+          try {
+            if (changed) writePrivate(accounts, next);
+            if (await setup(p, changed ? accounts : accountFile, false)) {
+              signal.throwIfAborted();
+              if (changed) {
+                replaceAccount(next);
+                say("The factory updated the protected Codex account.");
+              }
+              return p;
+            }
+          } finally {
+            if (changed) clean();
           }
           signal.throwIfAborted();
           if (await open(projectId)) {
@@ -187,22 +259,35 @@ export function automaticReview(
           leadProfileId: p.profileId,
           model,
           effort,
-          profileId: nameOf(model, effort),
+          profileId: generatedReviewer(p.profileId, model).profileId,
           time: new Date().toISOString(),
         };
         account = reviewAccounts(original.toString("latin1"), answer.address);
       }
       signal.throwIfAborted();
-      const text = account ? yaml.edit("ticket_with_review", choices(record)) : yaml.edit(record.previousWorkType);
+      const text = account
+        ? yaml.edit("ticket_with_review", generatedReviewer(record.leadProfileId, record.model))
+        : yaml.edit(record.previousWorkType);
       if (!existsSync(folder)) mkdirSync(folder, { mode: 0o700 });
       if (folderProblem(folder)) throw new Error();
       try {
         writePrivate(draft, text);
         if (account) writePrivate(accounts, account.next);
-        const proposed = await current({ file: draft, replaces: file });
+        const proposed = await current({ file: draft, replaces: file, archived });
         signal.throwIfAborted();
         p.checkFile();
-        if (!(await setup({ ...proposed, file: draft }, account ? accounts : accountFile))) {
+        const previous = prior && readFileSync(path);
+        save(record, "applying");
+        let applied = false;
+        try {
+          applied = await setup({ ...proposed, file: draft }, account ? accounts : accountFile, true);
+        } finally {
+          if (!applied && !signal.aborted) {
+            if (previous) writePrivate(path, previous);
+            else rmSync(path);
+          }
+        }
+        if (!applied) {
           signal.throwIfAborted();
           if (await open(projectId)) wait();
           else
@@ -213,19 +298,10 @@ export function automaticReview(
         }
         signal.throwIfAborted();
         proposed.checkFile();
-        const unchanged = () => {
-          if (digestAt(file) !== digestBytes(before) || digestAt(accountFile) !== digestBytes(original))
-            throw new Error();
-        };
         unchanged();
         if (account) {
-          const expected = digestBytes(Buffer.from(account.next));
-          if (fileProblem(accounts) || digestAt(accounts) !== expected) throw new Error();
           if (!existsSync(copy)) writePrivate(copy, before);
-          save(record, "applying");
-          unchanged();
-          renameSync(accounts, accountFile);
-          if (digestAt(accountFile) !== expected) throw new Error();
+          replaceAccount(account.next);
         }
         p.checkFile();
         renameSync(draft, file);
@@ -238,7 +314,7 @@ export function automaticReview(
         if (account) {
           if (account.fallback) say("Codex gave no address. The factory uses the protected Claude address.");
           say(
-            `Codex reviews ${label} with ${record.model}. To turn it off, remove profiles and both roles from the project file and set workType: ticket_without_validation.`,
+            `Codex reviews ${label} with ${record.model}. To turn it off, remove both roles and write profiles: {} and workType: ticket_without_validation in the project file.`,
           );
         } else say(`Codex review was removed from ${label} because ${reason}.`);
         const placed = await current();

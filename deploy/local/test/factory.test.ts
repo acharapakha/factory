@@ -1627,7 +1627,7 @@ test("the project file gives the runner's settings, and a missing line is named"
   const example = readFileSync(join(repository, "deploy/local/project.example.yaml"), "utf8");
   const write = (text: string) => writeFileSync(join(user, "project.yaml"), text);
   write(example);
-  assert.match(String(readProject(at)), /angle brackets, in line 5, 10, 37, /);
+  assert.match(String(readProject(at)), /angle brackets, in line 5, 10, 38, /);
   write(
     example
       .replace("<uuid>", PROJECT)
@@ -2428,4 +2428,36 @@ test("settings explain and add receive the setup image and data root", (t) => {
       verb !== "history" ? `sandbox-base@sha256:${"a".repeat(64)}` : undefined,
     );
   }
+});
+
+test("a late, killed or unsuccessful trial lets ordinary setup run", async (t) => {
+  let ordinary = false;
+  const { result } = await run(t, () => [
+    async (_, trial) => {
+      for (const code of ["process.exit(13)", 'process.kill(process.pid, "SIGKILL")', "setInterval(() => {}, 1000)"])
+        assert.equal(await trial({ ...step("trial", code), withinMs: 300 }), false);
+      ordinary = true;
+      return [step("ordinary", "")];
+    },
+  ]);
+  assert.equal(result, "stopped");
+  assert.ok(ordinary);
+});
+
+test("a failed process record ends a trial with the recording error", async (t) => {
+  const { result } = await run(
+    t,
+    () => [
+      async (_, trial) => {
+        await trial(step("trial", "")).catch(() => false);
+        return [];
+      },
+    ],
+    {
+      running: (all) => {
+        if (all.length) throw new Error("Cannot write the process record");
+      },
+    },
+  );
+  assert.equal(result, "Cannot write the process record");
 });

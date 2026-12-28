@@ -394,7 +394,7 @@ async function play(): Promise<number> {
   }
 }
 
-const checking = MODEL !== undefined || process.cwd().includes("/checks/");
+const checking = MODEL !== undefined || /\/(checks\/|codex-review-check-)/.test(process.cwd());
 appendFileSync(
   `${controlFile}.launches`,
   `${JSON.stringify({ pid: process.pid, args, env: { ...env }, cwd: process.cwd(), checking } satisfies Omit<Launch, "input" | "files">)}\n`,

@@ -59,9 +59,9 @@ You can always change the lines `approvalCode`, `criticalPaths` and `passthrough
 
 At each full start the factory checks whether Codex is installed and signed in with a ChatGPT plan. If you have chosen no profiles or roles of your own, the factory adds Codex as a reviewer in the project file. Claude still writes the change. An open ticket keeps its settings until it ends. A resume leaves the file alone.
 
-If Codex signs out or reaches its limit, the next full start restores the previous kind of work. The factory adds the reviewer again when Codex is available.
+The check runs a short model turn. If Codex fails the check, signs out or reaches its limit, the next full start restores the previous kind of work. The factory adds the reviewer again when Codex is available.
 
-To turn automatic review off, remove the `profiles` map and both roles under `project.bindings.{role}` from the project file and set `workType: ticket_without_validation`. The factory remembers your choice.
+To turn automatic review off, remove both roles under `project.bindings.{role}` and write `profiles: {}` and `workType: ticket_without_validation` in the project file. This works even while the reviewer is withdrawn.
 
 ### More than one project
 

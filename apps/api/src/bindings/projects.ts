@@ -256,7 +256,7 @@ export interface Outside {
   tracker: OpenTracker;
 }
 
-async function setUp(file: string, env: Env, { namespace, copy, mergeRule, tracker }: Outside) {
+async function setUp(file: string, attempt: boolean, env: Env, { namespace, copy, mergeRule, tracker }: Outside) {
   const text = await readProjectFile(file);
   const { actor: owner } = await ownerLogin(env);
   const folder = await dataRoot(env);
@@ -329,7 +329,7 @@ async function setUp(file: string, env: Env, { namespace, copy, mergeRule, track
       }),
       now: () => new Date().toISOString(),
     };
-    const input = { project, helpers, owner, instanceId, machineId, defaults, packs, catalogue };
+    const input = { attempt, project, helpers, owner, instanceId, machineId, defaults, packs, catalogue };
     const kept = await setUpProject(input, host);
     const lacking = await Promise.all(
       project.configuration.repos.map((repo) =>
@@ -523,7 +523,8 @@ export async function projectCommand(
   if (verb === "archive")
     throw new SetupProblem("Use node deploy/local/factory.ts project archive <project UUID> with the factory stopped.");
   if (verb === "delete") throw new SetupProblem("Deleting a project isn't supported.");
-  if ((verb !== "setup" && verb !== "check") || !file || args.length !== 2)
+  const attempt = verb === "setup" && args[2] === "--attempt";
+  if ((verb !== "setup" && verb !== "check") || !file || args.length !== (attempt ? 3 : 2))
     throw new SetupProblem(
       `Use: project setup <file>, project check <file>, ${findUsage}, ${editUsage}, project inventory [project ID], project idle or ${settingsUsage}`,
     );
@@ -535,7 +536,7 @@ export async function projectCommand(
     checkWorkType(project.workType, workTypes);
     return "The project file is well formed.";
   }
-  const { projectId, kept, image, notes } = await setUp(file, env, {
+  const { projectId, kept, image, notes } = await setUp(file, attempt, env, {
     namespace: ensureNamespace,
     copy: copyFromGitHub,
     mergeRule: mergeRuleOnGitHub,
