@@ -198,8 +198,8 @@ export async function openSessionHost(
     const kept = await files.put(projectId, bytes, digestBytes(bytes));
     if (!kept.ok) throw new Error(`The file store refused a file: ${kept.error.kind}`);
   }
-  /** The digest of the present run's token. The host names it each time it asks for the token's binding. */
-  let tokenDigest: string | undefined;
+  /** Reproduction runs alone after a session. Keep its previous protection there, outside session scans. */
+  let lastDigest: string | undefined;
   // Project setup records the same account for profiles that use the same login.
   const profiles = Object.fromEntries(
     Object.entries(settings.profiles).map(
@@ -262,13 +262,13 @@ export async function openSessionHost(
     },
     original: answers.original,
     async binding(request) {
-      tokenDigest = request.tokenHash.slice("sha256:".length);
+      lastDigest = request.tokenHash.slice("sha256:".length);
       return answers.binding(request);
     },
     output: ({ runId }) => ({
       store: { list: async () => ok([]), get: async (name) => err({ kind: "not_found", name }) },
       scanner: scanner.value,
-      rotated: () => [key, ...(tokenDigest ? [tokenDigest] : [])].map((value) => Buffer.from(value)),
+      rotated: () => [Buffer.from(key)],
       async release(kind, bytes) {
         const path = join(root, "outputs");
         await mkdir(path, { recursive: true, mode: 0o700 });
@@ -312,7 +312,7 @@ export async function openSessionHost(
           projectId,
           hostId,
           repository,
-          protectedValues: [key, ...accounts.value, ...(tokenDigest ? [tokenDigest] : [])].map((s) => Buffer.from(s)),
+          protectedValues: [key, ...accounts.value, ...(lastDigest ? [lastDigest] : [])].map((s) => Buffer.from(s)),
         }),
     },
     progress: report,

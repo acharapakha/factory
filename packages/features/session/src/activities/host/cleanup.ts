@@ -20,15 +20,24 @@ export const isHostProvider = (provider: string): provider is ProviderKind => PR
 /** A reproduction has no session. The runner keeps a file for each in a folder with this name and the host's ID. */
 export const REPRODUCTIONS = "reproductions-";
 
-/** Whether no session or reproduction in this folder still awaits its cleanup. */
-export async function hostClean(root: string) {
+const legacy = "active.json";
+const marker = (name: string) => name === legacy || (name.startsWith("active-") && name.endsWith(".json"));
+
+/** Reproductions and legacy markers have no independent run index. They still block the whole host. */
+export async function hostClean(root: string, runs?: readonly string[]) {
   const list = (folder: string) =>
     readdir(folder).catch((error: NodeJS.ErrnoException) => {
       if (error.code === "ENOENT") return [];
       throw error;
     });
   for (const name of await list(root)) {
-    if (name === "active.json") return false;
+    if (marker(name)) {
+      if (!runs || name === legacy) return false;
+      const data = await read(join(root, name));
+      if (data === undefined) continue;
+      const plan: unknown = JSON.parse(data);
+      if (!validPlan(plan) || name !== markerName(plan.receipt) || runs.includes(plan.receipt.runId)) return false;
+    }
     if (name.startsWith(REPRODUCTIONS) && (await list(join(root, name))).length) return false;
   }
   return true;
@@ -51,7 +60,14 @@ interface Plan {
 export function attemptPath(root: string, { runId, attemptId, generation }: Fence) {
   return join(root, `${hash(JSON.stringify([runId, attemptId, generation]))}.attempt`);
 }
+function operation({ projectId, runId, assignmentId, attemptId, generation }: AssemblyReceipt) {
+  return hash(JSON.stringify([projectId, runId, assignmentId, attemptId, generation])).slice(7);
+}
+const markerName = (receipt: AssemblyReceipt) => `active-${operation(receipt)}.json`;
+
 export class Resources {
+  readonly marker: string;
+  readonly scratch: string;
   readonly host: SessionHostOptions;
   readonly plan: Plan;
   readonly scope: SandboxCreateSpec["scope"];
@@ -77,13 +93,15 @@ export class Resources {
     const release = this.trace((tracing) => tracing.protect(...values));
     if (release) this.redactions.defer(release);
   }
-  constructor(host: SessionHostOptions, plan: Plan) {
+  constructor(host: SessionHostOptions, plan: Plan, name = markerName(plan.receipt)) {
     this.host = host;
     this.tracing = host.tracing;
     this.plan = plan;
-    const { projectId, runId, assignmentId, attemptId, generation } = plan.receipt;
+    const { projectId, runId, assignmentId } = plan.receipt;
     this.scope = { kind: "sandbox", projectId, runId, assignmentId };
-    this.operationId = hash(JSON.stringify([projectId, runId, assignmentId, attemptId, generation])).slice(7);
+    this.operationId = operation(plan.receipt);
+    this.marker = join(host.root, name);
+    this.scratch = join(host.root, `turns-${this.operationId}`);
   }
   move(event: SessionPreparationEventType) {
     const next = sessionPreparationStep(this.state, event, () => false);
@@ -108,7 +126,7 @@ export class Resources {
     return replace(attemptPath(this.host.root, this.plan.receipt), "issued");
   }
   async save(plan = this.plan) {
-    await replace(join(this.host.root, "active.json"), JSON.stringify(plan));
+    await replace(this.marker, JSON.stringify(plan));
     delete this.local.unsaved;
   }
   async folders(state: NonNullable<Plan["folders"]>) {
@@ -184,7 +202,7 @@ export class Resources {
   }
   async cleanup(recovery?: "disk" | "memory") {
     const { host, scope, plan } = this;
-    const { containers, root } = host;
+    const { containers } = host;
     try {
       this.redactions.dispose();
     } catch {
@@ -200,7 +218,12 @@ export class Resources {
       await this.step("inventory_failed", async () => {
         const items = take(await containers.listManaged({ projectId: scope.projectId }), "inventory_failed");
         const found = items.containers.find(
-          (i) => i.kind === "sandbox" && [this.operationId, EMPTY_FOLDERS].includes(i.operationId),
+          (i) =>
+            i.kind === "sandbox" &&
+            (i.operationId === this.operationId ||
+              (i.operationId === EMPTY_FOLDERS &&
+                i.labels["factory.run_id"] === scope.runId &&
+                i.labels["factory.assignment_id"] === scope.assignmentId)),
         );
         if (found) this.containerId = found.id;
         const net = items.networks.find((i) => i.kind === "sandbox-network" && i.operationId === this.operationId);
@@ -265,9 +288,8 @@ export class Resources {
         delete plan.folders;
         await this.save();
       });
-    await this.step("run_folder_failed", () => rm(join(root, "turns"), { force: true, recursive: true }));
-    if (!this.errors.length)
-      await this.step("cleanup_marker_failed", () => rm(join(root, "active.json"), { force: true }));
+    await this.step("run_folder_failed", () => rm(this.scratch, { force: true, recursive: true }));
+    if (!this.errors.length) await this.step("cleanup_marker_failed", () => rm(this.marker, { force: true }));
     if (!this.errors.length) this.move("remove");
     return this.errors;
   }
@@ -288,12 +310,16 @@ function validPlan(p: unknown): p is Plan {
     (!("proxyHash" in p) || (typeof p.proxyHash === "string" && /^[a-f0-9]{64}$/.test(p.proxyHash)))
   );
 }
-export async function recover(host: SessionHostOptions, pending?: Resources) {
-  const data = await read(join(host.root, "active.json"));
+async function recoverOne(host: SessionHostOptions, name: string, pending?: Resources) {
+  const data = await read(join(host.root, name));
   const plan: unknown = data === undefined ? pending?.plan : JSON.parse(data);
-  if (!pending && data === undefined) return;
-  requireHost(validPlan(plan) && plan.receipt.projectId === host.projectId, "cleanup_marker_invalid");
-  const resources = new Resources(host, plan);
+  requireHost(
+    validPlan(plan) &&
+      plan.receipt.projectId === host.projectId &&
+      (name === legacy || name === markerName(plan.receipt)),
+    "cleanup_marker_invalid",
+  );
+  const resources = new Resources(host, plan, name);
   if (pending) {
     resources.local = pending.local;
     // The owner can clear a saved warning. A write that never succeeded needs another try.
@@ -302,4 +328,31 @@ export async function recover(host: SessionHostOptions, pending?: Resources) {
   }
   await resources.cleanup(data === undefined ? "memory" : "disk");
   requireHost(!resources.errors.length, "cleanup_failed");
+}
+
+export function retryCleanup(pending: Resources) {
+  return recoverOne(pending.host, markerName(pending.plan.receipt), pending);
+}
+
+export async function recover(host: SessionHostOptions) {
+  // Only startup can remove orphaned program folders. No session has been accepted yet.
+  const names = await readdir(host.root);
+  let failed = false;
+  for (const name of names) {
+    if (name !== "turns" && !/^turns-[a-f0-9]{64}$/.test(name)) continue;
+    try {
+      await rm(join(host.root, name), { force: true, recursive: true });
+    } catch {
+      failed = true;
+    }
+  }
+  for (const name of names.filter(marker)) {
+    try {
+      await recoverOne(host, name);
+    } catch {
+      // One broken record must not prevent the cleanup of another run.
+      failed = true;
+    }
+  }
+  requireHost(!failed, "cleanup_failed");
 }

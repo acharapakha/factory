@@ -3,9 +3,24 @@ import { type ActivityBatch, BATCH_SIZE, type TimingSample, WINDOW_SIZE } from "
 import { liveAnswers } from "./live.ts";
 import type { TurnObservation } from "./observer.ts";
 
-/** One host slot executes one turn at a time. Activity and timing posts proceed independently of live text. */
+/** Each run has its own activity batches, heartbeat and ordered output queue. */
 export function publishTurns(options: { url: string; key: string; projectId: string }) {
   const post = liveAnswers({ ...options, timeoutMs: 1_000 });
+  const runs = new Map<string, ReturnType<typeof publisher>>();
+  return (update: TurnObservation) => {
+    const { runId } = update.fence;
+    let send = runs.get(runId);
+    if (!send) {
+      if (update.output) return;
+      send = publisher(post);
+      runs.set(runId, send);
+    }
+    if (update.timing) runs.delete(runId);
+    return send(update);
+  };
+}
+
+function publisher(post: ReturnType<typeof liveAnswers>) {
   let turn: ActivityBatch | undefined;
   let sendingOutput = Promise.resolve();
   let timing: TimingSample | undefined;

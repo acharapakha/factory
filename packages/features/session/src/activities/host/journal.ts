@@ -120,7 +120,8 @@ async function open(root: string, journalId: string) {
 }
 /** After workflow closure a host may still be sealing a completion or limit. Check every attempt after cleanup. */
 export async function canAbandonTurn(root: string, turn: LogicalTurn, lineage: readonly Fence[]) {
-  if (!(await hostClean(root))) return false;
+  const runs = lineage.map(({ runId }) => runId);
+  if (!(await hostClean(root, runs))) return false;
   for (const { runId, attemptId } of lineage) {
     const found = await open(root, nameOf(turn, runId, attemptId));
     if (found?.record.result) return false;
