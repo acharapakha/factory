@@ -53,6 +53,13 @@ export function compositionPath(root: string, itemId: string, key: Digest) {
   return join(root, "composed", itemFolder(itemId), key.slice(7));
 }
 
+/** Only the folder names are safe to report. The underlying failures can include private paths. */
+export class CompositionRemovalError extends AggregateError {
+  constructor(failures: Error[]) {
+    super(failures, failures.map((failure) => failure.message).join(". "));
+  }
+}
+
 /** List before asking about active items. This also collects unfinished copies left by a dead worker. */
 export async function removeEndedCompositions(root: string, active: () => Promise<readonly string[]>) {
   if (!isAbsolute(root)) throw new Error("The mirror folder must be an absolute path");
@@ -79,5 +86,5 @@ export async function removeEndedCompositions(root: string, active: () => Promis
         failures.push(new Error(`Could not remove composition folder ${name}`, { cause }));
     }
   }
-  if (failures.length) throw new AggregateError(failures, "Could not remove all ended compositions");
+  if (failures.length) throw new CompositionRemovalError(failures);
 }

@@ -269,15 +269,19 @@ export async function composeHelpers(
       return err({ kind: "invalid_input" });
     const key = digest({ itemId, writerRunId, planDigest, writer, contributions: parts });
     const destination = compositionPath(root, itemId, key);
-    await privateParent(join(root, "composed"));
-    await privateParent(dirname(destination));
+    try {
+      await privateParent(join(root, "composed"));
+      await privateParent(dirname(destination));
+    } catch (error) {
+      if (error instanceof Refusal) return err({ kind: "invalid_input" });
+      throw error;
+    }
     work = await mkdtemp(`${destination}.work-`);
     return await build(host, { ...request, writer, contributions: parts }, work, destination, key);
   } catch (error) {
     if (error instanceof TooLarge || error instanceof ScanOverflow) return err({ kind: "too_large" });
     if (error instanceof MissingObject) return err({ kind: "missing_object" });
     if (error instanceof Unsupported) return err({ kind: "unsupported" });
-    if (error instanceof Refusal) return err({ kind: "invalid_input" });
     return err({ kind: "interrupted" });
   } finally {
     // A failed cleanup leaves only an unpublished work folder for the item sweep.

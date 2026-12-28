@@ -1,5 +1,5 @@
 import childProcess from "node:child_process";
-import { lstat, opendir } from "node:fs/promises";
+import { lstat, open, opendir } from "node:fs/promises";
 import { join } from "node:path";
 import { debuglog } from "node:util";
 import type { ChangeSummary } from "@acharapakha/factory-contracts";
@@ -36,8 +36,16 @@ export function objectId(value: unknown, length: number): value is string {
 }
 
 export class Unsupported extends Error {}
-export class MissingObject extends Error {}
-class NotAncestor extends Error {}
+export class MissingObject extends Error {
+  constructor() {
+    super("A Git object is missing");
+  }
+}
+class NotAncestor extends Error {
+  constructor() {
+    super("The base commit is not an ancestor of the head");
+  }
+}
 
 function requireValid(condition: unknown): asserts condition {
   if (!condition) throw new Unsupported("Untrusted Git data");
@@ -120,11 +128,7 @@ export function mirror(cwd: string, length: number) {
               /^error: ([0-9a-f]+): invalid sha(?:1|256) pointer /m.exec(stderr.toString())?.[1] ??
               /^missing (?:commit|tree|blob|tag) ([0-9a-f]+)$/m.exec(stdout.toString())?.[1];
             if (!objectId(id, length)) return reject(new Error("Git failed"));
-            git(["cat-file", "--batch-check"], Buffer.from(`${id}\n`), env).then(
-              (answer) =>
-                reject(answer.toString() === `${id} missing\n` ? new MissingObject() : new Error("Git failed")),
-              reject,
-            );
+            resolve(confirmMissing(id, env));
           } else if (args[0] === "cat-file" && args[1] === "--batch-check" && stderr.length)
             reject(new Error("Git failed"));
           else if (error) reject(new Error("Git failed"));
@@ -138,6 +142,17 @@ export function mirror(cwd: string, length: number) {
         })
         .end(input);
     });
+  }
+
+  async function confirmMissing(id: string, env: NodeJS.ProcessEnv): Promise<never> {
+    // Both Git commands can silently skip a pack if either the pack or its index cannot be opened.
+    const objects = env.GIT_OBJECT_DIRECTORY ?? join(cwd, "objects");
+    for await (const entry of await opendir(objects, { recursive: true })) {
+      if (entry.isFile()) await (await open(join(entry.parentPath, entry.name), "r")).close();
+    }
+    const answer = await git(["cat-file", "--batch-check"], Buffer.from(`${id}\n`), env);
+    if (answer.toString() === `${id} missing\n`) throw new MissingObject();
+    throw new Error("Git failed");
   }
 
   const init = () => git(["init", "--bare", "--template=", `--object-format=${length === 64 ? "sha256" : "sha1"}`]);

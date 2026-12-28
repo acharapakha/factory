@@ -510,3 +510,71 @@ test("a missing executable during import or publication does not prove a missing
   folder = "verify";
   assert.deepEqual(await run(parts), err({ kind: "interrupted" }));
 });
+
+// Git can silently skip a pack when it cannot open either file.
+for (const store of ["source", "publication"]) {
+  for (const suffix of [".idx", ".pack"]) {
+    test(`an unreadable ${suffix} in the ${store} interrupts composition until readable again`, async (t) => {
+      const { root, git, w, seal, run, composed } = fixture(t);
+      const a = seal(0, w, { a: "one" });
+      const parts = [a, seal(1, w, { b: "two" })];
+      const path = store === "source" ? join(root, `${a.journalId}.git`) : (await composed(parts)).path;
+      if (store === "source") git(path, "repack", "-ad");
+      const packs = join(path, "objects", "pack");
+      const name = readdirSync(packs).find((file) => file.endsWith(suffix));
+      assert.ok(name);
+      const file = join(packs, name);
+      const mode = lstatSync(file).mode;
+      chmodSync(file, 0);
+      try {
+        assert.deepEqual(await run(parts), err({ kind: "interrupted" }));
+      } finally {
+        chmodSync(file, mode);
+      }
+      await composed(parts);
+    });
+  }
+}
+
+test("a superseded policy request interrupts composition without invalidating the inputs", async (t) => {
+  const { w, seal, host, run } = fixture(t);
+  const parts = [seal(0, w, { a: "one" })];
+  const policy = host.policy;
+  host.policy = async () => {
+    throw new session.Refusal("attempt_superseded");
+  };
+  assert.deepEqual(await run(parts), err({ kind: "interrupted" }));
+  host.policy = policy;
+  assert.ok((await run(parts)).ok);
+});
+
+// A successful batch lookup can still warn that Git could not read the store.
+test("a missing object needs a clean answer from cat-file", async (t) => {
+  const { w, writer, run } = fixture(t);
+  const exec = childProcess.execFile;
+  t.mock.method(
+    childProcess,
+    "execFile",
+    (
+      file: string,
+      args: string[],
+      options: childProcess.ExecFileOptionsWithBufferEncoding,
+      callback: (error: childProcess.ExecFileException | null, stdout: Buffer, stderr: Buffer) => void,
+    ) => {
+      if (args.includes("--batch-check"))
+        return exec(file, args, options, (error, stdout) => callback(error, stdout, Buffer.from("read error")));
+      return exec(file, args, options, callback);
+    },
+  );
+  assert.deepEqual(
+    await run([], { writer: { ...writer, headRevision: "1".repeat(w.length) } }),
+    err({ kind: "interrupted" }),
+  );
+});
+
+test("exhausting the exact comparison's decode budget is a size refusal", async (t) => {
+  const { w, seal, run } = fixture(t);
+  // A URL escape and a plus make two decoded views of the same long hex string.
+  const encoded = `%41+${"41".repeat(100_000)}`;
+  assert.deepEqual(await run([seal(0, w, { encoded })]), err({ kind: "too_large" }));
+});
