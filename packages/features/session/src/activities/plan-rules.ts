@@ -1,3 +1,5 @@
+export { isPlanTitle } from "@acharapakha/factory-domain/work";
+
 // The format and rules of a planned ticket list. The text is that of the research ticket in PLAN.md of the Linear agent
 // connector, and a test keeps the two equal.
 
@@ -77,7 +79,3 @@ const EXAMPLE = `### An example
 \`\`\``;
 
 export const PLAN_RULES: readonly string[] = [FORMAT, EXAMPLE];
-
-export function isPlanTitle(title: string | undefined): boolean {
-  return title?.startsWith("Plan:") === true;
-}

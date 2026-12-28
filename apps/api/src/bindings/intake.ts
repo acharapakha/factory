@@ -173,18 +173,23 @@ export async function admitAuto(
   selected: ReadyTicket,
   ready: ProjectReady,
   passed: NonNullable<Options["passed"]>,
+  researchAvailable?: boolean,
 ) {
   const refused = (reason: string) => ({ variant: "refused", reason }) as const;
   if (!setupDigest || context.projectId !== project.projectId || !ready(context.projectId))
     return refused("project_not_ready");
   if (!(await isProjectActive(context))) return refused("project_suspended");
-  const chosen = chooseWorkType(project.workType, workTypes);
+  const chosen = chooseWorkType(project.workType, workTypes, selected.workType);
   if (!chosen.ok) return refused(chosen.error);
+  const research = chosen.value.definition.typeId === "research";
+  if (research && !researchAvailable) return refused("result_unavailable");
   const release = await matchingRelease(context, shippedPacks);
   if (!release) return refused(WORK_TYPE_RELEASE_MISMATCH);
-  const account = await leadAccount(context, project);
+  // Research runs on the project's own profile, whatever the lead is bound to.
+  const { choices: _, ...own } = project;
+  const account = await leadAccount(context, research ? own : project);
   if (!account) return refused("provider_unavailable");
-  const ticket = await readTicket(reader, project, selected.identifier, project.workType, selected);
+  const ticket = await readTicket(reader, project, selected.identifier, selected.workType, selected);
   if (!ticket.ok) return refused(ticket.error);
   const prepared = prepare(context, project, chosen.value, ticket.value, release, passed);
   return submitIntake(context, {
