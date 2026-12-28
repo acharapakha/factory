@@ -13,6 +13,8 @@ function admit(
   refusals: Record<string, string> = {},
   /** The profiles whose check failed on the runner. */
   failed: string[] = [],
+  /** The profiles that the release of the runner does not know. */
+  missing: string[] = [],
 ): { result: unknown; reads: number; tried: string[] } {
   const code = `
     import { mock } from "node:test";
@@ -33,7 +35,7 @@ function admit(
       [id, { provider, model: "model", effort: "high", modelClass: "coding" }])), bindings: {
       lead: { chain }, validator: { chain: ["writer"], distinct_provider_from: "lead" } } };
     const adapter = { version: "1", digest: "sha256:" + "a".repeat(64) };
-    const pins = Object.entries(profiles).map(([profileId, { provider }]) =>
+    const pins = Object.entries(profiles).filter(([id]) => !${JSON.stringify(missing)}.includes(id)).map(([profileId, { provider }]) =>
       ({ profileId, provider, adapter, cli: adapter }));
     const checks = pins.filter(({ profileId }) => !${JSON.stringify(failed)}.includes(profileId)).map((pin) =>
       profileCheck(pin.profileId, { provider: pin.provider, adapterVersion: "1", configDigest: adapter.digest,
@@ -55,7 +57,12 @@ function admit(
         const reason = refusals[name];
         if (reason) return { variant: "refused", reason };
         const start = build(1);
-        return start.ok ? account : { variant: "refused", reason: start.error };
+        if (!start.ok) return { variant: "refused", reason: start.error };
+        // A writer's task names its role. With a profile instead, the session would be held to that one.
+        const tasks = Object.values(start.value.stagePlans).flatMap((plan) => plan.tasks ?? []);
+        const byLead = tasks.some((task) => task.role === "lead");
+        if (chain && "${workType}" !== "research" && !byLead) throw new Error("The start names one writer");
+        return account;
       },
     } });
     const { admitAuto } = await import("./src/bindings/intake.ts");
@@ -128,6 +135,11 @@ test("a free account counts only if one of its writers passed the check", () => 
   });
   assert.deepEqual(start(["writer", "profile-1"], {}, ["writer"]).result, claude);
   assert.deepEqual(start(["writer", "backup"], {}, ["writer"]).result, codex);
+  assert.deepEqual(admit(true, ["writer", "profile-1"], undefined, undefined, {}, [], ["writer"]), {
+    result: claude,
+    reads: 1,
+    tried: [CODEX, CLAUDE],
+  });
 });
 
 test("a free account counts only if another provider can review what its writer makes", () => {
