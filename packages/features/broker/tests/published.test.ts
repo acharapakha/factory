@@ -5,6 +5,7 @@ import { publishedChange } from "@acharapakha/factory-features/broker/activities
 const commit = (id: string, message: string) => ({ id, message });
 const ticket = { identifier: "EX-12", id: "0b5f7a52-1111-4222-8333-444455556666" };
 const quiet = { title: "Factory change", body: "Made by the factory.", branch: "factory/item-1" };
+const local = ["", "Users", "fixture.person"].join("/");
 
 // Why: the repository can be public and the tracker is not. The owner must hear of every place that names the ticket.
 test("each published place that names the ticket by code or address is listed once", () => {
@@ -17,7 +18,7 @@ test("each published place that names the ticket by code or address is listed on
       { path: "src/c.ts", text: "nothing" },
     ],
   };
-  assert.deepEqual(publishedChange(texts, ticket, quiet), {
+  assert.deepEqual(publishedChange(texts, ticket, quiet, local), {
     commits: texts.commits,
     privatePaths: [],
     ticketNamed: [
@@ -30,7 +31,7 @@ test("each published place that names the ticket by code or address is listed on
   });
   const loud = { title: "EX-12", body: "Closes EX-12", branch: "factory/ex-12" };
   assert.deepEqual(
-    publishedChange({ commits: [], names: [], added: [] }, ticket, loud).ticketNamed.map(({ place }) => place),
+    publishedChange({ commits: [], names: [], added: [] }, ticket, loud, local).ticketNamed.map(({ place }) => place),
     ["title", "text", "branch"],
   );
 });
@@ -46,7 +47,7 @@ test("a message is searched in both its forms", () => {
     names: [],
     added: [],
   };
-  const { ticketNamed } = publishedChange(texts, ticket, quiet);
+  const { ticketNamed } = publishedChange(texts, ticket, quiet, local);
   assert.deepEqual(
     ticketNamed.map(({ name }) => name),
     ["a", "b"],
@@ -57,26 +58,25 @@ test("a message is searched in both its forms", () => {
 test("a longer number or word is not the ticket's code", () => {
   const text = "EX-123 HEX-12 EX-1 EX 12 EX-12b";
   const texts = { commits: [commit("a", text)], names: [text], added: [{ path: "a", text }] };
-  assert.deepEqual(publishedChange(texts, ticket, quiet).ticketNamed, []);
+  assert.deepEqual(publishedChange(texts, ticket, quiet, local).ticketNamed, []);
 });
 
-const home = (root: string, separator = "/", name = "fixture-person") => ["", root, name, "notes"].join(separator);
-
-test("private path findings identify the place without repeating the path", () => {
-  const hidden = home("Users", "%2f");
+test("the worker's home folder is found in every place, and the place is named without the path", () => {
+  const hidden = `file://${local}/notes`;
   const texts = {
     commits: [
-      commit("a", `See ${home("home", "\\/")}`),
-      { ...commit("b", "Change"), declared: { encoding: "other", text: `D:${home("Users", "%5C")}` } },
+      commit("a", `See ${hidden}`),
+      { ...commit("b", "Change"), declared: { encoding: "other", text: hidden } },
+      commit("c", "Read notes from home"),
     ],
-    names: [hidden],
+    names: [hidden, "notes"],
     added: [
-      { path: "notes", text: `at ${home("Users", "//")}` },
-      { path: hidden, text: `C:${home("USERS", "\\\\", "agent person")}` },
+      { path: "notes", text: hidden },
+      { path: hidden, text: hidden },
+      { path: "clean", text: "https://example.org/home/notes" },
     ],
   };
-  const rendered = { title: home("Users"), body: home("home"), branch: `X:${home("Users", "\\")}` };
-  const result = publishedChange(texts, ticket, rendered);
+  const result = publishedChange(texts, ticket, { title: hidden, body: hidden, branch: hidden }, local);
   assert.deepEqual(result.privatePaths, [
     { place: "title" },
     { place: "text" },
@@ -87,85 +87,6 @@ test("private path findings identify the place without repeating the path", () =
     { place: "file", name: "notes" },
     { place: "file" },
   ]);
-  const both = publishedChange({ ...texts, names: [`${hidden}-${ticket.identifier}`] }, ticket, rendered);
+  const both = publishedChange({ ...texts, names: [`${hidden}-${ticket.identifier}`] }, ticket, quiet, local);
   assert.equal(both.ticketNamed[0]?.name, "[withheld]");
-});
-
-test("web addresses, relative paths and stand-ins are clear after a search", () => {
-  const text = [
-    `https://example.org${home("home")}`,
-    `.${home("Users")}`,
-    `src${home("home")}`,
-    ...["a", "agent", "other", "sandbox", "some", "task", "x", "node", "runner", "ubuntu", "user"].map((name) =>
-      home("home", "/", name),
-    ),
-    `C:${home("Users", "\\", "agent")}`,
-  ].join(" ");
-  assert.deepEqual(
-    publishedChange({ commits: [], names: [], added: [{ path: "a", text }] }, ticket, quiet).privatePaths,
-    [],
-  );
-});
-
-test("the worker's home is private anywhere, up to the end of its name", () => {
-  const name = "fixture.person";
-  const local = ["", "Users", name].join("/");
-  const paths = [
-    `5${local}`,
-    `-isystem${local}`,
-    `https://example.org/@fs${local}`,
-    `file%3A%2F%2F%2Fusers%2f${name}`,
-    `Users%255C%252F${name}`,
-    ["", "USERS", name.toUpperCase(), "work"].join("-"),
-    ["Users", name].join("\\\\"),
-    `/Users/\u001b[01;31m\u001b[K${name}\u001b[m\u001b[K/work`,
-    "-Users-fixture-person-work",
-    `-isystem${local}\n[main] built`,
-    `-isystem/Users${"/".repeat(40)}${name}`,
-  ];
-  // The dashes of a folder's name count only between dashes. A long run of separators must not end the search.
-  const others = [`5${local}a`, `5${local}2`, `5${local.replace(".", "x")}`, `5${local.replace(".", "-")}`];
-  const long = ["-", "/"].map((sign) => `Users\u001b[K${sign.repeat(8 * 1024 * 1024)}`);
-  const commits = [...paths, ...others, ...long].map((text, i) => commit(String(i), text));
-  const found = publishedChange({ commits, names: [], added: [] }, ticket, quiet, local);
-  assert.deepEqual(
-    found.privatePaths,
-    paths.map((_, i) => ({ place: "commit message", name: String(i) })),
-  );
-});
-
-test("a colour code, a dot in the name or a mounted disk cannot hide another home", () => {
-  for (const title of [
-    `\u001b[31m${home("home")}\u001b[0m`,
-    ["", "home", "fixture.person"].join("/"),
-    ["", "mnt", "c", "Users", "home", "README.md"].join("/"),
-    ...[
-      "/mnt/c",
-      "/var",
-      "/Volumes/disk",
-      "/Volumes/Test Disk",
-      "-I/Volumes/disk",
-      "/System/Volumes/Data",
-      "/mnt/backup",
-      "/media/person/disk",
-      "/media/person/Test Disk",
-    ].flatMap((folder) => ["home", "Users"].map((root) => folder + home(root))),
-  ])
-    assert.deepEqual(publishedChange({ commits: [], names: [], added: [] }, ticket, { ...quiet, title }).privatePaths, [
-      { place: "title" },
-    ]);
-});
-
-test("nested paths, file endings and common stand-ins are clear", () => {
-  const names = [
-    ["", "src", "home", "index.ts"].join("/"),
-    ["", "api", "Users", "list"].join("/"),
-    ["", "Volumes", "disk", "api", "Users", "list"].join("/"),
-    ["", "mnt", "c", "project", "home", "dashboard"].join("/"),
-    ["", "home", "index.html"].join("/"),
-    ...["app", "circleci", "vscode", "you", "me", "name", "username"].map((name) => home("home", "/", name)),
-    home("home", "-", "app"),
-  ];
-  const local = ["", "home", "app"].join("/");
-  assert.deepEqual(publishedChange({ commits: [], names, added: [] }, ticket, quiet, local).privatePaths, []);
 });

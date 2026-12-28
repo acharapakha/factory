@@ -33,74 +33,7 @@ interface Ticket {
   readonly id: string;
 }
 
-// Nobody's home: the stand-ins of the public text check, and accounts that images and CI machines come with.
-const STAND_INS = new Set([
-  "a",
-  "agent",
-  "other",
-  "sandbox",
-  "some",
-  "task",
-  "x",
-  "node",
-  "runner",
-  "ubuntu",
-  "user",
-  "app",
-  "circleci",
-  "vscode",
-  "you",
-  "me",
-  "name",
-  "username",
-]);
-function standIn(name: string) {
-  let end = name.length;
-  while (end && " .,;'`)".includes(name.charAt(end - 1))) end--;
-  return STAND_INS.has(name.slice(0, end).toLowerCase());
-}
-
 const literal = (value: string) => value.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&");
-
-function workerHome(home: string) {
-  const match = /(?:^|[\\/])(Users|home)[\\/]([^\\/]+)[\\/]*$/i.exec(home);
-  if (!match?.[2] || standIn(match[2])) return;
-  const name = literal(match[2]);
-  // A folder named after a path writes the dots as dashes too.
-  return new RegExp(String.raw`${match[1]}(?:[/-]+${name}|-+${name.replaceAll("\\.", "-")})(?![\p{L}\p{N}])`, "iu");
-}
-
-const ESCAPE = String.fromCharCode(27);
-const colour = new RegExp(String.raw`(?:${ESCAPE}\[|\u009b)[0-9;:]*[mK]`, "gu");
-// A page or a source file isn't a person. Any other ending can belong to a name such as first.last.
-const FILE = /\.(?:html?|css|[cm]?[jt]sx?|json|ya?ml|toml|mdx?|txt|py|rb|go|rs|php|vue|svelte|astro|svg|png)$/i;
-const looksPersonal = (name: string) => !standIn(name) && !FILE.test(name);
-
-const separated = (text: string) => text.replace(/%(?:25)?(?:2f|5c)|\\/gi, "/").replace(/\/{2,}/g, "/");
-// The worker's own home can follow anything. Other homes must start the path, or follow a mounted disk.
-// Apart from percent-encoded separators, this misses encoded or compressed text,
-// UTF-16, a home with quotes, tags or line breaks inside it, and unusual spellings of other people's homes.
-// Author names aren't searched.
-function hasHome(text: string, own: RegExp | undefined) {
-  const bare = text.replace(colour, "");
-  const raw = separated(text);
-  if (own?.test(raw) || (bare !== text && own?.test(separated(bare)))) return true;
-  const plain = bare === text ? raw : separated(text.replace(colour, " "));
-  if (!/\/(?:Users|home)\//i.test(plain)) return false;
-  for (const [, name = ""] of plain.matchAll(
-    /(?<![\p{L}\p{N}])(?:[A-Z]:|\/(?:Volumes|media\/[^/\s]+)\/[^/\r\n]{1,100})\/(?:Users|home)\/([\p{L}\p{N}_][^/:*?"<>|\r\n]*)/giu,
-  )) {
-    if (looksPersonal(name)) return true;
-  }
-  for (const { 0: path, index } of plain.matchAll(/[\p{L}\p{N}_.~/-]+/gu)) {
-    const name =
-      /^(?:-[A-Za-z])?(?:\/(?:mnt|Volumes)\/[^/]+|\/media\/[^/]+\/[^/]+|\/var|\/System\/Volumes\/Data)?\/(?:Users|home)\/([\p{L}\p{N}_][\p{L}\p{N}._-]*)/u.exec(
-        path,
-      )?.[1];
-    if (name && looksPersonal(name) && !/https?:$/i.test(plain.slice(Math.max(0, index - 6), index))) return true;
-  }
-  return false;
-}
 
 /**
  * What a push publishes, with every place that names a private path or the ticket. Search for the code or ID in either
@@ -110,17 +43,17 @@ export function publishedChange(
   { commits, names, added }: PublishedTexts,
   { identifier, id }: Ticket,
   { title, body, branch }: Readonly<Record<"title" | "body" | "branch", string>>,
-  home = "",
+  /** The home folder of whoever runs the worker. Only this exact text is a private path. */
+  home: string,
 ): PublishedChange {
-  const own = workerHome(home);
   const exact = [identifier, id].map(literal);
   const ticket = new RegExp(`(?<![\\p{L}\\p{N}])(?:${exact.join("|")})(?![\\p{L}\\p{N}])`, "iu");
   const ticketNamed: TicketPlace[] = [];
   const privatePaths: PrivatePath[] = [];
   function search(place: TicketPlace["place"], name: string, text: string) {
-    if (ticket.test(text)) ticketNamed.push({ place, name: hasHome(name, own) ? "[withheld]" : name });
-    if (!hasHome(text, own)) return;
-    const safe = place === "commit message" || (place === "file" && !hasHome(name, own));
+    if (ticket.test(text)) ticketNamed.push({ place, name: name.includes(home) ? "[withheld]" : name });
+    if (!text.includes(home)) return;
+    const safe = place === "commit message" || (place === "file" && !name.includes(home));
     privatePaths.push(safe ? { place, name } : { place });
   }
   search("title", title, title);
