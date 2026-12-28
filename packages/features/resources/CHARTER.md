@@ -24,7 +24,7 @@ Control activity for releasing run, task, and verification resource leases while
 ## Boundary
 
 - **Owns:** control activity answer and registration for `lease.release.v1`.
-- **Does not own:** lease lifecycle state machines (`domain-leases`), turn execution slots, or durable lease tables.
+- **Does not own:** lease lifecycle state machines, turn execution slots, or durable lease tables.
 - **May import:** `contracts` and `@temporalio/activity`.
 
 ## Interface

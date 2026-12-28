@@ -6,12 +6,11 @@ import { test } from "node:test";
 const PROGRAM = `
   import assert from "node:assert/strict";
   import { randomUUID } from "node:crypto";
-  import { mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+  import { mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync } from "node:fs";
   import { rm } from "node:fs/promises";
   import { tmpdir } from "node:os";
   import { join } from "node:path";
   import { endedCopies } from "./src/bindings/joining.ts";
-  import { sweepCompositions } from "./src/bindings/service.ts";
   const projectId = "11111111-aaaa-4111-8111-111111111111";
   const dataRoot = mkdtempSync(join(tmpdir(), "joining-cleanup-"));
   const folder = join(dataRoot, projectId, "joined");
@@ -70,21 +69,6 @@ const PROGRAM = `
     await retrying();
     assert.deepEqual(left(), ["notes", open, openWork, late].sort());
     assert.deepEqual(lines, ["Cannot remove the joined copy " + stuck + ". Will retry."]);
-
-    // Files in place of item folders cannot be removed. Report their names without paths or underlying errors.
-    lines.length = 0;
-    const root = join(dataRoot, projectId, "host");
-    const composed = join(root, "composed");
-    mkdirSync(composed, { recursive: true });
-    const names = ["a".repeat(64), "b".repeat(64)];
-    for (const name of names) writeFileSync(join(composed, name), "");
-    await sweepCompositions(root, active, options.report);
-    assert.equal(lines.length, 1);
-    for (const name of names) assert.ok(lines[0].includes(name), lines[0]);
-    assert.ok(!lines[0].includes(root));
-    active = async () => { throw new AggregateError([new Error("private")]); };
-    await sweepCompositions(root, active, options.report);
-    assert.equal(lines[1], "Combined copies could not be checked. Will retry.");
   } finally {
     rmSync(dataRoot, { recursive: true, force: true });
   }

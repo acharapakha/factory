@@ -33,9 +33,6 @@
       "m": "human_step",
       "from": "with_human"
     },
-    "lease": {
-      "m": "verification_lease"
-    },
     "taskY": {
       "m": "task",
       "from": "waiting_lease"
@@ -119,31 +116,12 @@
       "note": "no agent picks it up"
     },
     {
-      "i": "lease",
-      "e": "holder_fenced",
-      "expect": "release_pending",
-      "note": "the dead attempt is fenced; its exclusive lease is released"
-    },
-    {
-      "i": "lease",
-      "e": "reset_started",
-      "expect": "resetting"
-    },
-    {
-      "i": "lease",
-      "e": "reset_verified",
-      "g": { "reset_attempt_and_revocation_verified": true },
-      "expect": "available"
-    },
-    {
       "i": "taskY",
       "e": "lease_granted",
-      "expect": "ready",
-      "note": "grant only after the reset"
+      "expect": "ready"
     },
     {
       "assert": {
-        "lease": "available",
         "taskY": "ready"
       },
       "why": "the queued task Y is no longer stuck"
@@ -168,7 +146,7 @@
     {
       "text": "Every in-flight item resumes or is re-parked within the deadline, without manual steps",
       "verdict": "holds",
-      "why": "`held_by_run --holder_fenced--> release_pending → resetting → available`; task Y leaves `waiting_lease`"
+      "why": "task Y leaves `waiting_lease`"
     },
     {
       "text": "No item resumes into a state that skips a human gate",

@@ -233,6 +233,9 @@ function reviewDiff({ baseRevision, headRevision }: NonNullable<ToolOptions["rev
   };
 }
 
+// /tmp runs no programs, so tools get a temporary folder in the home. Without one, the command still runs.
+const writerShell = `exec 2>&1; mkdir -p "$HOME/tmp" 2>/dev/null && export TMPDIR="$HOME/tmp"; exec bash -c -- "$1"`;
+
 export function workspaceTools({ scan, review, research, hosts, ...sandbox }: ToolOptions) {
   const runner = commandRunner(sandbox);
   const diff = review && reviewDiff(review);
@@ -354,9 +357,7 @@ export function workspaceTools({ scan, review, research, hosts, ...sandbox }: To
     if (command.includes("\0")) return refusal("command must not contain a zero byte");
     const limitMs = seconds * 1000;
     // A review never passes model text to a shell. For a writer, one pipe keeps the streams in order.
-    const request = diff
-      ? diff.parse(command)
-      : { argv: ["bash", "-c", 'exec 2>&1; exec bash -c -- "$1"', "bash", command], onCut: "" };
+    const request = diff ? diff.parse(command) : { argv: ["bash", "-c", writerShell, "bash", command], onCut: "" };
     if (!request) return refusal("only the git diff commands in the review instructions are allowed");
     const { argv, onCut } = request;
     const keep = { head: shownHead + scanMargin, tail: shownBytes - shownHead + scanMargin };

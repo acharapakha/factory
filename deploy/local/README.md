@@ -56,7 +56,7 @@ You can always change the lines `approvalCode`, `criticalPaths`, `reviewApproval
 
 ### Automatic review by Codex
 
-At each full start the factory checks whether Codex is installed and signed in with a ChatGPT plan. If you have chosen no profiles or roles of your own, the factory adds Codex as a reviewer in the project file. Claude still writes the change. An open ticket keeps its settings until it ends. A resume leaves the file alone.
+At each full start the factory checks whether Codex is installed and signed in with a ChatGPT plan. If you have chosen no profiles or roles of your own, the factory adds Codex as a reviewer in the project file. Claude still writes the change. An open ticket keeps its settings until it ends. A resume leaves the file alone. The factory never reads the address of the Codex login. If the account file has no line for Codex, the factory adds one with the Claude address. To protect another address, write it there yourself.
 
 The check runs a short model turn. If Codex fails the check, signs out or reaches its limit, the next full start restores the previous kind of work. The factory adds the reviewer again when Codex is available.
 
@@ -219,6 +219,7 @@ Each line under `The factory can't start yet:` is one thing to do. Then run `pnp
 Other messages before anything starts:
 
 - **`GitHub requires no check …`** or **`GitHub doesn't require a branch to be up to date …`** The factory starts anyway and looks at the checks and the branch before each merge. GitHub alone can still refuse a merge if something changes after that look. In the settings of the repository, add a rule for the target branch that requires its checks and an up-to-date branch.
+- **`The target branch requires a merge queue …`** The factory starts anyway, but it can't use a queue yet, so GitHub will refuse its merges.
 - **`Another start of the factory runs …`** Use the terminal where it runs, or stop it there.
 - **`The local stack runs only in part …`** Run `pnpm stack:down`, then start again.
 - **`No login can be made in …`** Run the command in the line. It says what is wrong with that folder.
