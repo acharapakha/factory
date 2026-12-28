@@ -16,6 +16,7 @@ import {
   validateBindingChains,
 } from "@acharapakha/factory-domain/settings";
 import { isMap, isNode, isScalar, stringify } from "yaml";
+import { mergeWayOf } from "../merge-way.ts";
 import { profilesKey, readProfiles } from "../profiles.ts";
 import { mapping, readProjectYaml } from "../project-yaml.ts";
 import { fileIdentity, gatedChanges } from "../store.ts";
@@ -23,6 +24,7 @@ import { criticalPathsOf, helpersOf, isAllowedHost, passthroughOf, reviewApprova
 import { changeFile, type ProjectFileChange } from "./change.ts";
 
 export type { ProjectChange } from "@acharapakha/factory-domain/policy";
+export type { MergeWay } from "../merge-way.ts";
 export {
   claimsOf,
   githubRepository,
@@ -73,6 +75,7 @@ const fields = [
   "reviewApproval",
   "helpers",
   "linearProjectId",
+  "merge",
 ];
 const bindingsKey = "project.bindings.{role}";
 
@@ -148,6 +151,8 @@ export function parseProjectFileWithLaunch(text: string, defaults: ResolutionInp
     return fail("invalid_review_approval", "reviewApproval");
   const helpers = helpersOf(input);
   if (helpers === undefined) return fail("invalid_helpers", "helpers");
+  const mergeWay = mergeWayOf(input);
+  if (!mergeWay) return fail("invalid_merge", "merge");
   const criticalPaths = criticalPathsOf(input);
   if (!criticalPaths) return fail("invalid_critical_paths", "criticalPaths");
   if (allowedHosts !== undefined && (!Array.isArray(allowedHosts) || !allowedHosts.every(isAllowedHost)))
@@ -272,6 +277,7 @@ export function parseProjectFileWithLaunch(text: string, defaults: ResolutionInp
       workType,
       allowedTeamIds,
       configuration,
+      ...mergeWay,
       settings: patch,
       values: after.value.values,
       ownerProof,
