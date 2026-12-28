@@ -781,7 +781,7 @@ for (const kills of [1, 2]) {
       return;
     }
     assert.deepEqual(result, err({ kind: "scan_failed" }));
-    assert.deepEqual([reports, incidents], [["untrusted_fetch:fsck"], ["scan_failed"]]);
+    assert.deepEqual([reports, incidents], [["untrusted_fetch:fsck", "scan_failed:timeout"], ["scan_failed"]]);
     assert.equal(quarantined.length, 1);
     assert.ok(Buffer.from(quarantined[0] ?? []).includes("unseen marker"));
   });
@@ -838,5 +838,66 @@ for (const late of [false, true]) {
     const result = await session.checkPush(host, input(commit({ file: "a" })), undefined, stop.signal);
     assert.deepEqual(result, err({ kind: "untrusted_fetch" }));
     assert.equal(calls(), 1);
+  });
+}
+
+// Why: the content of a withheld commit is gone, so only this line can still say why no scan came to a result.
+for (const [name, content, scanner, cause] of [
+  [
+    "text that is encoded too deeply",
+    "unseen marker",
+    async () => err({ kind: "decode-depth-exceeded", limit: 2 }),
+    "decode-depth-exceeded",
+  ],
+  ["text that is too large", `unseen marker${"x".repeat(EXACT_LIMITS.maxInputBytes)}`, undefined, "input-too-large"],
+  ["a scan whose time was over", "unseen marker", async () => err({ kind: "timeout", limitMs: 1 }), "timeout"],
+  [
+    "a scan that could open no more files",
+    "unseen marker",
+    async () => err({ kind: "workspace-failed", code: "EMFILE" }),
+    "workspace-failed",
+  ],
+  [
+    "a scanner that throws",
+    "unseen marker",
+    async () => {
+      throw new Error("unseen marker");
+    },
+    "threw",
+  ],
+  ["an answer without a list", "unseen marker", async () => ({ ok: true }) as never, "report-malformed"],
+] as const satisfies readonly (readonly [string, string, session.PushHost["scanner"]["scan"] | undefined, string])[]) {
+  test(`${name} is reported once as ${cause}, without the content`, async (t) => {
+    const { host, commit, input } = fixture(t);
+    const reports: string[] = [];
+    const result = await session.checkPush(
+      { ...host, ...(scanner && { scanner: { scan: scanner } }) },
+      input(commit({ "unseen-name": content }, "unseen message")),
+      (code) => reports.push(code),
+    );
+    assert.deepEqual(result, err({ kind: "scan_failed" }));
+    assert.deepEqual(reports, [`scan_failed:${cause}`]);
+  });
+}
+
+// Why: a line about a failed scan would be wrong for a commit that a scan decided.
+for (const found of [false, true]) {
+  test(`${found ? "a found secret" : "a clean commit"} reports no cause`, async (t) => {
+    const { host, commit, input } = fixture(t);
+    const finding = { kind: "rule", rule: "example", startLine: 1, startColumn: 1, endLine: 1, endColumn: 2 } as const;
+    let scans = 0;
+    // An interrupted try before the decision must not leave a line behind.
+    const scanner: session.PushHost["scanner"] = {
+      scan: async () => {
+        if (++scans === 1) return err({ kind: "timeout", limitMs: 1 });
+        return ok(found ? [{ ...finding, scanDigest: "0".repeat(64) }] : []);
+      },
+    };
+    const reports: string[] = [];
+    const result = await session.checkPush({ ...host, scanner }, input(commit({ file: "a" })), (code) =>
+      reports.push(code),
+    );
+    assert.equal(result.ok, !found);
+    assert.deepEqual(reports, []);
   });
 }
