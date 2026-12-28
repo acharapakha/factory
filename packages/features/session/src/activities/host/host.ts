@@ -17,9 +17,10 @@ import { asyncLocalStorage, CancelledFailure } from "@temporalio/activity";
 import type { SessionHostOptions } from "./bindings.ts";
 import { reportCause } from "./check-cause.ts";
 import { attemptPath, type Resources, recover, retryCleanup } from "./cleanup.ts";
-import { execute, interrupted, RuntimeLoss, WORKSPACE_TOOLS } from "./execute.ts";
+import { execute, interrupted, interruption, RuntimeLoss, WORKSPACE_TOOLS } from "./execute.ts";
 import { failed, failure, lossOf } from "./failures.ts";
 import { finish, keepMirror } from "./finish.ts";
+import { freshStarts } from "./fresh-start.ts";
 import { journal, readJournal } from "./journal.ts";
 import { liveOutput } from "./live-output.ts";
 import { removeMirrors } from "./mirrors.ts";
@@ -64,6 +65,7 @@ export async function createSessionHost(options: SessionHostOptions) {
   const host = { ...options };
   const { root, maxSessions = 1 } = host;
   const observe = host.observer && observations(host.observer);
+  const fresh = freshStarts(host);
   const runs = new Map<string, Run>();
   const occupied = new Set<Run>();
   const reproductions = queue();
@@ -166,7 +168,7 @@ export async function createSessionHost(options: SessionHostOptions) {
       if (left && full()) throw left;
       requireHost(!full(), "host_busy");
       occupied.add(run);
-      run.active = await prepare(host, profiles, receipt, (resources) => cleanup(run, resources));
+      run.active = await prepare(host, profiles, receipt, fresh, (resources) => cleanup(run, resources));
       return run.active.ready;
     } catch (error) {
       if (active && (await active.resources.programFailed(error))) await cleanup(run, active.resources);
@@ -185,6 +187,8 @@ export async function createSessionHost(options: SessionHostOptions) {
     const p = run.active;
     const end = Promise.withResolvers<void>();
     run.recorded = end.promise;
+    const controller = new AbortController();
+    const stop = activitySignal ? AbortSignal.any([controller.signal, activitySignal]) : controller.signal;
     /** The program may have got the turn. */
     let started = false;
     let unsent = false;
@@ -214,8 +218,8 @@ export async function createSessionHost(options: SessionHostOptions) {
         "receipt_mismatch",
       );
       owned = true;
-      run.executing = new AbortController();
-      const signal = AbortSignal.any([run.executing.signal, p.exposed, ...(activitySignal ? [activitySignal] : [])]);
+      run.executing = controller;
+      const signal = AbortSignal.any([stop, p.exposed]);
       interrupted(signal);
       await p.bound(fence, signal);
       const previous = await sealed();
@@ -233,7 +237,9 @@ export async function createSessionHost(options: SessionHostOptions) {
         tracing.start({ logicalTurn: { ...logicalTurn }, fence: { ...fence } }, p.receipt.provider, p.content.model),
       );
       const live = liveOutput(p);
-      const first = await execute(host, p, request, text, signal, usage, observe, live, () => {
+      const input = p.note ? { ...text, objective: `${text.objective}\n\n${p.note}` } : text;
+      p.note = undefined;
+      const first = await execute(host, p, request, input, signal, usage, observe, live, () => {
         unsent = true;
       });
       // A call can outlive the program that made it, and what its output shows decides about the turn.
@@ -260,7 +266,7 @@ export async function createSessionHost(options: SessionHostOptions) {
         result,
         sealed: files,
         final,
-      } = await finish(host, p, request, record.journalId, first, text.objective, extra, again);
+      } = await finish(host, p, request, record.journalId, first, text.objective, extra, again, signal);
       interrupted(signal);
       if (files.summaryDigest) await keepMirror(p.resources, record.journalId);
       await record.write(result.variant, { result, ...resumable(p) }, files);
@@ -275,17 +281,29 @@ export async function createSessionHost(options: SessionHostOptions) {
       p?.resources.trace(() => endTrace?.(true));
       if (owned && p) await p.tools.endCalls();
       let loss = lossOf(error, started && !unsent);
+      const stall = loss.reason === "progress_silent" || loss.reason === "progress_loop" ? loss.reason : undefined;
+      const earlier =
+        owned && p && stall && !stop.aborted && !p.exposed.aborted
+          ? await fresh.captureWork(p, stall, stop)
+          : undefined;
+      // The owner or deadline can still interrupt while the program closes, a tool finishes or work is captured.
+      if (stall && stop.aborted) loss = lossOf(interruption(stop), started);
       const stopped = loss.reason === "stopped";
       // Whatever else went wrong would let the run try again. After a stop, only the journal tells this.
       if (owned && p?.exposed.aborted) loss = lossOf(p.exposed.reason, started);
+      let recorded = false;
       if (started && p)
         await p.resources.step("journal_write_failed", async () => {
           // A directory sync can fail after the completed record became visible.
           if ((await record.load())?.phase !== "started") return;
           await removeMirrors(root, [record.journalId]);
+          if (stall) p.check.sessions?.refs.delete(p.receipt.sessionId);
           await record.write("lost", { loss, ...resumable(p) });
+          recorded = true;
         });
       end.resolve();
+      if (recorded && earlier && loss.reason === earlier.reason && !stop.aborted)
+        fresh.keep(request.fence.runId, earlier);
       // Cleanup already in progress leaves its pending resources for teardown.
       const errors = owned && run.active ? await cleanup(run, run.active.resources) : [];
       if (stopped) {
