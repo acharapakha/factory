@@ -510,7 +510,10 @@ async function overlap<A, B>({ rows }: Lane, barrier: string, first: () => Promi
       );
       if (row) return row.pid;
     }
-    return assert.fail(`${blocker ? "The second" : "The first"} call never waited: ${barrier}`);
+    const which = blocker ? "The second" : "The first";
+    // What it ended with says more than that it didn't wait.
+    const how = ended ? `ended without waiting, with ${JSON.stringify(await call)}` : "never waited";
+    return assert.fail(`${which} call ${how}: ${barrier}`);
   }
   await rows("begin");
   try {
