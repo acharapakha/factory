@@ -42,6 +42,7 @@ import {
 import { MAX_REQUEST_MS } from "./limits.ts";
 import { mirrorRepository, type RepositoryMirror } from "./mirror.ts";
 import { readWith } from "./pr-read.ts";
+import { type PrStatus, prStatusReader } from "./pr-status.ts";
 import { pullOperations } from "./pulls.ts";
 import { queueOperations } from "./queue.ts";
 import { renderPr } from "./render.ts";
@@ -60,6 +61,13 @@ export type { GitExec } from "./git-runner.ts";
 export type { HttpTransport } from "./http.ts";
 export type { RepositoryMirror } from "./mirror.ts";
 export { pullRequestUrl, sha as isGitObjectId } from "./pr-read.ts";
+export type {
+  PrMergeability,
+  PrRequestedReviewer,
+  PrRequestedTeam,
+  PrReviewDecision,
+  PrStatus,
+} from "./pr-status.ts";
 export { type PublishedCommit, type PublishedRange, type PublishedTexts, publishedTexts } from "./published.ts";
 
 export const githubReadGuide = readGuide.bind(undefined, githubCodeHost);
@@ -129,6 +137,8 @@ interface GitHubCodeHost extends CodeHost, CheckEvidenceReader, MergeQueue {
   checkAccess(repo: CodeHostRepo, permissionSet: PermissionSet): Promise<CodeHostResult<CodeHostGrantedPermissions>>;
   /** Makes or updates a bare copy of one branch on this host and gives the commit GitHub has now. */
   mirrorRepository(mirror: RepositoryMirror): Promise<CodeHostResult<{ readonly revision: string }>>;
+  /** Whether a pull request can be merged, what its reviews say and whose review is missing, for one head. */
+  prStatus(repo: CodeHostRepo, number: number): Promise<CodeHostResult<PrStatus>>;
   /** What GitHub itself asks for before a merge into the branch, or that it can't be read just now. */
   mergeRule(repo: CodeHostRepo, branch: string): Promise<CodeHostResult<MergeRule>>;
   dispose(): Promise<void>;
@@ -581,6 +591,7 @@ export function githubCodeHost(options: GitHubCodeHostOptions | GitHubCliOptions
       if (!base.ok) return base;
       return mirrorRepository(verifiedToken, mirrorRunner, hostname, { ...mirror, repo: { ...mirror.repo } });
     },
+    prStatus: prStatusReader(openReadSession),
     mergeRule: (repo, branch) =>
       readWith(openReadSession)(repo, async (session, target) => ok(await fetchMergeRule(session, target, branch))),
     dispose,
