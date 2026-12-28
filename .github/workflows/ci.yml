@@ -14,7 +14,7 @@ name: ci
 #              images (builds the sandbox image, starts it with its container profile and checks it from inside)
 #              container-runtime (the port's conformance suite and the sandbox protections on this runner's Docker)
 #              live-path / <case> (the whole factory, with stand-ins for the model, the code host and the tracker)
-#   in a merge queue: as on a PR, compared with the commit that the queue put the change on
+#   in a merge queue: everything, as on main, so nothing gets to main that only main would find
 #   on main only: ci-ok ── release / <each publishable package> (publishes the tarball this
 #   run built and smoke-tested, when its version is not on npm yet)
 #                                          all of them ── ci-ok (the one required check)
@@ -59,27 +59,21 @@ jobs:
           persist-credentials: false
           # Two commits: HEAD^1 is the base (the PR merge commit, or the previous main).
           fetch-depth: 2
-      # The base of a queued commit is named by the queue.
-      - if: github.event_name == 'merge_group'
-        env:
-          BASE: ${{ github.event.merge_group.base_sha }}
-        run: git fetch --quiet --depth=1 origin "$BASE"
       - uses: $/.github/actions/setup
         with:
           mode: install
       - id: discover
         uses: $/.github/actions/discover
         with:
-          # PRs and queued commits run only the packages the change affects (and their dependents); main runs all.
-          since: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event.merge_group.base_sha || '' }}
+          # PRs run only the packages the change affects (and their dependents); a merge queue and main run all.
+          since: ${{ github.event_name == 'pull_request' && 'HEAD^1' || '' }}
       - id: jobs
         # Which of the long jobs this change can affect, and why. scripts/ci-jobs.ts reads it from the files themselves.
         env:
           EVENT: ${{ github.event_name }}
-          BASE: ${{ github.event.merge_group.base_sha || 'HEAD^1' }}
         run: |
           # -z: without it, Git quotes a name with special characters, and no path would match it.
-          if [ "$EVENT" != push ]; then git diff --name-only --no-renames -z "$BASE" HEAD > "$RUNNER_TEMP/changed"; fi
+          if [ "$EVENT" = pull_request ]; then git diff --name-only --no-renames -z HEAD^1 HEAD > "$RUNNER_TEMP/changed"; fi
           jobs=$(node scripts/ci-jobs.ts select "$EVENT" "$RUNNER_TEMP/changed")
           echo "jobs=$jobs" >> "$GITHUB_OUTPUT"
 
@@ -491,13 +485,11 @@ jobs:
           package-manager-cache: false
       - env:
           EVENT: ${{ github.event_name }}
-          BASE: ${{ github.event.merge_group.base_sha || 'HEAD^1' }}
           NEEDS: ${{ toJSON(needs) }}
         run: |
           echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
           # A job that prepare asked for succeeded, any other was skipped, and nothing is missing.
-          if [ "$BASE" != "HEAD^1" ]; then git fetch --quiet --depth=1 origin "$BASE"; fi
-          if [ "$EVENT" != push ]; then git diff --name-only --no-renames -z "$BASE" HEAD > "$RUNNER_TEMP/changed"; fi
+          if [ "$EVENT" = pull_request ]; then git diff --name-only --no-renames -z HEAD^1 HEAD > "$RUNNER_TEMP/changed"; fi
           # The word is asked for, too, so a check that did nothing can't pass.
           verdict=$(echo "$NEEDS" | node scripts/ci-jobs.ts gate "$EVENT" "$RUNNER_TEMP/changed")
           echo "Verdict: $verdict"

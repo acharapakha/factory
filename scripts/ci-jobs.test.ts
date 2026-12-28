@@ -94,7 +94,7 @@ test("what can change every job runs every job", () => {
   ])
     assert.deepEqual(chosen("README.md", path), everything, path);
   assert.deepEqual(chosen(), everything);
-  assert.deepEqual(names(select("push", ["README.md"])), everything);
+  for (const event of ["push", "merge_group"]) assert.deepEqual(names(select(event, ["README.md"])), everything);
 });
 
 // Why: a path can be put together while a program runs, and then no text shows who reads the file.
@@ -127,8 +127,7 @@ test("a new file that nothing names runs every job, and a new one of the images 
   assert.deepEqual(seen(image), ["images"]);
   assert.deepEqual(seen(own), []);
   assert.deepEqual(seen(terminal), chosen("apps/cli/src/guide.ts"));
-  assert.deepEqual(seen(image, "merge_group"), ["images"]);
-  // A run for main doesn't need the list of changed files.
+  // Only a pull request needs the list of changed files.
   assert.deepEqual(seen("", "push"), everything);
 });
 
@@ -185,7 +184,9 @@ test("ci-ok passes only when exactly the chosen jobs ran", () => {
   assert.deepEqual(problems(ran(whole, JSON.stringify(folders)), "push", changed), []);
   assert.equal(problems(ran(whole, JSON.stringify(folders.slice(1))), "push", changed).length, 1);
   const one = { ...whole, "live-path": live.slice(0, 1) };
-  assert.equal(problems(ran(one, JSON.stringify(folders)), "push", changed).length, 1);
+  // The queue decides what gets to main, so it can't leave out what only main would find.
+  for (const event of ["push", "merge_group"])
+    assert.equal(problems(ran(one, JSON.stringify(folders)), event, changed).length, 1);
   // Every other job of the workflow is a part of it, and it knows each of them.
   const all = [...ci.slice(ci.indexOf("\njobs:")).matchAll(/^ {2}([\w-]+):$/gm)].map(([, name = ""]) => name);
   assert.deepEqual(Object.keys(results).sort(), all.filter((name) => !["ci-ok", "release"].includes(name)).sort());

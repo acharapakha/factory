@@ -2,16 +2,14 @@
 //   node scripts/ci-jobs.ts select <event> <file>   prints the jobs as JSON
 //   node scripts/ci-jobs.ts gate <event> <file>     reads the results of all jobs (`toJSON(needs)`), and prints PASSED
 //                                                   only when they are right
-// The file holds the changed paths, each ended by NUL. Only a pull request and a merge queue need it.
+// The file holds the changed paths, each ended by NUL. Only a pull request needs it.
 // What a job depends on is read from the job itself: the files that its steps name, what those import and start, and so
-// on. No list has to be kept up to date by hand. A change that this can't place runs everything, and so does main.
+// on. No list has to be kept up to date by hand. A change that this can't place runs everything, and so do a merge
+// queue and main.
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, matchesGlob, normalize } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-
-/** These test one change, compared with what it goes into. Every other run tests all there is. */
-const isChange = (event: string) => event === "pull_request" || event === "merge_group";
 
 type Entry = Readonly<Record<string, string>>;
 /** For each job its matrix entries that must run. A job without a matrix has one entry, or none. */
@@ -43,7 +41,7 @@ export const live: readonly Entry[] = [
  * The live runs type their commands into the terminal program. It speaks to the factory only through the API's contract,
  * whose change runs everything. Its proofs against the real API and database are in isolation, which follows it as it
  * follows everything else. So a change of the terminal program alone runs those proofs and the program's own tests, and
- * not each live run that types into it. main runs them all after the merge, so nothing may be
+ * not each live run that types into it. A merge queue runs them all, and so does main after the merge. Nothing may be
  * installed from a main whose ci-ok did not pass.
  */
 const TERMINAL = "apps/cli/src/";
@@ -313,7 +311,7 @@ function isUnexplained(path: string): boolean {
 
 /** The reason why this change runs everything, if there is one. */
 export function wholeRun(event: string, changed: readonly string[]): string | undefined {
-  if (!isChange(event)) return `a run for ${event}`;
+  if (event !== "pull_request") return `a run for ${event}`;
   if (changed.length === 0) return "no changed file was found";
   const owned = readFileSync(".github/CODEOWNERS", "utf8")
     .split("\n")
@@ -353,7 +351,7 @@ function packagesOf(event: string, changed: readonly string[]): string[] {
   const all = tracked().filter((path) => /^(apps|packages)\/[^/]+\/package\.json$/.test(path));
   return all
     .map((path) => dirname(path))
-    .filter((folder) => !isChange(event) || changed.some((path) => path.startsWith(`${folder}/`)));
+    .filter((folder) => event !== "pull_request" || changed.some((path) => path.startsWith(`${folder}/`)));
 }
 
 /**
@@ -384,9 +382,9 @@ export function problems(needs: Needs, event: string, changed: readonly string[]
   ];
 }
 
-/** Only the run for one change needs its files, so no other run can fail for want of them. */
+/** Only a pull request needs the changed files, so no other run can fail for want of them. */
 function changedFiles(event: string, file: string): string[] {
-  if (!isChange(event)) return [];
+  if (event !== "pull_request") return [];
   const text = readFileSync(file, "utf8");
   const changed = text.split("\0");
   if (changed.pop() !== "") throw new Error("The list of changed files is cut off");

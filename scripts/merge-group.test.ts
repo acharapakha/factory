@@ -6,15 +6,18 @@ const workflow = (name: string) =>
   readFileSync(new URL(`../.github/workflows/${name}.yml`, import.meta.url), "utf8").replace(/^ *#.*\n/gm, "");
 const steps = ["ci", "package"].flatMap((name) => workflow(name).split(/^ {6}- /m));
 
-// Why: a group can hold several pull requests, and HEAD^1 would leave all but the last one unchecked.
-test("every comparison with the previous commit uses the base of a merge group instead", () => {
-  const compared = steps.filter((step) => /HEAD\^1/.test(step));
-  assert.ok(compared.length >= 5);
-  for (const step of compared) {
-    assert.match(step, /github\.event\.merge_group\.base_sha \|\| '/);
-    // The previous commit is only the default of the expression, or what tells that nothing has to be fetched.
-    for (const line of step.split("\n").filter((line) => line.includes("HEAD^1")))
-      assert.match(line, /\$\{\{ github\.event.*\}\}|if \[ "\$BASE" != "HEAD\^1" \]/, line);
+// Why: a queued commit can hold several changes, and HEAD^1 would leave all but the last one unchecked.
+test("a check of what changed compares a queued commit with the base that the queue names", () => {
+  const compared = steps.filter((step) => step.includes("HEAD^1"));
+  // Only a pull request chooses its jobs. A queue runs all of them.
+  const choosing =
+    /if \[ "\$EVENT" = pull_request \]; then git diff .* HEAD\^1 |github\.event_name == 'pull_request' && 'HEAD\^1' \|\| ''/;
+  const checks = compared.filter((step) => !choosing.test(step));
+  assert.equal(checks.length, 3);
+  for (const step of checks) {
+    assert.match(step, /BASE: \$\{\{ .*github\.event\.merge_group\.base_sha \|\| 'HEAD\^1' \}\}/);
+    assert.match(step, /--base "\$BASE"/);
+    assert.doesNotMatch(step, /--base "?HEAD/);
   }
 });
 
