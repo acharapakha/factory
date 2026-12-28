@@ -101,6 +101,8 @@ export class ItemRun {
   readonly #inbox: { readonly rank: Rank; readonly job: () => Promise<void> }[] = [];
   /** A revocation took the stage back to selecting its runtime, and the traversal has not yet noticed. */
   #revoked: ResolutionScope["trigger"] | null = null;
+  /** Once per traversal. While the gate records a return, keep the stage in gating as for a sent step. */
+  reviewReturn: "available" | { revoked?: ReleaseRevoked } | null = null;
   /** A revocation that came while an effect was under way. */
   #deferred: ReleaseRevoked | null = null;
   /** Settles when the child of each run started here has closed. */
@@ -432,6 +434,10 @@ export class ItemRun {
     const { revocationId, componentDigest, affectedManifestRefs } = release;
     const { stage, operation } = this.state;
     if (stage === null || stage.tag === "pending" || stage.tag === "exited" || isOver(this.state.item)) return;
+    if (this.reviewReturn && this.reviewReturn !== "available" && stage.tag === "gating") {
+      if (affectedManifestRefs.some((ref) => stage.componentDigests.includes(ref))) this.reviewReturn.revoked = release;
+      return;
+    }
     if (operation !== null && operation.tag !== "planned") {
       this.#deferred = release;
       return;

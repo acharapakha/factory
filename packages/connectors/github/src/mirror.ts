@@ -67,6 +67,7 @@ export async function mirrorRepository(
         if (!found.isDirectory()) return invalid("path");
         const git = [...settings, `--git-dir=${path}`];
         const configured = await execute([...git, "config", "--local", "--null", "--list"], environment);
+        if (configured.code === null && !configured.tooLong) return failed(configured);
         if (configured.code !== 0 || !plainCopy(configured.stdout, url))
           return fail({
             kind: "precondition_failed",

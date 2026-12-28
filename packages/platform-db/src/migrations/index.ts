@@ -8,6 +8,7 @@ import { checkpoints } from "./checkpoints.ts";
 import { citations } from "./citations.ts";
 import { commandChannels } from "./command-channels.ts";
 import { delegations } from "./delegations.ts";
+import { deliveryWaits } from "./delivery-waits.ts";
 import { effects, handledEffects } from "./effects.ts";
 import { factTime } from "./fact-time.ts";
 import { humanSteps } from "./human-steps.ts";
@@ -81,4 +82,5 @@ export const migrations: readonly Expansion[] = [
   delegations,
   handledEffects,
   checkpoints,
+  deliveryWaits,
 ];

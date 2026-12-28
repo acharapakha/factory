@@ -1,6 +1,16 @@
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync } from "node:fs";
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
@@ -33,10 +43,11 @@ function setup(t: TestContext, format = "sha1") {
     return git("rev-parse", "HEAD");
   };
   const seen: Parameters<GitExec>[0][] = [];
-  const hooks: { fetched?: (() => Promise<unknown>) | undefined } = {};
+  const hooks: { config?: GitExec; fetched?: (() => Promise<unknown>) | undefined } = {};
   const gitExec: GitExec = (command) =>
     new Promise((resolve) => {
       seen.push(command);
+      if (hooks.config && command.args.includes("config")) return resolve(hooks.config(command));
       const args = ["-c", `url.${upstream}.insteadOf=${url}`, ...command.args];
       const options = { cwd: command.cwd, env: { ...command.env, GIT_ALLOW_PROTOCOL: "file" } };
       execFile("git", args, options, async (error, stdout) => {
@@ -48,9 +59,8 @@ function setup(t: TestContext, format = "sha1") {
         resolve({ code: error ? (typeof error.code === "number" ? error.code : null) : 0, stdout });
       });
     });
-  const host = githubCodeHost({
+  const options: Parameters<typeof githubCodeHost>[0] = {
     gh: { hostname: "github.com", account: "octo", allowedRepos: [repo], exec: async () => `${login}\n` },
-    gitExec,
     transport: async (request) =>
       request.url.endsWith("/user")
         ? Response.json({ login: "octo" })
@@ -60,10 +70,13 @@ function setup(t: TestContext, format = "sha1") {
             permissions: { pull: true },
             visibility: "private",
           }),
-  });
-  t.after(() => host.dispose());
+  };
+  const host = githubCodeHost({ ...options, gitExec });
+  /** Runs Git itself, so it must never get as far as the network. */
+  const real = githubCodeHost(options);
+  t.after(() => Promise.all([host.dispose(), real.dispose()]));
   const path = join(root, "data", "sources", "widget");
-  return { root, upstream, git, commit, seen, hooks, host, path, mirror: { repo, branch: "main", path } };
+  return { root, upstream, git, commit, seen, hooks, host, real, path, mirror: { repo, branch: "main", path } };
 }
 
 const files = (path: string) =>
@@ -173,4 +186,29 @@ test("the login reaches neither an argument, nor the copy, nor a local step", as
     );
     if (remote) assert.equal(given.GIT_ALLOW_PROTOCOL, "https");
   }
+});
+
+// Why: an interrupted read cannot establish that the copy belongs to a different repository.
+test("a config timeout makes the copy unavailable, a foreign address refuses it", async (t) => {
+  const { commit, host, mirror, path, hooks } = setup(t);
+  commit("one");
+  assert.ok((await host.mirrorRepository(mirror)).ok);
+  hooks.config = async () => ({ code: null, timedOut: true, stdout: "" });
+  const stopped = await host.mirrorRepository(mirror);
+  assert.ok(!stopped.ok && stopped.error.kind === "unavailable");
+  delete hooks.config;
+  execFileSync("git", ["--git-dir", path, "config", "remote.origin.url", "https://github.com/octo/other.git"], { env });
+  const foreign = await host.mirrorRepository(mirror);
+  assert.ok(!foreign.ok && foreign.error.kind === "precondition_failed");
+});
+
+// Why: a configuration too long to read is never a plain copy. Taken for an interruption, it would be tried for hours.
+test("a copy with an overlong configuration is refused", async (t) => {
+  const { commit, host, real, mirror, path } = setup(t);
+  commit("one");
+  assert.ok((await host.mirrorRepository(mirror)).ok);
+  // Every key is one that a plain copy may have, so only the length can refuse it.
+  appendFileSync(join(path, "config"), `[remote "origin"]\n${"\ttagOpt = --no-tags\n".repeat(3_000)}`);
+  const refused = await real.mirrorRepository(mirror);
+  assert.ok(!refused.ok && refused.error.kind === "precondition_failed");
 });

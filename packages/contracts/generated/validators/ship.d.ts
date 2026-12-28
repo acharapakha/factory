@@ -12,6 +12,8 @@ import type { GateOwnerReason } from "../types/ship/GateOwnerReason.ts";
 import type { GateReasonCode } from "../types/ship/GateReasonCode.ts";
 import type { GateVerdict } from "../types/ship/GateVerdict.ts";
 import type { RecordAcceptedInput } from "../types/ship/RecordAcceptedInput.ts";
+import type { ReviewReturn } from "../types/ship/ReviewReturn.ts";
+import type { ReviewReturnRequest } from "../types/ship/ReviewReturnRequest.ts";
 import type { ShipPlan } from "../types/ship/ShipPlan.ts";
 
 /** A standalone Ajv validator: a type guard that leaves its errors on the function. */
@@ -33,4 +35,6 @@ export declare const validateGateOwnerReason: Validator<GateOwnerReason>;
 export declare const validateGateReasonCode: Validator<GateReasonCode>;
 export declare const validateGateVerdict: Validator<GateVerdict>;
 export declare const validateRecordAcceptedInput: Validator<RecordAcceptedInput>;
+export declare const validateReviewReturn: Validator<ReviewReturn>;
+export declare const validateReviewReturnRequest: Validator<ReviewReturnRequest>;
 export declare const validateShipPlan: Validator<ShipPlan>;
