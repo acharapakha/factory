@@ -31,7 +31,7 @@ export interface Control {
   /** Its own list of models. */
   models: unknown;
   text?: string;
-  frame?: object;
+  frame?: object | undefined;
   account?: object | null;
   list?: readonly object[];
 }

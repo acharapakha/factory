@@ -32,11 +32,13 @@ import {
 import { runCheck } from "./check.ts";
 import { readModels } from "./models.ts";
 import { openSession } from "./process.ts";
-import { checkUserPrograms, confirmProgram, type Program, programReader, userHome } from "./program.ts";
+import { checkUserPrograms, confirmProgram, type Program, programReader, readVersion, userHome } from "./program.ts";
 import { readQuota } from "./quota.ts";
 import { ADAPTER_VERSION, fixSettings } from "./settings.ts";
 
 const faults = faultsOf(RuntimeFault);
+
+const QUOTA_TIMEOUT_MS = 20_000;
 
 export interface AgyValues extends RuntimeValues {
   readonly project: ProjectId;
@@ -246,7 +248,15 @@ export function agyRuntime(options: AgyRuntimeOptions): AgyRuntime {
 export const agyProvider: ProviderConnector<typeof agyRuntime> = {
   id: "agy",
   title: "Antigravity",
+  install: "Install Antigravity's command-line program agy.",
+  signIn: "Run agy and sign in.",
   find: (env) => findProgram("agy", env),
   models: readModels,
+  quota: (path, signal) =>
+    faults.outward(async () => {
+      // Before it may touch the user's login. An old one could delete that.
+      if (!(await readVersion(path, QUOTA_TIMEOUT_MS, signal))) throw new HostProblem("transient", "no_answer");
+      return readQuota("agy", { path }, userHome(), QUOTA_TIMEOUT_MS, signal);
+    }),
   open: agyRuntime,
 };

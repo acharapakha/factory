@@ -111,8 +111,10 @@ export async function readQuota(
   account: Id,
   timeoutMs: number,
   checked: (signal: AbortSignal) => Promise<{ path: string; home: string }>,
+  stop?: AbortSignal,
 ): Promise<QuotaObservation> {
-  const signal = AbortSignal.timeout(timeoutMs);
+  const timeout = AbortSignal.timeout(timeoutMs);
+  const signal = stop ? AbortSignal.any([stop, timeout]) : timeout;
   const about = { provider: "codex", providerAccountRef: account };
   const root = await mkdtemp(join(tmpdir(), "codex-quota-"));
   try {

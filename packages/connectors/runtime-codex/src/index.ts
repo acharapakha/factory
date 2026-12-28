@@ -29,7 +29,7 @@ import {
   type WorkerRuntime,
 } from "@acharapakha/factory-ports/worker-runtime";
 import { readModels } from "./models.ts";
-import { confirmProgram, type Program, programReader, quotaHome } from "./program.ts";
+import { confirmProgram, type Program, programReader, quotaHome, reviewerProgram } from "./program.ts";
 import { readQuota } from "./quota.ts";
 import { openSession } from "./session.ts";
 import { ADAPTER_VERSION, EFFORTS } from "./settings.ts";
@@ -37,6 +37,9 @@ import { ADAPTER_VERSION, EFFORTS } from "./settings.ts";
 export { type CodexReviewer, findCodexReviewer } from "./quota.ts";
 
 const faults = faultsOf(RuntimeFault);
+
+/** The local server alone took up to 18 seconds to start on a busy machine. */
+const QUOTA_TIMEOUT_MS = 60_000;
 
 /**
  * With these settings the program prints nothing while the model thinks. In 1,245 runs, nearly all at medium or high
@@ -159,7 +162,21 @@ export function codexRuntime(options: CodexRuntimeOptions): CodexRuntime {
 export const codexProvider: ProviderConnector<typeof codexRuntime> = {
   id: "codex",
   title: "Codex",
+  install: "Install the Codex command-line program.",
+  signIn: "Run codex login.",
   find: (env) => findProgram("codex", env),
   models: readModels,
+  quota: (program, stop) =>
+    faults.outward(() =>
+      readQuota(
+        "codex",
+        QUOTA_TIMEOUT_MS,
+        async (signal) => {
+          const { path } = await reviewerProgram(program, QUOTA_TIMEOUT_MS, signal);
+          return { path, home: await quotaHome() };
+        },
+        stop,
+      ),
+    ),
   open: codexRuntime,
 };

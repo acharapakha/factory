@@ -17,6 +17,8 @@ On the first start it makes the private folders in `~/.factory` and lists what i
 
 At each start the launcher gives the API a private folder with just the application database password and the runner key. It points the API separately to the current authenticator file, device login records and any known account addresses. Project setup still gets the database password for creating projects. Programs running as the same macOS user can still read each other's files, including that password.
 
+To see what can be connected, whether each is ready and how to sign in, run `node deploy/local/factory.ts connector list`. It works before the first start. With `--json` it gives the same for a program.
+
 ## 1. Write the project file
 
 ```sh
