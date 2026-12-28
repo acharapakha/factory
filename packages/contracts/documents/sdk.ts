@@ -143,6 +143,7 @@ import {
 import { validateProjectSpend, validateSpendRollup } from "../generated/validators/usage.js";
 import {
   validateCancelWork,
+  validateDeliveryOrder,
   validatePauseWork,
   validateResearchResult,
   validateResumeWork,
@@ -325,6 +326,18 @@ export function createClient(options: ClientOptions) {
         (result) => result.key === id,
         undefined,
         { schemaId: "urn:factory:intake:TicketText:1", noStore: true },
+      );
+    },
+    async getDeliveryOrder(call?: CallOptions) {
+      return request(
+        `/v1/projects/${segment(projectId)}/delivery-order`,
+        "GET",
+        200,
+        validateDeliveryOrder,
+        call,
+        undefined,
+        undefined,
+        { schemaId: "urn:factory:work:DeliveryOrder:1", noStore: true },
       );
     },
     async listWork(filters: WorkListInput = {}, call?: CallOptions) {

@@ -1481,7 +1481,7 @@
       "family": "projects",
       "name": "ProjectOperationId",
       "major": 1,
-      "digest": "sha256:f451b7619e1b1e77021918dba35504992adc180da4efaae9b0e8302e7e0a803c"
+      "digest": "sha256:5ebd66b0627c5e2da09561c40c6a630c79b17c90efd48b3f1f2469fc49a19d3b"
     },
     "urn:factory:projects:ProjectRepository:1": {
       "family": "projects",
@@ -3198,6 +3198,12 @@
       "name": "CancelWork",
       "major": 1,
       "digest": "sha256:385aafe3b24aeb47e6d94a03a3355228a138eb3c5252293f2acf123cf43d6fac"
+    },
+    "urn:factory:work:DeliveryOrder:1": {
+      "family": "work",
+      "name": "DeliveryOrder",
+      "major": 1,
+      "digest": "sha256:16bd0fe3b151ed63857e3083e04fc4944f241c346972e34cfa4d99fb6e714c26"
     },
     "urn:factory:work:Dissent:1": {
       "family": "work",
@@ -6922,6 +6928,29 @@
       "outputSchemaId": "urn:factory:human-desk:ConversationPage:1",
       "inputDigest": "sha256:d10daf6fe5fbb33d1c6805dcf26d93544617a5ebee1af84fd8c32502e32b3979",
       "outputDigest": "sha256:d0f9a44bf6489d2e1d24cf3fe408c6107a6418c0606fdec4ff3d97ca1afb105b"
+    },
+    {
+      "operationId": "GetDeliveryOrder",
+      "draft": true,
+      "description": "Check that GetProjectCapabilities lists GetDeliveryOrder before requesting it.",
+      "method": "GET",
+      "path": "/v1/projects/{projectId}/delivery-order",
+      "actors": ["reader"],
+      "scope": "project",
+      "idempotency": "R",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "POLICY_STORE_UNAVAILABLE",
+        "login_unavailable"
+      ],
+      "status": 200,
+      "outputSchemaId": "urn:factory:work:DeliveryOrder:1",
+      "noStore": true,
+      "outputDigest": "sha256:16bd0fe3b151ed63857e3083e04fc4944f241c346972e34cfa4d99fb6e714c26"
     },
     {
       "operationId": "GetEffectiveSettings",

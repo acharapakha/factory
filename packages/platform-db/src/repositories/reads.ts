@@ -1,4 +1,9 @@
-import { validateId, validateItemId, validateSettingsSnapshotResult } from "@acharapakha/factory-contracts";
+import {
+  type DeliveryOrder,
+  validateId,
+  validateItemId,
+  validateSettingsSnapshotResult,
+} from "@acharapakha/factory-contracts";
 import type { ProjectContext } from "../bindings.ts";
 import { StorageRefusal } from "../errors.ts";
 import { read as approval } from "../statements/approvals.ts";
@@ -44,6 +49,27 @@ export function reads(tx: Tx, projectId: string) {
   const stageResult = async (itemId: string) => (await tx.query(researchResult, known(itemId), null))[0] ?? null;
   return Object.freeze({
     item: async (itemId: string) => (await tx.query(items.item, known(itemId)))[0] ?? null,
+    /** What the next grant would find: its own order, with lapsed claims seen as cleared. It writes and locks nothing. */
+    async deliveryOrder(): Promise<Pick<DeliveryOrder, "holder" | "next">> {
+      const claims = await tx.query(items.deliveryClaims);
+      const [standing, another] = claims.filter(({ lapsed }) => !lapsed);
+      if (another) throw new Error("Multiple delivery claims");
+      const holder = standing ? { variant: "held" as const, ...standing.claim } : { variant: "none" as const };
+      // A shipment without a turn still prevents a grant.
+      if (!standing && (await tx.query(items.anyShipment))[0]) return { holder, next: { variant: "undecided" } };
+      const lapsed = new Set<string>(claims.filter((one) => one.lapsed).map(({ claim }) => claim.itemId));
+      const waiting = async (contendersOnly: boolean) =>
+        (await tx.query(items.stageTurns, "delivery", contendersOnly)).filter(
+          ({ held, itemId }) => !held || lapsed.has(itemId),
+        );
+      const itemIds = (await waiting(true)).map(({ itemId }) => {
+        if (!validateItemId(itemId)) throw new Error("Invalid delivery item");
+        return itemId;
+      });
+      // With only unanswered gates the next change depends on which approval comes first.
+      if (!itemIds.length && (await waiting(false)).length) return { holder, next: { variant: "undecided" } };
+      return { holder, next: { variant: "ordered", itemIds } };
+    },
     /** The ticket of an item and where its work starts from. */
     intake: async (itemId: string) => (await intakeOf(tx, known(itemId))) ?? null,
     /** What `readWork` gives. */

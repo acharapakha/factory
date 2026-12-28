@@ -12,6 +12,7 @@ const ALLOWED: ReadonlySet<string> = new Set([
   "GetApprovalMark",
   "GetCapabilities",
   "GetCommand",
+  "GetDeliveryOrder",
   "GetEntryEvidence",
   "GetHumanStep",
   "GetHumanStepDetails",

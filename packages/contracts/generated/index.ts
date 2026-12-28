@@ -531,6 +531,7 @@ export type { ArchitectureOutcomeRef } from "./types/work/ArchitectureOutcomeRef
 export type { BugTest } from "./types/work/BugTest.ts";
 export type { BugTriage } from "./types/work/BugTriage.ts";
 export type { CancelWork } from "./types/work/CancelWork.ts";
+export type { DeliveryOrder } from "./types/work/DeliveryOrder.ts";
 export type { Dissent } from "./types/work/Dissent.ts";
 export type { ItemLink } from "./types/work/ItemLink.ts";
 export type { ItemStatus } from "./types/work/ItemStatus.ts";
@@ -1150,6 +1151,7 @@ export {
   validateBugTest,
   validateBugTriage,
   validateCancelWork,
+  validateDeliveryOrder,
   validateDissent,
   validateItemLink,
   validateItemStatus,

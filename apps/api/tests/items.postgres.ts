@@ -46,6 +46,7 @@ import {
   relayOnce,
   reserveTurn,
   revokeRuntimeRelease,
+  takeStageTurn,
 } from "@acharapakha/factory-platform-db";
 import { clean, now, openProject, startRun } from "@acharapakha/factory-platform-db/live-run";
 import { aFence, aLogicalTurn, aRelease, testRunRules } from "@acharapakha/factory-testkit";
@@ -852,6 +853,57 @@ test("the owner sees every pass of an item that never reported a checkpoint", as
       };
     }),
   );
+});
+
+// A claim can come long after stage entry. Readers need its own time and must never see the claim ID.
+test("delivery order shows the claim and only the project's eligible delivery turns", async (t) => {
+  const { projectId, context, actor, owner, member, client, stranger, asOwner } = await setup(t);
+  const empty = { projectId, holder: { variant: "none" }, next: { variant: "ordered", itemIds: [] } };
+  assert.deepEqual(await owner.getDeliveryOrder(), empty);
+  await assert.rejects(stranger.getDeliveryOrder(), problem("access_denied"));
+  for (const id of ["first", "agent", "third", "second"]) {
+    assert.ok(validateItemId(id));
+    const turnKind = id === "agent" ? "agent" : "delivery";
+    const enter = { stageId: turnKind === "agent" ? "write" : "publish", traversalId: id };
+    const causation = { variant: "root", correlationId: "corr" } as const;
+    await recordItemTransition(
+      context,
+      {
+        projectId,
+        itemId: id,
+        workflowId: `wi/${id}`,
+        effectSeq: 1,
+        causation,
+        fromState: "received",
+        toState: "running",
+        enteredStage: { ...enter, turnKind },
+      },
+      { enter, turnKind },
+      {
+        eventId: id,
+        contexts: [{ kind: "item", id }],
+        labels: clean,
+        servingBuild: "test",
+        causation,
+        provenance: {
+          provenanceId: id,
+          sourceKind: "factory_control",
+          producer: actor,
+          parentRefs: [],
+          observedAt: now,
+          labels: clean,
+        },
+      },
+    );
+  }
+  assert.equal(await takeStageTurn(context, { itemId: "first", traversalId: "first", claimId: "private" }), "granted");
+  const [claim] = await asOwner("select claimed_at from public.stage_turns where claim_id='private'");
+  assert.ok(claim?.claimed_at instanceof Date);
+  const holder = { variant: "held", itemId: "first", stageId: "publish", claimedAt: claim.claimed_at.toISOString() };
+  const next = { variant: "ordered", itemIds: ["third", "second"] };
+  for (const who of [owner, member, client("chat")])
+    assert.deepEqual(await who.getDeliveryOrder(), { projectId, holder, next });
+  assert.equal(await takeStageTurn(context, { itemId: "third", traversalId: "third", claimId: "other" }), "waiting");
 });
 
 // Why: the exact end and the wait for CI are what the owner acts on, and a cancel must reach the workflow as asked.

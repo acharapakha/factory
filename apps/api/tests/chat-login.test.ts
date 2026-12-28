@@ -13,6 +13,7 @@ const READS = [
   "GetApprovalMark",
   "GetCapabilities",
   "GetCommand",
+  "GetDeliveryOrder",
   "GetEntryEvidence",
   "GetHumanStep",
   "GetHumanStepDetails",
