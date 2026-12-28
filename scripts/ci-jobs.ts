@@ -83,6 +83,9 @@ function graph(gone: readonly string[] = []) {
       return above;
     }),
   );
+  /** Whoever names a whole unit or package says nothing about one file in it. */
+  const whole = (path: string) =>
+    !files.has(path) && (holders.has(path) || holding.has(path) || path.split("/").length < 3);
   /** Where a workspace name leads, read from each package's exports. */
   const names = new Map<string, string>();
   const packages = new Map<string, string>();
@@ -102,8 +105,7 @@ function graph(gone: readonly string[] = []) {
     const owner = packageOf(folder);
     const unit = reader ? unitOf(join(folder, "file")) : undefined;
     // A program that reads a folder doesn't start the tests and commands in it. A command does.
-    // Whoever names a whole unit or package says nothing about one file in it.
-    const vague = (path: string) => precise && (holders.has(path) || holding.has(path) || path.split("/").length < 3);
+    const vague = (path: string) => precise && whole(path);
     const inside = (path: string) =>
       (vague(path) ? [] : below(path)).filter((each) => !script || !/\.(test\.\w+|sh)$/.test(each));
     // A pattern in a program is data for it, such as a rule about paths. In a command it stands for files.
@@ -124,9 +126,9 @@ function graph(gone: readonly string[] = []) {
       if (workspace !== undefined) {
         if (reader) continue;
         const file = names.get(token);
-        const whole = packages.get(workspace);
+        const target = packages.get(workspace);
         // A name that no export explains could be any file of the package.
-        found.push(...(file ? [file] : whole && !precise ? below(whole) : []));
+        found.push(...(file ? [file] : target && !precise ? below(target) : []));
         continue;
       }
       // What stands before the first slash may be the root of the repository.
@@ -233,7 +235,7 @@ function graph(gone: readonly string[] = []) {
       if (info.follow) next.add(file);
       for (const imported of info.imports) include(imported);
       // Its data counts, and so does what it starts itself. Other code that it names is only text there.
-      for (const named of info.paths) if (info.starts || !code(named)) include(named);
+      for (const each of info.paths) if (code(each) ? info.starts : !whole(each)) include(each);
     }
     for (const path of next) {
       const info = helper(path);
