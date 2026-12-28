@@ -92,16 +92,19 @@ export async function complete(get: Get, run: Run) {
 export const dispatches = "branch=main&event=workflow_dispatch";
 
 /**
- * The newest full run: of all, of those that say something, or of the green ones. A first attempt that still runs says
- * nothing yet. One that is being repeated does, since it may have been red.
+ * The newest full run: of all, of those that say something, or of the green ones. A first attempt that still runs or was
+ * cancelled says nothing. A repeated run does, also when its repeat was cancelled, since it may have been red before.
  */
 export async function lastFullRun(get: Get, which: "any" | "telling" | "green", requireComplete = false) {
   const path = `${workflow}?${dispatches}${which === "green" ? "&status=success" : ""}&per_page=100`;
+  let total: number | undefined;
   for (let page = 1; ; page++) {
     const { total_count, workflow_runs } = await get<{ total_count: number; workflow_runs: Run[] }>(
       page === 1 ? path : `${path}&page=${page}`,
     );
-    if (workflow_runs.length !== Math.min(100, total_count - (page - 1) * 100))
+    // A list that changes between two pages can hide a run.
+    total ??= total_count;
+    if (total_count !== total || workflow_runs.length !== Math.min(100, total_count - (page - 1) * 100))
       throw new Error("Missing full run history");
     for (const run of workflow_runs) {
       if (
@@ -115,8 +118,9 @@ export async function lastFullRun(get: Get, which: "any" | "telling" | "green", 
         (which === "green" && (run.status !== "completed" || run.conclusion !== "success"))
       )
         throw new Error("Unexpected full run");
-      if (which === "telling" && run.status !== "completed" && run.run_attempt === 1) continue;
-      if (run.conclusion !== "cancelled" && (!requireComplete || (await complete(get, run)))) return run;
+      const silent = run.conclusion === "cancelled" || (which === "telling" && run.status !== "completed");
+      if (silent && run.run_attempt === 1) continue;
+      if (!requireComplete || (await complete(get, run))) return run;
     }
     if (page * 100 >= total_count) return;
   }

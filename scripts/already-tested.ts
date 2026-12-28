@@ -99,9 +99,9 @@ async function greenMain(get: Get, pushes: Run[]) {
     recent.every(
       (run) =>
         run.head_branch === "main" &&
-        (run.status === "completed"
-          ? run.conclusion === "success" || (run.conclusion === "cancelled" && run.event === "workflow_dispatch")
-          : run.run_attempt === 1),
+        ((run.status === "completed" && run.conclusion === "success") ||
+          (run.run_attempt === 1 &&
+            (run.status !== "completed" || (run.conclusion === "cancelled" && run.event === "workflow_dispatch")))),
     )
   );
 }
