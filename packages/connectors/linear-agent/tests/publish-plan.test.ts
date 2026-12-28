@@ -379,33 +379,24 @@ test("a ticket that is only found after a stop has no first text", async () => {
 });
 
 // Why: the connector reads the ticket once more before it writes, and what it sees there may be a person's new text.
-test("a change after the comparison is compared again before the move", async () => {
-  for (const [often, moved] of [
-    [1, ["write", "read"]],
-    [Number.POSITIVE_INFINITY, []],
-  ] as const) {
-    const { fake, source, publish, states } = open();
-    let changes = 0;
-    const changing: WorkSource = {
-      ...source,
-      async updateIssueStatus(input) {
-        const issue = shown(fake, "show");
-        if (input.issueId === issue.id && changes < often) {
-          changes += 1;
-          // Once the text; without an end only something that the plan doesn't say.
-          if (often === 1) issue.title = "Another title";
-          issue.updatedAt = fake.tick();
-        }
-        return source.updateIssueStatus(input);
-      },
-    };
-    const result = await publish({ source: changing, todo: true });
-    assert.deepEqual(result.ok, often === 1, JSON.stringify(result));
-    assert.ok("moved" in result);
-    assert.deepEqual(result.moved, moved);
-    assert.deepEqual(result.changed, often === 1 ? [{ key: "show", differs: ["title"] }] : undefined);
-    assert.equal(states().filter((id) => id === state("unstarted")).length, moved.length);
-  }
+test("a change after the comparison stops the move, and the next call compares again", async () => {
+  const { fake, source, publish, states } = open();
+  const changing: WorkSource = {
+    ...source,
+    async updateIssueStatus(input) {
+      const issue = shown(fake, "show");
+      if (input.issueId === issue.id) Object.assign(issue, { title: "Another title", updatedAt: fake.tick() });
+      return source.updateIssueStatus(input);
+    },
+  };
+  const stopped = await publish({ source: changing, todo: true });
+  assert.ok(!stopped.ok && stopped.step === "order", JSON.stringify(stopped));
+  assert.deepEqual([stopped.key, stopped.moved], ["show", []]);
+  assert.deepEqual(states(), Array(3).fill(state("backlog")));
+
+  const next = await publish({ todo: true });
+  assert.ok(next.ok, JSON.stringify(next));
+  assert.deepEqual([next.moved, next.changed], [["write", "read"], [{ key: "show", differs: ["title"] }]]);
 });
 
 // Why: Linear's search can miss a ticket that is there, and a retry for it must not make a person's text the first one.

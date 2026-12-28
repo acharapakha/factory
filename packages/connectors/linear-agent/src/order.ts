@@ -42,9 +42,6 @@ export type OrderTicketsResult =
   | (Progress & { readonly ok: true })
   | (Progress & { readonly ok: false; readonly reason: string; readonly key?: string });
 
-/** How often one ticket is read and compared while somebody keeps changing it. */
-const TRIES = 3;
-
 const because = (error: WorkSourceError): string =>
   ("reason" in error ? `${error.kind}: ${error.reason}` : error.kind).replace(/\s+/g, " ").trim();
 
@@ -109,35 +106,31 @@ export async function orderTickets(input: OrderTicketsInput): Promise<OrderTicke
   if (todoStateId === undefined) return { ok: true, ...progress() };
   for (const { key } of tickets) {
     const issueId = idOf(key);
-    for (let tries = 1; ; tries += 1) {
-      const issue = await source.getIssue({ kind: "id", id: issueId });
-      if (!issue.ok) return stop(`run again once the ticket of ${key} can be read (${because(issue.error)})`, key);
-      // In any state: a ticket of the plan in another project stops the plan.
-      const wrong = elsewhere(projectId, key, issue.value);
-      if (wrong.length > 0) return stop(misplacedReason(projectId, wrong), key);
-      const { archived, state, sourceRevision } = issue.value;
-      if (archived || (state.category !== "backlog" && state.category !== "unstarted")) {
-        kept.push(key);
-        break;
-      }
-      if (state.category === "backlog") {
-        const differs = changedText(key, issue.value);
-        if (differs.length > 0) {
-          kept.push(key);
-          changed.push({ key, differs });
-          break;
-        }
-        const result = await source.updateIssueStatus({ issueId, stateId: todoStateId, sourceRevision });
-        // Somebody changed the ticket after the read, so what was compared no longer counts.
-        if (!result.ok && result.error.kind === "conflict" && tries < TRIES) continue;
-        if (!result.ok) {
-          const advice = `look at the state of the ticket of ${key} in Linear, then run again`;
-          return stop(`${advice} (${because(result.error)})`, key);
-        }
-      }
-      moved.push(key);
-      break;
+    const issue = await source.getIssue({ kind: "id", id: issueId });
+    if (!issue.ok) return stop(`run again once the ticket of ${key} can be read (${because(issue.error)})`, key);
+    // In any state: a ticket of the plan in another project stops the plan.
+    const wrong = elsewhere(projectId, key, issue.value);
+    if (wrong.length > 0) return stop(misplacedReason(projectId, wrong), key);
+    const { archived, state, sourceRevision } = issue.value;
+    if (archived || (state.category !== "backlog" && state.category !== "unstarted")) {
+      kept.push(key);
+      continue;
     }
+    if (state.category === "backlog") {
+      const differs = changedText(key, issue.value);
+      if (differs.length > 0) {
+        kept.push(key);
+        changed.push({ key, differs });
+        continue;
+      }
+      const result = await source.updateIssueStatus({ issueId, stateId: todoStateId, sourceRevision });
+      // Also when the ticket has changed since it was compared: the next run compares it again.
+      if (!result.ok) {
+        const advice = `look at the state of the ticket of ${key} in Linear, then run again`;
+        return stop(`${advice} (${because(result.error)})`, key);
+      }
+    }
+    moved.push(key);
   }
   return { ok: true, ...progress() };
 }
