@@ -25,6 +25,7 @@ import {
 } from "@acharapakha/factory-domain/settings";
 import {
   hasOpenItems,
+  noteSetupFile,
   type OwnerLayer,
   type ProjectContext,
   type ProjectDirectory,
@@ -201,14 +202,19 @@ async function ensureLayer(
   current: SettingsLayerRevision | undefined,
   values: Values,
   effectiveFrom: string,
+  source?: { file: string[]; added: string[] },
 ) {
   const hash = digest(json(values));
-  if (current?.hash === hash) return current;
+  if (current?.hash === hash) {
+    if (source) await noteSetupFile(ctx, current.revision, source.file);
+    return current;
+  }
   const expectedRevision = current?.revision ?? 0;
   await recordSettingsLayer(
     ctx,
     { workflowId: `project-setup/${layer}/${subjectId}/${expectedRevision}/${hash.slice(7)}`, effectSeq: 0 },
     { layer, subjectId, expectedRevision, values, effectiveFrom },
+    source,
   );
   const stored = await readSettingsLayer(ctx, { layer, subjectId });
   if (stored?.hash !== hash) throw new Error("The settings changed meanwhile");
@@ -288,13 +294,14 @@ async function planSettings(
   };
   const effective = settled(resolve({ ...defaults, layers })).values;
   const next = projectValues(project, stored?.values ?? {}, unservedEntries(packs, effective));
-  return { machine, user, userValues, stored, next };
+  const file = [...(project.settings["policy.hard_deny"] ?? [])].sort();
+  const added = next["policy.hard_deny"]?.filter((entry) => !values["policy.hard_deny"]?.includes(entry)) ?? [];
+  return { machine, user, userValues, stored, next, source: { file, added } };
 }
 
-/** Check both the source revisions and the result. The snapshot hash alone says nothing about provenance. */
-export function resolveSetup(
+/** Check the source revisions independently of the defaults installed since setup. */
+export function setupLayers(
   snapshot: SettingsSnapshotResult,
-  defaults: ResolutionInputs,
   project: SettingsLayerRevision,
   owner: OwnerLayer,
   machine: SettingsLayerRevision | undefined,
@@ -306,6 +313,7 @@ export function resolveSetup(
     effectiveScope.projectId !== projectId ||
     snapshotRef.projectId !== projectId ||
     snapshotRef.digest !== snapshotHash ||
+    digest(json(snapshot.values)) !== snapshotHash ||
     refs.length !== sources.length ||
     !sources.every(({ layer, subjectId, revision, hash }, i) => {
       const ref = refs[i];
@@ -328,19 +336,27 @@ export function resolveSetup(
     digest(json(owner.values)) !== owner.hash
   )
     return;
-  const layers = {
+  return {
     project: { revision: project.revision, values: project.values },
     user: { revision: owner.revision, values: owner.values },
     ...(machine && { machine: { revision: machine.revision, values: machineValues } }),
   };
+}
+
+/** Reproduce the result, including provenance which the snapshot hash doesn't cover. */
+export function resolveSetup(
+  snapshot: SettingsSnapshotResult,
+  defaults: ResolutionInputs,
+  layers: ReturnType<typeof setupLayers>,
+) {
+  if (!layers) return;
   const result = resolve({ ...defaults, layers });
   if (
     result.ok &&
-    digest(json(result.value.values)) === snapshotHash &&
     isDeepStrictEqual(result.value.values, snapshot.values) &&
     isDeepStrictEqual(result.value.provenance, snapshot.provenance)
   )
-    return { resolved: result.value, defaults, layers, project, machine };
+    return result.value;
 }
 
 /** The setup activity ID pins the host and pack inputs, including values hidden by other layers. */
@@ -372,14 +388,14 @@ async function recordSettings(
   const { projectId } = ctx;
   const { machine } = plan;
   const user = await ensureLayer(instance, "user", owner.actorId, plan.user, plan.userValues, at);
-  const layer = await ensureLayer(ctx, "project", projectId, plan.stored, plan.next, at);
+  const layer = await ensureLayer(ctx, "project", projectId, plan.stored, plan.next, at, plan.source);
   const ownerLayer: OwnerLayer = { ...user, layer: "user" };
   // A terminal change has no setup activity to replay.
   const previous = (await readProjectSetup(ctx))?.snapshot;
   if (
     previous?.effectiveScope.machineId === machineId &&
     previous.snapshotRef.provenanceRef === "project-change" &&
-    resolveSetup(previous, defaults, layer, ownerLayer, machine)
+    resolveSetup(previous, defaults, setupLayers(previous, layer, ownerLayer, machine))
   )
     return { snapshot: previous, ownerLayer };
   const snapshot = await recordSnapshot(

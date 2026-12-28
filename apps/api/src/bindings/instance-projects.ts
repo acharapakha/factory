@@ -160,6 +160,7 @@ function foundOf(found: ProjectRequestFound): NonNullable<Row["found"]> {
     workType,
     allowedHosts: [],
     skippedPaths: [...skippedPaths],
+    ...(found.questionNotice && { questionNotice: found.questionNotice }),
   };
 }
 
