@@ -43,7 +43,7 @@ The first version has one open item at a time, and these cases need two:
 - A run that waits between turns gives its slot back but keeps the session host. Another run would get the slot and then `host_busy`.
 - A new attempt that recovers a turn keeps the grant of the old one, so a late release by the old attempt still frees it.
 
-A run that was killed before it stored a final state keeps its slot until its item has ended or gone on. `heldBy` names it. Nothing asks Temporal whether it still runs.
+A run that was killed before it stored a final state keeps its slot until its item has ended or gone on. `heldBy` names it. Nothing asks Temporal whether it still runs. A run that was killed while it waited for its item's first place likewise goes before a second helper until its item has ended or gone on.
 
 ## State
 

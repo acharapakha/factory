@@ -886,9 +886,18 @@ test("a second helper leaves the free place for the waiting ticket", async (t) =
 });
 
 // A poll that lost its priority cannot block later polls, even when nobody withdraws it.
-for (const reason of ["cancelled", "stopped", "superseded", "account exhausted", "pool full"])
+const unusable = [
+  "cancelled",
+  "stopped",
+  "superseded",
+  "item over",
+  "account exhausted",
+  "account on trial",
+  "pool full",
+];
+for (const reason of unusable)
   test(`a second helper can use the spare place when the waiter is ${reason}`, async (t) => {
-    const { context, second, another, waiting, admit, limit, full, cancel, revoke, pool } = await split(
+    const { context, second, another, waiting, admit, limit, full, cancel, revoke, pool, asOwner } = await split(
       t,
       reason === "account exhausted" ? "other" : "main",
     );
@@ -897,14 +906,22 @@ for (const reason of ["cancelled", "stopped", "superseded", "account exhausted",
     if (reason === "cancelled") await cancel(waiting.runId);
     if (reason === "stopped") await revoke(waiting.runId);
     if (reason === "superseded") await another(2);
-    if (reason === "account exhausted")
+    // The run died without storing its end. Only its item tells.
+    if (reason === "item over")
+      await asOwner("update public.items_projection set status='failed' where item_id='item-two'", []);
+    // After a refusal has elapsed an account serves one trial at a time, and here the first helper has it.
+    const trial = reason === "account on trial";
+    if (reason === "account exhausted" || trial)
       await recordQuotaActivity(
         context,
         { workflowId: "quota", effectSeq: 0, operation: "test", input: {} },
         async ({ area }) => {
-          await area.retry({ provider: "codex", providerAccountRef: "second" }, "limit", () => ({
-            observedAt: new Date().toISOString(),
-            retryAt: new Date(Date.now() + 60000).toISOString(),
+          const account = trial
+            ? { provider: "claude", providerAccountRef: "account" }
+            : { provider: "codex", providerAccountRef: "second" };
+          await area.retry(account, "limit", () => ({
+            observedAt: new Date(Date.now() - (trial ? 90_000 : 0)).toISOString(),
+            retryAt: new Date(Date.now() + (trial ? -60_000 : 60_000)).toISOString(),
             consecutiveFailures: 1,
           }));
           return { result: true };
@@ -912,7 +929,8 @@ for (const reason of ["cancelled", "stopped", "superseded", "account exhausted",
       );
     if (reason === "pool full") await pool("main", 1);
     assert.equal(
-      (await admit(reason === "pool full" ? { ...second, requestId: "other", profileId: "other" } : second)).variant,
+      (await admit(reason === "pool full" || trial ? { ...second, requestId: "other", profileId: "other" } : second))
+        .variant,
       "granted",
     );
   });
@@ -932,6 +950,15 @@ test("a single place passes to the next helper and only one concurrent poll can 
     "granted",
     "unavailable",
   ]);
+});
+
+// After the limit was lowered, a second place beside a resident would still fit the host. It isn't the ticket's to take.
+test("with one place a second helper waits for a resident although nobody else does", async (t) => {
+  const { first, second, waiting, admit, full, release, cancel, worked } = await split(t);
+  await worked(first.runId);
+  await cancel(waiting.runId);
+  await release(first, "wait");
+  assert.deepEqual(await admit(second), full);
 });
 
 // A resident owns its place even while another ticket waits. Ordinary assignments keep their admission rule.
