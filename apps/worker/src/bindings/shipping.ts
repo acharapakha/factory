@@ -94,7 +94,7 @@ interface ForRuns {
     scope: { readonly itemId: string; readonly assignmentId: string; readonly traversalId: string },
     read: Reads,
   ): Promise<{ readonly headRevision: string; readonly journalId: string } | undefined>;
-  /** What a review in this stage is about: the agent's own finished change, before any join with the target branch. */
+  /** What a review in this stage is about: the agent's finished change, or its last join with the target branch. */
   reviewed(itemId: string, traversalId: string, read: Reads): ReturnType<AssemblyHost["reviewed"]>;
 }
 
@@ -203,7 +203,8 @@ export function shipping({
     return null;
   }
   type Finished = NonNullable<Awaited<ReturnType<typeof finishedChange>>>;
-  type Change = Finished & Pick<JoinedChange, "pushed"> & { readonly joined?: Finished };
+  type Change = Finished &
+    Pick<JoinedChange, "pushed"> & { readonly joined?: Finished; readonly joinedMirror?: string };
 
   /** The route drops prior passes on return. Their turns still identify the traversals, even without token counts. */
   async function writersOf(change: Change, read: Reads) {
@@ -323,7 +324,16 @@ export function shipping({
     if (from !== finished.headRevision || summary?.baseRevision !== baseRevision) return null;
     const mirrorPath = join(copiesOf(dataRoot, projectId), mirror);
     return withEarlierLabels(
-      { ...finished, summary, headRevision, baseRevision, mirrorPath, joined: finished, ...(pushed && { pushed }) },
+      {
+        ...finished,
+        summary,
+        headRevision,
+        baseRevision,
+        mirrorPath,
+        joinedMirror: mirror,
+        joined: finished,
+        ...(pushed && { pushed }),
+      },
       from,
       read,
     );
@@ -348,7 +358,7 @@ export function shipping({
       throw new ActivityContractError("invalid_request", activity, [NON_FAST_FORWARD]);
     return texts.value;
   }
-  // A join keeps the warning about the writer's commit, never its approval.
+  // A join keeps the warning about the commit before it, never its approval.
   async function reviewOf({ item, itemId, headRevision, summary, joined }: Change, read: Reads) {
     const stage = item.route.at(-2);
     if (stage?.stageId !== "review") return "none" as const;
@@ -359,7 +369,7 @@ export function shipping({
       run.answer?.headRevision !== run.headRevision
     )
       return "missing" as const;
-    if (joined?.headRevision === run.headRevision && run.answer.answer === "ask_owner") return "ask_owner" as const;
+    if (joined && run.answer.answer === "ask_owner") return "ask_owner" as const;
     return run.headRevision === headRevision && run.answer.diffDigest === summary.diffDigest
       ? run.answer.answer
       : ("missing" as const);
@@ -512,15 +522,15 @@ export function shipping({
       };
     },
     async reviewed(itemId, traversalId, read) {
-      const change = await finishedChange(itemId, traversalId, read);
+      const change = await changeOf(itemId, traversalId, read);
       if (!change) return undefined;
-      const { headRevision, baseRevision, journalId, summary } = change;
+      const { headRevision, baseRevision, journalId, summary, joinedMirror } = change;
       const writers = await writersOf(change, read);
       if (!writers) return undefined;
       return {
         writers,
         workspace: { repository: repoId, baseRevision: headRevision },
-        review: { baseRevision, diffDigest: summary.diffDigest, journalId },
+        review: { baseRevision, diffDigest: summary.diffDigest, journalId, ...(joinedMirror && { joinedMirror }) },
       };
     },
     async source({ itemId, traversalId }, read) {

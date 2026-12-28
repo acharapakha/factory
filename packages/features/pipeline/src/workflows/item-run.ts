@@ -229,7 +229,7 @@ export class ItemRun {
   // Machines
 
   /** The item moves only once the move is stored, so a refused record leaves it where storage has it. */
-  async item(event: ItemEvent, cause?: Cause, stageEvidence?: StageEvidence): Promise<void> {
+  async item(event: ItemEvent, cause?: Cause, stageEvidence?: StageEvidence, note?: EndReason): Promise<void> {
     const { state } = this;
     const { state: next, effects } = accepted<ItemState>(itemTransition(state.item, event));
     const reasonRef =
@@ -237,7 +237,7 @@ export class ItemRun {
         ? event.reasonRef
         : event.type === "cancel_finished" && cause && "commandKey" in cause
           ? cause.reason
-          : undefined;
+          : note;
     await this.#record(next, {
       // The stored command holds its own causation.
       ...(cause && "commandKey" in cause

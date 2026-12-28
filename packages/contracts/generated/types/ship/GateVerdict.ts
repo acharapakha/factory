@@ -24,5 +24,9 @@ export type GateVerdict =
        * @minItems 1
        */
       reasons: GateOwnerReason[];
+      /**
+       * The review was of the commit before a join, and it raised no objection.
+       */
+      reviewAfterJoin?: boolean;
       approvalScope: ApprovalScope;
     };

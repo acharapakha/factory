@@ -117,6 +117,7 @@ mock.module("@acharapakha/factory-platform-db", {
         components: shippedPacks.map(({ packId, digest }) => ({ kind: "work_type_pack", family: packId, digest })),
       },
     }),
+    readTrackerVersion: async () => 0,
     readCapacityPools: async () => [{ provider: "claude", providerAccountRef: "account" }],
     submitIntake: async ({ projectId }: database.ProjectContext, { source, blockerIds, account }: Claim) => {
       const { sourceObjectId, ticket, setupDigest, releaseId } = source;

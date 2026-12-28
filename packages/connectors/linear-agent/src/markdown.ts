@@ -1,6 +1,7 @@
 // Everything that depends on how Markdown is read, decided by a parser. What the parser and Linear might read
 // differently is not clearly safe, and is refused.
 
+import { createHash } from "node:crypto";
 import { Lexer, lexer, type Token, type Tokens, walkTokens } from "marked";
 
 // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what this finds
@@ -98,6 +99,12 @@ function meaning(text: string): string {
   ]);
 }
 export const sameText = (one: string, other: string): boolean => meaning(one) === meaning(other);
+
+/** The same for two tickets that say the same. Another version of the parser may give another one. */
+export const textDigest = (title: string, description: string): string =>
+  createHash("sha256")
+    .update(JSON.stringify([title.trim(), meaning(description)]))
+    .digest("hex");
 
 /** Looks in the raw text without escapes: a marker that is spelled oddly must still be found. */
 export function hasMarker(text: string, key: string): boolean {

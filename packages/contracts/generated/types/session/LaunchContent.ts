@@ -35,10 +35,11 @@ export interface LaunchContent {
     traversalId: Id;
   };
   /**
-   * The finished change that this run reviews. journalId names the host's sealed copy of it, which is cloned instead of the repository. diffDigest is the one of the change's stored summary.
+   * The finished change that this run reviews. journalId identifies the writer's sealed copy. When present, joinedMirror names the checked copy to clone instead. diffDigest is the one of the change's stored summary.
    */
   review?: {
     baseRevision: string;
+    joinedMirror?: Id;
     diffDigest: Digest;
     journalId: string;
   };
