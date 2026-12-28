@@ -113,10 +113,10 @@ test("a wait after a failed check names the check and its own end", async () => 
     step: "proposed",
     kind: "checks",
     reason: "ci_failed:test",
-    until: "2026-01-01T00:30:00.000Z",
+    until: "2026-01-01T00:05:00.000Z",
   };
   assert.deepEqual(await ask("failed"), failed);
-  f.time.value += 10 * 60_000;
+  f.time.value += 4 * 60_000;
   assert.deepEqual(await ask("pending"), { step: "proposed", kind: "checks" });
   assert.deepEqual(await ask("failed"), failed);
   // A record from before this wait has no time of a failure.

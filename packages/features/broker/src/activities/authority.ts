@@ -221,7 +221,7 @@ export function awaitedChecks(op: BrokerOperation, { facts, live }: Snapshot): s
     return open ? missingCheck(open.name) : null;
   }
   if (overall === "failed") {
-    const until = redUntil(op);
+    const until = redUntil(op, fact);
     return until !== undefined && Date.parse(facts.observedAt) < until ? (awaited ?? CI_FAILED) : null;
   }
   return awaited ?? CI_PENDING;
