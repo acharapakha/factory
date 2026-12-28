@@ -94,7 +94,12 @@ describe("a target branch that moved", () => {
       };
       await lab.item(given, moved, async (item) => {
         const ids = Array.from({ length: approvals }, (_, i) => `appr-1${"-next".repeat(i)}`);
-        for (const id of ids) await approve(item, id);
+        for (const id of ids) {
+          await approve(item, id);
+          if (again !== "red" || id !== ids[0]) continue;
+          await item.until("waiting for the target", (s) => s.shipPhase === "awaiting_ci");
+          await item.sleep("2 minutes");
+        }
         if (merged) assert.equal((await item.result()).item.tag, "closed");
         else await endsWith(item, "base_moved_after_push");
         const prior = [undefined, ...ids.slice(0, -1)];

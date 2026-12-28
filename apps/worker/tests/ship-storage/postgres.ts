@@ -153,6 +153,8 @@ function fakeHost(branch: string, tip: Tip, lateMerge?: string, pushed?: string)
         absenceAuthoritativeAfter: settleTimes[effectClass],
         probe: probes[effectClass],
       })),
+    // The target branch itself is fine: a failed check is the change's own fault.
+    getChecks: async (_repo, headSha) => ({ ok: true, value: { headSha, overall: "green", entries: [] } }),
     liveFacts: async ({ prNumber }) => ({
       ok: true,
       value: {
