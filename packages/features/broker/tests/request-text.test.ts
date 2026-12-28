@@ -21,7 +21,7 @@ test("the first subject names the change and the final body explains it", () => 
     },
   );
   assert.equal(said("Add a limit").body, summary("Add a limit"));
-  assert.equal(said("Fix\n\nSee /home/agent/private").body, summary("[private path withheld]"));
+  assert.equal(said("Fix\n\nSee /home/agent/private").body, summary("`[private` path withheld]"));
 });
 
 test("titles keep visible signs beside the issue number and name without making references", () => {
@@ -40,7 +40,7 @@ test("repository paths and web addresses stay readable, including in file names"
 
 test("escaped and encoded home paths are private too", () => {
   for (const root of ["%2fUsers%2F", "%2Fhome%2f", "file:///home/", "\\/home\\/", "C:\\Users\\", "~/"]) {
-    assert.equal(said(`See ${root}agent`).body, summary("[private path withheld]"));
+    assert.equal(said(`See ${root}agent`).body, summary("`[private` path withheld]"));
   }
 });
 
@@ -88,8 +88,13 @@ test("paragraphs and simple bullets stay in the quote and stop at six lines", ()
   const { body } = said("Fix\n\nA change.\n\n- Run `git diff`\n- See #12\n- Read /home/agent/private\n- Done\nExtra");
   assert.equal(
     body,
-    `## Summary\n\n> A change.\n>\n> - Run \`git diff\`\n> - See \`#12\`\n> [private path withheld]\n> - Done\n\nThe summary was shortened.\n\n${MADE}`,
+    `## Summary\n\n> A change.\n>\n> - Run \`git diff\`\n> - See \`#12\`\n> \`[private\` path withheld]\n> - Done\n\nThe summary was shortened.\n\n${MADE}`,
   );
+});
+
+test("an escaped closing bracket cannot start a link definition across lines", () => {
+  const { body } = said("Fix\n\n[foo \\]\nbar]: /org/repo/issues/12\nSee [foo \\] bar]");
+  assert.equal(body, summary("`[foo` `\\]`\n> bar]: /org/repo/issues/12\n> See [foo `\\]` bar]"));
 });
 
 test("no line can open another block or smuggle a link out of a code span", () => {

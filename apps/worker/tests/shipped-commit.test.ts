@@ -240,7 +240,7 @@ test("a returned writer resumes the sealed change and ships the whole correction
   const make = (subject: string, parent?: string, tree = git("mktree")) =>
     git("commit-tree", tree, "-m", subject, ...(parent ? ["-p", parent] : []));
   const base = make("Base");
-  const pushed = make("Original", base, treeOf("old.test.ts", "old"));
+  const pushed = make("Original by author@example.org", base, treeOf("old.test.ts", "old"));
   const revised = make("Corrected", pushed, treeOf("new.test.ts", "old"));
   const final = make("Reviewed", revised, treeOf("new.test.ts", "new"));
   const amended = make("Rewritten", base);
@@ -259,7 +259,7 @@ test("a returned writer resumes the sealed change and ships the whole correction
     representationDigest: digest("previous"),
     traversalId: "red",
   };
-  for (const check of [PRIVACY, ORDER, DESCRIPTION, CORRECTION, COMPARISON, LABELS, JOIN_PUSHED, PATHS_ADDED]) {
+  for (const check of [PRIVACY, RETRY, ORDER, DESCRIPTION, CORRECTION, COMPARISON, LABELS, JOIN_PUSHED, PATHS_ADDED]) {
     execFileSync(process.execPath, ["--input-type=module", "--eval", RETURNED_WRITER + check], {
       cwd: new URL("../", import.meta.url),
       input: JSON.stringify({ root, journal, base, pushed, revised, final, amended, proof }),
@@ -335,8 +335,29 @@ const PRIVACY = `
   const clean = await resolves();
   for (blocked of [title, clean.body]) await assert.rejects(resolves(), /withheld/);
   blocked = "";
+  // The first subject has a different @ in the title and is absent from the last commit's summary.
+  const rotated = shipping({ ...options, accountEmails: async () => ["author@example.org"] });
+  await assert.rejects(rotated.resolve({ scope }, read), /withheld/);
+  files.push(...Array.from({ length: 10 }, (_, n) => ({ path: "file" + n, additions: 1, deletions: 0 })));
   files.push({ path: "Reader@example.org", additions: 1, deletions: 0 });
   await assert.rejects(resolves(), /withheld/);
+`;
+
+// A scanner outage must retry the proposal, whether it interrupts a command or the finished text.
+const RETRY = `
+  const command = "pnpm test";
+  const checks = [{ command, end: { variant: "exited", exitCode: 0 } }];
+  read.changeSummary = async () => ({ baseRevision: base, headRevision: head, checks });
+  const { body } = await resolves();
+  let interrupted = command;
+  let error = { kind: "decode-depth-exceeded", limit: 2 };
+  options.scanner.scan = async bytes => bytes.toString() === interrupted
+    ? { ok: false, error } : { ok: true, value: [] };
+  assert.match((await resolves()).body, /one command, not shown: passed/);
+  error = { kind: "timeout", limitMs: 1 };
+  for (interrupted of [command, body]) await assert.rejects(resolves(), /pull request scan failed/);
+  interrupted = "";
+  assert.equal((await resolves()).body, body);
 `;
 
 // Passing commands can fill the description before the last check gets a line.
@@ -350,6 +371,10 @@ const ORDER = `
   read.changeSummary = async () => ({ baseRevision: base, headRevision: head, checks });
   const { body } = await resolves();
   assert.match(body, /FAILED.*pnpm lint.*NOT FINISHED.*pnpm build.*passed:.*and [0-9]+ more/s);
+  // Eight long failures fit. One failure, an unfinished command and a pass fall off the end.
+  for (const check of checks.slice(0, 9)) check.end = { ...end, exitCode: 1 };
+  checks.splice(10, 1);
+  assert.ok((await resolves()).body.includes("- and 3 more (2 failed or unfinished)"));
 `;
 
 // A returned change gets new evidence. Only a review of this pass and this diff can speak for it.

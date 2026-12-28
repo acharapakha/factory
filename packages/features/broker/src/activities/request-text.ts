@@ -53,7 +53,7 @@ const plain = (message: string) =>
 
 interface Facts {
   files?: ChangeSummary["files"];
-  checks?: (quote: (text: string) => string) => string[];
+  checks?: (quote: (text: string) => string) => { lines: string[]; failedOrUnfinished: number };
   review?: keyof typeof REVIEW;
   critical?: { files: readonly ChangedFile[]; paths: readonly string[] };
 }
@@ -82,7 +82,7 @@ function code(text: string) {
 }
 
 // Only the quote and a single bullet are ours. Guard the start again inside a bullet.
-const BLOCK = /^(?:\+|:?-+:?|=+|\d+[.)]|\[|\[x\])$/i;
+const BLOCK = /^(?:\+|:?-+:?|=+|\d+[.)]|\[.*)$/;
 const MARKUP = /[\\`@#<>&*~|$]|!\[|\[[!^]|\]\(|:[\w+-]+:|(?<!\w)_|_(?!\w)/;
 const LINK = /:\/\/|www\.\S|\.[\p{L}\p{N}]|\bgh-\d|\b[0-9a-f]{7,}\b/iu;
 
@@ -90,12 +90,10 @@ function prose(line: string) {
   if (!line) return ">";
   const bullet = line.startsWith("- ");
   const text = bullet ? line.slice(2).trimStart() : line;
-  // A link definition can start on one line and finish on another, even inside apparent code.
-  const definition = text.startsWith("[") && (text.includes("]:") || !text.includes("]"));
   // Keep a single-backtick span together even when it contains spaces. Check its surroundings too.
   const words = text.replace(/(?:`[^`]+`|\S)+/g, (word, offset: number) => {
     const outside = word.replace(/`[^`]+`/g, " ");
-    if (offset === 0 && (definition || BLOCK.test(word))) return code(word);
+    if (offset === 0 && BLOCK.test(word)) return code(word);
     if (word.includes("``") || MARKUP.test(outside) || LINK.test(outside)) return code(word);
     return word;
   });
@@ -121,14 +119,18 @@ export function pullRequestText(commits: PublishedChange["commits"], facts: Fact
   const parts = ["## Summary", shown.trimEnd().split("\n").map(prose).join("\n")];
   if (shown !== words || lines.length > SUMMARY.lines) parts.push(CUT);
   // Never cut inside a file or command, where the end of a code span could be lost.
-  const append = (rows: string[], total = rows.length) => {
+  const append = (rows: string[], total: number, failedOrUnfinished = 0) => {
     const kept: string[] = [];
     for (const row of rows) {
       const next = [...parts, ...kept, row].join("\n\n");
       if (startOf(next, MESSAGES, grown) !== next) break;
       kept.push(row);
     }
-    if (kept.length < total) kept.push(`- and ${total - kept.length} more`);
+    if (kept.length < total) {
+      // Failed and unfinished checks come first.
+      const missed = failedOrUnfinished - kept.length;
+      kept.push(`- and ${total - kept.length} more${missed > 0 ? ` (${missed} failed or unfinished)` : ""}`);
+    }
     parts.push(kept.join("\n"));
   };
   const files = facts.files ?? [];
@@ -143,9 +145,11 @@ export function pullRequestText(commits: PublishedChange["commits"], facts: Fact
   }
   if (facts.checks || facts.review) {
     parts.push("## Evidence");
-    const [heading, ...results] = facts.checks?.(code) ?? [];
+    const checks = facts.checks?.(code);
+    const [heading, ...results] = checks?.lines ?? [];
     if (heading) parts.push(heading);
-    if (results.length) append(results.map((line) => `- ${line.trim()}`));
+    const rows = results.map((line) => `- ${line.trim()}`);
+    if (rows.length) append(rows, rows.length, checks?.failedOrUnfinished);
     if (facts.review) parts.push(`- ${REVIEW[facts.review]}`);
   }
   // The final mark also needs gate findings, which don't exist until after the proposal.

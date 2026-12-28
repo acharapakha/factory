@@ -68,6 +68,14 @@ const plannedText = (itemId: string) =>
   digest([`Factory change ${itemId.slice(0, 12)}`, "This change was made by the factory and approved by its owner."]);
 /** The connector merges only when every check is green. The repository's rules name those that must exist. */
 const REQUIRED_CHECKS: string[] = [];
+/** The same content will hit these limits again. Other scanner errors need a retry. */
+const CONTENT_LIMITS = new Set([
+  "too-many-findings",
+  "input-too-large",
+  "report-too-large",
+  "decode-depth-exceeded",
+  "decode-budget-exceeded",
+]);
 /** The same name that the run was told to use. */
 const branchOf = (itemId: string) => `factory/${itemId}`;
 const record = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null;
@@ -358,9 +366,18 @@ export function shipping({
       const bytes = Buffer.from(text);
       const exact = scanExact(bytes, values);
       const secrets = await joining.scanner.scan(bytes);
+      for (const result of [exact, secrets]) {
+        if (!result.ok && !CONTENT_LIMITS.has(result.error.kind)) throw new Error("pull request scan failed");
+      }
       return exact.ok && !exact.value.length && secrets.ok && !secrets.value.length;
     }
+    async function requireClean(text: string) {
+      if (!(await clean(text))) throw new StorageRefusal("invalid_request", "pull request text withheld");
+    }
 
+    // Quoting, shortening and breaking references can disguise a match in the original text.
+    for (const { message } of writer.commits) await requireClean(message);
+    for (const { path } of change.summary.files ?? []) await requireClean(path);
     const checks = change.checks ?? [];
     // Keep failures and unfinished commands ahead of successes when the evidence has to be shortened.
     const passed = ({ end }: (typeof checks)[number]) => Number(end.variant === "exited" && end.exitCode === 0);
@@ -381,13 +398,13 @@ export function shipping({
                 : `FAILED with exit code ${end.exitCode}`;
           lines[index + 1] = `one command, not shown: ${result}`;
         }
-        return lines;
+        return { lines, failedOrUnfinished: ordered.filter((check) => !passed(check)).length };
       },
       review: await reviewOf(change, read),
       critical: await criticalFacts(change, criticalPaths, undefined),
     });
-    if (!(await clean(text.title)) || !(await clean(text.body)))
-      throw new StorageRefusal("invalid_request", "pull request text withheld");
+    await requireClean(text.title);
+    await requireClean(text.body);
     return text;
   }
 

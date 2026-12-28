@@ -281,9 +281,7 @@ test("a ticket is worked on, sent back, corrected, approved and merged once, tho
   // The words came from the commit, and are the ones that the card showed.
   const { pulls } = JSON.parse(readFileSync(join(outside, "remote.json"), "utf8"));
   const title = "Say hello to the world";
-  const review = newMain
-    ? "No valid second review is available for this commit."
-    : "No second agent reviewed this change.";
+  const review = newMain ? "A second agent raised an objection." : "No second agent reviewed this change.";
   const words = `## Summary
 
 > Say how big the world is
