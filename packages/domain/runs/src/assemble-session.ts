@@ -271,16 +271,13 @@ export function assembleSession(input: AssemblyInput): Result<SessionAssembly, r
   else withhold("delegate");
 
   // Older releases and resumed sessions keep their own tool set.
+  const carries = (name: string) =>
+    manifest.tools.some((ref) => ref.family === name) &&
+    (!resumeFrom || resumeFrom.resolvedComponents.some((ref) => ref.kind === "tool" && ref.family === name));
   const writer = role.roleId === "lead" && role.writeAccess === "task_branch" && input.delegation?.role !== "helper";
-  if (!writer) withhold("pipeline_ask");
+  if (!writer || !carries("pipeline_ask")) withhold("pipeline_ask");
   const researcher = role.roleId === "researcher" && roleMode === "code";
-  if (
-    (writer || researcher) &&
-    entries.has("checkpoint") &&
-    manifest.tools.some((ref) => ref.family === "checkpoint") &&
-    (!resumeFrom || resumeFrom.resolvedComponents.some((ref) => ref.kind === "tool" && ref.family === "checkpoint"))
-  )
-    toolLists.push(["checkpoint"]);
+  if ((writer || researcher) && entries.has("checkpoint") && carries("checkpoint")) toolLists.push(["checkpoint"]);
   else withhold("checkpoint");
   const skills: ComponentRef[] = [];
   for (const name of namesFrom(denied, "skill", skillLists)) {

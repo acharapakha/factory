@@ -1592,3 +1592,73 @@ for (const answered of [true, false])
     assert.equal(reads, 2);
     assert.equal(f.commits.length, 2);
   });
+
+// Why: a pause must not turn the wait for the owner into a running sandbox. Only the answer needs the next session.
+test("a pause and resume keep an open question waiting without a session", async () => {
+  const f = fixture();
+  askFirst(f);
+  const provision = f.fakes["session.provision.v1"];
+  assert.ok(provision);
+  let provisioned = 0;
+  f.fakes["session.provision.v1"] = async (input) => {
+    provisioned++;
+    return provision(input);
+  };
+  const waiting = Promise.withResolvers<void>();
+  const again = Promise.withResolvers<void>();
+  let answered = false;
+  let resumed = false;
+  f.fakes["messaging.resolveWait.v1"] = async () => {
+    waiting.resolve();
+    if (resumed) again.resolve();
+    return answered
+      ? { variant: "answered", askId: "ask", answerMessageId: "answer" }
+      : { variant: "open", askId: "ask", target: { variant: "human", reminderRef: "reminder" } };
+  };
+  f.hooks.transition = async ({ toState }) => {
+    if (toState !== "stopped") return;
+    resumed = true;
+    await command(f, "resume");
+  };
+  const { result } = await lab.run(f, async () => {
+    await waiting.promise;
+    await command(f, "stop");
+    await again.promise;
+    await lab.env.sleep("1 hour");
+    assert.equal(provisioned, 1);
+    answered = true;
+    await lab.handle(f).signal("session.mailboxReady.v1", { projectId, recipientAssignmentId: f.start.assignmentId });
+  });
+  assert.equal(result.variant, "completed");
+  assert.equal(provisioned, 2);
+});
+
+// Why: a question that outlives its run would invite the owner to an answer that nobody can take.
+test("a run that fails right after asking ends its question", async () => {
+  const f = fixture();
+  askFirst(f);
+  f.fakes["session.teardown.v1"] = async () => {
+    throw ApplicationFailure.nonRetryable("lost", "host_lost");
+  };
+  const operations: string[] = [];
+  f.fakes["messaging.resolveWait.v1"] = async ({ operation }) => {
+    operations.push(operation.variant);
+    return { variant: "cancelled", askId: "ask", reason: "assignment_cancelled" };
+  };
+  await assert.rejects(lab.run(f));
+  assert.deepEqual(operations, ["cancel"]);
+});
+
+// Why: only the stage knows when it ends. A question that waits longer would cost the ticket.
+test("a question is told when its stage needs the answer", async () => {
+  const f = fixture();
+  askFirst(f);
+  const askUntil = "2030-01-01T00:00:00.000Z";
+  const operations: unknown[] = [];
+  f.fakes["messaging.resolveWait.v1"] = async ({ operation }) => {
+    operations.push(operation);
+    return { variant: "answered", askId: "ask", answerMessageId: "answer" };
+  };
+  await lab.run({ ...f, start: { ...f.start, askUntil } });
+  assert.deepEqual(operations, [{ variant: "observe", notAfter: askUntil }]);
+});

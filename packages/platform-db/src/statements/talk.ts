@@ -139,6 +139,16 @@ export const lockAsk = declare<
     return { runId, assignmentId, revision, until: wait_until.getTime(), respondent, answer, cancel };
   },
 );
+/** The stage may end before the wait does. The owner then sees the earlier end. */
+export const shorten = declare<[string, string], number>(
+  "callback",
+  `update public.asks set wait_until=greatest(opened_at,$2::timestamptz) where ask_id=$1 and open and wait_until>$2
+ returning wait_until`,
+  ({ wait_until }) => {
+    if (!(wait_until instanceof Date)) throw new Error("Invalid wait");
+    return wait_until.getTime();
+  },
+);
 export const closeAsk = declare<[string, string, string], void>(
   "callback",
   "update public.asks set open=false,cancel_reason=$2,proof_ref=$3 where ask_id=$1 and open",

@@ -118,6 +118,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
         "profileId",
         "roleMode",
         "purpose",
+        "askUntil",
         "predecessor",
         "delegation",
         "stageRuntime",
@@ -159,6 +160,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
           /^[a-z][a-z0-9_-]{0,63}$/.test(start.role)) &&
       ["default", "code", "web"].includes(start.roleMode) &&
       ["standard", "released_question", "check_in_validator"].includes(start.purpose) &&
+      (start.askUntil === undefined || runs.parseWireInstant(start.askUntil) !== null) &&
       (start.predecessor === undefined ||
         (start.predecessor &&
           closed(start.predecessor, "runId", "reason") &&
@@ -410,6 +412,8 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
   async function read(committed: wire.CommittedTurn) {
     requireValid(settings && committed.turnOutcome);
     publishedPlan = turn?.stagedPlan === true && committed.turnOutcome === "result" && !committed.restart;
+    // Known before anything can fail here, so that the end of the run also ends the question.
+    pending.asks.push(...committed.askIds);
     if (committed.turnOutcome === "waiting_for" && session && patched("owner-question-release-v1")) {
       restartHost = session.hostId;
       await beforeReplacement();
@@ -427,7 +431,6 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     recoveries = 0;
     pending.mailbox = true;
     if (!pending.collection && turn?.objectiveRef === pending.advice[0]) pending.advice.shift();
-    pending.asks.push(...committed.askIds);
     resultRef = committed.resultRef;
     await boundaryIO.close(committed.logicalTurn);
     await boundaryIO.observe(settings, false, committed);
@@ -1552,6 +1555,9 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
         // Finished work needs no sandbox, so nothing that fails there may cost it.
         if (resultRef) return move({ type: "resume_explicit", providerEligible: true }, source);
         pending.mailbox = true;
+        // The run only waits for the owner. The answer brings the next session, as it would have without the stop.
+        if (pending.asks.length && restartHost && !turn && patched("owner-question-resume-v1"))
+          return move({ type: "resume_explicit", providerEligible: true }, source);
         await setup({ resume: source });
       } else await move({ type: "resume_explicit", providerEligible: false }, source);
       return;
@@ -1711,6 +1717,11 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     if (cleanupFailed || (replacing && (!removed || (switching && (slot || quota.blockFailed()))))) safe = false;
     // Another run of the item would wait for the slot this one still holds. The end of the item or its stage frees it.
     if (slot && (cancelled ? cancelledAlone : !completed) && patched("release-after-cleanup")) safe = false;
+    // Nobody can take an answer any more. A run that failed leaves its question open like one that ended.
+    if (settings && pending.asks.length && patched("owner-question-close-v1")) {
+      const asked = settings;
+      await within(RECORDS_MS, () => boundaryIO.waits(asked, true));
+    }
     if (!outcome) return { safe };
 
     const separate = patched(ISOLATE_SUMMARY);

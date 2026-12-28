@@ -2115,3 +2115,57 @@ for (const expired of [false, true])
       expired ? ["cancelled"] : ["answered", "received"],
     );
   });
+
+// Why: the owner's click and the end of the wait can reach the database together. Both must report the same end.
+test("an answer and the end of the wait at the same moment leave one of them", async (t) => {
+  for (let i = 0; i < 6; i++) {
+    const { s, run, finish, owner } = await writing(t);
+    const { itemId, assignmentId, logicalTurn, fence } = run;
+    const { context, projectId, store: files } = s;
+    const first = await present(s, run);
+    const { askId, requestIdentity } = await stageQuestion(
+      context,
+      { logicalTurn, fence },
+      { to: { variant: "human" }, question: "Keep both?", options: ["Old", "Both"], recommendedOptionId: "o2" },
+      testChannelRules,
+    );
+    await finish(first.execution, "waiting_for", {}, [requestIdentity]);
+    const read = async () => {
+      const q = (await readConversation(owner, itemId))?.entries[0];
+      assert.ok(q?.kind === "question");
+      return q;
+    };
+    const { revision, waitUntil } = await read();
+    const observe = (notAfter?: string) =>
+      messagingActivities({ context, files })["messaging.resolveWait.v1"]({
+        projectId,
+        itemId,
+        assignmentId,
+        questionMessageId: askId,
+        operation: { variant: "observe", ...(notAfter && { notAfter }) },
+      });
+    // A later limit gives the owner no more time, and an earlier one is what the owner sees.
+    await observe("2999-01-01T00:00:00.000Z");
+    assert.equal((await read()).waitUntil, waitUntil);
+    const sooner = new Date(Date.parse(waitUntil) - 60_000).toISOString();
+    assert.equal((await observe(sooner)).variant, "open");
+    assert.equal(Date.parse((await read()).waitUntil), Date.parse(sooner));
+    const answer = () =>
+      answerAsk(owner, {
+        commandId: "choose",
+        operationName: "AnswerAsk",
+        target: itemId,
+        originalSchemaId: "urn:factory:human-desk:AnswerAsk:1",
+        servingBuild: "test",
+        causation: { variant: "root", correlationId: "choose" },
+        preconditions: { expectedRevision: revision },
+        payload: { askId, replyTo: askId, choice: { variant: "option", optionId: "o1" } },
+      });
+    const now = "2026-01-01T00:00:00.000Z";
+    const [end, receipt] =
+      i % 2 ? await Promise.all([observe(now), answer()]) : (await Promise.all([answer(), observe(now)])).reverse();
+    assert.ok(end && "variant" in end && receipt && "disposition" in receipt);
+    assert.equal(end.variant, receipt.disposition === "applied" ? "answered" : "timed_out");
+    assert.deepEqual(await observe(), end);
+  }
+});

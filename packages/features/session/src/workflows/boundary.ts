@@ -298,7 +298,7 @@ export function boundary(start: RunStart, p: Pending, io: ReturnType<typeof decl
             decisionRef: spawn.decisionRef,
             ...(spawn.assignmentId ? { assignmentId: spawn.assignmentId } : {}),
           } as const)
-        : ({ variant: "observe" } as const);
+        : ({ variant: "observe", ...(start.askUntil && { notAfter: start.askUntil }) } as const);
       let answer = await io.resolveWait({ ...request, operation: cancel ? { variant: "cancel" } : operation });
       if (
         !cancel &&

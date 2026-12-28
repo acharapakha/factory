@@ -10,7 +10,7 @@ import { sequence } from "../statements/channel.ts";
 import { item } from "../statements/items.ts";
 import { remarks, writer } from "../statements/remarks.ts";
 import { clock } from "../statements/step-up.ts";
-import { closeAsk, lockAsk, proposal, questions } from "../statements/talk.ts";
+import { closeAsk, lockAsk, proposal, questions, shorten } from "../statements/talk.ts";
 import { principalKey, type Tx } from "../transaction.ts";
 import { repository } from "./activity.ts";
 import { invalid } from "./refusal.ts";
@@ -95,6 +95,8 @@ export async function resolveOwnerWait(ctx: ProjectContext, input: ResolveWaitRe
     }
     const [now] = await tx.query(clock);
     if (!now) invalid("Missing database time");
+    const limit = operation.variant === "observe" && operation.notAfter ? Date.parse(operation.notAfter) : q.until;
+    if (limit < q.until) q.until = (await tx.query(shorten, askId, new Date(limit).toISOString()))[0] ?? q.until;
     if (q.until > now) return { variant: "open", askId, target: { variant: "human", reminderRef: `owner-${q.until}` } };
     const [input] = await tx.query(proposal, askId);
     if (!input?.recommendedOptionId) invalid("Missing recommendation");
