@@ -79,7 +79,6 @@ export {
   type SubmissionPhase,
   type TurnLossStep,
 } from "./runtime-error.ts";
-export { type OpenTicket, orderWriters } from "./share-writers.ts";
 export {
   type RecoveryCause,
   type TurnExecutionEvent,

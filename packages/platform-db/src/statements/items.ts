@@ -496,35 +496,6 @@ export const traversalRuns = declare<[items: readonly string[], traversals: read
     return { itemId, runId, assignmentId, provider, phase, headRevision };
   },
 );
-export interface WriterRun {
-  readonly itemId: ItemId;
-  readonly provider: string;
-  /** It finished a change. */
-  readonly changed: boolean;
-}
-/** Whether a part of the item was given to a helper. A closing run follows such parts, also when no helper got to start. */
-export const helped = declare<[string], true>(
-  "callback",
-  `select from public.runs r join public.session_assemblies a on (a.project_id,a.run_id)=(r.project_id,r.run_id)
- join public.visible_launch_content v on (v.project_id,v.session_id)=(a.project_id,a.session_id)
- where r.item_id=$1 and v.launch_content->'delegation'->>'variant' in ('helper','closing') limit 1`,
-  () => true,
-);
-/** The runs of these items that could write, the oldest first. */
-export const writerRuns = declare<[items: readonly string[]], WriterRun>(
-  "callback",
-  `select r.item_id,r.provider,r.head_revision is not null as changed
- from public.runs r where r.item_id=any($1::varchar[]) and exists(
-   select from public.session_assemblies a
-   join public.visible_launch_content v on (v.project_id,v.session_id)=(a.project_id,a.session_id)
-   where (a.project_id,a.run_id)=(r.project_id,r.run_id) and v.launch_content->>'writer'='true')
- order by public.run_began_at(r.run_id),r.run_id`,
-  ({ item_id: itemId, provider, changed }) => {
-    if (!validateItemId(itemId) || !validateId(provider) || typeof changed !== "boolean")
-      throw new Error("Invalid stored run");
-    return { itemId, provider, changed };
-  },
-);
 /**
  * The last other pass in which this assignment finished a change. The stored route can't say it: it forgets a pass once
  * its stage is entered again.

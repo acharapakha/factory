@@ -35,20 +35,5 @@ export function allowance(account: QuotaAccount | undefined, now: string) {
       reason = "quota_exhausted";
     }
   }
-  /** The latest deadline decides the block, so a longer limit can hide an outage there. */
-  const down = !!(outage?.retryAt && outage.retryAt > now);
-  return { block: retryAt ? { retryAt, reason } : undefined, trial, down };
-}
-
-/**
- * The percentage left in the account's tightest window. A window that was reset since then is full again, and so is one
- * that nobody has read yet.
- */
-export function remaining(account: QuotaAccount | undefined, now: string) {
-  const left = (account?.readings ?? []).flatMap(({ window }) =>
-    window.unit === "percent" && window.remaining !== undefined && !(window.resetsAt && window.resetsAt <= now)
-      ? [window.remaining]
-      : [],
-  );
-  return Math.min(100, ...left);
+  return { block: retryAt ? { retryAt, reason } : undefined, trial };
 }
