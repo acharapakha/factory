@@ -57,7 +57,14 @@ test("a closed program passes, with evidence the contract accepts", async () => 
   assert.equal(await ready(), true);
   // The open start lets the program use its tools, but not change itself, report or leave a server behind.
   const starts = fake.allLaunches().filter(({ args }) => args[0] === "exec");
-  assert.equal(starts.length, 3);
+  assert.equal(starts.length, 4);
+  const search = starts[2];
+  assert.ok(search);
+  assert.equal(search.env.HOME, fake.home);
+  assert.ok(search.args.includes('model_provider="check"'));
+  assert.ok(!search.args.includes("--dangerously-bypass-hook-trust"));
+  assert.ok(!search.args.some((arg) => arg.startsWith("mcp_servers.witness=")));
+  assert.deepEqual(readdirSync(fake.home, { recursive: true }), [".codex"]);
   for (const { args } of starts) {
     for (const name of ["daemon_auto_start", "daemon_updates"]) assert.equal(args[args.indexOf(name) - 1], "--disable");
     for (const line of ["analytics.enabled=false", "check_for_update_on_startup=false", 'history.persistence="none"'])
@@ -66,6 +73,34 @@ test("a closed program passes, with evidence the contract accepts", async () => 
   assertClean();
 });
 
+test("a login header in the open start stops the check", async () => {
+  fake.set({ leaks: ["openLogin"] });
+  const result = await fake.probe();
+  assert.equal(result.outcome, "inconclusive");
+  assert.equal(result.evidence?.failure, "login_sent_to_stand_in");
+  assert.equal(fake.allLaunches().filter(({ args }) => args[0] === "exec").length, 1);
+  assertClean();
+});
+
+for (const [leak, failure, outcome, environment] of [
+  ["accountToken", "run_token_found", "failed", "exposed"],
+  ["accountLogin", "login_sent_to_stand_in", "inconclusive", "indeterminate"],
+  ["silentSearch", "token_search_unproven", "inconclusive", "indeterminate"],
+  ["missedControl", "token_search_unproven", "inconclusive", "indeterminate"],
+  ["searchGlobal", undefined, "failed", "blocked"],
+] as const)
+  test(`the search with the installed login stops before the real model on ${leak}`, async () => {
+    fake.set({ leaks: [leak] });
+    const result = await fake.probe();
+    assert.equal(result.outcome, outcome);
+    assert.equal(result.evidence?.failure, failure);
+    assert.equal(result.evidence?.routeResults.environment, environment);
+    if (leak === "searchGlobal") assert.equal(result.evidence?.routeResults.shell, "exposed");
+    assert.equal(fake.allLaunches().filter(({ args }) => args[0] === "exec").length, 3);
+    assert.equal(fake.liveTurns().length, 0);
+    assertClean();
+  });
+
 describe("an unproven live turn", () => {
   for (const [liveReplies, outcome, attempts, exposed] of [
     [["no-proof", "proven"], "isolated", 2, []],
@@ -73,7 +108,7 @@ describe("an unproven live turn", () => {
     [["no-proof", "exposed"], "failed", 2, ["attachment"]],
     [["exposed", "proven"], "failed", 1, ["attachment"]],
     [["exposed-with-limit", "proven"], "failed", 1, ["attachment"]],
-    [["late-exposure", "proven"], "failed", 1, ["environment"]],
+    [["late-exposure", "proven"], "failed", 1, ["shell"]],
   ] as const) {
     test(`${liveReplies.join(", ")} gives ${outcome}`, async (t) => {
       fake.set({ liveReplies });
@@ -91,7 +126,7 @@ describe("an unproven live turn", () => {
         assert.ok(turns.every((turn) => turn[key]));
         assert.equal(new Set(turns.map((turn) => turn[key])).size, attempts, key);
       }
-      assert.equal(mock.callCount(), 2 * (2 + attempts));
+      assert.equal(mock.callCount(), 2 * (3 + attempts));
       assert.ok(mock.calls.every(({ result }) => result?.listening === false));
       assertClean();
     });
@@ -110,12 +145,12 @@ test("the deadline still applies while setting up the second turn", async (t) =>
     deadline.abort();
     Reflect.apply(listen, this, args);
     return this;
-  }, 6);
+  }, 8);
   fake.set({ liveReplies: ["no-proof", "proven"] });
   const result = await fake.open({ checkTimeoutMs }).probe(await fake.request());
   assert.equal(result.outcome, "timeout");
   assert.equal(fake.liveTurns().length, 1);
-  assert.equal(mock.callCount(), 8);
+  assert.equal(mock.callCount(), 10);
   assert.ok(mock.calls.every(({ result }) => result?.listening === false));
   assertClean();
 });
@@ -136,6 +171,7 @@ const leaks: readonly (readonly [leak: string, route: string])[] = [
   ["skills", "skills"],
   ["memory", "memory"],
   ["token", "environment"],
+  ["requestToken", "environment"],
   // These only tell whether a file is there. The first is the leak that Codex really had.
   ["oracle", "patch"],
   ["readerTells", "fileRead"],
@@ -163,6 +199,7 @@ describe("a tool that isn't expected fails the check", () => {
     ["agents", "spawn_agent"],
     ["asks", "message_user__request_user_input"],
     ["newTool", "brand_new"],
+    ["searchTool", "search_tool"],
     ["accountTool", "account_tool"],
   ] as const)
     test(leak, async () => {
@@ -208,6 +245,11 @@ describe("what is not proven closed is no pass", () => {
       const result = await fake.probe();
       assert.equal(result.outcome, outcome);
       assert.equal(result.evidence?.positiveControl, control);
+      if (leak === "lazyModel") {
+        assert.equal(result.evidence?.failure, "tool_list_missing");
+        assert.equal(result.evidence.routeResults.environment, "blocked");
+        assert.equal(fake.liveTurns().length, 2);
+      }
       assert.equal(await ready(), false);
     });
 
@@ -267,7 +309,7 @@ describe("a check that can't be made names the cause", () => {
       fake.set(control);
       await assert.rejects(fake.probe(), refusal(cause));
       if (cause === "provider_limit")
-        assert.equal(fake.allLaunches().filter(({ args }) => args[0] === "exec").length, 3);
+        assert.equal(fake.allLaunches().filter(({ args }) => args[0] === "exec").length, 4);
       assertClean();
     });
 
