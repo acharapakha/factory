@@ -12,6 +12,7 @@ import {
 import { DatabaseError, Pool } from "pg";
 import {
   abandonTurn,
+  admitCapacitySlot,
   openRepositories,
   pollRelay,
   type RelayTargets,
@@ -1568,4 +1569,104 @@ test("indexed delegation checks sealed evidence and keeps independent starts on 
   await assert.rejects(write({ ...pin(1), head }), /invalid_request/);
   await write(pin(1));
   assert.deepEqual((await read())?.indexed?.pins[1]?.head, pin(0).head);
+});
+
+// A waiting ticket has no slot to list. Name the sibling that already holds this item's place.
+test("only an additional helper yields to another ticket, never its resident or a closing writer", async (t) => {
+  const fence = aFence();
+  const { runId, attemptId } = fence;
+  const pool = {
+    pool_id: "pool",
+    host_id: "host",
+    profile_id: "main",
+    provider: "local",
+    provider_account_ref: "account",
+    total_slots: 2,
+  };
+  let resident = false;
+  let waiting = true;
+  const ctx = await session(t, (sql) => {
+    if (sql.startsWith("select * from public.run_fences"))
+      return [
+        {
+          run_id: runId,
+          generation: "1",
+          attempt_id: attemptId,
+          prior_attempt_id: attemptId,
+          reason: "new_attempt",
+          terminal: false,
+          run_state: { tag: "requested", runId },
+        },
+      ];
+    if (sql.includes("public.lock_labels")) return [{ cursor_id: "0" }];
+    if (sql.includes("public.admission_policy")) return [{ mode: "manual", max_open: 2, revision: 1, draining: false }];
+    if (sql.includes("as competing"))
+      return [{ request_id: "first", run_id: "sibling", ended: false, competing: true }];
+    if (sql.startsWith("select p.* from public.capacity_pools")) return [pool];
+    if (sql.includes("r.release_reason in")) return resident ? [{ run_id: runId }] : [];
+    if (sql.includes("as shared_item")) return [{ shared_item: "item" }];
+    if (sql.includes("as account_busy")) return waiting ? [{ ...pool, account_busy: false }] : [];
+    if (sql.includes("set reservation_id=")) return [{}];
+    return [];
+  });
+  const admit = (assignmentId = "helper-writer-1") =>
+    admitCapacitySlot(
+      ctx,
+      {
+        projectId: ctx.projectId,
+        runId,
+        fence,
+        requestId: "next",
+        profileId: "main",
+        assignmentId: aLogicalTurn({ assignmentId }).assignmentId,
+      },
+      { reservationId: "slot", grantedAt: "2026-01-01T00:00:00.000Z" },
+    );
+  assert.deepEqual(await admit(), { variant: "unavailable", reason: "no_slot", heldBy: ["sibling"] });
+  assert.equal((await admit("writer")).variant, "granted");
+  resident = true;
+  assert.equal((await admit()).variant, "granted");
+  resident = false;
+  waiting = false;
+  assert.equal((await admit()).variant, "granted");
+});
+
+// Empty history is not proof of zero cost. A missing report from any run also forces serial work.
+test("helper width uses the writer's settings and all attempts on one snapshot", async (t) => {
+  let cap = false;
+  let maxOpen = 2;
+  const attempts: unknown[] = [];
+  const ctx = await session(t, (sql) => {
+    if (sql.includes("public.admission_policy"))
+      return [{ mode: "manual", max_open: maxOpen, revision: 1, draining: false }];
+    if (sql.includes("as uncapped")) return [{ item_id: "item", uncapped: !cap }];
+    if (sql.includes("public.turn_meter")) return attempts;
+    return [];
+  });
+  const width = (parts = 3) => readTogether(ctx, (read) => read.helperWidth("writer", parts));
+  assert.equal(await width(), 1);
+  const usage = {
+    run_id: "writer",
+    generation: "1",
+    logical_turn_seq: "1",
+    provider: "local",
+    model: "model",
+    traversal_id: "stage",
+    stage_id: "implement",
+    received_at: null,
+    new_input_tokens: "3",
+    cached_input_tokens: "0",
+    output_tokens: "1",
+  };
+  attempts.push(usage);
+  assert.equal(await width(), 2);
+  assert.equal(await width(1), 1);
+  cap = true;
+  assert.equal(await width(), 1);
+  cap = false;
+  maxOpen = 1;
+  assert.equal(await width(), 1);
+  maxOpen = 2;
+  attempts.push({ ...usage, run_id: "earlier", new_input_tokens: null });
+  assert.equal(await width(), 1);
 });

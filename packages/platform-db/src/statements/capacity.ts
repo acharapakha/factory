@@ -96,7 +96,7 @@ export const lastGrant = declare<[string], { hostId: string; generation: number;
   "callback",
   `select host_id,generation,attempt_id,released_at is null as held
    from public.capacity_reservations join public.capacity_pools using(project_id,pool_id)
-   where run_id=$1 order by generation desc, released_at desc nulls first limit 1`,
+   where run_id=$1 and reservation_id is not null order by generation desc, released_at desc nulls first limit 1`,
   ({ host_id: hostId, generation, attempt_id: attemptId, held }) => {
     if (!validateId(hostId) || !validateId(attemptId) || typeof held !== "boolean")
       throw new Error("Invalid previous grant");
@@ -104,12 +104,14 @@ export const lastGrant = declare<[string], { hostId: string; generation: number;
   },
 );
 
+const poolRoom = `p.total_slots > (select count(*) from public.capacity_reservations r
+  where r.pool_id=p.pool_id and r.reservation_id is not null and r.released_at is null)`;
+
 export const available = declare<[string, string | null], ReturnType<typeof pool>>(
   "callback",
   `select p.* from public.capacity_pools p
    where p.profile_id=$1 and ($2::text is null or p.host_id=$2)
-     and p.total_slots > (select count(*) from public.capacity_reservations r
-                          where r.pool_id=p.pool_id and r.released_at is null)
+     and ${poolRoom}
    order by p.pool_id limit 1`,
   pool,
 );
@@ -197,7 +199,7 @@ export const holders = declare<
           else p.provider=$3 and p.provider_account_ref=$4 end as competing
    from public.capacity_reservations r join public.capacity_pools p using(project_id,pool_id)
    left join public.run_fences f using(project_id,run_id)
-   where r.released_at is null order by r.request_id`,
+   where r.reservation_id is not null and r.released_at is null order by r.request_id`,
   ({ request_id: requestId, run_id: runId, ended, competing }) => {
     if (!validateId(requestId) || !validateRunId(runId) || typeof ended !== "boolean" || typeof competing !== "boolean")
       throw new Error("Invalid slot holder");
@@ -215,25 +217,92 @@ export const lastAttempt = declare<[string], { generation: number; attemptId: st
   },
 );
 
+// Keep the pool a poll needs separate from a grant. Only an unambiguous binding can claim priority.
+export const waitPool = declare<[string, string, string | null], void>(
+  "callback",
+  `update public.capacity_reservations set pool_id=(
+     select min(pool_id) from public.capacity_pools
+     where profile_id=$2 and ($3::text is null or host_id=$3) having count(*)=1)
+   where request_id=$1 and reservation_id is null and released_at is null`,
+  () => {},
+);
+
+// A second place is possible only with one occupant. Either run can still be awaiting assembly.
+export const sharedItem = declare<[readonly string[]], string>(
+  "callback",
+  `select coalesce(r.item_id,s.item_id) as shared_item from unnest($1::varchar[]) u(run_id)
+   left join public.runs r using(run_id)
+   left join lateral (
+     select p.item_id from public.activity_results a
+     join public.stage_runtime_pins p on p.stage_runtime_ref=a.result->>'stageRuntimeRef'
+     where a.workflow_id='run/'||u.run_id and a.operation='releases.resolveRuntime.v1'
+     order by a.effect_seq desc limit 1
+   ) s on r.item_id is null
+   group by 1 having count(*)=2 and coalesce(r.item_id,s.item_id) is not null`,
+  ({ shared_item }) => {
+    if (!validateId(shared_item)) throw new Error("Invalid shared item");
+    return shared_item;
+  },
+);
+
 /**
  * Whether the present attempt of a run asked for a slot, was given none and still wants one. A run is linked to its item
  * only once its first session is assembled, after it has a slot. But before it asks for one it selects the runtime of
  * its item's stage, and that answer is stored under the run's workflow and names the item's own pin. The app may not read
  * the project of an answer. Row security keeps to the present one.
  */
-export const waitingForSlot = declare<[readonly string[]], string>(
-  "callback",
-  `select distinct p.item_id from public.capacity_reservations c
+const waiting = `from public.capacity_reservations c
    join public.run_fences f using(project_id,run_id)
    join public.activity_results a on a.workflow_id='run/'||c.run_id and a.operation='releases.resolveRuntime.v1'
-   join public.stage_runtime_pins p on p.project_id=c.project_id and p.stage_runtime_ref=a.result->>'stageRuntimeRef'
+   join public.stage_runtime_pins s on s.project_id=c.project_id and s.stage_runtime_ref=a.result->>'stageRuntimeRef'
    where (c.attempt_id,c.generation)=(f.attempt_id,f.generation)
      and c.reservation_id is null and c.released_at is null
-     and f.run_state->>'tag' not in ('completed','failed','superseded','cancelled')
-     and p.item_id=any($1)`,
+     and f.run_state->>'tag' not in ('completed','failed','superseded','cancelled')`;
+
+export const waitingForSlot = declare<[readonly string[]], string>(
+  "callback",
+  `select distinct s.item_id ${waiting} and s.item_id=any($1)`,
   ({ item_id: itemId }) => {
     if (!validateId(itemId)) throw new Error("Invalid stored wait");
     return itemId;
+  },
+);
+
+// The sole occupant belongs to $1, so a different item is waiting for its first place.
+// A trial uses the whole account, even across profiles.
+export const waitingAccounts = declare<[string], { provider: string; providerAccountRef: string; busy: boolean }>(
+  "callback",
+  `select distinct p.provider,p.provider_account_ref,exists(
+     select from public.capacity_reservations r join public.capacity_pools h using(project_id,pool_id)
+     where r.reservation_id is not null and r.released_at is null
+       and (h.provider,h.provider_account_ref)=(p.provider,p.provider_account_ref)) as account_busy
+   from public.capacity_pools p
+   where ${poolRoom} and p.pool_id in (select c.pool_id ${waiting}
+       and not f.terminal and f.run_state->>'tag' not in ('stopping','stopped')
+       and s.item_id<>$1 and a.result->>'selectionRevision'=s.runtime->>'selectionRevision'
+       and a.result->>'runtimeManifestRef'=s.runtime->>'runtimeManifestRef'
+       and exists(select from public.items_projection i where i.item_id=s.item_id
+         and i.status in ('running','paused') and i.route->-1->>'traversalId'=s.traversal_id
+         and i.manifest_id=s.runtime->>'itemManifestRef'))`,
+  ({ provider, provider_account_ref: providerAccountRef, account_busy: busy }) => {
+    if (!validateId(provider) || !validateId(providerAccountRef) || typeof busy !== "boolean")
+      throw new Error("Invalid waiting account");
+    return { provider, providerAccountRef, busy };
+  },
+);
+
+// A stricter setting may have been resolved since the stage was pinned. Ignore other machines.
+export const helperSettings = declare<[string], { itemId: string; uncapped: boolean }>(
+  "callback",
+  `select r.item_id, s.snapshot#>>'{values,spend.hard_cap,variant}'='off' and
+     (select snapshot#>>'{values,spend.hard_cap,variant}' from public.settings_snapshots
+      where machine_id=s.machine_id order by revision desc limit 1)='off' as uncapped
+   from public.runs r join public.stage_runtime_pins p using(project_id,item_id,traversal_id)
+   join public.settings_snapshots s on s.snapshot_id=p.runtime->>'settingsSnapshotRef'
+   where r.run_id=$1`,
+  ({ item_id: itemId, uncapped }) => {
+    if (!validateId(itemId)) throw new Error("Invalid helper item");
+    return { itemId, uncapped: uncapped === true };
   },
 );
 
