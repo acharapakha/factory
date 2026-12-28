@@ -57,8 +57,10 @@ async function direct(t: TestContext) {
     const { probe: _, ...runtime } = create(options);
     return runtime;
   };
+  const withdrawn: string[] = [];
+  f.options.onInvalidated = (id) => withdrawn.push(id);
   const host = await f.open(false);
-  return { f, host };
+  return { f, host, withdrawn };
 }
 
 test("a runtime without a probe starts work with its installed start options", async (t) => {
@@ -69,9 +71,7 @@ test("a runtime without a probe starts work with its installed start options", a
 
 // Why: the report is what new tickets are admitted on. A program that updated itself would refuse each of them.
 test("an updated program without a probe withdraws its report", async (t) => {
-  const { f, host } = await direct(t);
-  const withdrawn: string[] = [];
-  f.options.onInvalidated = (id) => withdrawn.push(id);
+  const { f, host, withdrawn } = await direct(t);
   await host.pins("profile");
   f.pins.cliVersion = "2.2";
   assert.equal((await host.calls["session.provision.v1"](f.receipt)).variant, "provision_failed");
