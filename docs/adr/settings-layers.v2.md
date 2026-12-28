@@ -75,22 +75,33 @@ A setting can come from the released pack, the host, the owner, the project, the
 7. No entry leaves `policy.hard_deny` or `policy.protected_paths`, with the one exception below, and no agent identity writes any layer.
 8. Ledger retention is forever; it is not a key.
 
-**The one exception to floor 7.** The command `AllowAgentQuestions` takes the entry `tool:pipeline_ask` out of the `policy.hard_deny` list of one project's `project` layer.
+**The one exception to floor 7.** The command `AllowAgentQuestions` takes the entry `tool:pipeline_ask` out of the `policy.hard_deny` list in the `project` layer of one project.
 
-- **It can do nothing else.** Its input is the project, the command ID and the revision that the owner saw. It has no field for a tool, an entry or a list. The entry is a constant in the code. The write check still refuses every other dropped entry (`deny_entry_dropped`). It lets this one pass only for this command, and only if the new list is the old one without that entry. An ordinary settings write that drops the entry is refused as before.
-- **Only the verified owner in person gives it,** with a step-up, as `widen_gate: t3` already asks for this key. `approvalCode: false` in the project file doesn't waive that, because it is about approving merges. A chat login, a service, a member and an agent are refused. The proof is bound to the project, the revision, the setup in force and the exact change. It is spent with the command.
-- **A person's word wins.** The command is refused, and nothing is written, if
-  - the project file in force names the entry. The answer says so and gives the line. The factory never edits the file for this.
-  - the file differs from the one that the last setup used. Nobody can say then what is in force.
-  - the owner's `user` layer or the released pack denies the tool. Taking the entry out of the project wouldn't help, and the answer names the layer.
-  - setup recorded that a file named the entry.
-- **It happens once.** The command writes one new layer revision with the reason `owner_allowed_questions`, a new snapshot, and one row in the project's change history, in one transaction. A repeat with the same command ID gives the same receipt. If the entry is gone, a new command changes nothing and says that agents can ask. Once a project has used the exception, it can't use it again: an entry that comes back was put there by a person.
-- **It stays.** Setup doesn't add the entry again, because the tool is served. If a later file names it, that is a person's word again: the entry returns and stays.
-- **Running work gains nothing (ADR-0009).** The command may be given while tickets are open. An open ticket keeps the snapshot that it was started with, so its agents can't ask. Only a ticket started afterwards gets the tool, and only if its release has it.
+- **It can do nothing else.** Its input is the project, the command ID and the revision that the owner saw. It has no field for a tool, an entry or a list: the entry is a constant in the code. It is an operation of its own beside `add_protected_path`, and checks that the new list is the old one without exactly this entry. The checks of an ordinary settings write don't change. They still refuse every dropped entry, also this one (`deny_entry_dropped`), and setup still keeps every stored entry.
+- **Only the owner in person gives it, with a code from the authenticator.** It uses the procedure that a new protected path uses today: owner of the installation and of the project, a login that is no chat, a six-digit code bound to the login, the project, the command, the setup in force and the exact change, and a second check of all of it under the lock. A recovery code or a plain yes isn't enough. `approvalCode: false` in the project file doesn't change that, because it is about approving merges.
+- **The origin of the entry doesn't matter for the command.** The owner decides about exactly this entry and proves who they are. That is the newest word of the only person who may write this layer.
+- **The project file is a standing word, and it wins.** If the file in force names the entry, the command is refused with one sentence that gives the file and the line. The factory never edits the file for this. A file that can't be read, or that isn't the one of the last setup, is refused too, because nobody can say then what is in force.
+- **Other layers stay as they are.** If the owner's current `user` layer or the released pack denies the tool, the command is refused and names that layer, since it would change nothing. A deny for one work type, role, stage or session stays and goes on to apply there.
+- **Not while a ticket is open.** The answer names the ticket, as for every other change of a project's settings. A new session reads the newest project layer, so a ticket that is already open would otherwise gain the tool.
+- **One command, one removal.** It writes one layer revision, its snapshot, its diff and one row in the project's change history with the reason `owner_allowed_questions`, in one transaction with the receipt. Nothing repeats it by itself.
 
-**Setup records what it adds.** Together with each new project layer revision, setup stores which entries of `policy.hard_deny` it added because nothing serves them, and which ones the file named. If both apply, the file counts. Revisions from before have no record, and none is made up for them: their origin is unknown. The record takes nothing off the list. Whether a later served tool may use it needs a new version of this ADR.
+| What comes                                              | What happens                                                                  |
+| ------------------------------------------------------- | ----------------------------------------------------------------------------- |
+| the same command again                                  | the first receipt, and no new code is asked for                               |
+| the same command ID with other input                    | refused as a conflict                                                         |
+| a new command, the entry isn't there                    | refused, nothing is written. The answer says that agents can ask already      |
+| a setup afterwards                                      | the entry stays away, because setup denies only what nothing serves           |
+| a later file that names the entry                       | the entry is back. It stays, also when the file no longer names it            |
+| a setup by an older release that doesn't serve the tool | the entry is back                                                             |
+| a new command after the entry came back                 | checked like the first one, with a new code. The file must not name the entry |
 
-**The owner is told once, quietly.** The project's settings and one line in the terminal say that its agents can't ask, and offer the command. The inbox offers it only after an agent of the project wanted to ask and couldn't. It never counts as something that waits for the owner, and no ticket waits for it.
+**The history shows a removal.** The history of `policy.hard_deny` names the removed entry, the reason, who did it, the revision and both snapshots. Today it lists only what was added.
+
+**Setup records what it adds.** Each successful setup stores which entries of `policy.hard_deny` the file named and which ones setup added because nothing serves them, also if the list itself doesn't change. A record is only ever added, never changed. For the time before there is none, and none is made up. The record explains an entry to the owner. It takes nothing off the list: whether a tool that is served later may use it needs a new version of this ADR.
+
+**A draft for another project doesn't spread the entry.** A draft made from a stored project copies its deny list. It leaves out this one entry unless the file of that project names it, and says so in what it shows the owner. The new project has a list of its own, and its setup decides about it like for any new project.
+
+**The offer is quiet.** Where the owner looks at the project's settings, on the board or in the terminal, one line says that its agents can't ask, and offers the command. It never counts as something that waits for the owner, and no ticket waits for it. The inbox doesn't show it: an agent that isn't given the tool isn't told of it either, so nothing shows yet that it wanted to ask. An offer in the inbox needs such a signal first.
 
 ## Alternatives considered
 
@@ -98,7 +109,8 @@ A setting can come from the released pack, the host, the owner, the project, the
 - **A command that takes any entry off the list.** Rejected: it would end floor 7. A name in the input is one mistake or one injected text away from another entry.
 - **Serving the tool under another name.** Rejected: it gets past a deny without anyone deciding it.
 - **A step-up only in projects with `approvalCode: true`.** Rejected: that switch is about merges, and a change that loosens a setting gets no easier proof than one that tightens it.
-- **Refusing while a ticket is open,** as for a new protected path. Rejected: a busy project always has one. A new protected path must hold for the work under way; this change must not reach it.
+- **Allowing it while tickets are open.** Rejected: each new session reads the newest project layer, so every open ticket would need a ceiling of its own, checked at each start.
+- **Refusing it for good once a person named the entry or the command was used.** Rejected: the owner could then never let agents ask again, although nobody but the owner decides about it.
 
 - **Layer 1 as an operand of `min` and `restrict`.** Rejected: the shipped default became a hidden ceiling. A host could not raise a ceiling above it, and a project's widen was capped by the baseline it widened.
 - **`max_layer` alone keeping policy off the host.** Rejected: it is only a ceiling, so a key with `max_layer: project` could still be set at layer 2. Hence `machine_settable`.
@@ -120,8 +132,10 @@ Foundational: the layer order, the five merge rules, the layer-1 rule, machine-i
 
 - Property tests over all eight layers for each merge rule, including the layer-1 fallback; a host ceiling above the default resolves to the host value; of two projects, one with a cited delta to `two_way_auto` resolves to it while the other stays `always_ask`.
 - Negative tests: a policy key in a `machine` file is rejected on load; a looser `restrict` value at `stage` is rejected; a delta never beats a stricter `user` value; removing a `policy.hard_deny` entry gives `INVARIANT_FLOOR_VIOLATION`.
-- The exception, on a real database: it removes exactly the one entry and leaves every other one. An ordinary write that drops the same entry is refused. A member, a chat login, a service, a missing, foreign, expired or spent proof, a stale revision, an entry in the file or in another layer, and a second use are refused and write nothing. A repeat gives the same receipt. A setup afterwards doesn't bring the entry back unless the file names it.
-- A ticket that is open during the change can't ask, also after a restart of its agent. One started afterwards can.
-- Setup's record tells its own entries from the file's, prefers the file when both apply, and says nothing about earlier revisions.
+- The exception, on a real database: it removes exactly the one entry and leaves every other one. An ordinary write that drops the same entry is refused. A member, a chat login, a service, a recovery code, a missing, foreign, expired or spent code, a stale revision, an open ticket, an unreadable or changed file, and an entry in the file, the user layer or the pack are refused and write nothing. Each row of the table has a test.
+- A ticket start and the command at the same moment: one of them is refused, or the ticket starts after the change.
+- The history gives back the removed entry with its reason, person, revision and snapshots.
+- Setup's record: a file that names an entry that is already held leaves a record without a new revision, and the record survives a later setup without that line.
+- A draft leaves the entry out only if the source's file doesn't name it.
 - Two hosts with different `machine` layers resolve one project to the same `policyHash` and to independent `revision` sequences.
 - Not decided here: the canonical JSON form behind `snapshotHash` and `policyHash` (RFC 8785 is proposed), and the expiry rules of a scoped "remember this" rule in the `session` layer.
