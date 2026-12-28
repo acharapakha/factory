@@ -29,6 +29,7 @@ import { delegationStage } from "@acharapakha/factory-domain/work";
 import {
   type ProjectContext,
   readItem,
+  readItemIntake,
   readRuntimeRelease,
   readStageRuntime,
   readTogether,
@@ -38,6 +39,7 @@ import {
 } from "@acharapakha/factory-platform-db";
 import type { ArtifactStore } from "@acharapakha/factory-ports/artifact-store";
 import { ApplicationFailure } from "@temporalio/activity";
+import { isPlanTitle, PLAN_RULES } from "./plan-rules.ts";
 
 export interface AssemblyHost {
   readonly context: ProjectContext;
@@ -437,6 +439,8 @@ async function assemble(host: AssemblyHost, request: AssemblyRequest): Promise<A
   if (research && !workspace) refuse("Research requires a clone");
   if (bug && (!workspace || workspace.start)) refuse("Bug work requires the original clone");
   const kind = triage ? "triage" : reproduces ? "test" : investigates ? "report" : "brief";
+  // The title only decides whether the fixed text is added. It never becomes part of the rules.
+  const intake = investigates ? await stored(readItemIntake(context, itemId)) : undefined;
   const content: LaunchContent = {
     ...(research && {
       research: { kind, itemId, traversalId },
@@ -463,6 +467,7 @@ async function assemble(host: AssemblyHost, request: AssemblyRequest): Promise<A
             recommendations: "What to do",
             followUps: "Open questions",
           }),
+          ...(isPlanTitle(intake?.ticket.title) ? [PLAN_RULES] : []),
         ].join("\n")
       : bug
         ? bugRules(stageId, rulesFor(itemId, role, workType, workspace))
