@@ -250,6 +250,14 @@ export const requestApproval: StandIn<"approval.request.v1"> = (world: World) =>
   return { approvalId, scopeDigest, state: "pending" };
 };
 
+/** What storage says of an approval, as a delivery asks before it goes on with its turn. */
+export const readAnswer: StandIn<"approval.readAnswer.v1"> = (world: World) => async (input) => {
+  const { scope, state } = world.known(world.approvals.get(input.approvalId), `approval ${input.approvalId}`);
+  if (state === "pending") return { variant: "none" };
+  const { approvalId, scopeDigest } = scope;
+  return { variant: "resolved", resolved: { projectId: world.projectId, approvalId, scopeDigest, state } };
+};
+
 export const dispatch: StandIn<"effect.dispatch.v1"> = (world: World) => async (input) => {
   const { operationId, operationKey, stepId, scope, approval, dispatchAttemptId } = input;
   const request = JSON.stringify(input);
