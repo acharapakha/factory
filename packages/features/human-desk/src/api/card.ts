@@ -6,6 +6,7 @@ import { type ProjectContext, type Reads, readTogether } from "@acharapakha/fact
 import { jobLines } from "./jobs.ts";
 import { type Joined, joinedOf, joinLines } from "./joined.ts";
 import { agentReview, hitLines, type Mark, markOf } from "./mark.ts";
+import { checkLines } from "./named-checks.ts";
 
 export type StoredApproval = NonNullable<Awaited<ReturnType<Reads["approval"]>>>;
 export type Card = { readonly shown: true; readonly title: string; readonly text: string } | Unshown;
@@ -218,6 +219,7 @@ function describe(
     `3. Merge it into ${quoted(op.baseBranch)} at ${op.baseRevision} (method: ${op.mergeMethod}).`,
     `Checks before the merge: ${names.length ? `these must pass: ${names.map(quoted).join(", ")}` : "at least one must pass"}. Every check that the target branch requires must be there. No check may fail or still be running. Others may be skipped or neutral.`,
     `Checks now: ${checks ? CHECKS[checks.status] : "unknown"}.`,
+    ...checkLines(summary.checks, quoted),
     ...(named.length > 0
       ? []
       : ["The ticket's code and address were searched for in all of this and in every added line, and not found."]),
