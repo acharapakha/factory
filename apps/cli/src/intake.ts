@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { PROGRAM, quoted, reasonText } from "@acharapakha/factory-contracts/words";
 import type { Client, createCommands } from "./commands.ts";
 import type { Verb } from "./index.ts";
+import { type LastTry, lastTry } from "./last-try.ts";
 import { ticketPreviewRefusal } from "./preview-refusal.ts";
 import { DIGEST, ID } from "./receipt-store.ts";
 import { ticketCommands } from "./ticket-commands.ts";
@@ -32,11 +33,12 @@ function commandLines({ run, rest }: ReturnType<typeof ticketCommands>): string[
   ];
 }
 
-function lines({ projectId, key, answer }: Preview): string[] {
+function lines({ projectId, key, answer }: Preview, before: LastTry["lines"] = []): string[] {
   if (answer.variant === "refusal") return [ticketPreviewRefusal(answer.reason)];
   return [
     `Ticket ${key} (${projectId}). Untrusted text from the tracker:`,
     ...ticketBody(answer),
+    ...before,
     ...commandLines(ticketCommands(answer.description)),
     `Digest: ${answer.revision}`,
   ];
@@ -51,13 +53,19 @@ export function ticketVerb(commands: ReturnType<typeof createCommands>): Verb {
       const [key] = args;
       if (args.length !== 1 || !key || !ID.test(key))
         return { status: "usage", message: `use ${PROGRAM} ticket <ticket>` };
-      const outcome = await commands.read(project, ["GetTicket"], async ({ client }, call) => {
+      const outcome = await commands.read(project, ["GetTicket"], async ({ client, operations }, call) => {
         const preview = await client.getTicket(key, call);
         if (preview.answer.variant === "refusal")
           return { status: "refused", code: preview.answer.reason, ticketPreview: true };
         const { run, rest } = ticketCommands(preview.answer.description);
-        const data = { ...preview, commands: run, ...(rest.length && { commandsNotRun: rest }) };
-        return { status: "ok", data, text: lines(preview).join("\n") };
+        const last = await lastTry(client, operations, preview.key, project, call);
+        const data = {
+          ...preview,
+          commands: run,
+          ...(rest.length && { commandsNotRun: rest }),
+          ...(last.data && { lastTry: last.data }),
+        };
+        return { status: "ok", data, text: lines(preview, last.lines).join("\n") };
       });
       if (outcome.status !== "refused" || outcome.code !== "quarantined") return outcome;
       const sentence =
@@ -98,12 +106,14 @@ export function startVerb(commands: ReturnType<typeof createCommands>): Verb {
         const confirm = seen === undefined && terminal && scope.operations.includes("GetTicket");
         let preview = confirm ? await scope.client.getTicket(ticketRef, call) : undefined;
         let id = commandId;
+        let last: LastTry | undefined;
         for (;;) {
           let revision = seen;
           if (preview) {
             if (preview.answer.variant === "refusal")
               return { status: "refused", code: preview.answer.reason, ticketPreview: true };
-            show(lines(preview));
+            last ??= await lastTry(scope.client, scope.operations, preview.key, project, call);
+            show(lines(preview, last.lines));
             if ((await ask("Type yes to start this ticket:")) !== "yes")
               return { status: "refused", code: "start_cancelled" };
             revision = preview.answer.revision;
@@ -141,7 +151,7 @@ export function startVerb(commands: ReturnType<typeof createCommands>): Verb {
             return outcome;
           }
           if (!confirm || options["command-id"] !== undefined || preview.answer.variant === "refusal") {
-            show(["This is how the ticket reads now:", ...lines(preview)]);
+            show(["This is how the ticket reads now:", ...lines(preview, last?.lines)]);
             return outcome;
           }
           show([reasonText("ticket_changed"), "This is how it reads now:"]);
