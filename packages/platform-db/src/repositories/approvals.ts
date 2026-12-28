@@ -28,6 +28,7 @@ interface Subject {
   expectedDigest: C.Digest;
 }
 type Review = { rules: readonly string[]; checked: readonly string[] };
+type AgentReview = { reviewRunId: string; rules: readonly string[] };
 type Event =
   | { type: "approve"; expectedDigest: C.Digest; approver: { eligible: boolean; stepUpVerified: boolean } }
   | { type: "approve_without_owner"; expectedDigest: C.Digest; nothingCritical: boolean; review?: Review }
@@ -134,6 +135,40 @@ function bind(ctx: ProjectContext, policy: Policy, client?: C.ClientPrincipal) {
         )[0]
       )
         refuse("challenge_closed");
+    }
+    async function approveAs<T>(
+      input: C.ApprovalResponse,
+      approver: C.ActorRef,
+      mayApprove: (read: Reads, approval: sql.StoredApproval) => Promise<{ review: boolean | Review; answer: T }>,
+    ) {
+      const response = structuredClone(input);
+      const { approvalId, expectedDigest, decision } = response;
+      if (
+        !C.validateApprovalResponse(response) ||
+        decision !== "approve" ||
+        response.citationRef !== undefined ||
+        response.stepUpEvidenceRef !== undefined
+      )
+        refuse("invalid_request", "decision");
+      const state = await lockApproval(approvalId);
+      const read = reads(tx, project);
+      const now = await read.approval(approvalId);
+      if (!now) refuse("unknown_approval");
+      await lockLabels();
+      if ((await tx.query(sql.itemEnded, now.waiter.itemId))[0])
+        refuse("stale_revision", "the item is over or stopping");
+      // The machine still names the first reason, such as a late answer, when the project has stopped.
+      const active = (await tx.query(projectActive))[0] === true;
+      const { review, answer } = active ? await mayApprove(read, now) : { review: false, answer: null };
+      const result = policy.approval(state, {
+        type: "approve_without_owner",
+        expectedDigest,
+        nothingCritical: review === true,
+        ...(typeof review === "object" && { review }),
+      });
+      if (!result.ok) refuse(result.error.rejected);
+      await saveApproval(tx, project, result.value.state, approver, response);
+      return { tag: result.value.state.tag, answer, approver, stored: now };
     }
     const { ownerInput, returns } = reads(tx, project);
     return {
@@ -249,34 +284,25 @@ function bind(ctx: ProjectContext, policy: Policy, client?: C.ClientPrincipal) {
         input: C.ApprovalResponse,
         mayApprove: (read: Reads, approval: sql.StoredApproval) => Promise<boolean | Review>,
       ) {
-        const response = structuredClone(input);
-        const { approvalId, expectedDigest, decision } = response;
-        if (
-          repo.actor.onBehalfOf === undefined ||
-          repo.actor.via === undefined ||
-          !C.validateApprovalResponse(response) ||
-          decision !== "approve" ||
-          response.citationRef !== undefined ||
-          response.stepUpEvidenceRef !== undefined
-        )
+        if (repo.actor.onBehalfOf === undefined || repo.actor.via === undefined) refuse("invalid_request", "decision");
+        const result = await approveAs(input, repo.actor, async (read, stored) => ({
+          review: await mayApprove(read, stored),
+          answer: null,
+        }));
+        return result.tag;
+      },
+      async approveByReview(
+        input: C.ApprovalResponse,
+        mayApprove: (read: Reads, approval: sql.StoredApproval) => Promise<AgentReview | null>,
+      ) {
+        const { actor } = repo;
+        if (actor.kind !== "service" || actor.via !== undefined || actor.onBehalfOf !== undefined)
           refuse("invalid_request", "decision");
-        const state = await lockApproval(approvalId);
-        const read = reads(tx, project);
-        const now = await read.approval(approvalId);
-        if (!now) refuse("unknown_approval");
-        await lockLabels();
-        if ((await tx.query(sql.itemEnded, now.waiter.itemId))[0])
-          refuse("stale_revision", "the item is over or stopping");
-        const review = (await tx.query(projectActive))[0] === true && (await mayApprove(read, now));
-        const result = policy.approval(state, {
-          type: "approve_without_owner",
-          expectedDigest,
-          nothingCritical: review === true,
-          ...(typeof review === "object" && { review }),
+        return approveAs(input, { ...actor, via: "agent-review" }, async (read, stored) => {
+          const answer = await mayApprove(read, stored);
+          const rules = answer?.rules ?? [];
+          return { review: rules.length ? { rules, checked: rules } : answer !== null, answer };
         });
-        if (!result.ok) refuse(result.error.rejected);
-        await saveApproval(tx, project, result.value.state, repo.actor, response);
-        return result.value.state.tag;
       },
       /**
        * Closes the request and records that its change goes back to the agent, in one transaction. So no crash leaves a

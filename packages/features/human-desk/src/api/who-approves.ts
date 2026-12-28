@@ -1,5 +1,4 @@
-// Who may answer an approval, and which one. Besides the owner that is a program with a login of its own, if the owner
-// lets programs approve, and only when every required check has been acknowledged.
+// Who may answer an approval, and which one. Programs and independent reviews have separate grants.
 import { isDeepStrictEqual } from "node:util";
 import type { ActorRef, ClientPrincipal } from "@acharapakha/factory-contracts";
 import { checkedRules, criticalKind, matchProtected } from "@acharapakha/factory-domain/policy";
@@ -50,6 +49,8 @@ async function programHits(
 ) {
   if (stored.state.scope.kind !== "gate" || stored.waiter.kind !== "item" || stored.bundle?.labels.sensitive)
     return null;
+  // Publishing alone is decided elsewhere. An answer here is about a merge.
+  if (!stored.state.scope.steps.some(({ action }) => action === "merge")) return null;
   const { mark } = await markOf(read, stored, review);
   const kept = await storedMark(read, stored);
   if (!mark || !kept) return null;
@@ -58,12 +59,12 @@ async function programHits(
   if (hits.some(({ rule }) => criticalKind(rule) !== "check") || (hits.length && !projectPaths)) return null;
   if (!(await coversPaths(read, stored, projectPaths ?? [], paths))) return null;
   const history = await read.returns(stored.waiter.itemId);
-  if (
-    history.some(({ kind, program }) =>
-      kind === "automatic_return" ? !hits.some(({ rule }) => rule === "changed_after_red_check") : !program,
-    )
-  )
-    return null;
+  for (const { kind, program } of history) {
+    if (kind === "automatic_return" && !hits.some(({ rule }) => rule === "changed_after_red_check")) return null;
+    // The reviewer read the correction. Only its yes to exactly this change says that the mistake is gone.
+    if (kind === "review_return" && (review ?? (await agentReview(read, stored))) !== "approve") return null;
+    if (kind === "sent_back" && !program) return null;
+  }
   return hits.map(({ rule }) => rule);
 }
 
@@ -84,6 +85,30 @@ export async function programApprovalHolds(read: Reads, stored: StoredApproval, 
   const review = await agentReview(read, stored, undefined, true);
   return (await programHits(read, stored, paths, review)) !== null;
 }
+
+/** Scheduling may allow the same provider. Only the attempts that actually ran establish independence. */
+async function reviewAnswer(read: Reads, stored: StoredApproval, paths: readonly string[], given: boolean) {
+  const review = await agentReview(read, stored, undefined, given);
+  const reviewRunId = stored.bundle?.items.find(({ ref }) => ref.kind === "agent_review")?.ref.id;
+  if (review !== "approve" || !reviewRunId) return null;
+  const attempts = await read.itemAttemptUsage(stored.waiter.itemId);
+  const reviewers = attempts.filter(({ runId }) => runId === reviewRunId);
+  const provider = reviewers[0]?.provider;
+  if (!provider || reviewers.some((attempt) => !attempt.review || attempt.provider !== provider)) return null;
+  // An earlier pass has left the route. What the attempt was started for still says whether it only read the change.
+  const writers = attempts.filter(({ review }) => !review);
+  if (!writers.length || writers.some((writer) => !writer.provider || writer.provider === provider)) return null;
+  const rules = await programHits(read, stored, paths, review);
+  return rules && { reviewRunId, rules: [...new Set(rules)] };
+}
+
+/** Whether the review may answer now. `paths` are those that the project calls critical now. */
+export const reviewMay = (paths: readonly string[]) => (read: Reads, stored: StoredApproval) =>
+  reviewAnswer(read, stored, paths, false);
+
+/** As for a program's approval: a runtime that was withdrawn since doesn't take back the review that was given. */
+export const reviewApprovalHolds = async (read: Reads, stored: StoredApproval, paths: readonly string[]) =>
+  (await reviewAnswer(read, stored, paths, true)) !== null;
 
 /** Run before command admission and again under the approval lock. Never infer the list from the mark. */
 export function programDecision(checked: readonly string[] | undefined, paths: readonly string[]) {

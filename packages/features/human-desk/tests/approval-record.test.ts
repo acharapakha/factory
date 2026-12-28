@@ -35,6 +35,14 @@ test("an approval by the review names the run that approved", () => {
   );
 });
 
+// The reviewer approved a commit. Only the gate named the rules.
+test("a review of a critical change names its rules without claiming the reviewer checked them", () => {
+  assert.equal(
+    statement({ actor: review, reviewRunId: "run-7", reviewRules: ["mode_guard", "stored_data"] }),
+    `${approved}, without the owner, because the review run run-7 approved this exact version, which these rules call critical: mode_guard, stored_data`,
+  );
+});
+
 test("an approval by a program names the program", () => {
   assert.equal(statement({ actor: program }), `${approved}${byProgram("helper")}`);
 });
