@@ -232,7 +232,8 @@ function graph(gone: readonly string[] = []) {
       const info = helper(file);
       if (info.follow) next.add(file);
       for (const imported of info.imports) include(imported);
-      if (info.starts) for (const started of info.paths) if (code(started)) include(started);
+      // Its data counts, and so does what it starts itself. Other code that it names is only text there.
+      for (const named of info.paths) if (info.starts || !code(named)) include(named);
     }
     for (const path of next) {
       const info = helper(path);

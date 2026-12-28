@@ -85,6 +85,9 @@ test("cross-package includes file readers and the worker's whole path once", (t)
     ["packages/platform/fault-hook/src/faults.ts", "packages/testkit/tests/faults.test.ts"],
     // Its program searches for the machines of all packages.
     ["packages/domain/work/machines/item.machine.json", "packages/contracts/tests/negative-matrix.test.ts"],
+    // The started program reads data through its own code.
+    ["packages/platform-db/schema/tables.yaml", "apps/migrate/tests/main.test.ts"],
+    ["packages/platform-db/src/catalog.sql", "apps/cli/tests/project-request.test.ts"],
     // A shell script holds the program.
     ["packages/domain/policy/src/index.ts", "apps/api/tests/stand-in/approvals.test.ts"],
     // It loads the packs through a function that finds them from the root of the repository.
