@@ -64,7 +64,7 @@ export class GitFailed extends Error {
   }
 }
 
-const resources = new Set(["EMFILE", "ENFILE", "ENOMEM", "ENOSPC", "EAGAIN", "EIO", "EINTR", "EBUSY"]);
+const resources = new Set(["EMFILE", "ENFILE", "ENOMEM", "ENOSPC", "EAGAIN", "EIO", "EINTR", "EBUSY", "EDQUOT"]);
 
 /** Whether the machine had no room, memory or handles left, which says nothing about the content. */
 export const exhausted = (code: string) => resources.has(code);
@@ -73,11 +73,16 @@ export const exhausted = (code: string) => resources.has(code);
 export function filesystemFailure(error: unknown): never {
   if (error instanceof Error && "code" in error && typeof error.code === "string") {
     if (exhausted(error.code)) throw new Interrupted("filesystem", error.code);
-    const failed = new Error(`The file system failed: ${error.code}`);
-    failed.stack = failed.message;
-    throw failed;
+    throw bare(`The file system failed: ${error.code}`);
   }
   throw error;
+}
+
+/** An error that may leave this machine: its stack would name folders. */
+export function bare(message: string) {
+  const error = new Error(message);
+  error.stack = message;
+  return error;
 }
 
 /**
@@ -85,7 +90,7 @@ export function filesystemFailure(error: unknown): never {
  * object. Names in the content can imitate it, which leads to another try and never to an acceptance.
  */
 const EXHAUSTED =
-  /^(?:fatal|error): .*out of memory|(?:No space left on device|Too many open files(?: in system)?|Cannot allocate memory|Resource temporarily unavailable|Input\/output error)$/im;
+  /^(?:fatal|error): .*out of memory|(?:No space left on device|Out of diskspace|Dis[ck] quota exceeded|Too many open files(?: in system)?|Cannot allocate memory|Resource temporarily unavailable|Input\/output error)$/im;
 
 export class ScanOverflow extends Error {
   readonly prefix: Buffer;

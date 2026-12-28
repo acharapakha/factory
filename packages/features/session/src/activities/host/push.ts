@@ -354,9 +354,9 @@ function scanInterruption(error: ScanError): string | undefined {
     case "timeout":
     case "spawn-failed":
     case "stdin-failed":
-      return error.kind;
+    // Findings don't change the engine's exit code, so any other one means that it didn't finish.
     case "engine-failed":
-      return error.signal ? "killed" : undefined;
+      return error.kind;
     case "workspace-failed":
     case "binary-unreadable":
       return exhausted(error.code) ? error.code : undefined;
@@ -604,7 +604,7 @@ export async function checkPush(
       step = result.error.step;
     } catch (error) {
       if (!(error instanceof Interrupted)) throw error;
-      if (attempt < 3 && !signal?.aborted && (await cleared())) continue;
+      if (attempt < 3 && !signal?.aborted && (await cleared()) && !signal?.aborted) continue;
       step = error.step;
       if (step === "stage") return err({ kind: "stage_failed" });
     }

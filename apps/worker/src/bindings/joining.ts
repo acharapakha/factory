@@ -168,7 +168,8 @@ export async function joinChange(
         previousBase: change.latestBase,
         mirror,
         summary: made.summary,
-        discard: () => rm(join(folder, mirror), { recursive: true, force: true }),
+        // The other try's commit counts already. A copy that stays is removed with the next join.
+        discard: () => rm(join(folder, mirror), { recursive: true, force: true }).catch(() => {}),
       };
     case "contained":
       return { variant: "refused", reason: "nothing_to_ship" };

@@ -4,17 +4,21 @@ import type { TestContext } from "node:test";
 
 const MESSAGES = {
   full: "fatal: cannot write private/path: No space left on device\n",
+  diskspace: "fatal: sha1 file 'private/path' write error. Out of diskspace\n",
+  quota: "fatal: unable to write: Disc quota exceeded\n",
+  broken: "error: private/path: object corrupt or missing\n",
   memory: "fatal: Out of memory, malloc failed (tried to allocate 16384 bytes)\n",
 };
 
 /** The first removals fail as on a faulty disk. Later ones run as usual. */
-export function failRemovals(t: TestContext, times: number, name = "") {
+export function failRemovals(t: TestContext, times: number, name = "", after = () => {}) {
   const { rm } = fs;
   let calls = 0;
   t.mock.method(fs, "rm", async (...args: Parameters<typeof rm>) => {
     if (String(args[0]).includes(name) && ++calls <= times)
       throw Object.assign(new Error(`EIO: rm '${args[0]}'`), { code: "EIO" });
-    return rm(...args);
+    await rm(...args);
+    if (calls > times) after();
   });
 }
 
@@ -23,7 +27,7 @@ export function interruptGit(
   t: TestContext,
   command: string,
   times = 1,
-  cause: "killed" | "missing" | "full" | "memory" = "killed",
+  cause: "killed" | "missing" | keyof typeof MESSAGES = "killed",
 ) {
   const { execFile } = childProcess;
   let calls = 0;

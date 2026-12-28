@@ -4,6 +4,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, sta
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { type TestContext, test } from "node:test";
+import { inspect } from "node:util";
 import { err, ok } from "@acharapakha/factory-contracts/kernel";
 import { type JoinRequest, joinBase, type PushHost } from "../src/activities/host/index.ts";
 import { failRemovals, interruptGit } from "./interrupt-git.ts";
@@ -352,10 +353,19 @@ for (const command of ["init", "pack-objects", "fsck", "merge-base"]) {
 }
 
 // Why: Git tells of memory in its own words, and the stored failure of an activity includes the stack.
-test("a machine without memory interrupts the join and names no folder", async (t) => {
+for (const cause of ["memory", "diskspace", "quota"] as const) {
+  test(`a machine without ${cause} interrupts the join and names no folder`, async (t) => {
+    const f = fixture(t, {}, { ours: "a" }, { theirs: "b" });
+    interruptGit(t, "fsck", 1, cause);
+    await assert.rejects(f.run(), { message: "fsck: resources", stack: "fsck: resources" });
+  });
+}
+
+// Why: a source that Git can't read fails before the check begins. That failure is stored too.
+test("a failure while the join is made names only Git's step", async (t) => {
   const f = fixture(t, {}, { ours: "a" }, { theirs: "b" });
-  interruptGit(t, "fsck", 1, "memory");
-  await assert.rejects(f.run(), { message: "fsck: resources", stack: "fsck: resources" });
+  interruptGit(t, "pack-objects", 1, "broken");
+  await assert.rejects(f.run(), { message: "Git failed: pack-objects", stack: "Git failed: pack-objects" });
 });
 
 // Why: a folder that stays is removed later. Its error would replace what was found, and a refusal would be tried again.
@@ -391,7 +401,13 @@ test("a join of a change that declares a submodule is refused at once", async (t
 test("a scan timeout and a failed write interrupt a join, a finding refuses it", async (t) => {
   const f = fixture(t, {}, { ours: "synthetic" }, { theirs: "b" });
   const scanner = { scan: async () => err({ kind: "timeout" as const, limitMs: 1 }) };
-  await assert.rejects(f.run({}, [], { scanner }), { message: "scan: timeout" });
+  await assert.rejects(f.run({}, [], { scanner }), (error: Error) => {
+    assert.equal(error.message, "scan: timeout");
+    assert.doesNotMatch(inspect(error, { showHidden: true, depth: 9 }), /synthetic|tests/);
+    return true;
+  });
+  const exited = { scan: async () => err({ kind: "engine-failed" as const, exitCode: 2, signal: null }) };
+  await assert.rejects(f.run({}, [], { scanner: exited }), { message: "scan: engine-failed" });
   for (const error of [
     { kind: "workspace-failed" as const, code: "ENOSPC" },
     { kind: "binary-unreadable" as const, code: "EMFILE" },

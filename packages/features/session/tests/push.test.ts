@@ -787,6 +787,32 @@ for (const kills of [1, 2]) {
   });
 }
 
+// Why: a later scan decides by itself. What it finds is refused at once, and what it cleared is not withheld later.
+for (const found of [true, false]) {
+  test(`after an unfinished scan ${found ? "a finding refuses at once" : "clean content that can't be stored isn't withheld"}`, async (t) => {
+    const { host, commit, input, quarantined, incidents, staged } = fixture(t);
+    let scans = 0;
+    const finding = { kind: "rule", rule: "example", startLine: 1, startColumn: 1, endLine: 1, endColumn: 2 } as const;
+    const flaky: session.PushHost = {
+      ...host,
+      scanner: {
+        scan: async () => {
+          if (++scans === 1) return err({ kind: "engine-failed", exitCode: 2, signal: null });
+          return ok(found ? [{ ...finding, scanDigest: "0".repeat(64) }] : []);
+        },
+      },
+      stage: async () => {
+        throw new Error("private location");
+      },
+    };
+    const result = await session.checkPush(flaky, input(commit({ file: "a" })));
+    assert.deepEqual(result, err({ kind: found ? "secret_detected" : "stage_failed" }));
+    if (found) assert.equal(scans, 2);
+    assert.deepEqual([quarantined.length, incidents], found ? [1, ["secret_detected"]] : [0, []]);
+    assert.deepEqual(staged, []);
+  });
+}
+
 // Why: the next try needs the folder of the last one. Without it the turn would end, and name the wrong step.
 for (const failures of [1, 2]) {
   test(`a folder that stays ${failures === 1 ? "once is removed before the next try" : "ends the tries at the step that stopped"}`, async (t) => {
@@ -802,10 +828,15 @@ for (const failures of [1, 2]) {
 }
 
 // Why: the time that is kept for sealing a turn must not go to more tries of a turn that was stopped.
-test("a stopped turn begins no further try", async (t) => {
-  const { host, commit, input } = fixture(t);
-  const calls = interruptGit(t, "fsck", Infinity);
-  const result = await session.checkPush(host, input(commit({ file: "a" })), undefined, AbortSignal.abort());
-  assert.deepEqual(result, err({ kind: "untrusted_fetch" }));
-  assert.equal(calls(), 1);
-});
+for (const late of [false, true]) {
+  test(`a turn stopped ${late ? "while its folder is removed" : "during a try"} begins no further one`, async (t) => {
+    const { host, commit, input } = fixture(t);
+    const calls = interruptGit(t, "fsck");
+    const stop = new AbortController();
+    if (late) failRemovals(t, 1, "", () => stop.abort());
+    else stop.abort();
+    const result = await session.checkPush(host, input(commit({ file: "a" })), undefined, stop.signal);
+    assert.deepEqual(result, err({ kind: "untrusted_fetch" }));
+    assert.equal(calls(), 1);
+  });
+}
