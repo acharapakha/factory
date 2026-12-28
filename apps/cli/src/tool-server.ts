@@ -33,18 +33,27 @@ const commandId = id("Only to repeat a call whose outcome was pending or unknown
 const pick = (value: Json, ...names: readonly string[]) => Object.fromEntries(names.map((name) => [name, value[name]]));
 const rows = (value: unknown) => (Array.isArray(value) ? (value as readonly Json[]) : []);
 
-function queue({ answer, ...rest }: Json): Json {
+function queue({ answer, lastTries, ...rest }: Json): Json {
   if (!answer) return rest;
   const { at, list } = answer as { at: string; list: Json };
   const tickets = rows(list.tickets);
   const todo = tickets.filter(({ state }) => state === "unstarted");
   const [ready, waiting] = [todo.filter((ticket) => ticket.ready), todo.filter((ticket) => !ticket.ready)];
+  const lastTry = ({ key }: Json) => {
+    const found = rows(lastTries).find((one) => one.key === key);
+    return found && { lastTry: pick(found, "itemId", "ended") };
+  };
   return {
     ...rest,
     asOf: at,
-    ready: ready.slice(0, TICKETS).map((ticket) => pick(ticket, "key", "title", "priority", "url")),
+    // Without the list the past tries couldn't be read, which must not look like "never tried".
+    ...(!lastTries && { lastTries: "unknown" }),
+    ready: ready
+      .slice(0, TICKETS)
+      .map((ticket) => ({ ...pick(ticket, "key", "title", "priority", "url"), ...lastTry(ticket) })),
     waiting: waiting.slice(0, TICKETS).map((ticket) => ({
       ...pick(ticket, "key", "title"),
+      ...lastTry(ticket),
       waitsFor: rows(ticket.dependsOn).filter(({ state }) => state !== "closed"),
     })),
     notShown: Math.max(0, ready.length - TICKETS) + Math.max(0, waiting.length - TICKETS),
@@ -127,7 +136,8 @@ function ticketPage(input: Input, data: Json) {
       true,
     );
   const body = ticketBody(ticket).join("\n");
-  return page(input, body, { ...pick(data, "key", "projectId"), revision }, revision);
+  const beforeStart = input.from ? {} : pick(data, "commands", "lastTry");
+  return page(input, body, { ...pick(data, "key", "projectId"), ...beforeStart, revision }, revision);
 }
 
 /** Everything given stands behind `--`, so that no text can pass for an option. */
@@ -239,7 +249,7 @@ export function toolServer(): McpServer {
   );
   tool(
     "start",
-    "With a chat login, start a ticket that the user asked for. If the ticket changed since you read it, read it again before starting.",
+    "With a chat login, start a ticket that the user asked for. If the ticket changed since you read it, read it again before starting. If factory_ticket shows a lastTry, tell the user how it ended before you start again.",
     {
       ticket: id("The ticket's key."),
       digest: { type: "string", pattern: DIGEST.source, description: "The digest from factory_ticket." },
@@ -263,7 +273,7 @@ export function toolServer(): McpServer {
     "status",
     "What happens now and who has to act: for one item, for all items (without `item`), or what came of a command.",
     {
-      item: id("The item's ID."),
+      item: id("The item's ID, or the key of its ticket."),
       commandId: id("A command that was pending or unknown."),
       after: { type: "string", pattern: "^[A-Za-z0-9_-]{1,512}$", description: "Older items, as `after` said." },
     },
