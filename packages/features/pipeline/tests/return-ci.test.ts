@@ -148,37 +148,45 @@ describe("a merge denied for a failed check", () => {
   }
 
   // Why: the answer is stored. Asked for again it would spend one more of the five joins, and the fifth would end the item.
-  test("a runtime revoked while the correction is joined keeps that join", async () => {
-    const { host, fakes } = codeHost(["red", "green"]);
-    const working = Promise.withResolvers<void>();
-    const slow: Fakes = {
-      ...fakes,
-      ...ANOTHER_RUNTIME,
-      "gate.returnCi.v1": async () => {
-        host.head++;
-        return returned;
-      },
-      "gate.joinBase.v1": async () => {
-        await working.promise;
-        return { variant: "unmoved" };
-      },
-    };
-    await lab.item(ticket, slow, async (item) => {
-      await approve(item, "appr-1");
-      await item.until("joining", (s) => s.shipPhase === "joining");
-      await item.signal("pipeline.runtimeRevoked.v1", {
-        revocationId: "revo-1",
-        componentDigest: DIGEST,
-        scope: { projectId: PROJECT },
-        effectiveAt: AT,
-        affectedManifestRefs: ["rt-1"],
+  for (const answer of ["unmoved", "joined"] as const)
+    test(`a runtime revoked while the correction is joined keeps the answer ${answer}`, async () => {
+      const { host, fakes } = restless(0, "gate");
+      const { "gate.joinBase.v1": joinBase } = fakes;
+      assert.ok(joinBase);
+      host.checks = ["red"];
+      const working = Promise.withResolvers<void>();
+      const slow: Fakes = {
+        ...fakes,
+        ...ANOTHER_RUNTIME,
+        "gate.returnCi.v1": async () => {
+          host.head++;
+          host.checks = ["green"];
+          return returned;
+        },
+        "gate.joinBase.v1": async (request) => {
+          await working.promise;
+          return answer === "joined" ? joinBase(request) : { variant: "unmoved" };
+        },
+      };
+      await lab.item(ticket, slow, async (item) => {
+        await approve(item, "appr-1");
+        await item.until("joining", (s) => s.shipPhase === "joining");
+        await item.signal("pipeline.runtimeRevoked.v1", {
+          revocationId: "revo-1",
+          componentDigest: DIGEST,
+          scope: { projectId: PROJECT },
+          effectiveAt: AT,
+          affectedManifestRefs: ["rt-1"],
+        });
+        working.resolve();
+        await approve(item, "appr-1-next");
+        assert.equal((await item.result()).item.tag, "closed");
+        assert.equal(item.inputs("gate.joinBase.v1").length, 1);
+        const resolved = item.inputs("releases.resolveRuntime.v1") as { trigger: { variant: string } }[];
+        assert.equal(resolved.filter(({ trigger }) => trigger.variant === "runtime_revoked").length, 1);
+        assert.equal(host.sent.at(-1), answer === "joined" ? "op-key-2.2 merge" : "op-key-2 merge");
       });
-      working.resolve();
-      await approve(item, "appr-1-next");
-      assert.equal((await item.result()).item.tag, "closed");
-      assert.equal(item.inputs("gate.joinBase.v1").length, 1);
     });
-  });
 
   // Why: the correction and main can change the same lines. The owner needs the files, and nothing more may be sent.
   test("a correction that clashes with the target branch ends the item with the files", async () => {
