@@ -3,6 +3,8 @@
 // "tests-<attempt>-<job>", and prints Markdown:
 //   node scripts/unstable-tests.ts     needs `gh` with `actions: read`; GITHUB_REPOSITORY names the repository
 // It leaves out what nothing tells apart, such as two tests of one name in the same group of a file, and failed setups.
+// The table is a hint for people and decides nothing. Tests that only sometimes exist, under a name that another test has
+// at other times, can still be taken for one.
 
 import { execFileSync } from "node:child_process";
 import { globSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
