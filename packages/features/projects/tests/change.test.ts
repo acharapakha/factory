@@ -177,7 +177,7 @@ test("a value that the file can't hold is refused", () => {
 });
 
 const automatic = reviewFile(file).edit("ticket_with_review", generatedRoles("main", "test-model"));
-// From a start before Codex wrote changes.
+// The owner took the writer out.
 const onlyReviewer = reviewFile(file).edit("ticket_with_review", {
   profiles: {
     "codex-review-e657f879": { provider: "codex", model: "test-model", effort: "medium", modelClass: "review" },
@@ -247,16 +247,17 @@ for (const [name, generated] of Object.entries({
     assert.ok(!reviewFile(draft.text).chosen);
   });
 
+  const model = (text: string) => generatedWriter(read(text).project) ?? generatedModel(read(text).project);
   test(`the primary model and effort can change independently of the generated roles: ${name}`, () => {
     const { text } = changed(generated, { model: "another", effort: "low" });
-    assert.equal(generatedModel(read(text).project), "test-model");
+    assert.equal(model(text), "test-model");
     assert.deepEqual(read(text).project.model, { model: "another", effort: "low" });
     assert.ok(!reviewFile(changed(text, { workType: "ticket_without_validation" }).text).chosen);
     assert.deepEqual(changeProjectFile(text, { effort: "high" }, ["main"], defaults), {
       ok: false,
       error: { code: "custom_profiles" },
     });
-    assert.equal(generatedModel(read(text.replace("distinct_provider_from: lead", "")).project), undefined);
+    assert.equal(model(text.replace("distinct_provider_from: lead", "")), undefined);
   });
 }
 

@@ -1,13 +1,11 @@
 import assert from "node:assert/strict";
-import { hash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
-import { digestBytes } from "../../../packages/contracts/src/digest.ts";
 import { reviewFile } from "../../../packages/features/projects/src/api/index.ts";
 import { readProjectYaml } from "../../../packages/features/projects/src/project-yaml.ts";
 import { reviewAccounts } from "../auto-review.ts";
-import { PROJECT } from "./home.ts";
+import { id, PROJECT } from "./home.ts";
 import { factory } from "./launcher.ts";
 
 const address = "reviewer@example.invalid";
@@ -77,8 +75,7 @@ exec '${process.execPath}' '${f.root}/packages/connectors/runtime-codex/tests/fa
     assert.ok(read(account) === first);
     assert.ok(!existsSync(record));
   };
-  const mark = join(folder, `${PROJECT}.writer.json`);
-  return { ...f, start, file, account, folder, record, mark, original, first, install, parsed, unchanged };
+  return { ...f, start, file, account, folder, record, original, first, install, parsed, unchanged };
 }
 
 test("keep other providers and a known address, and reject a malformed replacement", () => {
@@ -110,8 +107,8 @@ test("setup, runner and resume agree on the new roles and a second start writes 
   const text = await f.start();
   assert.match(text, /factory.*codex-fixture.*profiles: \{\}.*ticket_without_validation/);
   const project = f.parsed();
-  const [id = "", writer = "", ...rest] = Object.keys(project.profiles);
-  assert.match(id, /^codex-review-[a-f0-9]{8}$/);
+  const [reviewer = "", writer = "", ...rest] = Object.keys(project.profiles);
+  assert.match(reviewer, /^codex-review-[a-f0-9]{8}$/);
   assert.match(writer, /^codex-write-[a-f0-9]{8}$/);
   assert.deepEqual(rest, []);
   assert.equal(project.projectId, PROJECT);
@@ -119,9 +116,9 @@ test("setup, runner and resume agree on the new roles and a second start writes 
   assert.equal(project.workType, "ticket_with_review");
   assert.deepEqual(project.settings[bindings], {
     lead: { chain: ["main", writer] },
-    validator: { chain: [id, "main-review"], distinct_provider_from: "lead" },
+    validator: { chain: [reviewer, "main-review"], distinct_provider_from: "lead" },
   });
-  assert.deepEqual(project.profiles[id], { provider: "codex", model, effort: "medium", modelClass: "review" });
+  assert.deepEqual(project.profiles[reviewer], { provider: "codex", model, effort: "medium", modelClass: "review" });
   assert.deepEqual(project.profiles[writer], { provider: "codex", model, effort: "medium", modelClass: "coding" });
   assert.ok(read(f.file).includes("# The Linear teams"));
   assert.ok(read(f.account).trim() === `claude: ${f.first}\ncodex: ${address}`);
@@ -129,7 +126,7 @@ test("setup, runner and resume agree on the new roles and a second start writes 
     f.lines("first-setup").map((line) => JSON.parse(line).review),
     [true],
   );
-  for (const name of [id, writer]) assert.deepEqual(f.read("first-profiles")[name], project.profiles[name]);
+  for (const name of [reviewer, writer]) assert.deepEqual(f.read("first-profiles")[name], project.profiles[name]);
   assert.equal(JSON.parse(read(f.record)).state, "applied");
   assert.equal(statSync(f.folder).mode & 0o777, 0o700);
   for (const name of readdirSync(f.folder)) assert.equal(statSync(join(f.folder, name)).mode & 0o777, 0o600);
@@ -152,114 +149,69 @@ test("setup, runner and resume agree on the new roles and a second start writes 
   assert.equal(read(f.file), f.original);
 });
 
-/** What a start wrote before Codex wrote changes, as fixed text: its file and its record. */
-function earlierVersion(original: string) {
-  const id = "codex-review-22a5f760";
-  const roles = `{lead: {chain: [main]}, validator: {chain: [${id}], distinct_provider_from: lead}}`;
-  const text = original
-    .replace("workType: ticket_without_validation", "workType: ticket_with_review")
-    .replace("settings:\n", `settings:\n  project.bindings.{role}: ${roles}\n`);
-  return {
-    text: `${text}\nprofiles:\n  ${id}: {provider: codex, model: codex-fixture, effort: medium, modelClass: review}\n`,
-    record: {
-      version: 1,
-      projectId: PROJECT,
-      state: "applied",
-      previousWorkType: "ticket_without_validation",
-      leadProfileId: "main",
-      profileId: id,
-      model,
-      effort: "medium",
-      time: "2026-01-01T00:00:00.000Z",
-    },
-  };
-}
-
-test("a project with only the automatic reviewer gets the writer once, after its open ticket", async (t) => {
+// Why: projects from before Codex could write must need no edit. Only a file with roles of its own is left alone.
+test("two projects that were set up long ago both get both roles, each once its open ticket has ended", async (t) => {
   const f = await fixture(t);
-  f.install();
-  const { text: earlier, record } = earlierVersion(f.original);
-  mkdirSync(f.folder, { mode: 0o700 });
-  writeFileSync(f.record, JSON.stringify(record), { mode: 0o600 });
-  writeFileSync(f.file, earlier);
-  writeFileSync(f.account, reviewAccounts(f.first, address).next);
-  const rows = [{ ...f.rows()[0], digest: hash("sha256", earlier) }];
-  const unmoved = () => {
-    assert.equal(read(f.file), earlier);
-    assert.deepEqual(JSON.parse(read(f.record)), record);
+  f.projectFile(2, (text) => text.replace("workType: ticket_without_validation", "workType: ticket_with_review"));
+  const other = join(f.at.home, "projects/repo2.yaml");
+  const files = [f.file, other];
+  const start = async () => {
+    const up = await f.launch();
+    assert.ok(!up.ended(), up.text());
+    assert.deepEqual(f.readiness().ready.toSorted(), [PROJECT, id(2)]);
+    await up.stop();
+    return up.text();
   };
-  f.putJson("rows", [{ ...rows[0], ticket: "T-1" }]);
-  assert.match(await f.start(), /Codex.*ticket/);
-  unmoved();
-  f.putJson("rows", rows);
-  f.put("tracker-down", "");
-  assert.match(await f.start(), /Keeping the current file/);
-  unmoved();
-  f.remove("tracker-down");
-  // Stopped after setup and before the new file was in place.
-  f.put("crash-trial", "");
-  assert.ok((await f.launch()).ended());
-  await f.clean();
-  assert.equal(read(f.file), earlier);
-  assert.match(await f.start(), /Codex writes and reviews/);
-  const both = read(f.file);
-  assert.equal(f.parsed().settings[bindings].lead.chain.length, 2);
-  assert.deepEqual(JSON.parse(read(f.mark)), { writer: true });
-  assert.doesNotMatch(await f.start(), /Codex writes and reviews/);
-  assert.equal(read(f.file), both);
+  const rolesOf = (file: string) => {
+    const yaml = readProjectYaml(read(file));
+    assert.ok(yaml.ok);
+    const { settings, workType } = yaml.value.doc.toJS();
+    const { lead, validator } = settings[bindings] ?? {};
+    return [workType, lead?.chain.map((name: string) => name.slice(0, 11)), validator?.chain.length];
+  };
+  const both = ["ticket_with_review", ["main", "codex-write"], 2];
+  await start();
+  const old = files.map(read);
+  await start();
+  assert.deepEqual(files.map(read), old);
+  f.install();
+  const rows = f.rows();
+  f.putJson(
+    "rows",
+    rows.map((row) => (row.projectId === id(2) ? { ...row, ticket: "T-1" } : row)),
+  );
+  assert.match(await start(), /repo2.*open ticket/);
+  assert.deepEqual(rolesOf(f.file), both);
+  assert.equal(read(other), old[1]);
+  f.putJson(
+    "rows",
+    f.rows().map((row) => ({ ...row, ticket: undefined })),
+  );
+  await start();
+  assert.deepEqual(files.map(rolesOf), [both, both]);
+  const placed = files.map(read);
+  await start();
+  assert.deepEqual(files.map(read), placed);
 });
 
-test("an owner who takes the writer out again keeps only the reviewer", async (t) => {
+test("an owner who takes the writer out keeps only the reviewer, also after Codex was away", async (t) => {
   const f = await fixture(t);
   f.install();
   await f.start();
-  const both = read(f.file);
-  const { text } = earlierVersion(f.original);
-  writeFileSync(f.file, text);
+  const project = f.parsed();
+  const [reviewer = "", writer = ""] = Object.keys(project.profiles);
+  const { [writer]: _, ...profiles } = project.profiles;
+  const roles = { lead: { chain: ["main"] }, validator: { chain: [reviewer], distinct_provider_from: "lead" } };
+  const only = reviewFile(read(f.file)).edit("ticket_with_review", { profiles, bindings: roles });
+  writeFileSync(f.file, only);
   await f.start();
-  assert.equal(read(f.file), text);
-  assert.deepEqual(JSON.parse(read(f.mark)), { writer: false });
-  // It stays so when Codex was away in between.
+  assert.equal(read(f.file), only);
   f.install(false);
   assert.match(await f.start(), /removed/);
   assert.equal(f.parsed().profiles, undefined);
-  assert.equal(f.parsed().settings[bindings], undefined);
   f.install();
-  for (const line of [/Codex reviews/, /./]) {
-    assert.match(await f.start(), line);
-    assert.deepEqual(f.parsed().settings[bindings].lead.chain, ["main"]);
-  }
-  // Roles that the owner wrote stay, even if they are the ones the factory would write.
-  writeFileSync(f.file, both);
-  f.install(false);
-  await f.start();
-  assert.equal(read(f.file), both);
-});
-
-// The mark is written before the file is replaced, so either file can be there after a crash.
-test("after a crash the file tells whether the writer was already added", async (t) => {
-  const f = await fixture(t);
-  f.install();
-  await f.start();
-  const both = read(f.file);
-  const { text, record } = earlierVersion(f.original);
-  const interrupted = (file: string) => {
-    writeFileSync(f.file, file);
-    writeFileSync(f.record, JSON.stringify({ ...record, state: "applying" }));
-    writeFileSync(f.mark, JSON.stringify({ writer: true, before: digestBytes(Buffer.from(text)) }));
-  };
-  interrupted(text);
-  assert.match(await f.start(), /Codex writes and reviews/);
-  assert.equal(f.parsed().settings[bindings].lead.chain.length, 2);
-  interrupted(both);
-  assert.doesNotMatch(await f.start(), /Codex writes and reviews/);
-  assert.equal(read(f.file), both);
-  // The owner took the writer out before the next start.
-  const edited = text.replace("team1", "newteam");
-  interrupted(edited);
-  await f.start();
-  assert.equal(read(f.file), edited);
-  assert.deepEqual(JSON.parse(read(f.mark)), { writer: false });
+  assert.match(await f.start(), /Codex reviews/);
+  assert.deepEqual(f.parsed().settings[bindings], roles);
 });
 
 test("no program, sign-out, open ticket, refused setup and chosen roles leave settings alone", async (t) => {
@@ -333,7 +285,7 @@ test("the first replacement can survive a crash without looking like an owner op
   await f.start();
   assert.ok(f.parsed().profiles);
   assert.equal(JSON.parse(read(f.record)).state, "applied");
-  assert.equal(readdirSync(f.folder).length, 3);
+  assert.equal(readdirSync(f.folder).length, 2);
 });
 
 test("an account change goes through setup before replacing the protected line", async (t) => {
