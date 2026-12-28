@@ -271,14 +271,8 @@ test("the writer gets one second go when a command fails, and its correction is 
 });
 
 // Why: without the cause the writer has to run everything again to find it. The output is untrusted and can hold secrets.
-for (const [name, expected] of [
-  ["shown", /The end of its output:\n<untrusted-output id="[a-f0-9]{16}">\n/],
-  ["secret", /Its output is withheld\./],
-  ["exact", /Its output is withheld\./],
-  ["unscanned", /Its output is withheld\./],
-  ["networked", /isn't included, because this run has network access\./],
-] as const)
-  test(`the writer gets the end of a failed command's output only when it may (${name})`, async (t) => {
+for (const name of ["shown", "networked", "secret", "exact", "unscanned"])
+  test(`the writer gets only scanned output from a failed command (${name})`, async (t) => {
     const w = writer(t, objective(`- [ ] \`${FAILS}\``));
     w.write("value.mjs", `export { value } from "./added.mjs";\n`);
     w.write(
@@ -286,7 +280,7 @@ for (const [name, expected] of [
       `import { value } from "../value.mjs";\nconsole.log("early " + "value", "previous" + "-${name === "exact" ? "bearer" : "other"}");\nfor (let i = 0; i < 500; i++) console.log("line " + i);\nthrow new Error("the cause " + value);\n`,
     );
     w.f.state.head = w.commit();
-    if (name === "networked") {
+    if (name !== "shown") {
       w.f.options.proxy = { containerId: "proxy", settingsFile: join(w.f.root, "settings.json") };
       w.f.options.repository = async () => ({ path: w.f.workspace, hosts: ["registry.npmjs.org"] });
     }
@@ -302,8 +296,12 @@ for (const [name, expected] of [
     assert.deepEqual(checks, [{ command: FAILS, end: failed, oldCode: failed }]);
     assert.equal(w.f.inputs.length, 2);
     const note = w.f.inputs[1]?.objective.text.split("More for the writer.")[1] ?? "";
-    assert.match(note, expected);
-    assert.equal(note.includes("the cause 2"), name === "shown");
+    const shown = name === "shown" || name === "networked";
+    assert.match(
+      note,
+      shown ? /The end of its output:\n<untrusted-output id="[a-f0-9]{16}">\n/ : /Its output is withheld\./,
+    );
+    assert.equal(note.includes("the cause 2"), shown);
     assert.ok(!note.includes("early value") && !note.includes("the cause 1"));
     assert.ok(Buffer.byteLength(note) < 5000);
   });

@@ -1,6 +1,6 @@
 # From a research report to tickets
 
-Write a research ticket with the text below, and when its report is there, save it with `factory result <item> --json > report.json`. Run `node packages/connectors/linear-agent/scripts/create-tickets.ts report.json --connector linear:agent:<organization ID>:<name> --team <team ID>` and read what the command shows. Then run it again with `--seen <digest>` as its last line says, with `FACTORY_CLAUDE_PROGRAM` and `FACTORY_LINEAR_PLUGIN` set, to create the tickets.
+A research ticket whose title starts with `Plan:` holds only the goal and is started with `factory start <ticket> --work-type research`. When its report is there, save it with `factory result <item> --json > report.json`. Run `node packages/connectors/linear-agent/scripts/create-tickets.ts report.json --connector linear:agent:<organization ID>:<name> --team <team ID>` and read what the command shows. Then run it again with `--seen <digest>` as its last line says, with `FACTORY_CLAUDE_PROGRAM` and `FACTORY_LINEAR_PLUGIN` set, to create the tickets.
 
 ## The text for the research ticket
 
@@ -20,7 +20,7 @@ Each ticket has these fields and no others. All but `notes` are needed.
 - `today`: what is wrong today. Text, not empty.
 - `after`: what is true afterwards. Text, not empty.
 - `files`: a list of 1 to 4 paths. Each is one line, not empty, without backticks or control characters.
-- `notes`: more that the builder has to know. Text.
+- `notes`: more that the builder has to know. Text. It may be Markdown with a list, one point per line, and long notes should be.
 - `checks`: a list of at least one check, each with these fields and no others:
   - `text`: one line of text, not empty.
   - `command`: optional. It starts with `pnpm ` or `node --test ` and goes on, has at most 1,000 characters and holds no backtick or control character. A ticket has at most 20 commands.
@@ -35,7 +35,8 @@ If two tickets name the same file, one must wait for the other, directly or thro
 - Give the exact texts and numbers. The agent that builds the ticket can't ask anybody while it works.
 - Ask for a test that fails before the change. That agent has no Docker and no database, and it reaches only the hosts that the project allows.
 - Write each result as one check.
-- Commands stand only in `command`, never in backticks in `text`. The factory runs them itself on the finished commit.
+- Commands stand only in `command`, never in backticks in the `text` of a check. The factory runs them itself on the finished commit.
+- In `today`, `after` and `notes`, put names of code, paths, addresses and options in backticks. The tracker can turn a bare name with a dot into a link.
 - No command runs the whole test suite of a package. Name the test files.
 - Name every command that the repository's CI can refuse, such as lint and type checks. The lint comes last.
 - Give two tickets that change the same file an order with `blockedBy`.

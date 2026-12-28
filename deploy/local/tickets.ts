@@ -116,11 +116,12 @@ async function run(argv: readonly string[], io: Required<TicketsIo>): Promise<nu
     FACTORY_TOKEN: token,
     FACTORY_API_URL: `http://127.0.0.1:${addresses(env).api}`,
   };
-  let found: { project: (typeof projects)[number]["project"]; answer: string } | undefined;
-  for (const { project } of projects) {
+  let found: { entry: (typeof projects)[number]; answer: string } | undefined;
+  for (const entry of projects) {
+    const { project } = entry;
     const { code, stdout } = await readResult(project.projectId, item, asked);
     if (code !== 0 || !hasResult(stdout)) continue;
-    found = { project, answer: stdout };
+    found = { entry, answer: stdout };
     break;
   }
   if (!found) {
@@ -129,7 +130,8 @@ async function run(argv: readonly string[], io: Required<TicketsIo>): Promise<nu
   }
   const file = save(at, item, found.answer);
 
-  const { configuration, allowedTeamIds } = found.project;
+  const { project, linearProjectId } = found.entry;
+  const { configuration, allowedTeamIds } = project;
   const connector = configuration.connectors.find(({ port }) => port === "work-source")?.connectorInstanceId;
   const chosen = team ?? (allowedTeamIds.length === 1 ? allowedTeamIds[0] : undefined);
   if (chosen === undefined || !allowedTeamIds.includes(chosen)) {
@@ -143,6 +145,7 @@ async function run(argv: readonly string[], io: Required<TicketsIo>): Promise<nu
   const options = [
     `--connector=${connector ?? ""}`,
     `--team=${chosen}`,
+    ...(linearProjectId === undefined ? [] : [`--project=${linearProjectId}`]),
     ...(todo ? ["--todo"] : []),
     ...retry.map((key) => `--retry=${key}`),
     ...(seen === undefined ? [] : [`--seen=${seen}`]),

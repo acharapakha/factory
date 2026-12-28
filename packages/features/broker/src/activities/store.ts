@@ -179,7 +179,7 @@ export function readFailedMerge(body: unknown, request: FailedMergeRequest) {
   const fact = snapshot?.live?.checks_on_head;
   const pull = snapshot?.live?.pr_state;
   const visibility = snapshot?.live?.repo_visibility;
-  const until = redUntil(body);
+  const until = redUntil(body, fact);
   const { repo, branch, headRevision, baseBranch, baseRevision } = source;
   const representationDigest = body.steps.find((s) => s.facts.stepId === pr.stepId)?.rendered?.digest;
   if (
