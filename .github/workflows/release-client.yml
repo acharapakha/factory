@@ -16,6 +16,7 @@ jobs:
       contents: write
       checks: read
       actions: read
+      pull-requests: read
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
@@ -64,6 +65,9 @@ jobs:
       - uses: $/.github/actions/setup
         with:
           mode: none
+      - run: node scripts/already-tested.ts release
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @acharapakha/factory-contracts client-package check
       - run: pnpm --filter @acharapakha/factory-contracts client-package build "$RUNNER_TEMP/client"

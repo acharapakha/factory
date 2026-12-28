@@ -8,6 +8,8 @@ export interface GitReply {
   readonly code: number | null;
   readonly stdout: string;
   readonly timedOut?: boolean;
+  /** Git wrote more than is read of it. */
+  readonly tooLong?: boolean;
 }
 
 export type GitExec = (command: {
@@ -54,9 +56,9 @@ const runGit: GitExec = ({ args, env, cwd, timeoutMs, signal, onOutput, input })
     const deadline = AbortSignal.timeout(timeoutMs);
     const cancel = AbortSignal.any([signal, deadline]);
 
-    function stop() {
+    function stop(tooLong?: unknown) {
       if (failure) return;
-      failure = { ...failed, timedOut: deadline.aborted };
+      failure = { ...failed, timedOut: deadline.aborted, ...(tooLong === true && { tooLong }) };
       pipe?.destroy();
       if (pid === undefined) return resolve(failure);
       killGroup(pid);
@@ -89,7 +91,7 @@ const runGit: GitExec = ({ args, env, cwd, timeoutMs, signal, onOutput, input })
     }
     pipe.setEncoding("utf8").on("data", (chunk: string) => {
       stdout += chunk;
-      if (stdout.length > 65536) stop();
+      if (stdout.length > 65536) stop(true);
     });
   });
 

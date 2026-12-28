@@ -166,6 +166,20 @@ export const openTries = declare<[], LatestTry>(
    and not (p.status is null and i.record->>'disposition'='dismissed') order by i.received_at,i.intake_id`,
   decodeTry,
 );
+export const deliveryWaits = declare<[], { itemId: string; requestedAt: Date | null }>(
+  "callback",
+  `select item_id,requested_at from public.delivery_waits w
+   join public.stage_turns using(project_id,item_id,traversal_id)
+   where active and waiting_at is not null`,
+  ({ item_id: itemId, requested_at: requestedAt }) => {
+    if (
+      !validateId(itemId) ||
+      !(requestedAt === null || (requestedAt instanceof Date && Number.isFinite(requestedAt.getTime())))
+    )
+      throw new Error("Invalid delivery wait");
+    return { itemId, requestedAt };
+  },
+);
 // A start occupies the agent before its first traversal. The intake itself holds that place,
 // so a dismissal or proved non-delivery frees it without a separate cleanup step.
 export const occupiedAgents = declare<[readonly string[]], number>(
