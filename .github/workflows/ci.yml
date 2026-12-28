@@ -2,7 +2,7 @@ name: ci
 # One pipeline, drawn as a graph on the run page:
 #
 #   prepare ──┬── lint
-#             ├── boundaries (charter checks, workflow bundles, the checks' own fixtures, machine-file checks, scenarios, protected-paths summary)
+#             ├── boundaries (charter checks, workflow bundles, machine-file checks, scenarios, protected-paths summary)
 #             ├── cross-package (tests that read files outside their package)
 #             └── package / <typecheck dependents, full checks for touched packages and on full runs>:
 #                 typecheck and test (shards run in parallel) → build → smoke
