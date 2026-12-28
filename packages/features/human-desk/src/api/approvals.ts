@@ -66,8 +66,8 @@ export interface ApprovalApiDeps {
   resolve(principal: ActorRef | ClientPrincipal, ref: string): Promise<Result<ProjectContext, "not_found">>;
   /** The one person who may approve everything. Nobody else can, whatever they may open. */
   readonly owner: ActorRef;
-  /** Whether a program with a login of its own may approve what no rule calls critical. */
-  readonly passthrough: boolean;
+  /** Whether a program with a login of its own may approve in this project what no rule calls critical. */
+  passthrough(projectId: ProjectId): boolean;
   /** False when the owner confirms the merge of a change with a plain yes. Everything else still needs a code. */
   approvalCode(projectId: ProjectId): boolean;
   /** The check of that person's answers, on their own scope. Null while a code is needed and none is set up. */
@@ -254,11 +254,12 @@ function entryOf(stored: StoredApproval, view: ApprovalView): DeskEntry {
 }
 
 export function approvalApi(deps: ApprovalApiDeps) {
-  const roleOfCaller = (principal: ClientPrincipal) => roleOf(principal, deps.owner, deps.passthrough);
+  const roleOfCaller = ({ principal, projectId }: Caller) => roleOf(principal, deps.owner, deps.passthrough(projectId));
 
   /** The owner's own scope, or null for everyone else. */
-  async function ownerScope(principal: ClientPrincipal) {
-    if (roleOfCaller(principal) !== "owner") return null;
+  async function ownerScope(caller: Caller) {
+    const { principal } = caller;
+    if (roleOfCaller(caller) !== "owner") return null;
     const scope = await deps.resolve(principal, "_instance");
     return scope.ok ? scope.value : null;
   }
@@ -298,9 +299,10 @@ export function approvalApi(deps: ApprovalApiDeps) {
   }
 
   /** The approval for the owner or for a program that may read it. Unknown and forbidden look the same. */
-  async function open({ principal, projectId }: Caller, approvalId: string) {
-    const owner = await ownerScope(principal);
-    if (!owner && roleOfCaller(principal) !== "program") return null;
+  async function open(caller: Caller, approvalId: string) {
+    const { principal, projectId } = caller;
+    const owner = await ownerScope(caller);
+    if (!owner && roleOfCaller(caller) !== "program") return null;
     const project = await deps.resolve(principal, projectId);
     // Owning the installation is not enough. A plain member of a project decides nothing in it.
     if (!project.ok || (owner && !isOwner(project.value))) return null;
@@ -424,7 +426,7 @@ export function approvalApi(deps: ApprovalApiDeps) {
         const found = await openToRead(caller, approvalId);
         if (!found) return err("access_denied");
         const { ctx, stored } = found;
-        const may = await mayOf(caller.principal, roleOfCaller(caller.principal), ctx, stored);
+        const may = await mayOf(caller.principal, roleOfCaller(caller), ctx, stored);
         return ok(viewOf(caller.projectId, stored, await card(ctx, stored), may));
       }),
 
@@ -436,8 +438,9 @@ export function approvalApi(deps: ApprovalApiDeps) {
         return changeOf(deps.files, caller.projectId, found.stored, memberId);
       }),
 
-    inbox: ({ principal, projectId }: Caller, input: InboxInput): Answer<DeskPage> =>
+    inbox: (caller: Caller, input: InboxInput): Answer<DeskPage> =>
       answered(async () => {
+        const { principal, projectId } = caller;
         const project = await deps.resolve(principal, projectId);
         if (!project.ok) return err("access_denied");
         const ctx = project.value;
@@ -445,9 +448,9 @@ export function approvalApi(deps: ApprovalApiDeps) {
         const after = cursor === undefined ? undefined : decodeCursor(cursor);
         // Pages are read live. No snapshot is kept that a later page could come from.
         if (after === null || snapshotId !== undefined) return err("cursor_expired");
-        const role = roleOfCaller(principal);
+        const role = roleOfCaller(caller);
         // The owner answers only with the owner's right on the project and on the installation.
-        const asked = role === "owner" && !(isOwner(ctx) && (await ownerScope(principal))) ? null : role;
+        const asked = role === "owner" && !(isOwner(ctx) && (await ownerScope(caller))) ? null : role;
         const takenAt = Date.now();
         const found = await listApprovals(ctx, {
           open: state === "open",

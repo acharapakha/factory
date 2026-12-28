@@ -517,6 +517,7 @@ async function factory(t: TestContext, itemId: string, lateMerge?: string, looku
           files: [{ path: "src/a.ts", change: "changed" }],
           paths: [],
           ownSources: ["text"],
+          commands: [],
           ...(firstFailed &&
             comparison.available && { afterRed: { headRevision: firstFailed.headRevision, paths: [] } }),
         },
@@ -2320,7 +2321,7 @@ for (const [name, reason] of [
           ? Promise.resolve({ ok: true, value: f.desk })
           : f.db.resolveScope(principal, ref, owner.actor),
       owner: owner.actor,
-      passthrough: true,
+      passthrough: () => true,
       approvalCode: () => false,
       stepUp: async () => null,
       servingBuild: "test",
@@ -2994,7 +2995,7 @@ for (const automaticFirst of [true, false]) {
     const api = approvalApi({
       resolve: async () => ({ ok: true, value: f.desk }),
       owner: owner.actor,
-      passthrough: false,
+      passthrough: () => false,
       approvalCode: () => false,
       stepUp: async () => null,
       servingBuild: "test",

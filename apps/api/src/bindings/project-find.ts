@@ -93,8 +93,7 @@ export async function findProject(
   if (!text) return answer(invalid);
   const parsed = parseProjectFileWithLaunch(text, defaults);
   if (!parsed.ok) return answer(invalid);
-  const { project, launch } = parsed.value;
-  if (launch.passthrough) return answer({ ok: false, code: "passthrough_on" });
+  const { project } = parsed.value;
 
   const github = await (outside.repository ?? findGitHubRepository)(request.repository);
   if (!github.ok) return answer(github);

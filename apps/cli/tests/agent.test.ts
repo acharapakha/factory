@@ -68,7 +68,7 @@ test("an agent goes from the queue to what waits for the owner over MCP", async 
   const { tools } = await client.listTools();
   assert.deepEqual(
     tools.map(({ name }) => name.replace("factory_", "")),
-    ["projects", "project_add", "queue", "ticket", "start", "status", "waiting", "change"],
+    ["projects", "project_add", "queue", "ticket", "start", "status", "waiting", "change", "result"],
   );
   assert.match(client.getInstructions() ?? "", /login create <device> --chats/);
   assert.match(tools.find(({ name }) => name === "factory_start")?.description ?? "", /chat login/);
@@ -364,4 +364,20 @@ test("the command uses the login file first and says what it can't read", async 
   assert.ok(!guide.includes(source("../../../")));
   assert.match(guide, /login create <device> --chats/);
   assert.equal(JSON.parse((await run("guide", "--json")).stdout).guide, guide.trimEnd());
+});
+
+// Why: a chat that is asked for a report must not start a change instead.
+test("a chat starts the kind of work that the user asked for", async (t) => {
+  const { env, observed } = await agent(t, "asks");
+  const { json } = await connect(t, env);
+  const { digest } = await json("ticket", { ticket: "EX-1" });
+  await json("start", { ticket: "EX-1", digest, workType: "research" });
+  assert.deepEqual(
+    (await observed()).writes.map(({ operationName, expectedRevision, payload }) => ({
+      operationName,
+      expectedRevision,
+      payload,
+    })),
+    [{ operationName: "SubmitIntake", expectedRevision: digest, payload: { ticketRef: "EX-1", workType: "research" } }],
+  );
 });

@@ -67,7 +67,7 @@ a given item and traversal. It answers false on a miss and throws when storage f
   later one is critical (`sent_back`). After an automatic return, the gate asks the app to compare
   the new head with the first failed head, without what only the target branch changed. A missing comparison prevents approval. The first hit
   is `changed_after_red_check` even if the trees match. A changed file that the rules did not see leaves
-  the inputs unresolved. `contentMatters` tells the app which files need their texts.
+  the inputs unresolved. `contentMatters` tells the app which files need their texts, and `matchProtected` which of them the project's own paths name.
   The record also says whether the work type can take the change back (`mayReturn`, from the
   app). The desk offers that way only then.
 - `gate.recordAccepted.v1` binds a verified merge to its decision and carries forward

@@ -54,6 +54,7 @@ export {
   criticalChange,
   criticalFindings,
   STORED_DATA,
+  type TicketCommand,
 } from "./critical.ts";
 export {
   type DeterministicConditionNumber,

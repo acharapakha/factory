@@ -148,7 +148,7 @@ The receipt of a start names the login in `via`, its ID in `actorId` and the own
 
 `FACTORY_DATA_ROOT` names the folder where the runner keeps the exact changes. With it the service also binds `GetEntryEvidence`, which gives whoever may read the card the change an approval is bound to before anything is pushed. Without it that operation is not offered. The service only reads there.
 
-`FACTORY_APPROVAL_CODE` says whether approving a merge needs a code. The local launcher takes it from the project file. Plain confirmation and program access apply only to active, ready projects. Recovery elsewhere requires the owner's code even when a challenge was issued while the project was ready. With several configured projects the service refuses passthrough.
+`FACTORY_APPROVAL_CODE` says whether approving a merge needs a code. The local launcher takes it from the project file. Plain confirmation and program access apply only to active, ready projects. Recovery elsewhere requires the owner's code even when a challenge was issued while the project was ready. With several configured projects `FACTORY_PASSTHROUGH` must name one of them, and in every other one a program has no right to answer, whatever it can open.
 
 | Value   | Meaning                                                                                                                                                                                                  |
 | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
