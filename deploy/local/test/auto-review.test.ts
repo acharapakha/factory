@@ -5,6 +5,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -16,7 +17,7 @@ import { changeProjectFile, machineDefaults, reviewFile } from "../../../package
 import { readProjectYaml } from "../../../packages/features/projects/src/project-yaml.ts";
 import { loadPacks } from "../../../packages/platform/packs/src/index.ts";
 import { checkReviewRecords, reviewAccounts } from "../auto-review.ts";
-import type { LocalProject } from "../projects.ts";
+import type { LocalProject } from "../factory.ts";
 import { id, PROJECT } from "./home.ts";
 import { factory } from "./launcher.ts";
 
@@ -116,7 +117,7 @@ test("even empty profiles are a choice, but an empty role chain is not", () => {
 });
 
 test("a damaged record names the way to keep the reviewer off only where no roles are chosen", (t) => {
-  const home = mkdtempSync(join(tmpdir(), "review-record-"));
+  const home = realpathSync(mkdtempSync(join(tmpdir(), "review-record-")));
   t.after(() => rmSync(home, { recursive: true }));
   const folder = join(home, "automatic-review");
   mkdirSync(folder, { mode: 0o700 });
