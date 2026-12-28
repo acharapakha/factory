@@ -44,6 +44,9 @@ export { askClaude } from "./question.ts";
 
 const faults = faultsOf(RuntimeFault);
 
+/** What a new project runs this program with unless somebody chooses otherwise. */
+export const CLAUDE_RECOMMENDED = { model: "claude-opus-5-6", effort: "high" } as const;
+
 /** Everything a resume must share with the turn that opened the session. */
 export interface ClaudeSessionRef {
   readonly nativeSessionId: string;

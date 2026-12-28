@@ -98,6 +98,9 @@ const faults = faultsOf(RuntimeFault);
  */
 const QUIET_MS = 30 * 60_000;
 
+/** What a new project runs this program with unless somebody chooses otherwise. */
+export const CODEX_RECOMMENDED = { model: "gpt-6-sol", effort: "high" } as const;
+
 export interface CodexValues extends RuntimeValues {
   readonly project: ProjectId;
   readonly assignment: AssignmentId;

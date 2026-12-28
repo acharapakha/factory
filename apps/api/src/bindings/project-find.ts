@@ -4,11 +4,11 @@ import { dirname, resolve } from "node:path";
 import { findGitHubRepository } from "@acharapakha/factory-connectors/github";
 import { findLinearTeam } from "@acharapakha/factory-connectors/linear-agent";
 import { formats } from "@acharapakha/factory-contracts";
-import { digest } from "@acharapakha/factory-contracts/digest";
 import {
   draftProjectFile,
   machineDefaults,
   parseProjectFileWithLaunch,
+  projectConfiguration,
 } from "@acharapakha/factory-features/projects/api";
 import { loadPacks } from "@acharapakha/factory-platform/packs";
 import { isOwner, isProjectActive, readProjectSetup } from "@acharapakha/factory-platform-db";
@@ -118,39 +118,16 @@ export async function findProject(
   const stored = await readProjectSetup(scope.value);
   if (!stored?.snapshot) return answer(invalid);
 
-  const { hostname, account, repo, baseBranch } = github;
+  const { account, repo, baseBranch } = github;
   const {
     organization,
     team: { id, key, name },
   } = linear;
-  const codeHostInstanceId = `github:gh:${hostname}:${account}`;
-  const tracker = `linear:agent:${organization.id}:${organization.slug}`;
-  const connector = (connectorInstanceId: string) => ({
-    connectorInstanceId,
-    slot: "main",
-    requiredCapabilities: [],
-    enrollmentGeneration: 1,
-    configDigest: digest({ connectorInstanceId }),
-  });
   const result = draftProjectFile(
     parsed.value,
     defaults,
     { digest: stored.digest, values: stored.snapshot.values },
-    {
-      projectId,
-      allowedTeamIds: [id],
-      configuration: {
-        configId: "main",
-        repos: [
-          { repoId: "main", codeHostInstanceId, externalRepoId: `${repo.owner}:${repo.name}`, baseRef: baseBranch },
-        ],
-        connectors: [
-          { port: "code-host", connector: "connector-github", ...connector(codeHostInstanceId) },
-          { port: "work-source", connector: "connector-linear", ...connector(tracker) },
-        ],
-        profileImports: [],
-      },
-    },
+    { projectId, allowedTeamIds: [id], configuration: projectConfiguration({ repository: github, organization }) },
   );
   if (!result || Buffer.byteLength(result.text) > 64 * 1024) return answer(invalid);
   const summary: ProjectRequestFound = {

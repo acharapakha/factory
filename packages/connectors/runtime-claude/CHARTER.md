@@ -20,6 +20,7 @@ Runs the Claude program that is installed and logged in on this machine, one pro
 
 ## Interface
 
+- `CLAUDE_RECOMMENDED` is the model and effort for a new project when nobody chose others. The check refuses a model that doesn't work.
 - `claudeRuntime(options)` implements `WorkerRuntime` for one model, one effort and one list of tools. The host gives the program's path, a private folder for checks and `runToken(fence)`, which is asked for the run's token when a turn starts. It may also give `providerAccountRef` (default `host-login`), which names the account on quota observations folded from the stream. A session can name fewer `tools` than were checked. The program must then report exactly those.
 - `probe(request)` checks the installed program. The request must name what `pins()` returns: versions, the digest of the program file, the digest of the start settings and the tools. The check makes two short live turns, each eligible for one retry. Checks run one after another. A new request takes the earlier pass away at once, and only the newest result counts.
 - `start(spec)` and `resume(ref, spec)` give a handle for one turn. `sessionRef(nativeSessionId)` gives the reference for a resume. Resume refuses a session that this runtime didn't see start, and another project, assignment, prompt, program file or settings.

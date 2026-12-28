@@ -20,6 +20,7 @@ Runs the Codex program that is installed and logged in on this machine, one proc
 
 ## Interface
 
+- `CODEX_RECOMMENDED` is the model and effort for a new project when nobody chose others. The check refuses a model that doesn't work.
 - `codexRuntime(options)` implements `WorkerRuntime` for one model, one effort and one list of tools. The host gives the program's path, a private folder for checks and `runToken(fence)`, which is asked for the run's token when a turn starts. A session can name fewer `tools` than were checked, and is then offered only those.
 - `probe(request)` checks the installed program. The request must name what `pins()` returns: versions, the digest of the program file and its helpers, the digest of the start settings and the tools. The check makes a short turn with a real model and can retry it once. Checks run one after another. A new request takes the earlier pass away at once, and only the newest result counts.
 - `start(spec)` gives a handle for one turn. `resume` always refuses with `resume_unsupported`, and `capabilities().resume` is false. A session is started without a record of it, so there is nothing to continue.

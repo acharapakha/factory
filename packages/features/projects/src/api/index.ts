@@ -23,6 +23,7 @@ import { mapping, readProjectYaml } from "../project-yaml.ts";
 import { fileIdentity, gatedChanges } from "../store.ts";
 import { criticalPathsOf, helpersOf, isAllowedHost, passthroughOf, reviewApprovalOf } from "../switches.ts";
 import { changeFile, generatedModel, type ProjectFileChange } from "./change.ts";
+import { type InitialProject, initialFile } from "./initial.ts";
 
 export type { ProjectChange } from "@acharapakha/factory-domain/policy";
 export type { MergeWay } from "../merge-way.ts";
@@ -55,6 +56,7 @@ export { criticalPathsIn } from "../switches.ts";
 export { archiveProject } from "./archive.ts";
 export type { ProjectFileChange } from "./change.ts";
 export { generatedModel, generatedReviewer, reviewFile } from "./change.ts";
+export { type FoundSources, type InitialProject, type ProgramChoice, projectConfiguration } from "./initial.ts";
 export { checkedProjectChange, confirmProjectChange } from "./proof.ts";
 export { addProtectedPath, allowQuestions, QuestionRefusal, questionOffer, readProjectSetting } from "./settings.ts";
 
@@ -312,6 +314,10 @@ export const changeProjectFile = (
   taken: readonly string[],
   defaults: ResolutionInputs,
 ) => changeFile(parseProjectFileWithLaunch, text, change, taken, defaults);
+
+/** The text of a first project's file, from what was found about its repository, tracker and programs. */
+export const initialProjectFile = (project: InitialProject, defaults: ResolutionInputs) =>
+  initialFile((text) => parseProjectFileWithLaunch(text, defaults), project);
 
 /** Inherit file choices only from the setup in force. A terminal addition changes the snapshot, not the file digest. */
 export function draftProjectFile(
