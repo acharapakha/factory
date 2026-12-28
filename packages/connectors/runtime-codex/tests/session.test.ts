@@ -83,12 +83,14 @@ const lastLaunch = () => fake.launches().at(-1) ?? assert.fail("nothing was laun
 
 describe("recordings of the real program", () => {
   test("a turn calls a tool through its script and completes", async () => {
-    const events = await play({ scenario: "called" });
+    // The recording has no reasoning item. Insert one before the script begins.
+    const events = await play({ scenario: "reasoning" });
     assert.deepEqual(events.slice(0, 1), [
       { type: "session.started", nativeSessionId: "01a2b44f-0000-7000-8000-00000000000a", cliVersion: "0.179.0" },
     ]);
     // The script itself is no tool call: only what it calls counts. Cached input is part of the input.
     assert.deepEqual(events.slice(1), [
+      { type: "working" },
       { type: "tool.requested", tool: "mcp__factory__record_evidence", callId: "item_1" },
       { type: "tool.completed", tool: "mcp__factory__record_evidence", callId: "item_1", status: "ok" },
       { type: "assistant.text", text: "heron" },

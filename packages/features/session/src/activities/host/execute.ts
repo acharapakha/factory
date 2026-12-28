@@ -163,6 +163,10 @@ export async function execute(
   } = {};
   async function* events() {
     for await (const event of handle.turn(input)) {
+      if (event.type === "working") {
+        progress.observe(event);
+        continue;
+      }
       live.observe(event);
       observation?.observe(event);
       const workspace = event.type === "tool.completed" && tools.names.some((name) => sandboxTool(name) === event.tool);

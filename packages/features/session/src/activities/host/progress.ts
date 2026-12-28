@@ -5,7 +5,7 @@ import type { SessionHostOptions, Values } from "./bindings.ts";
 
 type Reason = NonNullable<ReturnType<typeof observeProgress>["end"]>;
 
-/** Thinking, compaction and provider retries can look silent. Only report what the runtime lets us see. */
+/** Only report what the runtime lets us see. */
 export function watchProgress(host: SessionHostOptions, { runId, generation }: Fence, stop: (reason: Reason) => void) {
   let watch = createProgressWatch(performance.now());
   function say(message: string) {
@@ -30,13 +30,13 @@ export function watchProgress(host: SessionHostOptions, { runId, generation }: F
     const { notice } = result;
     switch (notice?.kind) {
       case "silent":
-        say(`may be stuck. No text or tool activity for ${Math.floor(notice.elapsedMs / 60_000)} minutes`);
+        say(`may be stuck. No activity for ${Math.floor(notice.elapsedMs / 60_000)} minutes`);
         break;
       case "failing":
         say(`may be stuck. The same tool failed ${notice.count} times in a row`);
         break;
       case "resumed":
-        say("has text or tool activity again");
+        say("has activity again");
         break;
       case "recovered":
         say("is no longer repeating the same tool failure");
@@ -54,6 +54,7 @@ export function watchProgress(host: SessionHostOptions, { runId, generation }: F
   function observe(event: RuntimeEvent<Values>, identicalFailures?: number) {
     if (ended) return;
     switch (event.type) {
+      case "working":
       case "assistant.text":
       case "tool.requested":
         update(event);

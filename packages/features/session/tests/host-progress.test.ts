@@ -1,15 +1,18 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import { ok } from "@acharapakha/factory-contracts/kernel";
+import { openTurn } from "@acharapakha/factory-platform/host-program";
+import { temporalLog } from "@acharapakha/factory-testkit/temporal-log";
+import { MockActivityEnvironment } from "@temporalio/testing";
 import { callTool, email, execution, fixtureHost, hash, lookup, raw, text, turn } from "./host-fixture.ts";
 
 const run = "Run run-1 (generation 1)";
-const silent = `${run} may be stuck. No text or tool activity for 10 minutes.`;
-const resumed = `${run} has text or tool activity again.`;
+const silent = `${run} may be stuck. No activity for 10 minutes.`;
+const resumed = `${run} has activity again.`;
 const failing = `${run} may be stuck. The same tool failed 5 times in a row.`;
 const recovered = `${run} is no longer repeating the same tool failure.`;
 const minute = 60_000;
@@ -89,6 +92,8 @@ test("only matched consecutive failures count, independently of silence and with
     notices.push(f.lines.length);
     yield* calls(1, "denied", "other");
     f.advance(10 * minute);
+    yield { type: "working" };
+    f.advance(9 * minute);
     yield* calls(1, "denied", "other");
     notices.push(f.lines.length);
     yield* calls(5, "error", "other");
@@ -178,7 +183,8 @@ type Watching = ReturnType<typeof watching>;
 type Host = Awaited<ReturnType<Watching["open"]>>;
 
 async function lost(f: Watching, host: Host, reason: string) {
-  const loss = { kind: "runtime_error", errorClass: "transient", submissionPhase: "unknown", reason };
+  const errorClass = reason === "protected_value_shown" ? "fatal" : "transient";
+  const loss = { kind: "runtime_error", errorClass, submissionPhase: "unknown", reason };
   await assert.rejects(host.run(execution), { type: "turn_lost", details: [loss, []] });
   const journal = await host.read();
   assert.ok(journal.variant === "found" && journal.phase === "lost");
@@ -224,6 +230,40 @@ test("silence interrupts once despite a broken terminal and the next reader hear
   assert.ok(!f.steps.includes("resume"));
 });
 
+test("a real turn interrupted for silence reports the stall", { timeout: 10000 }, async (t) => {
+  const f = watching(t);
+  const { createRuntime } = f.options;
+  const handle = openTurn({
+    prepare: async () => ({
+      command: { path: "/bin/sh", args: ["-c", "echo ready; exec /bin/sleep 30"], env: {}, cwd: f.root },
+      program: null,
+    }),
+    format: () => "",
+    async *read(reading) {
+      for await (const _ of reading.running.output) {
+        reading.started();
+        yield f.start;
+        f.advance(10 * minute);
+        f.advance(2 * minute);
+      }
+      return { type: "turn.completed", stopReason: "end" } as const;
+    },
+  });
+  f.options.createRuntime = (options) => ({
+    ...createRuntime(options),
+    start: async () => ({
+      ...handle,
+      interrupt: (reason) => {
+        f.steps.push("interrupt");
+        return handle.interrupt(reason);
+      },
+    }),
+  });
+  const host = await f.open();
+  await host.ready();
+  await lost(f, host, "progress_silent");
+});
+
 for (const end of ["completed", "limit", "stop"] as const)
   test(`a simultaneous ${end} takes precedence over silence`, async (t) => {
     const f = watching(t);
@@ -255,6 +295,7 @@ test("only identical failing workspace commands count towards an interruption", 
   const exec = f.options.containers.exec;
   let code = 1;
   f.options.containers.exec = async (id, scope, command) => {
+    if (code === 3 && command.workdir === "/workspace") throw new Error(raw);
     const result = await exec(id, scope, command);
     if (!result.ok || command.workdir !== "/workspace") return result;
     return ok({ ...result.value, wait: async () => ok({ exitCode: code, oomKilledDuringExec: false }) });
@@ -266,11 +307,13 @@ test("only identical failing workspace commands count towards an interruption", 
   };
   f.state.turn = async function* () {
     yield f.start;
-    for (const command of [...Array.from({ length: 20 }, (_, i) => `check ${i}`), ...Array<string>(39).fill("check")]) {
+    for (const command of [...Array.from({ length: 20 }, (_, i) => `check ${i}`), ...Array<string>(58).fill("check")]) {
       const call = { tool: "mcp__sandbox__run", callId: String(++calls) };
       yield { type: "tool.requested", ...call };
       if (calls === 40) code = 2;
-      await callTool(f, command);
+      if (calls === 59) code = 3;
+      const reply = await callTool(f, command);
+      if (code === 3) assert.equal(JSON.parse(reply).error.message, "the tool failed");
       yield { type: "tool.completed", ...call, status: "error" };
       if (interruptedAt) break;
     }
@@ -278,13 +321,13 @@ test("only identical failing workspace commands count towards an interruption", 
   const host = await f.open();
   await host.ready();
   await lost(f, host, "progress_loop");
-  assert.equal(interruptedAt, 59);
+  assert.equal(interruptedAt, 78);
   assert.equal(f.lines.length, 2);
   assert.match(f.lines[1] ?? "", /stopped.*same failing call/);
 });
 
 // Run only the workspace commands locally. Container cleanup and process sweeps stay in the fake.
-function repository(f: Watching, rejectPatch: boolean) {
+function repository(f: Watching, mode: string) {
   const source = join(f.root, "source");
   mkdirSync(source);
   const env = { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
@@ -309,12 +352,20 @@ function repository(f: Watching, rejectPatch: boolean) {
     return prepare(request);
   };
   const exec = f.options.containers.exec;
+  let gone = false;
   f.options.containers.exec = async (id, scope, command) => {
     if (command.workdir !== "/workspace") return exec(id, scope, command);
     const [program, ...args] = command.argv;
     assert.ok(program && (!command.stdin || command.stdin instanceof Uint8Array));
-    const input = rejectPatch && args[0] === "apply" ? Buffer.from("invalid patch") : command.stdin;
-    const { stdout, stderr, status } = spawnSync(program, args, { cwd: f.workspace, env, input });
+    if (mode === "container lost" && args[0] === "apply") gone = true;
+    if (gone) throw new Error(raw);
+    const input = mode === "apply failed" && args[0] === "apply" ? Buffer.from("invalid patch") : command.stdin;
+    const { stdout, stderr, status } = spawnSync(program, args, {
+      cwd: f.workspace,
+      env,
+      input,
+      maxBuffer: 10 * 1024 * 1024,
+    });
     return ok({
       id: "exec",
       stdout: (async function* () {
@@ -323,35 +374,72 @@ function repository(f: Watching, rejectPatch: boolean) {
       stderr: (async function* () {
         yield stderr;
       })(),
-      wait: async () => ok({ exitCode: status ?? 1, oomKilledDuringExec: false }),
+      wait: async () =>
+        ok({ exitCode: status ?? 1, oomKilledDuringExec: mode === "apply interrupted" && args[0] === "apply" }),
       cancel: async () => ok({ terminated: true, method: "container_stop" }),
     });
   };
   return { git, source, baseRevision };
 }
 
-for (const mode of ["same revision", "different revision", "protected value", "apply failed"] as const)
+for (const mode of [
+  "same revision",
+  "different revision",
+  "protected value",
+  "binary",
+  "multiline",
+  "link",
+  "name",
+  "apply failed",
+  "apply interrupted",
+  "container lost",
+  "capture failed",
+  "capture timeout",
+] as const)
   test(`a fresh writer gets only checked work from its starting revision (${mode})`, { timeout: 10000 }, async (t) => {
     const f = watching(t);
-    const { git, source, baseRevision } = repository(f, mode === "apply failed");
+    const { git, source, baseRevision } = repository(f, mode);
     const path = (name: string) => join(f.workspace, name);
     const binary = Buffer.from([0, 255, 0, 42]);
+    const secret = "first line\nsecond line";
+    const { output } = f.options;
+    f.options.output = (receipt) => ({ ...output(receipt), rotated: () => [Buffer.from(secret)] });
     const host = await f.open();
     await host.ready();
     writeFileSync(path("file"), "commit\n");
     git(f.workspace, "commit", "-qam", "work");
     writeFileSync(path("file"), "commit\nedit\n");
     writeFileSync(path("new"), mode === "protected value" ? email : "new file");
-    writeFileSync(path("binary"), binary);
+    writeFileSync(path("binary"), mode === "binary" ? Buffer.concat([binary, Buffer.from(email)]) : binary);
+    if (mode === "multiline") writeFileSync(path("new"), secret);
+    if (mode === "link") symlinkSync(secret, path("link"));
+    if (mode === "name") writeFileSync(path(secret), "");
+    if (mode === "capture failed") writeFileSync(path("binary"), Buffer.alloc(8 * 1024 * 1024 + 1));
     writeFileSync(path("ignored"), "private");
+    if (mode === "capture timeout") {
+      const { timeout } = AbortSignal;
+      t.mock.method(AbortSignal, "timeout", (ms: number) => timeout(ms === 30_000 ? 50 : ms));
+      const exec = f.options.containers.exec;
+      f.options.containers.exec = async () => {
+        f.options.containers.exec = exec;
+        return new Promise<never>(() => {});
+      };
+    }
     silence(f);
-    await lost(f, host, "progress_silent");
+    const exposed = ["protected value", "binary", "multiline", "link", "name"].includes(mode);
+    await lost(f, host, exposed ? "protected_value_shown" : "progress_silent");
     assert.ok(!existsSync(f.workspace));
     if (mode === "different revision") {
       git(source, "commit", "--allow-empty", "-qm", "next");
       f.launch.workspace = { repository: "repo", baseRevision: git(source, "rev-parse", "HEAD") };
     }
     Object.assign(f.receipt, lookup.fence, { launchContentDigest: digest({ ...f.launch }) });
+    if (mode === "container lost") {
+      const result = await host.calls["session.provision.v1"](f.receipt);
+      assert.ok(result.variant === "provision_failed" && result.failingCheck === "progress_apply_failed");
+      assert.ok(!existsSync(f.workspace));
+      return;
+    }
     await host.ready();
     const restored = mode === "same revision";
     assert.equal(readFileSync(path("file"), "utf8"), restored ? "commit\nedit\n" : "base\n");
@@ -364,14 +452,46 @@ for (const mode of ["same revision", "different revision", "protected value", "a
       assert.deepEqual(readFileSync(path("binary")), binary);
       assert.equal(readFileSync(path("new"), "utf8"), "new file");
     }
-    if (mode === "protected value") assert.ok(f.errors.includes("exact_match"));
+    if (exposed) assert.ok(f.errors.includes("exact_match"));
     delete f.state.turn;
     await host.run({ ...execution, fence: lookup.fence, logicalTurn: turn(2) });
     const objective = f.inputs[1]?.objective.text ?? "";
     if (restored) assert.match(objective, /no activity.*uncommitted changes.*different step/);
-    else if (mode === "apply failed") {
-      assert.ok(f.errors.includes("progress_apply_failed"));
-      assert.match(objective, /no activity/);
+    else if (mode.startsWith("apply") || mode.startsWith("capture")) {
+      assert.ok(f.errors.includes(mode.startsWith("capture") ? "progress_capture_failed" : "progress_apply_failed"));
+      assert.match(objective, /no activity.*earlier changes could not be kept/);
       assert.doesNotMatch(objective, /uncommitted/);
     } else assert.equal(objective, text.objective);
+  });
+
+for (const reason of ["stopped", "deadline"] as const)
+  test(`${reason} during capture wins and cleanup still runs`, { timeout: 5000 }, async (t) => {
+    const f = watching(t);
+    f.launch.workspace = { repository: "repo", baseRevision: "1".repeat(40) };
+    f.launch.writer = true;
+    const host = await f.open();
+    await host.ready();
+    silence(f);
+    const activity = new MockActivityEnvironment({ startToCloseTimeoutMs: 15500 }, { logger: temporalLog });
+    const taking = Promise.withResolvers<void>();
+    f.options.containers.exec = async () => {
+      taking.resolve();
+      return new Promise<never>(() => {});
+    };
+    const pending = activity.run(host.run, execution);
+    await taking.promise;
+    const teardown = reason === "stopped" ? host.end() : undefined;
+    await assert.rejects(
+      pending,
+      teardown
+        ? { message: "stopped" }
+        : {
+            type: "turn_lost",
+            details: [{ kind: "timeout", errorClass: "transient", submissionPhase: "unknown", reason }, []],
+          },
+    );
+    await teardown;
+    const journal = await host.read();
+    assert.ok(journal.variant === "found" && journal.loss?.reason === reason);
+    assert.ok(f.steps.includes("workspace"));
   });

@@ -115,26 +115,28 @@ export async function serveWorkspaceTools(
     response.writeHead(200, { "content-type": "application/json" });
     response.write(" ");
     const heartbeat = setInterval(() => response.write(" "), heartbeatMs);
+    const { name, arguments: input = {} } = params;
+    function failed(message: string) {
+      // Tool arguments are flat. Ignore key order and the random frame below the first line.
+      const args = record(input)
+        ? Object.fromEntries(
+            Object.keys(input)
+              .sort()
+              .map((key) => [key, input[key]]),
+          )
+        : input;
+      answered(hash(JSON.stringify([name, args, message.split("\n", 1)[0]])));
+    }
     let answer: unknown;
     try {
-      const { name, arguments: input = {} } = params;
       const result = typeof name === "string" ? await tools.call(name, input, controller.signal) : undefined;
-      // Tool arguments are flat. Ignore key order and the random frame below the first line.
-      if (result?.isError) {
-        const args = record(input)
-          ? Object.fromEntries(
-              Object.keys(input)
-                .sort()
-                .map((key) => [key, input[key]]),
-            )
-          : input;
-        answered(hash(JSON.stringify([name, args, result.text.split("\n", 1)[0]])));
-      } else answered();
+      if (result?.isError) failed(result.text);
+      else answered();
       answer = result
         ? { jsonrpc: "2.0", id, result: { content: [{ type: "text", text: result.text }], isError: result.isError } }
         : failure(id, -32602, "unknown tool");
     } catch {
-      answered();
+      failed("the tool failed");
       // The cause can quote a file or a command, so it stays here.
       answer = failure(id, -32603, "the tool failed");
     } finally {

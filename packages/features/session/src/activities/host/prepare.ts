@@ -154,8 +154,8 @@ export async function prepare(
         // The proxy's login is in the container's environment, so a list of that shows nothing new.
         const reason = await scan(output, bytes);
         if (reason === "exact_match" && (await scan({ ...output, activeValues: () => values(false) }, bytes))) {
-          host.report("protected_value_shown", "The agent had a value that no output may contain. The turn failed");
           exposed.abort(new Refusal("protected_value_shown"));
+          host.report("protected_value_shown", "The agent had a value that no output may contain. The turn failed");
         }
         // The bytes stay here. Only the containment reason goes back to the runner.
       },

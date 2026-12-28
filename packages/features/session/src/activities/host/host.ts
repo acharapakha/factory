@@ -282,7 +282,11 @@ export async function createSessionHost(options: SessionHostOptions) {
       if (owned && p) await p.tools.endCalls();
       let loss = lossOf(error, started && !unsent);
       const stall = loss.reason === "progress_silent" || loss.reason === "progress_loop" ? loss.reason : undefined;
-      // The owner or deadline can still interrupt while the program closes or a tool finishes.
+      const earlier =
+        owned && p && stall && !stop.aborted && !p.exposed.aborted
+          ? await fresh.captureWork(p, stall, stop)
+          : undefined;
+      // The owner or deadline can still interrupt while the program closes, a tool finishes or work is captured.
       if (stall && stop.aborted) loss = lossOf(interruption(stop), started);
       const stopped = loss.reason === "stopped";
       // Whatever else went wrong would let the run try again. After a stop, only the journal tells this.
@@ -298,8 +302,8 @@ export async function createSessionHost(options: SessionHostOptions) {
           recorded = true;
         });
       end.resolve();
-      if (recorded && p && stall && loss.reason === stall && !stop.aborted)
-        await fresh.keep(p, stall, stop).catch(() => {});
+      if (recorded && earlier && loss.reason === earlier.reason && !stop.aborted)
+        fresh.keep(request.fence.runId, earlier);
       // Cleanup already in progress leaves its pending resources for teardown.
       const errors = owned && run.active ? await cleanup(run, run.active.resources) : [];
       if (stopped) {

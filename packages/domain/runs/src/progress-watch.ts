@@ -4,7 +4,7 @@ const failures = 5;
 const loop = 20;
 
 type Activity =
-  | { type: "tick" | "assistant.text" }
+  | { type: "tick" | "working" | "assistant.text" }
   | { type: "tool.requested"; tool: string; callId: string }
   | {
       type: "tool.completed";

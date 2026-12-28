@@ -138,6 +138,8 @@ export type StopReason = "end" | "waiting" | "max_steps";
 /** The events of one turn. Text is untrusted; a tool event is a record, never a request to act. */
 export type RuntimeEvent<V extends RuntimeValues> =
   | { readonly type: "session.started"; readonly nativeSessionId: string; readonly cliVersion: string }
+  /** Model activity without content. Only resets the silence timer. */
+  | { readonly type: "working" }
   | { readonly type: "assistant.text"; readonly text: string }
   | { readonly type: "tool.requested"; readonly tool: string; readonly callId: string }
   | {

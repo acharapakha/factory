@@ -49,28 +49,43 @@ for (const [reason, submissionPhase, type, detail] of [
   });
 
 // A stalled agent gets fresh attempts, but the owner still needs the last journal's reason.
-test("silence exhausts the configured recoveries and ends the run with its own reason", async () => {
-  const f = fixture();
-  f.snapshot.values["run.max_recoveries"] = 2;
-  const loss = {
-    kind: "runtime_error",
-    errorClass: "transient",
-    submissionPhase: "unknown",
-    reason: "progress_silent",
-  } as const;
-  f.fakes["session.runTurn.v1"] = async (input) => {
-    f.executions.push(input);
-    throw ApplicationFailure.nonRetryable("lost", "turn_lost", loss);
-  };
-  f.fakes["session.readJournal.v1"] = async ({ projectId, runId, logicalTurn }) => {
-    const last = f.executions.at(-1);
-    assert.ok(last);
-    const { fence, batchId } = last;
-    const { journalRef: journalId, journalDigest: digest } = completion(last);
-    return { variant: "found", projectId, runId, logicalTurn, fence, batchId, journalId, digest, phase: "lost", loss };
-  };
-  await assert.rejects(lab.run(f), endedWith("progress_silent", /no activity/, true));
-  assert.equal(new Set(f.executions.map((e) => e.fence.attemptId)).size, 3);
-  assert.equal(f.executions.length, 3);
-  assert.equal(f.transitions.at(-1)?.toState, "failed");
-});
+for (const [reason, message] of [
+  ["progress_silent", /no activity/],
+  ["progress_loop", /same failing call/],
+] as const)
+  test(`${reason} exhausts the configured recoveries and ends the run with its own reason`, async () => {
+    const f = fixture();
+    f.snapshot.values["run.max_recoveries"] = 2;
+    const loss = {
+      kind: "runtime_error",
+      errorClass: "transient",
+      submissionPhase: "unknown",
+      reason,
+    } as const;
+    f.fakes["session.runTurn.v1"] = async (input) => {
+      f.executions.push(input);
+      throw ApplicationFailure.nonRetryable("lost", "turn_lost", loss);
+    };
+    f.fakes["session.readJournal.v1"] = async ({ projectId, runId, logicalTurn }) => {
+      const last = f.executions.at(-1);
+      assert.ok(last);
+      const { fence, batchId } = last;
+      const { journalRef: journalId, journalDigest: digest } = completion(last);
+      return {
+        variant: "found",
+        projectId,
+        runId,
+        logicalTurn,
+        fence,
+        batchId,
+        journalId,
+        digest,
+        phase: "lost",
+        loss,
+      };
+    };
+    await assert.rejects(lab.run(f), endedWith(reason, message, true));
+    assert.equal(new Set(f.executions.map((e) => e.fence.attemptId)).size, 3);
+    assert.equal(f.executions.length, 3);
+    assert.equal(f.transitions.at(-1)?.toState, "failed");
+  });
