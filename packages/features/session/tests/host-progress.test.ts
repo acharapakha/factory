@@ -233,6 +233,8 @@ test("a runtime that names a longer quiet time is interrupted only after it", { 
   await host.ready();
   await lost(f, host, "progress_silent");
   assert.deepEqual(interrupts, [0, 0, 1]);
+  assert.deepEqual(f.lines.slice(0, 3), [silent, resumed, silent]);
+  assert.equal(f.lines.length, 4);
 });
 
 test("silence interrupts once despite a broken terminal and the next reader hears why", {

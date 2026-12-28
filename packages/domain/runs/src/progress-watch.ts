@@ -24,9 +24,10 @@ interface Watch {
   readonly streak: { tool: string; status: string; count: number } | undefined;
 }
 
-/** `quietMs`: how much silence ends the turn, for a program that can work longer without showing it. */
+/** `quietMs`: how much silence ends the turn, for a program that can work longer without showing it. It only lengthens. */
 export function createProgressWatch(now: number, quietMs = defaultQuietMs): Watch {
-  return { graceMs: quietMs - silenceMs, last: now, open: new Map(), streak: undefined };
+  const limitMs = Number.isFinite(quietMs) ? Math.max(quietMs, defaultQuietMs) : defaultQuietMs;
+  return { graceMs: limitMs - silenceMs, last: now, open: new Map(), streak: undefined };
 }
 
 type Notice =

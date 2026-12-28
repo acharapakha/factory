@@ -25,6 +25,20 @@ test("only uninterrupted silence for two minutes after the warning ends a turn",
   assert.equal(at(108).end, undefined);
 });
 
+// Why: a wrong limit of a connector must neither cut the grace short nor switch the rule off.
+for (const [quietMs, minutes] of [
+  [5 * minute, 12],
+  [Number.POSITIVE_INFINITY, 12],
+  [Number.NaN, 12],
+  [30 * minute, 30],
+] as const)
+  test(`a quiet limit of ${quietMs} ends a silent turn after ${minutes} minutes`, () => {
+    const warned = observeProgress(createProgressWatch(0, quietMs), { type: "tick" }, 10 * minute);
+    assert.equal(warned.notice?.kind, "silent");
+    assert.equal(observeProgress(warned.watch, { type: "tick" }, minutes * minute - 1).end, undefined);
+    assert.equal(observeProgress(warned.watch, { type: "tick" }, minutes * minute).end, "progress_silent");
+  });
+
 test("both the status and the exact failure must repeat, and success resets the count", () => {
   let watch = createProgressWatch(0);
   function answer(status: "ok" | "error" | "denied", identicalFailures?: number) {

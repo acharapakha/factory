@@ -38,8 +38,9 @@ import { ADAPTER_VERSION, EFFORTS } from "./settings.ts";
 const faults = faultsOf(RuntimeFault);
 
 /**
- * With these settings the program prints nothing while the model thinks. The longest such stretch in 1,245 runs at
- * medium and high effort was 9 minutes. The limit lies far above it, because three stops end a ticket.
+ * With these settings the program prints nothing while the model thinks. In 1,245 runs, nearly all at medium or high
+ * effort, the longest stretch without a visible event or an open tool was 544 seconds. The limit lies far above it,
+ * because a ticket ends when repeated stops use up its fresh starts.
  */
 const QUIET_MS = 30 * 60_000;
 
