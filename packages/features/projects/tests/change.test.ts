@@ -184,7 +184,7 @@ function setupDigest(project: SetupInput["project"]) {
 }
 
 test("a new project inherits review without inheriting the automatic reviewer", () => {
-  const first = read(automatic);
+  const first = read(changed(automatic, { model: "another" }, ["main"]).text);
   const { project } = first;
   const draft = draftProjectFile(
     first,
@@ -202,6 +202,7 @@ test("a new project inherits review without inheriting the automatic reviewer", 
   assert.ok(draft);
   assert.equal(read(draft.text).project.workType, "ticket_with_review");
   assert.ok(!reviewFile(draft.text).chosen);
+  assert.equal(read(draft.text).project.model.model, "another");
 });
 
 test("the primary model and effort can change independently of the generated reviewer", () => {
@@ -209,10 +210,30 @@ test("the primary model and effort can change independently of the generated rev
   assert.equal(generatedModel(read(text).project), "test-model");
   assert.deepEqual(read(text).project.model, { model: "another", effort: "low" });
   assert.ok(!reviewFile(changed(text, { workType: "ticket_without_validation" }).text).chosen);
-  assert.deepEqual(changeProjectFile(text, { effort: "high" }, ["main"], defaults), {
-    ok: false,
-    error: { code: "custom_profiles" },
+  const own = changed(text, { effort: "high" }, ["main"]);
+  assert.equal(own.ownProfile, "p-0f0e0d0c");
+  const next = changed(own.text, { model: "new-model" }, ["main"]);
+  const { project } = read(next.text);
+  assert.deepEqual(project.model, read(text).project.model);
+  assert.deepEqual(project.bindings, generatedReviewer("p-0f0e0d0c", "test-model").bindings);
+  assert.deepEqual(project.profiles["p-0f0e0d0c"], {
+    provider: "claude",
+    model: "new-model",
+    effort: "high",
+    modelClass: "coding",
   });
+  assert.equal(generatedModel(project), "test-model");
+  const chosen = parse(next.text);
+  const roles = chosen.settings[bindingsKey];
+  roles.lead.chain.push("main");
+  assert.equal(generatedModel({ ...project, bindings: roles }), undefined);
+  roles.lead.chain.pop();
+  roles.validator.chain = ["main-review"];
+  assert.equal(generatedModel({ ...project, bindings: roles }), undefined);
+  const profiles = { ...project.profiles, "p-0f0e0d0c": { ...chosen.profiles["p-0f0e0d0c"], provider: "agy" } };
+  assert.equal(generatedModel({ ...project, profiles }), undefined);
+  const off = changed(next.text, { workType: "ticket_without_validation" }, ["main"]);
+  assert.deepEqual(read(off.text).project.bindings, { lead: { chain: ["p-0f0e0d0c"] } });
   assert.equal(generatedModel(read(text.replace("distinct_provider_from: lead", "")).project), undefined);
 });
 

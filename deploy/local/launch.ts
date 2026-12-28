@@ -240,7 +240,7 @@ export function launch(
           );
       }
       await binding.save(selected);
-      checkReviewRecords(home, selected, "after setup");
+      checkReviewRecords(home, selected, "after setup", say);
     } else {
       try {
         states = await directory(jobs.migration.env);

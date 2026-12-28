@@ -200,10 +200,10 @@ const conditions = `
   };
   syncBuiltinESMExports();`;
 
-export async function until(done: () => boolean, what: () => string) {
+export async function until(done: () => boolean, what: () => string, checking?: () => boolean) {
   const end = Date.now() + 20_000;
   while (!done()) {
-    if (Date.now() > end) assert.fail(`Waited too long.\n${what()}`);
+    if (Date.now() > end && (!checking?.() || Date.now() > end + 40_000)) assert.fail(`Waited too long.\n${what()}`);
     await pause(20);
   }
 }
@@ -275,7 +275,7 @@ done`;
     await pause(100);
   }
 
-  async function launch(verb = "up") {
+  async function launch(verb = "up", checking?: () => boolean) {
     const child = spawn(
       process.execPath,
       ["--import", join(root, "conditions.mjs"), join(root, "deploy/local/factory.ts"), verb],
@@ -292,6 +292,7 @@ done`;
     await until(
       () => ended() || text.includes("The factory runs"),
       () => text,
+      checking,
     );
     // The queue opens a moment after that line. Until then the API sends every request away.
     const starting = ({ additions: queue }: Readiness) =>

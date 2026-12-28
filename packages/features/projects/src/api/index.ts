@@ -337,13 +337,16 @@ export function draftProjectFile(
   // Generated reviewers must be generated again. Only declared profiles have a line in the file.
   const generated = generatedModel(project);
   if (generated) delete settings[bindingsKey];
+  const primary = project.profiles[(generated && project.bindings.lead?.chain[0]) || project.profileId];
+  if (!primary) return;
   const declaredIds = generated ? [] : Object.keys(project.profileLines);
   const profiles = Object.fromEntries(declaredIds.map((id) => [id, project.profiles[id]]));
   const text = stringify({
     ...target,
     provider: project.provider,
     profileId: project.profileId,
-    ...project.model,
+    model: primary.model,
+    effort: primary.effort,
     ...(Object.keys(profiles).length && { profiles }),
     workType: project.workType,
     approvalCode: launch.approvalCode,

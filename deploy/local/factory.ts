@@ -1408,7 +1408,6 @@ export async function up(
   const bind = (projects: readonly LocalProject[]) =>
     installation(at, config, env, { machine, projects, commit }, own.host, PROXY_IMAGE, writePrivate, unchanged);
   const binding = bind(projects);
-  if (resume) checkReviewRecords(at.home, projects, "resume");
   const restored = resume ? await binding.check(state === "up") : undefined;
   if (!resume && choice.pair) binding.checkStack(state === "up");
   const check = (selected: readonly LocalProject[]) => {
@@ -1416,6 +1415,7 @@ export async function up(
     if (missing.length) throw new Error(`The factory can't start yet:\n${missing.map((m) => `  - ${m}`).join("\n")}`);
   };
   if (restored) {
+    checkReviewRecords(at.home, restored, "resume", say);
     compatible(restored);
     check(restored);
   }
