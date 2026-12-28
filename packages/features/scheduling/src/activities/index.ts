@@ -143,8 +143,8 @@ async function chooseProfile(host: SchedulingHost, request: ProfileChoiceRequest
     // A correction waits for its writer, so the other provider can still review it.
     if (wrote) chain = chain.filter((id) => profiles[id]?.provider === wrote);
   }
-  // The providers are drawn once per item, so the second candidate of the writer's draw reviews. The order of one
-  // provider's own models stays.
+  // The providers are drawn once per item, so the writer's other candidate reviews if it can still work. The order
+  // of one provider's own models stays.
   const drawn = (id: string) => digest([itemId, profiles[id]?.provider ?? ""]);
   chain.sort((a, b) => drawn(a).localeCompare(drawn(b)));
   const reviews = role.roleId === "validator";
