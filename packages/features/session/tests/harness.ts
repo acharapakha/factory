@@ -90,9 +90,9 @@ export function fixture(runId: string = crypto.randomUUID(), project: string = p
     committing = false;
   let last: wire.Fence | undefined;
   let live = false;
-  /** Control gives nothing to an attempt that was stopped or replaced. */
+  /** Control gives nothing to an attempt that was stopped or replaced. A test with a real control fences there. */
   const current = ({ fence }: { fence: wire.Fence }) => {
-    if (!live || fence.attemptId !== last?.attemptId || fence.generation !== last.generation)
+    if (last && (!live || fence.attemptId !== last.attemptId || fence.generation !== last.generation))
       throw ApplicationFailure.nonRetryable("The attempt is not live", "attempt_superseded");
   };
   let selectedFor: string | undefined;
