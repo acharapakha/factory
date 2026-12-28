@@ -1,3 +1,4 @@
+export { type ApprovalChange, approvalFact } from "../approval-record.ts";
 export {
   type ApprovalRequestDeps,
   approvalActivities,

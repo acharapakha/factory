@@ -22,17 +22,24 @@ export interface ApprovalChange {
   readonly scopeDigest: string;
   readonly labels: Labels;
   readonly actor: ActorRef;
+  /** The review run that approved, when the review answered. */
+  readonly reviewRunId?: string | undefined;
   readonly at: string;
   readonly servingBuild: string;
   readonly causation: Causation;
   readonly labelCursor: number;
 }
 
-/** An approval by a program must never read like one of the owner. */
-const withoutOwner = ({ state, actor }: ApprovalChange) =>
-  (state === "approved" || state === "sent_back") && actor.via !== undefined
-    ? `, without the owner, by the program ${actor.via} with its own login, because no rule calls the change critical`
-    : "";
+/** An approval by a program or the review must never read like one of the owner. */
+const withoutOwner = ({ state, actor, reviewRunId }: ApprovalChange) => {
+  if ((state !== "approved" && state !== "sent_back") || actor.via === undefined) return "";
+  const review = actor.kind === "service" && actor.via === "agent-review";
+  const who =
+    review && state === "approved" && reviewRunId !== undefined
+      ? `because the review run ${reviewRunId} approved this exact version and`
+      : `by the program ${actor.via} with its own login, because`;
+  return `, without the owner, ${who} no rule calls the change critical`;
+};
 
 /** The fact of the request. Everything the owner reads about an approval names it as its origin. */
 export const requestFactId = (approvalId: string) => digest(["approval", approvalId, "requested"]);
