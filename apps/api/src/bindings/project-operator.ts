@@ -182,7 +182,7 @@ export async function projectSettings(args: readonly string[], env: Env): Promis
   if (defaults && env.FACTORY_PROJECT_FILE) {
     const revision = await questionOffer(db, owner, projectId, defaults, projectFileReader(env)).catch(() => undefined);
     if (revision) {
-      const command = `project settings allow-questions ${projectId} ${revision}`;
+      const command = `node deploy/local/factory.ts project settings allow-questions ${projectId} ${revision}`;
       const enrolled = await loadStepUpCredentials(env.FACTORY_SECRETS_ROOT).then(
         () => true,
         (error: unknown) => (error instanceof StepUpSetupError && error.code === "not_enrolled" ? false : undefined),
