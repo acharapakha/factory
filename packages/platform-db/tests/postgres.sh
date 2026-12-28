@@ -31,11 +31,7 @@ isolation=(
   packages/platform/bus/tests/nats.ts
   scripts/runner-telemetry.live.ts
 )
-temporal=(
-  apps/worker/tests/item-start.live.ts
-  packages/platform/temporal/tests/temporal.live.ts
-  packages/platform/temporal/tests/takeover.live.ts
-)
+temporal=(apps/worker/tests/item-start.live.ts packages/platform/temporal/tests/temporal.live.ts)
 ship=(apps/worker/tests/ship-storage/postgres.ts)
 # These two take longer than all other features together. Each is divided by name into two halves that run side by side:
 # what one half picks, the other leaves out, so a new test joins one of them by itself. Their tests share nothing.

@@ -39,6 +39,7 @@ describe("a target branch that moved", () => {
   // Each number names the operation the broker must close. A dash means the join keeps the previous proof.
   for (const [again, name, approvals, proofs, merged] of [
     [null, "a move before merge earns one new approval and one merge", 2, [1], true],
+    ["red", "a merge that waited for a broken target goes on once the target moved", 2, [1], true],
     ["gate", "a second move at the gate skips the obsolete approval", 2, [1, "-"], true],
     ["push", "a second move before the push ships under a third approval", 3, [1, "-"], true],
     ["pr", "a second move before the pull request update ends the item", 2, [1], false],
@@ -54,6 +55,7 @@ describe("a target branch that moved", () => {
       const probe = fakes["effect.probe.v1"];
       assert.ok(dispatch && plan && assess && probe);
       let tried = false;
+      let looks = again === "red" ? 2 : 0;
       const moved: Fakes = {
         ...fakes,
         "gate.planShip.v1": async (request) => {
@@ -77,6 +79,14 @@ describe("a target branch that moved", () => {
               ? "merge"
               : host.base === 2 && (tried ? "push" : again);
           if (stepId !== at) return dispatch(request);
+          if (looks-- > 0)
+            return {
+              operationId,
+              stepId,
+              receiptState: "proposed",
+              recoveryRef: "ci_base_failed",
+              observationRefs: [],
+            };
           return { operationId, stepId, receiptState: "denied", recoveryRef: "base_moved", observationRefs: [] };
         },
         "effect.probe.v1": async (request) =>
@@ -84,7 +94,12 @@ describe("a target branch that moved", () => {
       };
       await lab.item(given, moved, async (item) => {
         const ids = Array.from({ length: approvals }, (_, i) => `appr-1${"-next".repeat(i)}`);
-        for (const id of ids) await approve(item, id);
+        for (const id of ids) {
+          await approve(item, id);
+          if (again !== "red" || id !== ids[0]) continue;
+          await item.until("waiting for the target", (s) => s.shipPhase === "awaiting_ci");
+          await item.sleep("2 minutes");
+        }
         if (merged) assert.equal((await item.result()).item.tag, "closed");
         else await endsWith(item, "base_moved_after_push");
         const prior = [undefined, ...ids.slice(0, -1)];

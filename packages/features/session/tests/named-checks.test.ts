@@ -437,3 +437,54 @@ test("a loop on the second go leaves the first commit in place", async (t) => {
   assert.equal(goes, 2);
   assert.equal(w.f.steps.filter((step) => step === "interrupt").length, 1);
 });
+
+const point = { file: "added.mjs", what: "The new file. The value can be changed in place." };
+const more = JSON.stringify({ extra: true, leaveOut: [{ ...point, line: null }] });
+
+// Why: a change that is more than its ticket needs costs review rounds. The writer can still cut it in the same turn.
+test("the writer gets one second go when the change is more than its ticket needs", async (t) => {
+  const w = writer(t, objective("Set the value to 2."));
+  w.write("value.mjs", `export { value } from "./added.mjs";\n`);
+  w.write("pnpm-lock.yaml", "generated\n".repeat(50));
+  w.f.state.head = w.commit();
+  const asked: string[] = [];
+  w.f.options.ask = async ({ text }) => {
+    asked.push(text);
+    return `\`\`\`json\n${more}\n\`\`\``;
+  };
+  let goes = 0;
+  w.f.state.turn = async function* () {
+    yield { type: "session.started", nativeSessionId: "native", cliVersion: w.f.pins.cliVersion };
+    if (++goes === 2) {
+      w.write("value.mjs", "export const value = 2;\n");
+      w.f.state.head = w.commit();
+    }
+    yield { type: "turn.completed", stopReason: "end" };
+  };
+  assert.equal((await w.finish()).head, w.f.state.head);
+  assert.deepEqual([goes, asked.length], [2, 1]);
+  assert.ok(w.f.inputs[1]?.objective.text.includes(JSON.stringify({ points: [point] })));
+  const { size, ticket, diff } = JSON.parse(asked[0]?.split("\n")[1] ?? "");
+  assert.deepEqual(size, { added: 3, parts: ["."] });
+  assert.ok(ticket.includes("Set the value to 2.") && diff.includes("+export const value = 2;"));
+  assert.ok(diff.includes("new.test.mjs") && !diff.includes("pnpm-lock"));
+});
+
+// Why: the look is advice. Whatever becomes of it, the finished commit goes on to the review.
+for (const [name, said] of Object.entries({
+  "says no": '{"extra":false}',
+  "says something else": "Yes, a lot.",
+  "gives nothing": undefined,
+  fails: new Error("no program"),
+  "names a protected value": more.replace("The new file", "previous-bearer"),
+}))
+  test(`the finished commit goes on unchanged when the quick look ${name}`, async (t) => {
+    const w = writer(t, objective("Set the value to 2."));
+    const first = w.f.state.head;
+    w.f.options.ask = async () => {
+      if (said instanceof Error) throw said;
+      return said;
+    };
+    assert.equal((await w.finish()).head, first);
+    assert.equal(w.f.inputs.length, 1);
+  });

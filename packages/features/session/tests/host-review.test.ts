@@ -88,6 +88,24 @@ test("a review reads the sealed copy, without a network, a tool of the factory o
   await assert.rejects(a.read(), { type: "journal_invalid" });
 });
 
+// A joined commit never entered the writer's mirror. The review still runs without a network.
+test("a review of a join reads its checked copy and seals the answer", async (t) => {
+  const f = reviewing(t, JSON.stringify(approve));
+  f.launch.review = { ...review, joinedMirror: "item.copy" };
+  const { prepare } = f.options.workspace;
+  f.options.workspace.prepare = (request) => {
+    assert.deepEqual(request.repository, { path: join(f.root, "..", "joined", "item.copy"), baseRevision: head });
+    return prepare(request);
+  };
+  const a = await f.open();
+  await a.ready();
+  assert.equal((await a.run(execution)).variant, "completed");
+  assert.deepEqual(
+    f.kept.map((text) => JSON.parse(text)),
+    [approve],
+  );
+});
+
 // Why: the count of the keys must not take a quotation mark, a colon or a brace inside a text for a key.
 test("an answer whose texts look like JSON is still an answer", async (t) => {
   const said = { ...approve, summary: '"answer": "ask_owner", {"a": 1}', lookedAt: ['x\\": "y', "a\\", ":"] };

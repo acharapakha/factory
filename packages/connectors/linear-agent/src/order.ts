@@ -2,8 +2,9 @@
 // to-do state, from which the factory starts a ticket. It can be run again after a stop at any point: the source returns
 // a link that exists, and a ticket that is to do already is not written.
 
-import type { WorkSource, WorkSourceError } from "@acharapakha/factory-ports/work-source";
-import { type CreatedTicket, elsewhere, misplacedReason } from "./create.ts";
+import type { WorkSource, WorkSourceError, WorkSourceIssue } from "@acharapakha/factory-ports/work-source";
+import { type CreatedTicket, differences, elsewhere, misplacedReason, type PlannedText } from "./create.ts";
+import { textDigest } from "./markdown.ts";
 import type { Ticket } from "./ticket-list.ts";
 
 export interface OrderTicketsInput {
@@ -15,6 +16,17 @@ export interface OrderTicketsInput {
   readonly created: readonly CreatedTicket[];
   /** Whether the tickets are moved to the to-do state once they are linked. */
   readonly todo: boolean;
+  /** If given, a ticket that somebody changed since its creation is not moved. */
+  readonly texts?: {
+    readonly planned: ReadonlyMap<string, PlannedText>;
+    /** Whether a ticket that is not as planned stays too when nobody can say what its first text was. */
+    readonly keepUnknown: boolean;
+  };
+}
+export interface ChangedTicket {
+  readonly key: string;
+  /** What is not as planned. */
+  readonly differs: CreatedTicket["differs"];
 }
 interface Progress {
   /** The number of confirmed links. */
@@ -23,6 +35,8 @@ interface Progress {
   readonly moved: readonly string[];
   /** The keys of the tickets that stay as a person has left them. */
   readonly kept: readonly string[];
+  /** Those of `kept` that are still in the backlog because of their text. Missing if there is none. */
+  readonly changed?: readonly ChangedTicket[];
 }
 export type OrderTicketsResult =
   | (Progress & { readonly ok: true })
@@ -32,18 +46,30 @@ const because = (error: WorkSourceError): string =>
   ("reason" in error ? `${error.kind}: ${error.reason}` : error.kind).replace(/\s+/g, " ").trim();
 
 export async function orderTickets(input: OrderTicketsInput): Promise<OrderTicketsResult> {
-  const { source, teamId, projectId, tickets, created, todo } = input;
+  const { source, teamId, projectId, tickets, created, todo, texts } = input;
   let links = 0;
   const moved: string[] = [];
   const kept: string[] = [];
+  const changed: ChangedTicket[] = [];
+  const progress = (): Progress => ({ links, moved, kept, ...(changed.length === 0 ? {} : { changed }) });
   const stop = (reason: string, key?: string): OrderTicketsResult => ({
     ok: false,
     reason,
     ...(key === undefined ? {} : { key }),
-    links,
-    moved,
-    kept,
+    ...progress(),
   });
+
+  /** What somebody changed in the ticket. What Linear itself rewrote at the creation does not count. */
+  const changedText = (key: string, issue: WorkSourceIssue): CreatedTicket["differs"] => {
+    if (texts === undefined) return [];
+    const planned = texts.planned.get(key);
+    if (planned === undefined) throw new Error(`orderTickets: no planned text for ${key}`);
+    const differs = differences(issue, planned);
+    if (differs.length === 0) return [];
+    const stays =
+      planned.first === undefined ? texts.keepUnknown : textDigest(issue.title, issue.description) !== planned.first;
+    return stays ? differs : [];
+  };
 
   // Everything that can be checked is checked before the first write.
   const ids = new Map(created.map(({ key, issueId }) => [key, issueId]));
@@ -77,7 +103,7 @@ export async function orderTickets(input: OrderTicketsInput): Promise<OrderTicke
     }
   }
 
-  if (todoStateId === undefined) return { ok: true, links, moved, kept };
+  if (todoStateId === undefined) return { ok: true, ...progress() };
   for (const { key } of tickets) {
     const issueId = idOf(key);
     const issue = await source.getIssue({ kind: "id", id: issueId });
@@ -91,6 +117,12 @@ export async function orderTickets(input: OrderTicketsInput): Promise<OrderTicke
       continue;
     }
     if (state.category === "backlog") {
+      const differs = changedText(key, issue.value);
+      if (differs.length > 0) {
+        kept.push(key);
+        changed.push({ key, differs });
+        continue;
+      }
       const result = await source.updateIssueStatus({ issueId, stateId: todoStateId });
       if (!result.ok) {
         const advice = `look at the state of the ticket of ${key} in Linear, then run again`;
@@ -99,5 +131,5 @@ export async function orderTickets(input: OrderTicketsInput): Promise<OrderTicke
     }
     moved.push(key);
   }
-  return { ok: true, links, moved, kept };
+  return { ok: true, ...progress() };
 }
