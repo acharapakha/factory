@@ -122,6 +122,10 @@ function knownFailure(error: unknown, commandId?: string): Outcome | undefined {
   if (error instanceof IntentConflict) return { status: "refused", code: "IDEMPOTENCY_CONFLICT", ...id };
 }
 
+/** The factory writes an empty list of network hosts for every new project. */
+const NO_HOSTS_YET =
+  "Its agents reach no network host yet. If its checks install packages, the owner adds the hosts to allowedHosts in the project's file and starts the factory again before the first ticket.";
+
 /** Codes of a connection that was never made. A dropped one has others. */
 const NOT_CONNECTED: readonly unknown[] = ["ECONNREFUSED", "ENOTFOUND"];
 
@@ -455,9 +459,10 @@ export function createCommands(
             state: "pending",
             requestId,
             project,
-            message: `The factory has the request. ${now}`,
+            message: `The factory has the request. ${now} ${NO_HOSTS_YET}`,
           };
-        return { status: "ok", data: { project, settled: true }, text: `${project.name}: ${now}` };
+        const data = { project, settled: true, note: NO_HOSTS_YET };
+        return { status: "ok", data, text: `${project.name}: ${now}\n${NO_HOSTS_YET}` };
       } catch (error) {
         // The client checks the form of a request before it sends it.
         if (checked && !sent && error instanceof TypeError)
