@@ -326,8 +326,8 @@ export function mainDecision(answer: MainVerification | null, elapsedMs: number,
   if (answer?.variant === "failed") {
     // Recorded failures have no cause and must still end immediately with the original name.
     if (answer.cause === "broken_before") return mainRed("main_red_before:", answer.check);
-    if (answer.cause !== "maybe_chance") return mainRed("main_red:", answer.check);
-    failedOnce = answer.check;
+    if (answer.cause === "maybe_chance") failedOnce = answer.check;
+    else if (answer.cause !== "unknown" || failedOnce === undefined) return mainRed("main_red:", answer.check);
   }
   // An inconclusive poll cannot erase a known failure.
   if (failedOnce !== undefined) {

@@ -21,7 +21,7 @@ export interface CheckLogs {
 }
 
 export type EvidenceRequest = Parameters<CheckEvidenceReader["readCheckEvidence"]>[0] & {
-  /** For a merged commit, look past failures that already existed on the base. */
+  /** For a merged commit, prefer a repeated failure of a job that passed on the base. */
   readonly preferNewFailure?: boolean;
 };
 type Row = Record<string, unknown> & { id: number };
@@ -301,11 +301,34 @@ export async function readEvidence(
   const first = usable[0];
   if (!first)
     return { kind: "unavailable", reason: preferNewFailure && candidates.length ? "base_unknown" : "no_failed_step" };
+  type Candidate = (typeof usable)[number];
+  async function attemptsFor({ entry, failed, run }: Candidate, passed: CheckExecution) {
+    const observations: Observation[] = [{ ...failed, name: entry.name, conclusion: "failure" }];
+    if (!includeAttempts && !preferNewFailure) return observations;
+    const jobIds = new Set(verified.map(({ failed }) => failed.jobId));
+    const seenChecks = new Set(checkIds);
+    jobIds.add(passed.jobId);
+    seenChecks.add(passed.checkRunId);
+    let before = failed.attempt;
+    while (before > 1) {
+      const earlier = await execution(session, cache, run, entry, headSha, before);
+      if (earlier === null) break;
+      if (!earlier || jobIds.has(earlier.identity.jobId) || seenChecks.has(earlier.identity.checkRunId)) return;
+      jobIds.add(earlier.identity.jobId);
+      seenChecks.add(earlier.identity.checkRunId);
+      observations.push({ ...earlier.identity, name: entry.name, conclusion: earlier.conclusion });
+      if (preferNewFailure && earlier.conclusion !== "failure") break;
+      before = earlier.identity.attempt;
+    }
+    return observations;
+  }
+
   const base = await runs(session, baseSha);
   let failedBefore = 0;
-  let selected: ((typeof usable)[number] & { passed: CheckExecution }) | undefined;
+  let selected: (Candidate & { passed: CheckExecution; observations: Observation[] | undefined }) | undefined;
   for (const candidate of preferNewFailure ? usable : [first]) {
     const { entry, failed } = candidate;
+    if (selected && failed.attempt === 1) continue;
     const run = unique(base?.filter((r) => r.workflow_id === failed.workflowId && !superseded(r, base)));
     if (!run || head.some((r) => r.id === run.id)) continue;
     const previous = await execution(session, cache, run, entry, baseSha);
@@ -316,11 +339,16 @@ export async function readEvidence(
       previous.identity.suiteId === failed.suiteId
     )
       continue;
-    if (previous.conclusion === "success") {
-      selected = { ...candidate, passed: previous.identity };
+    if (previous.conclusion === "failure") failedBefore++;
+    if (previous.conclusion !== "success") continue;
+    const observations = await attemptsFor(candidate, previous.identity);
+    const choice = { ...candidate, passed: previous.identity, observations };
+    // Keep the first new failure even if its history is unreadable, unless a later job proves a repeat.
+    selected ??= choice;
+    if (observations && observations.length > 1 && observations.every((job) => job.conclusion === "failure")) {
+      selected = choice;
       break;
     }
-    if (previous.conclusion === "failure") failedBefore++;
   }
   if (!selected) {
     // Missing steps and candidates beyond the limit also leave the comparison incomplete.
@@ -332,23 +360,8 @@ export async function readEvidence(
       ...(includeAttempts && { checkRunId: first.failed.checkRunId }),
     };
   }
-  const { entry, failed, step, passed } = selected;
-  const observations: Observation[] = [{ ...failed, name: entry.name, conclusion: "failure" }];
-  if (includeAttempts) {
-    const jobIds = new Set(verified.map(({ failed }) => failed.jobId));
-    jobIds.add(passed.jobId);
-    checkIds.add(passed.checkRunId);
-    let before = failed.attempt;
-    while (before > 1) {
-      const earlier = await execution(session, cache, selected.run, entry, headSha, before);
-      if (earlier === null) break;
-      if (!earlier || jobIds.has(earlier.identity.jobId) || checkIds.has(earlier.identity.checkRunId)) return unknown;
-      jobIds.add(earlier.identity.jobId);
-      checkIds.add(earlier.identity.checkRunId);
-      observations.push({ ...earlier.identity, name: entry.name, conclusion: earlier.conclusion });
-      before = earlier.identity.attempt;
-    }
-  }
+  const { entry, failed, step, passed, observations } = selected;
+  if (!observations) return unknown;
   const log = await download(failed.jobId, step.number);
   if (!log?.raw.length) return { kind: "unavailable", reason: "log_unavailable" };
   const { raw, withheld } = log;
