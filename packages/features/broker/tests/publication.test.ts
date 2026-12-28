@@ -1,0 +1,334 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { digest } from "@acharapakha/factory-contracts/digest";
+import * as broker from "../src/activities/index.ts";
+import { readChange } from "../src/api/index.ts";
+import { base, fixture, head, merged, old } from "./fakes.ts";
+
+function publication(existing = false) {
+  const f = fixture(existing);
+  f.proposal.steps.pop();
+  f.proposal.effectClass = "open_pr";
+  f.proposal.operationKey = "publication";
+  return f;
+}
+
+function mergeOnly() {
+  const f = fixture(true);
+  const merge = f.proposal.steps.pop();
+  assert.ok(merge);
+  f.proposal.steps = [{ ...merge, dependsOn: [] }];
+  f.proposal.operationKey = "finish";
+  f.store.source.expectedOldRevision = f.remote.ref = head;
+  return f;
+}
+
+const pull = { variant: "known", connectorInstanceId: "connector", repo: { owner: "org", name: "repo" }, number: 7 };
+
+test("opening or updating a pull request completes publication only after both proofs", async () => {
+  for (const existing of [false, true]) {
+    const f = publication(existing);
+    await f.ready();
+    await f.send("push");
+    assert.equal((await f.dispatch(f.request("pr"))).receiptState, "observed");
+    assert.equal(broker.readPublication(f.store.op), null);
+    await f.probe("pr");
+    assert.equal(f.store.op.plan.tag, "complete");
+    assert.deepEqual(
+      f.store.grant?.rows.map((r) => r.state),
+      ["consumed", "consumed"],
+    );
+    assert.equal(broker.readShipment(f.store.op).completion, null);
+    assert.deepEqual(readChange(f.store.op).pullRequest, pull);
+    assert.deepEqual(broker.readPublication(f.store.op), {
+      repo: f.store.source.repo,
+      branch: "factory/item",
+      baseBranch: "main",
+      headRevision: head,
+      baseRevision: base,
+      prNumber: 7,
+      representationDigest: f.remote.bodyDigest,
+    });
+  }
+});
+
+test("inconsistent records and complete shipments cannot prove publication", async () => {
+  const f = publication();
+  await f.ready();
+  await f.send("push");
+  await f.send("pr");
+  const { op } = f.store;
+  const ship = fixture();
+  await ship.ready();
+  for (const id of ["push", "pr", "merge"]) await ship.send(id);
+  for (const bad of [
+    null,
+    {},
+    ship.store.op,
+    { ...op, verifiedPrNumber: 8 },
+    { ...op, source: { ...op.source, baseRevision: old } },
+    { ...op, approvalId: "other" },
+    { ...op, attempts: [] },
+    { ...op, attempts: op.attempts.map((a) => ({ ...a, request: { ...a.request, operationId: "other" } })) },
+    { ...op, proposal: { ...op.proposal, scope: { ...op.proposal.scope, itemId: "another" } } },
+    { ...op, observations: op.observations.slice(1) },
+    { ...op, observations: op.observations.slice(0, 1) },
+    { ...op, steps: ship.store.op.steps },
+    { ...op, plan: { ...op.plan, steps: ship.store.op.plan.steps } },
+    ...op.plan.steps.map((step) => ({
+      ...op,
+      plan: {
+        ...op.plan,
+        steps: op.plan.steps.map((s) => (s === step ? { ...s, receipt: { ...s.receipt, tag: "observed" } } : s)),
+      },
+    })),
+    { ...op, steps: op.steps.map((s) => ({ ...s, rendered: { digest: digest("edit") } })) },
+  ])
+    assert.equal(broker.readPublication(bad), null);
+});
+
+test("a merge uses the published text and its own single approved use", async () => {
+  const f = mergeOnly();
+  await f.ready();
+  assert.deepEqual(readChange(f.store.op).pullRequest, pull);
+  const request = f.request("merge");
+  const answer = await f.dispatch(request);
+  assert.equal(answer.receiptState, "observed");
+  assert.deepEqual(await f.dispatch(request), answer);
+  await f.probe("merge");
+  assert.equal(f.store.op.plan.tag, "complete");
+  assert.equal(f.store.grant?.state.tag, "consumed");
+  assert.deepEqual(f.reservations, ["reserved"]);
+  assert.partialDeepStrictEqual(f.sends, [
+    {
+      prNumber: 7,
+      expectedPrRepresentationDigest: f.remote.bodyDigest,
+      expectedHeadSha: head,
+      expectedBaseSha: base,
+      expectedBaseRef: "main",
+    },
+  ]);
+  assert.deepEqual(readChange(f.store.op).pullRequest, { ...pull, mergeRevision: merged });
+});
+
+test("even with the same binding a publication approval has no merge step", async () => {
+  const p = publication();
+  await p.ready();
+  const f = mergeOnly();
+  await f.propose();
+  const approval = p.request("pr").approval;
+  assert.ok(approval && p.store.grant);
+  f.store.grant = { ...p.store.grant, bindingDigest: f.store.op.bindingDigest };
+  assert.equal((await f.dispatch({ ...f.request("merge"), approval })).receiptState, "denied");
+  assert.deepEqual(f.store.grant.rows, []);
+  assert.equal(f.sends.length, 0);
+  f.store.approve();
+  await f.send("merge");
+});
+
+test("a merge requires the published head and an existing pull request", async () => {
+  const f = mergeOnly();
+  f.store.source.expectedOldRevision = f.remote.ref = old;
+  await assert.rejects(f.propose());
+  f.store.source.openPr = null;
+  delete f.store.source.expectedPreviousRepresentationDigest;
+  f.store.source.expectedOldRevision = f.remote.ref = head;
+  await assert.rejects(f.propose());
+});
+
+// The gate reads the target branch itself. Refusing here would end the ticket, where a join only has to go on.
+test("a target branch that moved after the publication is left for the gate to find", async () => {
+  const f = mergeOnly();
+  f.remote.prBase = old;
+  assert.equal((await f.propose()).disposition, "allowed");
+});
+
+test("a publication cannot include a merge", async () => {
+  const f = fixture();
+  f.proposal.effectClass = "open_pr";
+  await assert.rejects(f.propose());
+});
+
+for (const change of ["head", "text", "base", "draft"]) {
+  test(`a changed ${change} stops a merge after approval`, async () => {
+    const f = mergeOnly();
+    await f.ready();
+    if (change === "head") f.remote.prHead = old;
+    if (change === "text") f.remote.bodyDigest = digest("edit");
+    if (change === "base") f.remote.prBase = old;
+    if (change === "draft") f.remote.draft = true;
+    assert.equal((await f.dispatch(f.request("merge"))).receiptState, "denied");
+    assert.equal(f.store.grant?.state.tag, "voided");
+    assert.equal(f.sends.length, 0);
+    assert.deepEqual(readChange(f.store.op).pullRequest, pull);
+  });
+}
+
+test("a probe adopts a lost merge answer without a second send", async () => {
+  const f = mergeOnly();
+  await f.ready();
+  const { mergePr } = f.host;
+  f.host.mergePr = async (input) => {
+    await mergePr(input);
+    throw new Error("disconnected");
+  };
+  const { operationId, receiptState } = await f.dispatch(f.request("merge"));
+  assert.equal(receiptState, "uncertain");
+  const proof = await f.probe("merge", "reconciling");
+  assert.ok("variant" in proof && proof.variant === "present_matching");
+  await f.api["effect.reconcile.v1"]({
+    operationId,
+    stepId: "merge",
+    scope: f.proposal.scope,
+    variant: "probe",
+    probeEvidenceRef: proof.evidenceRef,
+    reconcileAttempt: 1,
+  });
+  assert.equal(f.sends.length, 1);
+  assert.equal(f.store.grant?.state.tag, "consumed");
+  assert.equal(broker.readShipment(f.store.op).completion?.mergedRevision, merged);
+  assert.deepEqual(readChange(f.store.op).pullRequest, { ...pull, mergeRevision: merged });
+});
+
+test("a new approval still waits for the check that failed on this head", async () => {
+  const f = mergeOnly();
+  f.store.source.requiredChecks = [];
+  await f.ready();
+  f.remote.ci = "failed";
+  assert.equal((await f.dispatch(f.request("merge"))).receiptState, "proposed");
+  const wait = readChange(f.store.op).wait;
+  const grant = f.store.grant;
+  assert.ok(grant);
+  grant.state = { tag: "voided", cause: "revoked", scope: grant.state.scope };
+  await f.ready();
+  f.remote.facts.checks_on_head = {
+    status: "known",
+    checks: {
+      headSha: head,
+      overall: "green",
+      entries: [{ name: "other", kind: "check_run", status: "completed", conclusion: "success" }],
+    },
+  };
+  assert.partialDeepStrictEqual(await f.dispatch(f.request("merge")), {
+    receiptState: "proposed",
+    recoveryRef: "ci_check_missing:test",
+  });
+  assert.equal(f.sends.length, 0);
+  assert.ok(wait?.until);
+  f.time.value = Date.parse(wait.until);
+  delete f.remote.facts.checks_on_head;
+  assert.equal((await f.dispatch(f.request("merge"))).receiptState, "denied");
+});
+
+test("a join can close a released merge after the base moves, but never a publication", async () => {
+  for (const f of [publication(true), mergeOnly()]) {
+    const merging = f.proposal.steps.length === 1;
+    await f.ready();
+    if (merging) {
+      f.store.waitsUntil = new Date(f.time.value).toISOString();
+      assert.equal((await f.dispatch(f.request("merge"))).receiptState, "proposed");
+      f.store.waitsUntil = null;
+    } else await f.send("push");
+    f.remote.facts.base_ref = { status: "known", state: "present", sha: old };
+    const request = f.request(merging ? "merge" : "pr");
+    assert.equal((await f.dispatch(request)).recoveryRef, "base_moved");
+    const { projectId, itemId, traversalId } = request.scope;
+    assert.ok(itemId && traversalId && request.approval);
+    const pushed = { operationId: request.operationId, approvalId: request.approval.approvalId };
+    const close = () =>
+      broker.closeForJoin(f.deps, {
+        projectId,
+        itemId,
+        traversalId,
+        stageId: "ship",
+        number: 1,
+        requestId: "join",
+        pushed,
+      });
+    const text = f.remote.bodyDigest;
+    f.remote.bodyDigest = digest("edited");
+    assert.equal(await close(), null);
+    f.remote.bodyDigest = text;
+    const proof = await close();
+    assert.deepEqual(
+      proof,
+      merging ? { headRevision: head, baseSha: base, prNumber: 7, representationDigest: text } : null,
+    );
+    assert.deepEqual(await close(), proof);
+  }
+});
+
+for (const step of ["merge", "pr"] as const) {
+  test(`recovery settles a released ${step} but leaves an uncertain call with the owner`, async () => {
+    for (const lost of [true, false]) {
+      const f = step === "merge" ? mergeOnly() : publication(true);
+      await f.ready();
+      if (step === "pr") await f.send("push");
+      if (lost) {
+        f.host[step === "merge" ? "mergePr" : "updatePr"] = async () => {
+          throw new Error("disconnected");
+        };
+      } else f.store.waitsUntil = new Date(f.time.value).toISOString();
+      assert.equal((await f.dispatch(f.request(step))).receiptState, lost ? "uncertain" : "proposed");
+      f.host[step === "merge" ? "probeMerge" : "probePr"] = async () => ({
+        ok: true,
+        result: {
+          variant: "present_conflicting",
+          targetId: "org/repo#7",
+          difference: { summary: "moved", mismatches: [{ field: "headSha", expected: head, actual: old }] },
+          evidence: {
+            probe: step === "merge" ? "pr_merged_at_sha" : "pr_matches_digest",
+            headSha: old,
+            observedAtMs: f.time.value,
+          },
+        },
+      });
+      const recover = () => broker.recoverShipment({ ...f.deps, endedItems: f.store }, f.store.op.operationId);
+      if (!lost) {
+        const grant = f.store.grant;
+        assert.ok(grant);
+        const rows = grant.rows;
+        grant.rows = rows.filter((row) => row.state !== "released");
+        assert.equal(await recover(), "needs_owner");
+        assert.ok(f.store.grant);
+        f.store.grant.rows = rows;
+      }
+      assert.equal(await recover(), lost ? "needs_owner" : "settled");
+      assert.equal(await recover(), lost ? "needs_owner" : "settled");
+      assert.equal(f.sends.length, step === "merge" ? 0 : 1);
+    }
+  });
+}
+
+test("only the final red check on the published change proves a failed merge", async () => {
+  const f = mergeOnly();
+  await f.ready();
+  f.remote.ci = "failed";
+  const waiting = f.request("merge");
+  assert.equal((await f.dispatch(waiting)).receiptState, "proposed");
+  f.time.value += 5 * 60_000;
+  const request = f.request("merge");
+  assert.equal((await f.dispatch(request)).receiptState, "denied");
+  const key = {
+    projectId: "project",
+    itemId: "item",
+    traversalId: "pass",
+    operationId: request.operationId,
+    approvalId: "approval",
+    dispatchAttemptId: request.dispatchAttemptId,
+  };
+  const { op } = f.store;
+  assert.deepEqual(f.store.grant?.rows, []);
+  assert.partialDeepStrictEqual(broker.readFailedMerge(op, key), {
+    prNumber: 7,
+    headRevision: head,
+    baseRevision: base,
+    representationDigest: f.remote.bodyDigest,
+    checks: { overall: "failed" },
+  });
+  assert.equal(broker.readFailedMerge(op, { ...key, dispatchAttemptId: waiting.dispatchAttemptId }), null);
+  assert.equal(broker.readFailedMerge({ ...op, source: { ...op.source, openPr: 8 } }, key), null);
+  assert.equal(broker.readFailedMerge({ ...op, verifiedPrNumber: 8 }, key), null);
+  const repo = { ...op.source.repo, name: "other" };
+  assert.equal(broker.readFailedMerge({ ...op, source: { ...op.source, repo } }, key), null);
+});

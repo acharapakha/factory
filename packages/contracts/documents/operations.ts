@@ -338,6 +338,15 @@ export const operations = [
     },
   },
   {
+    operationId: "GetDeliveryOrder",
+    method: "GET",
+    path: "/v1/projects/{projectId}/delivery-order",
+    scope: "project",
+    status: 200,
+    noStore: true,
+    input: null,
+  },
+  {
     operationId: "GetEffectiveSettings",
     method: "GET",
     path: "/v1/projects/{projectId}/settings/effective",

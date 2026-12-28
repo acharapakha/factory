@@ -3,6 +3,7 @@ import {
   type EffectProposal,
   type Scope,
   type StepDispatchRequest,
+  validateDigest,
   validateFinalCheck,
   validateStepScopeFacts,
 } from "@acharapakha/factory-contracts";
@@ -10,7 +11,7 @@ import { finalCheckEvent } from "@acharapakha/factory-domain/effects";
 import type { Decision } from "@acharapakha/factory-domain/policy";
 import { effectTransaction, type ProjectContext, type Reads, StorageError } from "@acharapakha/factory-platform-db";
 import { isOperation, redUntil } from "../stored-operation.ts";
-import { fingerprint } from "./facts.ts";
+import { fingerprint, isBoundOperation } from "./facts.ts";
 import { answered, Refusal } from "./records.ts";
 import type { PullRequestText } from "./request-text.ts";
 import { ticketNamed } from "./ticket-named.ts";
@@ -118,7 +119,7 @@ interface FailedMergeRequest {
 
 /** Only the attempt that ended the operation can establish a failed merge. A later gate read cannot. */
 export function readFailedMerge(body: unknown, request: FailedMergeRequest) {
-  if (!isOperation(body)) return null;
+  if (!isBoundOperation(body)) return null;
   const { plan, proposal, source, verifiedPrNumber: prNumber } = body;
   const { projectId, itemId, traversalId, operationId, approvalId, dispatchAttemptId } = request;
   if (
@@ -131,19 +132,11 @@ export function readFailedMerge(body: unknown, request: FailedMergeRequest) {
   )
     return null;
 
-  const [push, pr, merge] = proposal.steps;
+  const merge = proposal.steps.at(-1);
+  if (merge?.actionContract !== "merge") return null;
+  const receipt = plan.steps.at(-1)?.receipt;
   if (
-    proposal.steps.length !== 3 ||
-    push?.actionContract !== "git_push" ||
-    (pr?.actionContract !== "open_pr" && pr?.actionContract !== "update_pr") ||
-    merge?.actionContract !== "merge"
-  )
-    return null;
-  const receiptOf = (id: string) => plan.steps.find((s) => s.stepKey === id)?.receipt;
-  const receipt = receiptOf(merge.stepId);
-  if (
-    receiptOf(push.stepId)?.tag !== "verified" ||
-    receiptOf(pr.stepId)?.tag !== "verified" ||
+    !plan.steps.slice(0, -1).every((s) => s.receipt.tag === "verified") ||
     receipt?.tag !== "denied" ||
     receipt.cause !== "condition_unmet" ||
     receipt.applied !== "not_applied" ||
@@ -181,7 +174,8 @@ export function readFailedMerge(body: unknown, request: FailedMergeRequest) {
   const visibility = snapshot?.live?.repo_visibility;
   const until = redUntil(body, fact);
   const { repo, branch, headRevision, baseBranch, baseRevision } = source;
-  const representationDigest = body.steps.find((s) => s.facts.stepId === pr.stepId)?.rendered?.digest;
+  const representationDigest =
+    proposal.steps.length === 1 ? source.expectedPreviousRepresentationDigest : body.steps[1]?.rendered?.digest;
   if (
     !snapshot ||
     !validateStepScopeFacts(snapshot.facts) ||
@@ -204,7 +198,7 @@ export function readFailedMerge(body: unknown, request: FailedMergeRequest) {
     pull.pr.headSha !== headRevision ||
     pull.pr.baseRef !== baseBranch ||
     pull.pr.baseSha !== baseRevision ||
-    !representationDigest ||
+    !validateDigest(representationDigest) ||
     pull.pr.representationDigest !== representationDigest
   )
     return null;

@@ -1,0 +1,12 @@
+{
+  "value": {
+    "projectId": "proj-1",
+    "holder": {
+      "variant": "held",
+      "itemId": "item-1",
+      "stageId": "ship",
+      "claimedAt": "2026-01-02T03:04:05.000Z"
+    },
+    "next": { "variant": "ordered", "itemIds": ["item-3", "item-2"] }
+  }
+}

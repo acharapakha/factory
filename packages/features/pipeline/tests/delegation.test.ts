@@ -380,3 +380,16 @@ for (const timeLimitMs of [30000, 90000])
       assert.equal((await item.sent()).filter((s) => s.name === "session.runCommand.v1").length, 1);
     });
   });
+
+// Why: a question that is open until the stage ends leaves no time to use its answer.
+test("each run of a timed stage learns when its question has to end, and an untimed one has no such end", async () => {
+  await lab.item(given, { [advance]: async () => done }, async (item) => {
+    const before = await lab.env.currentTimeMs();
+    await item.result();
+    const [writer, review] = await item.runStarts();
+    const ends = Date.parse(writer?.askUntil ?? "") - before;
+    // The stage has an hour, and a quarter of it stays for the work.
+    assert.ok(ends >= 45 * 60_000 && ends < 50 * 60_000, String(ends));
+    assert.equal(review?.askUntil, undefined);
+  });
+});
