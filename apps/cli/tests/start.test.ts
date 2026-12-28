@@ -12,7 +12,8 @@ test("start says that a ticket is already at work and why one was refused", asyn
   assert.equal(refused.status, 1);
   assert.match(refused.stderr, /The ticket is closed or archived\. \(closed_ticket\)/);
   const busy = await (await setup(t, "open-item")).run("start", "DEMO-1");
-  assert.match(busy.stderr, /Another ticket of this project is still at work\..*\(open_item:item-9\)/);
+  // A ticket can reserve the next place while it waits to resume.
+  assert.match(busy.stderr, /Another ticket of this project is still open\..*\(open_item:item-9\)/);
 });
 
 const shown = `sha256:${"b".repeat(64)}`;
