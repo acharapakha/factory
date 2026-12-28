@@ -2,7 +2,7 @@
 // `pnpm factory:secrets` makes the private folder for its passwords and keys.
 
 import { execFile, spawnSync } from "node:child_process";
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import {
   chmodSync,
   closeSync,
@@ -15,7 +15,6 @@ import {
   openSync,
   readdirSync,
   readFileSync,
-  readlinkSync,
   realpathSync,
   renameSync,
   rmSync,
@@ -50,6 +49,8 @@ import {
   installBoard,
   installNewestBoard,
 } from "./board.ts";
+import { readBuild, sameBuild } from "./build.ts";
+import { ask, type Env, PLAIN, pick } from "./command.ts";
 import { imageProgram, sandboxImage } from "./images.ts";
 import { compatible, directory, launch } from "./launch.ts";
 import {
@@ -107,7 +108,6 @@ const SETUP_LOGIN_MS = 29 * 24 * 60 * 60_000;
 export const PROXY_IMAGE =
   "node:26-trixie-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e";
 
-type Env = Readonly<Record<string, string>>;
 /** Where the factory keeps what must outlive a start. Everything is under one folder outside the repository. */
 export interface Places {
   readonly home: string;
@@ -179,10 +179,6 @@ export interface Machine {
   readonly scanner: string;
   readonly claudeProgram: string;
 }
-const pick = (env: NodeJS.ProcessEnv, names: readonly string[]): Env =>
-  Object.fromEntries(names.flatMap((name) => (env[name] === undefined ? [] : [[name, env[name]]])));
-/** What every program gets of the caller's environment. */
-const PLAIN = ["HOME", "LANG", "LOGNAME", "PATH", "TMPDIR", "TZ", "USER"];
 const forDocker = (env: NodeJS.ProcessEnv): Env =>
   pick(env, [...PLAIN, ...Object.keys(env).filter((name) => name.startsWith("DOCKER_"))]);
 /** The stack takes its settings from the caller's variables, as `pnpm stack:up` does. */
@@ -851,12 +847,6 @@ function clearProxy(file: string) {
   writePrivate(file, JSON.stringify({ version: 1, runs: [] }), 0o644);
 }
 
-function ask(file: string, args: readonly string[], env: Env, raw = false): Promise<string | undefined> {
-  return new Promise((done) => {
-    const options = { env, cwd: join(REPOSITORY, "deploy/local"), timeout: 30_000, maxBuffer: 1 << 24 };
-    execFile(file, args, options, (error, out) => done(error ? undefined : raw ? out : out.trim()));
-  });
-}
 const compose = (env: NodeJS.ProcessEnv, ...args: string[]) => ask("docker", ["compose", ...args], forStack(env));
 
 /**
@@ -973,30 +963,6 @@ export function linearPlugin(home: string): string | undefined {
     .filter((file) => readFileSync(file, "utf8").includes('"https://mcp.linear.app/mcp"'))
     .map((file) => dirname(file))
     .find((folder) => existsSync(join(folder, ".claude-plugin/plugin.json")));
-}
-
-/** The commit that runs, with what was changed in it or added to it. Files that Git ignores don't count. */
-export async function readBuild(env: NodeJS.ProcessEnv, repository = REPOSITORY) {
-  const git = (...args: string[]) => ask("git", ["-C", repository, ...args], pick(env, PLAIN));
-  const [head, changes] = [await git("rev-parse", "HEAD"), await git("diff", "HEAD")];
-  // A name can begin with a space.
-  const list = ["-C", repository, "ls-files", "--others", "--exclude-standard", "-z"];
-  const added = await ask("git", list, pick(env, PLAIN), true);
-  if (head === undefined || changes === undefined || added === undefined) return undefined;
-  const hash = createHash("sha256").update(changes);
-  for (const name of added.split("\0").filter(Boolean)) {
-    const file = join(repository, name);
-    const stats = lstatSync(file, { throwIfNoEntry: false });
-    const [kind, content] = stats?.isFile()
-      ? [stats.mode & 0o100 ? "program" : "file", readFileSync(file)]
-      : stats?.isSymbolicLink()
-        ? ["link", readlinkSync(file)]
-        : ["other", ""];
-    // With its length, so that no content can pass for the next file's name.
-    hash.update(`\0${name}\0${kind}\0${content.length}\0`).update(content);
-  }
-  const build = `${head.slice(0, 12)}${changes || added ? `-${hash.digest("hex").slice(0, 12)}` : ""}`;
-  return { commit: head, build };
 }
 
 /** Asks the setup command whether the file is well formed, so its rules are written once. */
@@ -1126,6 +1092,7 @@ function projectProblems(at: Places, projects: readonly LocalProject[]) {
 
 /** What this machine has for the projects, and in words that say what to do, everything that is missing. */
 async function lookAtMachine(at: Places, env: NodeJS.ProcessEnv, docker: boolean): Promise<Found> {
+  const checkout = await readBuild(env);
   const missing: string[] = [];
   const diagnostics: string[] = [];
   const { projects, notices } = await configured(at, env, diagnostics);
@@ -1154,7 +1121,6 @@ async function lookAtMachine(at: Places, env: NodeJS.ProcessEnv, docker: boolean
   const fetchScanner = join(REPOSITORY, "packages/platform/scan/scripts/fetch-gitleaks.ts");
   const scanner = await ask(process.execPath, [fetchScanner], pick(env, PLAIN));
   if (!scanner) missing.push(`The secret scanner can't be fetched. Run: node ${relative(REPOSITORY, fetchScanner)}`);
-  const checkout = await readBuild(env);
   if (!checkout?.build) missing.push("The factory runs from its Git repository, and Git gives no commit here.");
   if (missing.length > 0) return { missing, projects };
   return dockerSocket && claudeProgram && scanner && plugin && checkout?.build
@@ -1402,8 +1368,8 @@ export async function up(
   );
   if (choice.config && config !== choice.config) throw new Refused("The selected stack changed.");
   const unchanged = async () => {
-    const [current, resolved] = await Promise.all([readBuild(env), settings()]);
-    return current?.commit === commit && current.build === machine.build && resolved === config;
+    const [same, resolved] = await Promise.all([sameBuild(env, { commit, build: machine.build }), settings()]);
+    return same && resolved === config;
   };
   const bind = (projects: readonly LocalProject[]) =>
     installation(at, config, env, { machine, projects, commit }, own.host, PROXY_IMAGE, writePrivate, unchanged);
