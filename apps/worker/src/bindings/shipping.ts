@@ -536,7 +536,9 @@ export function shipping({
           ),
         });
         // A merge that the host once turned away still counts as a shipment, and would hold up every other delivery.
-        if (merge && merge.state !== "planned") return { variant: "refused", reason: "base_moved_after_push" };
+        // One that failed in the merge queue was refused without a write, so the ticket goes on.
+        if (merge && merge.state !== "planned" && merge.state !== "refused")
+          return { variant: "refused", reason: "base_moved_after_push" };
       }
       const parent = pushed ? last : published ? made : carried && madeAs(carried.headRevision);
       if (last && last.from !== finished.headRevision) return null;

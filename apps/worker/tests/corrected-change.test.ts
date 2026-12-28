@@ -237,6 +237,9 @@ for (const [name, script] of [
   read.effect = async () => ({ state: "in_progress" });
   assert.equal((await resolver.join({ itemId: "item", traversalId: pass, number: 2 }, read)).reason, "base_moved_after_push");
   read.effect = async () => ({ state: "planned" });
+  assert.equal(typeof (await resolver.join({ itemId: "item", traversalId: pass, number: 2 }, read)), "function");
+  // The broker closes one that failed in the merge queue, so that one is joined.
+  read.effect = async () => ({ state: "refused" });
   const second = await joined();
   updates(second, first);
   assert.deepEqual(second.published.commits.map(c => c.message), ["First", "Join the updated target branch"]);
