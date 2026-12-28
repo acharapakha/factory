@@ -174,9 +174,9 @@ test("the required review of a team is never reported as no review", async () =>
   const rule = (required_reviewers: unknown) => ({ type, parameters: { ...parameters, required_reviewers } });
   const team = { file_patterns: ["*"], reviewer: { id: 1, type: "Team" } };
   for (const [teams, requiredApprovals] of [
-    [[{ ...team, minimum_approvals: 1 }], { status: "unknown", reason: "not_requested" }],
-    [[team], { status: "unknown", reason: "not_requested" }],
-    [{}, { status: "unknown", reason: "not_requested" }],
+    [[{ ...team, minimum_approvals: 1 }], { status: "unknown", reason: "team_review_required" }],
+    [[team], { status: "unknown", reason: "team_review_required" }],
+    [{}, { status: "unknown", reason: "team_review_required" }],
     [[{ ...team, minimum_approvals: 0 }], 0],
     [[], 0],
   ] as const)
