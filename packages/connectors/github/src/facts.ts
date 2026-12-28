@@ -945,7 +945,7 @@ export async function fetchMergeRule(session: ReadSession, repo: CodeHostRepo, b
   // Classic protection can ask for at most six approvals.
   addReviews(classic, 6);
   // A team can have to approve some files while the count for all is zero. Whether it is asked depends on the change.
-  if (teamReview && requiredApprovals === 0) requiredApprovals = unknownFact("not_requested");
+  if (teamReview && requiredApprovals === 0) requiredApprovals = unknownFact("team_review_required");
   if (requiresMergeQueue !== true && (requiresMergeQueue !== false || !withoutClassic(source)))
     requiresMergeQueue = await liveQueue(session, repo, branch);
   return { ...checks, requiresMergeQueue, requiredApprovals, requiresCodeOwnerReview, requiresConversationResolution };
