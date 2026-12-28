@@ -316,10 +316,25 @@ export type GateExit =
 /** How long a merge waits for CI under one approval, and how often it is asked for meanwhile. */
 export const CI_WAIT = { pollMs: 60_000, maxMs: 2 * 60 * 60_000 } as const;
 
+function mainRed(prefix: "main_red:" | "main_red_before:" | "main_red_once:", check: string) {
+  return { next: "red", reason: `${prefix}${check.slice(0, 128 - prefix.length)}` } as const;
+}
+
 /** A late definitive result still tells us what happened to the merge. */
-export function mainDecision(answer: MainVerification | null, elapsedMs: number) {
+export function mainDecision(answer: MainVerification | null, elapsedMs: number, failedOnce?: string) {
   if (answer?.variant === "passed") return { next: "verified" } as const;
-  if (answer?.variant === "failed") return { next: "red", check: answer.check } as const;
+  if (answer?.variant === "failed") {
+    // Recorded failures have no cause and must still end immediately with the original name.
+    if (answer.cause === "broken_before") return mainRed("main_red_before:", answer.check);
+    if (answer.cause !== "maybe_chance") return mainRed("main_red:", answer.check);
+    failedOnce = answer.check;
+  }
+  // An inconclusive poll cannot erase a known failure.
+  if (failedOnce !== undefined) {
+    const remaining = CI_WAIT.maxMs - elapsedMs;
+    if (remaining <= 0) return mainRed("main_red_once:", failedOnce);
+    return { next: "wait", ms: Math.min(5 * 60_000, remaining), failedOnce } as const;
+  }
   if (answer?.variant === "none" && elapsedMs >= 10 * 60_000) return { next: "verified" } as const;
   if (elapsedMs >= CI_WAIT.maxMs) return { next: "unverified" } as const;
   return { next: "wait", ms: Math.min(CI_WAIT.pollMs, CI_WAIT.maxMs - elapsedMs) } as const;

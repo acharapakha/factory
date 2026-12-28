@@ -79,6 +79,8 @@
     "contract_unamended": "The change touches contract tests that nobody agreed to change.",
     "out_of_scope": "The change touches files outside the agreed scope.",
     "main_red": "The change is merged. The named check failed on the target branch. Look at it there.",
+    "main_red_before": "The change is merged. The named check was already failing on the target branch before this change.",
+    "main_red_once": "The change is merged. The named check failed only once on the target branch. It may have been chance. Run it again there.",
     "main_unverified": "The change is merged. Its checks on the target branch gave no result within two hours. Look at them there.",
     "acceptance_not_recorded": "The change was merged, but this could not be recorded. Check the repository.",
     "stage_assessment_escalated": "The result of a stage could not be confirmed. Check the repository.",

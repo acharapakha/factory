@@ -11,6 +11,7 @@ import type {
 import { type Access, type PermissionSet, renewOnce } from "./access.ts";
 import {
   type CheckLogs,
+  type EvidenceRequest,
   type GitHubEvidence,
   type ObserveAttempts,
   type Reading,
@@ -41,6 +42,8 @@ import {
 } from "./http.ts";
 import { MAX_REQUEST_MS } from "./limits.ts";
 import { mirrorRepository, type RepositoryMirror } from "./mirror.ts";
+import { readWith, sha } from "./pr-read.ts";
+import { commitParents } from "./probes.ts";
 import { pullOperations } from "./pulls.ts";
 import { renderPr } from "./render.ts";
 import { verifyWebhook } from "./webhook.ts";
@@ -120,10 +123,8 @@ interface Scope {
 }
 
 interface GitHubCodeHost extends CodeHost, CheckEvidenceReader {
-  readCheckEvidence(
-    input: Parameters<CheckEvidenceReader["readCheckEvidence"]>[0],
-    observe?: ObserveAttempts,
-  ): Promise<GitHubEvidence>;
+  firstParent(repo: CodeHostRepo, revision: string): Promise<string | null>;
+  readCheckEvidence(input: EvidenceRequest, observe?: ObserveAttempts): Promise<GitHubEvidence>;
   checkAccess(repo: CodeHostRepo, permissionSet: PermissionSet): Promise<CodeHostResult<CodeHostGrantedPermissions>>;
   /** Makes or updates a bare copy of one branch on this host and gives the commit GitHub has now. */
   mirrorRepository(mirror: RepositoryMirror): Promise<CodeHostResult<{ readonly revision: string }>>;
@@ -524,6 +525,11 @@ export function githubCodeHost(options: GitHubCodeHostOptions | GitHubCliOptions
     render: renderPr,
     liveFacts: (target) => gatherLiveFacts(openReadSession, now, target, runner),
     checkAccess,
+    async firstParent(repo, revision) {
+      if (!sha(revision)) return null;
+      const parents = await readWith(openReadSession)(repo, (session) => commitParents(session, revision));
+      return parents.ok ? parents.value.firstParentSha : null;
+    },
     async readCheckEvidence(input, observe) {
       if (!logs) return { kind: "unavailable", reason: "log_withheld" };
       const unknown = { kind: "unavailable", reason: "identity_unknown" } as const;

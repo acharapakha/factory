@@ -2777,7 +2777,7 @@
       "family": "ship",
       "name": "MainVerification",
       "major": 1,
-      "digest": "sha256:4cbb3f671e633af6862fc81886aa7b32e057a718ade746ba7d7760b5abad517f"
+      "digest": "sha256:669103580492f883d20d53d9be13cac92500ec75107650999c62114b412f00cb"
     },
     "urn:factory:ship:MainVerificationRequest:1": {
       "family": "ship",
@@ -3654,7 +3654,7 @@
       "inputDigest": "sha256:b91fe026f974c5c9eea7515dc7c380f15756989f8a2c75d2f539b107239e9d1b",
       "output": ["urn:factory:ship:MainVerification:1"],
       "outputDigests": {
-        "urn:factory:ship:MainVerification:1": "sha256:4cbb3f671e633af6862fc81886aa7b32e057a718ade746ba7d7760b5abad517f"
+        "urn:factory:ship:MainVerification:1": "sha256:669103580492f883d20d53d9be13cac92500ec75107650999c62114b412f00cb"
       },
       "identity": "requestIdentity",
       "authority": "workflowControl",

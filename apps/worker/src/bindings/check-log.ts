@@ -12,7 +12,7 @@ import { parseAccountEmails } from "@acharapakha/factory-features/session/activi
 import type { Scanner } from "@acharapakha/factory-platform/scan";
 
 type GitHub = ReturnType<typeof githubCodeHost>;
-export type CheckLogHost = Partial<Pick<GitHub, "readCheckEvidence">>;
+export type CheckLogHost = Partial<Pick<GitHub, "readCheckEvidence" | "firstParent">>;
 
 export function workerGitHub(
   options: Pick<GitHubCliOptions, "gh" | "transport">,
@@ -47,7 +47,38 @@ function checkLogs(scanner: Scanner, accountFile: string, providers: readonly st
   };
 }
 
-type Request = Parameters<GitHub["readCheckEvidence"]>[0] & {
+type EvidenceRequest = Parameters<GitHub["readCheckEvidence"]>[0];
+
+async function observed(host: CheckLogHost, input: EvidenceRequest) {
+  const withheld = { kind: "unavailable", reason: "log_withheld" } as const;
+  if (!host.readCheckEvidence) return withheld;
+  let attempts: Parameters<ObserveAttempts> | undefined;
+  const evidence = await host.readCheckEvidence(input, (...results) => {
+    attempts = results;
+  });
+  if (evidence.kind === "unavailable") return evidence;
+  if (!attempts) return withheld;
+  const [head, base] = attempts;
+  return { ...evidence, head, base };
+}
+
+/** The merge needs only the selected check and its executions. Leave the log here. */
+export async function readMainEvidence(
+  host: CheckLogHost,
+  repo: EvidenceRequest["repo"],
+  checks: EvidenceRequest["checks"],
+) {
+  if (!host.firstParent || !host.readCheckEvidence) return null;
+  const { headSha } = checks;
+  const baseSha = await host.firstParent(repo, headSha);
+  if (!baseSha) return null;
+  const evidence = await observed(host, { repo, headSha, baseSha, checks, preferNewFailure: true });
+  if (evidence.kind === "unavailable") return evidence;
+  const { kind, head, base } = evidence;
+  return { kind, head, base };
+}
+
+type Request = Omit<EvidenceRequest, "preferNewFailure"> & {
   readonly provenanceId: string;
   /** Visibility proved at the merge refusal. */
   readonly publicVisibility?: boolean;
@@ -55,15 +86,9 @@ type Request = Parameters<GitHub["readCheckEvidence"]>[0] & {
 
 /** Keep the extract and job names inside the activity. Only the finding goes to the writer. */
 export async function readCheckLog(host: CheckLogHost, { provenanceId, publicVisibility, ...input }: Request) {
-  const withheld = { kind: "unavailable", reason: "log_withheld" } as const;
-  if (!host.readCheckEvidence || !validateId(provenanceId)) return withheld;
-  let attempts: Parameters<ObserveAttempts> | undefined;
-  const evidence = await host.readCheckEvidence(input, (...observed) => {
-    attempts = observed;
-  });
+  if (!validateId(provenanceId)) return { kind: "unavailable", reason: "log_withheld" } as const;
+  const evidence = await observed(host, input);
   if (evidence.kind === "unavailable") return evidence;
-  if (!attempts) return withheld;
-  const [head, base] = attempts;
   const sensitive = publicVisibility !== true || evidence.publicVisibility !== true;
   const labels: Labels = {
     untrusted: true,
@@ -71,6 +96,6 @@ export async function readCheckLog(host: CheckLogHost, { provenanceId, publicVis
     uSources: [provenanceId],
     sSources: sensitive ? [provenanceId] : [],
   };
-  const { kind, failed, passed, stepNumber, extract } = evidence;
+  const { kind, failed, passed, stepNumber, extract, head, base } = evidence;
   return { kind, failed, passed, stepNumber, extract, labels, head, base };
 }

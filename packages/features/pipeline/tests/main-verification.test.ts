@@ -20,6 +20,8 @@ const pending = { variant: "pending" } as const;
 for (const [name, answers, end, reason] of [
   ["green", [green], "closed", null],
   ["red", [red], "failed", "main_red:unit"],
+  ["single failure followed by green", [{ ...red, cause: "maybe_chance" }, green], "closed", null],
+  ["failure before the merge", [{ ...red, cause: "broken_before" }], "failed", "main_red_before:unit"],
   ["late", [pending, { variant: "unavailable" }, green], "closed", null],
 ] as const) {
   test(`a ${name} result on the target branch decides delivery`, async () => {

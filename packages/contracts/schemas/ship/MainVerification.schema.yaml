@@ -15,7 +15,9 @@ oneOf:
     required: [variant, check]
     properties:
       variant: { const: failed }
+      # Recorded failures without a cause can have 119 characters.
       check: { type: string, pattern: "^[A-Za-z0-9._~-]{1,119}$" }
+      cause: { type: string, enum: [caused_here, broken_before, maybe_chance, unknown] }
   - type: object
     additionalProperties: false
     required: [variant]

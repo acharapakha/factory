@@ -150,10 +150,14 @@ function fixture(timeoutMs = 15000, hostname = "github.com") {
     baseSha,
     checks: { headSha, overall: "failed" as const, entries },
   });
-  const read = async (entries?: readonly CheckEntry[], observe?: ObserveAttempts) => {
+  const read = async (
+    entries?: readonly CheckEntry[],
+    observe?: ObserveAttempts,
+    options: { preferNewFailure?: boolean } = {},
+  ) => {
     const host = open();
     try {
-      return await host.readCheckEvidence(input(entries), observe);
+      return await host.readCheckEvidence({ ...input(entries), ...options }, observe);
     } finally {
       await host.dispose();
     }
@@ -162,6 +166,71 @@ function fixture(timeoutMs = 15000, hostname = "github.com") {
 }
 
 const aggregate = { ...entry, name: "ci-ok", checkRunId: 33 };
+
+function failures(...before: string[]) {
+  const f = fixture();
+  const entries = before.map((_, i) => ({ ...entry, name: `test ${i}`, checkRunId: 100 + i }));
+  for (const attempt of [f.head, f.base]) {
+    const jobs = entries.map(({ name, checkRunId }, i) => {
+      const id = attempt === f.head ? checkRunId : checkRunId + 10;
+      const conclusion = attempt === f.head ? "failure" : before[i];
+      const url = `${root}/check-runs/${id}`;
+      f.json(url, { ...attempt.check, id, url, name, conclusion });
+      f.answers.set(`${root}/actions/jobs/${id}/steps/4/logs`, () => Response.redirect(signed));
+      return { ...attempt.job, id, name, conclusion, url: `${root}/actions/jobs/${id}`, check_run_url: url };
+    });
+    f.json(attempt.path, { total_count: jobs.length, jobs });
+  }
+  f.json(f.head.path.replace("/2/", "/1/"), { total_count: 0, jobs: [] });
+  const reports: Parameters<ObserveAttempts>[] = [];
+  const readMain = () => f.read(entries, (...args) => reports.push(args), { preferNewFailure: true });
+  return { ...f, entries, reports, readMain };
+}
+
+test("a previous failure cannot hide a new failure on the target branch in either order", async () => {
+  for (const index of [0, 1]) {
+    const f = index === 0 ? failures("success", "failure") : failures("failure", "success");
+    const result = await f.readMain();
+    assert.equal(result.kind, "available");
+    assert.equal(result.failed.checkRunId, 100 + index);
+    assert.equal(result.passed.checkRunId, 110 + index);
+    assert.deepEqual(
+      f.reports.map(([head]) => head[0]?.checkRunId),
+      [100 + index],
+    );
+    assert.equal(f.calls.filter((c) => c.url.includes(`head_sha=${baseSha}`)).length, 1);
+  }
+});
+
+test("only failures confirmed on the base count as broken before", async () => {
+  assert.deepEqual(await failures("failure", "failure").readMain(), {
+    kind: "unavailable",
+    reason: "base_failed",
+    checkRunId: 100,
+  });
+  assert.deepEqual(await failures("failure", "skipped").readMain(), { kind: "unavailable", reason: "base_unknown" });
+  assert.equal((await failures("skipped", "success").readMain()).kind, "available");
+});
+
+test("a missing step or a sixth candidate leaves the base comparison incomplete", async () => {
+  const unknown = { kind: "unavailable", reason: "base_unknown" };
+  const f = fixture();
+  f.head.job.steps = [];
+  assert.deepEqual(await f.read([entry], undefined, { preferNewFailure: true }), unknown);
+  const many = failures("failure", "failure", "failure", "failure", "failure", "success");
+  assert.deepEqual(await many.readMain(), unknown);
+  assert.ok(!many.calls.some((c) => c.url.endsWith("/check-runs/115")));
+});
+
+test("a pull request still stops at the first failed step even with an observer", async () => {
+  const f = failures("failure", "success");
+  assert.deepEqual(await f.read(f.entries, () => assert.fail()), {
+    kind: "unavailable",
+    reason: "base_failed",
+    checkRunId: 100,
+  });
+});
+
 test("uses the attempt's check URL, skips the summary and sends no login on the signed hop", async () => {
   const { read, calls, answers, scans } = fixture();
   const setup = "##[group]Run tests\nshell: bash\n##[endgroup]\n";
@@ -231,6 +300,11 @@ test("incomplete or conflicting identities never reach a log", async () => {
   f.base.check.conclusion = "failure";
   f.base.job.conclusion = "failure";
   assert.deepEqual(await f.read(), { kind: "unavailable", reason: "base_failed" });
+  assert.deepEqual(await f.read([aggregate, entry], () => assert.fail()), {
+    kind: "unavailable",
+    reason: "base_failed",
+    checkRunId: entry.checkRunId,
+  });
   assert.deepEqual(await fixture().read([aggregate]), { kind: "unavailable", reason: "no_failed_step" });
 });
 

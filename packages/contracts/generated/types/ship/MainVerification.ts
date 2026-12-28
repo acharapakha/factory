@@ -5,6 +5,7 @@ export type MainVerification =
   | {
       variant: "failed";
       check: string;
+      cause?: "caused_here" | "broken_before" | "maybe_chance" | "unknown";
     }
   | {
       variant: "pending";

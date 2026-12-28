@@ -14,7 +14,9 @@ test("what the Mac and iPhone apps take from here can still be written", (t) => 
   const read = (path: string) => readFileSync(join(folder, path), "utf8");
   const words = read("FactoryKit/Sources/FactoryModel/generated/Words.swift");
   assert.match(words, /static let sentences/);
-  assert.match(words, /main_red/);
+  assert.match(words, /"main_red"/);
+  assert.match(words, /"main_red_before"/);
+  assert.match(words, /"main_red_once"/);
   assert.match(words, /main_unverified/);
   assert.match(words, /checks on the target branch have passed/);
   assert.match(read("FactoryKit/Sources/FactoryAPI/generated/Wire.swift"), /struct WorkStatus\b/);

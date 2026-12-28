@@ -1,6 +1,7 @@
 export { assessGate } from "./assess-gate.ts";
 export { type CheckResult, classifyCheckFailure } from "./check-failure.ts";
 export { gateAssessmentTransition, startGateAssessment } from "./gate-assessment.ts";
+export { classifyMainFailure } from "./main-failure.ts";
 export type {
   AmendmentApproverRole,
   BlockingRuleId,

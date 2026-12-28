@@ -258,17 +258,19 @@ async function verifyMain(
   move(run, "acceptance_stored_unverified");
   const started = now();
   const request = { projectId, itemId, traversalId, revisionRef };
+  let failedOnce: string | undefined;
   for (;;) {
     const answer = await run.finish(orNull(run.call.verifyMain(request)));
-    const decision = mainDecision(answer, now() - started);
+    const decision = mainDecision(answer, now() - started, failedOnce);
     switch (decision.next) {
       case "verified":
         return leave(run, "main_verified", { result: "shipped", revisionRef });
       case "red":
-        return leave(run, "main_failed", failed(`main_red:${decision.check}`));
+        return leave(run, "main_failed", failed(decision.reason));
       case "unverified":
         return leave(run, "main_wait_exhausted", failed("main_unverified"));
       case "wait":
+        failedOnce = decision.failedOnce;
         await run.settle(() => false, decision.ms);
     }
   }

@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { CheckEntry, ChecksSummary } from "@acharapakha/factory-ports/code-host";
+import { temporalLog } from "@acharapakha/factory-testkit/temporal-log";
+import { MockActivityEnvironment } from "@temporalio/testing";
 import { type MainHost, type ShipStore, shipActivities } from "../src/activities/index.ts";
 import { merged, Store, stage } from "./fixture.ts";
 
@@ -57,17 +59,81 @@ test("cancelled or stale runs and suites alone leave verification pending", asyn
 });
 test("a real failure beside a cancellation names the first failed check", async () => {
   const f = fixture({ entries: [entry("cancelled"), entry("failure", " Unit: test! "), entry("failure", "later")] });
-  assert.deepEqual(await f.run(), { variant: "failed", check: "Unit_test" });
+  assert.deepEqual(await f.run(), { variant: "failed", check: "Unit_test", cause: "unknown" });
   assert.equal(f.saved(), null);
   assert.deepEqual(
     await fixture({ entries: [entry("stale")], failedSuites: [{ id: 1, conclusion: "failure" }] }).run(),
-    { variant: "failed", check: "suite" },
+    { variant: "failed", check: "suite", cause: "unknown" },
   );
   assert.deepEqual(await fixture({ entries: [entry("failure", "x".repeat(150))] }).run(), {
     variant: "failed",
-    check: "x".repeat(119),
+    check: "x".repeat(112),
+    cause: "unknown",
   });
 });
+
+const job = {
+  appId: 1,
+  workflowId: 2,
+  runId: 3,
+  attempt: 1,
+  jobId: 4,
+  checkRunId: 5,
+  suiteId: 6,
+  name: "test (api)",
+  conclusion: "failure",
+};
+const before = { ...job, runId: 7, jobId: 8, checkRunId: 9, suiteId: 10, conclusion: "success" };
+const check = { ...entry("failure", job.name), appId: job.appId, suiteId: job.suiteId, checkRunId: job.checkRunId };
+const unknown = { variant: "failed", check: "test_api", cause: "unknown" };
+
+test("the selected job supplies both the name and cause and nothing from the log", async () => {
+  const f = fixture({ entries: [{ ...check, checkRunId: 12, name: "ci-ok" }, check] });
+  const earlier = { ...job, checkRunId: 13, jobId: 11 };
+  const evidence = { kind: "available", base: [before], extract: "log output", step: "build step" } as const;
+  f.host.readEvidence = async () => ({ ...evidence, head: [job] });
+  assert.deepEqual(await f.run(), { ...unknown, cause: "maybe_chance" });
+  f.host.readEvidence = async () => ({ ...evidence, head: [{ ...job, attempt: 2 }, earlier] });
+  assert.deepEqual(await f.run(), { ...unknown, cause: "caused_here" });
+  f.host.readEvidence = async () => ({ kind: "unavailable", reason: "base_failed", checkRunId: job.checkRunId });
+  assert.deepEqual(await f.run(), { ...unknown, cause: "broken_before" });
+});
+
+test("a failed base needs no attempts and other missing evidence leaves a red result", async () => {
+  const f = fixture({ entries: [check] });
+  assert.deepEqual(await f.run(), unknown);
+  f.host.readEvidence = async () => ({ kind: "unavailable", reason: "base_failed" });
+  assert.deepEqual(await f.run(), { ...unknown, cause: "broken_before" });
+  f.host.readEvidence = async () => ({ kind: "unavailable", reason: "log_withheld" });
+  assert.deepEqual(await f.run(), unknown);
+  f.host.readEvidence = async () => {
+    throw new Error("log output");
+  };
+  assert.deepEqual(await f.run(), unknown);
+});
+
+test("a failed suite or commit status cannot be explained by job attempts", async () => {
+  for (const summary of [
+    { entries: [{ ...check, kind: "commit_status" as const }] },
+    { entries: [entry("failure", job.name)] },
+    { failedSuites: [{ id: 1, conclusion: "failure" as const }] },
+  ]) {
+    const f = fixture(summary);
+    f.host.readEvidence = async () => ({ kind: "unavailable", reason: "base_failed" });
+    assert.deepEqual(await f.run(), { ...unknown, check: summary.entries ? "test_api" : "suite" });
+  }
+});
+
+test("verification returns red when the activity has no time left for a log", async () => {
+  const f = fixture({ entries: [check] });
+  f.host.readEvidence = async () => ({ kind: "unavailable", reason: "base_failed" });
+  const activity = new MockActivityEnvironment(
+    { scheduledTimestampMs: Date.now() - 59_500, scheduleToCloseTimeoutMs: 60_000 },
+    { logger: temporalLog },
+  );
+  assert.deepEqual(await activity.run(f.run), unknown);
+});
+
 test("another system or an unreadable host leaves no proof", async () => {
   const f = fixture({});
   f.host.system = "elsewhere";

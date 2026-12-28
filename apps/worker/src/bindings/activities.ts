@@ -50,7 +50,7 @@ import type { loadPacks } from "@acharapakha/factory-platform/packs";
 import { type ProjectContext, readQuotaAccount, readTogether } from "@acharapakha/factory-platform-db";
 import type { ArtifactStore } from "@acharapakha/factory-ports/artifact-store";
 import type { CodeHost } from "@acharapakha/factory-ports/code-host";
-import type { CheckLogHost } from "./check-log.ts";
+import { type CheckLogHost, readMainEvidence } from "./check-log.ts";
 import { ciReturns } from "./ci-return.ts";
 import { type ShippingOptions, shipping, writesIn } from "./shipping.ts";
 
@@ -240,7 +240,15 @@ export function controlActivities(options: ControlOptions): readonly Implemented
         }),
         host,
         ciReturns(options, resolver.writer),
-        { system: repository.connectorInstanceId, getChecks: (...args) => host.getChecks(...args) },
+        {
+          system: repository.connectorInstanceId,
+          getChecks: (...args) => host.getChecks(...args),
+          async readEvidence(repo, checks) {
+            const expected = repository.place.repo;
+            if (repo.owner !== expected.owner || repo.name !== expected.name) return null;
+            return readMainEvidence(host, repo, checks);
+          },
+        },
       ),
     ),
     ...listed(

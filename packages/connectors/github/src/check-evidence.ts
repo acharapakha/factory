@@ -20,11 +20,14 @@ export interface CheckLogs {
   clean(bytes: Uint8Array, signal: AbortSignal): Promise<boolean>;
 }
 
-type Read = CheckEvidenceReader["readCheckEvidence"];
+export type EvidenceRequest = Parameters<CheckEvidenceReader["readCheckEvidence"]>[0] & {
+  /** For a merged commit, look past failures that already existed on the base. */
+  readonly preferNewFailure?: boolean;
+};
 type Row = Record<string, unknown> & { id: number };
 type Observation = CheckExecution & { readonly name: string; readonly conclusion: string };
 export type ObserveAttempts = (head: readonly Observation[], base: readonly Observation[]) => void;
-export type GitHubEvidence = CheckEvidence & { readonly publicVisibility?: true };
+export type GitHubEvidence = CheckEvidence & { readonly publicVisibility?: true; readonly checkRunId?: number };
 export type Reading = GitHubEvidence & { readonly attempts?: Parameters<ObserveAttempts> };
 
 async function list(session: ReadSession, path: string, field: "workflow_runs" | "jobs", sha: string) {
@@ -234,7 +237,7 @@ function quote(job: string, step: string, names: string[], text: string) {
 
 export async function readEvidence(
   session: ReadSession,
-  { headSha, baseSha, checks }: Parameters<Read>[0],
+  { headSha, baseSha, checks, preferNewFailure }: EvidenceRequest,
   logs: CheckLogs,
   download: (jobId: number, step: number) => ReturnType<typeof stepLog>,
   includeAttempts: boolean,
@@ -291,36 +294,53 @@ export async function readEvidence(
       (a.entry.name < b.entry.name ? -1 : a.entry.name > b.entry.name ? 1 : a.failed.checkRunId - b.failed.checkRunId),
   );
   const candidates = verified.filter(({ entry }) => !/(?:^|\/\s*)(?:ci-ok|summary|aggregate)$/i.test(entry.name));
-  const first = candidates
-    .slice(0, 5)
-    .map((candidate) => ({ ...candidate, step: failedStep(candidate.job) }))
-    .find(({ step }) => step);
-  if (!first?.step) return { kind: "unavailable", reason: "no_failed_step" };
-  const { entry, failed, step } = first;
+  const usable = candidates.slice(0, 5).flatMap((candidate) => {
+    const step = failedStep(candidate.job);
+    return step ? [{ ...candidate, step }] : [];
+  });
+  const first = usable[0];
+  if (!first)
+    return { kind: "unavailable", reason: preferNewFailure && candidates.length ? "base_unknown" : "no_failed_step" };
   const base = await runs(session, baseSha);
-  const run = unique(base?.filter((r) => r.workflow_id === failed.workflowId && !superseded(r, base)));
-  if (head.some((r) => r.id === run?.id)) return { kind: "unavailable", reason: "base_unknown" };
-  const previous = await execution(session, cache, run, entry, baseSha);
-  if (
-    previous &&
-    (previous.identity.jobId === failed.jobId ||
+  let failedBefore = 0;
+  let selected: ((typeof usable)[number] & { passed: CheckExecution }) | undefined;
+  for (const candidate of preferNewFailure ? usable : [first]) {
+    const { entry, failed } = candidate;
+    const run = unique(base?.filter((r) => r.workflow_id === failed.workflowId && !superseded(r, base)));
+    if (!run || head.some((r) => r.id === run.id)) continue;
+    const previous = await execution(session, cache, run, entry, baseSha);
+    if (
+      !previous ||
+      previous.identity.jobId === failed.jobId ||
       previous.identity.checkRunId === failed.checkRunId ||
-      previous.identity.suiteId === failed.suiteId)
-  )
-    return { kind: "unavailable", reason: "base_unknown" };
-  if (previous?.conclusion !== "success")
+      previous.identity.suiteId === failed.suiteId
+    )
+      continue;
+    if (previous.conclusion === "success") {
+      selected = { ...candidate, passed: previous.identity };
+      break;
+    }
+    if (previous.conclusion === "failure") failedBefore++;
+  }
+  if (!selected) {
+    // Missing steps and candidates beyond the limit also leave the comparison incomplete.
+    if (failedBefore !== (preferNewFailure ? candidates.length : 1))
+      return { kind: "unavailable", reason: "base_unknown" };
     return {
       kind: "unavailable",
-      reason: previous?.conclusion === "failure" ? "base_failed" : "base_unknown",
+      reason: "base_failed",
+      ...(includeAttempts && { checkRunId: first.failed.checkRunId }),
     };
+  }
+  const { entry, failed, step, passed } = selected;
   const observations: Observation[] = [{ ...failed, name: entry.name, conclusion: "failure" }];
   if (includeAttempts) {
     const jobIds = new Set(verified.map(({ failed }) => failed.jobId));
-    jobIds.add(previous.identity.jobId);
-    checkIds.add(previous.identity.checkRunId);
+    jobIds.add(passed.jobId);
+    checkIds.add(passed.checkRunId);
     let before = failed.attempt;
     while (before > 1) {
-      const earlier = await execution(session, cache, first.run, entry, headSha, before);
+      const earlier = await execution(session, cache, selected.run, entry, headSha, before);
       if (earlier === null) break;
       if (!earlier || jobIds.has(earlier.identity.jobId) || checkIds.has(earlier.identity.checkRunId)) return unknown;
       jobIds.add(earlier.identity.jobId);
@@ -363,9 +383,9 @@ export async function readEvidence(
   return {
     kind: "available",
     failed,
-    passed: previous.identity,
+    passed,
     stepNumber: step.number,
     extract,
-    attempts: [observations, [{ ...previous.identity, name: entry.name, conclusion: "success" }]],
+    attempts: [observations, [{ ...passed, name: entry.name, conclusion: "success" }]],
   };
 }
