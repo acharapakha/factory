@@ -9,7 +9,7 @@ const NO_DIGEST =
 
 type Result = { ok: boolean; stdout: string; output: string };
 type Run = (file: string, args: string[], timeout: number) => Promise<Result>;
-type Image = { image: string; problem?: never } | { image?: never; problem: string };
+type Image = { image: string; fetched?: true; problem?: never } | { image?: never; problem: string };
 
 const tail = (text: string) => text.trimEnd().split(/\r?\n/).slice(-20).join("\n");
 function failure(message: string, output: string): Image {
@@ -40,7 +40,7 @@ export async function sandboxImage(
   if (mode === "look")
     return {
       problem: published
-        ? `There is no image ${published}. The next start will pull it.`
+        ? `There is no image ${published}. Run: docker pull ${published}`
         : "There is no image sandbox-base:local. Run: images/build.sh sandbox-base",
     };
 
@@ -54,13 +54,16 @@ export async function sandboxImage(
   const after = await inspect();
   if (!after.ok) return failure(`Could not inspect ${wanted}.`, after.output);
   const image = digest(after);
-  if (image) return { image };
+  if (image) return { image, fetched: true };
   return published
     ? failure(`Docker did not report the expected digest ${published}.`, after.output)
     : { problem: NO_DIGEST };
 }
 
-/** Keep the build script and its Docker child in one group so an interrupted start stops both. */
+/**
+ * Keep the build script and its Docker child in one group so an interrupted start stops both. Only an interrupt rejects:
+ * a program that can't start or takes too long has failed like any other.
+ */
 export function imageProgram(env: NodeJS.ProcessEnv): Run {
   return (file, args, timeout) =>
     new Promise((resolve, reject) => {
@@ -92,9 +95,10 @@ export function imageProgram(env: NodeJS.ProcessEnv): Run {
         }
       };
       let force: NodeJS.Timeout | undefined;
+      let interrupted = false;
       const interrupt = () => {
-        if (force) return;
-        reason = "Interrupted.";
+        if (interrupted) return;
+        interrupted = true;
         signalGroup("SIGINT");
         force = setTimeout(() => signalGroup("SIGKILL"), 2_000);
       };
@@ -108,9 +112,10 @@ export function imageProgram(env: NodeJS.ProcessEnv): Run {
         clearTimeout(timer);
         clearTimeout(force);
         for (const signal of signals) process.off(signal, interrupt);
-        if (reason) return reject(new Error(tail(`${output}\n${reason}`)));
-        const ok = code === 0;
-        if (!ok && !output.trim()) output = signal || `Exit code ${code}.`;
+        if (interrupted) return reject(new Error(tail(`${output}\nInterrupted.`)));
+        const ok = code === 0 && !reason;
+        if (reason) append(`\n${reason}`);
+        else if (!ok && !output.trim()) output = signal || `Exit code ${code}.`;
         resolve({ ok, stdout, output });
       });
     });

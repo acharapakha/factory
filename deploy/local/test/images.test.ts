@@ -3,7 +3,7 @@ import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync,
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { sandboxImage } from "../images.ts";
+import { imageProgram, sandboxImage } from "../images.ts";
 
 const published = `sandbox-base@sha256:${"a".repeat(64)}`;
 const other = `sandbox-base@sha256:${"b".repeat(64)}`;
@@ -103,9 +103,23 @@ test("a look only inspects and says how to get the missing image", async () => {
   for (const pin of [published, ""]) {
     const { calls, run } = programs(absent);
     const result = await sandboxImage(undefined, run, "look", pin);
-    assert.match(result.problem ?? "", pin ? /next start will pull/ : /Run: images\/build.sh sandbox-base/);
+    assert.match(
+      result.problem ?? "",
+      pin ? /Run: docker pull sandbox-base@sha256:a{64}/ : /Run: images\/build.sh sandbox-base/,
+    );
     assert.deepEqual(calls, [inspect(pin || local)]);
   }
+});
+
+// A look must stay able to list everything that is missing, also when Docker hangs or isn't there.
+test("a program that hangs or can't start has failed, and says so", async () => {
+  const run = imageProgram({ PATH: "/bin:/usr/bin" });
+  const hanging = await run("sleep", ["60"], 200);
+  assert.equal(hanging.ok, false);
+  assert.match(hanging.output, /Timed out after 0\.2 seconds/);
+  const absentProgram = await run("no-such-program", [], 1000);
+  assert.equal(absentProgram.ok, false);
+  assert.match(absentProgram.output, /ENOENT/);
 });
 
 // Only a start that can go ahead should make the owner wait for a build.
@@ -141,6 +155,7 @@ case "$1" in
 esac
 case "$1 $2" in
   "compose config") cat "$HOME/checkout/config" ;;
+  "compose ps") if test -f "$HOME/built" && test -f "$HOME/checkout/other-stack"; then cat "$HOME/checkout/other-stack"; fi ;;
   "context inspect") echo unix:///socket ;;
   "image inspect") test -f "$HOME/built" || exit 1; echo "${IMAGE}" ;;
   "buildx build")
@@ -181,4 +196,9 @@ esac
     "buildx build",
     "image inspect",
   ]);
+
+  // Somebody starts the stack during the build. Taking it for this start's own would stop it at the end.
+  rmSync(join(root, "../built"));
+  put("other-stack", '{"Service":"postgres","Health":"starting"}');
+  assert.match(run("up").stderr, /stack changed while the sandbox image was prepared/);
 });
