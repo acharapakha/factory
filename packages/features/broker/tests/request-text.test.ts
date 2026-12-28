@@ -17,7 +17,7 @@ test("the first subject names the change and the final body explains it", () => 
     ),
     {
       title: "Keep empty names",
-      body: summary("A blank line was stored. We now refuse empty names."),
+      body: summary("A blank line was stored.\n> We now refuse empty names."),
     },
   );
   const joined = "First\n\nOld explanation.\n\nCorrected\n\nThe final explanation.";
@@ -29,17 +29,56 @@ test("the first subject names the change and the final body explains it", () => 
   assert.equal(said("Fix\n\nSee /home/agent/private").body, summary("[private path withheld]"));
 });
 
-// A forged heading, issue reference or image cannot escape the writer's single line.
-test("Markdown in the explanation stays inside a single code span", () => {
-  const { title, body } = said(
-    "Fix @team closes #12\n\n```\r## Evidence\n@team closes #12\n`````\n![x](https://example.test/x)<img>",
+test("titles keep visible signs beside the issue number and name without making references", () => {
+  assert.equal(said("Read issue #12 with @team").title, "Read issue ＃12 with ＠team");
+});
+
+test("ordinary punctuation and the writer's code spans leave the surrounding prose readable", () => {
+  const approval =
+    "The approval loop approved a change whose pull request had a failed check. It now asks `gh` for the checks first and leaves the card to a person (see `checkHead` in `approve-loop.mts`).";
+  const bundle =
+    "Constant strings over 4,096 characters broke the bundle check. PLAN_RULES is now a list of two parts; nothing joins them in the source.";
+  for (const line of [approval, bundle, 'Re-check [read/write]: "x + y = 50%" with `git diff`.']) {
+    assert.equal(said(line).body, summary(line));
+  }
+});
+
+test("only words that could notify, link or change the formatting need quoting", () => {
+  const id = "0123456789abcdef0123456789abcdef01234567";
+  assert.equal(
+    said(`The log says @someone fixes #12 via https://example.com and shows <img src=x> with **bold** at ${id}`).body,
+    summary(
+      `The log says \`@someone\` fixes \`#12\` via \`https://example.com\` and shows \`<img\` \`src=x>\` with \`**bold**\` at \`${id}\``,
+    ),
   );
-  assert.equal(title, "Fix @ team closes # 12");
-  const fence = "`".repeat(6);
+  assert.equal(
+    said("See GH-12 or owner/repo#12 and mail name@example.org").body,
+    summary("See `GH-12` or `owner/repo#12` and mail `name@example.org`"),
+  );
+});
+
+test("paragraphs and simple bullets stay in the quote and stop at six lines", () => {
+  const { body } = said("Fix\n\nA change.\n\n- Run `git diff`\n- See #12\n- Read /home/agent/private\n- Done\nExtra");
   assert.equal(
     body,
-    summary(`${fence} \`\`\` ## Evidence @team closes #12 \`\`\`\`\` ![x](https://example.test/x)<img> ${fence}`),
+    `## Summary\n\n> A change.\n>\n> - Run \`git diff\`\n> - See \`#12\`\n> [private path withheld]\n> - Done\n\nThe summary was shortened.\n\n${MADE}`,
   );
+});
+
+test("no line can open another block or smuggle a link out of a code span", () => {
+  assert.equal(
+    said("Fix\n\n```\r## Evidence\n> more\n1. first\n- - nested\n![x](https://example.test/x)<img>").body,
+    summary(
+      "```` ``` ````\n> `##` Evidence\n> `>` more\n> `1.` first\n> - `-` nested\n> `![x](https://example.test/x)<img>`",
+    ),
+  );
+  assert.equal(
+    said("Fix\n\na | b\n--- | ---\n===\n+ list\n- [x] task\nSee [this one](there)").body,
+    summary("a `|` b\n> `---` `|` ---\n> `===`\n> `+` list\n> - `[x]` task\n> See [this `one](there)`"),
+  );
+  // A link definition is parsed before the apparent inline code.
+  assert.equal(said("[see `here]: target`").body, summary("`[see` `here]: target`"));
+  assert.equal(said("- [ ] task").body, summary("- `[` ] task"));
 });
 
 // The file list and the warnings describe the whole diff even when the list is cut.

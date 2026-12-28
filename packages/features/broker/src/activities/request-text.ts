@@ -16,12 +16,12 @@ const TITLE = { characters: 100, room: 256 };
 /** GitHub takes 65,536 characters, and the owner's card has to show the text in as many, besides everything else. */
 // Leave space for the headings, review, file warnings and footer, even on a full card.
 const MESSAGES = { characters: 8_500, room: 18_000 };
-const SUMMARY = { characters: 2_500, room: 8_000 };
+const SUMMARY = { lines: 6, characters: 2_500, room: 8_000 };
 
 /** The most that a character can become: `&` is escaped to five, and the card's quotes make no other one longer. */
 const grown = (sign: string) => (/[!-/:-@[-`{-~]/.test(sign) ? 5 : sign === "\n" ? 2 : sign.length);
-/** Each backtick can also make both fences longer. */
-const inBlock = (sign: string) => (sign === "`" ? 3 : 1) * grown(sign);
+/** Each word may need two backticks, and each literal backtick can lengthen both delimiters. */
+const inSummary = (sign: string) => (sign === "`" ? 15 : /\s/.test(sign) ? 12 : grown(sign));
 
 /** The start of a text that keeps both limits, never with half a character at its end. */
 function startOf(text: string, { characters, room }: typeof TITLE, cost: (sign: string) => number) {
@@ -79,24 +79,46 @@ function code(text: string) {
   return length === 1 ? `\`${line}\`` : `${fence} ${line} ${fence}`;
 }
 
-// Ordinary sentences stay prose. Anything that could be Markdown, a reference or a link stays in code.
-function prose(text: string) {
-  return text === WITHHELD || (/^\p{L}[\p{L}\p{M}\p{N} ,.'!?]*$/u.test(text) && !/\.\S|\b[0-9a-f]{7,}\b/i.test(text))
-    ? text
-    : code(text);
+// Only the quote and a single bullet are ours. Guard the start again inside a bullet.
+const BLOCK = /^(?:\+|:?-+:?|=+|\d+[.)]|\[|\[x\])$/i;
+const MARKUP = /[\\`@#<>&*~|$]|!\[|\[[!^]|\]\(|(?<!\w)_|_(?!\w)/;
+const LINK = /:\/\/|www\.\S|\.[\p{L}\p{N}]|\bgh-\d|\b[0-9a-f]{7,}\b/iu;
+
+function prose(line: string) {
+  if (!line) return ">";
+  const bullet = line.startsWith("- ");
+  const text = bullet ? line.slice(2).trimStart() : line;
+  // A link definition can start on one line and finish on another, even inside apparent code.
+  const definition = text.startsWith("[") && (text.includes("]:") || !text.includes("]"));
+  // Keep a single-backtick span together even when it contains spaces. Check its surroundings too.
+  const words = text.replace(/(?:`[^`]+`|\S)+/g, (word, offset: number) => {
+    const outside = word.replace(/`[^`]+`/g, " ");
+    if (offset === 0 && (definition || BLOCK.test(word))) return code(word);
+    if (word.includes("``") || MARKUP.test(outside) || LINK.test(outside)) return code(word);
+    return word;
+  });
+  return bullet ? `> - ${words}` : `> ${words}`;
 }
 
 /** The first subject names the change. The last writer explains the whole result, including corrections. */
 export function pullRequestText(commits: PublishedChange["commits"], facts: Facts = {}): PullRequestText {
   const messages = commits.map(({ message }) => plain(message)).filter(Boolean);
   const subject = publicLine(messages[0]?.split("\n", 1)[0] ?? NO_SUBJECT);
-  const title = titleOf(subject.replace(/[@#](?=\S)|gh-(?=\d)|www\.(?=\S)|:(?=\/\/)/gi, "$& "));
+  const title = titleOf(
+    subject
+      .replace(/@(?=\S)/g, "＠")
+      .replace(/#(?=\S)/g, "＃")
+      .replace(/gh-(?=\d)|www\.(?=\S)|:(?=\/\/)/gi, "$& "),
+  );
   const last = messages.at(-1) ?? NO_SUBJECT;
   // A join folds the original messages into one, separated by blank lines. Writers give one paragraph.
   const body = last.slice(last.indexOf("\n") + 1);
-  const words = publicLine(facts.joined ? (body.split("\n\n").at(-1) ?? body) : body);
-  const shown = startOf(words, SUMMARY, inBlock);
-  const parts = ["## Summary", `> ${prose(shown)}`, ...(shown === words ? [] : [CUT])];
+  const summary = facts.joined ? (body.split("\n\n").at(-1) ?? body) : body;
+  const lines = summary.trim().split("\n", SUMMARY.lines + 1);
+  const words = lines.slice(0, SUMMARY.lines).map(publicLine).join("\n");
+  const shown = startOf(words, SUMMARY, inSummary);
+  const parts = ["## Summary", shown.trimEnd().split("\n").map(prose).join("\n")];
+  if (shown !== words || lines.length > SUMMARY.lines) parts.push(CUT);
   // Never cut inside a file or command, where the end of a code span could be lost.
   const append = (rows: string[], total = rows.length) => {
     const kept: string[] = [];
