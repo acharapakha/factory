@@ -450,16 +450,18 @@ async function recordRelease(
 
 /** Each profile has one pool. Profiles of the same provider share the host login. */
 async function planSlots({ project, machineId: hostId }: SetupInput, ctx: ProjectContext) {
-  const missing = [];
+  const changes = [];
   for (const [profileId, { provider }] of Object.entries(project.storedProfiles)) {
     const poolId = profileId === project.profileId ? "main" : `profile-${profileId}`;
     const providerAccountRef = provider === "claude" ? "host-login" : `${provider}-host-login`;
-    const slot = { poolId, hostId, profileId, provider, providerAccountRef, totalSlots: 1 };
-    const pools = await readCapacityPools(ctx, profileId);
-    if (!pools.length) missing.push(slot);
-    else if (!isDeepStrictEqual(pools, [slot])) throw new Error("The project has another slot");
+    const binding = { poolId, hostId, profileId, provider, providerAccountRef };
+    const [pool, ...others] = await readCapacityPools(ctx, profileId);
+    if (pool && (others.length || !isDeepStrictEqual(pool, { ...binding, totalSlots: pool.totalSlots })))
+      throw new Error("The project has another slot");
+    // All profiles can use both places. The project limit applies across them at grant time.
+    if (pool?.totalSlots !== 2) changes.push({ ...binding, totalSlots: 2 });
   }
-  return missing;
+  return changes;
 }
 
 /**

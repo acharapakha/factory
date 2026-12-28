@@ -261,6 +261,8 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
   let slotHeldBy: readonly wire.RunId[] = [];
   setHandler(defineQuery<readonly wire.RunId[]>("slotHeldBy"), () => slotHeldBy);
   let execution: CancellationScope | undefined;
+  /** The attempt asked for last, also when no answer came. */
+  let lastAttemptId = carried?.fenceState?.fence.attemptId;
   const offer = () => pending.due[0]?.offer;
   const enqueue = handlers(
     start,
@@ -305,9 +307,12 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       next.runId === runId &&
         (event.type === "fence_new_attempt"
           ? next.attemptId === event.attemptId && next.attemptId !== fenceState?.fence.attemptId
-          : next.attemptId === fenceState?.fence.attemptId),
+          : next.attemptId === fenceState?.fence.attemptId ||
+            (next.attemptId === lastAttemptId && patched("release-as-latest-attempt"))),
     );
     requireValid(!expected || next.generation >= expected.value.state.fence.generation);
+    // A replacement inherits the grant. Keep its original number, but release as the new attempt.
+    if (event.type === "fence_new_attempt" && slot?.reservationIds) slot = { ...slot, fence: next };
     fenceState = { tag: expected?.value.state.tag ?? "live", fence: next };
     fenced = event.type !== "fence_new_attempt";
     return next;
@@ -318,11 +323,19 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
   function attempt() {
     const attemptId = uuid4();
     requireValid(isAttemptId(attemptId));
+    lastAttemptId = attemptId;
     return bump({ type: "fence_new_attempt", attemptId });
   }
   async function release(reason: NonNullable<wire.SlotRelease["reason"]>) {
     if (!slot) return;
-    const disposition = await io.release({ ...slot, reason });
+    let disposition = await io.release({ ...slot, reason });
+    // A new attempt can be stored although its answer was lost. The grant is then its own, and nobody else gives it back.
+    if (disposition.variant === "stale_generation" && lastAttemptId && patched("release-as-latest-attempt"))
+      disposition = await io.release({
+        ...slot,
+        fence: { runId, attemptId: lastAttemptId, generation: disposition.currentGeneration },
+        reason,
+      });
     if (switching || publishedPlan || start.delegation?.variant === "helper")
       requireValid(disposition.variant !== "stale_generation");
     slot = undefined;

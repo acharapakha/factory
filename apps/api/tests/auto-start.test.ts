@@ -78,6 +78,12 @@ test("one look starts the most urgent ready ticket that is not at work, and only
   assert.deepEqual(lines, [started("EX-1")]);
 });
 
+test("one queue read fills both agent places in order and leaves the third ticket alone", async (t) => {
+  const { events, lines } = await run(t, "two");
+  assert.deepEqual(events, ["minute", "queue", "submit EX-1", "submit EX-2", ...end]);
+  assert.deepEqual(lines, [started("EX-1"), started("EX-2")]);
+});
+
 test("once the owner switches it on over HTTP, the next look starts a ready ticket", async (t) => {
   const { events, lines } = await run(t, "switched");
   const command = `SetAdmission ${JSON.stringify({ mode: "auto", maxOpen: 1 })}`;
@@ -126,9 +132,11 @@ test("with nothing ready the queue is read again after five minutes and not befo
 test("a failing tracker is reported once, leaves other projects their turn and is asked again", async (t) => {
   const { events, lines } = await run(t, "failure", [first, second]);
   // The second project starts its two tickets, is full then and is not asked again.
-  assert.deepEqual(minutesOf(events, "queue"), [1, 1, 6, 6, 11, 16]);
+  assert.deepEqual(minutesOf(events, "queue"), [1, 1, 6, 11, 16]);
   assert.deepEqual(minutesOf(events, "submit EX-1"), [1, 16]);
-  assert.deepEqual(lines, [refused(first, "unavailable"), started("EX-1"), started("EX-2"), started("EX-1")]);
+  assert.deepEqual(minutesOf(events, "submit EX-2"), [1, 16]);
+  const both = [started("EX-1"), started("EX-2")];
+  assert.deepEqual(lines, [refused(first, "unavailable"), ...both, ...both]);
 });
 
 test("no second look starts while one is still running", async (t) => {

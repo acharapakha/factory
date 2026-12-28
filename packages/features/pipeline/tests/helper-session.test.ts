@@ -32,6 +32,9 @@ function sessions(exhausted: boolean) {
   let stagedRequests: RequestIdentity[] = [];
   let seq = 0;
   let journal = "";
+  // The only place there is. A run that waits keeps it until it gives it back or has ended, as in storage.
+  let place: string | undefined;
+  const refused: string[] = [];
   const current = () => assemblies.at(-1)?.delegation;
   const objective = {
     variant: "objective_only" as const,
@@ -69,9 +72,17 @@ function sessions(exhausted: boolean) {
         if (exhausted) return { variant: "binding_exhausted", hostId, providerAccountRef: "account" };
         if (part.partIndex === 2) return { variant: "unavailable", reason: "no_slot" };
       }
+      if (place !== undefined && place !== runId) {
+        refused.push(runId);
+        return { variant: "unavailable", reason: "no_slot" };
+      }
+      place = runId;
       return { variant: "granted", reservationIds: ["slot"], generation: 1, hostId };
     },
-    "scheduling.release.v1": async () => ({ variant: "released" }),
+    "scheduling.release.v1": async ({ runId, reason }) => {
+      if (place === runId && (reason === "ended" || reason === "interrupted")) place = undefined;
+      return { variant: "released" };
+    },
     "session.recordAssembly.v1": async (input) => {
       assemblies.push(input);
       const { projectId, assignmentId, sessionId, provider, fence } = input;
@@ -126,7 +137,10 @@ function sessions(exhausted: boolean) {
       turnOutcome: "result",
       resultRef: journal,
     }),
-    "session.recordTransition.v1": async ({ runId, effectSeq }) => ({ runId, revision: effectSeq, recordedAt: AT }),
+    "session.recordTransition.v1": async ({ runId, effectSeq, toState }) => {
+      if (place === runId && ["completed", "failed", "superseded", "cancelled"].includes(toState)) place = undefined;
+      return { runId, revision: effectSeq, recordedAt: AT };
+    },
     "context.recordSummary.v1": async () => ({ summaryId: "summary" }),
   };
   const host: Fakes = {
@@ -172,7 +186,7 @@ function sessions(exhausted: boolean) {
     },
     "session.teardown.v1": async ({ sessionId }) => ({ sessionId, disposition: "removed" }),
   };
-  return { control, host, assemblies, commits };
+  return { control, host, assemblies, commits, refused };
 }
 
 for (const exhausted of [false, true]) {
@@ -181,7 +195,7 @@ for (const exhausted of [false, true]) {
       ? "an exhausted helper fails its part without changing provider"
       : "one writer adopts the commit after a report and a timeout",
     async () => {
-      const { control, host, assemblies, commits } = sessions(exhausted);
+      const { control, host, assemblies, commits, refused } = sessions(exhausted);
       const worker = (taskQueue: string, activities: Fakes) =>
         Worker.create({
           taskQueue,
@@ -210,6 +224,7 @@ for (const exhausted of [false, true]) {
           // The last run is the review that lets this ticket have helpers.
           const all = await item.runStarts();
           const starts = all.slice(0, -1);
+          assert.deepEqual(refused, [], "the run before still had the only place");
           assert.equal(all.at(-1)?.assignmentId, "review");
           const parentRunId = starts[0]?.runId;
           const expected = [

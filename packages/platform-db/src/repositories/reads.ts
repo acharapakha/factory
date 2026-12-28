@@ -26,7 +26,7 @@ import { itemSpendAttempts, spendAttempts, spendStarts } from "../statements/spe
 import type { Tx } from "../transaction.ts";
 import { page, repository } from "./activity.ts";
 import { delegation } from "./delegations.ts";
-import { intakeOf, ticketsAtWork } from "./intakes.ts";
+import { activeTries, automaticPlaces, intakeOf, ticketsAtWork } from "./intakes.ts";
 import { bugInput, chosenBrief, workOf, worksOf } from "./items.ts";
 import { invalid } from "./refusal.ts";
 import { latest, type Source, snapshotId } from "./settings.ts";
@@ -158,6 +158,8 @@ export function reads(tx: Tx, projectId: string) {
       (await tx.query(ship.returns, known(itemId))).map(({ body: _body, ...summary }) => summary),
     /** Owner returns and the citations of their words, the oldest first. */
     sentBack: (itemId: string) => tx.query(ship.sentBack, known(itemId)),
+    automaticPlaces: () => automaticPlaces(tx),
+    openIntakes: () => activeTries(tx.query),
     /** The keys of the tracker's tickets whose item can still do something. */
     ticketsAtWork: (connectorInstanceId: string) => ticketsAtWork(tx, known(connectorInstanceId)),
   });

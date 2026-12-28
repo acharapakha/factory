@@ -81,15 +81,34 @@ const isRef = (value: object): value is Ref => validateContract("urn:factory:com
 export const over = (item: ReturnType<typeof sql.latestTry.decode> | { status: ItemState }) =>
   item.status === null ? item.record.disposition === "dismissed" || item.undelivered : ended.includes(item.status);
 
-const activeTries = async (query: Tx["query"]) =>
+export const activeTries = async (query: Tx["query"]) =>
   (await query(sql.openTries)).filter((found) => found.status !== null || !over(found));
 
 /** The oldest ticket at work in this project, if there is one. */
 export const openTicket = async (query: Tx["query"]) => (await activeTries(query))[0];
 
 /** Projects without a policy, including those set up before the table existed, keep their original behaviour. */
-async function policy(tx: Tx): Promise<sql.AdmissionPolicy> {
+export async function policy(tx: Tx): Promise<sql.AdmissionPolicy> {
   return (await tx.query(sql.admissionPolicy))[0] ?? { mode: "manual", maxOpen: 1, revision: 0, draining: false };
+}
+
+/** The session host of a project has as many places. */
+export const MAX_AGENTS = 2;
+export const agentLimit = (maxOpen: number) => Math.min(maxOpen, MAX_AGENTS);
+
+async function agentPlaces(tx: Tx, active: Awaited<ReturnType<typeof activeTries>>, maxOpen: number) {
+  const pending = active.filter((row) => row.status !== "delivered" && !over(row)).map(({ itemId }) => itemId);
+  const [occupied] = await tx.query(sql.occupiedAgents, pending);
+  if (occupied === undefined) throw new Error("Missing agent count");
+  return Math.max(0, agentLimit(maxOpen) - occupied);
+}
+
+/** A hint before asking the tracker. Each start checks again under the project and label locks. */
+export async function automaticPlaces(tx: Tx) {
+  const { mode, draining, maxOpen } = await policy(tx);
+  if (mode !== "auto" || draining || !(await tx.query(projectActive))[0]) return 0;
+  const active = await activeTries(tx.query);
+  return active.length >= maxOpen ? 0 : Math.min(maxOpen - active.length, await agentPlaces(tx, active, maxOpen));
 }
 
 /** Every occupied place, including a start still with the relay. Other work can still prevent shutdown. */
@@ -129,6 +148,8 @@ export async function changeAdmission(ctx: ProjectContext, request: CommandReque
       maxOpen = payload.maxOpen;
     } else invalid("Invalid admission change");
     if (current.mode !== mode || current.maxOpen !== maxOpen || current.draining !== draining) {
+      // Serialize changes to the agent limit with grants across all profiles.
+      if (agentLimit(current.maxOpen) !== agentLimit(maxOpen)) await labelCursor(tx);
       revision++;
       await tx.query(sql.saveAdmissionPolicy, ctx.projectId, mode, maxOpen, revision, draining);
     }
@@ -264,8 +285,7 @@ function startIntake(
         return refused("blocker_open");
       if (auto.blockerIds.length && (await tx.query(sql.unconfirmedBlocker, connectorInstanceId, auto.blockerIds))[0])
         return refused("blocker_unknown");
-      const pending = active.filter((row) => row.status !== "delivered" && !over(row)).map(({ itemId }) => itemId);
-      if ((await tx.query(sql.agentBusy, pending))[0]) return refused("agent_busy");
+      if (!(await agentPlaces(tx, active, maxOpen))) return refused("agent_busy");
     }
     const running = last !== undefined && active.some(({ itemId }) => itemId === last.itemId);
     if (running && last.workType !== workType) return refused(`${WORK_TYPE_MISMATCH}:${last.itemId}`);

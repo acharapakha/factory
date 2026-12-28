@@ -66,7 +66,8 @@ export function fixtureHost(t: TestContext, existingRoot?: string, target = exec
   } = target;
   const scope = { projectId, assignmentId, runId: fence.runId };
   const root = existingRoot ?? realpathSync(mkdtempSync(join(tmpdir(), "host-test-")));
-  if (!existingRoot) t.after(() => rmSync(root, { recursive: true, force: true }));
+  // A write that a test held back can still land in the folder while it is removed.
+  if (!existingRoot) t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 }));
   const workspace = join(root, "work");
   const skills = join(root, "skills");
   const image = "sandbox-base:local";

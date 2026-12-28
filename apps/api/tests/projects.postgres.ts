@@ -788,10 +788,12 @@ test("an active project refuses another slot or a revoked release and keeps ever
   write(undefined, undefined, "claude-test-2");
   await unchanged(/capacity.*stays active/, { env: { FACTORY_HOST_ID: "elsewhere" } });
   write();
-  await within(projectId, "update public.capacity_pools set total_slots=2");
-  await unchanged(/capacity.*stays active/);
+  // An existing installation can grow the same pool without replacing its binding.
   await within(projectId, "update public.capacity_pools set total_slots=1");
   await run();
+  assert.deepEqual(await inside(projectId, "select pool_id,total_slots from public.capacity_pools"), [
+    { pool_id: "main", total_slots: 2 },
+  ]);
   const { db, scope } = await open("worker", projectId);
   t.after(() => db.close());
   assert.ok(scope.ok);
@@ -1628,7 +1630,7 @@ async function runnable(t: TestContext, type: "ticket_with_review" | "ticket_wit
   const pools = await readCapacityPools(context, "main", "mac");
   assert.deepEqual(
     pools.map(({ totalSlots, provider }) => [totalSlots, provider]),
-    [[1, "claude"]],
+    [[2, "claude"]],
   );
 
   // The worker loads the packs the same way and compares them with the release.

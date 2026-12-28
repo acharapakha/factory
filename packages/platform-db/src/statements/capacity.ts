@@ -153,24 +153,65 @@ export const admissionRuntime = declare<[string, string, string], string>(
   },
 );
 
-/** Who holds the slots of a profile or, for a trial, the whole account. */
+// A release between turns frees the profile and account, but the run can still own a sandbox.
+// Look up the last grant only for runs that can still use it. Pending polls never own a place.
+// A stop, a revocation and every end advance the fence without a new attempt, and the sandbox goes with them. A run that
+// failed stores no final state, and one that is resumed waits for a place like any other.
+export const residents = declare<[], RunId>(
+  "callback",
+  `select r.run_id from public.run_fences f
+   cross join lateral (
+     select project_id,run_id,generation,release_reason from public.capacity_reservations
+     where run_id=f.run_id and reservation_id is not null
+     order by generation desc,released_at desc nulls first limit 1
+   ) r
+   where f.run_state->>'tag' not in ('stopped','completed','failed','superseded','cancelled')
+     and r.release_reason in ('wait','limit','turn_abandoned') and not ${ended("r")}
+     and f.generation-r.generation=(select count(*) from public.attempts a
+                                    where a.run_id=f.run_id and a.generation>r.generation)
+   order by r.run_id`,
+  ({ run_id }) => {
+    if (!validateRunId(run_id)) throw new Error("Invalid resident run");
+    return run_id;
+  },
+);
+
+/** Whether an earlier run of the same item had a session. Before its first one, only the resolution names a run's item. */
+export const continuesItem = declare<[string], boolean>(
+  "callback",
+  `select from public.activity_results a
+   join public.stage_runtime_pins s on s.stage_runtime_ref=a.result->>'stageRuntimeRef'
+   join public.runs r on (r.project_id,r.item_id)=(s.project_id,s.item_id) and r.run_id<>$1
+   where a.workflow_id='run/'||$1 and a.operation='releases.resolveRuntime.v1' limit 1`,
+  () => true,
+);
+
+/** All executing runs, with the ones competing for this pool or trial account marked. */
 export const holders = declare<
   [string, string | null, string | null, string | null],
-  { requestId: string; runId: RunId; ended: boolean }
+  { requestId: string; runId: RunId; ended: boolean; competing: boolean }
 >(
   "callback",
-  `select r.request_id,r.run_id,
-          ${ended("r")} as ended
+  `select r.request_id,r.run_id,${ended("r")} as ended,
+     case when $3::text is null then p.profile_id=$1 and ($2::text is null or p.host_id=$2)
+          else p.provider=$3 and p.provider_account_ref=$4 end as competing
    from public.capacity_reservations r join public.capacity_pools p using(project_id,pool_id)
    left join public.run_fences f using(project_id,run_id)
-   where r.released_at is null and (
-     ($3::text is null and p.profile_id=$1 and ($2::text is null or p.host_id=$2))
-     or (p.provider=$3 and p.provider_account_ref=$4))
-   order by r.request_id`,
-  ({ request_id: requestId, run_id: runId, ended }) => {
-    if (!validateId(requestId) || !validateRunId(runId) || typeof ended !== "boolean")
+   where r.released_at is null order by r.request_id`,
+  ({ request_id: requestId, run_id: runId, ended, competing }) => {
+    if (!validateId(requestId) || !validateRunId(runId) || typeof ended !== "boolean" || typeof competing !== "boolean")
       throw new Error("Invalid slot holder");
-    return { requestId, runId, ended };
+    return { requestId, runId, ended, competing };
+  },
+);
+
+// A stop advances the fence without creating another attempt.
+export const lastAttempt = declare<[string], { generation: number; attemptId: string }>(
+  "callback",
+  "select generation,attempt_id from public.attempts where run_id=$1 order by generation desc limit 1",
+  ({ generation, attempt_id: attemptId }) => {
+    if (!validateId(attemptId)) throw new Error("Invalid attempt");
+    return { generation: counter(generation), attemptId };
   },
 );
 

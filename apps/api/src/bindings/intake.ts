@@ -24,8 +24,8 @@ import {
   isProjectActive,
   type ProjectContext,
   readCapacityPools,
-  readOpenIntake,
   readRuntimeRelease,
+  readTogether,
   readTrackerVersion,
   replayCommand,
   submitIntake,
@@ -260,18 +260,22 @@ export function intakeBindings({
         const chosen = chooseWorkType(project.workType, setup.workTypes, workType);
         if (!chosen.ok) {
           if (chosen.error === "review_weakened") {
-            const open = await readOpenIntake(context);
-            if (
-              open?.record.sourceObject.connectorInstanceId === project.connectorInstanceId &&
-              open.workType !== workType
-            ) {
-              if (open.ticket.identifier === ticketRef) return decline(`${WORK_TYPE_MISMATCH}:${open.itemId}`);
+            const open = (await readTogether(context, (read) => read.openIntakes())).filter(
+              (item) =>
+                item.record.sourceObject.connectorInstanceId === project.connectorInstanceId &&
+                item.workType !== workType,
+            );
+            const same = open.find((item) => item.ticket.identifier === ticketRef);
+            if (same) return decline(`${WORK_TYPE_MISMATCH}:${same.itemId}`);
+            if (open.length) {
               // A renamed ticket keeps its source ID.
               const ticket = await readTicket(reader, project, ticketRef);
               if (!ticket.ok && NO_ANSWER.includes(ticket.error))
                 throw new OperationProblem("POLICY_STORE_UNAVAILABLE");
-              if (ticket.ok && ticket.value.id === open.record.sourceObject.sourceObjectId)
-                return decline(`${WORK_TYPE_MISMATCH}:${open.itemId}`);
+              if (ticket.ok) {
+                const renamed = open.find((item) => item.record.sourceObject.sourceObjectId === ticket.value.id);
+                if (renamed) return decline(`${WORK_TYPE_MISMATCH}:${renamed.itemId}`);
+              }
             }
           }
           return decline(chosen.error);

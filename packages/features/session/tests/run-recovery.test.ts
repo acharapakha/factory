@@ -69,6 +69,79 @@ test("commits sealed work before attempting another assembly", async () => {
   assert.ok(calls.indexOf("session.commitTurn.v1") < calls.indexOf("session.teardown.v1"));
 });
 
+// The grant survives recovery. Only the attempt that took it over can give it back.
+test("a recovered turn releases its original grant under the new fence", async () => {
+  const f = fixture();
+  loseTurn(f, true);
+  assert.equal((await lab.run(f)).result.variant, "completed");
+  const release = f.releases.find((r) => r.reason === "ended");
+  assert.ok(release?.reservationIds);
+  assert.equal(release.generation, 1);
+  assert.equal(release.fence.generation, 2);
+  assert.deepEqual(release.fence, f.commits[0]?.fence);
+});
+
+// Why: control can store the new attempt although its answer is lost. A slot that nobody gives back stays taken for good.
+test("a run gives its slot back as the stored attempt whose answer it never got", async () => {
+  const f = fixture();
+  loseTurn(f);
+  const fence = f.fakes["session.fenceAttempt.v1"];
+  assert.ok(fence);
+  let stored: Awaited<ReturnType<typeof fence>> | undefined;
+  f.fakes["session.fenceAttempt.v1"] = async (i) => {
+    const next = await fence(i);
+    if (i.variant !== "new_attempt") return next;
+    const lost = stored !== undefined;
+    stored = next;
+    if (lost) throw ApplicationFailure.nonRetryable("the answer was lost");
+    return next;
+  };
+  let released: number | undefined;
+  f.fakes["scheduling.release.v1"] = async (i) => {
+    assert.ok(stored);
+    if (i.fence.generation < stored.generation)
+      return { variant: "stale_generation", currentGeneration: stored.generation };
+    assert.deepEqual(i.fence, stored);
+    released = i.fence.generation;
+    return { variant: "released" };
+  };
+  await assert.rejects(lab.run(f));
+  assert.equal(stored?.generation, 2);
+  assert.equal(released, 2);
+});
+
+// Why: a stop puts the quota write off until the attempt is fenced. The next reader would take the account for unused.
+test("a finished turn is counted although a stop comes and the answer about the next attempt is lost", async () => {
+  const f = fixture();
+  const fence = f.fakes["session.fenceAttempt.v1"];
+  const commit = f.fakes["session.commitTurn.v1"];
+  assert.ok(fence && commit);
+  let attempts = 0;
+  f.fakes["session.fenceAttempt.v1"] = async (i) => {
+    const next = await fence(i);
+    if (i.variant === "new_attempt" && ++attempts === 2) throw ApplicationFailure.nonRetryable("the answer was lost");
+    return next;
+  };
+  f.fakes["session.commitTurn.v1"] = async (i) => {
+    await command(f, "stop");
+    return commit(i);
+  };
+  f.fakes["session.readTurn.v1"] = async (i) => ({
+    ...i,
+    askIds: [],
+    checkIns: [],
+    failureObservations: [],
+    turnOutcome: "continue",
+    restart: true,
+  });
+  await assert.rejects(lab.run(f));
+  assert.equal(attempts, 2);
+  assert.deepEqual(
+    f.reports.map((r) => r.outcome),
+    ["success"],
+  );
+});
+
 // Why: the quota reader has no authority to host the run.
 test("returns to the granted host after polling another host", async () => {
   const f = fixture();

@@ -125,13 +125,20 @@ test("manual keeps the limit that the server has", async (t) => {
   assert.match(stdout, /Mode: manual\. Open items: 1 of 5\./);
 });
 
+test("manual can raise the limit without enabling automatic starts", async (t) => {
+  const { run, commands } = await factory(t);
+  const { status, stderr } = await run("manual", "--max-open", "2");
+  assert.equal(status, 0, stderr);
+  assert.deepEqual(sent(commands), [{ schemaId: SET, payload: { mode: "manual", maxOpen: 2 } }]);
+});
+
 test("wrong usage sends nothing", async (t) => {
   const { run, requests } = await factory(t);
   const wrong = [
     ["auto"],
     ...["0", "1.5", "1e3", "three", "-1", "2147483648"].map((limit) => ["auto", `--max-open=${limit}`]),
     ["auto", "--max-open="],
-    ...["status", "drain", "abort", "manual"].map((action) => [action, "--max-open", "3"]),
+    ...["status", "drain", "abort"].map((action) => [action, "--max-open", "3"]),
     ["--max-open", "3"],
   ];
   for (const args of wrong) {

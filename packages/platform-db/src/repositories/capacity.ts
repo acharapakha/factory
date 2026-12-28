@@ -11,8 +11,10 @@ import { digest } from "@acharapakha/factory-contracts/digest";
 import type { ProjectContext } from "../bindings.ts";
 import * as sql from "../statements/capacity.ts";
 import * as quota from "../statements/quota.ts";
+import { shareFence } from "../statements/runs.ts";
 import { rejectNul, repository } from "./activity.ts";
 import { labelCursor } from "./evidence.ts";
+import { agentLimit, MAX_AGENTS, policy } from "./intakes.ts";
 import { conflict, invalid, revoked, stale, superseded } from "./refusal.ts";
 import { runtimeReleaseOf } from "./releases.ts";
 import { assertFence } from "./runs.ts";
@@ -137,23 +139,30 @@ export async function admitCapacitySlot(
       if (block) return { variant: "binding_exhausted", providerAccountRef, hostId, resetsAt: block.retryAt };
       if (trial) trialAccount = only;
     }
-    let [pool] = await tx.query(sql.available, profileId, host);
-    if (!pool || trialAccount) {
-      // Different profiles can use one login. Count all its grants under the same lock as the pool.
-      const holders = await tx.query(
-        sql.holders,
-        profileId,
-        host,
-        trialAccount?.provider ?? null,
-        trialAccount?.providerAccountRef ?? null,
-      );
-      for (const holder of holders)
-        if (holder.ended) await tx.query(sql.release, holder.requestId, grantedAt, "run_ended");
-      const heldBy = holders.filter((h) => !h.ended).map((h) => h.runId);
-      if (trialAccount && heldBy.length) return { ...unavailable, heldBy };
-      if (!pool) [pool] = await tx.query(sql.available, profileId, host);
-      if (!pool) return heldBy.length ? { ...unavailable, heldBy } : unavailable;
-    }
+    const limit = agentLimit((await policy(tx)).maxOpen);
+    const holders = await tx.query(
+      sql.holders,
+      profileId,
+      host,
+      trialAccount?.provider ?? null,
+      trialAccount?.providerAccountRef ?? null,
+    );
+    for (const holder of holders)
+      if (holder.ended) await tx.query(sql.release, holder.requestId, grantedAt, "run_ended");
+    const running = holders.filter((h) => !h.ended);
+    if (running.length >= limit) return { ...unavailable, heldBy: running.map((h) => h.runId) };
+    const heldBy = running.filter((h) => h.competing).map((h) => h.runId);
+    if (trialAccount && heldBy.length) return { ...unavailable, heldBy };
+    const [pool] = await tx.query(sql.available, profileId, host);
+    if (!pool) return heldBy.length ? { ...unavailable, heldBy } : unavailable;
+
+    // After lowering the limit, the items at work finish one turn at a time. One that waits must not keep the next run
+    // of another from starting, as long as the host has room for both.
+    const residents = await tx.query(sql.residents);
+    const taken = residents.length + running.length;
+    const room = taken < limit || (taken < MAX_AGENTS && (await tx.query(sql.continuesItem, runId))[0]);
+    if (!residents.includes(runId) && !room)
+      return { ...unavailable, heldBy: [...residents, ...running.map((h) => h.runId)] };
     if (!(await tx.query(sql.grantSlot, requestId, reservationId, pool.poolId, grantedAt))[0]) conflict();
     return { variant: "granted", reservationIds: [reservationId], generation: fence.generation, hostId: pool.hostId };
   });
@@ -174,6 +183,8 @@ export async function releaseCapacitySlot(
     invalid("Invalid capacity release request");
   const { requestId, runId, fence, reservationIds, generation, reason } = request;
   return repository(ctx).run<ReleaseDisposition>(async (tx) => {
+    // Order a late release against a recovery in the same order as a grant.
+    await tx.query(shareFence, runId);
     await labelCursor(tx);
     const [row] = await tx.query(sql.reservation, requestId);
     if (!row) {
@@ -183,9 +194,15 @@ export async function releaseCapacitySlot(
       if (row.runId !== runId) conflict();
       if (fence.generation < row.generation || (generation !== undefined && generation < row.generation))
         return { variant: "stale_generation", currentGeneration: row.generation };
+      // Recovery keeps the reservation ID and grant generation. Its release needs the latest
+      // attempt fence, even if a stop has since revoked that attempt.
+      const owner = row.reservationId ? (await tx.query(sql.lastAttempt, runId))[0] : row;
+      if (!owner) conflict();
+      if (fence.generation < owner.generation)
+        return { variant: "stale_generation", currentGeneration: owner.generation };
       if (
-        fence.attemptId !== row.attemptId ||
-        fence.generation !== row.generation ||
+        fence.attemptId !== owner.attemptId ||
+        fence.generation !== owner.generation ||
         (reservationIds &&
           (generation !== row.generation || reservationIds.length !== 1 || reservationIds[0] !== row.reservationId))
       )

@@ -380,7 +380,16 @@ test("fence, reserve and abandon race: only the newest attempt writes, and no sl
     assert.ok(stored.filter((row) => row.reserved).length <= 1);
     // Every slot comes back, and the next race can have it.
     assert.ok((await held(lane)) <= 1);
-    for (const request of slots) await release(lane, request);
+    for (const request of slots) {
+      const result = await release(lane, request);
+      if (result.variant !== "stale_generation") continue;
+      const run = request.runId === old.runId ? old : next;
+      const latest = run.bumps.get(result.currentGeneration);
+      assert.ok(latest?.variant === "new_attempt");
+      assert.ok(latest.fence.generation > request.fence.generation);
+      assert.equal(await held(lane), 1);
+      assert.deepEqual(await release(lane, { ...request, fence: latest.fence }), { variant: "released" });
+    }
     assert.equal(await held(lane), 0, "a slot was lost");
   });
   for (const met of ["reserved", "abandoned", "slot granted", "slot unavailable", "successor", "stop"])

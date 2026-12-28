@@ -181,6 +181,23 @@ async function run(
     turnContentDigest: await put(content),
     possiblySeen: false,
   };
+  const others = new Map<string, TurnExecution>();
+  /** Another run of the project beside the first, on the same host. */
+  const beside = async (n: number) => {
+    const own = { assignmentId: `assignment-${n}`, sessionId: `session-${n}`, runId: `run-${n}` };
+    const other = { runId: own.runId, attemptId: `attempt-${n}`, generation: 1 };
+    const turn = { ...logicalTurn, assignmentId: own.assignmentId };
+    assert.ok(validateFence(other) && validateLogicalTurn(turn));
+    const work: TurnExecution = { ...execution, logicalTurn: turn, fence: other };
+    others.set(other.runId, work);
+    const pinned = await put({ ...assembly, ...own, attemptId: other.attemptId });
+    const scope = { projectId, assignmentId: turn.assignmentId, runId: other.runId, sessionId: own.sessionId };
+    return {
+      execution: work,
+      receipt: { ...receipt, ...own, ...other, assignmentId: turn.assignmentId, assemblyDigest: pinned },
+      scope: { ...scope, fence: other },
+    };
+  };
   const questions: HostQuestions = {
     binding: async () => "bound",
     original: async () => ({ batchId: execution.batchId, turnContentDigest: execution.turnContentDigest }),
@@ -189,7 +206,7 @@ async function run(
       labels: { untrusted: true, sensitive: false, uSources: ["ticket"], sSources: [] },
       branch: "factory/item",
     }),
-    turn: async () => execution,
+    turn: async ({ fence: { runId } }) => others.get(runId) ?? execution,
     staged: async () => [],
     ended: async () => [],
     open: async () => false,
@@ -228,7 +245,22 @@ async function run(
   const again = async () => {
     newest = await open();
   };
-  return { again, api, calls, execution, files, host, hostId, launches, list, program, projectId, ready, reports };
+  return {
+    again,
+    api,
+    beside,
+    calls,
+    execution,
+    files,
+    host,
+    hostId,
+    launches,
+    list,
+    program,
+    projectId,
+    ready,
+    reports,
+  };
 }
 
 // Why: even a program that calls unlisted tools directly must be unable to write or run a command.
@@ -349,6 +381,40 @@ test("a finished turn leaves its commit, its summary and its diff where the work
     waiting.filter((entry) => entry.isFile()),
     [],
   );
+  assert.deepEqual(list("quarantine"), []);
+  assert.deepEqual(reports, []);
+});
+
+// Why: two agents of a project share the host, its proxy and its login. Neither may see, stop or remove the other.
+test("two agents work in their own sandboxes at the same time, and the end of one leaves the other", async (t) => {
+  const { beside, calls, execution, hostId, list, reports } = await run(t, '"finished"');
+  const boxes = () => docker("ps", "-q", "--filter", `label=factory.instance=factory-${hostId}`).split("\n");
+  const start = async (n: number) => {
+    const next = await beside(n);
+    const ready = await calls["session.provision.v1"](next.receipt);
+    assert.equal(ready.variant, "ready", JSON.stringify(ready));
+    const both = boxes();
+    assert.equal(both.length, 2);
+    for (const what of [
+      "{{.HostConfig.NetworkMode}}",
+      '{{range .Mounts}}{{if eq .Destination "/workspace"}}{{.Source}}{{end}}{{end}}',
+    ])
+      assert.equal(new Set(both.map((id) => docker("inspect", id, "--format", what))).size, 2, what);
+    return next;
+  };
+  const first = boxes();
+  await calls["session.teardown.v1"]((await start(2)).scope);
+  assert.deepEqual(boxes(), first);
+  const third = await start(3);
+  const results = await Promise.all([execution, third.execution].map((each) => calls["session.runTurn.v1"](each)));
+  assert.deepEqual(
+    results.map((result) => [result.variant, result.fence.runId]),
+    [
+      ["completed", "run-1"],
+      ["completed", "run-3"],
+    ],
+  );
+  assert.deepEqual(boxes(), [""]);
   assert.deepEqual(list("quarantine"), []);
   assert.deepEqual(reports, []);
 });

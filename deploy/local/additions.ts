@@ -314,8 +314,8 @@ export function additions({
         } catch (error) {
           if (!signal.aborted) {
             if (error instanceof FactoryChanged) throw error;
-            reportOnce(`Cannot read project inventory for ${paths.request}. Will try again.`);
             retryAt.set(paths.request, now() + retryDelay);
+            reportOnce(`Cannot read project inventory for ${paths.request}. Will try again.`);
             if (!state.problem) save(entry, { ...state, problem: { code: "database_unavailable", step: "checking" } });
           }
           return;
@@ -480,10 +480,11 @@ export function additions({
         } catch (error) {
           // The programs of another checkout can't tell what was stored. The closed queue says that a start is needed.
           const changed = error instanceof FactoryChanged;
+          // Before the report: who reads it may act at once.
+          retryAt.set(file, changed ? Infinity : now() + retryDelay);
           reportOnce(
             `Could not confirm project ${input.projectId}. ${changed ? "Restart the factory" : "Will check again"}.`,
           );
-          retryAt.set(file, changed ? Infinity : now() + retryDelay);
         } finally {
           busy = false;
         }
@@ -536,8 +537,8 @@ export function additions({
         // It is half made. The next start finishes it, and the closed queue says that one is needed.
         else retryAt.set(paths.request, Infinity);
       } else {
-        reportOnce(`Could not advance project addition ${paths.state} using ${paths.draft}. Will try again.`);
         if (retryAt.get(paths.request) !== Infinity) retryAt.set(paths.request, now() + retryDelay);
+        reportOnce(`Could not advance project addition ${paths.state} using ${paths.draft}. Will try again.`);
       }
     } finally {
       busy = false;
