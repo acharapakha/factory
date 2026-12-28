@@ -50,6 +50,7 @@ export {
 
 export { archiveProject } from "./archive.ts";
 export type { ProjectFileChange } from "./change.ts";
+export { reviewFile } from "./change.ts";
 export { checkedProjectChange, confirmProjectChange } from "./proof.ts";
 export { addProtectedPath, readProjectSetting } from "./settings.ts";
 

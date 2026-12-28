@@ -48,8 +48,14 @@ export interface StartupProgress {
   readonly satOut: readonly string[];
 }
 
+/** Runs a step that may fail with exit 1, under the same stop and process tracking as the rest of startup. */
+export type TrySetup = (program: Program) => Promise<boolean>;
+
 /** Plans the next group once all earlier programs are ready, done, or have opted out. */
-export type ProgramStage = (progress: StartupProgress) => readonly Program[] | Promise<readonly Program[]>;
+export type ProgramStage = (
+  progress: StartupProgress,
+  trySetup: TrySetup,
+) => readonly Program[] | Promise<readonly Program[]>;
 
 /** How a project's start ended. Unless it is `ready`, nothing of the project runs once this is told. */
 export type ProjectStart =
@@ -308,7 +314,7 @@ export async function supervise(options: Supervision): Promise<void> {
   };
 
   /** Starts one required program and records its readiness or opt-out. `lines` is given for a project added later. */
-  const bring = async (program: Program, lines?: Ready[]): Promise<Stopped | "sits out" | undefined> => {
+  const bring = async (program: Program, lines?: Ready[], trial = false): Promise<Stopped | "sits out" | undefined> => {
     if (program.undo !== undefined) undo.push(program);
     const { name, project, withinMs = 60_000 } = program;
     const started = start(program);
@@ -345,6 +351,10 @@ export async function supervise(options: Supervision): Promise<void> {
       return undefined;
     }
     if (typeof first !== "string" || first === "stop") return first;
+    if (trial && first !== "late" && started.child.exitCode === 1) {
+      active.delete(started);
+      return "sits out";
+    }
     if (first !== "late" && program.maySitOut && started.child.exitCode === (program.sitOutCode ?? SITS_OUT)) {
       active.delete(started);
       satOut.push(name);
@@ -479,10 +489,16 @@ export async function supervise(options: Supervision): Promise<void> {
     return stopping;
   };
 
+  const trySetup: TrySetup = async (program) => {
+    if (interrupted()) return false;
+    return (await bring(program, undefined, true)) === undefined;
+  };
+
   const run = async (): Promise<Stopped> => {
     for (const entry of programs) {
       if (stopping !== undefined) return stopping;
-      const stage = typeof entry === "function" ? await entry({ ready: [...ready], satOut: [...satOut] }) : [entry];
+      const stage =
+        typeof entry === "function" ? await entry({ ready: [...ready], satOut: [...satOut] }, trySetup) : [entry];
       for (const program of stage) {
         const cancelled = interrupted();
         if (cancelled) return cancelled;

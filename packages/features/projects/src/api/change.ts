@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { err, ok } from "@acharapakha/factory-contracts/kernel";
 import type { ResolutionInputs } from "@acharapakha/factory-domain/settings";
-import { readProjectYaml } from "../project-yaml.ts";
+import { mapping, readProjectYaml } from "../project-yaml.ts";
 import type { parseProjectFileWithLaunch } from "./index.ts";
 
 /** Everything that may change in a file without its owner's hand. What isn't named stays. */
@@ -126,4 +126,45 @@ function ownProfile(projectId: string, taken: readonly string[]) {
 function chosen({ project, launch }: Read) {
   const { profileLines: _lines, ownerProof: _proof, ...rest } = project;
   return { rest, launch };
+}
+
+/** Only what is actually written in the file counts. The parsed project also has implicit Claude profiles. */
+export function reviewFile(text: string) {
+  const yaml = readProjectYaml(text);
+  if (!yaml.ok) throw new Error("Cannot read the project file.");
+  const { doc } = yaml.value;
+  const input = doc.toJS();
+  const settings = input.settings ?? {};
+  const roles = settings[bindingsKey];
+  return {
+    chosen:
+      doc.has("profiles") ||
+      Object.values(roles ?? {}).some((role) => mapping(role) && Array.isArray(role.chain) && role.chain.length),
+    matches(profiles: object, bindings: object) {
+      return (
+        input.workType === "ticket_with_review" &&
+        isDeepStrictEqual(input.profiles, profiles) &&
+        isDeepStrictEqual(roles, bindings)
+      );
+    },
+    edit(workType: string, review?: { profiles: object; bindings: object }) {
+      doc.set("workType", workType);
+      input.workType = workType;
+      if (review) {
+        doc.set("profiles", doc.createNode(review.profiles));
+        doc.setIn(["settings", bindingsKey], doc.createNode(review.bindings));
+        input.profiles = review.profiles;
+        input.settings = { ...settings, [bindingsKey]: review.bindings };
+      } else {
+        doc.delete("profiles");
+        doc.deleteIn(["settings", bindingsKey]);
+        delete input.profiles;
+        delete settings[bindingsKey];
+      }
+      const next = doc.toString({ lineWidth: 0 });
+      const parsed = readProjectYaml(next);
+      if (!parsed.ok || !isDeepStrictEqual(parsed.value.doc.toJS(), input)) throw new Error("Other settings changed.");
+      return next;
+    },
+  };
 }

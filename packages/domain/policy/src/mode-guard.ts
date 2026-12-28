@@ -141,6 +141,11 @@ const WATCHED = new Map([
       "severalPassthrough",
     ],
   ],
+  // The validator supplies the review that can count towards approval.
+  [
+    "deploy/local/auto-review.ts",
+    ["bindings", "chain", "checkFile", "distinct_provider_from", "lead", "profiles", "reviewFile", "validator"],
+  ],
   // Decides which project joins the running ones.
   [
     "deploy/local/addition-effects.ts",

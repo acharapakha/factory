@@ -1,4 +1,4 @@
-// One question to the program's local server. No thread, run token or account details.
+// Short questions to the local server. No thread, run token or token refresh.
 import { randomUUID } from "node:crypto";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -18,6 +18,7 @@ import {
   readLines,
   removeFolder,
 } from "@acharapakha/factory-platform/host-program";
+import { checkUserRules, quotaHome, reviewerProgram, reviewModel } from "./program.ts";
 import { quotaArguments } from "./settings.ts";
 
 function kindOf(minutes: number | undefined, name: string): string {
@@ -62,7 +63,7 @@ function windowsOf(answer: Fields, now: number): QuotaWindow[] | undefined {
 
 const line = (message: object) => `${JSON.stringify(message)}\n`;
 
-async function ask(path: string, cwd: string, home: string, signal: AbortSignal) {
+async function ask(path: string, cwd: string, home: string, signal: AbortSignal, readAccount = false) {
   const env = { ...programEnvironment(process.env, cwd), HOME: cwd, CODEX_HOME: home };
   signal.throwIfAborted();
   const running = await launch({ path, args: quotaArguments(cwd), env, cwd, input: null });
@@ -72,29 +73,34 @@ async function ask(path: string, cwd: string, home: string, signal: AbortSignal)
     signal.throwIfAborted();
     const clientInfo = { name: "factory", version: "1" };
     running.send(line({ id: 1, method: "initialize", params: { clientInfo } }));
+    const requests = [
+      ...(readAccount ? [{ method: "account/read", params: { refreshToken: false } }] : []),
+      { method: "account/rateLimits/read", params: { excludeResetCreditDetails: true } },
+    ];
     let expected = 1;
+    let account: unknown;
     let answer: Fields | undefined;
     for await (const text of readLines(running.output)) {
       const message = parseLine(text);
       if (message.id === undefined && typeof message.method === "string") continue;
       if (message.id !== expected || "method" in message || answer) return;
-      if ("error" in message) {
+      const next = requests.shift();
+      if (!next) {
+        // A refused limits read tells us nothing about the windows. The account answer still stands.
+        if ("error" in message || (readAccount && message.result === null)) answer = {};
+        else if (isFields(message.result)) answer = message.result;
+        else return;
         running.send(null);
-        await exitCode(running, signal);
-        return;
+        continue;
       }
-      if (!isFields(message.result)) return;
+      if ("error" in message || !isFields(message.result)) return;
       if (expected === 1) {
         if (message.result.codexHome !== home || typeof message.result.userAgent !== "string") return;
         running.send(line({ method: "initialized" }));
-        running.send(line({ id: 2, method: "account/rateLimits/read", params: { excludeResetCreditDetails: true } }));
-        expected = 2;
-      } else {
-        answer = message.result;
-        running.send(null);
-      }
+      } else account = message.result.account;
+      running.send(line({ id: ++expected, ...next }));
     }
-    if ((await exitCode(running, signal)) === 0) return answer;
+    if ((await exitCode(running, signal)) === 0 && answer) return { account, limits: answer };
   } finally {
     signal.removeEventListener("abort", abort);
     await running.stop();
@@ -114,7 +120,7 @@ export async function readQuota(
     const { path, home } = await checked(signal);
     const answer = await ask(path, cwd, home, signal);
     const now = Date.now();
-    const windows = answer && windowsOf(answer, now);
+    const windows = answer && windowsOf(answer.limits, now);
     if (windows && !signal.aborted)
       return {
         ...about,
@@ -131,4 +137,50 @@ export async function readQuota(
     await removeFolder({ root });
   }
   return { ...about, variant: "unavailable", observedAt: new Date().toISOString() };
+}
+
+export type CodexReviewer =
+  | { state: "ready"; model: string; effort: "medium"; address?: string }
+  | { state: "signed_out" | "limit_reached" | "user_rules" | "no_model" | "unknown" };
+
+export async function findCodexReviewer({
+  program,
+  askTimeoutMs = 20_000,
+  signal: stop,
+}: {
+  program: string;
+  askTimeoutMs?: number;
+  signal?: AbortSignal;
+}): Promise<CodexReviewer> {
+  const unknown = { state: "unknown" } as const;
+  try {
+    const timeout = AbortSignal.timeout(askTimeoutMs);
+    const signal = stop ? AbortSignal.any([stop, timeout]) : timeout;
+    const home = await quotaHome();
+    const { path, list } = await reviewerProgram(program, askTimeoutMs, signal);
+    const root = await mkdtemp(join(tmpdir(), "codex-review-"));
+    try {
+      const answer = await ask(path, await privateFolder(root), home, signal, true);
+      if (!answer || signal.aborted) return unknown;
+      const { account, limits } = answer;
+      if (account === null) return { state: "signed_out" };
+      if (!isFields(account)) return unknown;
+      const { type, email } = account;
+      if (type === "apiKey" || type === "amazonBedrock" || type === "gcp") return { state: "signed_out" };
+      if (type !== "chatgpt" || (email !== null && typeof email !== "string")) return unknown;
+      if (windowsOf(limits, Date.now())?.some((window) => window.limitReached)) return { state: "limit_reached" };
+      try {
+        await checkUserRules();
+      } catch {
+        return { state: "user_rules" };
+      }
+      const model = reviewModel(list);
+      if (!model) return { state: "no_model" };
+      return { state: "ready", model, effort: "medium", ...(email !== null && { address: email }) };
+    } finally {
+      await removeFolder({ root });
+    }
+  } catch {
+    return unknown;
+  }
 }

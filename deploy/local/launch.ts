@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import type { ProjectAdditions } from "../../apps/api/src/bindings/project-requests.ts";
 import { uuid } from "../../packages/contracts/src/formats.ts";
+import { automaticReview, type ReviewOptions } from "./auto-review.ts";
 import type { Claims, LocalProject, Programs } from "./factory.ts";
 import { type installation, resumeChecks } from "./recovery.ts";
 import type { Program, ProgramStage, StartupProgress } from "./supervisor.ts";
@@ -94,7 +95,15 @@ export function launch(
   check: (projects: readonly LocalProject[]) => void,
   /** Holds additions until admission is open again, and names the projects of the update. */
   updateSet: () => readonly string[],
-  { afterUpdate, managed }: { readonly afterUpdate: boolean; readonly managed: boolean },
+  {
+    afterUpdate,
+    managed,
+    review,
+  }: {
+    readonly afterUpdate: boolean;
+    readonly managed: boolean;
+    readonly review: ReviewOptions & { bind(all: readonly LocalProject[]): ReturnType<typeof installation> };
+  },
 ) {
   const bootId = randomUUID();
   const file = join(home, "readiness.json");
@@ -133,7 +142,7 @@ export function launch(
   const findArchived = () => {
     archived = [...states].flatMap(([id, { lifecycle }]) => (lifecycle === "archived" ? [id] : []));
   };
-  const setup: ProgramStage = async () => {
+  const setup: ProgramStage = async (_, trySetup) => {
     states = await inventory(rehearse(jobs.inventory));
     findArchived();
     for (const [id, { lifecycle }] of states)
@@ -153,7 +162,37 @@ export function launch(
     compatible([...selected, ...projects.filter((p) => paused.has(p.projectId))]);
     check(selected);
     for (const project of selected) project.checkFile();
-    return selected.map(
+    const prepare = automaticReview(
+      home,
+      review,
+      say,
+      async (id) => {
+        const { command, ...job } = rehearse(jobs.inventory);
+        return (await inventory({ ...job, command: [...command, id] }, review.signal)).get(id)?.ticket !== undefined;
+      },
+      (project, account) => {
+        const job = jobs.setup(project);
+        return trySetup(rehearse({ ...job, env: { ...job.env, FACTORY_ACCOUNT_FILE: account } }));
+      },
+    );
+    const ordinary: LocalProject[] = [];
+    let changed = false;
+    for (const p of selected) {
+      if (review.signal.aborted) return [];
+      const next = await prepare(p);
+      if (!next) ordinary.push(p);
+      else if (p !== next) {
+        added.replace(next);
+        changed = true;
+      }
+    }
+    if (changed) {
+      selected = known.filter((p) => !idle.has(p.projectId));
+      for (const project of known) project.checkFile();
+      binding = review.bind(known);
+      check(selected);
+    }
+    return ordinary.map(
       (p): Program => ({
         ...rehearse(jobs.setup(p)),
         name: name("project setup", p),

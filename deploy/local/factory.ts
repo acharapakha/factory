@@ -1383,6 +1383,13 @@ export async function up(
   const boot = launch(at.home, projects, jobs, binding, restored, rehearse, writeReadiness, say, check, updates, {
     afterUpdate,
     managed: !!choice.pair,
+    review: {
+      signal: stop.signal,
+      accountFile: accountFile(at),
+      program: resume ? undefined : env.FACTORY_CODEX_PROGRAM?.trim() || installed(env, "codex"),
+      read: async (draft) => (await readLocal(at, env, draft)).projects,
+      bind,
+    },
   });
   const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
   for (const signal of signals) process.on(signal, ownerStop);

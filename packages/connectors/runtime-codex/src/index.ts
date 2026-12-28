@@ -35,6 +35,8 @@ import { readQuota } from "./quota.ts";
 import { openSession } from "./session.ts";
 import { ADAPTER_VERSION, EFFORTS } from "./settings.ts";
 
+export { type CodexReviewer, findCodexReviewer } from "./quota.ts";
+
 const faults = faultsOf(RuntimeFault);
 
 export interface CodexValues extends RuntimeValues {
