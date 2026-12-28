@@ -1,4 +1,4 @@
-import { readFile, stat } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { EXACT_LIMITS, MIN_VALUE_BYTES } from "@acharapakha/factory-platform/scan";
 
 export function validAddress(value: string) {
@@ -10,21 +10,16 @@ export function validAddress(value: string) {
   );
 }
 
-/** `scanExact` takes a limited number of values, and the other private values need room too. */
-const MAX_ADDRESSES = 16;
-
 /**
  * The account addresses that the scans look for, from lines like `claude: you@example.com`. They are an extra
- * protection and never a condition: a file that is missing, or a line in another form, only means one address less.
+ * protection and never a condition: without the file, or with a line in another form, there is one address less.
+ * A file that is there but can't be read is an error, so that no known address is dropped without a word.
  */
 export async function readAccountEmails(file: string): Promise<readonly string[]> {
-  try {
-    const info = await stat(file);
-    if (!info.isFile() || info.size > 4096) return [];
-    const lines = (await readFile(file, "latin1")).split("\n");
-    const addresses = lines.map((line) => line.replace(/^(claude|codex|agy): /, "")).filter(validAddress);
-    return [...new Set(addresses)].slice(0, MAX_ADDRESSES);
-  } catch {
-    return [];
-  }
+  const text = await readFile(file, "latin1").catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return "";
+    throw error;
+  });
+  const lines = text.split("\n");
+  return [...new Set(lines.map((line) => line.replace(/^(claude|codex|agy): /, "")).filter(validAddress))];
 }

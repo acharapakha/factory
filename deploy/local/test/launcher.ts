@@ -104,8 +104,7 @@ const api = `${helpers}
     const row = rows().find((r) => r.projectId === env.FACTORY_PROJECTS);
     const changed = row.digest !== digest;
     const tracker = existsSync("tracker-down") && (attempt || changed || row.lifecycle !== "active");
-    if (review && !readFileSync(env.FACTORY_ACCOUNT_FILE, "utf8").includes("codex: ")) process.exit(1);
-    appendFileSync("first-setup", JSON.stringify({ review, attempt, draft: env.FACTORY_ACCOUNT_FILE.endsWith("account.draft") }) + "\\n");
+    appendFileSync("first-setup", JSON.stringify({ review, attempt }) + "\\n");
     if (review && once("ticket-during-setup")) {
       store({...row, ticket: "T-2"});
       process.exit(1);
@@ -192,11 +191,6 @@ const conditions = `
     const full = broken || (fs.existsSync("disk-full") && !fs.existsSync(file));
     writeFileSync(file, full ? "" : text, ...args);
     if (full) throw new Error("No space left");
-  };
-  const rename = fs.renameSync;
-  fs.renameSync = (from, to) => {
-    rename(from, to);
-    if (String(to).endsWith("/runner/account") && fs.existsSync("crash-account")) process.kill(process.pid, "SIGKILL");
   };
   syncBuiltinESMExports();`;
 

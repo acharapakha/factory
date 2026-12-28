@@ -15,7 +15,7 @@ test("the usable addresses count, and everything else is left out", async (t) =>
     return readAccountEmails(file);
   };
   assert.deepEqual(await readAccountEmails(file), []);
-  assert.deepEqual(await readAccountEmails(root), []);
+  await assert.rejects(readAccountEmails(root));
   // The two forms of a file that was written when an address was still required.
   assert.deepEqual(await read("one@example.com\n"), ["one@example.com"]);
   assert.deepEqual(await read("claude: one@example.com\ncodex: two@example.com\n"), [
@@ -34,7 +34,5 @@ test("the usable addresses count, and everything else is left out", async (t) =>
     "agy: six@example.com\n",
   ];
   assert.deepEqual(await read(mixed.join("\n")), ["one@example.com", "two@example.com", "six@example.com"]);
-  const many = Array.from({ length: 40 }, (_, n) => `claude: person${n}@example.com`);
-  assert.equal((await read(many.join("\n"))).length, 16);
-  assert.deepEqual(await read(`claude: one@example.com\n${"x".repeat(4096)}`), []);
+  assert.deepEqual(await read(`claude: one@example.com\n${"x".repeat(4096)}`), ["one@example.com"]);
 });
