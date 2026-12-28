@@ -59,3 +59,12 @@ test("nothing claims a review approval that is not known", () => {
     `Approval a1 sent back to the agent for d1${byProgram("agent-review")}`,
   );
 });
+
+test("only the service can attribute an approval to the publication rule", () => {
+  const via = "publication-rule";
+  assert.equal(
+    statement({ actor: { ...review, via } }),
+    `${approved}, without the owner, because the publication rule allowed the push and the pull request. The merge still needs approval.`,
+  );
+  assert.equal(statement({ actor: { ...program, via } }), `${approved}${byProgram(via)}`);
+});
