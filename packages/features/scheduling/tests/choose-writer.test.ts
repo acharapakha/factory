@@ -9,7 +9,7 @@ interface Facts {
   wrote?: string[];
   /** The percentage that a provider has left, or 0 with a reset in an hour. */
   left?: Record<string, number>;
-  /** The providers that had an outage, with their next try in two minutes. */
+  /** The providers that had an outage, with their next try in two minutes. With an entry in `left` also a limit for an hour. */
   down?: string[];
   /** The profiles whose check failed on the runner. */
   failed?: string[];
@@ -63,7 +63,8 @@ function choose(facts: Facts = {}) {
       readRuntimeRelease: async () => ({ revoked: false, manifest }),
       readTogether: async (_, work) => work(reads),
       readCapacityPools: async (_, id) => [{ provider: providerOf(id), providerAccountRef: "login", totalSlots: 2 }],
-      readQuotaAccount: async (_, { provider }) => down.includes(provider) ? { limit: null, readings: [],
+      readQuotaAccount: async (_, { provider }) => down.includes(provider) ? { readings: [],
+        limit: provider in left ? { observedAt: at(-60), retryAt: at(3600), evidenceRef: "limit" } : null,
         outage: { observedAt: at(-60), retryAt: at(120), evidenceRef: "outage" } } : provider in left ? { limit: null, outage: null, readings: [{
         observedAt: at(-60), measurementQuality: "reported", evidenceRef: "reading", window: { kind: "week",
           unit: "percent", remaining: left[provider], limitReached: left[provider] === 0, resetsAt: at(3600) } }] } : undefined,
@@ -113,6 +114,7 @@ test("a writer whose change nobody could review isn't chosen while another one c
   assert.equal(choose({ reviewers: ["codex-review"], left: { claude: 0 } }), "binding_exhausted 60");
   // Nobody knows when an outage ends, so Codex goes ahead.
   assert.equal(choose({ reviewers: ["codex-review"], down: ["claude"] }), "codex");
+  assert.equal(choose({ reviewers: ["codex-review"], down: ["claude"], left: { claude: 0 } }), "codex");
   // Claude can't start, so it is no reason to keep Codex away.
   assert.equal(choose({ failed: ["claude", "claude-review"] }), "codex");
   // The owner decides then without a review.

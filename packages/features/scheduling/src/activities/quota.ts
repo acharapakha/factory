@@ -35,7 +35,9 @@ export function allowance(account: QuotaAccount | undefined, now: string) {
       reason = "quota_exhausted";
     }
   }
-  return { block: retryAt ? { retryAt, reason } : undefined, trial };
+  /** The latest deadline decides the block, so a longer limit can hide an outage there. */
+  const down = !!(outage?.retryAt && outage.retryAt > now);
+  return { block: retryAt ? { retryAt, reason } : undefined, trial, down };
 }
 
 /**

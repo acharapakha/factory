@@ -211,7 +211,7 @@ async function chooseProfile(host: SchedulingHost, request: ProfileChoiceRequest
     // If nobody can review a writer that can start, the change goes to the owner without a review. Then all may write it.
     // One at its limit still counts. The ticket waits for it rather than ending without a reviewer. An outage has no known
     // end, so nobody waits for a provider that is down.
-    const down = (id: string) => accountOf(id)?.block?.reason === "provider_down";
+    const down = (id: string) => accountOf(id)?.down;
     const alone = chain.some((id) => usable(id) && !down(id) && reviewed(id))
       ? chain.filter((id) => !reviewed(id))
       : [];

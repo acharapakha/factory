@@ -25,19 +25,25 @@ export interface WriterFacts {
  */
 export function orderWriters(chain: readonly string[], facts: WriterFacts): string[] {
   const { itemId, open, wrote, providerOf, free, remaining } = facts;
-  const shared = (writers: readonly (string | undefined)[]) => {
-    const count = (id: string) => writers.filter((provider) => provider === providerOf(id)).length;
+  type Tickets = ReadonlyMap<string | undefined, number>;
+  const add = (tickets: Tickets, provider: string | undefined, by = 1): Tickets =>
+    new Map(tickets).set(provider, (tickets.get(provider) ?? 0) + by);
+  const shared = (tickets: Tickets) => {
+    const count = (id: string) => tickets.get(providerOf(id)) ?? 0;
     return chain.toSorted((a, b) => count(a) - count(b) || remaining(b) - remaining(a));
   };
-  // Tickets that start together see no writer of each other. Each one gives those before it their place first, and
-  // that place depends only on what is before it. So it stays the same when a later ticket is the first to have a writer.
+  // Tickets that start together see no writer of each other. So each one gives them all their place, as if they had
+  // started one after the other, and takes its own. A later ticket counts only if its writer isn't the expected one.
   const own = open.findIndex((ticket) => ticket.itemId === itemId);
-  const before: (string | undefined)[] = [];
-  for (const { provider } of open.slice(0, Math.max(own, 0))) {
-    const next = provider === undefined ? shared(before).find(free) : undefined;
-    before.push(next === undefined ? provider : providerOf(next));
+  let placed: Tickets = new Map();
+  let mine = placed;
+  for (const [index, { provider }] of open.entries()) {
+    const next = shared(placed).find(free);
+    const expected = next && providerOf(next);
+    if (index < own || own < 0) mine = add(mine, provider ?? expected);
+    else if (index > own && provider !== undefined) mine = add(add(mine, provider), expected, -1);
+    placed = add(placed, index === own ? expected : (provider ?? expected));
   }
-  const after = open.slice(own + 1).map(({ provider }) => provider);
   const other = (id: string) => Number(!wrote.includes(providerOf(id) ?? ""));
-  return shared([...before, ...after]).sort((a, b) => other(a) - other(b));
+  return shared(mine).sort((a, b) => other(a) - other(b));
 }
