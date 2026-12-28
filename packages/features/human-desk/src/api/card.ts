@@ -1,7 +1,8 @@
 // What the owner reads before a decision. Each fact comes from the operation that would run, and is shown only while
 // that operation is exactly the one the approval covers.
 import { isDeepStrictEqual } from "node:util";
-import type { ChangeSummary, StepScopeFacts } from "@acharapakha/factory-contracts";
+import { type ChangeSummary, type StepScopeFacts, validateDigest } from "@acharapakha/factory-contracts";
+import { digest } from "@acharapakha/factory-contracts/digest";
 import { MAX_RETURNS, ruleOf } from "@acharapakha/factory-domain/policy";
 import { type ProjectContext, type Reads, readTogether } from "@acharapakha/factory-platform-db";
 import { jobLines } from "./jobs.ts";
@@ -40,7 +41,9 @@ interface Commit {
   /** The message as the commit's own encoding gives it, when that reads differently. */
   readonly declared?: { readonly encoding: string; readonly text: string | null };
 }
+type Effect = NonNullable<Awaited<ReturnType<Reads["effect"]>>>;
 interface Operation {
+  readonly kind: "ship" | "publication" | "merge";
   readonly repository: string;
   readonly branch: string;
   readonly baseBranch: string;
@@ -49,11 +52,12 @@ interface Operation {
   readonly mergeMethod: string;
   readonly openPr: number | null;
   readonly requiredChecks: readonly string[];
-  readonly title: string;
-  readonly body: string;
+  readonly text: { title: string; body: string } | null;
+  readonly searchedText: boolean;
   readonly commits: readonly Commit[];
   /** Where the change names its own ticket. */
   readonly ticketNamed: readonly { readonly place: string; readonly name: string }[];
+  readonly privatePaths: readonly { readonly place: string; readonly name?: string }[] | undefined;
   readonly steps: readonly unknown[];
 }
 
@@ -74,8 +78,52 @@ function commitOf({ id, message, declared }: Node): Commit | null {
     : null;
 }
 
+/** Only the three shipping plans have a card. Check the order against both the plan and the recorded actions. */
+function operationKind(
+  proposal: Effect["proposal"],
+  facts: readonly StepScopeFacts[],
+  steps: readonly unknown[],
+  openPr: unknown,
+) {
+  const kind = facts.length === 1 ? "merge" : facts.length === 2 ? "publication" : "ship";
+  const expected = [
+    ...(kind === "merge"
+      ? []
+      : [
+          ["push", "git_push"],
+          ["pr", openPr === null ? "open_pr" : "update_pr"],
+        ]),
+    ...(kind === "publication" ? [] : [["merge", "merge"]]),
+  ];
+  if (
+    proposal.effectClass !== (kind === "publication" ? "open_pr" : "merge") ||
+    proposal.onPartial !== "complete_forward" ||
+    steps.length !== expected.length ||
+    facts.length !== expected.length ||
+    proposal.steps.length !== expected.length ||
+    facts.some((fact, i) => {
+      const plan = proposal.steps[i];
+      const step = steps[i];
+      return (
+        !plan ||
+        plan.stepId !== expected[i]?.[0] ||
+        plan.actionContract !== expected[i]?.[1] ||
+        plan.destination.effectClass !== fact.action ||
+        plan.actionContract !== fact.action ||
+        plan.stepId !== fact.stepId ||
+        !isDeepStrictEqual(plan.dependsOn, i ? [facts[i - 1]?.stepId] : []) ||
+        !isNode(step) ||
+        step.action !== fact.action ||
+        !isDeepStrictEqual(step.facts, fact)
+      );
+    })
+  )
+    return null;
+  return kind;
+}
+
 /** The part of the broker's record that says in words what its digests cover. Null when any of it is missing. */
-function operationOf(record: unknown, facts: readonly StepScopeFacts[]): Operation | null {
+function operationOf({ body: record, proposal, steps: facts, bindingDigest }: Effect): Operation | null {
   if (!isNode(record) || !isNode(record.source) || !isNode(record.source.repo) || !Array.isArray(record.steps))
     return null;
   const { repo, branch, baseBranch, baseRevision, headRevision, mergeMethod, requiredChecks, openPr, published } =
@@ -87,12 +135,23 @@ function operationOf(record: unknown, facts: readonly StepScopeFacts[]): Operati
         typeof place === "string" && typeof name === "string" ? { place, name } : null,
       )
     : null;
-  const rendered = steps.map((step) => (isNode(step) && isNode(step.rendered) ? step.rendered : null))[1];
+  const privatePaths =
+    isNode(published) && published.privatePaths !== undefined
+      ? allOf(published.privatePaths, ({ place, name }) => {
+          if (typeof place !== "string") return null;
+          if (name === undefined) return { place };
+          return typeof name === "string" ? { place, name } : null;
+        })
+      : undefined;
+  const kind = operationKind(proposal, facts, steps, openPr);
   if (
-    !rendered ||
+    !kind ||
+    record.bindingDigest !== bindingDigest ||
+    !isDeepStrictEqual(record.proposal, proposal) ||
     // A change always has a commit. Without the list the owner would not see all that gets published.
     !commits?.length ||
     !ticketNamed ||
+    privatePaths === null ||
     typeof repo.owner !== "string" ||
     typeof repo.name !== "string" ||
     typeof branch !== "string" ||
@@ -100,19 +159,69 @@ function operationOf(record: unknown, facts: readonly StepScopeFacts[]): Operati
     typeof baseRevision !== "string" ||
     typeof headRevision !== "string" ||
     typeof mergeMethod !== "string" ||
-    !(openPr === null || typeof openPr === "number") ||
+    !(openPr === null || (typeof openPr === "number" && Number.isSafeInteger(openPr) && openPr > 0)) ||
     !Array.isArray(requiredChecks) ||
     !requiredChecks.every((name: unknown): name is string => typeof name === "string") ||
-    typeof rendered.title !== "string" ||
-    !rendered.title ||
-    typeof rendered.body !== "string" ||
-    rendered.digest !== facts[1]?.finalRepresentationDigest ||
     facts.some((step) => step.artifactRevision !== headRevision)
   )
     return null;
-  const { title, body } = rendered;
   const repository = `${repo.owner}/${repo.name}`;
+  if (
+    openPr !== null &&
+    facts.some((fact) => fact.action !== "git_push" && fact.targetRef.object !== `${repository}#${openPr}`)
+  )
+    return null;
+  let text = null;
+  if (kind === "merge") {
+    const merge = facts[0];
+    const { expectedOldRevision, expectedPreviousRepresentationDigest: publishedDigest } = record.source;
+    if (
+      !merge ||
+      openPr === null ||
+      expectedOldRevision !== headRevision ||
+      !validateDigest(publishedDigest) ||
+      merge.targetRef.revision !== baseRevision ||
+      merge.finalRepresentationDigest !==
+        digest([{ ...merge.targetRef }, headRevision, mergeMethod, requiredChecks, publishedDigest])
+    )
+      return null;
+    // The broker can compose different words on a later pass. Only the digest of the published representation counts.
+    const step = steps[0];
+    const state = isNode(step) && isNode(step.live) ? step.live.pr_state : null;
+    const observed = isNode(state) && state.status === "known" ? state.pr : null;
+    for (const candidate of [observed, record.source]) {
+      if (!isNode(candidate)) continue;
+      const { title, body } = candidate;
+      if (
+        typeof title === "string" &&
+        title &&
+        typeof body === "string" &&
+        digest({ head: branch, base: baseBranch, title, body }) === publishedDigest
+      ) {
+        text = { title, body };
+        break;
+      }
+    }
+  } else {
+    const pr = steps[1];
+    const rendered = isNode(pr) ? pr.rendered : null;
+    if (
+      !isNode(rendered) ||
+      typeof rendered.title !== "string" ||
+      !rendered.title ||
+      typeof rendered.body !== "string" ||
+      rendered.digest !== facts[1]?.finalRepresentationDigest
+    )
+      return null;
+    text = { title: rendered.title, body: rendered.body };
+  }
+  // Both searches used the broker's source. A later host observation can prove different words.
+  const searchedTitle = kind !== "merge" || (text !== null && text.title === record.source.title);
+  const searchedBody = kind !== "merge" || (text !== null && text.body === record.source.body);
+  const verified = ({ place }: { place: string }) =>
+    (place !== "title" || searchedTitle) && (place !== "text" || searchedBody);
   return {
+    kind,
     repository,
     branch,
     baseBranch,
@@ -121,10 +230,11 @@ function operationOf(record: unknown, facts: readonly StepScopeFacts[]): Operati
     mergeMethod,
     openPr,
     requiredChecks,
-    title,
-    body,
+    text,
+    searchedText: searchedTitle && searchedBody,
     commits,
-    ticketNamed,
+    ticketNamed: ticketNamed.filter(verified),
+    privatePaths: privatePaths?.filter(verified),
     steps,
   };
 }
@@ -174,12 +284,27 @@ function describe(
   joined: Joined | null,
   messageLimit: number,
 ): string {
-  const { requiredChecks: names, openPr } = op;
+  const { requiredChecks: names, openPr, kind } = op;
+  const headline =
+    kind === "publication"
+      ? openPr === null
+        ? "push a change and open a pull request. The merge needs a separate approval."
+        : `push a change and update pull request #${openPr}. The merge needs a separate approval.`
+      : kind === "merge"
+        ? `merge the open pull request #${openPr} of ${op.repository} at commit ${op.headRevision}.`
+        : "push a change and merge it. First what the change says about itself, then what would be done.";
   const files = summary.files.map(
     ({ path, status, additions, deletions, binary }) =>
       `  ${status} ${quoted(path)}${binary ? " (binary)" : ` +${additions} -${deletions}`}`,
   );
-  const named = op.ticketNamed.map(({ place, name }) => `  ${place} ${quoted(name)}`);
+  const named = op.ticketNamed.map(({ place, name }) =>
+    kind === "merge" && (place === "title" || place === "text")
+      ? `  pull request ${place}`
+      : `  ${place} ${quoted(name)}`,
+  );
+  const inHistory = op.ticketNamed.some(
+    ({ place }) => place === "commit message" || place === "file name" || place === "file",
+  );
   const commits = op.commits.flatMap(({ id, message, declared }) => [
     `  ${id.slice(0, 12)} ${shortened(message, messageLimit)}`,
     ...(declared
@@ -197,17 +322,28 @@ function describe(
     ...(mark.state === "critical" && !afterRed
       ? ["MAKE A CRITICAL CHANGE. Review each reason below.", ...hitLines(mark, quoted)]
       : []),
-    ...(mark.state === "critical" ? ["It would also:"] : []),
-    ...(named.length > 0
+    ...(op.privatePaths?.length
       ? [
-          "PUBLISH THE TICKET'S CODE OR ADDRESS. Everyone who can read the repository could then read it, also after a later correction. It is in:",
-          ...named,
-          "If that must not happen, reject this change. It would also:",
+          kind === "merge" ? "The published change contains a private path." : "This would publish a private path.",
+          ...op.privatePaths.map(({ place, name }) => (name ? `  ${place} ${quoted(name)}` : `  ${place}`)),
         ]
       : []),
-    "push a change and merge it. First what the change says about itself, then what would be done.",
-    `Pull request title: ${quoted(op.title)}`,
-    `Pull request text: ${quoted(op.body)}`,
+    ...(mark.state === "critical" || op.privatePaths?.length ? ["It would also:"] : []),
+    ...(named.length > 0
+      ? [
+          kind === "merge"
+            ? inHistory
+              ? "MERGE A PUBLISHED CHANGE THAT NAMES ITS TICKET. The merge puts the name in the target branch's history. It is in:"
+              : "MERGE A PUBLISHED CHANGE THAT NAMES ITS TICKET. The name may enter the target branch's history in the merge message. It is in:"
+            : "PUBLISH THE TICKET'S CODE OR ADDRESS. Everyone who can read the repository could then read it, also after a later correction. It is in:",
+          ...named,
+          kind === "merge" ? "Specifically, it would:" : "If that must not happen, reject this change. It would also:",
+        ]
+      : []),
+    headline,
+    ...(op.text
+      ? [`Pull request title: ${quoted(op.text.title)}`, `Pull request text: ${quoted(op.text.body)}`]
+      : ["The published text stands on the pull request."]),
     `Commits: ${op.commits.length}, published with these messages:`,
     ...commits,
     `Files changed: ${files.length}`,
@@ -216,17 +352,34 @@ function describe(
   ].join("\n");
   const after = [
     "Do these steps, each at most once:",
-    `1. Push commit ${op.headRevision} to the branch ${quoted(op.branch)} of ${op.repository}.`,
-    openPr === null
-      ? `2. Open a pull request into ${quoted(op.baseBranch)}.`
-      : `2. Update pull request #${openPr} into ${quoted(op.baseBranch)}.`,
-    `3. Merge it into ${quoted(op.baseBranch)} at ${op.baseRevision} (method: ${op.mergeMethod}).`,
-    `Checks before the merge: ${names.length ? `these must pass: ${names.map(quoted).join(", ")}` : "at least one must pass"}. Every check that the target branch requires must be there. No check may fail or still be running. Others may be skipped or neutral.`,
-    `Checks now: ${checks ? CHECKS[checks.status] : "unknown"}.`,
+    ...(kind === "merge"
+      ? [
+          `1. Merge pull request #${openPr} into ${quoted(op.baseBranch)} at ${op.baseRevision} (method: ${op.mergeMethod}).`,
+        ]
+      : [
+          `1. Push commit ${op.headRevision} to the branch ${quoted(op.branch)} of ${op.repository}.`,
+          openPr === null
+            ? `2. Open a pull request into ${quoted(op.baseBranch)}.`
+            : `2. Update pull request #${openPr} into ${quoted(op.baseBranch)}.`,
+          ...(kind === "ship"
+            ? [`3. Merge it into ${quoted(op.baseBranch)} at ${op.baseRevision} (method: ${op.mergeMethod}).`]
+            : []),
+        ]),
+    ...(kind === "publication"
+      ? []
+      : [
+          `Checks before the merge: ${names.length ? `these must pass: ${names.map(quoted).join(", ")}` : "at least one must pass"}. Every check that the target branch requires must be there. No check may fail or still be running. Others may be skipped or neutral.`,
+          `Checks now: ${checks ? CHECKS[checks.status] : "unknown"}.`,
+        ]),
     ...(joined ? checkLines(joined.checks, quoted, true) : checkLines(summary.checks, quoted)),
     ...(named.length > 0
       ? []
-      : ["The ticket's code and address were searched for in all of this and in every added line, and not found."]),
+      : op.searchedText
+        ? ["The ticket's code and address were searched for in all of this and in every added line, and not found."]
+        : [
+            "The factory found no ticket code or address in the branch name, commit messages, file names or added lines. Check the published pull request title and text yourself.",
+          ]),
+    ...(op.privatePaths === undefined ? ["This change was not searched for private paths."] : []),
     "Not searched for: other words of the ticket. Compare the texts above and the files yourself.",
     ...returns.flatMap(({ program }) => {
       if (!program) return [];
@@ -253,9 +406,14 @@ export const card = (
   stored: StoredApproval,
   programs: boolean,
   paths: readonly string[],
-): Promise<Card> => readTogether(ctx, (read) => build(read, stored, programs, paths));
+): Promise<Card> => readTogether(ctx, (read) => buildCard(read, stored, programs, paths));
 
-async function build(read: Reads, stored: StoredApproval, programs: boolean, paths: readonly string[]): Promise<Card> {
+async function buildCard(
+  read: Reads,
+  stored: StoredApproval,
+  programs: boolean,
+  paths: readonly string[],
+): Promise<Card> {
   const { state, waiter, bindingDigest, bundle } = stored;
   const { scope } = state;
   const item = await read.item(waiter.itemId);
@@ -267,12 +425,12 @@ async function build(read: Reads, stored: StoredApproval, programs: boolean, pat
     !effect ||
     effect.bindingDigest !== bindingDigest ||
     effect.steps.length !== scope.steps.length ||
-    effect.steps.map((step) => step.action).join() !==
-      `git_push,${effect.steps[1]?.action === "update_pr" ? "update_pr" : "open_pr"},merge` ||
+    effect.proposal.scope.itemId !== waiter.itemId ||
     effect.steps.some((step, index) => {
       const approved = scope.steps[index];
       return (
         step.stepId !== approved?.stepId ||
+        step.operationKey !== approved.operationKey ||
         step.action !== approved.action ||
         step.artifactRevision !== approved.artifactRevision ||
         step.finalRepresentationDigest !== approved.finalRepresentationDigest ||
@@ -281,7 +439,7 @@ async function build(read: Reads, stored: StoredApproval, programs: boolean, pat
     })
   )
     return unshown("the planned change is no longer the one that was asked about.");
-  const operation = operationOf(effect.body, effect.steps);
+  const operation = operationOf(effect);
   if (!operation) return unshown("the planned change cannot be read.");
   const summary = await read.changeSummary(waiter.itemId, operation.headRevision);
   if (
@@ -325,7 +483,9 @@ async function build(read: Reads, stored: StoredApproval, programs: boolean, pat
   const now = [
     ...rules.filter((rule) => rule !== "open_question"),
     ...(objections.some(({ code }) => code === "private_text") ? ["private_text"] : []),
-    ...(operation.ticketNamed.length || bundle.labels.sensitive ? ["private_text"] : []),
+    ...(operation.ticketNamed.length || operation.privatePaths?.length || bundle.labels.sensitive
+      ? ["private_text"]
+      : []),
     ...(returns.some(({ kind, program }) => kind === "sent_back" && !program) ? ["sent_back"] : []),
     ...(asking ? ["open_question"] : []),
   ];
@@ -336,14 +496,20 @@ async function build(read: Reads, stored: StoredApproval, programs: boolean, pat
           known: mark.state !== "unknown",
           complete: await programOffer(read, stored, paths),
           programs,
+          published: operation.kind === "merge",
         })
       : null;
   const reviewText =
     review === "ask_owner" && returns.length >= MAX_RETURNS
       ? `The reviewer still objects. The change can't go back again: all ${returns.length} returns are used. Read the objection in the item's status before approving.`
       : REVIEW[review];
-  const checks = effect.steps[2]?.checks;
-  const title = operation.ticketNamed.length > 0 ? `[Names its ticket] ${operation.title}` : operation.title;
+  const checks = effect.steps.find((step) => step.action === "merge")?.checks;
+  const subject = operation.kind === "merge" ? `Merge pull request #${operation.openPr}` : operation.text?.title;
+  if (!subject) return unshown("the pull request title cannot be read.");
+  const title =
+    (operation.privatePaths?.length ? "[Private path] " : "") +
+    (operation.ticketNamed.length ? "[Names its ticket] " : "") +
+    subject;
   // A long message must not keep the owner from deciding. It is shortened, and the card says how long it is.
   for (const limit of MESSAGE_LIMITS) {
     const text = describe(

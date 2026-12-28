@@ -347,7 +347,11 @@ export type TriggersExecutorFact = (
       readonly triggeredJobs: readonly TriggeredWorkflowJob[];
     }
   | CodeHostUnknownFact
-) & { readonly listeners?: WorkflowListeners };
+) & {
+  readonly listeners?: WorkflowListeners;
+  /** Workflow and local action definitions on the target and default branches, even when jobs are unknown. */
+  readonly workflowDigest?: Sha256Digest;
+};
 
 export type RefStateFact =
   | { readonly status: "known"; readonly state: "present"; readonly sha: GitObjectId }

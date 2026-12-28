@@ -36,6 +36,8 @@ export interface ApprovalChange {
 /** An approval by a program or the review must never read like one of the owner. */
 const withoutOwner = ({ state, actor, checked, reviewRunId, reviewRules }: ApprovalChange) => {
   if ((state !== "approved" && state !== "sent_back") || actor.via === undefined) return "";
+  if (state === "approved" && actor.kind === "service" && actor.via === "publication-rule")
+    return ", without the owner, because the publication rule allowed the push and the pull request. The merge still needs approval.";
   const review = actor.kind === "service" && actor.via === "agent-review";
   const uncritical = "no rule calls the change critical";
   if (review && state === "approved" && reviewRunId !== undefined) {

@@ -42,7 +42,7 @@ describe("a target branch that moved", () => {
     ["red", "a merge that waited for a broken target goes on once the target moved", 2, [1], true],
     ["gate", "a second move at the gate skips the obsolete approval", 2, [1, "-"], true],
     ["push", "a second move before the push ships under a third approval", 3, [1, "-"], true],
-    ["pr", "a second move before the pull request update ends the item", 2, [1], false],
+    ["pr", "a second refusal at the pull request update ends the item", 2, [1], false],
     ["merge", "a second move at merge ships under a third approval", 3, [1, 2], true],
     ["often", "a sixth move at merge ships under a seventh approval", 7, [1, 2, 3, 4, 5, 6], true],
     ["uncertain", "a push that could land late rules out another join", 2, [1], false],
