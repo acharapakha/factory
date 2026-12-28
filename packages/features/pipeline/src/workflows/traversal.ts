@@ -43,6 +43,7 @@ export async function traverse(run: ItemRun, def: ValidWorkType): Promise<NextSt
   );
   state.approval = null;
   state.operation = null;
+  run.reviewReturn = state.stage?.traversal.stageId === "review" ? "available" : null;
   state.stage = {
     tag: "pending",
     traversal: { itemId, stageId, traversalSeq: state.traversalSeq },

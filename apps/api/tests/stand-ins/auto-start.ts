@@ -35,12 +35,22 @@ const queued = (key: string, priority: number, blocked = false): QueueTicket => 
   dependsOn: blocked ? [{ key: "EX-9", sourceId: "id-EX-9", state: "open" }] : [],
 });
 let tickets = [queued("EX-2", 3), queued("EX-1", 2)];
-if (mode === "two") tickets.push(queued("EX-3", 4));
+const width = mode === "four" ? 4 : 2;
+if (mode === "two" || mode === "four") for (let i = 3; i <= width + 1; i++) tickets.push(queued(`EX-${i}`, 4));
 if (mode === "urgent") tickets.push(queued("EX-3", 1));
 if (mode === "blocked") tickets = [queued("EX-1", 1, true), queued("EX-2", 3)];
 if (mode === "nothing" || mode === "slow") tickets = [];
+// The plan modes: one title asks for a plan, and one only mentions it.
+const planned = mode?.startsWith("plan") === true;
+const titleOf = (key: string) => (!planned ? "Secret title" : key === "EX-1" ? "Plan: Secret" : "A plan: Secret");
+tickets = tickets.map((ticket) => ({ ...ticket, title: titleOf(ticket.key) }));
 
-const admission = { mode: "auto" as "auto" | "manual", draining: false, maxOpen: mode === "two" ? 3 : 2, revision: 1 };
+const admission = {
+  mode: "auto" as "auto" | "manual",
+  draining: false,
+  maxOpen: planned ? 3 : Math.max(2, tickets.length),
+  revision: 1,
+};
 // In one mode a ticket is at work already, although the tracker still lists it as not started.
 const atWork = new Map<string, Map<string, string>>([
   [first, new Map(mode === "urgent" ? [["id-EX-3", "EX-3"]] : [])],
@@ -57,6 +67,7 @@ interface Claim {
     readonly ticket: { readonly identifier: string };
     readonly setupDigest: string;
     readonly releaseId: string;
+    readonly workType: string;
   };
   readonly blockerIds: readonly string[];
   readonly account: unknown;
@@ -86,7 +97,7 @@ mock.module("@acharapakha/factory-platform-db", {
         automaticPlaces: async () =>
           admission.mode === "manual" || admission.draining
             ? 0
-            : Math.min(2, admission.maxOpen) - (atWork.get(projectId)?.size ?? 0) - agents,
+            : Math.min(width, admission.maxOpen) - (atWork.get(projectId)?.size ?? 0) - agents,
         ticketsAtWork: async () => new Map(atWork.get(projectId)),
       }),
     readProjectSetup: async () => ({
@@ -110,7 +121,9 @@ mock.module("@acharapakha/factory-platform-db", {
     submitIntake: async ({ projectId }: database.ProjectContext, { source, blockerIds, account }: Claim) => {
       const { sourceObjectId, ticket, setupDigest, releaseId } = source;
       const { identifier } = ticket;
-      record(`submit ${identifier}`);
+      record(planned ? `submit ${identifier} ${source.workType}` : `submit ${identifier}`);
+      if (mode === "plan-unchecked" && source.workType === "research")
+        return { variant: "refused", reason: "profile_not_checked:profile" };
       const refused = mode === "earlier" ? ["EX-1"] : mode === "all-earlier" ? ["EX-1", "EX-2"] : [];
       if (refused.includes(identifier)) return { variant: "refused", reason: "earlier_try" };
       if (mode === "urgent") record(JSON.stringify({ sourceObjectId, setupDigest, releaseId, blockerIds, account }));
@@ -180,7 +193,7 @@ mock.module("@acharapakha/factory-connectors/linear-agent", {
             ok: true,
             value: {
               ...facts,
-              title: "Secret title",
+              title: titleOf(facts.identifier),
               description: "Secret text",
               state: { id: "todo", teamId, name: "To Do", category: "unstarted" },
               labelIds: [],

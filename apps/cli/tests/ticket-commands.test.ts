@@ -104,7 +104,7 @@ test("commands beyond the limits are named as not run", async (t) => {
   const { ticket, commands } = await factory(t, [long, ...all].map((code) => `- [ ] \`${code}\``).join("\n"));
   assert.deepEqual(await commands(), all.slice(0, 20));
   const lines = await ticket();
-  assert.match(lines.at(-4) ?? "", /^The factory won't run these.*will count as critical/);
+  assert.match(lines.at(-4) ?? "", /^The factory won't run these.*the change will count as critical/);
   assert.deepEqual(lines.slice(-3), [`  "${long}"`, '  "pnpm run step-20"', digest]);
 });
 

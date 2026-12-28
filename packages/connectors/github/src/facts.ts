@@ -28,6 +28,7 @@ import {
   type IntegrationsFact,
   isFailedConclusion,
   judgeChecks,
+  missingCheck,
   type PrStateFact,
   type RefStateFact,
   type RepoVisibilityFact,
@@ -53,8 +54,10 @@ export interface ReadSession {
   invalidated(): boolean;
   now(): number;
   canQuery(name: string): boolean;
+  graphql(body: unknown): Promise<CodeHostResult<Reply>>;
   get(url: string): Promise<CodeHostResult<Reply>>;
-  getPages(url: string): Promise<CodeHostResult<readonly unknown[]>>;
+  /** `onPage` hears of each page that came, also when a later one fails and the answer is an error. */
+  getPages(url: string, onPage?: () => void): Promise<CodeHostResult<readonly unknown[]>>;
 }
 
 export type OpenReadSession = (repo: CodeHostRepo) => Promise<CodeHostResult<ReadSession>>;
@@ -750,22 +753,50 @@ function requiredBy(source: unknown): RequiredCheck[] | null {
 /** How a classic protection says that every app will do. */
 const ANY_APP = -1;
 
+/** One read of a commit that is on its branch already. It outlives a renewed login, which starts the read again. */
+export interface OnBranch {
+  /** The host showed at least one page of rules. */
+  rulesSeen: boolean;
+}
+
+async function fetchBranchRules(session: ReadSession, branch: string, onBranch?: OnBranch) {
+  const path = encodeRefPath(branch);
+  const [rules, classic] = await Promise.all([
+    session.getPages(`${session.repoUrl}/rules/branches/${path}?per_page=100`, () => {
+      if (onBranch) onBranch.rulesSeen = true;
+    }),
+    session.get(`${session.repoUrl}/branches/${path}`),
+  ]);
+  return { branch, path, rules, classic, onBranch };
+}
+
+type BranchRules = Awaited<ReturnType<typeof fetchBranchRules>>;
+
 /**
  * The checks the host requires before a merge into `branch`, read without administration rights. A host without such
  * rules, or that shows them to nobody, answers 403 or 404. Any other failure means that they aren't known.
+ * Before a merge that is taken for no rules, because the host refuses the merge itself. For a commit that is `onBranch`
+ * already nothing else refuses.
  */
-async function fetchRequiredChecks(
-  session: ReadSession,
-  branch: string,
-): Promise<readonly RequiredCheck[] | CodeHostUnknownFact> {
-  const path = encodeRefPath(branch);
-  const [rules, classic] = await Promise.all([
-    session.getPages(`${session.repoUrl}/rules/branches/${path}?per_page=100`),
-    session.get(`${session.repoUrl}/branches/${path}`),
-  ]);
+function requiredChecksFor({
+  branch,
+  rules,
+  classic,
+  onBranch,
+}: BranchRules): readonly RequiredCheck[] | CodeHostUnknownFact {
   for (const read of [rules, classic]) {
     if (!read.ok && read.error.kind !== "permission_denied" && !is404(read.error))
       return unknownFact(mapErrorReason(read.error, "truncated_checks"));
+  }
+  // Then only a branch that the host calls unprotected asks for nothing, and only if it shows no rule at all.
+  if (onBranch) {
+    if (!classic.ok) return unknownFact("missing_permission");
+    if (!rules.ok) {
+      const unprotected = record(classic.value.body) && classic.value.body.protected === false;
+      // A page that came can have named a check, so only a refusal of the first one counts.
+      if (!unprotected || onBranch.rulesSeen) return unknownFact("missing_permission");
+    } else if (!rules.value.flat().every((rule) => record(rule) && isNonEmptyString(rule.type)))
+      return unknownFact("upstream_error");
   }
   const required: RequiredCheck[] = [];
   for (const page of rules.ok ? rules.value : []) {
@@ -791,41 +822,160 @@ async function fetchRequiredChecks(
   return required;
 }
 
-/** What the host itself asks for before a merge into a branch. */
-export interface MergeRule {
+interface MergeChecks {
   readonly requiresChecks: boolean;
-  /** Null if only an administrator may see it. */
+  /** Null if the strictness of the checks can't be read. */
   readonly requiresUpToDate: boolean | null;
+}
+
+type Requirement = boolean | CodeHostUnknownFact;
+
+/** A missing check answer still leaves independent evidence about the queue and reviews. */
+export type MergeRule = (MergeChecks | CodeHostUnknownFact) & {
+  readonly requiresMergeQueue: Requirement;
+  readonly requiredApprovals: number | CodeHostUnknownFact;
+  readonly requiresCodeOwnerReview: Requirement;
+  readonly requiresConversationResolution: Requirement;
+};
+
+function stricter(left: Requirement, right: Requirement): Requirement {
+  if (left === true || right === true) return true;
+  return left === false ? right : left;
 }
 
 /**
  * An administrator may still be allowed to bypass the rule. Unlike before a merge, a source that may not be read isn't
  * taken for one that asks for nothing.
  */
-export async function fetchMergeRule(session: ReadSession, branch: string): Promise<MergeRule | CodeHostUnknownFact> {
-  const path = encodeRefPath(branch);
-  const [rules, classic] = await Promise.all([
-    session.getPages(`${session.repoUrl}/rules/branches/${path}?per_page=100`),
-    session.get(`${session.repoUrl}/branches/${path}`),
-  ]);
-  const required = await fetchRequiredChecks(session, branch);
+async function mergeChecks(session: ReadSession, source: BranchRules): Promise<MergeChecks | CodeHostUnknownFact> {
+  const { path, rules, classic } = source;
+  const required = requiredChecksFor(source);
   if ("reason" in required) return required;
   const requiresChecks = required.length > 0;
-  const strict = (rule: unknown) =>
-    record(rule) &&
-    rule.type === "required_status_checks" &&
-    record(rule.parameters) &&
-    rule.parameters.strict_required_status_checks_policy === true;
-  if (requiresChecks && rules.ok && rules.value.flat().some(strict)) return { requiresChecks, requiresUpToDate: true };
   if (!rules.ok) return unknownFact(mapErrorReason(rules.error));
+  const invalid = unknownFact("upstream_error");
+  let strict: Requirement = false;
+  for (const rule of rules.value.flat()) {
+    if (!record(rule) || !isNonEmptyString(rule.type)) return invalid;
+    if (rule.type !== "required_status_checks" || !requiresChecks) continue;
+    const flag = record(rule.parameters) ? rule.parameters.strict_required_status_checks_policy : undefined;
+    strict = stricter(strict, typeof flag === "boolean" ? flag : invalid);
+  }
+  if (strict === true) return { requiresChecks, requiresUpToDate: true };
   if (!classic.ok) return unknownFact(mapErrorReason(classic.error));
   const { body } = classic.value;
   const own = record(body) && record(body.protection) ? body.protection.required_status_checks : undefined;
-  if (own == null || (record(own) && own.enforcement_level === "off"))
-    return { requiresChecks, requiresUpToDate: false };
-  const detail = await session.get(`${session.repoUrl}/branches/${path}/protection/required_status_checks`);
-  if (!detail.ok) return { requiresChecks, requiresUpToDate: null };
-  return { requiresChecks, requiresUpToDate: record(detail.value.body) && detail.value.body.strict === true };
+  if (record(own) && own.enforcement_level !== "off") {
+    const detail = await session.get(`${session.repoUrl}/branches/${path}/protection/required_status_checks`);
+    const flag = detail.ok && record(detail.value.body) ? detail.value.body.strict : undefined;
+    strict = stricter(strict, typeof flag === "boolean" ? flag : invalid);
+  }
+  return { requiresChecks, requiresUpToDate: typeof strict === "boolean" ? strict : null };
+}
+
+/** Whether the branch surely has no classic protection. A ruleset alone makes a branch protected, too. */
+function withoutClassic({ classic, branch }: BranchRules): boolean {
+  const body = classic.ok ? classic.value.body : undefined;
+  if (!record(body) || body.name !== branch) return false;
+  return body.protected === false || (record(body.protection) && body.protection.enabled === false);
+}
+
+/** A classic protection can require a queue as well, and only GraphQL tells. */
+async function liveQueue(session: ReadSession, repo: CodeHostRepo, branch: string): Promise<Requirement> {
+  const query = `query Queue($owner: String!, $name: String!, $branch: String!) {
+  repository(owner: $owner, name: $name, followRenames: false) { mergeQueue(branch: $branch) { id } }
+}`;
+  const reply = await session.graphql({ query, variables: { owner: repo.owner, name: repo.name, branch } });
+  if (!reply.ok) return unknownFact(mapErrorReason(reply.error));
+  const { body } = reply.value;
+  const repository = record(body) && !("errors" in body) && record(body.data) ? body.data.repository : undefined;
+  const queue = record(repository) ? repository.mergeQueue : undefined;
+  return queue === null ? false : record(queue) ? true : unknownFact("upstream_error");
+}
+
+interface Reviews {
+  readonly count: unknown;
+  readonly owners: unknown;
+  readonly resolve: unknown;
+}
+
+async function classicReviews(session: ReadSession, source: BranchRules): Promise<Reviews | CodeHostUnknownFact> {
+  const { classic, branch, path } = source;
+  if (!classic.ok) return unknownFact(mapErrorReason(classic.error));
+  const { body } = classic.value;
+  if (!record(body) || body.name !== branch || typeof body.protected !== "boolean")
+    return unknownFact("upstream_error");
+  if (withoutClassic(source)) return { count: 0, owners: false, resolve: false };
+  const endpoint = `/branches/${path}/protection`;
+  const detail = await session.get(session.repoUrl + endpoint);
+  if (!detail.ok) return unknownFact(mapErrorReason(detail.error));
+  if (!entity(detail.value.body, session.repoUrl, endpoint)) return unknownFact("upstream_error");
+  const { required_pull_request_reviews: reviews, required_conversation_resolution: resolution } = detail.value.body;
+  // GitHub leaves out what the protection doesn't ask for.
+  return {
+    count: reviews == null ? 0 : record(reviews) ? reviews.required_approving_review_count : undefined,
+    owners: reviews == null ? false : record(reviews) ? reviews.require_code_owner_reviews : undefined,
+    resolve: resolution == null ? false : record(resolution) ? resolution.enabled : undefined,
+  };
+}
+
+export async function fetchMergeRule(session: ReadSession, repo: CodeHostRepo, branch: string): Promise<MergeRule> {
+  const source = await fetchBranchRules(session, branch);
+  const [checks, classic] = await Promise.all([mergeChecks(session, source), classicReviews(session, source)]);
+  const invalid = unknownFact("upstream_error");
+  const { rules } = source;
+  let requiresMergeQueue: Requirement = false;
+  let requiredApprovals: number | CodeHostUnknownFact = 0;
+  let requiresCodeOwnerReview: Requirement = false;
+  let requiresConversationResolution: Requirement = false;
+  let teamReview = false;
+
+  function addReviews(review: Reviews | CodeHostUnknownFact, limit = Number.MAX_SAFE_INTEGER) {
+    const missing = "reason" in review ? review : invalid;
+    const { count, owners, resolve } = "reason" in review ? {} : review;
+    if (typeof requiredApprovals === "number" && requiredApprovals < limit)
+      requiredApprovals = isNonNegativeInt(count) && count <= limit ? Math.max(requiredApprovals, count) : missing;
+    requiresCodeOwnerReview = stricter(requiresCodeOwnerReview, typeof owners === "boolean" ? owners : missing);
+    requiresConversationResolution = stricter(
+      requiresConversationResolution,
+      typeof resolve === "boolean" ? resolve : missing,
+    );
+  }
+
+  function unreadableRule(reason: CodeHostUnknownFact) {
+    requiresMergeQueue = stricter(requiresMergeQueue, reason);
+    addReviews(reason);
+  }
+
+  if (!rules.ok) unreadableRule(unknownFact(mapErrorReason(rules.error)));
+  for (const page of rules.ok ? rules.value : []) {
+    if (!Array.isArray(page)) {
+      unreadableRule(invalid);
+      continue;
+    }
+    for (const rule of page) {
+      if (!record(rule) || !isNonEmptyString(rule.type)) {
+        unreadableRule(invalid);
+      } else if (rule.type === "merge_queue") requiresMergeQueue = true;
+      else if (rule.type === "pull_request") {
+        const params = record(rule.parameters) ? rule.parameters : {};
+        const teams = params.required_reviewers ?? [];
+        teamReview ||= !Array.isArray(teams) || teams.some((team) => !record(team) || team.minimum_approvals !== 0);
+        addReviews({
+          count: params.required_approving_review_count,
+          owners: params.require_code_owner_review,
+          resolve: params.required_review_thread_resolution,
+        });
+      }
+    }
+  }
+  // Classic protection can ask for at most six approvals.
+  addReviews(classic, 6);
+  // A team can have to approve some files while the count for all is zero. Whether it is asked depends on the change.
+  if (teamReview && requiredApprovals === 0) requiredApprovals = unknownFact("team_review_required");
+  if (requiresMergeQueue !== true && (requiresMergeQueue !== false || !withoutClassic(source)))
+    requiresMergeQueue = await liveQueue(session, repo, branch);
+  return { ...checks, requiresMergeQueue, requiredApprovals, requiresCodeOwnerReview, requiresConversationResolution };
 }
 
 async function fetchBranchProtection(
@@ -1011,7 +1161,10 @@ async function fetchSuites(session: ReadSession, sha: string): Promise<readonly 
 
 async function fetchChecksOnHead(
   session: ReadSession,
-  target: Pick<CodeHostLiveFactsTarget, "repo" | "effectClass" | "headSha" | "baseBranch" | "requiredChecks">,
+  target: Pick<CodeHostLiveFactsTarget, "repo" | "effectClass" | "headSha" | "baseBranch" | "requiredChecks"> & {
+    /** The commit is on `baseBranch` already. */
+    readonly onBranch?: OnBranch;
+  },
   evidenceIds?: (number | null)[],
 ): Promise<ChecksOnHeadFact> {
   if (target.headSha === undefined) {
@@ -1129,18 +1282,23 @@ async function fetchChecksOnHead(
     );
   }
 
-  const { effectClass, baseBranch, requiredChecks = [] } = target;
+  const { effectClass, baseBranch, requiredChecks = [], onBranch } = target;
   const byHost =
-    effectClass === "merge" && baseBranch !== undefined ? await fetchRequiredChecks(session, baseBranch) : [];
+    effectClass === "merge" && baseBranch !== undefined
+      ? requiredChecksFor(await fetchBranchRules(session, baseBranch, onBranch))
+      : [];
   if ("reason" in byHost) return byHost;
   const after = await fetchSuites(session, sha);
   if ("reason" in after) return after;
-  const judgement = judgeChecks({
+  let judgement = judgeChecks({
     entries,
     suites: after,
     required: [...requiredChecks.map((check) => ({ name: check, mustSucceed: true })), ...byHost],
     settled: isDeepStrictEqual(suites, after),
   });
+  // Nothing has started yet. That means "no checks" only for a branch that requires none.
+  if (onBranch && judgement.overall === "none" && byHost[0])
+    judgement = { overall: "pending", awaited: missingCheck(byHost[0].name) };
   if (judgement.overall === "green" && !statusGreen) return unknownFact("upstream_error");
   const failedSuites = after.flatMap(({ id, conclusion }) =>
     isFailedConclusion(conclusion) ? [{ id, conclusion }] : [],
@@ -1433,6 +1591,7 @@ export {
   is404,
   isCheckConclusion,
   isNonEmptyString,
+  isNonNegativeInt,
   isPositiveInt,
   lookupBranchRef,
   matchesFullName,

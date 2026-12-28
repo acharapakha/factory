@@ -1,7 +1,7 @@
-import { mkdir, rm } from "node:fs/promises";
+import fs, { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import type { ChangeSummary, Labels } from "@acharapakha/factory-contracts";
-import { mirror, TooLarge } from "./git.ts";
+import { bare, filesystemFailure, GitFailed, Interrupted, mirror, ScanOverflow, TooLarge } from "./git.ts";
 import { checkJoin, type PushHost } from "./push.ts";
 
 export interface JoinRequest {
@@ -72,9 +72,9 @@ export async function joinBase(host: Pick<PushHost, "scanner" | "stage">, reques
   } = request;
   const { baseRevision, headRevision } = change;
   const dir = join(workPath, ".git");
-  await mkdir(workPath, { mode: 0o700 });
+  await mkdir(workPath, { mode: 0o700 }).catch(filesystemFailure);
   try {
-    await mkdir(dir, { mode: 0o700 });
+    await mkdir(dir, { mode: 0o700 }).catch(filesystemFailure);
     const git = mirror(dir, headRevision.length);
     await git.init();
     const taken = await git.take(change.path, headRevision, maxBytes);
@@ -133,8 +133,12 @@ export async function joinBase(host: Pick<PushHost, "scanner" | "stage">, reques
     return { variant: "joined", summary };
   } catch (error) {
     if (error instanceof TooLarge) return { variant: "refused", kind: "too_large" };
-    throw error;
+    if (error instanceof Interrupted) throw error;
+    // The activity's failure is stored, so neither what Git wrote nor a folder may be in it.
+    const known = error instanceof GitFailed || error instanceof ScanOverflow;
+    throw bare(known ? error.message : "The join failed");
   } finally {
-    await rm(workPath, { recursive: true, force: true });
+    // What was found counts more than a folder that stays. The caller removes old ones.
+    await fs.rm(workPath, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
   }
 }

@@ -20,6 +20,7 @@ export type Cause = "quota" | "rate" | "login" | "provider" | "conversation" | "
 export type Frame =
   | { readonly kind: "session"; readonly id: string }
   | { readonly kind: "turn" }
+  | { readonly kind: "working" }
   | { readonly kind: "text"; readonly text: string }
   | { readonly kind: "call"; readonly id: string; readonly tool: string }
   | {
@@ -67,6 +68,7 @@ function item(fields: Fields, done: boolean): readonly Frame[] {
     case "agent_message":
       return done && item.text !== "" ? [{ kind: "text", text: text(item, "text") }] : [];
     case "reasoning":
+      return [{ kind: "working" }];
     // A warning of the program. What ends a turn has a line of its own.
     case "error":
       return [];
@@ -150,7 +152,7 @@ function known(fields: Fields): readonly Frame[] {
 /** The program writes the name of a type with points. */
 const typeName = (type: unknown) => (typeof type === "string" ? type.replaceAll(".", "_") : type);
 
-/** What one line says. Lines that only report progress give nothing. */
+/** What one line says. */
 export function readFrames(line: string): readonly Frame[] {
   const fields = parseLine(line);
   const { type, item } = fields;

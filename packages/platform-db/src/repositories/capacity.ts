@@ -14,7 +14,7 @@ import * as quota from "../statements/quota.ts";
 import { shareFence } from "../statements/runs.ts";
 import { rejectNul, repository } from "./activity.ts";
 import { labelCursor } from "./evidence.ts";
-import { agentLimit, MAX_AGENTS, policy } from "./intakes.ts";
+import { agentLimit, policy } from "./intakes.ts";
 import { conflict, invalid, revoked, stale, superseded } from "./refusal.ts";
 import { runtimeReleaseOf } from "./releases.ts";
 import { assertFence } from "./runs.ts";
@@ -139,7 +139,7 @@ export async function admitCapacitySlot(
       if (block) return { variant: "binding_exhausted", providerAccountRef, hostId, resetsAt: block.retryAt };
       if (trial) trialAccount = only;
     }
-    const limit = agentLimit((await policy(tx)).maxOpen);
+    const { limit, installed } = await agentLimit(tx, (await policy(tx)).maxOpen);
     const holders = await tx.query(
       sql.holders,
       profileId,
@@ -156,11 +156,11 @@ export async function admitCapacitySlot(
     const [pool] = await tx.query(sql.available, profileId, host);
     if (!pool) return heldBy.length ? { ...unavailable, heldBy } : unavailable;
 
-    // After lowering the limit, the items at work finish one turn at a time. One that waits must not keep the next run
+    // After lowering the limit, fewer turns may run at once. One that waits must not keep the next run
     // of another from starting, as long as the host has room for both.
     const residents = await tx.query(sql.residents);
     const taken = residents.length + running.length;
-    const room = taken < limit || (taken < MAX_AGENTS && (await tx.query(sql.continuesItem, runId))[0]);
+    const room = taken < limit || (taken < installed && (await tx.query(sql.continuesItem, runId))[0]);
     if (!residents.includes(runId) && !room)
       return { ...unavailable, heldBy: [...residents, ...running.map((h) => h.runId)] };
     if (!(await tx.query(sql.grantSlot, requestId, reservationId, pool.poolId, grantedAt))[0]) conflict();

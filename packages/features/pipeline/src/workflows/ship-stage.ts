@@ -29,6 +29,7 @@ import {
   type GateExit,
   gateDecision,
   noteAnswer,
+  reviewReturn,
   type ShipEvent,
   saidNo,
   shipPlanProblem,
@@ -170,7 +171,6 @@ export async function ship(
       return leave(run, decision.exit.result === "finding" ? "gate_failed" : "gate_unusable", decision.exit);
     }
 
-    // Set before the request: the answer may arrive before the request returns.
     const { approvalId, scopeDigest } = decision.scope;
     if (state.usedApprovals.some((used) => used.approvalId === approvalId)) {
       return leaveUnsent(run, scope, "gate_unusable", escalated("approval_reused", approvalId));
@@ -184,6 +184,23 @@ export async function ship(
       return leaveUnsent(run, scope, "gate_unusable", escalated("approvals_exhausted", approvalId));
     }
     const before = state.usedApprovals.findLast((used) => used.traversalId === scope.traversalId);
+    const decide =
+      !before && run.reviewReturn === "available" && reviewReturn(def, state.nextStageId, state.edgeCounters);
+    if (decide && patched("return-reviews")) {
+      await run.running();
+      run.reviewReturn = {};
+      const answer = await run.outlast(orNull(run.call.returnReview({ ...stageRequest(run, scope), approvalId })));
+      const { revoked } = run.reviewReturn;
+      run.reviewReturn = null;
+      const exit = decide(answer);
+      if (exit) return leave(run, "sent_back", exit);
+      const denied = await recordedNo(run, scope);
+      if (denied) return leave(run, ...saidNo(denied));
+      // A stored return ends this pass. Only an approval still needs a live runtime.
+      if (revoked) await run.revoke(revoked);
+      await run.running();
+    }
+    // Set before the request: the answer may arrive before the request returns.
     state.approval = { approvalId, scopeDigest, state: "pending" };
     state.usedApprovals.push({ operationKey, approvalId, traversalId: scope.traversalId, answer: state.approval });
     move(run, "owner_required");
@@ -580,7 +597,7 @@ async function dispatchAll(
       const failed = answer.recoveryRef;
       if (failed !== undefined && isCiFailure(failed)) {
         apply(stepId, { type: "final_check_condition_unmet" });
-        return failedCheck(run, def, scope, authority, dispatchAttemptId, failed);
+        return failedCheck(run, def, scope, authority, dispatchAttemptId, failed, held !== undefined);
       }
       if (failed === ACCESS_WITHDRAWN || failed === POLICY_CHANGED || failed === "ci_dispatch_exhausted") {
         apply(stepId, { type: "final_check_denied" });
@@ -624,6 +641,7 @@ async function failedCheck(
   { operationId, approvalId }: Authority,
   dispatchAttemptId: Id,
   failed: Id,
+  afterHold: boolean,
 ): Promise<GateExit> {
   const stop = (reason: EndReason) =>
     leave(run, "ci_failed", {
@@ -645,6 +663,8 @@ async function failedCheck(
   if (back.value.edge.to.variant !== "stage") return stop(reported(failed));
 
   await run.running();
+  // Storage takes a finding back only while the item waits for CI. A hold ended that wait, so it begins anew.
+  if (afterHold) await run.waitsForCi((now() + CI_WAIT.maxMs) as Instant);
   if (state.ciWaitUntil !== null && now() >= state.ciWaitUntil) return stop("ci_wait_exhausted");
   const request = { ...stageRequest(run, scope), operationId, approvalId, dispatchAttemptId };
   const answer = await run.outlast(orNull(run.call.returnCi(request)));

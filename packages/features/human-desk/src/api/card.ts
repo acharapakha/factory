@@ -2,7 +2,7 @@
 // that operation is exactly the one the approval covers.
 import { isDeepStrictEqual } from "node:util";
 import type { ChangeSummary, StepScopeFacts } from "@acharapakha/factory-contracts";
-import { ruleOf } from "@acharapakha/factory-domain/policy";
+import { MAX_RETURNS, ruleOf } from "@acharapakha/factory-domain/policy";
 import { type ProjectContext, type Reads, readTogether } from "@acharapakha/factory-platform-db";
 import { jobLines } from "./jobs.ts";
 import { type Joined, joinedOf, joinLines } from "./joined.ts";
@@ -315,7 +315,7 @@ async function build(read: Reads, stored: StoredApproval, programs: boolean, pat
   )
     return unshown("the review does not match this approval.");
   const history = await read.returns(waiter.itemId);
-  const own = history.findIndex(({ approvalId }) => approvalId === scope.approvalId);
+  const own = history.findIndex(({ kind, approvalId }) => kind !== "review_return" && approvalId === scope.approvalId);
   const returns = own < 0 ? history : history.slice(0, own);
   // An older mark doesn't say what the reviewer objected to. The verified answer does.
   const objections = answer === "ask_owner" ? ((await read.review(waiter.itemId))?.answer?.reasons ?? []) : [];
@@ -338,6 +338,10 @@ async function build(read: Reads, stored: StoredApproval, programs: boolean, pat
           programs,
         })
       : null;
+  const reviewText =
+    review === "ask_owner" && returns.length >= MAX_RETURNS
+      ? `The reviewer still objects. The change can't go back again: all ${returns.length} returns are used. Read the objection in the item's status before approving.`
+      : REVIEW[review];
   const checks = effect.steps[2]?.checks;
   const title = operation.ticketNamed.length > 0 ? `[Names its ticket] ${operation.title}` : operation.title;
   // A long message must not keep the owner from deciding. It is shortened, and the card says how long it is.
@@ -348,7 +352,7 @@ async function build(read: Reads, stored: StoredApproval, programs: boolean, pat
       checks,
       shownMark(mark, asking),
       decision,
-      REVIEW[review],
+      reviewText,
       returns,
       joined,
       limit,
