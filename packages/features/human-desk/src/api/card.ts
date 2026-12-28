@@ -2,6 +2,7 @@
 // that operation is exactly the one the approval covers.
 import { isDeepStrictEqual } from "node:util";
 import type { ChangeSummary, StepScopeFacts } from "@acharapakha/factory-contracts";
+import { MAX_RETURNS } from "@acharapakha/factory-domain/policy";
 import { type ProjectContext, type Reads, readTogether } from "@acharapakha/factory-platform-db";
 import { jobLines } from "./jobs.ts";
 import { type Joined, joinedOf, joinLines } from "./joined.ts";
@@ -305,11 +306,15 @@ async function build(read: Reads, { state, waiter, bindingDigest, bundle }: Stor
   const history = await read.returns(waiter.itemId);
   const own = history.findIndex(({ approvalId }) => approvalId === scope.approvalId);
   const returns = own < 0 ? history : history.slice(0, own);
+  const reviewText =
+    review === "ask_owner" && returns.length >= MAX_RETURNS
+      ? `The reviewer still objects after ${returns.length} corrections. It can't go back again. Read the objection in the item's status before approving.`
+      : REVIEW[review];
   const checks = effect.steps[2]?.checks;
   const title = operation.ticketNamed.length > 0 ? `[Names its ticket] ${operation.title}` : operation.title;
   // A long message must not keep the owner from deciding. It is shortened, and the card says how long it is.
   for (const limit of MESSAGE_LIMITS) {
-    const text = describe(operation, summary, checks, mark, REVIEW[review], returns, joined, limit);
+    const text = describe(operation, summary, checks, mark, reviewText, returns, joined, limit);
     if (lengthOf(text) <= MAX_TEXT) return { shown: true, title, text };
   }
   return unshown("the change is too large to show in full.");

@@ -45,7 +45,6 @@ pipeline:
     - pipeline.validatorRequested.v1
   caller:
     - checkIn.prepare.v1
-    - gate.returnReview.v1
     - humanDesk.checkInQuestion.v1
     - intake.admitLinked.v1
     - knowledge.recordAdr.v1

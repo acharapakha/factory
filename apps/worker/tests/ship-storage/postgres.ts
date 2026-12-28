@@ -2874,7 +2874,7 @@ test("the worker returns only current review objections, once per pass and twice
         { stageId: "ship", traversalId },
       ]),
     ]);
-    const { id: approvalId } = await assess(f.tip, undefined, traversalId);
+    const { id: approvalId, ask } = await assess(f.tip, undefined, traversalId);
     const request = { ...f.request, traversalId, requestId: name, approvalId };
     const output = execFileSync(process.execPath, ["--input-type=module", "--eval", RETURN_REVIEW], {
       cwd: new URL("../../", import.meta.url),
@@ -2894,6 +2894,13 @@ test("the worker returns only current review objections, once per pass and twice
       assert.equal(stored, null);
       assert.deepEqual(nodes, []);
       if (outcome !== "third") assert.equal(scans, 0);
+      else {
+        await ask();
+        const { api, person } = deskCallers(f);
+        const card = await api.get(person, approvalId);
+        assert.ok(card.ok);
+        assert.match(card.value.consequences.approve, /The reviewer still objects after 2 corrections/);
+      }
       continue;
     }
     const number = outcome === "first" ? 1 : 2;

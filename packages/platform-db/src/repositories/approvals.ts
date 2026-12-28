@@ -16,7 +16,7 @@ import { appendEntries, labelCursor } from "./evidence.ts";
 import { enqueueIntent } from "./outbox.ts";
 import { type Reads, reads } from "./reads.ts";
 import { type CommandRequest, disposeWithin } from "./receipts.ts";
-import { itemText } from "./run-evidence.ts";
+import { itemText, withheldFromWriter } from "./run-evidence.ts";
 import { joinedLabels, type LabelRules } from "./runs.ts";
 
 type Binding = { challengeId: string; approvalId: string; aggregateDigest: string };
@@ -382,6 +382,7 @@ function bind(ctx: ProjectContext, policy: Policy, client?: C.ClientPrincipal) {
           refuse("invalid_request", "review finding");
         // Only now, under the project label lock, can we include everything the reviewer received.
         const combined = await joinedLabels(tx, runId, labels, joinLabels);
+        if (await withheldFromWriter(tx, itemId, combined)) return { result: "not_needed" };
         const raised = combined.sensitive
           ? joinLabels(combined, { ...labels, sensitive: true, sSources: [provenanceId] })
           : combined;

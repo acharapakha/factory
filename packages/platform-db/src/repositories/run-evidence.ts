@@ -140,6 +140,13 @@ async function returnedFindings(tx: Tx, itemId: string, artifacts: readonly sql.
     .map((a) => a.provenanceRef);
 }
 
+/** Check the reviewer's sources before adding the finding's own provenance. */
+export async function withheldFromWriter(tx: Tx, itemId: C.ItemId, labels: C.Labels) {
+  if (!labels.sensitive) return false;
+  const content = await contentWithin(tx, itemId, maxForText - 1);
+  return !content || withheld({ checks: await returnedFindings(tx, itemId, content.artifacts) }, labels);
+}
+
 /** Each sensitive source must itself be a recorded finding for this item. */
 export function withheld({ checks }: Pick<RunEvidence, "checks">, { sensitive, sSources }: C.Labels) {
   return sensitive && (!sSources.length || !sSources.every((source) => checks.includes(source)));

@@ -74,6 +74,18 @@ const assessed = {
   },
 };
 
+const check = {
+  id: "check",
+  digest: digest("check"),
+  labels: { ...labels, sensitive: true, uSources: ["private"], sSources: ["private"] },
+  provenanceRef: "private",
+  observedAt: finding.provenance.observedAt,
+  mediaKind: "stage_finding",
+  sourceObjectId: assignmentId,
+  size: 9,
+  inputs: [],
+};
+
 async function session(t: TestContext, history: string[]) {
   const writes: unknown[] = [];
   const locks: string[] = [];
@@ -111,7 +123,11 @@ async function session(t: TestContext, history: string[]) {
       return history.map((kind, i) => ({
         kind,
         record_id: `record-${i}`,
-        body: { approvalId: `approval-${i}`, number: i + 1 },
+        body: {
+          approvalId: `approval-${i}`,
+          number: i + 1,
+          ...(kind === "automatic_return" && { artifactId: check.id, digest: check.digest }),
+        },
       }));
     }
     if (sql.includes("from public.ship_records where kind=$1")) {
@@ -120,7 +136,7 @@ async function session(t: TestContext, history: string[]) {
     }
     if (sql.includes("from public.approvals")) return [];
     if (sql.includes("public.run_labels")) return [{ value: { ...labels, sensitive: true, sSources: ["private"] } }];
-    if (sql.includes("public.item_evidence")) return [{ evidence: { artifacts: [], entries: [] } }];
+    if (sql.includes("public.item_evidence")) return [{ evidence: { artifacts: [check], entries: [] } }];
     if (sql.includes("insert into public.ship_records")) {
       writes.push([params[1], JSON.parse(String(params[4]))]);
       return [{}];
@@ -196,7 +212,13 @@ test("only the gate assessment for this item and pass can allow the return", asy
   assert.deepEqual(writes, []);
 });
 
-test("the stored assessment binds the review to its head, diff and writer's finding", async (t) => {
+test("a sensitive source without a recorded return cannot reach the writer", async (t) => {
+  const { save, writes } = await session(t, []);
+  assert.equal(await save(), "not_needed");
+  assert.deepEqual(writes, []);
+});
+
+test("the stored assessment binds the review to its head, diff and finding carrying a recorded failed check", async (t) => {
   const { save, writes } = await session(t, ["automatic_return"]);
   assert.equal(await save(request, { ...finding, diffDigest: digest("other") }), "invalid_request");
   assert.equal(await save(request, { ...finding, headRevision: "b".repeat(40) }), "invalid_request");
