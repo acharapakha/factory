@@ -1552,6 +1552,7 @@ export {
   gitObject,
   is404,
   isCheckConclusion,
+  isNonEmptyString,
   isNonNegativeInt,
   isPositiveInt,
   lookupBranchRef,
