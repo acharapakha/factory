@@ -5259,6 +5259,31 @@ test("turn timing uses the full stored lineage and keeps conflicts incomplete", 
   assert.equal((await app.query(read, [base.fence.runId])).rowCount, 0);
 });
 
+test("the timing read gives the intervals and turns of one item alone", async (t) => {
+  const { ctx, request, reserve } = await setupRun(t, "timing-read");
+  const other = await setupRun(t, "timing-other");
+  const record = async (run: typeof request, turn: Awaited<ReturnType<typeof reserve>>) => {
+    const { projectId, itemId, traversalId, fence } = run;
+    const interval = { projectId, itemId, traversalId, fence };
+    await session.recordWorkInterval(ctx, { ...interval, kind: "preparation", startMs: 120, endMs: 130 });
+    await session.recordWorkInterval(ctx, { ...interval, kind: "slot", requestId: "slot", startMs: 100, endMs: 120 });
+    const sample = { logicalTurn: turn, fence, startMs: 130, endMs: 160, toolMs: 10, callCount: 2 };
+    await session.recordTurnTiming(ctx, { ...sample, incomplete: false });
+  };
+  const turn = await reserve("turn");
+  await record(request, turn);
+  await record(other.request, await other.reserve("turn"));
+  const { runId, generation, attemptId } = request.fence;
+  const stored = { incomplete: false, runId, generation, attemptId };
+  assert.deepEqual(await session.readTogether(ctx, (read) => read.itemTiming(request.itemId)), {
+    intervals: [
+      { kind: "slot", startMs: 100, endMs: 120, ...stored, logicalTurnSeq: null },
+      { kind: "preparation", startMs: 120, endMs: 130, ...stored, logicalTurnSeq: null },
+    ],
+    turns: [{ startMs: 130, endMs: 160, toolMs: 10, callCount: 2, ...stored, logicalTurnSeq: turn.logicalTurnSeq }],
+  });
+});
+
 test("work intervals are project scoped and key ship polls without their outcome", async (t) => {
   const { ctx, owner, request, reserve, bump } = await setupRun(t, "timed-work");
   const { projectId, itemId, traversalId } = request;
@@ -7105,7 +7130,11 @@ test("stage turns release on unqueued entry and only once across delivery and cl
       ?.released_at;
   const at = await released();
   assert.ok(at);
+  const delivered = () => session.readTogether(ctx, (read) => read.deliveredAt(a.itemId));
+  const deliveredAt = await delivered();
+  assert.ok(deliveredAt);
   await a.move(5, "delivered", "closed");
+  assert.deepEqual(await delivered(), deliveredAt);
   assert.equal(await released(), at);
   assert.deepEqual(await listStageTurns(ctx, "delivery"), []);
 });

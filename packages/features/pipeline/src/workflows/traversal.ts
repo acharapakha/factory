@@ -20,7 +20,7 @@ import { failureOf, orNull, RUNTIME_REVOKED } from "./io.ts";
 import { ItemEnded, type ItemRun, newCommandId, RuntimeRevoked } from "./item-run.ts";
 import { reported } from "./reasons.ts";
 import { recordedNo, ship } from "./ship-stage.ts";
-import type { StagePlan, TaskPlan } from "./types.ts";
+import type { Approval, StagePlan, TaskPlan } from "./types.ts";
 
 /** Shared by the original writer, every helper and the closing runs. An explicit stage limit wins. */
 const IMPLEMENT_LIMIT_MS = 4 * 60 * 60_000;
@@ -30,7 +30,9 @@ export async function traverse(run: ItemRun, def: ValidWorkType): Promise<NextSt
   const { projectId, itemId, nextStageId: stageId } = state;
   const plan = state.stagePlans[stageId];
   if (plan === undefined) throw ApplicationFailure.nonRetryable(`stage ${stageId} has no plan`, "invalid_request");
-  const scope = { projectId, itemId, traversalId: `trv_${uuid4()}` };
+  const deferred = ships(plan) && plan.tasks.length === 0 && patched("delivery-turn-after-approval");
+  const prefix = deferred ? "trv_after_approval_" : "trv_";
+  const scope = { projectId, itemId, traversalId: `${prefix}${uuid4()}` };
   state.traversalSeq += 1;
   state.tasks = Object.fromEntries(
     plan.tasks.map(({ taskId }) => [taskId, { tag: "pending", assignmentId: taskId }] as const),
@@ -47,7 +49,12 @@ export async function traverse(run: ItemRun, def: ValidWorkType): Promise<NextSt
     fanOut: plan.fanOut ?? false,
     previousRuntimeDigest: state.previousRuntime,
   };
-  let claim: StageTurnRequest | null = { ...scope, claimId: uuid4() };
+  // Keep the UUID sequence of recorded traversals. New taskless deliveries claim with each approval ID.
+  const claimId = uuid4();
+  let claim = deferred ? null : { ...scope, claimId };
+  const deliveryTurn = deferred
+    ? (approval: Approval) => takeTurn(run, { ...scope, claimId: approval.approvalId }, approval)
+    : undefined;
   await run.enterStage({
     stageId,
     traversalId: scope.traversalId,
@@ -88,7 +95,7 @@ export async function traverse(run: ItemRun, def: ValidWorkType): Promise<NextSt
         if (tag === "cancelled" || (stageId === "review" && (tag === "done" || tag === "failed")))
           state.tasks[assignmentId] = { tag: "pending", assignmentId };
       }
-      exit = await passThrough(run, def, plan, scope, runtime, limit);
+      exit = await passThrough(run, def, plan, scope, runtime, limit, deliveryTurn);
     } catch (error) {
       state.awaitedEvidence = null;
       if (!(error instanceof RuntimeRevoked)) throw error;
@@ -120,15 +127,31 @@ export async function traverse(run: ItemRun, def: ValidWorkType): Promise<NextSt
 }
 
 /** A revocation can interrupt a poll. Ask again with the same claim in case it already succeeded. */
-async function takeTurn(run: ItemRun, claim: StageTurnRequest): Promise<void> {
+async function takeTurn(run: ItemRun, claim: StageTurnRequest, approval?: Approval): Promise<boolean> {
+  const lost = () =>
+    approval !== undefined &&
+    (run.state.approval?.approvalId !== approval.approvalId ||
+      run.state.approval.scopeDigest !== approval.scopeDigest ||
+      run.state.approval.state !== "approved");
   const hour = 60 * 60_000;
   const hourlyAt = Date.now() + 24 * hour;
+  const promptUntil = Date.now() + 2 * hour;
   for (let misses = 0; ; misses += 1) {
     await run.running();
-    if ((await run.during(run.call.takeTurn(claim))) === "granted") return;
-    // A long wait must leave room in the workflow history for the work itself.
-    const wait = Date.now() < hourlyAt ? reconcileBackoffMs(misses) : hour;
-    await run.waitUntil(() => run.state.item.tag !== "running", wait);
+    if (lost()) return false;
+    const started = Date.now();
+    const turn = await run.during(run.call.takeTurn(claim));
+    // A lost withdrawal signal otherwise looks like a busy queue forever. It can race a grant too.
+    if (approval) {
+      if (lost()) return false;
+      const denied = await recordedNo(run, claim, approval.approvalId);
+      if (denied || lost()) return false;
+    }
+    if (turn === "granted") return true;
+    // An approved delivery needs a prompt handoff. A wait of days must leave room in the workflow history.
+    const slow = Date.now() < hourlyAt ? reconcileBackoffMs(misses) : hour;
+    const wait = approval && Date.now() < promptUntil ? Math.max(1, started + 30_000 - Date.now()) : slow;
+    await run.waitUntil(() => run.state.item.tag !== "running" || lost(), wait);
   }
 }
 
@@ -140,9 +163,10 @@ async function passThrough(
   scope: Parameters<typeof selectRuntime>[1],
   runtime: StageRuntime,
   limit: Limit,
+  deliveryTurn?: (approval: Approval) => Promise<boolean>,
 ): Promise<GateExit> {
   if (!(await runTasksInTime(run, plan, runtime, limit))) return { result: "clean" };
-  const exit: GateExit = ships(plan) ? await ship(run, def, scope) : { result: "clean" };
+  const exit: GateExit = ships(plan) ? await ship(run, def, scope, deliveryTurn) : { result: "clean" };
   return exit.result === "clean" || exit.result === "shipped" ? assess(run, scope, exit) : exit;
 }
 

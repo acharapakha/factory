@@ -188,6 +188,7 @@ export {
   type TrackerUpdate,
 } from "./repositories/tracker-updates.ts";
 export type { RunToken } from "./statements/assemblies.ts";
+export type { ItemTiming, TimedInterval, TimedTurn } from "./statements/observations.ts";
 export type { QuotaAccount, QuotaReading, QuotaRetry } from "./statements/quota.ts";
 export type { RunMetadata } from "./statements/run-evidence.ts";
 export type { ReservedTurn, StoredRunState } from "./statements/runs.ts";

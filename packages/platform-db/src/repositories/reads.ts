@@ -18,6 +18,7 @@ import { bodiesOfItems, read as effect } from "../statements/effects.ts";
 import { startedItems } from "../statements/intakes.ts";
 import * as items from "../statements/items.ts";
 import { missingWorkflows } from "../statements/lost-items.ts";
+import { type ItemTiming, itemIntervals, itemTurnTimings } from "../statements/observations.ts";
 import { continuation, remarks } from "../statements/remarks.ts";
 import { itemAttemptUsage, itemTurns, itemUsage, runReport, runResult } from "../statements/runs.ts";
 import { lastSnapshot, snapshotByRef } from "../statements/settings.ts";
@@ -27,7 +28,7 @@ import type { Tx } from "../transaction.ts";
 import { page, repository } from "./activity.ts";
 import { delegation } from "./delegations.ts";
 import { activeTries, automaticPlaces, intakeOf, ticketsAtWork } from "./intakes.ts";
-import { bugInput, chosenBrief, workOf, worksOf } from "./items.ts";
+import { bugInput, chosenBrief, outlineId, workOf, worksOf } from "./items.ts";
 import { invalid } from "./refusal.ts";
 import { latest, type Source, snapshotId } from "./settings.ts";
 
@@ -143,6 +144,18 @@ export function reads(tx: Tx, projectId: string) {
       const [seconds = 0] = await tx.query(agentSeconds, itemId);
       const [position = 0] = await tx.query(head);
       return { ...counted, attempts: await tx.query(itemUsage, itemId), agentSeconds: seconds, position };
+    },
+    /** The stored intervals of the item and the turn samples of its runs. */
+    async itemTiming(itemId: string): Promise<ItemTiming> {
+      return {
+        intervals: await tx.query(itemIntervals, known(itemId)),
+        turns: await tx.query(itemTurnTimings, itemId),
+      };
+    },
+    /** When the item's outline was stored, which closing a delivered item leaves as it is. */
+    async deliveredAt(itemId: string): Promise<Date | null> {
+      const [outline] = await tx.query(items.factTimes, [outlineId(projectId, known(itemId))]);
+      return outline?.at ?? null;
     },
     async projectSpendRows() {
       return { projectId, starts: await tx.query(spendStarts), attempts: await tx.query(spendAttempts) };

@@ -72,7 +72,12 @@ const now = () => Date.now() as Instant;
 
 type StageScope = Scope & { readonly itemId: NonNullable<Scope["itemId"]>; readonly traversalId: Id };
 
-export async function ship(run: ItemRun, def: ValidWorkType, scope: StageScope): Promise<GateExit> {
+export async function ship(
+  run: ItemRun,
+  def: ValidWorkType,
+  scope: StageScope,
+  deliveryTurn?: (approval: Approval) => Promise<boolean>,
+): Promise<GateExit> {
   const { state } = run;
   // Inside the stage only a revoked runtime leads back here.
   if (state.shipPhase === null || SHIP_ENDS.has(state.shipPhase)) {
@@ -204,6 +209,7 @@ export async function ship(run: ItemRun, def: ValidWorkType, scope: StageScope):
       case "expired":
         return leave(run, "approval_unusable", escalated("approval_expired", approvalId));
       case "approved": {
+        if (deliveryTurn && !(await deliveryTurn(state.approval))) break;
         move(run, "approved");
         const end = await dispatchAll(run, def, scope, plan.answer, {
           operationId: proposed.operationId,
@@ -241,16 +247,18 @@ const denialIn = ({ state }: ItemRun, { traversalId }: StageScope): Approval | u
 
 /**
  * The owner's no in this pass, as storage has it. Storage decides, and a signal only wakes the stage: it can be late, or
- * given up after an outage. Takes every other answer in as well. The item is not stopped afterwards, and what was
+ * given up after an outage. While polling for a turn, read just its approval. The item is not stopped afterwards, and what was
  * answered during a stop is known. Without an answer from storage the item ends, because nobody knows what the owner said.
  */
-export async function recordedNo(run: ItemRun, scope: StageScope): Promise<Approval | undefined> {
+export async function recordedNo(run: ItemRun, scope: StageScope, onlyApprovalId?: Id): Promise<Approval | undefined> {
   const { state } = run;
   const { projectId, itemId } = scope;
   const unanswered = () =>
     state.usedApprovals.filter(
-      ({ traversalId, answer }) =>
-        traversalId === scope.traversalId && (answer?.state === "pending" || answer?.state === "approved"),
+      ({ traversalId, answer, approvalId }) =>
+        (onlyApprovalId === undefined || approvalId === onlyApprovalId) &&
+        traversalId === scope.traversalId &&
+        (answer?.state === "pending" || answer?.state === "approved"),
     );
   for (let open = unanswered(); open.length > 0 && !denialIn(run, scope); open = unanswered()) {
     const since = run.pauses;
