@@ -43,8 +43,8 @@ jobs:
       matrix:
         shard: ${{ fromJSON(inputs.package).testShards }}
     runs-on: ubuntu-latest
-    # Leave time for Node's ten-minute test timeout to report after checkout and setup.
-    timeout-minutes: 12
+    # Leave time for Node's ten-minute test timeout to report after checkout and setup. The full run also keeps the results.
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 14 || 12 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         env:
@@ -87,12 +87,21 @@ jobs:
           if [ "$SHARD" != "1/1" ]; then
             export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--test-shard=$SHARD"
           fi
-          pnpm --filter "$NAME" run test
+          scripts/keep-results.sh pnpm --filter "$NAME" run test
         env:
           # Many tests start the same program again and again. Node keeps its compiled modules here.
           NODE_COMPILE_CACHE: ${{ runner.temp }}/compile
           NAME: ${{ fromJSON(inputs.package).name }}
           SHARD: ${{ matrix.shard }}
+      - if: always() && github.event_name == 'workflow_dispatch'
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tests-${{ github.run_attempt }}-${{ fromJSON(inputs.package).id }}-${{ strategy.job-index }}
+          path: /tmp/test-results
+          if-no-files-found: ignore
+          retention-days: 14
 
   build:
     needs: [typecheck, test]

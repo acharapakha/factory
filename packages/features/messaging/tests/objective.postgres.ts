@@ -15,11 +15,13 @@ import {
 import { canonicalJson, digest, digestBytes } from "@acharapakha/factory-contracts/digest";
 import {
   abandonTurn,
+  answerAsk,
   bindBatch,
   commitTurn,
   fenceAttempt,
   keepShipRecord,
   postRemark,
+  readConversation,
   readPresentation,
   readRunEvidence,
   readTogether,
@@ -34,6 +36,7 @@ import {
   recordRunTransition,
   reserveTurn,
   stageDelegation,
+  stageQuestion,
   submitDirection,
   submitIntake,
   writerTalk,
@@ -498,6 +501,51 @@ test("the writer gets a program report as untrusted evidence, separate from the 
 });
 
 // Why: an owner return keeps all earlier owner notes, but only the pass immediately after a failed check needs its log.
+test("a sensitive review after a failed check needs independent evidence for every sensitive source", async (t) => {
+  for (const extra of [false, true]) {
+    const s = await setup(t);
+    const first = await pass(s, "first");
+    const { itemId, assignmentId } = first;
+    await s.save("ticket_objective", first, "Fix it", untrusted("tracker"));
+    await first.end();
+    const check = await s.save("stage_finding", first, checkOutput, checkLabels, "check");
+    await keepShipRecord(s.context, "automatic_return", "failed", async () => ({
+      subjectId: itemId,
+      body: { approvalId: "failed", number: 1, itemId, assignmentId, ...check },
+    }));
+    const correction = await pass(s, "correction");
+    await present(s, correction);
+    await correction.end();
+    const labels = {
+      ...checkLabels,
+      uSources: ["check", "review"],
+      sSources: ["check", "review", ...(extra ? ["secret"] : [])],
+    };
+    const finding = await s.save("stage_finding", correction, "Check the limit.", labels, "review");
+    await keepShipRecord(s.context, "review_return", "review", async () => ({
+      subjectId: itemId,
+      body: { approvalId: "review", number: 2, itemId, assignmentId, ...finding },
+    }));
+    const writer = await pass(s, "writer");
+    if (extra) {
+      await assert.rejects(present(s, writer), refusal("invalid_request"));
+      assert.deepEqual(await s.received(writer.runId), []);
+      continue;
+    }
+    const { objective } = (await present(s, writer)).content;
+    assert.match(objective, /Never amend a pushed commit/);
+    assert.match(objective, /A reviewer read your change/);
+    assert.ok(objective.endsWith(JSON.stringify({ finding: "Check the limit." })));
+    assert.doesNotMatch(objective, /check output|Ignore the rules/);
+    const received = await readRunEvidence(s.context, writer.fence, ({ labels }) => ({ labels, value: labels }));
+    assert.deepEqual(received, { ...labels, uSources: ["check", "review", "tracker"] });
+    await writer.end();
+    const reviewer = await pass(s, "reviewer", true);
+    assert.equal((await present(s, reviewer)).content.objective, "Fix it");
+    assert.deepEqual(await s.received(reviewer.runId), ["tracker"]);
+  }
+});
+
 for (const automatic of [1, 2]) {
   test(`only the writer on return ${automatic} gets the quoted check and its labels`, async (t) => {
     const s = await setup(t);
@@ -747,7 +795,7 @@ test("an old attempt, a missing ticket and other content are refused for good", 
 });
 
 // Why: a workflow that got a made-up answer here would wait for, or lose, a message without a trace.
-test("operations on messages say that they are not supported", async (t) => {
+test("unsupported operations on messages and waits for a spawned run are refused", async (t) => {
   const { activities, projectId } = await setup(t);
   const { runId } = aFence();
   await assert.rejects(
@@ -852,7 +900,7 @@ async function writing(t: TestContext) {
       fence = run.fence,
       deliveryIds: consumedDeliveryIds,
     }: Pick<TurnExecution, "logicalTurn" | "batchId" | "deliveryIds"> & Partial<Pick<TurnExecution, "fence">>,
-    turnOutcome: "result" | "continue" = "result",
+    turnOutcome: "result" | "continue" | "waiting_for" = "result",
     result: Pick<Parameters<typeof commitTurn>[2], "review" | "research"> = {},
     stagedRequests: RequestIdentity[] = [],
   ) {
@@ -910,7 +958,7 @@ async function writing(t: TestContext) {
     assert.deepEqual(await commit(), saved);
     return readTurn(context, { logicalTurn, checkpointId });
   }
-  return { s, run, post, talk, text, next, finish };
+  return { s, run, post, talk, text, next, finish, owner };
 }
 
 // Hold the project lock and queue the first transaction behind it, then the second behind the first.
@@ -2047,4 +2095,159 @@ test("closing run refuses missing helper report checkpoint, missing artifact, an
       error.type === "invalid_request" &&
       /Unsafe turn content/.test(error.message ?? ""),
   );
+});
+
+// A new worker has only the posted record. Neither a retried checkpoint nor a repeated observation may
+// publish another question or turn a default into words attributed to the owner.
+for (const expired of [false, true])
+  test(`a fresh worker delivers the ${expired ? "fallback" : "owner choice"} for a real writer question once`, async (t) => {
+    const { s, run, finish, next, owner } = await writing(t);
+    const { itemId, assignmentId, logicalTurn, fence } = run;
+    const { context, projectId, store: files } = s;
+    const first = await present(s, run);
+    const ask = (question = "Keep both names?") =>
+      stageQuestion(
+        context,
+        { logicalTurn, fence },
+        {
+          to: { variant: "human" },
+          question,
+          options: ["Old", "Both"],
+          recommendedOptionId: "o2",
+        },
+        testChannelRules,
+      );
+    const staged = await ask();
+    assert.deepEqual(await ask(), staged);
+    await assert.rejects(ask("Different?"), /IDEMPOTENCY_CONFLICT/);
+    assert.deepEqual((await readConversation(owner, itemId))?.entries, []);
+    const { askId, requestIdentity } = staged;
+    assert.deepEqual((await finish(first.execution, "waiting_for", {}, [requestIdentity])).askIds, [askId]);
+    const q = (await readConversation(owner, itemId))?.entries[0];
+    assert.ok(q?.kind === "question" && q.state === "open");
+    const observe = () =>
+      messagingActivities({ context, files })["messaging.resolveWait.v1"]({
+        projectId,
+        itemId,
+        assignmentId,
+        questionMessageId: askId,
+        operation: { variant: "observe" },
+      });
+    assert.equal((await observe()).variant, "open");
+    if (expired) await s.asOwner("update public.asks set wait_until=opened_at where ask_id=$1", [askId]);
+    else {
+      const result = await answerAsk(owner, {
+        commandId: "choose",
+        operationName: "AnswerAsk",
+        target: itemId,
+        originalSchemaId: "urn:factory:human-desk:AnswerAsk:1",
+        servingBuild: "test",
+        causation: { variant: "root", correlationId: "choose" },
+        preconditions: { expectedRevision: q.revision },
+        payload: { askId, replyTo: askId, choice: { variant: "option", optionId: "o1" } },
+      });
+      assert.equal(result.disposition, "applied");
+    }
+    const end = await observe();
+    assert.equal(end.variant, expired ? "timed_out" : "answered");
+    assert.deepEqual(await observe(), end);
+    const second = await next();
+    assert.match(second.content.objective, expired ? /"recommended":"Both"/ : /"selected":"Old"/);
+    await finish(second.execution, "continue");
+    assert.doesNotMatch((await next()).content.objective, /Keep both names/);
+    assert.deepEqual(
+      (await readConversation(owner, itemId))?.entries.map((e) => e.state),
+      expired ? ["cancelled"] : ["answered", "received"],
+    );
+  });
+
+// Why: the owner's click and the end of the wait can reach the database together. Both must report the same end.
+test("an answer and the end of the wait at the same moment leave one of them", async (t) => {
+  for (let i = 0; i < 6; i++) {
+    const { s, run, finish, owner } = await writing(t);
+    const { itemId, assignmentId, logicalTurn, fence } = run;
+    const { context, projectId, store: files } = s;
+    const first = await present(s, run);
+    const { askId, requestIdentity } = await stageQuestion(
+      context,
+      { logicalTurn, fence },
+      { to: { variant: "human" }, question: "Keep both?", options: ["Old", "Both"], recommendedOptionId: "o2" },
+      testChannelRules,
+    );
+    await finish(first.execution, "waiting_for", {}, [requestIdentity]);
+    const read = async () => {
+      const q = (await readConversation(owner, itemId))?.entries[0];
+      assert.ok(q?.kind === "question");
+      return q;
+    };
+    const { revision, waitUntil } = await read();
+    const observe = (notAfter?: string) =>
+      messagingActivities({ context, files })["messaging.resolveWait.v1"]({
+        projectId,
+        itemId,
+        assignmentId,
+        questionMessageId: askId,
+        operation: { variant: "observe", ...(notAfter && { notAfter }) },
+      });
+    // A later limit gives the owner no more time, and an earlier one is what the owner sees.
+    await observe("2999-01-01T00:00:00.000Z");
+    assert.equal((await read()).waitUntil, waitUntil);
+    const sooner = new Date(Date.parse(waitUntil) - 60_000).toISOString();
+    assert.equal((await observe(sooner)).variant, "open");
+    assert.equal(Date.parse((await read()).waitUntil), Date.parse(sooner));
+    const answer = () =>
+      answerAsk(owner, {
+        commandId: "choose",
+        operationName: "AnswerAsk",
+        target: itemId,
+        originalSchemaId: "urn:factory:human-desk:AnswerAsk:1",
+        servingBuild: "test",
+        causation: { variant: "root", correlationId: "choose" },
+        preconditions: { expectedRevision: revision },
+        payload: { askId, replyTo: askId, choice: { variant: "option", optionId: "o1" } },
+      });
+    const now = "2026-01-01T00:00:00.000Z";
+    const [end, receipt] =
+      i % 2 ? await Promise.all([observe(now), answer()]) : (await Promise.all([answer(), observe(now)])).reverse();
+    assert.ok(end && "variant" in end && receipt && "disposition" in receipt);
+    assert.equal(end.variant, receipt.disposition === "applied" ? "answered" : "timed_out");
+    assert.deepEqual(await observe(), end);
+  }
+});
+
+// Why: a paused run goes on waiting with a new attempt and no session. The owner must still reach it, and the new
+// attempt must get the choice.
+test("the owner can answer after a pause and resume of the waiting writer", async (t) => {
+  const { s, run, finish, next, owner } = await writing(t);
+  const { itemId, logicalTurn, fence } = run;
+  const first = await present(s, run);
+  const { askId, requestIdentity } = await stageQuestion(
+    s.context,
+    { logicalTurn, fence },
+    { to: { variant: "human" }, question: "Keep both?", options: ["Old", "Both"], recommendedOptionId: "o2" },
+    testChannelRules,
+  );
+  await finish(first.execution, "waiting_for", {}, [requestIdentity]);
+  await firstMove(s, run.runId, "stopped");
+  await fenceAttempt(
+    s.context,
+    { variant: "stop", runId: run.runId, projectId: s.projectId, requestId: "stop" },
+    testRunRules,
+  );
+  const resumed = await run.replace();
+  await run.resume(resumed);
+  const q = (await readConversation(owner, itemId))?.entries[0];
+  assert.ok(q?.kind === "question" && q.state === "open");
+  const receipt = await answerAsk(owner, {
+    commandId: "choose",
+    operationName: "AnswerAsk",
+    target: itemId,
+    originalSchemaId: "urn:factory:human-desk:AnswerAsk:1",
+    servingBuild: "test",
+    causation: { variant: "root", correlationId: "choose" },
+    preconditions: { expectedRevision: q.revision },
+    payload: { askId, replyTo: askId, choice: { variant: "option", optionId: "o1" } },
+  });
+  assert.equal(receipt.disposition, "applied");
+  assert.match((await next(resumed)).content.objective, /"selected":"Old"/);
 });

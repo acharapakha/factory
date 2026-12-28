@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { ApiError } from "@acharapakha/factory-contracts/sdk";
-import { PROGRAM, quoted } from "@acharapakha/factory-contracts/words";
+import { commandLine, PROGRAM, quoted } from "@acharapakha/factory-contracts/words";
 import { type Client, type createCommands, receiptOutcome } from "./commands.ts";
 import type { Verb } from "./index.ts";
 import { ID } from "./receipt-store.ts";
@@ -37,6 +37,10 @@ export function talkVerb(commands: Commands): Verb {
           const data = await client.getWriterConversation(id, call);
           const writer = data.runId ? `Writer: ${data.runId}` : "No current writer.";
           const text = [writer, ...(data.entries.length ? data.entries.flatMap(lines) : ["No messages yet."])];
+          if (operations.includes("AnswerAsk"))
+            for (const entry of data.entries)
+              if (entry.variant === "question" && entry.state === "open")
+                text.push(`  ${commandLine(project, "answer", id, entry.id)}`);
           return { status: "ok", data, text: text.join("\n") };
         }
         if (!operations.includes("GetWriterTalk")) return { status: "refused", code: "operation_unavailable" };
@@ -108,6 +112,57 @@ export function steerVerb(commands: Commands): Verb {
         return result.status === "applied"
           ? { ...result, note: "Recorded. The writer will see this on its next turn." }
           : result;
+      });
+    },
+  };
+}
+
+export function answerVerb(commands: Commands): Verb {
+  return {
+    name: "answer",
+    summary: "Show a writer's question and answer with its option number.",
+    options: { "command-id": { type: "string" } },
+    async run({ args, options, project, show, ask, terminal }) {
+      const [item, askId, number] = args;
+      const commandId = options["command-id"] ?? randomUUID();
+      if (
+        !item ||
+        !ID.test(item) ||
+        !askId ||
+        !ID.test(askId) ||
+        args.length > 3 ||
+        typeof commandId !== "string" ||
+        !ID.test(commandId)
+      )
+        return { status: "usage", message: `use ${PROGRAM} answer <item> <question> [<number>] [--command-id <id>]` };
+      return commands.read(project, ["GetWriterConversation", "AnswerAsk", "GetCommand"], async (scope, call) => {
+        const { pipelineId, entries } = await scope.client.getWriterConversation(item, call);
+        const question = entries.find((e) => e.variant === "question" && e.id === askId);
+        if (question?.variant !== "question") return { status: "refused", code: "unknown_question" };
+        const preview = lines(question);
+        if (number === undefined && !terminal) return { status: "ok", data: question, text: preview.join("\n") };
+        show(preview, { question });
+        const choice = number ?? (await ask("Option number: ")).trim();
+        if (!question.options.some((_, i) => choice === String(i + 1)))
+          return { status: "refused", code: "unknown_option", sentence: "Choose one of the numbers shown." };
+        const result = await commands.submit({
+          project: scope.project,
+          commandId,
+          operation: "AnswerAsk",
+          input: { pipelineId, askId, revision: question.revision, optionId: `o${choice}` },
+          send: (client, commandId, { pipelineId, askId, revision, optionId }, request) =>
+            client.answerAsk(
+              pipelineId,
+              {
+                commandId,
+                expectedRevision: revision,
+                schemaId: "urn:factory:human-desk:AnswerAsk:1",
+                payload: { askId, replyTo: askId, choice: { variant: "option", optionId } },
+              },
+              request,
+            ),
+        });
+        return result.status === "applied" ? { ...result, note: "Recorded. This answer grants no approval." } : result;
       });
     },
   };

@@ -51,6 +51,7 @@ import { type ProjectContext, readQuotaAccount, readTogether } from "@acharapakh
 import type { ArtifactStore } from "@acharapakha/factory-ports/artifact-store";
 import type { CheckLogHost } from "./check-log.ts";
 import { ciReturns } from "./ci-return.ts";
+import { reviewReturns } from "./review-return.ts";
 import { type ShippingOptions, shipping, writesIn } from "./shipping.ts";
 
 type Handlers = { readonly [N in ActivityName]?: ActivityHandler<N> };
@@ -235,10 +236,15 @@ export function controlActivities(options: ControlOptions): readonly Implemented
         shipStore(context, {
           ...resolver,
           shipment: readShipment,
+          async ticketNamed(proposal, read) {
+            const { published } = await resolver.resolve(proposal, read);
+            return published?.ticketNamed.map(({ place, name }) => `${place}: ${name}`) ?? null;
+          },
           closeForJoin: (input) => closeForJoin(broker, input),
         }),
         host,
         ciReturns(options, resolver.writer),
+        reviewReturns(options, resolver.writer),
       ),
     ),
     ...listed(
@@ -267,9 +273,11 @@ export const calledActivities: readonly ActivityName[] = [
   "effect.reconcile.v1",
   "gate.assess.v1",
   "gate.joinBase.v1",
+  "gate.planPublication.v1",
   "gate.planShip.v1",
   "gate.recordAccepted.v1",
   "gate.returnCi.v1",
+  "gate.returnReview.v1",
   "humanDesk.notifyStep.v1",
   "humanDesk.observeStep.v1",
   "humanDesk.openStep.v1",

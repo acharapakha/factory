@@ -209,6 +209,6 @@ export interface BrokerOperation {
   redSince?: string;
   /** Every check of the merge that was ever read as failed. Each has to be seen as passed before the merge. */
   failedChecks?: FailedCheck[];
-  /** Set only by a matching PR probe. */
+  /** From a matching PR probe or the published change of a separate merge. */
   verifiedPrNumber?: number;
 }

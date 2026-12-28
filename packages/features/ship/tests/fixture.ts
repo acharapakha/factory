@@ -3,6 +3,7 @@ import {
   type AcceptedRevision,
   type BaseJoin,
   type GateAssessmentInput,
+  type PublicationAnswer,
   type ShipPlan,
   type StageRequest,
   validateStageRequest,
@@ -93,6 +94,12 @@ export class Store implements ShipStore {
     const plan = this.plans.get(input.requestId) ?? build(this.source);
     this.plans.set(input.requestId, plan);
     return plan;
+  }
+  publications = new Map<string, PublicationAnswer>();
+  async publication(input: StageRequest, decide: Parameters<ShipStore["publication"]>[1]) {
+    const answer = this.publications.get(input.requestId) ?? (await decide(this.source, () => this.readGate()));
+    this.publications.set(input.requestId, answer);
+    return answer;
   }
   async join(): Promise<BaseJoin> {
     return { variant: "unmoved" };

@@ -118,6 +118,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
         "profileId",
         "roleMode",
         "purpose",
+        "askUntil",
         "predecessor",
         "delegation",
         "stageRuntime",
@@ -159,6 +160,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
           /^[a-z][a-z0-9_-]{0,63}$/.test(start.role)) &&
       ["default", "code", "web"].includes(start.roleMode) &&
       ["standard", "released_question", "check_in_validator"].includes(start.purpose) &&
+      (start.askUntil === undefined || runs.parseWireInstant(start.askUntil) !== null) &&
       (start.predecessor === undefined ||
         (start.predecessor &&
           closed(start.predecessor, "runId", "reason") &&
@@ -407,9 +409,19 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
   }
   /** A restart keeps its host, and a role keeps its account, also in the next history. */
   const restarting = () => (restartHost ? { restartHost, ...(start.role && chosen && { profile: chosen }) } : {});
+  function note({ askIds }: wire.CommittedTurn) {
+    pending.asks.push(...askIds.filter((askId) => !pending.asks.includes(askId)));
+  }
   async function read(committed: wire.CommittedTurn) {
     requireValid(settings && committed.turnOutcome);
     publishedPlan = turn?.stagedPlan === true && committed.turnOutcome === "result" && !committed.restart;
+    // Known before anything can fail here, so that the end of the run also ends the question.
+    note(committed);
+    if (committed.turnOutcome === "waiting_for" && session && patched("owner-question-release-v1")) {
+      restartHost = session.hostId;
+      await beforeReplacement();
+      if (!fenced) await attempt();
+    }
     if (committed.restart) {
       requireValid(session && committed.turnOutcome === "continue" && !committed.resultRef);
       restartHost = session.hostId;
@@ -422,7 +434,6 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     recoveries = 0;
     pending.mailbox = true;
     if (!pending.collection && turn?.objectiveRef === pending.advice[0]) pending.advice.shift();
-    pending.asks.push(...committed.askIds);
     resultRef = committed.resultRef;
     await boundaryIO.close(committed.logicalTurn);
     await boundaryIO.observe(settings, false, committed);
@@ -943,6 +954,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     const key = { logicalTurn, checkpointId: stored.checkpointId };
     // Older histories recorded the transition before reading the checkpoint.
     const committed = patched("read-turn-before-transition") ? await io.readTurn(key) : undefined;
+    if (committed) note(committed);
     const outcome = committed?.turnOutcome ?? result.turnOutcome;
     requireValid(
       committed?.restart ? result.turnOutcome === "result" && outcome === "continue" : outcome === result.turnOutcome,
@@ -1207,7 +1219,17 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       journal.phase === "lost" &&
       (lost.outageFence !== undefined || journal.loss?.reason === "provider_unavailable");
     const refusal = switching && (outage || (journal.variant === "found" && journal.phase === "limit_hit"));
-    if (spent && !finished && !refusal) return exhausted();
+    if (spent && !finished && !refusal) {
+      const reason = journal.variant === "found" && journal.phase === "lost" ? journal.loss?.reason : undefined;
+      if ((reason === "progress_silent" || reason === "progress_loop") && patched("end-stalled-run"))
+        return end(
+          reason,
+          reason === "progress_silent"
+            ? "The agent showed no activity after several starts"
+            : "The agent repeated the same failing call after several starts",
+        );
+      return exhausted();
+    }
     if (journal.variant === "found") {
       requireValid(runs.isCurrent(priorFence, journal.fence) && journal.batchId === turn.batchId);
       const until = Date.now() + INGESTION_WAIT_MS;
@@ -1547,6 +1569,12 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
         // Finished work needs no sandbox, so nothing that fails there may cost it.
         if (resultRef) return move({ type: "resume_explicit", providerEligible: true }, source);
         pending.mailbox = true;
+        // The run only waits for the owner. The answer brings the next session, as it would have without the stop.
+        // The stop ended the attempt. Without a live one storage refuses the answer, and later the next session.
+        if (pending.asks.length && restartHost && !turn && patched("owner-question-resume-v1")) {
+          if (fenced) await attempt();
+          return move({ type: "resume_explicit", providerEligible: true }, source);
+        }
         await setup({ resume: source });
       } else await move({ type: "resume_explicit", providerEligible: false }, source);
       return;
@@ -1706,6 +1734,11 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     if (cleanupFailed || (replacing && (!removed || (switching && (slot || quota.blockFailed()))))) safe = false;
     // Another run of the item would wait for the slot this one still holds. The end of the item or its stage frees it.
     if (slot && (cancelled ? cancelledAlone : !completed) && patched("release-after-cleanup")) safe = false;
+    // Nobody can take an answer any more. A run that failed leaves its question open like one that ended.
+    if (settings && pending.asks.length && patched("owner-question-close-v1")) {
+      const asked = settings;
+      await within(RECORDS_MS, () => boundaryIO.waits(asked, true));
+    }
     if (!outcome) return { safe };
 
     const separate = patched(ISOLATE_SUMMARY);

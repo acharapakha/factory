@@ -14,7 +14,7 @@ import { parseHostSettings, parseRunnerConfig } from "../../../apps/runner/src/b
 import { installBoard } from "../board.ts";
 import { writePrivate } from "../factory.ts";
 import { onlyMaintenance, readAdditionHold } from "../maintenance.ts";
-import { config, IMAGE, id, PORT, PROJECT, recoveryHome, repository } from "./home.ts";
+import { IMAGE, id, PORT, PROJECT, recoveryHome, repository } from "./home.ts";
 
 const openRegister = (identity = { installation: randomUUID(), generation: 0 }) =>
   JSON.stringify({ ...identity, incident: "open", cases: [detection([PROJECT, randomUUID(), "empty"], randomUUID())] });
@@ -179,7 +179,7 @@ test("up tolerates extra services and uncertain processes and forgets a stale se
 
 // A different checkout or compose file can arrive while setup or stack startup is running.
 test("setup and resume recheck the checkout and stack after the slow steps", async (t) => {
-  const { start, put, run } = recoveryHome(t);
+  const { start, put, run, config } = recoveryHome(t);
   // Keep the short build name unchanged.
   put("deploy/local/stack.sh", `#!/bin/sh\necho ${"a".repeat(12)}${"b".repeat(28)} > head\n`);
   assert.match((await start("up")).text, /Warning: .*resume/);
@@ -197,7 +197,7 @@ test("setup and resume recheck the checkout and stack after the slow steps", asy
 
 // A saved configuration is insufficient if a different container can answer on the expected port.
 test("resume and the local report verify the running services before trusting their answers", async (t) => {
-  const { run, start, put, putJson, healthy, containers } = recoveryHome(t);
+  const { run, start, put, putJson, healthy, containers, config } = recoveryHome(t);
   assert.match(run("recovery").stderr, /No readable record/);
   put("partial", healthy);
   put("apps/runner/src/main.ts", 'console.log("Runner ready here"); setInterval(() => {}, 1000)');

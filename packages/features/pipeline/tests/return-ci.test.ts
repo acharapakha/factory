@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import type { AutomaticReturn, AutomaticReturnRequest, StepDispatchRequest } from "@acharapakha/factory-contracts";
 import { ApplicationFailure } from "@temporalio/workflow";
-import { approve, codeHost, restless, sendBack } from "./code-host.ts";
+import { approve, codeHost, restless, sendBack, withdraw } from "./code-host.ts";
 import type { Fakes } from "./contract-checks.ts";
 import { ANOTHER_RUNTIME, AT, DIGEST, Lab, PROJECT, shippedType } from "./harness.ts";
 
@@ -90,14 +90,14 @@ describe("a merge denied for a failed check", () => {
   });
 
   // Why: main moves several times an hour, and the agent went on from its own commit. An ended ticket costs the whole work.
-  // The one join after a push stays one for the item, and storage keeps that count.
-  for (const [found, spent] of [
+  // The broker can still refuse the proof of that push.
+  for (const [found, unproved] of [
     ["start", false],
     ["gate", false],
     ["merge", false],
     ["merge", true],
   ] as const) {
-    test(`a move found at the ${found} after a return ${spent ? "ends the item when its join after a push is spent" : "is joined and merged under a new approval"}`, async () => {
+    test(`a move found at the ${found} after a return ${unproved ? "ends the item when the push is unproved" : "is joined and merged under a new approval"}`, async () => {
       const back = restless(0, "gate");
       back.host.checks = ["red"];
       const { "effect.dispatch.v1": dispatch, "gate.joinBase.v1": join } = back.fakes;
@@ -113,7 +113,7 @@ describe("a merge denied for a failed check", () => {
         },
         "gate.joinBase.v1": async (request) => {
           if (request.number === 1 && found !== "start") return { variant: "unmoved" };
-          return spent ? { variant: "refused", reason: "base_moved_after_push" } : join(request);
+          return unproved ? { variant: "refused", reason: "base_moved_after_push" } : join(request);
         },
         "gate.returnCi.v1": async () => {
           back.host.head++;
@@ -123,13 +123,13 @@ describe("a merge denied for a failed check", () => {
         },
       };
       await lab.item({ ...ticket, historySoftLimit: 1 }, fakes, async (item) => {
-        const asked = ["appr-1", "appr-1-next", ...(found === "merge" && !spent ? ["appr-1-next-next"] : [])];
+        const asked = ["appr-1", "appr-1-next", ...(found === "merge" && !unproved ? ["appr-1-next-next"] : [])];
         for (const [i, approvalId] of asked.entries()) {
           await item.called("approval.request.v1", i + 1);
           await approve(item, approvalId);
         }
         const { item: end } = await item.result();
-        if (spent) assert.partialDeepStrictEqual(end, { tag: "failed", reasonRef: "base_moved_after_push" });
+        if (unproved) assert.partialDeepStrictEqual(end, { tag: "failed", reasonRef: "base_moved_after_push" });
         else assert.equal(end.tag, "closed");
         const joins = item.inputs("gate.joinBase.v1") as { number: number; pushed?: object }[];
         assert.deepEqual(
@@ -142,12 +142,32 @@ describe("a merge denied for a failed check", () => {
               ],
         );
         const merged = back.host.sent.filter((sent) => sent.endsWith("merge"));
-        assert.deepEqual(merged, spent ? [] : ["op-key-2.2 merge"]);
+        assert.deepEqual(merged, unproved ? [] : ["op-key-2.2 merge"]);
       });
     });
   }
 
-  // Why: the answer is stored. Asked for again it would spend one more of the five joins, and the fifth would end the item.
+  // Why: the return already allowed one more approval for the one it ended. The join of the correction must not add another.
+  test("a joined correction allows no more withdrawals than any other change", async () => {
+    const { host, fakes } = restless(0, "gate");
+    host.checks = ["red"];
+    const back: Fakes = {
+      ...fakes,
+      "gate.returnCi.v1": async () => {
+        host.head++;
+        return returned;
+      },
+    };
+    await lab.item(ticket, back, async (item) => {
+      await approve(item, "appr-1");
+      await withdraw(item, 2, 21);
+      assert.equal((await item.result()).lastEscalation, "approvals_exhausted");
+      assert.equal(item.inputs("approval.request.v1").length, 21);
+      assert.equal(item.inputs("gate.joinBase.v1").length, 1);
+    });
+  });
+
+  // Why: the answer is stored. Asked for again it would use up another of the joins.
   for (const answer of ["unmoved", "joined"] as const)
     test(`a runtime revoked while the correction is joined keeps the answer ${answer}`, async () => {
       const { host, fakes } = restless(0, "gate");

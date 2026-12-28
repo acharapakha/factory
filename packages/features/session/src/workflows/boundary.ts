@@ -18,7 +18,7 @@ import {
   parseWireInstant,
   type RunState,
 } from "@acharapakha/factory-domain/runs";
-import { defineQuery, setHandler, workflowInfo } from "@temporalio/workflow";
+import { defineQuery, patched, setHandler, workflowInfo } from "@temporalio/workflow";
 import { receiveSignal, signalExternal } from "./generated/calls.ts";
 import { closed, type declaredCalls, id, requireValid } from "./io.ts";
 
@@ -298,7 +298,7 @@ export function boundary(start: RunStart, p: Pending, io: ReturnType<typeof decl
             decisionRef: spawn.decisionRef,
             ...(spawn.assignmentId ? { assignmentId: spawn.assignmentId } : {}),
           } as const)
-        : ({ variant: "observe" } as const);
+        : ({ variant: "observe", ...(start.askUntil && { notAfter: start.askUntil }) } as const);
       let answer = await io.resolveWait({ ...request, operation: cancel ? { variant: "cancel" } : operation });
       if (
         !cancel &&
@@ -310,6 +310,17 @@ export function boundary(start: RunStart, p: Pending, io: ReturnType<typeof decl
       }
       if ("target" in answer) {
         requireValid(!cancel);
+        if (
+          answer.target.variant === "human" &&
+          answer.target.reminderRef.startsWith("owner-") &&
+          patched("owner-question-timer-v1")
+        ) {
+          // A worker can be down between observing the wait and setting the timer. Keep the original instant.
+          const until = Number(answer.target.reminderRef.slice(6));
+          requireValid(Number.isSafeInteger(until) && until > 0);
+          const at = until > Date.now() ? until : Date.now() + 1000;
+          deadline = Math.min(deadline ?? at, at);
+        }
         if (answer.target.variant === "agent") {
           const target = parseWireInstant(answer.target.deadline);
           requireValid(target !== null);
@@ -331,6 +342,8 @@ export function boundary(start: RunStart, p: Pending, io: ReturnType<typeof decl
         p.asks = p.asks.filter((id) => id !== questionMessageId);
         if (answer.variant === "timed_out" && !cancel) {
           expired = true;
+          // The recorded recommendation takes the place of an agent escalation.
+          if (answer.triggerId === "owner_timeout" && patched("owner-question-fallback-v1")) continue;
           await handoff({
             projectId,
             itemId,

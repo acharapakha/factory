@@ -24,6 +24,8 @@ import type { Approval, StagePlan, TaskPlan } from "./types.ts";
 
 /** Shared by the original writer, every helper and the closing runs. An explicit stage limit wins. */
 const IMPLEMENT_LIMIT_MS = 4 * 60 * 60_000;
+/** What a question to the owner leaves of the time limit for the work that follows: a quarter, and at most an hour. */
+const askUntil = (until: number, limitMs: number) => until - Math.min(60 * 60_000, limitMs / 4);
 
 export async function traverse(run: ItemRun, def: ValidWorkType): Promise<NextStage> {
   const { state } = run;
@@ -43,6 +45,7 @@ export async function traverse(run: ItemRun, def: ValidWorkType): Promise<NextSt
   );
   state.approval = null;
   state.operation = null;
+  run.reviewReturn = state.stage?.traversal.stageId === "review" ? "available" : null;
   state.stage = {
     tag: "pending",
     traversal: { itemId, stageId, traversalSeq: state.traversalSeq },
@@ -83,12 +86,18 @@ export async function traverse(run: ItemRun, def: ValidWorkType): Promise<NextSt
       if (claim) {
         await takeTurn(run, claim);
         claim = null;
-        if (plan.timeLimitMs !== undefined) limit.until = Date.now() + plan.timeLimitMs;
+        if (plan.timeLimitMs !== undefined) {
+          limit.until = Date.now() + plan.timeLimitMs;
+          limit.askUntil = askUntil(limit.until, plan.timeLimitMs);
+        }
       }
       // Keep the marker for timed writers even when helpers are off. A replacement can enable helpers after the grant.
       if (stageId === "implement" && plan.tasks.length === 1 && (limit.until !== undefined || helpersEnabled)) {
         limit.delegation = patched("ordered-helpers") && helpersEnabled ? "writing" : "off";
-        if (limit.delegation === "writing") limit.until ??= Date.now() + IMPLEMENT_LIMIT_MS;
+        if (limit.delegation === "writing" && limit.until === undefined) {
+          limit.until = Date.now() + IMPLEMENT_LIMIT_MS;
+          limit.askUntil = askUntil(limit.until, IMPLEMENT_LIMIT_MS);
+        }
       }
       for (const { tag, assignmentId } of run.taskStates()) {
         // Even a finished review belongs to the revoked runtime.
@@ -300,6 +309,8 @@ async function selectRuntime(
 /** The grant starts the clock. A revocation doesn't move it. */
 interface Limit {
   until?: number;
+  /** When a question to the owner has to end. */
+  askUntil?: number;
   delegation?: "off" | "writing" | "split";
   /** The current runs have already been told to end. */
   told?: true;
@@ -364,7 +375,7 @@ async function runTasks(run: ItemRun, plan: StagePlan, runtime: StageRuntime, li
         return true;
       case "start":
         for (const task of startable(plan.tasks, state.tasks, state.stoppedRuns)) {
-          await startTask(run, task, runtime);
+          await startTask(run, task, runtime, limit);
           // Check the inbox and deadline again between starts whenever a replacement is possible.
           if (plan.tasks.some((t) => t.role !== undefined)) break;
         }
@@ -435,7 +446,7 @@ async function delegated(
       next.variant === "helper"
         ? { variant: "helper", parentRunId: writerRunId, partIndex: next.index }
         : { variant: next.variant, parentRunId: writerRunId };
-    await startTask(run, { taskId, roleMode, provider: next.provider, profileId }, runtime, delegation);
+    await startTask(run, { taskId, roleMode, provider: next.provider, profileId }, runtime, limit, delegation);
     const runId: RunId | undefined = run.lastRunId;
     if (!runId || runId === writerRunId)
       throw ApplicationFailure.nonRetryable("Missing next run", "invalid_transition");
@@ -501,6 +512,7 @@ async function startTask(
   run: ItemRun,
   plan: TaskPlan,
   runtime: StageRuntime,
+  limit: Limit,
   delegation?: RunStart["delegation"],
 ): Promise<void> {
   const { state } = run;
@@ -553,6 +565,7 @@ async function startTask(
         roleMode,
         purpose: "standard",
         stageRuntime: runtime,
+        ...(limit.askUntil !== undefined && { askUntil: new Date(limit.askUntil).toISOString() }),
         ...(predecessor === undefined ? {} : { predecessor }),
       },
     ],

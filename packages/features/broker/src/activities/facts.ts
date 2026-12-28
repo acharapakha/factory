@@ -23,8 +23,9 @@ import {
   GIT_OBJECT_ID,
   unreadForNow,
 } from "@acharapakha/factory-ports/code-host";
+import { isOperation, matchesPlan } from "../stored-operation.ts";
 import { Refusal, required } from "./records.ts";
-import type { BrokerDependencies, ShipSource, Snapshot } from "./types.ts";
+import type { BrokerDependencies, BrokerOperation, ShipSource, Snapshot } from "./types.ts";
 
 function json(value: unknown): value is JsonValue {
   return (
@@ -39,6 +40,46 @@ function json(value: unknown): value is JsonValue {
 export function fingerprint(value: unknown) {
   if (!json(value)) throw new Refusal("invalid_fact");
   return digest(value);
+}
+
+export function bindingOf(source: Omit<ShipSource, "mirror">, steps: Snapshot[]) {
+  return fingerprint([
+    source,
+    steps.map((s) => [
+      s.action,
+      s.destination.reach,
+      s.facts.targetRef,
+      s.facts.audience,
+      s.facts.finalRepresentationDigest,
+      s.live?.triggers_executor ?? null,
+      s.action === "update_pr" && s.live?.pr_state.status === "known" ? s.live.pr_state.pr.representationDigest : null,
+    ]),
+  ]);
+}
+
+/** The proof must name the source that was bound to this operation for approval. */
+export function isBoundOperation(body: unknown): body is BrokerOperation {
+  if (!isOperation(body) || !matchesPlan(body)) return false;
+  const { proposal, source, steps } = body;
+  try {
+    return (
+      body.operationId === digest([proposal.scope.projectId, proposal.operationKey]) &&
+      body.bindingDigest === bindingOf(source, steps)
+    );
+  } catch {
+    return false;
+  }
+}
+
+/** A separate merge approves the text already published, even if rendering it today would change it. */
+export function mergeDigest(
+  proposal: EffectProposal,
+  source: Omit<ShipSource, "mirror">,
+  rendered: Snapshot["rendered"],
+) {
+  const digest = proposal.steps.length === 1 ? source.expectedPreviousRepresentationDigest : rendered?.digest;
+  if (!validateDigest(digest)) throw new Refusal("missing_render");
+  return digest;
 }
 
 export function listed(deps: Pick<BrokerDependencies, "repositories">, source: Pick<ShipSource, "repo">) {
@@ -226,13 +267,14 @@ export async function inspect(
   const object = `${repo.owner}/${repo.name}${suffix}`;
   const revision = push ? source.expectedOldRevision : merge ? baseRevision : headRevision;
   const targetRef = { system: deps.connectorInstanceId, object, ...(revision === null ? {} : { revision }) };
-  const render = push
-    ? null
-    : deps.host.render({
-        destination,
-        proposerLabels: { untrusted: labels.untrusted, sensitive: labels.sensitive },
-        payload: { kind: "pr", head: branch, base: baseBranch, title: source.title, body: source.body },
-      });
+  const render =
+    push || (merge && proposal.steps.length === 1)
+      ? null
+      : deps.host.render({
+          destination,
+          proposerLabels: { untrusted: labels.untrusted, sensitive: labels.sensitive },
+          payload: { kind: "pr", head: branch, base: baseBranch, title: source.title, body: source.body },
+        });
   if (render && (!render.ok || render.value.head !== branch || render.value.base !== baseBranch))
     throw new Refusal("render_failed");
   const rendered = render?.value;
@@ -248,7 +290,13 @@ export async function inspect(
     artifactRevision: headRevision,
     observedAt: checkedAt,
     finalRepresentationDigest: merge
-      ? fingerprint([targetRef, headRevision, source.mergeMethod, source.requiredChecks, rendered?.digest])
+      ? fingerprint([
+          targetRef,
+          headRevision,
+          source.mergeMethod,
+          source.requiredChecks,
+          mergeDigest(proposal, source, rendered),
+        ])
       : (rendered?.digest ?? fingerprint([targetRef, headRevision])),
     conditions: merge
       ? [

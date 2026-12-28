@@ -19,13 +19,13 @@ import type { ProjectContext } from "../bindings.ts";
 import { openOfItem } from "../statements/approvals.ts";
 import { direction, researchResult, saveDirection } from "../statements/assemblies.ts";
 import * as steps from "../statements/human-steps.ts";
-import { dismissObserved } from "../statements/intakes.ts";
+import { dismissObserved, lockStarts } from "../statements/intakes.ts";
 import * as sql from "../statements/items.ts";
 import { item as storedManifest } from "../statements/releases.ts";
 import type { Tx } from "../transaction.ts";
 import { recordActivityWith, repository } from "./activity.ts";
 import { type LedgerEntry, labelCursor } from "./evidence.ts";
-import { intakeOf } from "./intakes.ts";
+import { activeTries, intakeOf, policy, takenPlaces } from "./intakes.ts";
 import { enqueueIntent, type Intent } from "./outbox.ts";
 import { type CommandRequest, disposeCommand } from "./receipts.ts";
 import { conflict, invalid, stale } from "./refusal.ts";
@@ -66,6 +66,60 @@ export async function listStageTurns(ctx: ProjectContext, kind: sql.TurnKind) {
   return repository(ctx).run((tx) => tx.query(sql.stageTurns, kind, false));
 }
 
+interface Stage {
+  itemId: string;
+  traversalId: string;
+}
+
+async function deliveryTurn(tx: Tx, project: string, itemId: string, traversalId: string) {
+  if (!validateId(itemId) || !validateId(traversalId)) invalid("Invalid stage claim");
+  await tx.query(lockStarts, project);
+  await labelCursor(tx);
+  const [turn] = await tx.query(sql.stageTurn, itemId, traversalId);
+  return turn?.kind === "delivery" ? turn : undefined;
+}
+
+/**
+ * People outside may take days, and so may a repair of the target branch. Meanwhile the delivery takes no place. A
+ * wait for people names the operation of the finished publication they look at: an earlier one of the ticket says nothing
+ * about a newer change. Without one it waits for the target branch, which can break before anything was sent.
+ */
+export async function startDeliveryWait(
+  ctx: ProjectContext,
+  { itemId, traversalId, publication }: Stage & { publication: string | null },
+): Promise<{ variant: "waiting" } | { variant: "refused"; reason: "cannot_wait" }> {
+  return repository(ctx).run(async (tx) => {
+    if (publication !== null && !validateId(publication)) invalid("Invalid delivery wait");
+    const turn = await deliveryTurn(tx, ctx.projectId, itemId, traversalId);
+    const refused = { variant: "refused", reason: "cannot_wait" } as const;
+    if (turn?.status !== "running") return refused;
+    const [allowed] = await tx.query(sql.canWait, itemId, publication);
+    if (allowed === undefined) throw new Error("Missing publication check");
+    if (!allowed) return refused;
+    if ((!turn.waiting || turn.requested) && !(await tx.query(sql.beginWait, itemId, traversalId))[0])
+      stale("STALE_TRAVERSAL");
+    return { variant: "waiting" };
+  });
+}
+
+export async function endDeliveryWait(
+  ctx: ProjectContext,
+  { itemId, traversalId }: Stage,
+): Promise<"granted" | "waiting"> {
+  return repository(ctx).run(async (tx) => {
+    const turn = await deliveryTurn(tx, ctx.projectId, itemId, traversalId);
+    if (!turn || turn.status === "stopping" || turn.status === "closed" || isOutcome(turn.status))
+      stale("STALE_TRAVERSAL");
+    if (!turn.waiting) return "granted";
+    const { maxOpen } = await policy(tx);
+    const { count } = await takenPlaces(tx, await activeTries(tx.query), itemId);
+    const grant = count < maxOpen;
+    if (!grant && turn.requested) return "waiting";
+    if (!(await tx.query(grant ? sql.endWait : sql.requestPlace, itemId, traversalId))[0]) stale("STALE_TRAVERSAL");
+    return grant ? "granted" : "waiting";
+  });
+}
+
 /** Claims follow queue order. Pools govern parallel agent runs, but deliveries are exclusive. */
 export async function takeStageTurn(
   ctx: ProjectContext,
@@ -77,6 +131,7 @@ export async function takeStageTurn(
     const [turn] = await tx.query(sql.stageTurn, itemId, traversalId);
     if (!turn || turn.status === "stopping" || turn.status === "closed" || isOutcome(turn.status))
       stale("STALE_TRAVERSAL");
+    if (turn.waiting) return "waiting";
     if (turn.claimId !== null) return turn.claimId === claimId ? "granted" : "waiting";
     if (turn.status !== "running") return "waiting";
     if (turn.kind === "delivery") await tx.query(sql.clearLapsedDelivery);
@@ -277,6 +332,8 @@ export const itemArea = (tx: Tx, project: string) => ({
       endReason,
       request.ciWaitUntil ?? null,
     );
+    if (active && (enter || toState === "stopping" || toState === "closed" || isOutcome(toState)))
+      await tx.query(sql.endWait, itemId, active.traversalId);
     if (enter) {
       if (active && (await tx.query(sql.pendingShipment, itemId)).length) stale("SHIPMENT_PENDING");
       const [previous] = active ? await tx.query(sql.releaseStageTurn, itemId, active.traversalId) : [];
@@ -371,6 +428,8 @@ const OUTLINE_REASONS = new Set([
   "owner_clearance_required",
   "policy_changed",
   "program_mismatch",
+  "progress_loop",
+  "progress_silent",
   "proposal_not_allowed",
   "protected_value_shown",
   "rejected",

@@ -1,10 +1,16 @@
 import { randomUUID } from "node:crypto";
-import type {
-  BaseJoinRequest,
-  ProbeFailure,
-  ProbeResult,
-  StepProbeRequest,
-  StepReconciliation,
+import { isDeepStrictEqual } from "node:util";
+import {
+  type BaseJoinRequest,
+  type ProbeFailure,
+  type ProbeResult,
+  type StepProbeRequest,
+  type StepReconciliation,
+  validateDigest,
+  validateFinalCheck,
+  validateId,
+  validateProbeResult,
+  validateStepDispatchRequest,
 } from "@acharapakha/factory-contracts";
 import {
   absenceSettlesAt,
@@ -23,7 +29,7 @@ import {
 } from "@acharapakha/factory-ports/code-host";
 import { ApplicationFailure } from "@temporalio/activity";
 import { invalidate, pushStands, settleInvocation } from "./authority.ts";
-import { fingerprint, listed } from "./facts.ts";
+import { fingerprint, isBoundOperation, listed, mergeDigest } from "./facts.ts";
 import { answered, disposition, move, operation, Refusal, receipt, required, step } from "./records.ts";
 import { recoveryStore } from "./store.ts";
 import type {
@@ -42,7 +48,6 @@ function observe(deps: Probes, op: BrokerOperation, stepId: string): Promise<Cod
   if (!listed(deps, op.source) || snapshot.destination.connectorInstanceId !== deps.connectorInstanceId)
     throw new Refusal("repository_not_allowed");
   if (snapshot.action === "git_push") return deps.host.probeRef({ repo, branch, expectedSha: headRevision });
-  const { digest } = required(snapshot.rendered, "missing_render");
   if (snapshot.action === "merge")
     return deps.host.probeMerge({
       repo,
@@ -50,7 +55,7 @@ function observe(deps: Probes, op: BrokerOperation, stepId: string): Promise<Cod
       expectedHeadSha: headRevision,
       expectedBaseRef: baseBranch,
       expectedBaseSha: baseRevision,
-      expectedPrRepresentationDigest: digest,
+      expectedPrRepresentationDigest: mergeDigest(op.proposal, op.source, snapshot.rendered),
       mergeMethod,
     });
   return deps.host.probePr({
@@ -58,7 +63,7 @@ function observe(deps: Probes, op: BrokerOperation, stepId: string): Promise<Cod
     head: branch,
     base: baseBranch,
     expectedHeadSha: headRevision,
-    expectedRepresentationDigest: digest,
+    expectedRepresentationDigest: required(snapshot.rendered, "missing_render").digest,
     ...(snapshot.action === "open_pr" ? { operationId: op.operationId } : { prNumber: required(openPr, "missing_pr") }),
   });
 }
@@ -94,7 +99,7 @@ function matches(
     e.prNumber < 1 ||
     targetId !== `${repo.owner}/${repo.name}#${e.prNumber}` ||
     e.baseRef !== baseBranch ||
-    e.representationDigest !== rendered?.digest
+    e.representationDigest !== (action === "merge" ? mergeDigest(op.proposal, op.source, rendered) : rendered?.digest)
   )
     return false;
   const written = op.attempts.findLast((a) => a.request.stepId === stepId && a.receipt)?.receipt;
@@ -109,6 +114,58 @@ function matches(
     );
   if (action === "update_pr") return e.probe === "pr_matches_digest" && e.prNumber === openPr;
   return e.probe === "pr_exists_matching";
+}
+
+/** Both approved steps must have matching probe evidence for the same published change. */
+export function readPublication(body: unknown) {
+  if (!isBoundOperation(body) || body.plan.tag !== "complete" || body.proposal.effectClass !== "open_pr") return null;
+  const { source, approvalId, verifiedPrNumber: prNumber, steps, proposal } = body;
+  const { repo, branch, headRevision, baseBranch, baseRevision } = source;
+  const pull = steps[1];
+  const representationDigest = pull?.rendered?.digest;
+  if (
+    !prNumber ||
+    !validateId(approvalId) ||
+    !validateDigest(representationDigest) ||
+    pull?.facts.finalRepresentationDigest !== representationDigest ||
+    pull.action !== (source.openPr === null ? "open_pr" : "update_pr") ||
+    (source.openPr !== null && source.openPr !== prNumber)
+  )
+    return null;
+  for (const { stepId, targetRef, probeContract, completionContract } of proposal.steps) {
+    const state = receipt(body, stepId);
+    const used = body.attempts.find((a) => a.request.stepId === stepId && a.authorization?.tag === "consumed");
+    const proof = body.observations.findLast((o) => o.stepId === stepId);
+    if (
+      state.tag !== "verified" ||
+      (state.how !== "probe" && state.how !== "owner_adopted") ||
+      !used ||
+      !validateStepDispatchRequest(used.request) ||
+      used.request.operationId !== body.operationId ||
+      used.request.operationKey !== proposal.operationKey ||
+      !isDeepStrictEqual(used.request.scope, proposal.scope) ||
+      used.request.approval?.approvalId !== approvalId ||
+      !validateFinalCheck(used.check) ||
+      used.check.result !== "allowed" ||
+      used.check.approvalId !== approvalId ||
+      used.check.operationId !== body.operationId ||
+      used.check.operationKey !== proposal.operationKey ||
+      used.check.stepId !== stepId ||
+      used.check.evidenceRef !== used.request.dispatchAttemptId ||
+      !proof ||
+      !validateProbeResult(proof.result) ||
+      proof.result.variant !== "present_matching" ||
+      proof.result.targetRef !== targetRef ||
+      proof.result.evidenceRef !== proof.ref ||
+      proof.observation?.variant !== "present_matching" ||
+      proof.observation.evidence.probe !== probeContract ||
+      probeContract !== completionContract ||
+      !matches(body, stepId, proof.observation) ||
+      (stepId === "pr" && proof.observation.evidence.prNumber !== prNumber)
+    )
+      return null;
+  }
+  return { repo, branch, headRevision, baseBranch, baseRevision, prNumber, representationDigest };
 }
 
 function wire(
@@ -324,8 +381,18 @@ export function reconcile(deps: BrokerDependencies, input: StepReconciliation) {
   });
 }
 
+function deliverySteps({ steps }: BrokerOperation) {
+  return {
+    push: steps.find((s) => s.action === "git_push"),
+    pull: steps.find((s) => s.action === "open_pr" || s.action === "update_pr"),
+    merge: steps.find((s) => s.action === "merge"),
+  };
+}
+
 /** After a verified push, the pull request whose update never left, so it still has the text from before the push. */
-function untouchedPr({ steps: [push, pull], source, plan, attempts, observations }: BrokerOperation) {
+function untouchedPr(op: BrokerOperation) {
+  const { source, plan, attempts, observations } = op;
+  const { push, pull } = deliverySteps(op);
   const receiptOf = (of: typeof push) => plan.steps.find((s) => s.stepKey === of?.facts.stepId)?.receipt;
   const state = receiptOf(pull);
   if (
@@ -354,29 +421,34 @@ async function checkDelivery(
   decisionRef: string,
   joining = false,
 ): Promise<FactoryResolution | "pending" | "needs_owner"> {
-  const [push, pull, merge] = op.steps;
+  const { push, pull, merge } = deliverySteps(op);
   const { approvalId } = op;
+  if (op.steps.length !== 3 && !isBoundOperation(op)) return "needs_owner";
   const untouched = joining ? undefined : untouchedPr(op);
+  if (!merge && (op.steps.length !== 2 || !untouched || op.verifiedPrNumber !== undefined)) return "needs_owner";
+  if (op.steps.length !== 1) {
+    if (!push || !pull || receipt(op, push.facts.stepId).tag !== "verified") return "needs_owner";
+    if (!untouched && receipt(op, pull.facts.stepId).tag !== "verified") return "needs_owner";
+  }
+
+  const remaining = merge ?? pull;
   const prNumber = op.verifiedPrNumber ?? untouched?.prNumber;
-  const text = untouched?.digest ?? pull?.rendered?.digest;
+  const text = pull
+    ? (untouched?.digest ?? pull.rendered?.digest)
+    : mergeDigest(op.proposal, op.source, merge?.rendered);
   if (
     op.resolution ||
     op.pushAnswer ||
     !approvalId ||
     !prNumber ||
-    op.steps.length !== 3 ||
-    push?.action !== "git_push" ||
-    (pull?.action !== "open_pr" && pull?.action !== "update_pr") ||
-    merge?.action !== "merge" ||
+    !remaining ||
     !text ||
-    receipt(op, push.facts.stepId).tag !== "verified" ||
-    (!untouched && receipt(op, pull.facts.stepId).tag !== "verified") ||
     !listed(deps, op.source) ||
     op.steps.some((s) => s.destination.connectorInstanceId !== deps.connectorInstanceId)
   )
     return "needs_owner";
 
-  const { stepId } = merge.facts;
+  const { stepId } = remaining.facts;
   const state = receipt(op, stepId);
   if (
     state.applied !== "not_applied" ||
@@ -388,7 +460,7 @@ async function checkDelivery(
     op.observations.some(
       (o) =>
         o.stepId === stepId ||
-        (o.stepId === push.facts.stepId && judgedProbe(o.result) === "probe_absent_authoritative"),
+        (o.stepId === push?.facts.stepId && judgedProbe(o.result) === "probe_absent_authoritative"),
     )
   )
     return "needs_owner";
@@ -471,8 +543,9 @@ export async function closeForJoin(deps: Probes & Pick<BrokerDependencies, "stor
       fingerprint(op.proposal.scope) !== fingerprint({ projectId, itemId, traversalId })
     )
       return null;
-    const merge = op.steps[2];
-    const last = op.attempts.findLast((a) => a.request.stepId === merge?.facts.stepId);
+    const { merge } = deliverySteps(op);
+    if (!merge) return null;
+    const last = op.attempts.findLast((a) => a.request.stepId === merge.facts.stepId);
     if (!op.resolution) {
       if (
         (op.plan.tag !== "in_progress" && op.plan.tag !== "needs_owner") ||
@@ -487,11 +560,15 @@ export async function closeForJoin(deps: Probes & Pick<BrokerDependencies, "stor
       abandonDelivery(op, checked);
     }
     const proof = op.resolution;
-    if (!proof || !("factory" in proof) || proof.decisionRef !== decisionRef || op.plan.tag !== "abandoned")
-      return null;
+    if (!proof || !("factory" in proof) || proof.decisionRef !== decisionRef || !deliveryClosed(op)) return null;
     const { headSha, baseSha, prNumber, representationDigest } = proof.evidence;
     return baseSha ? { headRevision: headSha, baseSha, prNumber, representationDigest } : null;
   });
+}
+
+// Cancelling an unsent merge alone leaves no applied steps, so the machine ends it as refused.
+function deliveryClosed(op: BrokerOperation) {
+  return op.plan.tag === "abandoned" || (op.steps.length === 1 && op.plan.tag === "refused");
 }
 
 function abandonDelivery(op: BrokerOperation, resolution: FactoryResolution) {
@@ -502,7 +579,7 @@ function abandonDelivery(op: BrokerOperation, resolution: FactoryResolution) {
   op.resolution = resolution;
   stopPartial(op);
   if (op.plan.tag === "needs_owner") abandon(op, decisionRef);
-  if (op.plan.tag !== "abandoned") throw new Refusal("invalid_transition");
+  if (!deliveryClosed(op)) throw new Refusal("invalid_transition");
 }
 
 function stopPartial(op: BrokerOperation) {

@@ -1,0 +1,19 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:ship:PublicationAnswer:1
+title: PublicationAnswer
+$comment: "lifecycle: draft."
+description: A plan to publish the change for review, or no publication for this request.
+type: object
+discriminator: { propertyName: variant }
+oneOf:
+  - type: object
+    additionalProperties: false
+    required: [variant, plan]
+    properties:
+      variant: { const: planned }
+      plan: { $ref: "urn:factory:ship:PublicationPlan:1" }
+  - type: object
+    additionalProperties: false
+    required: [variant]
+    properties:
+      variant: { const: not_now }
