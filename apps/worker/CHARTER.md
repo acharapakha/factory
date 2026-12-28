@@ -60,7 +60,7 @@ The same periodic pass removes combined helper mirrors and unfinished copies und
 | `FACTORY_CRITICAL_PATHS`                                                 | A JSON list of path patterns whose change is critical (`project_path`). Default none                                                |
 | `FACTORY_HELPERS`                                                        | Optional. `on` lets the agent that writes a change split it among helpers. The launcher sets it from `helpers` in the project file  |
 | `FACTORY_SCANNER`                                                        | The runner's program for checking joined changes, pull request text and failed check logs for secrets                               |
-| `FACTORY_ACCOUNT_FILE`                                                   | The runner's private file of provider addresses, required for scanning pull request text and failed check logs                      |
+| `FACTORY_ACCOUNT_FILE`                                                   | Place of the runner's file of known account addresses, looked for in pull request text and check logs. The file may be missing      |
 | `FACTORY_PASSTHROUGH`                                                    | `false` (the default) or the ID of the worker's project. With `false` an approval that a program gave no longer lets a step be sent |
 | `FACTORY_REVIEW_APPROVAL`                                                | `false` (the default) or this project's ID. Only the named project accepts independent reviews as approvals                         |
 | `FACTORY_APPROVAL_CODE`                                                  | Must be `false` when `FACTORY_PASSTHROUGH` or `FACTORY_REVIEW_APPROVAL` names the project                                           |

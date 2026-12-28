@@ -43,10 +43,7 @@ export async function prepare(
   const fence = { runId, attemptId, generation };
   requireHost(projectId === host.projectId && isHostProvider(receipt.provider), "provider_unsupported");
   account(host.accountKind);
-  requireHost(
-    Array.isArray(host.accountEmails) && host.accountEmails.length > 0 && host.accountEmails.every(validAddress),
-    "account_email_required",
-  );
+  requireHost(Array.isArray(host.accountEmails) && host.accountEmails.every(validAddress), "account_email_invalid");
   const binding = await host.readLaunch(structuredClone(receipt));
   requireHost(isDeepStrictEqual(receipt, binding.receipt), "receipt_mismatch");
   const check = profiles.get(binding.profileId);

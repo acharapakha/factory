@@ -216,12 +216,12 @@ for (const [kind, code] of [
   ["google_cloud", "google_cloud_unsupported"],
   ["api_key", "api_key_unsupported"],
   ["unknown", "account_kind_unsupported"],
-  ["cli_login", "account_email_required"],
+  ["cli_login", "account_email_invalid"],
 ] as const)
   test(`closed start: ${code}`, async (t) => {
     const f = fixtureHost(t);
     f.options.accountKind = kind;
-    if (kind === "cli_login") f.options.accountEmails = [];
+    if (kind === "cli_login") f.options.accountEmails = ["a@b.co"];
     const a = await f.open(false);
     const result = await a.calls["session.provision.v1"](f.receipt);
     assert.equal(result.variant === "provision_failed" && result.failingCheck, code);
