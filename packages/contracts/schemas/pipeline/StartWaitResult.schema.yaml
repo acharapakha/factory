@@ -1,0 +1,19 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:pipeline:StartWaitResult:1
+title: StartWaitResult
+$comment: "lifecycle: draft."
+description: Whether the delivery could give up its place.
+type: object
+discriminator: { propertyName: variant }
+oneOf:
+  - type: object
+    additionalProperties: false
+    required: [variant]
+    properties:
+      variant: { const: waiting }
+  - type: object
+    additionalProperties: false
+    required: [variant, reason]
+    properties:
+      variant: { const: refused }
+      reason: { const: cannot_wait }
