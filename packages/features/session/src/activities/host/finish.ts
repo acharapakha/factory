@@ -284,7 +284,7 @@ export async function finish(
       : undefined;
   const ran = await check(now);
   let checks = ran?.checks;
-  const clean = async (text: string) => !(await findingIn(output, text, extra).catch(() => "unavailable"));
+  const clean = async (text: string | Uint8Array) => !(await findingIn(output, text, extra).catch(() => "unavailable"));
   // A writer with network access gets no output of a command that could be sensitive.
   const note = ran && (await failedChecks(ran, resources.plan.proxyHash !== undefined, clean));
   if (note) {

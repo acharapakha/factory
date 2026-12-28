@@ -202,6 +202,7 @@ test("the writer gets one second go when a command fails, and its correction is 
 for (const [name, expected] of [
   ["shown", /The end of its output:\n<untrusted-output id="[a-f0-9]{16}">\n/],
   ["secret", /Its output is withheld\./],
+  ["exact", /Its output is withheld\./],
   ["unscanned", /Its output is withheld\./],
   ["networked", /isn't included, because this run has network access\./],
 ] as const)
@@ -209,7 +210,7 @@ for (const [name, expected] of [
     const w = writer(t, objective(`- [ ] \`${FAILS}\``));
     w.write(
       "tests/missing.test.mjs",
-      `console.log("early " + "value");\nfor (let i = 0; i < 500; i++) console.log("line " + i);\nthrow new Error("the cause");\n`,
+      `import { value } from "../value.mjs";\nconsole.log("early " + "value", "previous" + "-${name === "exact" ? "bearer" : "other"}");\nfor (let i = 0; i < 500; i++) console.log("line " + i);\nthrow new Error("the cause " + value);\n`,
     );
     w.f.state.head = w.commit();
     if (name === "networked") {
@@ -229,8 +230,8 @@ for (const [name, expected] of [
     assert.equal(w.f.inputs.length, 2);
     const note = w.f.inputs[1]?.objective.text.split("More for the writer.")[1] ?? "";
     assert.match(note, expected);
-    assert.equal(note.includes("the cause"), name === "shown");
-    assert.ok(!note.includes("early value"));
+    assert.equal(note.includes("the cause 2"), name === "shown");
+    assert.ok(!note.includes("early value") && !note.includes("the cause 1"));
     assert.ok(Buffer.byteLength(note) < 5000);
   });
 
