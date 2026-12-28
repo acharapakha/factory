@@ -1,4 +1,4 @@
-// Whose login the installed program uses, asked from a stand-in. The real program is never started here.
+// Whether the installed program is signed in, asked from a stand-in. The real program is never started here.
 
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -25,11 +25,10 @@ function program(text: string, end = "exit 0"): string {
   return path;
 }
 
-test("a signed-in program gives its address and the two kinds, and no other field", async () => {
+test("a signed-in program gives the two kinds and no other field, its address least of all", async () => {
   const path = program(JSON.stringify({ ...SIGNED_IN, orgName: "Example" }, null, 2));
   assert.deepEqual(await readClaudeAccount(path), {
     state: "signed_in",
-    address: ADDRESS,
     loginKind: "claude.ai",
     subscriptionKind: "max",
   });
@@ -38,13 +37,16 @@ test("a signed-in program gives its address and the two kinds, and no other fiel
 
 test("a kind that is missing or isn't a short name is left out", async () => {
   const path = program(JSON.stringify({ loggedIn: true, email: ADDRESS, authMethod: `key of ${ADDRESS}` }));
-  assert.deepEqual(await readClaudeAccount(path), { state: "signed_in", address: ADDRESS });
+  assert.deepEqual(await readClaudeAccount(path), { state: "signed_in" });
 });
 
-test("an address of the greatest lengths is accepted", async () => {
-  const address = `${"a".repeat(64)}@${"b".repeat(63)}.com`;
-  const path = program(JSON.stringify({ loggedIn: true, email: address }));
-  assert.deepEqual(await readClaudeAccount(path), { state: "signed_in", address });
+test("a login without an address is signed in", async () => {
+  const path = program(JSON.stringify({ ...SIGNED_IN, email: undefined }));
+  assert.deepEqual(await readClaudeAccount(path), {
+    state: "signed_in",
+    loginKind: "claude.ai",
+    subscriptionKind: "max",
+  });
 });
 
 test("a signed-out program is signed out, also when it ends with an error code", async () => {
@@ -55,13 +57,6 @@ test("a signed-out program is signed out, also when it ends with an error code",
 
 // Why: "signed out" would ask a person to sign in again, and an error that quotes the answer would leak the address.
 for (const [name, text] of [
-  ["no address", JSON.stringify({ ...SIGNED_IN, email: undefined })],
-  ["a name with an address", JSON.stringify({ ...SIGNED_IN, email: `Someone <${ADDRESS}>` })],
-  ["an open bracket before the address", JSON.stringify({ ...SIGNED_IN, email: `<${ADDRESS}` })],
-  ["an address with an empty part", JSON.stringify({ ...SIGNED_IN, email: "first..last@example.com" })],
-  ["an address without a host name", JSON.stringify({ ...SIGNED_IN, email: "someone@-." })],
-  ["a name before the @ that is too long", JSON.stringify({ ...SIGNED_IN, email: `${"a".repeat(65)}@example.com` })],
-  ["a part of the host name that is too long", JSON.stringify({ ...SIGNED_IN, email: `a@${"b".repeat(64)}.com` })],
   ["no sign-in state", JSON.stringify({ ...SIGNED_IN, loggedIn: "true" })],
   ["text that isn't JSON", `Signed in as ${ADDRESS}`],
   ["JSON of another form", JSON.stringify([SIGNED_IN])],
