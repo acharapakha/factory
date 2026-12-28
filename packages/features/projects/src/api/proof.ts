@@ -46,7 +46,9 @@ function preview(subject: Subject) {
   const action =
     subject.operation === "archive"
       ? `Archive ${projectId} permanently. Earlier tickets and changes stay readable.\nProject version ${projectVersion} → ${projectVersion + 1}`
-      : `Add ${JSON.stringify(subject.path)} to policy.protected_paths for ${projectId}. Existing protections stay. This cannot be undone.\nProject revision ${expectedRevision} → ${expectedRevision + 1}`;
+      : subject.operation === "allow_questions"
+        ? `Allow agents of ${projectId} to ask questions on new tickets. Open tickets continue without the tool.\nProject revision ${expectedRevision} → ${expectedRevision + 1}`
+        : `Add ${JSON.stringify(subject.path)} to policy.protected_paths for ${projectId}. Existing protections stay. This cannot be undone.\nProject revision ${expectedRevision} → ${expectedRevision + 1}`;
   return `${action}\nCommand ${commandId}\n`;
 }
 

@@ -24,6 +24,7 @@ import { acceptedOnRoute, repairWaits, startedItems, triesOfItems } from "../sta
 import * as items from "../statements/items.ts";
 import { missingWorkflows } from "../statements/lost-items.ts";
 import { type ItemTiming, itemIntervals, itemTurnTimings } from "../statements/observations.ts";
+import { questionsHeld } from "../statements/releases.ts";
 import { continuation, openQuestions, remarks } from "../statements/remarks.ts";
 import { itemAttemptUsage, itemTurns, itemUsage, runReport, runResult } from "../statements/runs.ts";
 import { lastSnapshot, snapshotByRef } from "../statements/settings.ts";
@@ -129,6 +130,7 @@ export function reads(tx: Tx, projectId: string) {
       return (await tx.query(remarks, known(itemId))).map(({ text: _, ...entry }) => entry);
     },
     stageOutputs: (itemId: string) => tx.query(items.outputs, known(itemId)),
+    questionsHeld: async (itemId: string) => (await tx.query(questionsHeld, known(itemId))).length > 0,
     settingsLayer: async (source: Source) => (await latest(tx, projectId, source)) ?? null,
     /** Which snapshot the activity recorded, without running it again. */
     async settingsSnapshotId(workflowId: string, effectSeq: number) {

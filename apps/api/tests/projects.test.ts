@@ -73,6 +73,7 @@ test("project commands require a current direct owner login", (t) => {
     ["settings", "explain", ...stored],
     ["settings", "history", ...stored],
     add,
+    ["settings", "allow-questions", stored[0] ?? "", "1"],
   ]) {
     const read = (FACTORY_TOKEN: string) => command(args, { ...env, FACTORY_TOKEN });
     assert.match(read(delegated), /not a delegated one/);
