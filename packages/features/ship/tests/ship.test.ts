@@ -1136,7 +1136,7 @@ test("an earlier no is passed on, and a mark that can't be trusted leaves it unk
     covered: unknown = mark,
     state: object = { tag: "voided", cause: "digest_changed" },
     more: readonly object[] = [],
-    programReturns: readonly string[] = [],
+    returned: readonly string[] = [],
   ) => {
     const items = bundle.items.map((item) =>
       item.ref.kind === "critical_mark"
@@ -1150,7 +1150,7 @@ test("an earlier no is passed on, and a mark that can't be trusted leaves it unk
     return takenBack(
       { approval: async () => approval, shipRecords: async () => [{ mark }] },
       scope.approvalId,
-      programReturns,
+      returned,
     );
   };
   const none = { hits: [] };
@@ -1165,13 +1165,13 @@ test("an earlier no is passed on, and a mark that can't be trusted leaves it unk
   assert.equal(await after({ hits: [{ ...no.hits[0], reason: words }] }), "unknown");
   assert.equal(await after(unsure, unsure, { tag: "denied" }), true);
   assert.equal(await after(none, none, { tag: "denied" }), true);
-  // Only a program return for this exact denial can leave the next change ordinary. It never clears history.
-  const program = (mark: unknown, covered = mark, state: object = { tag: "denied" }) =>
+  // Only a return for this exact denial isn't a refusal. It never clears history.
+  const sentBack = (mark: unknown, covered = mark, state: object = { tag: "denied" }) =>
     after(mark, covered, state, [], [scope.approvalId]);
-  assert.equal(await program(none), false);
-  assert.equal(await program(no), true);
-  assert.equal(await program(none, no), "unknown");
-  assert.equal(await program(none, none, { tag: "voided", cause: "revoked" }), true);
+  assert.equal(await sentBack(none), false);
+  assert.equal(await sentBack(no), true);
+  assert.equal(await sentBack(none, no), "unknown");
+  assert.equal(await sentBack(none, none, { tag: "voided", cause: "revoked" }), true);
   assert.equal(await after(none, none, { tag: "denied" }, [], ["other"]), true);
   // Evidence that names two marks is damaged, and either could be the right one.
   const second = { variant: "other", digest: digest(no), ref: { kind: "critical_mark", id: "second" } };

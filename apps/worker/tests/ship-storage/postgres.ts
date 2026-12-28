@@ -2531,7 +2531,7 @@ test("a repair after a program return can be ordinary until the owner sends it b
     assert.ok(validateCriticalMark(unknown.mark));
     assert.deepEqual(
       unknown.mark.hits.map(({ rule }) => rule),
-      ["taken_back", "sent_back", "open_finding"],
+      ["sent_back", "open_finding"],
     );
   }
   await asOperator(
@@ -2557,7 +2557,7 @@ test("a repair after a program return can be ordinary until the owner sends it b
   assert.ok(validateCriticalMark(mixed.mark));
   assert.deepEqual(
     mixed.mark.hits.map(({ rule }) => rule),
-    ["taken_back", "sent_back"],
+    ["sent_back"],
   );
 });
 
