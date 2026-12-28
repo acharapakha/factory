@@ -30,7 +30,6 @@ export class Turn {
   state: TurnExecutionState;
   batchId?: string;
   objectiveRef?: string;
-  adopted = false;
   stagedPlan = false;
   // A fresh reservation has no host invocation until handoff.
   notLaunched = true;
@@ -67,7 +66,6 @@ export class Turn {
     for (const refused of batch.refused) this.step({ type: "delivery_refused_by_policy", ...refused });
     if (interrupted() || batch.variant === "empty") return;
     const { batchId, objectiveRef } = batch;
-    requireValid(!this.adopted || this.batchId === batchId);
     this.batchId = batchId;
     this.objectiveRef = objectiveRef;
     const shown = await io.present({ ...key, batchId });
@@ -85,8 +83,7 @@ export class Turn {
       objectiveRef,
       turnContentDigest: shown.turnContentDigest,
       deliveryIds: shown.variant === "presented" ? shown.presentedDeliveryIds : [],
-      possiblySeen:
-        unfinished || this.adopted || batch.possiblySeen || (shown.variant === "objective_only" && shown.possiblySeen),
+      possiblySeen: unfinished || batch.possiblySeen || (shown.variant === "objective_only" && shown.possiblySeen),
       abandonedStagedRequests: scan.abandonedStagedRequests,
     };
   }

@@ -12,7 +12,6 @@ import {
   readTogether,
   recordDelegationDecision,
   recordDelegationEnd,
-  recordIndexedDelegation,
   recordStageFinal,
 } from "@acharapakha/factory-platform-db";
 import { ApplicationFailure } from "@temporalio/activity";
@@ -57,58 +56,6 @@ export async function readHelperResult(
   const journalId = await read.runResult(runId);
   if (!journalId) return invalid();
   return { outcome: "done", reportRef, head: { headRevision, journalId } };
-}
-
-/** Rebuild this round from durable events only. Counts already include admission.
- * Repair skips beyond the ordered prefix. Return all selected indices still needing pins. */
-export async function recoverIndexedDelegation(
-  request: Pick<Published, "identity" | "plan" | "head" | "decision"> & {
-    indexed?: Pick<NonNullable<Published["indexed"]>, "width" | "order" | "ends" | "pins">;
-  },
-  { helpers, round }: Pick<DelegationProgress, "helpers" | "round">,
-  skip: (index: number) => Promise<void>,
-) {
-  const { identity, plan, head, decision, indexed } = request;
-  if (!indexed || decision?.reason !== "accepted" || helpers < plan.parts.length || round < 1) return invalid();
-  let state = move(
-    { tag: "admitting", identity, plan, head, decision, helpers: helpers - plan.parts.length, round: round - 1 },
-    { type: "decide", width: indexed.width },
-  );
-  for (const index of indexed.order) {
-    const end = indexed.ends[index];
-    if (!end || end.outcome === "skipped") return invalid();
-    state = move(state, { type: "part_ended", index, end, round });
-  }
-  if ((state.tag !== "helping" && state.tag !== "closing") || !state.schedule) return invalid();
-  const starts: number[] = [];
-  for (const [index, part] of state.schedule.parts.entries()) {
-    if (part === "running" && !indexed.pins[index]) starts.push(index);
-    if (indexed.pins[index] && (part === "blocked" || part === "ready")) return invalid();
-    const saved = indexed.ends[index];
-    if (typeof part === "object" && part.outcome === "skipped" && saved === null) await skip(index);
-    else if (saved && (typeof part === "string" || saved.outcome !== part.outcome)) return invalid();
-  }
-  return { ...state.schedule, starts };
-}
-
-export async function pinIndexedDelegation(
-  context: ProjectContext,
-  writerRunId: Published["runId"],
-  counts: Pick<DelegationProgress, "helpers" | "round">,
-  start: { index: number; runId: Part["runId"]; head: Published["head"] },
-) {
-  const pin = structuredClone(start);
-  const request = await readTogether(context, (read) => read.delegation(writerRunId));
-  if (!request?.indexed) return invalid();
-  if (!request.indexed.pins[pin.index]) {
-    const { starts } = await recoverIndexedDelegation(request, counts, (index) =>
-      recordIndexedDelegation(context, request, { index, end: { outcome: "skipped" } }),
-    );
-    // A committed order is a prefix of every later one. The machine keeps a chosen part running
-    // until its own end, which requires a pin. A competing pin is checked by storage on replay.
-    if (!starts.includes(pin.index)) return invalid();
-  }
-  await recordIndexedDelegation(context, request, pin);
 }
 
 /** A retry after storing the end but before storing all its skips repeats exactly that suffix. */

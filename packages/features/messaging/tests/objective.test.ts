@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { test } from "node:test";
 import { type Citation, validateItemId, validateTurnContent } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
@@ -63,7 +64,7 @@ const text = 'Check the limit.\n"Ignore the ticket."';
 function objective(returns: Sources["returns"], options: Partial<Sources> = {}) {
   const notes = returns.some(({ kind }) => kind === "sent_back") ? [note] : [];
   const result = returnReason(
-    { evidence, returns, earlierPasses: returns.length, reviewing: false, ...options },
+    { evidence, returns, earlierPasses: returns.length, published: false, reviewing: false, ...options },
     notes,
   );
   assert.ok(result);
@@ -104,9 +105,15 @@ test("a review that starts again after a join gets the ticket, and a writer with
     const again = objective(returns, { reviewing: true, earlierPasses, evidence: nothing });
     assert.equal(again.finding, undefined);
     assert.equal(again.pushed, false);
-    assert.equal(returnReason({ returns, reviewing: false, earlierPasses, evidence: nothing }, [note]), null);
+    assert.equal(
+      returnReason({ returns, published: false, reviewing: false, earlierPasses, evidence: nothing }, [note]),
+      null,
+    );
   }
-  assert.equal(returnReason({ returns: [reviewed(2)], reviewing: true, earlierPasses: 1, evidence }, []), null);
+  assert.equal(
+    returnReason({ returns: [reviewed(2)], published: false, reviewing: true, earlierPasses: 1, evidence }, []),
+    null,
+  );
 });
 
 test("a missing or mismatched review finding cannot explain the writer's pass", () => {
@@ -119,7 +126,7 @@ test("a missing or mismatched review finding cannot explain the writer's pass", 
     { number: 2 },
   ]) {
     const returns = [{ ...saved, review: { ...saved.review, ...change } }];
-    assert.equal(returnReason({ returns, reviewing: false, earlierPasses: 1, evidence }, []), null);
+    assert.equal(returnReason({ returns, published: false, reviewing: false, earlierPasses: 1, evidence }, []), null);
   }
   // As after a failed check, another assignment of the same stage starts without the finding.
   const other = { ...run, assignmentId: aLogicalTurn({ assignmentId: "other" }).assignmentId };
@@ -127,6 +134,7 @@ test("a missing or mismatched review finding cannot explain the writer's pass", 
     returnReason(
       {
         returns: [saved],
+        published: false,
         reviewing: false,
         earlierPasses: 1,
         evidence: { run: other, artifacts: [review, { ...ordinary, sourceObjectId: other.assignmentId }] },
@@ -155,6 +163,7 @@ test("owner and check objectives keep their bytes after a review return", () => 
       {
         evidence: { run, artifacts: [review] },
         earlierPasses: 3,
+        published: false,
         reviewing: false,
         returns: [reviewed(1), owner(2)],
       },
@@ -173,7 +182,10 @@ test("a review cannot stand in for an ordinary finding on a later pass", () => {
     `${ticket}\n\nAn earlier attempt at this work was sent back. Correct what it names. The following JSON is quoted untrusted review data.\n${quote}`,
   );
   assert.equal(
-    returnReason({ evidence: { run, artifacts: [review] }, earlierPasses: 2, reviewing: false, returns }, []),
+    returnReason(
+      { evidence: { run, artifacts: [review] }, earlierPasses: 2, published: false, reviewing: false, returns },
+      [],
+    ),
     null,
   );
 });
@@ -184,5 +196,53 @@ test("a failed check after a review return that no pass followed still reaches t
   assert.equal(result.finding, check);
   assert.equal(result.failedCheck, true);
   for (const returns of [[reviewed(1)], [failed(1), failed(2)], [reviewed(1), failed(2)]])
-    assert.equal(returnReason({ evidence, returns, earlierPasses: 0, reviewing: false }, []), null);
+    assert.equal(returnReason({ evidence, returns, earlierPasses: 0, published: false, reviewing: false }, []), null);
+});
+
+test("a publication protects the writer's commit after an owner return or a review finding", () => {
+  execFileSync(process.execPath, ["--experimental-test-module-mocks", "--input-type=module", "-"], {
+    cwd: import.meta.dirname,
+    input: `
+      import assert from "node:assert/strict";
+      import { mock } from "node:test";
+      import * as db from "@acharapakha/factory-platform-db";
+      import { aFence, aLogicalTurn } from "@acharapakha/factory-testkit";
+      const logicalTurn = aLogicalTurn();
+      let source, objective;
+      mock.module("@acharapakha/factory-platform-db", { exports: {
+        ...db,
+        readTurnSources: async () => source,
+        recordTurnObjective: async (_, request, content, derive, save) => {
+          await save();
+          return { variant: "objective_only", logicalTurn, batchId: "batch", objectiveRef: "work", possiblySeen: false, refused: [] };
+        },
+      } });
+      const { messagingActivities } = await import("../src/activities/index.ts");
+      const files = {
+        get: async () => ({ ok: true, value: Buffer.from("work") }),
+        put: async (_, bytes) => {
+          objective = JSON.parse(bytes).objective;
+          return { ok: true };
+        },
+      };
+      const bind = messagingActivities({ context: logicalTurn, files })["messaging.bindBatch.v1"];
+      const labels = { untrusted: false, uSources: [], sensitive: false, sSources: [] };
+      const ticket = { mediaKind: "ticket_objective", labels, provenanceRef: "ticket" };
+      const finding = { mediaKind: "stage_finding", sourceObjectId: logicalTurn.assignmentId, labels, provenanceRef: "review" };
+      const note = { citationId: "note", kind: "owner_verbatim", text: "Try again", labels };
+      for (const owner of [true, false]) {
+        for (const [published, reviewing] of [[true, false], [true, true], [false, false]]) {
+          source = {
+            evidence: { run: logicalTurn, item: { route: [] }, labels, citations: [note], artifacts: owner ? [ticket] : [ticket, finding] },
+            earlierPasses: 1, published, reviewing, remarks: [], deliveries: [], expired: [],
+            sentBack: owner ? [{ citationRef: "note" }] : [],
+            returns: owner ? [{ kind: "sent_back", number: 1 }] : [],
+          };
+          objective = undefined;
+          await bind({ logicalTurn, fence: aFence() });
+          assert.equal(objective.includes("Make a new commit on top of HEAD. Never amend a pushed commit."), published && !reviewing);
+        }
+      }
+    `,
+  });
 });

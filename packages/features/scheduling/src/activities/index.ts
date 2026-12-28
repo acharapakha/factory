@@ -9,7 +9,9 @@ import {
   type WorkerStatus,
   type WorkTypePackEntry,
 } from "@acharapakha/factory-contracts";
+import { digest } from "@acharapakha/factory-contracts/digest";
 import {
+  chooseWorker,
   isCurrent,
   nextProfile,
   type ProfileCandidateFacts,
@@ -113,7 +115,7 @@ function checked(status: WorkerStatus, pin: RuntimeProfile, account: string) {
 
 async function chooseProfile(host: SchedulingHost, request: ProfileChoiceRequest): Promise<ProfileChoice> {
   const { context, hostId } = host;
-  const { itemId, traversalId, workerStatus } = request;
+  const { itemId, traversalId, assignmentId, workerStatus } = request;
   const { values, manifest, role } = await readSelection(host, request);
   const profiles = values["user.model_profiles.{id}"];
   const configured = values["project.bindings.{role}"][role.roleId];
@@ -130,7 +132,21 @@ async function chooseProfile(host: SchedulingHost, request: ProfileChoiceRequest
     if (pool && matches.length === 1 && pool.provider === provider) pools.set(profileId, pool);
   }
   if (exact && pools.size !== 1) refuse("Expected one matching profile and pool on this host");
-  const chain = exact ? [...pools.keys()] : [...(configured?.chain ?? [])];
+  let chain = exact ? [...pools.keys()] : [...(configured?.chain ?? [])];
+  if (role.roleId === "lead" && chain.length > 1) {
+    const wrote = await stored(
+      readTogether(context, async (read) => {
+        const pass = await read.earlierPass(itemId, assignmentId, traversalId);
+        return pass && (await read.traversalRuns(itemId, pass)).findLast((run) => run.headRevision)?.provider;
+      }),
+    );
+    // A correction waits for its writer, so the other provider can still review it.
+    if (wrote) chain = chain.filter((id) => profiles[id]?.provider === wrote);
+  }
+  // The draw is the same at every step of an item. Where writer and reviewer have the same providers and none goes down
+  // or comes back, the writer's other candidate reviews. The order of one provider's own models stays.
+  const drawn = (id: string) => digest([itemId, profiles[id]?.provider ?? ""]);
+  chain.sort((a, b) => drawn(a).localeCompare(drawn(b)));
   const reviews = role.roleId === "validator";
   const writers = reviews ? await stored(host.writers(itemId, traversalId)) : undefined;
   const providers = writers?.providers ?? [];
@@ -147,6 +163,7 @@ async function chooseProfile(host: SchedulingHost, request: ProfileChoiceRequest
   const instant = parseWireInstant(now);
   if (instant === null) refuse("Invalid clock");
   const candidates: Record<string, ProfileCandidateFacts> = Object.create(null);
+  const remaining: Record<string, number> = Object.create(null);
   const accounts = new Map<string, ReturnType<typeof allowance>>();
   for (const profileId of chain) {
     const profile = profiles[profileId];
@@ -161,7 +178,8 @@ async function chooseProfile(host: SchedulingHost, request: ProfileChoiceRequest
       );
       accounts.set(account, allowance(reading, now));
     }
-    const block = account ? accounts.get(account)?.block : undefined;
+    const { block, remaining: left } = (account && accounts.get(account)) || {};
+    if (left !== undefined) remaining[profileId] = left;
     candidates[profileId] = {
       providerAccountRef: pool?.providerAccountRef ?? profileId,
       policyAllowed: values[`machine.providers.${provider}`].adapter !== "disabled",
@@ -173,7 +191,7 @@ async function chooseProfile(host: SchedulingHost, request: ProfileChoiceRequest
       ...(block && { accountBlock: block }),
     };
   }
-  const result = nextProfile({
+  const input = {
     binding: { ...configured, chain },
     roleProviders: providers[0] ? { lead: providers[0] } : {},
     profiles,
@@ -183,7 +201,8 @@ async function chooseProfile(host: SchedulingHost, request: ProfileChoiceRequest
     ...(!exact && { allowedModelClasses: [role.modelClass] }),
     excludedProviders,
     clock: { now: () => instant },
-  });
+  };
+  const result = reviews ? nextProfile(input) : chooseWorker(input, remaining);
   if (!result.ok) {
     const error = result.error;
     if (error.code === "no_eligible_profile") return { variant: error.code, skipped: [...error.skipped] };

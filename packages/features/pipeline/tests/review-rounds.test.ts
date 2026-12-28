@@ -127,14 +127,25 @@ describe("the shipped type with a review, beside a join and a return", () => {
       });
     });
 
-  // Why: a doubt, an old definition and a spent allowance must all leave a live request for a person.
+  // Why: only a failed ticket is tried again by itself. An open request would leave the objection to a person.
+  test("an objection to the joined change ends the ticket without asking for an approval", async () => {
+    const { host, calls } = moving(1, "doubt");
+    await lab.item(reviewed(), calls, async (item) => {
+      const end = await item.result();
+      assert.partialDeepStrictEqual(end.item, { tag: "failed", reasonRef: "review_objected" });
+      assert.equal(end.edgeCounters.review_passed, 2);
+      assert.deepEqual(item.inputs("approval.request.v1"), []);
+      assert.deepEqual(host.sent, []);
+    });
+  });
+
+  // Why: an old definition and a spent allowance must both leave a live request for a person.
   for (const [why, moves, returns] of [
-    ["doubt", 1, 1],
     ["old definition", 1, 0],
     ["limit", 4, 3],
   ] as const)
     test(`approval waits after a join with ${why}`, async () => {
-      const { host, calls } = moving(moves, why === "doubt" ? "doubt" : undefined);
+      const { host, calls } = moving(moves);
       const start = reviewed();
       if (!returns)
         start.workDefinition = {

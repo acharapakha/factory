@@ -3,6 +3,8 @@ export interface TicketPlace {
   readonly place: "title" | "text" | "branch" | "commit message" | "file name" | "file";
   readonly name: string;
 }
+type PrivatePath = { readonly place: TicketPlace["place"]; readonly name?: string };
+
 /** What the push makes public besides the files. The approval covers it as part of the source. */
 export interface PublishedChange {
   readonly commits: readonly {
@@ -13,6 +15,8 @@ export interface PublishedChange {
   }[];
   /** Empty when the search found nothing. */
   readonly ticketNamed: readonly TicketPlace[];
+  /** Absent on older sources that were never searched. Only a safe file name or commit ID can accompany a place. */
+  readonly privatePaths?: readonly PrivatePath[];
 }
 
 /** What was read from the commits of the change. */
@@ -29,30 +33,35 @@ interface Ticket {
   readonly id: string;
 }
 
+const literal = (value: string) => value.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&");
+
 /**
- * What a push publishes, with every place that names the ticket. The search is for the exact code or ID, in either
+ * What a push publishes, with every place that names a private path or the ticket. Search for the code or ID in either
  * case, and not for the ticket's words: only the owner can judge those. A code is not found in a longer word.
  */
 export function publishedChange(
   { commits, names, added }: PublishedTexts,
   { identifier, id }: Ticket,
   { title, body, branch }: Readonly<Record<"title" | "body" | "branch", string>>,
+  /** The home folder of whoever runs the worker. Only this exact text is a private path. */
+  home: string,
 ): PublishedChange {
-  const exact = [identifier, id].map((value) => value.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&"));
+  const exact = [identifier, id].map(literal);
   const ticket = new RegExp(`(?<![\\p{L}\\p{N}])(?:${exact.join("|")})(?![\\p{L}\\p{N}])`, "iu");
-  const found = (place: TicketPlace["place"], name: string, text: string) =>
-    ticket.test(text) ? [{ place, name }] : [];
-  return {
-    commits,
-    ticketNamed: [
-      ...found("title", title, title),
-      ...found("text", title, body),
-      ...found("branch", branch, branch),
-      ...commits.flatMap((commit) =>
-        found("commit message", commit.id, `${commit.message}\n${commit.declared?.text ?? ""}`),
-      ),
-      ...names.flatMap((name) => found("file name", name, name)),
-      ...added.flatMap(({ path, text }) => found("file", path, text)),
-    ],
-  };
+  const ticketNamed: TicketPlace[] = [];
+  const privatePaths: PrivatePath[] = [];
+  function search(place: TicketPlace["place"], name: string, text: string) {
+    if (ticket.test(text)) ticketNamed.push({ place, name: name.includes(home) ? "[withheld]" : name });
+    if (!text.includes(home)) return;
+    const safe = place === "commit message" || (place === "file" && !name.includes(home));
+    privatePaths.push(safe ? { place, name } : { place });
+  }
+  search("title", title, title);
+  search("text", title, body);
+  search("branch", branch, branch);
+  for (const commit of commits)
+    search("commit message", commit.id, `${commit.message}\n${commit.declared?.text ?? ""}`);
+  for (const name of names) search("file name", name, name);
+  for (const { path, text } of added) search("file", path, text);
+  return { commits, ticketNamed, privatePaths };
 }

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import type { StepDispatchRequest } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import * as broker from "../src/activities/index.ts";
 import { readChange } from "../src/api/index.ts";
@@ -24,6 +25,205 @@ function mergeOnly() {
 }
 
 const pull = { variant: "known", connectorInstanceId: "connector", repo: { owner: "org", name: "repo" }, number: 7 };
+
+const advanced = "5".repeat(40);
+
+function moveBase({ remote }: ReturnType<typeof fixture>) {
+  remote.facts.base_ref = { status: "known", state: "present", sha: advanced };
+  remote.facts.headIncludesBase = {
+    status: "known",
+    headSha: head,
+    baseSha: advanced,
+    baseBranch: "main",
+    includesBase: false,
+  };
+}
+
+async function moveAfterPush(f: ReturnType<typeof fixture>) {
+  await f.ready();
+  await f.send("push");
+  moveBase(f);
+}
+
+async function finishPublication(f: ReturnType<typeof fixture>) {
+  const request = f.request("pr");
+  const answer = await f.dispatch(request);
+  assert.equal(answer.receiptState, "observed");
+  assert.deepEqual(await f.dispatch(request), answer);
+  assert.equal(f.sends.length, 2);
+  const proof = await f.probe("pr");
+  assert.ok("variant" in proof && proof.variant === "present_matching");
+  assert.equal(f.store.op.plan.tag, "complete");
+  assert.equal(broker.readPublication(f.store.op)?.baseRevision, base);
+}
+
+// Why: the push needs the approved base, but once verified it must be possible to publish that exact head.
+test("a moved target stops the publication push but lets a verified push open its pull request", async () => {
+  const before = publication();
+  await before.ready();
+  moveBase(before);
+  assert.partialDeepStrictEqual(await before.dispatch(before.request("push")), {
+    receiptState: "denied",
+    recoveryRef: "base_moved",
+  });
+  assert.equal(before.sends.length, 0);
+
+  const after = publication();
+  await moveAfterPush(after);
+  await finishPublication(after);
+});
+
+function joinAfterPush(f: ReturnType<typeof fixture>, request: StepDispatchRequest) {
+  const { projectId, itemId, traversalId } = request.scope;
+  assert.ok(itemId && traversalId && request.approval);
+  const pushed = { operationId: request.operationId, approvalId: request.approval.approvalId };
+  return () =>
+    broker.closeForJoin(f.deps, {
+      projectId,
+      itemId,
+      traversalId,
+      stageId: "ship",
+      number: 1,
+      requestId: "join",
+      pushed,
+    });
+}
+
+// Why: a join after a push needs a proved pull request and a refusal of the merge under the old approval.
+for (const existing of [false, true]) {
+  test(`a three-step delivery ${existing ? "updates" : "opens"} its pull request after a move and stops at merge`, async () => {
+    const f = fixture(existing);
+    await moveAfterPush(f);
+    f.remote.prBase = advanced;
+    await f.send("pr");
+    const request = f.request("merge");
+    assert.partialDeepStrictEqual(await f.dispatch(request), {
+      receiptState: "denied",
+      recoveryRef: "base_moved",
+    });
+    assert.equal(f.sends.length, 2);
+    assert.partialDeepStrictEqual(f.sends[1], existing ? { prNumber: 7 } : { operationId: request.operationId });
+    assert.equal(broker.readShipment(f.store.op).completion, null);
+
+    const close = joinAfterPush(f, request);
+    const proof = await close();
+    assert.deepEqual(proof, {
+      headRevision: head,
+      baseSha: advanced,
+      prNumber: 7,
+      representationDigest: f.remote.bodyDigest,
+    });
+    f.remote.prBase = base;
+    assert.deepEqual(await close(), proof);
+  });
+}
+
+// Why: the pull request may still show the approved base when the target has moved.
+test("a publication can update a pull request still showing the approved base", async () => {
+  const f = publication(true);
+  await moveAfterPush(f);
+  await finishPublication(f);
+});
+
+// Why: the host may have refreshed the pull request already. Only the same reading proves its new base.
+test("a publication accepts the live pull request base and refuses an unrelated one", async () => {
+  const other = publication(true);
+  await moveAfterPush(other);
+  other.remote.prBase = old;
+  assert.equal((await other.dispatch(other.request("pr"))).receiptState, "denied");
+  assert.equal(other.sends.length, 1);
+
+  const f = publication(true);
+  f.store.source.previousBaseSha = old;
+  await moveAfterPush(f);
+  f.remote.prBase = old;
+  assert.equal((await f.dispatch(f.request("pr"))).recoveryRef, "host_unreadable");
+  f.remote.prBase = advanced;
+  await finishPublication(f);
+});
+
+const noJobs = { status: "known", triggeredJobs: [] } as const;
+const workflows = { ...noJobs, workflowDigest: digest("workflows") };
+
+// Why: a fresh reading cannot supply evidence that was missing when the owner approved the stored plan.
+test("a stored approval without a workflow digest still publishes only on the original base", async () => {
+  for (const refresh of [true, false]) {
+    for (const moved of [false, true]) {
+      const f = publication();
+      f.remote.facts.triggers_executor = noJobs;
+      await f.ready();
+      f.remote.facts.triggers_executor = workflows;
+      if (refresh) await f.propose();
+      await f.send("push");
+      if (!moved) {
+        await finishPublication(f);
+        continue;
+      }
+      moveBase(f);
+      assert.partialDeepStrictEqual(await f.dispatch(f.request("pr")), {
+        receiptState: "denied",
+        recoveryRef: "base_moved",
+      });
+      assert.equal(f.store.grant?.state.tag, "voided");
+      assert.equal(f.sends.length, 1);
+    }
+  }
+});
+
+// Why: a temporary failure can clear, but an update on a moved base still needs both readings even with no jobs.
+test("a moved update waits for the workflow digest and refuses missing or changed definitions", async () => {
+  for (const fresh of [noJobs, { ...noJobs, workflowDigest: digest("changed") }]) {
+    const f = publication(true);
+    f.remote.facts.triggers_executor = workflows;
+    await moveAfterPush(f);
+    f.remote.facts.triggers_executor = { status: "unknown", reason: "timeout" };
+    assert.equal((await f.dispatch(f.request("pr"))).recoveryRef, "host_unreadable");
+    f.remote.facts.triggers_executor = fresh;
+    assert.equal((await f.dispatch(f.request("pr"))).recoveryRef, "base_moved");
+    assert.equal(f.sends.length, 1);
+  }
+});
+
+// Why: a new workflow on the target can add a job without changing the audience or the runner.
+test("a publication after a move can start the approved jobs only", async () => {
+  const job = {
+    source: "base",
+    workflowPath: "build",
+    jobId: "build",
+    event: "pull_request_target",
+    runsOn: ["linux"],
+  } as const;
+  for (const added of [true, false]) {
+    const f = publication();
+    f.remote.facts.triggers_executor = { ...workflows, triggeredJobs: [job] };
+    await moveAfterPush(f);
+    if (added) {
+      f.remote.facts.triggers_executor = { ...workflows, triggeredJobs: [job, { ...job, jobId: "deploy" }] };
+      assert.equal((await f.dispatch(f.request("pr"))).receiptState, "denied");
+      assert.equal(f.store.grant?.state.tag, "voided");
+      assert.equal(f.sends.length, 1);
+    } else await finishPublication(f);
+  }
+});
+
+// Why: a move during the connector's last read cannot turn a temporary failure into a final refusal.
+test("a publication waits when the connector cannot read the pull request and the target moves", async () => {
+  const f = publication(true);
+  await f.ready();
+  await f.send("push");
+  const { updatePr } = f.host;
+  f.host.updatePr = async () => {
+    moveBase(f);
+    return { ok: false, error: { kind: "precondition_failed", reason: "host_unreadable", expected: "a", actual: "b" } };
+  };
+  assert.partialDeepStrictEqual(await f.dispatch(f.request("pr")), {
+    receiptState: "proposed",
+    recoveryRef: "host_unreadable",
+  });
+  assert.equal(f.sends.length, 1);
+  f.host.updatePr = updatePr;
+  await finishPublication(f);
+});
 
 test("opening or updating a pull request completes publication only after both proofs", async () => {
   for (const existing of [false, true]) {
@@ -228,23 +428,18 @@ test("a join can close a released merge after the base moves, but never a public
       f.store.waitsUntil = new Date(f.time.value).toISOString();
       assert.equal((await f.dispatch(f.request("merge"))).receiptState, "proposed");
       f.store.waitsUntil = null;
-    } else await f.send("push");
-    f.remote.facts.base_ref = { status: "known", state: "present", sha: old };
+      moveBase(f);
+    } else {
+      await f.send("push");
+      f.remote.draft = true;
+    }
     const request = f.request(merging ? "merge" : "pr");
-    assert.equal((await f.dispatch(request)).recoveryRef, "base_moved");
-    const { projectId, itemId, traversalId } = request.scope;
-    assert.ok(itemId && traversalId && request.approval);
-    const pushed = { operationId: request.operationId, approvalId: request.approval.approvalId };
-    const close = () =>
-      broker.closeForJoin(f.deps, {
-        projectId,
-        itemId,
-        traversalId,
-        stageId: "ship",
-        number: 1,
-        requestId: "join",
-        pushed,
-      });
+    assert.partialDeepStrictEqual(await f.dispatch(request), {
+      receiptState: "denied",
+      recoveryRef: merging ? "base_moved" : "approval_outdated",
+    });
+    f.remote.draft = false;
+    const close = joinAfterPush(f, request);
     const text = f.remote.bodyDigest;
     f.remote.bodyDigest = digest("edited");
     assert.equal(await close(), null);
@@ -331,4 +526,25 @@ test("only the final red check on the published change proves a failed merge", a
   assert.equal(broker.readFailedMerge({ ...op, verifiedPrNumber: 8 }, key), null);
   const repo = { ...op.source.repo, name: "other" };
   assert.equal(broker.readFailedMerge({ ...op, source: { ...op.source, repo } }, key), null);
+});
+
+test("an older approval still binds its original source when dispatch adds the path search", async () => {
+  const f = publication();
+  const published = { commits: [{ id: head, message: "Change" }], ticketNamed: [] };
+  f.store.source.published = published;
+  await f.ready();
+  f.store.source.published = { ...published, privatePaths: [] };
+  await f.send("push");
+  assert.deepEqual(f.store.op.source.published, published);
+  assert.equal(broker.readShipment(f.store.op).privatePaths, null);
+});
+
+test("a fresh path finding stops a push approved before the search", async () => {
+  const f = publication();
+  const published = { commits: [{ id: head, message: "Change" }], ticketNamed: [] };
+  f.store.source.published = published;
+  await f.ready();
+  f.store.source.published = { ...published, privatePaths: [{ place: "title" }] };
+  const answer = await f.dispatch(f.request("push"));
+  assert.deepEqual([answer.receiptState, answer.recoveryRef, f.sends.length], ["denied", "approval_outdated", 0]);
 });
