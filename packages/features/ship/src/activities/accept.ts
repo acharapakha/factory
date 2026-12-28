@@ -82,7 +82,8 @@ export async function accept(store: ShipStore, input: RecordAcceptedInput): Prom
     completion.headRevision !== source.headRevision ||
     completion.baseBranch !== source.baseBranch ||
     !GIT_OBJECT_ID.test(completion.mergedRevision) ||
-    completion.firstParent !== source.baseRevision ||
+    !GIT_OBJECT_ID.test(completion.firstParent) ||
+    (completion.queued !== true && completion.firstParent !== source.baseRevision) ||
     completion.firstParent === completion.mergedRevision
   )
     invalid("merge evidence");

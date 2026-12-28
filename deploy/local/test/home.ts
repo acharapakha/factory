@@ -75,6 +75,7 @@ export function recoveryHome(t: TestContext, config = stackConfig()) {
     "additions.ts",
     "addition-effects.ts",
     "changes.ts",
+    "client.ts",
   ])
     copyFileSync(join(import.meta.dirname, "..", name), file(`deploy/local/${name}`));
   for (const path of [
@@ -133,7 +134,7 @@ export function recoveryHome(t: TestContext, config = stackConfig()) {
     const [, , command, verb] = process.argv;
     const env = process.env;
     if (command) {
-      appendFileSync(process.env.HOME + "/checkout/calls", command + " " + verb + "\\n");
+      appendFileSync(process.env.HOME + "/checkout/calls", command + " " + verb + (verb === "create" ? " " + process.argv[4] : "") + "\\n");
       if (verb === "inventory") {
         if (!env.FACTORY_TOKEN || !env.PGHOST || !env.FACTORY_LOGIN_ROOT) process.exit(1);
         console.log(readFileSync("inventory", "utf8"));

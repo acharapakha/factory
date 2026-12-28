@@ -11,6 +11,8 @@ type Activity<N extends ActivityName> = AllActivities[N];
 export const NOTHING_TO_SHIP = "stale_revision";
 /** The facts of the code host could not be read just now, and nothing was decided without them. */
 export const HOST_UNREADABLE = "host_unreadable";
+/** The change waits in the host's merge queue, which merges on its own. */
+export const IN_MERGE_QUEUE = "in_merge_queue";
 /** Why the broker denied a step: the target branch is no longer where the change began. */
 export const BASE_MOVED = "base_moved";
 /** Why the broker denied the first step: the approval was taken back, and nothing was sent. */
