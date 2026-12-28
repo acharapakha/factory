@@ -1776,7 +1776,9 @@ test("a refusal keeps the execution identifiers and original conclusion", async 
 describe("the checks of a commit on its branch", () => {
   const runsPath = `/repos/acme/widget/commits/${SHA_B}/check-runs?per_page=100`;
   const rulesPath = "/repos/acme/widget/rules/branches/main?per_page=100";
-  const runs = (...list: { readonly name: string; readonly conclusion?: string }[]) =>
+  const branchPath = "/repos/acme/widget/branches/main";
+  const onMain = (more: object = {}) => json({ name: "main", protected: true, ...more });
+  const runs = (...list: { readonly name: string; readonly conclusion?: string; readonly head_sha?: string }[]) =>
     json({
       total_count: list.length,
       check_runs: list.map((run, i) => ({
@@ -1798,7 +1800,7 @@ describe("the checks of a commit on its branch", () => {
     }),
   };
   async function read(routes: Record<string, RouteHandler | Response>, branch?: string) {
-    const { host, calls, repo } = createFactsHost(fullOrgRoutes(routes));
+    const { host, calls, repo } = createFactsHost(fullOrgRoutes({ [branchPath]: onMain(), ...routes }));
     try {
       return { result: await host.getChecks(repo, SHA_B, branch), calls };
     } finally {
@@ -1825,6 +1827,33 @@ describe("the checks of a commit on its branch", () => {
     assert.deepEqual(await verdict({ ...nothing, [rulesPath]: json([]) }, "main"), ["none", "ci_never_started"]);
   });
 
+  // Why: each branch has its own rules, and a run of another commit says nothing about this one.
+  test("the rules are those of the named branch, and the runs those of the commit", async () => {
+    const release = {
+      "/repos/acme/widget/branches/release/1": json({
+        name: "release/1",
+        protected: true,
+        protection: { required_status_checks: { contexts: ["slow"] } },
+      }),
+      "/repos/acme/widget/rules/branches/release/1?per_page=100": json([]),
+    };
+    assert.deepEqual(await verdict(release, "release/1"), ["pending", "ci_check_missing:slow"]);
+    const { result } = await read({ [runsPath]: runs({ name: "ci", head_sha: SHA_A }) }, "main");
+    assert.equal(errValue(result).kind, "unavailable");
+  });
+
+  // Why: a private repository on a free plan has no rules to read. Its branch says itself that nothing protects it.
+  test("rules that may not be read ask for nothing only on an unprotected branch", async () => {
+    const refused = { [rulesPath]: json({}, 403) };
+    assert.deepEqual(await verdict({ ...refused, [branchPath]: onMain({ protected: false }) }, "main"), [
+      "green",
+      undefined,
+    ]);
+    for (const routes of [refused, { ...refused, ...nothing }, { [branchPath]: json({}, 403) }]) {
+      assert.equal(errValue((await read(routes, "main")).result).kind, "unavailable");
+    }
+  });
+
   // Why: rules that can't be read may name a check, so neither a green nor an empty commit may be answered for.
   test("rules that can't be read give no answer, and a wrong branch name asks nothing", async () => {
     for (const routes of [{}, nothing]) {
@@ -1839,8 +1868,10 @@ describe("the checks of a commit on its branch", () => {
   // Why: callers that name no branch keep their answer, and their reads.
   test("without a branch the rules aren't read", async () => {
     assert.deepEqual(await verdict({ [runsPath]: runs({ name: "other" }) }), ["green", undefined]);
-    const { result, calls } = await read(nothing);
-    assert.equal(okValue(result).overall, "none");
-    assert.ok(!calls.some((call) => call.includes("/rules/")));
+    for (const routes of [{}, nothing]) {
+      const { result, calls } = await read(routes);
+      assert.equal(okValue(result).overall, routes === nothing ? "none" : "green");
+      assert.ok(!calls.some((call) => call.includes("/branches/")));
+    }
   });
 });
