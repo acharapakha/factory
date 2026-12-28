@@ -53,6 +53,7 @@ import {
   type JoinOutcome,
   lastJoin,
   type ObservationHost,
+  readFailedChecks,
   readObservation,
   type ShipSource,
   shipActivities,
@@ -910,6 +911,15 @@ test("the first observation of a completed publication survives a change on the 
     assert.deepEqual(await readObservation(read, request), first);
     assert.equal(await readObservation(read, { ...request, itemId: "other" }), null);
     assert.equal((await read.shipRecords("observed", request.itemId)).length, 1);
+    assert.equal(await readFailedChecks(read, request), null);
+  });
+  const later = { ...request, requestId: "later" };
+  const red = await observe(later);
+  await readTogether(f.service, async (read) => {
+    const kept = await readFailedChecks(read, later);
+    assert.deepEqual(kept?.observation, red);
+    assert.equal(kept?.checks.overall, "failed");
+    assert.ok(kept?.checks.entries.length);
   });
   await asOperator("update public.ship_records set body='{}' where kind='observed' and subject_id=$1", [
     request.itemId,

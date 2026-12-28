@@ -17,7 +17,7 @@ export { contentMatters, joinLabels, matchProtected } from "@acharapakha/factory
 export type { GateHost } from "./bind.ts";
 export { clashReason, type JoinedChange, type JoinOutcome, joinedMirrors, joinsOf, lastJoin } from "./join.ts";
 export { takenBack } from "./mark.ts";
-export { type ObservationHost, readObservation } from "./observe.ts";
+export { type ObservationHost, readFailedChecks, readObservation } from "./observe.ts";
 export { matchPlan, planMerge, planPublication, planShip, stepProblem } from "./plan.ts";
 export type { CiReturns } from "./return-ci.ts";
 export { MAX_REVIEW_FINDING_BYTES, reviewFinding } from "./review-findings.ts";

@@ -10,7 +10,7 @@ import type { Reads } from "@acharapakha/factory-platform-db";
 import type { CodeHostError, CodeHostResult, CodeHostUnknownFact } from "@acharapakha/factory-ports/code-host";
 import type { GateHost } from "./bind.ts";
 import { fingerprint, IDEMPOTENCY_CONFLICT, recordId } from "./identity.ts";
-import type { Publication, ShipStore } from "./types.ts";
+import type { FailedChecks, Publication, ShipStore } from "./types.ts";
 
 type Observed = Extract<PrObservation, { variant: "observed" }>;
 type Open = Extract<Observed["status"], { variant: "open" }>;
@@ -48,14 +48,38 @@ function stored(body: unknown, requestId: string) {
     body.result.observationId !== requestId
   )
     throw new ActivityContractError("invalid_request", activity, ["stored_observation"]);
-  return { request: body.request, result: body.result };
+  return { request: body.request, result: body.result, evidence: "evidence" in body ? body.evidence : undefined };
 }
+
+const isFailed = (evidence: unknown, headSha: string): evidence is FailedChecks => {
+  const { checks, publicVisibility } = (evidence ?? {}) as { [K in keyof FailedChecks]?: Partial<FailedChecks[K]> };
+  return (
+    typeof publicVisibility === "boolean" &&
+    checks?.headSha === headSha &&
+    checks.overall === "failed" &&
+    Array.isArray(checks.entries)
+  );
+};
 
 export async function readObservation(read: Reads, { itemId, requestId }: { itemId: string; requestId: string }) {
   const found = await read.shipRecord("observed", observationRecordId(requestId));
   if (!found) return null;
   const { request, result } = stored(found.body, requestId);
   return request.itemId === itemId ? result : null;
+}
+
+/** The failed checks of an observation, or null if none failed at that look. */
+export async function readFailedChecks(
+  read: Pick<Reads, "shipRecord">,
+  { itemId, requestId }: { itemId: string; requestId: string },
+) {
+  const found = await read.shipRecord("observed", observationRecordId(requestId));
+  if (!found) return null;
+  const { request, result, evidence } = stored(found.body, requestId);
+  if (request.itemId !== itemId || result.status.variant !== "open" || result.status.checks !== "failed") return null;
+  if (!isFailed(evidence, result.headRevision))
+    throw new ActivityContractError("invalid_request", activity, ["stored_observation"]);
+  return { observation: result, ...evidence };
 }
 
 function review(pr: Extract<Status, { state: "open" }>, baseBranch: string, rules?: Rules): Open["review"] {
@@ -71,18 +95,18 @@ function review(pr: Extract<Status, { state: "open" }>, baseBranch: string, rule
     : "unknown";
 }
 
+interface Look {
+  readonly result: PrObservation;
+  readonly evidence?: FailedChecks;
+}
 const withdrawn = (error: CodeHostError) =>
   error.kind === "auth_failed" || (error.kind === "not_found" && error.resource === "repo");
-const denied = { variant: "unavailable", reason: "access_withdrawn" } as const;
-const unreadable = { variant: "unavailable", reason: "host_unreadable" } as const;
+const denied: Look = { result: { variant: "unavailable", reason: "access_withdrawn" } };
+const unreadable: Look = { result: { variant: "unavailable", reason: "host_unreadable" } };
 const checks = { green: "passed", failed: "failed", pending: "running", none: "none" } as const;
 
 // A null answer means the reads disagree. Start again with the status, including all its reviews.
-async function look(
-  host: ObservationHost,
-  publication: Publication,
-  observationId: string,
-): Promise<PrObservation | null> {
+async function look(host: ObservationHost, publication: Publication, observationId: string): Promise<Look | null> {
   const { repo, branch, prNumber, baseBranch, requiredChecks } = publication;
   const status = await host.prStatus(repo, prNumber);
   if (!status.ok) {
@@ -104,8 +128,8 @@ async function look(
     targetBranch: pr.baseRef,
     status,
   });
-  if (pr.state === "closed") return answer({ variant: "closed" });
-  if (pr.state === "merged") return answer({ variant: "merged", mergedRevision: pr.mergeCommitSha });
+  if (pr.state === "closed") return { result: answer({ variant: "closed" }) };
+  if (pr.state === "merged") return { result: answer({ variant: "merged", mergedRevision: pr.mergeCommitSha }) };
 
   const rule = await host.mergeRule(repo, baseBranch);
   if (!rule.ok && withdrawn(rule.error)) return denied;
@@ -118,6 +142,7 @@ async function look(
   });
   if (!live.ok) return withdrawn(live.error) || live.error.kind === "permission_denied" ? denied : unreadable;
   const { ref_state: ref, pr_state: pull, checks_on_head: onHead, base_ref: base, headIncludesBase } = live.value;
+  const { repo_visibility: visibility } = live.value;
   const summary = onHead.status === "known" ? onHead.checks : undefined;
   if (
     (ref.status === "known" && ref.state === "present" && ref.sha !== headRevision) ||
@@ -127,7 +152,7 @@ async function look(
     (headIncludesBase.status === "known" && headIncludesBase.headSha !== headRevision)
   )
     return null;
-  return answer({
+  const result = answer({
     variant: "open",
     mergeability: pr.mergeability,
     review: review(pr, baseBranch, rules),
@@ -137,6 +162,9 @@ async function look(
     requiresUpToDate: rules?.requiresUpToDate ?? "unknown",
     route: mergeRoute(rules ?? { requiresMergeQueue: { status: "unknown", reason: "unreadable" } }, host.choice).route,
   });
+  if (summary?.overall !== "failed") return { result };
+  const publicVisibility = visibility.status === "known" && visibility.visibility === "public";
+  return { result, evidence: { checks: summary, publicVisibility } };
 }
 
 export async function observePr(store: ShipStore, host: ObservationHost, input: PrObservationRequest) {
@@ -152,8 +180,8 @@ export async function observePr(store: ShipStore, host: ObservationHost, input: 
   if (!publication || publication.itemId !== input.itemId)
     throw new ActivityContractError("invalid_request", activity, ["publication"]);
   const read = () => look(host, publication, input.requestId);
-  const result = (await read()) ?? (await read()) ?? unreadable;
+  const { result, evidence } = (await read()) ?? (await read()) ?? unreadable;
   if (result.variant === "unavailable") return result;
-  if (!validatePrObservation(result)) return unreadable;
-  return replay(await store.recordObservation(input, result));
+  if (!validatePrObservation(result)) return unreadable.result;
+  return replay(await store.recordObservation(input, result, evidence));
 }

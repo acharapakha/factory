@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import type { LivePrState, PrStateFact } from "@acharapakha/factory-ports/code-host";
+import { readFailedChecks } from "../src/activities/index.ts";
 import { base, head, merged, Store, stage } from "./fixture.ts";
 
 const request = { ...stage, operationKey: "publication" };
@@ -234,4 +235,48 @@ test("a stored answer of another request or shape is refused", async () => {
     store.observations.set(stage.requestId, { request, result: { ...result, ...change } });
     await assert.rejects(observe(request), { code: "invalid_request", details: ["stored_observation"] });
   }
+});
+
+// The log of a failed run can only be fetched by its ID, and a later read of the host can show another run.
+test("a failed check is kept with its run and the repository's visibility", async () => {
+  const { store, observe } = fixture();
+  const entry = {
+    name: "test",
+    kind: "check_run",
+    status: "completed",
+    conclusion: "failure",
+    appId: 1,
+    suiteId: 2,
+    checkRunId: 3,
+  } as const;
+  const checks = { headSha: head, overall: "failed", awaited: "ci_failed:test", entries: [entry] } as const;
+  const known = { status: "known", ownerType: "User", defaultBranch: "main" } as const;
+  const read = {
+    shipRecord: async () => {
+      const [body] = [...store.observations.values()].slice(-1);
+      return body === undefined ? null : { body };
+    },
+  };
+  const unknown = { status: "unknown", reason: "missing_permission" } as const;
+  assert.equal(await readFailedChecks(read, request), null);
+  for (const [repo_visibility, publicVisibility] of [
+    [{ ...known, visibility: "public" }, true],
+    [{ ...known, visibility: "private" }, false],
+    [unknown, false],
+  ] as const) {
+    store.observations.clear();
+    store.live = { ...store.live, repo_visibility, checks_on_head: { status: "known", checks } };
+    const observation = await observe(request);
+    assert.deepEqual(await readFailedChecks(read, request), { observation, checks, publicVisibility });
+    assert.equal(await readFailedChecks(read, { ...request, itemId: "other" }), null);
+  }
+  store.observations.set(stage.requestId, { request, result: await observe(request) });
+  await assert.rejects(readFailedChecks(read, request), { details: ["stored_observation"] });
+  store.observations.clear();
+  store.live = {
+    ...store.live,
+    checks_on_head: { status: "known", checks: { headSha: head, overall: "green", entries: [entry] } },
+  };
+  await observe(request);
+  assert.equal(await readFailedChecks(read, request), null);
 });

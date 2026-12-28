@@ -349,14 +349,14 @@ export function shipStore(context: ProjectContext, resolver: ShipResolver): Ship
         }),
       );
     },
-    async recordObservation(input, result) {
+    async recordObservation(input, result, evidence) {
       const activity = "gate.observePr.v1";
       own(activity, input.projectId);
       return final(
         activity,
         keepShipRecord(context, "observed", observationRecordId(input.requestId), async (read) => {
           await atStage(activity, input, read, true);
-          return { body: { request: input, result }, subjectId: input.itemId };
+          return { body: { request: input, result, ...(evidence && { evidence }) }, subjectId: input.itemId };
         }),
       );
     },

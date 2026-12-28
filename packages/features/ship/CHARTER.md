@@ -47,7 +47,9 @@ a given item and traversal. It answers false on a miss and throws when storage f
 - `gate.observePr.v1` reads a completed publication and asks the host outside the transaction.
   The first successful observation for the request wins. Missing facts stay unknown. A failed
   status read leaves no record. `readObservation(read, { itemId, requestId })` returns the
-  stored observation for that item or null.
+  stored observation for that item or null. If a check failed, the record also keeps the
+  checks as they were at that look and whether the repository was known to be public.
+  `readFailedChecks(read, { itemId, requestId })` returns them with the observation, or null.
 - `gate.planPublication.v1` pins a separate answer per request. It checks the gate inputs,
   including the worker's search for the ticket in the proposed public text, before planning
   the push and pull request. An ineligible or already published change gets `not_now`.

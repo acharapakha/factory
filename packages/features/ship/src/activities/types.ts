@@ -25,7 +25,7 @@ import type {
 import type { GateFacts } from "@acharapakha/factory-domain/decisions";
 import type { ApprovalState, ChangedFile, CriticalGateFacts } from "@acharapakha/factory-domain/policy";
 import type { Reads } from "@acharapakha/factory-platform-db";
-import type { CodeHostRepo, MergeMethod } from "@acharapakha/factory-ports/code-host";
+import type { ChecksSummary, CodeHostRepo, MergeMethod } from "@acharapakha/factory-ports/code-host";
 
 /** Immutable inputs behind the proposal's target references. Null denotes a confirmed absence. */
 export interface ShipSource {
@@ -143,6 +143,12 @@ export type Publication = Pick<ShipSource, "repo" | "branch" | "baseBranch" | "h
   itemId: string;
 };
 
+/** Which runs failed at that look. The host can show other ones later. */
+export interface FailedChecks {
+  readonly checks: ChecksSummary;
+  readonly publicVisibility: boolean;
+}
+
 export interface ShipStore {
   /** Joins the finished change with the target branch as it is now, and stores the first result by request ID. */
   join(input: BaseJoinRequest): Promise<BaseJoin>;
@@ -159,6 +165,7 @@ export interface ShipStore {
   recordObservation(
     input: PrObservationRequest,
     result: Extract<PrObservation, { variant: "observed" }>,
+    evidence?: FailedChecks,
   ): Promise<unknown>;
   readGate(input: GateAssessmentInput): Promise<ShipSnapshot | null>;
   /** Resolve only on commit or identical replay. */

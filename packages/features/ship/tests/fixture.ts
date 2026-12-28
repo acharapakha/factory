@@ -101,8 +101,9 @@ export class Store implements ShipStore {
       ? { body: this.observations.get(requestId) }
       : { publication: this.published };
   }
-  async recordObservation(request: PrObservationRequest, result: unknown) {
-    if (!this.observations.has(request.requestId)) this.observations.set(request.requestId, { request, result });
+  async recordObservation(request: PrObservationRequest, result: unknown, evidence?: unknown) {
+    if (!this.observations.has(request.requestId))
+      this.observations.set(request.requestId, { request, result, ...(evidence !== undefined && { evidence }) });
     return this.observations.get(request.requestId);
   }
   host: ObservationHost = {
