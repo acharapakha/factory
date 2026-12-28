@@ -305,7 +305,7 @@ export function fixture(runId: string = crypto.randomUUID(), project: string = p
   };
 }
 
-export function timingSink(intervals: RunInterval[]) {
+function timingSink(intervals: RunInterval[]) {
   return {
     timing: {
       run: {

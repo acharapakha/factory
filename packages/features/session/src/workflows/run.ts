@@ -9,7 +9,6 @@ import {
   defineQuery,
   isCancellation,
   log,
-  patched,
   proxySinks,
   setHandler,
   sleep,
@@ -23,12 +22,7 @@ import { closed, declaredCalls, failure, id, requireValid } from "./io.ts";
 import { accountOf, quotaActivities, sameAccount } from "./quota.ts";
 import { type Completion, Turn } from "./turn.ts";
 
-const PROVE_CLEANUP = "prove-host-cleanup";
-const ACCOUNT_QUOTA = "account-quota";
-const METER_TURN = "meter-turn";
-const REPORTED_QUOTA_RESET = "reported-quota-reset";
 const MAX_QUOTA_RETRIES = 3;
-const PROFILE_WAITS = "finite-profile-waits";
 const MAX_STALE_RETRIES = 3;
 
 type RunStep =
@@ -58,7 +52,6 @@ type Blocked =
   | Extract<wire.ProfileChoice, { variant: "binding_exhausted" }>
   | (Extract<wire.SlotDisposition, { variant: "binding_exhausted" }> & {
       provider: string;
-      reportedReset?: boolean;
       pollable?: boolean;
     });
 interface ProfileWait {
@@ -92,7 +85,6 @@ const PROGRAM_MISMATCH = "program_mismatch";
 const JOURNAL_READ_MS = 2 * 60_000;
 /** How long a run may take to come to its end by itself, once it has to. */
 const END_MS = 5 * 60_000;
-const ISOLATE_SUMMARY = "isolate-run-summary";
 /** Then every run, however it ended, has this long to store its fence, to clear up, and to leave its records. */
 const FENCE_MS = 3 * 60_000;
 const CLEAR_MS = 2 * 60_000;
@@ -219,7 +211,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
   let turn: Turn | undefined;
   let commits = 0,
     recoveries = 0;
-  // Only a task with several profiles names a role. Exact starts keep their original history.
+  // Only a task with several profiles names a role.
   const switching = start.role !== undefined;
   /** A turn may have reached the agent and nothing was committed since, even on a different run. */
   let unfinished = switching && start.predecessor?.reason === "failover" && !carried?.session;
@@ -247,9 +239,6 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
   }
   // A sealed result or a racing checkpoint can still settle a refusal.
   let leavingProvider = false;
-  function leaveProvider() {
-    if (patched("bound-provider-refusal")) leavingProvider = true;
-  }
   let resultRef: string | undefined;
   let publishedPlan = false;
   let approvalPending = false;
@@ -259,7 +248,6 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
   let polling: Blocked | undefined = wait?.blocked;
   let suspensions = 0;
   let quotaRetries = carried?.quotaRetries ?? 0;
-  let misses = 0;
   let slotHeldBy: readonly wire.RunId[] = [];
   setHandler(defineQuery<readonly wire.RunId[]>("slotHeldBy"), () => slotHeldBy);
   let execution: CancellationScope | undefined;
@@ -309,8 +297,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       next.runId === runId &&
         (event.type === "fence_new_attempt"
           ? next.attemptId === event.attemptId && next.attemptId !== fenceState?.fence.attemptId
-          : next.attemptId === fenceState?.fence.attemptId ||
-            (next.attemptId === lastAttemptId && patched("release-as-latest-attempt"))),
+          : next.attemptId === fenceState?.fence.attemptId || next.attemptId === lastAttemptId),
     );
     requireValid(!expected || next.generation >= expected.value.state.fence.generation);
     // A replacement inherits the grant. Keep its original number, but release as the new attempt.
@@ -332,7 +319,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     if (!slot) return;
     let disposition = await io.release({ ...slot, reason });
     // A new attempt can be stored although its answer was lost. The grant is then its own, and nobody else gives it back.
-    if (disposition.variant === "stale_generation" && lastAttemptId && patched("release-as-latest-attempt"))
+    if (disposition.variant === "stale_generation" && lastAttemptId)
       disposition = await io.release({
         ...slot,
         fence: { runId, attemptId: lastAttemptId, generation: disposition.currentGeneration },
@@ -342,7 +329,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       requireValid(disposition.variant !== "stale_generation");
     slot = undefined;
   }
-  async function teardown(bestEffort = false) {
+  async function teardown() {
     if (!session) return;
     const {
       hostId,
@@ -357,10 +344,6 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       } catch (error) {
         if (!(error instanceof ActivityFailure)) throw error;
         log.warn("Session teardown failed", { runId, hostId, sessionId, attempt });
-        if (!patched(PROVE_CLEANUP)) {
-          if (bestEffort) break;
-          throw error;
-        }
         // The host reports a failed cleanup as a final activity failure. A new call retries its saved plan.
         const cause = failure(error);
         if (attempt >= 3 || !(cause instanceof ApplicationFailure && cause.type === "cleanup_failed")) throw error;
@@ -369,10 +352,10 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     }
     session = undefined;
   }
-  async function clearSession(bestEffort: boolean, closing = false) {
+  async function clearSession(closing = false) {
     if (cleanupFailed) return false;
-    const removed = await within(CLEAR_MS, () => teardown(bestEffort));
-    if (!removed && patched(PROVE_CLEANUP)) {
+    const removed = await within(CLEAR_MS, teardown);
+    if (!removed) {
       cleanupFailed = true;
       log.error("Host cleanup could not be confirmed", {
         runId,
@@ -383,14 +366,9 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     }
     return removed;
   }
-  async function clearAndRelease(
-    reason: "interrupted" | "ended",
-    { closing = false, replacing = false, waits = false } = {},
-  ) {
-    const after = patched("release-after-cleanup");
-    if (!after) await within(CLEAR_MS, () => release(reason));
-    const removed = await clearSession(!replacing, closing);
-    if (!after || !removed) return removed;
+  async function clearAndRelease(reason: "interrupted" | "ended", { closing = false, waits = false } = {}) {
+    const removed = await clearSession(closing);
+    if (!removed) return removed;
     // Nobody else may give the slot back while the item stays in this stage, and a later run would wait for it for days.
     // So the run doesn't end before control took it, unless it is cancelled.
     if (waits && !cancelled)
@@ -404,8 +382,8 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     return removed;
   }
   async function beforeReplacement() {
-    if (!session || !patched(PROVE_CLEANUP)) return teardown();
-    await clearSession(false);
+    if (!session) return teardown();
+    await clearSession();
   }
   /** A restart keeps its host, and a role keeps its account, also in the next history. */
   const restarting = () => (restartHost ? { restartHost, ...(start.role && chosen && { profile: chosen }) } : {});
@@ -417,7 +395,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     publishedPlan = turn?.stagedPlan === true && committed.turnOutcome === "result" && !committed.restart;
     // Known before anything can fail here, so that the end of the run also ends the question.
     note(committed);
-    if (committed.turnOutcome === "waiting_for" && session && patched("owner-question-release-v1")) {
+    if (committed.turnOutcome === "waiting_for" && session) {
       restartHost = session.hostId;
       await beforeReplacement();
       if (!fenced) await attempt();
@@ -444,7 +422,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     await account();
     const { turn: logicalTurn, fence } = turn.state;
     // Admission may never have written a row. The turn itself must then prove non-launch.
-    const notLaunched = turn.notLaunched && patched(METER_TURN);
+    const notLaunched = turn.notLaunched;
     const event = notLaunched ? "nothing_presented" : reason;
     const disposition = await io.abandonTurn({
       logicalTurn,
@@ -457,7 +435,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       leavingProvider = false;
       const stored = await io.readTurn({ logicalTurn, checkpointId: disposition.checkpointId });
       // Before the read: it ends the session when the writer has to restart for a remark.
-      if (patched(ACCOUNT_QUOTA) && reportedTurn !== logicalTurn.logicalTurnSeq) {
+      if (reportedTurn !== logicalTurn.logicalTurnSeq) {
         requireValid(session);
         const closing = state.tag === "failed" || state.tag === "superseded";
         await report(session.hostId, { logicalTurn, fence }, "success", undefined, closing);
@@ -511,10 +489,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     for (const effect of next.value.effects) {
       switch (effect.type) {
         case "release_turn_slot":
-          if (!leaves)
-            await release(
-              event.type === "turn_limit" ? "limit" : event.type === "turn_abandoned" ? "turn_abandoned" : "wait",
-            );
+          if (!leaves) await release(event.type === "turn_abandoned" ? "turn_abandoned" : "wait");
           break;
         case "withdraw_slot_request":
           if (!leaves) await release("interrupted");
@@ -524,7 +499,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
           if (turn.state.tag === "attempt_superseded_exit") {
             const committed = await abandon("stop_or_cancel");
             // Nobody stored the finished turn, and it can't be stored any more. Going on would do its work again.
-            if (!committed && effect.interrupt.kind !== "cancel" && patched("finished-turn-first"))
+            if (!committed && effect.interrupt.kind !== "cancel")
               throw ApplicationFailure.nonRetryable("A finished turn was not committed", "attempt_superseded");
             break;
           }
@@ -575,7 +550,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     const exact = start.role === undefined ? start : chosen;
     const hostId = session?.hostId ?? restartHost ?? settings?.effectiveScope.machineId;
     let status: wire.WorkerStatus | undefined;
-    if (!exact || (patched(ACCOUNT_QUOTA) && hostId)) {
+    if (!exact || hostId) {
       requireValid(id(hostId));
       status = await io.workerStatus(hostId)({ projectId, hostId });
       requireValid(status.projectId === projectId && status.hostId === hostId);
@@ -592,14 +567,9 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       chain = settings.values["project.bindings.{role}"][start.role]?.chain ?? [];
     }
     const polled = wait?.blocked;
-    const refreshed =
-      status && patched(ACCOUNT_QUOTA)
-        ? await quota.beforeChoice(
-            status,
-            chain,
-            polled && "pollable" in polled && polled.pollable ? polled : undefined,
-          )
-        : [];
+    const refreshed = status
+      ? await quota.beforeChoice(status, chain, polled && "pollable" in polled && polled.pollable ? polled : undefined)
+      : [];
     const choice = await io.chooseProfile({
       ...scope,
       fence: current,
@@ -655,28 +625,19 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
           slot = { ...slot, reservationIds: answer.reservationIds, generation: answer.generation };
           requireValid(!session || session.hostId === answer.hostId);
           if (checkedHostId !== undefined) requireValid(answer.hostId === checkedHostId);
-          else if (start.role && !patched("keep-session-host"))
-            requireValid(answer.hostId === settings?.effectiveScope.machineId);
           return answer.hostId;
         }
         if (answer.variant === "binding_exhausted") {
-          if (state.tag === "admitting") leaveProvider();
+          if (state.tag === "admitting") leavingProvider = true;
           polling = { ...answer, provider, ...(pollable && { pollable }) };
           await release("limit");
           return;
         }
-        if (!patched(PROFILE_WAITS)) await condition(interrupted, "5s");
-        else {
-          if (interrupted()) return;
-          // Space out long waits for a slot so the queue cannot fill the history.
-          const left = until - Date.now();
-          if (left <= 0) {
-            if (!patched("end-busy-run"))
-              throw ApplicationFailure.nonRetryable("No slot became available", "provision_failed");
-            return null;
-          }
-          await condition(interrupted, Math.min(left, 5_000 * 2 ** Math.min(busy++, 7)));
-        }
+        if (interrupted()) return;
+        // Space out long waits for a slot so the queue cannot fill the history.
+        const left = until - Date.now();
+        if (left <= 0) return null;
+        await condition(interrupted, Math.min(left, 5_000 * 2 ** Math.min(busy++, 7)));
       }
     } finally {
       finish?.();
@@ -689,25 +650,23 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
   };
   async function blocked() {
     requireValid(polling);
-    if (patched(PROFILE_WAITS)) {
-      // The session is bound to this account. Only the parent can start a different run.
-      if (state.tag === "admitting") return move({ type: "failover_decided" });
-      requireValid(state.tag === "requested");
-      const reset = "retryAt" in polling ? polling.retryAt : polling.resetsAt;
-      const misses = wait?.misses ?? 0;
-      // An elapsed reset is worth one quick check. Repeated stale answers use the ordinary backoff.
-      const useReset = reset && (misses === 0 || Date.parse(reset) > Date.now());
-      const delay = runs.profileRetryDelayMs(
-        { variant: "binding_exhausted", ...(useReset && { resetsAt: reset }) },
-        { now },
-        misses,
-      );
-      const deadline = wait?.deadline ?? Date.now() + MAX_REPORTED_QUOTA_WAIT_MS;
-      const retryAt = Date.now() + delay;
-      if (retryAt > deadline) return move({ type: "provision_failed" });
-      wait = { blocked: polling, deadline, retryAt, misses: misses + 1 };
-      suspensions++;
-    }
+    // The session is bound to this account. Only the parent can start a different run.
+    if (state.tag === "admitting") return move({ type: "failover_decided" });
+    requireValid(state.tag === "requested");
+    const reset = "retryAt" in polling ? polling.retryAt : polling.resetsAt;
+    const misses = wait?.misses ?? 0;
+    // An elapsed reset is worth one quick check. Repeated stale answers use the ordinary backoff.
+    const useReset = reset && (misses === 0 || Date.parse(reset) > Date.now());
+    const delay = runs.profileRetryDelayMs(
+      { variant: "binding_exhausted", ...(useReset && { resetsAt: reset }) },
+      { now },
+      misses,
+    );
+    const deadline = wait?.deadline ?? Date.now() + MAX_REPORTED_QUOTA_WAIT_MS;
+    const retryAt = Date.now() + delay;
+    if (retryAt > deadline) return move({ type: "provision_failed" });
+    wait = { blocked: polling, deadline, retryAt, misses: misses + 1 };
+    suspensions++;
     return move({ type: "binding_exhausted" });
   }
   async function provision(
@@ -719,7 +678,6 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     resume?: wire.AssemblyReceipt,
   ) {
     // Keep the pinned session through reselection if control rejects a stale assembly.
-    if (session && !patched("assemble-before-teardown")) await teardown();
     const receipt = await io.recordAssembly({
       ...scope,
       fence: current,
@@ -738,7 +696,6 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
         ? "auth_isolation_unsupported"
         : "provision_failed";
     // The stored assembly binds even a run stopped before it could launch.
-    if (start.role && interrupted() && !patched("pin-stopped-assembly")) return;
     chosen = profile;
     if (interrupted()) return;
     await beforeReplacement();
@@ -775,7 +732,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
   async function setup(options: { resume?: Cause; current?: wire.Fence } = {}) {
     const { resume } = options;
     const recovering = state.tag === "recovering";
-    const replacing = recovering || state.tag === "suspended" || state.tag === "admitting";
+    const replacing = recovering || state.tag === "admitting";
     const previous = session;
     /** While the run is stopped, a successor can take over. After that, only the reason is left to say. */
     const notResumed = (cause: Cause, reason: string) => {
@@ -803,14 +760,12 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
           }
           if (replacing) return move({ type: "failover_decided" });
           if (state.tag === "provisioning") return move({ type: "provision_failed" });
-          if (patched(PROFILE_WAITS)) {
-            if (choice) {
-              log.warn("No eligible profile", { runId, ...choice });
-              return move({ type: "provision_failed" });
-            }
-            // An unavailable or parked runtime can still be replaced by a settings change.
-            if (!(await condition(wake, MAX_REPORTED_QUOTA_WAIT_MS))) return move({ type: "provision_failed" });
-          } else await condition(wake);
+          if (choice) {
+            log.warn("No eligible profile", { runId, ...choice });
+            return move({ type: "provision_failed" });
+          }
+          // An unavailable or parked runtime can still be replaced by a settings change.
+          if (!(await condition(wake, MAX_REPORTED_QUOTA_WAIT_MS))) return move({ type: "provision_failed" });
           return;
         }
         requireValid(resolution.variant === "resolved");
@@ -821,7 +776,6 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
         if (interrupted()) return;
         if (!hostId) {
           if (resume) return notResumed(resume, "provision_failed");
-          if (state.tag === "suspended") return hostId === null ? move({ type: "failover_decided" }) : undefined;
           if (hostId === null || state.tag === "provisioning") return move({ type: "provision_failed" });
           // The account could have become blocked between choice and grant. Ask about the whole chain
           // before waiting for this one account. Bound the retry if the answers keep racing.
@@ -845,7 +799,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
         if (!replacing) return move({ type: result });
         if (result === "sandbox_ready") return current;
         if (recovering) return exhausted();
-        return move({ type: state.tag === "suspended" ? "failover_decided" : result });
+        return move({ type: result });
       } catch (error) {
         const cause = failure(error);
         // An unavailable host at initial setup has seen no turn. close still has to prove the fence.
@@ -857,7 +811,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
         )
           return move({ type: "provision_failed" });
         if (!(cause instanceof ApplicationFailure && cause.type === "stale_revision")) throw error;
-        if (patched(PROFILE_WAITS) && ++stale > MAX_STALE_RETRIES) throw error;
+        if (++stale > MAX_STALE_RETRIES) throw error;
         if (!recovering) await release("interrupted");
         current = undefined;
       }
@@ -906,7 +860,6 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
 
   async function journalQuota(lost: UnreadTurn, journal: wire.JournalRef | undefined, defer = false) {
     const found = journal?.variant === "found" ? journal : undefined;
-    if (found && !patched(ACCOUNT_QUOTA)) return;
     if (found?.result) return observed(lost.hostId, found.result, defer);
     const fence = lost.outageFence ?? (found?.loss?.reason === "provider_unavailable" ? found.fence : undefined);
     if (!lost.outageReported && fence) {
@@ -925,7 +878,6 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     let prepared: wire.TurnCommit;
     try {
       prepared = await io.prepareCommit({ logicalTurn, fence, batchId: turn.batchId, journalRef, journalDigest });
-      if (interrupted() && !patched("finished-turn-first")) return;
       // Remember the plan before sending the commit. The answer can come through abandon instead.
       turn.stagedPlan = prepared.stagedRequestIds.length > 0;
       stored = await io.commitTurn(prepared);
@@ -947,23 +899,18 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       { type: "commit", fence: stored.committedFence, current: fenceState, digest: journalDigest },
     );
     requireValid(logical.ok && logical.value.state.tag === "committed");
-    if (patched(ACCOUNT_QUOTA)) {
-      requireValid(session);
-      await report(session.hostId, result, "success");
-    }
-    const key = { logicalTurn, checkpointId: stored.checkpointId };
-    // Older histories recorded the transition before reading the checkpoint.
-    const committed = patched("read-turn-before-transition") ? await io.readTurn(key) : undefined;
-    if (committed) note(committed);
-    const outcome = committed?.turnOutcome ?? result.turnOutcome;
+    requireValid(session);
+    await report(session.hostId, result, "success");
+    const committed = await io.readTurn({ logicalTurn, checkpointId: stored.checkpointId });
+    note(committed);
+    const outcome = committed.turnOutcome;
     requireValid(
-      committed?.restart ? result.turnOutcome === "result" && outcome === "continue" : outcome === result.turnOutcome,
+      committed.restart ? result.turnOutcome === "result" && outcome === "continue" : outcome === result.turnOutcome,
     );
     turn.step({ type: "turn_committed", outcome });
     await move({ type: "turn_committed", outcome }, { causeRef: stored.checkpointId });
-    const storedTurn = committed ?? (await io.readTurn(key));
-    requireValid(storedTurn.turnOutcome === outcome);
-    await read(storedTurn);
+    requireValid(committed.turnOutcome === outcome);
+    await read(committed);
     turn = undefined;
     unfinished = false;
   }
@@ -999,28 +946,21 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       hostId,
       provider: profile.provider,
       providerAccountRef: profile.providerAccountRef,
-      ...(result.resetsAt ? { resetsAt: result.resetsAt, reportedReset: patched(REPORTED_QUOTA_RESET) } : {}),
+      ...(result.resetsAt ? { resetsAt: result.resetsAt } : {}),
     };
-    if (patched("finished-turn-first")) {
-      // No turn continues in an old session, so after the wait it starts again under a new number, like any lost turn.
-      const { turn: logicalTurn } = turn.state;
-      const { collection } = pending;
-      await release("limit");
-      const committed = await abandon("fresh_rehydration");
-      if (committed) return settled(committed);
-      if (!collection) pending.mailbox = true;
-      if (state.tag === "recovering")
-        await move({ type: "attempt_started", turn: logicalTurn, providerEligible: true });
-      await move({ type: "turn_abandoned", waitingFor: false });
-      session.native = false;
-      requireValid(fenceState);
-      if (runs.isCurrent(session.fence, fenceState.fence)) await attempt();
-      return move({ type: "binding_exhausted" });
-    }
-    turn.step({ type: "policy_wait_reset" });
-    const handoff = turn.state;
-    requireValid(handoff.tag === "suspended_handoff");
-    await move({ type: "turn_limit", handoff });
+    // No turn continues in an old session, so after the wait it starts again under a new number, like any lost turn.
+    const { turn: logicalTurn } = turn.state;
+    const { collection } = pending;
+    await release("limit");
+    const committed = await abandon("fresh_rehydration");
+    if (committed) return settled(committed);
+    if (!collection) pending.mailbox = true;
+    if (state.tag === "recovering") await move({ type: "attempt_started", turn: logicalTurn, providerEligible: true });
+    await move({ type: "turn_abandoned", waitingFor: false });
+    session.native = false;
+    requireValid(fenceState);
+    if (runs.isCurrent(session.fence, fenceState.fence)) await attempt();
+    return move({ type: "binding_exhausted" });
   }
 
   async function exhausted() {
@@ -1079,8 +1019,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       turn?.notLaunched &&
       matches(turn.state.fence.attemptId, turn.state.turn) &&
       journal?.variant !== "missing" &&
-      patched("check-launch-against-journal") &&
-      !(agrees && patched("trust-unsent-journal"))
+      !agrees
     )
       turn.notLaunched = false;
     if (handed && matches(handed.attemptId, handed.logicalTurn)) handed = undefined;
@@ -1124,15 +1063,6 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
 
   /** Every read asks about the same lost attempt under the same replacement fence. */
   async function recoveryJournal(hostId: string, request: wire.JournalRequest) {
-    // Older histories could go straight from a timeout to failover.
-    if (!patched("bounded-journal-recovery"))
-      return io
-        .readJournal(hostId)(request)
-        .catch((error: unknown) => {
-          if (!(failure(error) instanceof TimeoutFailure)) throw error;
-          return { variant: "host_unreachable" } as const;
-        });
-
     const until = Date.now() + RECOVERY_READ_MS;
     let delay = 5_000;
     while (!interrupted() && Date.now() < until) {
@@ -1151,7 +1081,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
           if (handed) {
             const lost = handed;
             judge(lost, undefined);
-            if (lost.outageFence && patched("store-unread-outage")) await journalQuota(lost, undefined, true);
+            if (lost.outageFence) await journalQuota(lost, undefined, true);
           }
           throw error;
         }
@@ -1168,9 +1098,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
 
   async function recover() {
     requireValid(session && turn && settings);
-    const finishFirst = patched("finished-turn-first");
     const spent = ++recoveries > settings.values["run.max_recoveries"];
-    if (spent && !finishFirst) return exhausted();
     const previous = turn;
     const { turn: logicalTurn, fence: priorFence } = turn.state;
     const { hostId } = session;
@@ -1183,15 +1111,14 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       fence: current,
     });
     const lost = handed ?? { logicalTurn, attemptId: priorFence.attemptId, hostId, stopped: false };
-    const found = journal?.variant === "host_unreachable" ? undefined : journal;
-    judge(lost, found);
-    if (found?.variant === "found" && patched(ACCOUNT_QUOTA)) {
-      requireValid(runs.isCurrent(priorFence, found.fence) && found.batchId === turn.batchId);
-      if (found.phase === "completed") leavingProvider = false;
-      else if (switching && (found.phase === "limit_hit" || found.loss?.reason === "provider_unavailable"))
-        leaveProvider();
-      await journalQuota(lost, found);
-    } else if (lost.outageFence) await journalQuota(lost, found);
+    judge(lost, journal);
+    if (journal?.variant === "found") {
+      requireValid(runs.isCurrent(priorFence, journal.fence) && journal.batchId === turn.batchId);
+      if (journal.phase === "completed") leavingProvider = false;
+      else if (switching && (journal.phase === "limit_hit" || journal.loss?.reason === "provider_unavailable"))
+        leavingProvider = true;
+      await journalQuota(lost, journal);
+    } else if (lost.outageFence) await journalQuota(lost, journal);
     if (!journal) {
       if (interrupted()) return;
       log.warn("The turn journal could not be read before recovery expired", { runId, logicalTurn, hostId });
@@ -1205,9 +1132,9 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       );
       return committed ? settled(committed) : end("journal_unread", "The end of the last turn could not be read");
     }
-    if (told && patched(PROTECTED_VALUE)) return exhausted();
+    if (told) return exhausted();
     const finished = journal.variant === "found" && journal.phase === "completed";
-    if (interrupted() && !(finished && finishFirst)) return;
+    if (interrupted() && !finished) return;
     if (lost.outageFence && (journal.variant !== "found" || journal.phase === "started")) {
       // The refusal is known, but there is no proof of what the host showed.
       const committed = await abandon("failover_fresh_session");
@@ -1221,7 +1148,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     const refusal = switching && (outage || (journal.variant === "found" && journal.phase === "limit_hit"));
     if (spent && !finished && !refusal) {
       const reason = journal.variant === "found" && journal.phase === "lost" ? journal.loss?.reason : undefined;
-      if ((reason === "progress_silent" || reason === "progress_loop") && patched("end-stalled-run"))
+      if (reason === "progress_silent" || reason === "progress_loop")
         return end(
           reason,
           reason === "progress_silent"
@@ -1236,15 +1163,13 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       while (true) {
         const ingestion = await io.ingestJournal(base);
         requireValid(ingestion.projectId === projectId && (ingestion.runId === undefined || ingestion.runId === runId));
-        if (interrupted() && !(finished && finishFirst)) return;
+        if (interrupted() && !finished) return;
         if (ingestion.entries.some((e) => e.variant !== "committed")) return exhausted();
         if (ingestion.status === "complete") break;
         // Nothing says when the journal will be complete, so a command ends the wait, and so does the limit.
-        if (finishFirst && Date.now() >= until) return exhausted();
+        if (Date.now() >= until) return exhausted();
         if (await condition(interrupted, "5s")) return;
       }
-      if (journal.result?.quotaObservation && !patched(REPORTED_QUOTA_RESET))
-        await io.observe(journal.result.quotaObservation);
       if (switching && outage) return switchProfile("outage");
       if (journal.phase === "limit_hit") {
         requireValid(journal.result?.variant === "limit_hit");
@@ -1253,11 +1178,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       }
     }
     // A lost turn never continues in its old session. It starts again under a new number.
-    session.native =
-      !finishFirst &&
-      session.native &&
-      settings.values["pack.runs.resume_policy"] === "resume_same_session" &&
-      (journal.variant === "missing" || (journal.variant === "found" && !!journal.resumeRef));
+    session.native = false;
     const row = { tag: "reserved", turn: logicalTurn, fence: priorFence } as const;
     const plan = runs.recoveryPlan(
       journal.variant !== "found"
@@ -1267,25 +1188,21 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
         current: fenceState,
         predecessorId: null,
         bump: "new_attempt",
-        native: session.native ? "resumable" : "gone",
+        native: "gone",
       },
       row,
       { nativeResumeAcrossRuns: false },
     );
     requireValid(plan.ok && plan.value.action !== "committed");
     const { continuation } = plan.value;
-    if (continuation === "failover_fresh_session") {
-      turn.step({ type: "provider_down" });
-      return move({ type: "failover_decided" });
-    }
     const collection = pending.collection;
     if (continuation === "fresh_rehydration") {
       const committed = await abandon(continuation);
       if (committed) return settled(committed);
     }
     const sealed = continuation === "adopt_completed_journal";
-    const replacement = sealed && patched("commit-sealed-before-provision") ? current : await setup({ current });
-    if (!replacement || (interrupted() && !(sealed && finishFirst))) return;
+    const replacement = sealed ? current : await setup({ current });
+    if (!replacement || (interrupted() && !sealed)) return;
     if (continuation === "fresh_rehydration" && (collection || pending.due.length)) {
       if (!collection) pending.mailbox = true;
       await move({ type: "attempt_started", turn: logicalTurn, providerEligible: true });
@@ -1293,12 +1210,10 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     }
     let adoption: wire.TurnReservationRequest["adoption"];
     if (continuation !== "fresh_rehydration") {
-      requireValid(continuation === "adopt_native_resume" || sealed);
+      requireValid(sealed);
       requireValid(runs.logicalTurnTransition(row, { type: continuation, fence: replacement }).ok);
-      if (sealed) {
-        requireValid(journal.variant === "found");
-        adoption = { variant: continuation, turn: logicalTurn, priorFence, journalDigest: journal.digest };
-      } else adoption = { variant: continuation, turn: logicalTurn, priorFence };
+      requireValid(journal.variant === "found");
+      adoption = { variant: continuation, turn: logicalTurn, priorFence, journalDigest: journal.digest };
     }
     const reserved = await reserve(replacement, adoption);
     turn = previous;
@@ -1308,9 +1223,8 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       if (turn.objectiveRef !== pending.advice[0]) delete turn.objectiveRef;
     }
     turn.notLaunched = !sealed;
-    turn.adopted = continuation === "adopt_native_resume";
     await move({ type: "attempt_started", turn: reserved, providerEligible: true });
-    if (sealed && (finishFirst || !interrupted())) {
+    if (sealed) {
       requireValid(journal.variant === "found" && journal.result?.variant === "completed");
       await commit(journal.result);
     }
@@ -1337,7 +1251,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     }
     await boundaryIO.observe(settings, true);
     if (interrupted()) return;
-    if (settings.values["spend.hard_cap"].variant !== "off" && patched(METER_TURN)) {
+    if (settings.values["spend.hard_cap"].variant !== "off") {
       const { logicalTurn, fence } = invocation;
       let decision: wire.TurnMeterResult["decision"];
       try {
@@ -1397,10 +1311,10 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       const loss = turn.lose(error);
       // For a chain, read the sealed outcome before recording an outage. A result wins and the
       // account accepts just one report for the attempt.
-      if (loss.reason === "provider_unavailable" && patched(ACCOUNT_QUOTA)) {
+      if (loss.reason === "provider_unavailable") {
         if (switching && handed) {
           handed.outageFence = invocation.fence;
-          leaveProvider();
+          leavingProvider = true;
         } else {
           if (handed) handed.outageReported = true;
           await report(session.hostId, invocation, "outage");
@@ -1413,27 +1327,22 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
         told = refusal;
       }
       await move({ type: "turn_lost" });
-      if (told && patched(PROTECTED_VALUE)) return exhausted();
+      if (told) return exhausted();
       // Another attempt would meet the same line, and another provider is not what is missing.
       const unknown = /^unknown_frame(?:_(.+))?$/.exec(loss.reason ?? "");
-      if (unknown && !interrupted() && patched(UNKNOWN_FRAME))
+      if (unknown && !interrupted())
         return end(UNKNOWN_FRAME, "The agent's program printed a line that is not known here", unknown[1] ?? "unnamed");
-      // The same holds for everything else that doesn't fit. Only a history from before goes on below.
-      if (loss.failoverCause && !interrupted() && patched(PROGRAM_MISMATCH))
+      // The same holds for everything else that doesn't fit.
+      if (loss.failoverCause && !interrupted())
         return end(PROGRAM_MISMATCH, "The agent's program doesn't fit this factory", loss.reason ?? "unnamed");
-      if (loss.failoverCause && !interrupted()) {
-        turn.step({ type: loss.failoverCause });
-        await move({ type: "failover_decided" });
-      }
       return;
     } finally {
       execution = undefined;
     }
-    if (switching && result.variant === "limit_hit") leaveProvider();
-    if (patched(ACCOUNT_QUOTA)) await observed(session.hostId, result);
-    if (interrupted() && !(result.variant === "completed" && patched("finished-turn-first"))) return;
+    if (switching && result.variant === "limit_hit") leavingProvider = true;
+    await observed(session.hostId, result);
+    if (interrupted() && result.variant !== "completed") return;
     turn.step({ type: "adapter_turn_started" });
-    if (result.quotaObservation && !patched(REPORTED_QUOTA_RESET)) await io.observe(result.quotaObservation);
     if (result.variant === "limit_hit") {
       turn.step({ type: "adapter_turn_limit" });
       return limit(result);
@@ -1469,56 +1378,18 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       return move({ type: "quota_reset" });
     }
     const { hostId, provider, providerAccountRef } = polling;
-    // Histories that retained a turn must still resume their reservation after a successful poll.
-    const retrySelection = !turn && patched(PROFILE_WAITS);
-    if (!wait && (retrySelection || polling.reportedReset) && quotaRetries >= MAX_QUOTA_RETRIES)
+    if (!wait && quotaRetries >= MAX_QUOTA_RETRIES)
       throw ApplicationFailure.nonRetryable(`The run still hit a plan limit of ${provider}`, "quota_retries_exhausted");
-    const delay = wait
-      ? wait.retryAt - Date.now()
-      : runs.profileRetryDelayMs(polling, { now }, retrySelection ? quotaRetries : misses);
-    if (polling.reportedReset && delay > MAX_REPORTED_QUOTA_WAIT_MS && patched("bound-reported-quota-wait"))
+    const delay = wait ? wait.retryAt - Date.now() : runs.profileRetryDelayMs(polling, { now }, quotaRetries);
+    if (!wait && polling.resetsAt && delay > MAX_REPORTED_QUOTA_WAIT_MS)
       throw ApplicationFailure.nonRetryable(
         `The reported plan limit reset of ${provider} is more than eight days away`,
         "quota_reset_too_far",
       );
     if (delay > 0 && (await condition(commanded, delay))) return;
-    if (polling.reportedReset || (!wait && retrySelection && patched(ACCOUNT_QUOTA))) {
-      quotaRetries++;
-      return move({ type: "quota_reset" });
-    }
-    if (wait && patched(ACCOUNT_QUOTA)) {
-      if (polling.pollable) await quota.poll(hostId, { provider, providerAccountRef });
-      return move({ type: "quota_reset" });
-    }
-    delete polling.resetsAt;
-    const reading = await io.pollQuota(hostId)({ projectId, provider, providerAccountRef });
-    if (!patched(REPORTED_QUOTA_RESET)) await io.observe(reading);
-    const balance = await io.quotaState({ provider, providerAccountRef });
-    requireValid(sameAccount(balance, polling));
-    if (retrySelection) {
-      // A stream-only account can tell us more only after another selection and capacity check.
-      if (!wait) quotaRetries++;
-      if (!interrupted()) await move({ type: "quota_reset" });
-      return;
-    }
-    if (
-      reading.variant === "unavailable" &&
-      (balance.freshness === "unknown" || (balance.freshness === "stale" && patched("end-stale-quota-wait")))
-    )
-      throw ApplicationFailure.nonRetryable(
-        `The run hit a plan limit of ${provider}, and nothing here can read when the limit ends`,
-        "quota_unreadable",
-      );
-    if (balance.freshness !== "fresh" || balance.availability !== "available") {
-      misses++;
-      return;
-    }
-    misses = 0;
-    if (turn && session) {
-      if (!session.native) return move({ type: "failover_decided" });
-      if (!(await setup())) return;
-    }
-    if (!interrupted()) await move({ type: "quota_reset" });
+    if (!wait) quotaRetries++;
+    else if (polling.pollable) await quota.poll(hostId, { provider, providerAccountRef });
+    return move({ type: "quota_reset" });
   }
 
   async function admission() {
@@ -1531,22 +1402,12 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     if (interrupted()) return;
     if (hostId === null) return move({ type: "provision_failed" });
     if (!hostId) return blocked();
-    const prior = turn;
-    const reserved = await reserve(
-      fence,
-      prior ? { variant: "adopt_native_resume", turn: prior.state.turn, priorFence: prior.state.fence } : undefined,
-    );
+    const reserved = await reserve(fence);
     turn = new Turn(reserved, fence);
-    if (prior?.batchId) {
-      turn.batchId = prior.batchId;
-      turn.adopted = true;
-      if (prior.objectiveRef) turn.objectiveRef = prior.objectiveRef;
-    } else {
-      const gate = offer();
-      if (gate) pending.collection = gate.triggerId;
-      const objective = gate?.offerRef ?? pending.advice[0];
-      if (objective) turn.objectiveRef = objective;
-    }
+    const gate = offer();
+    if (gate) pending.collection = gate.triggerId;
+    const objective = gate?.offerRef ?? pending.advice[0];
+    if (objective) turn.objectiveRef = objective;
     if (!pending.collection) pending.mailbox = false;
     await move({ type: "turn_reserved", turn: reserved });
   }
@@ -1571,7 +1432,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
         pending.mailbox = true;
         // The run only waits for the owner. The answer brings the next session, as it would have without the stop.
         // The stop ended the attempt. Without a live one storage refuses the answer, and later the next session.
-        if (pending.asks.length && restartHost && !turn && patched("owner-question-resume-v1")) {
+        if (pending.asks.length && restartHost && !turn) {
           if (fenced) await attempt();
           return move({ type: "resume_explicit", providerEligible: true }, source);
         }
@@ -1722,26 +1583,23 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     const whole = !handed && !unknown && !unread.some(({ stopped }) => stopped);
     // A failed call does not prove the reservation is uncommitted. Control takes back what an ended run still holds,
     // but only once its item has left the stage or ended with nothing outstanding.
-    const replacing =
-      outcome?.variant === "superseded" && outcome.cause === "failover_decided" && patched(PROFILE_WAITS);
+    const replacing = outcome?.variant === "superseded" && outcome.cause === "failover_decided";
     const reason = !outcome || outcome.variant === "cancelled" ? "interrupted" : "ended";
     const completed = outcome?.variant === "completed";
     const removed = await clearAndRelease(reason, {
       closing: true,
-      replacing,
       waits: outcome?.variant !== "superseded",
     });
     if (cleanupFailed || (replacing && (!removed || (switching && (slot || quota.blockFailed()))))) safe = false;
     // Another run of the item would wait for the slot this one still holds. The end of the item or its stage frees it.
-    if (slot && (cancelled ? cancelledAlone : !completed) && patched("release-after-cleanup")) safe = false;
+    if (slot && (cancelled ? cancelledAlone : !completed)) safe = false;
     // Nobody can take an answer any more. A run that failed leaves its question open like one that ended.
-    if (settings && pending.asks.length && patched("owner-question-close-v1")) {
+    if (settings && pending.asks.length) {
       const asked = settings;
       await within(RECORDS_MS, () => boundaryIO.waits(asked, true));
     }
     if (!outcome) return { safe };
 
-    const separate = patched(ISOLATE_SUMMARY);
     const decide = () => {
       if (told) return withProof(told, safe);
       if (cleanupFailed)
@@ -1749,17 +1607,15 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       if (slot && completed && (publishedPlan || start.delegation?.variant === "helper")) return unproven(outcome);
       if (!safe && (cancelled || outcome.variant !== "completed" || !whole)) return unproven(outcome);
     };
-    const error = separate ? decide() : undefined;
+    const error = decide();
     const records = within(RECORDS_MS, async () => {
       await boundaryIO.gates(false);
       const scan = await io.scanMailbox({ variant: "dead_run", ...base });
       for (const deliveryId of scan.pendingDeliveryIds) await io.redirect({ projectId, deliveryId, deadRunId: runId });
-      if (!separate) await io.recordSummary({ ...base, outcome });
     });
-    if (separate && !error)
-      await Promise.all([records, within(SUMMARY_MS, () => io.recordSummary({ ...base, outcome }))]);
+    if (!error) await Promise.all([records, within(SUMMARY_MS, () => io.recordSummary({ ...base, outcome }))]);
     else await records;
-    return { safe, error: separate ? error : decide() };
+    return { safe, error };
   }
   const overdueFailure = () => ApplicationFailure.nonRetryable("The run had to end and didn't in time", "end_overdue");
   /** A run that has nothing left to hand in comes to its end in time, whatever it hangs on. */
@@ -1786,9 +1642,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       if (told) throw withProof(told, safe);
       if (
         error instanceof ApplicationFailure &&
-        (error.type === "quota_reset_too_far" ||
-          error.type === "quota_retries_exhausted" ||
-          error.type === "quota_unreadable")
+        (error.type === "quota_reset_too_far" || error.type === "quota_retries_exhausted")
       )
         throw withProof(error, safe);
       throw error;
