@@ -182,7 +182,10 @@ mock.module("@acharapakha/factory-connectors/linear-agent", {
           record("queue");
           if (mode === "slow") await gate.promise;
           if (broken && project === 1) return { ok: false, error: { kind: "unavailable" } };
-          return { ok: true, value: { tickets, complete: true, backlog: { count: 0, complete: true } } };
+          return {
+            ok: true,
+            value: { tickets, complete: mode !== "incomplete", backlog: { count: 0, complete: true } },
+          };
         },
         getIssueFacts: async (ids: readonly string[]) => ({ ok: true, value: ids.map(issue) }),
         async getIssue(ref: Parameters<WorkSource["getIssue"]>[0]) {
@@ -264,7 +267,7 @@ async function play(baseUrl: string) {
     await minutes(1);
     agents = 0;
     await minutes(1);
-  } else if (mode === "nothing" || mode === "all-earlier") await minutes(11);
+  } else if (mode === "nothing" || mode === "all-earlier" || mode === "incomplete") await minutes(11);
   else if (mode === "failure") {
     await minutes(11);
     broken = false;
@@ -273,7 +276,7 @@ async function play(baseUrl: string) {
     await minutes(7);
     gate.resolve();
     await settle();
-    await minutes(1);
+    await minutes(5);
   } else await minutes(1);
   if (mode !== "stop") process.emit("SIGTERM", "SIGTERM");
 }
