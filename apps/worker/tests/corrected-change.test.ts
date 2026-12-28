@@ -8,6 +8,7 @@ import { test } from "node:test";
 /** The worker's resolver over the records of one item. The checks and the runs of the item are stood in for. */
 const ITEM = `
   import assert from "node:assert/strict";
+  import { execFileSync } from "node:child_process";
   import { cpSync } from "node:fs";
   import { join } from "node:path";
   import { digest } from "@acharapakha/factory-contracts/digest";
@@ -146,6 +147,14 @@ const STEPS = `
     assert.equal(input.title, "First");
     assert.doesNotMatch(input.body, /Join the updated/);
   };
+  /** The join stands on what the host has, and the unsent commit is gone. */
+  const check = (input, parent, omitted) => {
+    const git = (...args) => execFileSync("git", args, { cwd: input.mirror.path, encoding: "utf8" }).trim();
+    assert.equal(git("show", "-s", "--format=%P", input.headRevision), parent.headRevision + " " + main);
+    assert.equal(git("diff", "--name-only", main, input.headRevision), "ours");
+    assert.equal(git("show", input.headRevision + ":ours"), "1");
+    assert.ok(!input.published.commits.some(c => c.id === omitted.headRevision));
+  };
 `;
 
 // Why: main moves several times an hour, so most changes are joined before they are pushed. Each correction has to go on
@@ -156,7 +165,6 @@ for (const [name, script] of [
   [
     "a change joined twice after its push",
     `
-  import { execFileSync } from "node:child_process";
   [main, head, pass] = [mains[0], works[0], "first"];
   const writer = { headRevision: head, baseRevision: began };
   const proof = { ...proofOf(writer), baseSha: began };
@@ -164,13 +172,6 @@ for (const [name, script] of [
   main = mains[1];
   const pushed = await joined(proof, true);
   updates(pushed, writer);
-  const check = (input, parent, omitted) => {
-    const git = (...args) => execFileSync("git", args, { cwd: input.mirror.path, encoding: "utf8" }).trim();
-    assert.equal(git("show", "-s", "--format=%P", input.headRevision), parent.headRevision + " " + main);
-    assert.equal(git("diff", "--name-only", main, input.headRevision), "ours");
-    assert.equal(git("show", input.headRevision + ":ours"), "1");
-    assert.ok(!input.published.commits.some(c => c.id === omitted.headRevision));
-  };
   check(pushed, writer, skipped);
   // A second verified push advances the lease. A further move before sending keeps it there.
   const next = { ...proofOf(pushed), baseSha: pushed.baseRevision };
@@ -235,6 +236,24 @@ for (const [name, script] of [
   history.push({ kind: "sent_back", number: 1 });
   await corrects(works[1]);
   updates(await joined(), second);
+`,
+  ],
+  [
+    "a published change joined twice before the next push",
+    `
+  [main, head, pass] = [began, works[0], "first"];
+  let sent = await resolves();
+  for (const at of [0, 2]) {
+    await publish(sent);
+    main = mains[at];
+    const unsent = await joined();
+    main = mains[at + 1];
+    const last = await joined();
+    check(last, sent, unsent);
+    updates(last, sent);
+    assert.deepEqual(await joined(), { variant: "unmoved" });
+    sent = last;
+  }
 `,
   ],
   [

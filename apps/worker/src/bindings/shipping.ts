@@ -503,14 +503,19 @@ export function shipping({
       const carried = pushed ? undefined : last?.pushed;
       const proved = !!(pushed || carried);
       const onHost = proved ? null : await lastPush(itemId, read);
-      const current = last ?? finished;
-      // The publication itself proves the current head. No merge was sent for it, so there is nothing to close.
+      // The publication itself proves what the host has. No merge was sent for it, so there is nothing to close.
+      const made = onHost?.published ? joins.find((join) => join.headRevision === onHost.headRevision) : undefined;
+      const source = made ?? finished;
       const published =
         !!onHost?.published &&
-        onHost.headRevision === current.headRevision &&
-        onHost.baseRevision === current.baseRevision;
-      const parent =
-        pushed || published ? last : carried && joins.find((join) => join.headRevision === carried.headRevision);
+        onHost.headRevision === source.headRevision &&
+        onHost.baseRevision === source.baseRevision &&
+        (!made || made.from === finished.headRevision);
+      const parent = pushed
+        ? last
+        : published
+          ? made
+          : carried && joins.find((join) => join.headRevision === carried.headRevision);
       if ((last && last.from !== finished.headRevision) || (parent && parent.from !== finished.headRevision))
         return null;
       const { headRevision, baseRevision } = parent ?? finished;
