@@ -1552,3 +1552,43 @@ test("cancels before any attempt exists", async () => {
   };
   assert.equal((await lab.run(f)).result.variant, "cancelled");
 });
+
+// A cold workflow cache must rebuild the wait and its timer from history without running the writer twice.
+for (const answered of [true, false])
+  test(`owner question survives replay between tasks and resumes once on ${answered ? "answer" : "expiry"}`, async () => {
+    const f = fixture();
+    askFirst(f);
+    let removed = 0;
+    f.fakes["session.teardown.v1"] = async ({ sessionId }) => {
+      removed++;
+      return { sessionId, disposition: "removed" };
+    };
+    const waiting = Promise.withResolvers<void>();
+    let reads = 0;
+    let until = 0;
+    let checked = 0;
+    f.fakes["messaging.resolveWait.v1"] = async () => {
+      checked = await lab.env.currentTimeMs();
+      if (++reads === 1) {
+        until = checked + 60_000;
+        waiting.resolve();
+        return { variant: "open", askId: "ask", target: { variant: "human", reminderRef: `owner-${until}` } };
+      }
+      return answered
+        ? { variant: "answered", askId: "ask", answerMessageId: "answer" }
+        : { variant: "timed_out", askId: "ask", triggerId: "owner_timeout", noAnswerMessageId: "ask" };
+    };
+    const { result } = await lab.run({ ...f, replayEachTask: true, restartAt: waiting.promise }, async () => {
+      assert.equal(removed, 1);
+      assert.equal(f.releases.length, 2);
+      if (answered)
+        await lab
+          .handle(f)
+          .signal("session.mailboxReady.v1", { projectId, recipientAssignmentId: f.start.assignmentId });
+    });
+    assert.equal(result.variant, "completed");
+    assert.equal(removed, 2);
+    if (!answered) assert.ok(checked >= until && checked < until + 30_000);
+    assert.equal(reads, 2);
+    assert.equal(f.commits.length, 2);
+  });

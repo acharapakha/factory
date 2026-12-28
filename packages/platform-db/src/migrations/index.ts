@@ -17,6 +17,7 @@ import { lastRecorded } from "./last-recorded.ts";
 import { platform } from "./platform.ts";
 import { projectChanges } from "./project-changes.ts";
 import { projects } from "./projects.ts";
+import { question } from "./question.ts";
 import { quota } from "./quota.ts";
 import { relay } from "./relay.ts";
 import { releases } from "./releases.ts";
@@ -81,4 +82,5 @@ export const migrations: readonly Expansion[] = [
   delegations,
   handledEffects,
   checkpoints,
+  question,
 ];

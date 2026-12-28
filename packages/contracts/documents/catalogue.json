@@ -2921,7 +2921,7 @@
       "family": "tools",
       "name": "PipelineAskInput",
       "major": 1,
-      "digest": "sha256:83e056d7576d8121ae6f5ab172154ccedc8ad90b597c0dbabd9cb04324e4e55f"
+      "digest": "sha256:6946e2f82a0edfda67f86f5b648edafbd059f3b5a55fc37c554066535abcb60b"
     },
     "urn:factory:tools:PipelineReadInput:1": {
       "family": "tools",
@@ -6207,7 +6207,7 @@
       "version": "1.0.0",
       "owner": "messaging",
       "inputSchemaId": "urn:factory:tools:PipelineAskInput:1",
-      "inputDigest": "sha256:83e056d7576d8121ae6f5ab172154ccedc8ad90b597c0dbabd9cb04324e4e55f",
+      "inputDigest": "sha256:6946e2f82a0edfda67f86f5b648edafbd059f3b5a55fc37c554066535abcb60b",
       "outputSchemaId": "urn:factory:tools:StagedQuestion:1",
       "outputDigest": "sha256:9bcec5a2b62a05ba160ccdb7505a1663ca43b2468912f0701090070dea3b526e",
       "outageSafe": false
@@ -6369,6 +6369,8 @@
         "project_required",
         "attempt_superseded",
         "unroutable",
+        "quarantined",
+        "scan_timeout",
         "login_unavailable"
       ],
       "status": 202,

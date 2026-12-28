@@ -410,6 +410,11 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
   async function read(committed: wire.CommittedTurn) {
     requireValid(settings && committed.turnOutcome);
     publishedPlan = turn?.stagedPlan === true && committed.turnOutcome === "result" && !committed.restart;
+    if (committed.turnOutcome === "waiting_for" && session && patched("owner-question-release-v1")) {
+      restartHost = session.hostId;
+      await beforeReplacement();
+      if (!fenced) await attempt();
+    }
     if (committed.restart) {
       requireValid(session && committed.turnOutcome === "continue" && !committed.resultRef);
       restartHost = session.hostId;

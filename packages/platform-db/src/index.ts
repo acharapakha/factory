@@ -50,6 +50,7 @@ export {
   readCommit,
   stageDelegation,
   stageMessage,
+  stageQuestion,
 } from "./repositories/channel.ts";
 export { listCitations, recordCitation } from "./repositories/citations.ts";
 export { recordDelegationDecision, recordDelegationEnd, recordStageFinal } from "./repositories/delegations.ts";
@@ -135,7 +136,7 @@ export {
   revokeRuntimeRelease,
   type StageRuntimePinOptions,
 } from "./repositories/releases.ts";
-export { postRemark, writerTalk } from "./repositories/remarks.ts";
+export { answerAsk, postRemark, writerTalk } from "./repositories/remarks.ts";
 export {
   countUnreadMail,
   type Derivation,
@@ -178,7 +179,7 @@ export {
 } from "./repositories/settings.ts";
 export { keepShipRecord } from "./repositories/ship.ts";
 export { stepUpStore } from "./repositories/step-up.ts";
-export { readConversation } from "./repositories/talk.ts";
+export { readConversation, resolveOwnerWait } from "./repositories/talk.ts";
 export {
   advanceTrackerUpdate,
   readTrackerVersion,

@@ -1173,3 +1173,20 @@ test("settings verification uses the shared step-up transport", async (t) => {
   assert.equal(requests[0]?.headers.get("Factory-Step-Up"), stepUp.proof);
   assert.deepEqual(await requests[0]?.json(), body);
 });
+
+// A different command's receipt must not confirm an answer.
+test("answerAsk binds the option and revision to the pipeline and checks the receipt", async (t) => {
+  const receipt = fixture("commands/CommandReceipt/applied");
+  const requests = replies(t, Response.json(receipt, { status: 202 }));
+  const commandId = "cmd-1";
+  assert.ok(validateCommandId(commandId));
+  const body = {
+    commandId,
+    schemaId: "urn:factory:human-desk:AnswerAsk:1",
+    expectedRevision: "v1",
+    payload: { askId: "ask", replyTo: "ask", choice: { variant: "option", optionId: "o2" } },
+  } as const;
+  await assert.rejects(sdk.createClient(options).answerAsk("item", body), /Invalid response target/);
+  assert.equal(requests[0]?.url, `${baseUrl}/v1/projects/proj-1/pipelines/item/answers`);
+  assert.deepEqual(await requests[0]?.json(), body);
+});

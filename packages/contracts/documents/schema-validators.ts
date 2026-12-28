@@ -2084,6 +2084,7 @@ export const DECLARED_FIELD_NAMES: ReadonlySet<string> = new Set([
   "recipientScope",
   "recommendations",
   "recommended",
+  "recommendedOptionId",
   "reconcile.interval",
   "reconcileAttempt",
   "reconcileIntervalMs",

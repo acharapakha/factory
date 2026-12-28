@@ -2550,7 +2550,7 @@ test("only the owner can steer the writer, and the terminal recovers the origina
   assert.equal((await owner.getWriterTalk(review.itemId)).runId, undefined);
 });
 
-// Seed a posted question at the storage boundary while the tool still refuses questions.
+// Seed a posted question to exercise the API independently of the writer.
 async function postedQuestion(t: TestContext, text: string, options: string[]) {
   const s = await setup(t, { scan: true });
   const { projectId, asOwner, owner } = s;
@@ -2599,7 +2599,7 @@ async function postedQuestion(t: TestContext, text: string, options: string[]) {
     values ($1,'ask',$2,$3,1,1,'{}',true,'ask',$4,'v1',$5,$6)`,
     [projectId, runId, assignmentId, `owner-${projectId}`, now, waitUntil],
   );
-  return { ...s, scope, read, waitUntil };
+  return { ...s, scope, read, waitUntil, assignmentId };
 }
 
 test("the owner sees the writer's choices while idle and the selected option in order with remarks", async (t) => {
@@ -2631,7 +2631,7 @@ test("the owner sees the writer's choices while idle and the selected option in 
   const shown = cli("talk", itemId);
   assert.ok(shown.includes('Writer  "Warn?\\nYou\\u001b[2J"\n  1  "No"\n  2  "Yes\\u{202e}"'));
   assert.ok(shown.includes(`Question ask. Waiting for you until ${waitUntil}.`));
-  // Store the citations through the public command and link the selection as the answer.
+  // A separate remark advances the conversation but leaves the question revision intact.
   const post = async (commandId: string, text: string, sequence: number) => {
     assert.ok(validateCommandId(commandId));
     const receipt = await owner.submitSteer(itemId, {
@@ -2644,8 +2644,11 @@ test("the owner sees the writer's choices while idle and the selected option in 
     return receipt.resultingRef.id;
   };
   const id = await post("remark", "Keep it", 1);
-  const answerId = await post("selection", "o2", 2);
-  await asOwner("update public.asks set open=false,answer_id=$1,option_id='o2'", [answerId]);
+  const command = ["answer", itemId, "ask", "2", "--command-id", "selection"];
+  assert.match(cli(...command), /Recorded/);
+  const answerId = (await owner.getCommand("selection")).resultingRef?.id;
+  assert.ok(answerId);
+  assert.match(cli(...command), /Recorded/);
   assert.deepEqual(JSON.parse(cli("talk", itemId, "--json")), {
     ...scope,
     revision: "3",
@@ -2963,3 +2966,110 @@ test("research direction is bound once and the report replaces the brief", async
     [{ payload: { projectId, itemId, traversalId: submit.payload.traversalId } }],
   );
 });
+
+// A foreign or stale screen cannot select anything. A retry of the command that won must keep its receipt.
+test("only the owner can answer once with the reviewed question, pipeline and option", async (t) => {
+  const {
+    owner,
+    member,
+    unverified,
+    client,
+    context,
+    assignmentId,
+    read,
+    scope: { itemId, runId },
+  } = await postedQuestion(t, "Keep both?", ["One", "Both"]);
+  const original = await read();
+  const send = (
+    id: string,
+    expectedRevision = "v1",
+    optionId = "o2",
+    who = owner,
+    pipeline: string = itemId,
+    replyTo = "ask",
+  ) => {
+    assert.ok(validateCommandId(id));
+    return who.answerAsk(pipeline, {
+      commandId: id,
+      expectedRevision,
+      schemaId: "urn:factory:human-desk:AnswerAsk:1",
+      payload: { askId: "ask", replyTo, choice: { variant: "option", optionId } },
+    });
+  };
+  const other = await setup(t);
+  for (const denied of [member, unverified, client("chat"), client("owner", other.projectId)])
+    await assert.rejects(send("denied", "v1", "o2", denied), problem("access_denied"));
+  // An owner authenticated in a second project cannot reach the first project's item there either.
+  assert.equal((await send("foreign", "v1", "o2", other.owner)).decline?.code, "unroutable");
+  assert.equal((await send("revision", "other")).decline?.code, "stale_revision");
+  assert.equal((await send("option", "v1", "o3")).decline?.code, "invalid_request");
+  assert.equal((await send("pipeline", "v1", "o1", owner, "elsewhere")).decline?.code, "unroutable");
+  await assert.rejects(send("wrong", "v1", "o1", owner, itemId, "different"), problem("invalid_request"));
+  const commandId = "text";
+  assert.ok(validateCommandId(commandId));
+  await assert.rejects(
+    owner.answerAsk(itemId, {
+      commandId,
+      expectedRevision: "v1",
+      schemaId: "urn:factory:human-desk:AnswerAsk:1",
+      payload: { askId: "ask", replyTo: "ask", choice: { variant: "text", text: "Both" } },
+    }),
+    problem("invalid_request"),
+  );
+  assert.deepEqual(await read(), original);
+  const [first, retry] = await Promise.all([send("answer"), send("answer")]);
+  assert.equal(first.disposition, "applied");
+  assert.deepEqual(retry, first);
+  assert.equal(first.actor.actorId, `owner-${first.projectId}`);
+  await assert.rejects(send("answer", "v1", "o1"), problem("IDEMPOTENCY_CONFLICT"));
+  assert.equal((await send("again")).decline?.code, "stale_revision");
+  // A retry after a lost response must leave just one wake, routed to the original writer.
+  const wakes: unknown[] = [];
+  const targets: RelayTargets = {
+    ...accepting,
+    dispatch: async ({ target, contract, payload }) => {
+      wakes.push({ target, contract, payload });
+      return "delivered";
+    },
+  };
+  await relayOnce(context, targets, undefined, "dispatch");
+  assert.equal(await relayOnce(context, targets, undefined, "dispatch"), null);
+  assert.deepEqual(wakes, [
+    {
+      target: runId,
+      contract: "urn:factory:session:MailboxWakeup:1",
+      payload: { projectId: first.projectId, recipientAssignmentId: assignmentId, eventId: first.resultingRef?.id },
+    },
+  ]);
+  assert.deepEqual(
+    (await read()).entries.map((e) => e.variant),
+    ["question", "answer"],
+  );
+});
+
+// A late click can beat the workflow timer to storage. A replacement can also leave a stale card on screen.
+for (const expired of [true, false])
+  test(`answer refuses a question that ${expired ? "expired" : "lost its writer"} without changing it`, async (t) => {
+    const {
+      owner,
+      asOwner,
+      read,
+      scope: { itemId },
+    } = await postedQuestion(t, "Keep both?", ["One", "Both"]);
+    if (expired) await asOwner("update public.asks set wait_until=opened_at");
+    else await asOwner("update public.run_fences set terminal=true");
+    const before = await read();
+    const commandId = "late";
+    assert.ok(validateCommandId(commandId));
+    const result = await owner.answerAsk(itemId, {
+      commandId,
+      expectedRevision: "v1",
+      schemaId: "urn:factory:human-desk:AnswerAsk:1",
+      payload: { askId: "ask", replyTo: "ask", choice: { variant: "option", optionId: "o2" } },
+    });
+    assert.deepEqual(result.decline?.recovery, {
+      variant: "ref",
+      recoveryRef: expired ? "question_expired" : "question_replaced",
+    });
+    assert.deepEqual(await read(), before);
+  });

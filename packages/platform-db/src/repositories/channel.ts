@@ -10,14 +10,18 @@ import { type Head, savePlan } from "../statements/delegations.ts";
 import { waiting, writer } from "../statements/remarks.ts";
 import { itemEvidence, maxItemEvidence } from "../statements/run-evidence.ts";
 import * as turns from "../statements/runs.ts";
+import { runSnapshot } from "../statements/settings.ts";
+import { clock } from "../statements/step-up.ts";
+import * as talk from "../statements/talk.ts";
 import { TransactionError, type Tx } from "../transaction.ts";
 import { type AfterPositions, priorAnswer, recordActivityWith, rejectNul, repository } from "./activity.ts";
 import { assertSameSummary, saveChangeSummary } from "./assemblies.ts";
-import type { Artifact, LedgerEntry } from "./evidence.ts";
+import { type Artifact, type LedgerEntry, labelCursor } from "./evidence.ts";
 import type { Intent } from "./outbox.ts";
 import { conflict, invalid, stale, superseded } from "./refusal.ts";
 import type { LabelRules, TurnRules } from "./runs.ts";
 import { assertFence, bytes, execution, joinedLabels, json, key, reserved } from "./runs.ts";
+import { fitsRemark, thread } from "./talk.ts";
 
 export interface PresentationRules {
   deliveryTransition(
@@ -248,29 +252,107 @@ export async function stageDelegation(
   return stage(ctx, input, { tool: "delegate", inputDigest, proposalRef: inputDigest, admissionRef }, channel, plan);
 }
 
+function choices(input: C.PipelineAskInput) {
+  const { options, question, recommendedOptionId } = input;
+  if (
+    !C.validatePipelineAskInput(input) ||
+    input.to.variant !== "human" ||
+    input.refs ||
+    input.deadlineMs !== undefined ||
+    input.requestHandle ||
+    !recommendedOptionId ||
+    !options ||
+    options.length < 2 ||
+    options.length > 6 ||
+    !options.some((_, i) => recommendedOptionId === `o${i + 1}`) ||
+    ![question, ...options].every((v) => v.isWellFormed())
+  )
+    invalid("Invalid owner question");
+  rejectNul(input);
+  const text = `${question}\nIf time runs out, I recommend option ${recommendedOptionId.slice(1)}.`;
+  return { text, options };
+}
+
+async function canAsk(tx: Tx, t: C.LogicalTurn, fence: C.Fence, input: C.PipelineAskInput) {
+  const { text, options } = choices(input);
+  const [itemId] = await tx.query(turns.itemOfRun, fence.runId);
+  const [launch] = await tx.query(launchOf, ...execution(fence));
+  if (
+    !itemId ||
+    !launch?.writer ||
+    launch.review ||
+    launch.research ||
+    launch.delegation?.variant === "helper" ||
+    !(await currentWriter(tx, fence.runId, t.assignmentId, itemId))
+  )
+    superseded();
+  const [owner, ...more] = await tx.query(talk.respondent, t.projectId);
+  if (!owner || more.length) invalid("Missing unique owner");
+  const respondentId = `grant-${owner}`;
+  const prior = await thread(tx, itemId, respondentId);
+  if (
+    prior.entries.some((q) => q.kind === "question" && q.runId === fence.runId) ||
+    !fitsRemark(
+      prior,
+      text + options.join("") + options.reduce((a, b) => (Buffer.byteLength(a) > Buffer.byteLength(b) ? a : b)),
+      1,
+    )
+  )
+    invalid("Conversation full or writer already asked");
+  return { itemId, respondentId, text, options };
+}
+
+export async function stageQuestion(
+  ctx: ProjectContext,
+  turn: C.BatchRequest,
+  value: C.PipelineAskInput,
+  channel: StageRules,
+): Promise<C.StagedQuestion> {
+  const question = structuredClone(value);
+  choices(question);
+  const inputDigest = digest(json(question));
+  const askId = `ask-${digest(json({ turn: turn.logicalTurn, inputDigest })).slice(7)}`;
+  const { requestIdentity } = await stage(
+    ctx,
+    turn,
+    { tool: "pipeline_ask", proposalRef: askId, inputDigest, admissionRef: turn.fence.attemptId },
+    channel,
+    undefined,
+    question,
+  );
+  return { requestIdentity, askId, disposition: "staged" };
+}
+
 async function stage(
   ctx: ProjectContext,
   input: C.BatchRequest,
   value: Proposal,
   channel: StageRules,
   plan?: C.DelegateInput,
+  question?: C.PipelineAskInput,
 ) {
   const request = structuredClone(input);
   const { tool, inputDigest, proposalRef, admissionRef } = value;
   const { logicalTurn: t, fence } = request;
   if (
     !C.validateBatchRequest(request) ||
-    tool !== (plan ? "delegate" : "pipeline_send") ||
+    tool !== (question ? "pipeline_ask" : plan ? "delegate" : "pipeline_send") ||
     !C.validateDigest(inputDigest) ||
     !C.validateId(proposalRef) ||
     !C.validateId(admissionRef)
   )
     invalid("Invalid staging request");
   return repository(ctx).run(async (tx) => {
-    const row = await reserved(tx, ctx.projectId, t, fence, { shared: true });
+    const row = await reserved(tx, ctx.projectId, t, fence, { shared: !question });
     const slots = await tx.query(sql.slots, ...key(t));
     const match = slots.find((s) => s.tool === tool && s.request.inputDigest === inputDigest);
     if (match) return adopted(match.request, row.lineage, admissionRef, channel);
+    if ((question && slots.length) || slots.some((s) => s.tool === "pipeline_ask"))
+      conflict("Only one question fits a turn");
+    if (question) {
+      await labelCursor(tx);
+      await canAsk(tx, t, fence, question);
+    }
     if (plan && slots.some((s) => s.tool === tool)) conflict("The turn already has a delegation");
     const publicationSlot = (slots.at(-1)?.request.requestIdentity.publicationSlot ?? 0) + 1;
     const staged: C.StagedRequest = {
@@ -300,6 +382,16 @@ async function stage(
       )[0]
     )
       throw new TransactionError("conflict");
+    if (question)
+      await tx.query(
+        talk.stageAsk,
+        t.projectId,
+        proposalRef,
+        fence.runId,
+        ...key(t),
+        publicationSlot,
+        JSON.stringify(question),
+      );
     if (plan) await tx.query(savePlan, ctx.projectId, ...key(t), publicationSlot, JSON.stringify(plan));
     return next.value.state.request;
   });
@@ -328,7 +420,8 @@ function validate(command: C.TurnCommit, data: Checkpoint) {
   const { completion: c, publication } = data;
   if (
     c.turnOutcome === "approval_requested" ||
-    c.turnOutcome === "waiting_for" ||
+    (c.turnOutcome === "waiting_for" &&
+      (c.stagedRequests.length !== 1 || publication || c.wipCommit || data.resultRef)) ||
     publication?.proposals.some((p) => "wait" in p || p.message.kind === "question" || "spawn" in p || "ask" in p) ||
     Object.keys(data).some(
       (k) =>
@@ -347,7 +440,7 @@ function validate(command: C.TurnCommit, data: Checkpoint) {
     ) ||
     data.intents?.some((i) => i.kind === "dispatch" && i.contract === "pipeline.spawnRequested.v1")
   )
-    invalid("Asks, spawns and approval requests are unsupported");
+    invalid("Invalid wait, spawn or approval request");
   if (
     !C.validateTurnCommit(command) ||
     C.checkRules(command).length ||
@@ -400,7 +493,7 @@ function validate(command: C.TurnCommit, data: Checkpoint) {
     failureObservations: c.failureObservations,
     ...(data.resultRef === undefined ? {} : { resultRef: data.resultRef }),
   };
-  if (!C.validateContract("urn:factory:session:CommittedTurn:1", outcome).ok) invalid("Invalid turn outcome");
+
   return outcome;
 }
 
@@ -411,6 +504,7 @@ async function publications(
   staged: C.StagedRequest[],
   labels: C.Labels,
   channel: CheckpointRules,
+  question = false,
 ) {
   const { publication } = data;
   if (!publication) {
@@ -445,7 +539,7 @@ async function publications(
     })),
   });
   if (!result.ok) invalid(result.error);
-  if (result.value.some((r) => r.ask || r.spawn)) invalid("Asks and spawns are unsupported");
+  if (result.value.some((r) => Boolean(r.ask) !== question || r.spawn)) invalid("Unexpected wait or spawn");
   return result.value;
 }
 
@@ -457,6 +551,7 @@ async function checkpoint(
   outcome: C.CommittedTurn,
   hash: C.Digest,
   channel: CheckpointRules,
+  instanceId: string,
 ) {
   const { logicalTurn: t, fence, checkpointId, batchId, consumedDeliveryIds, evidenceIds, outcomeRef } = command;
   const current = await assertFence(tx, fence);
@@ -573,6 +668,54 @@ async function checkpoint(
     bound,
   });
   if (!mutations.ok) invalid(mutations.error);
+  const ask = slots.find((s) => s.tool === "pipeline_ask")?.request;
+  let promotion: [string, string, string, string, string] | undefined;
+  if (data.completion.turnOutcome === "waiting_for") {
+    if (!ask || !equal(ask.requestIdentity, messages[0]) || labels.sensitive) invalid("Missing staged question");
+    const { proposalRef: messageId, requestIdentity } = ask;
+    const [input] = await tx.query(talk.proposal, messageId);
+    if (!input || digest(json(input)) !== ask.inputDigest) invalid("Question changed");
+    const { itemId: pipelineId, respondentId, text, options } = await canAsk(tx, t, data.completion.fence, input);
+    const [assembly] = await tx.query(assemblyOf, ...execution(data.completion.fence));
+    if (!assembly || !("sessionId" in assembly.result)) invalid("Missing writer assembly");
+    const [snapshot] = await tx.query(runSnapshot, assembly.result.sessionId);
+    if (!snapshot) invalid("Missing question settings");
+    const duration = snapshot.values["channel.ask_deadline"].replace(/mo$/, " months");
+    const [now] = await tx.query(clock);
+    if (!now) invalid("Missing database clock");
+    const createdAt = new Date(now).toISOString();
+    promotion = [messageId, respondentId, checkpointId, createdAt, duration];
+    outcome.askIds = [messageId];
+    const wait = { target: { variant: "human" as const, respondentId } };
+    const publication: Publication & { wait: typeof wait } = {
+      proposalRef: messageId,
+      address: { variant: "human" },
+      humanAuthorized: true,
+      wait,
+      recipients: [],
+      admittedAssignments: [],
+      message: {
+        messageId,
+        pipelineId,
+        projectId: t.projectId,
+        identity: { variant: "turn", requestIdentity },
+        from: { kind: "run", instanceId, actorId: fence.runId },
+        address: "human",
+        kind: "question",
+        artifactRefs: [],
+        createdAt,
+        body: {
+          schemaId: "urn:factory:messaging:TypedMessageBody:1",
+          value: { variant: "inline", data: { variant: "question", text, options } },
+          labels: { untrusted: true, uSources: [messageId], sensitive: false, sSources: [] },
+          provenanceRef: messageId,
+          disclosureScopeRef: pipelineId,
+        },
+      },
+    };
+    data.publication = { pipelineId, roster: [], proposals: [publication] };
+  } else if (ask && messages.some((id) => equal(id, ask.requestIdentity))) invalid("Question requires a waiting turn");
+  if (!C.validateContract("urn:factory:session:CommittedTurn:1", outcome).ok) invalid("Invalid turn outcome");
   const posts = await publications(
     tx,
     mail,
@@ -580,6 +723,7 @@ async function checkpoint(
     staged.filter((r) => !equal(r.requestIdentity, delegation)),
     labels,
     channel,
+    Boolean(promotion),
   );
   const disposition: C.TurnDisposition = {
     logicalTurn: t,
@@ -635,6 +779,7 @@ async function checkpoint(
     for (const d of deliveries)
       await tx.query(sql.deliver, t.projectId, d.deliveryId, d.messageId, d.recipientAssignmentId, JSON.stringify(d));
   }
+  if (promotion && !(await tx.query(talk.promote, ...promotion))[0]) invalid("Question was not promoted");
   return { disposition, replay: false, reportContext };
 }
 
@@ -687,7 +832,14 @@ export async function commitTurn(
   const hash = digest(identity.input);
   let checked = false;
   const stored = await activity(ctx, identity, async ({ area, labelCursor }) => {
-    const { disposition, replay, reportContext } = await area.checkpoint(command, data, outcome, hash, channel);
+    const { disposition, replay, reportContext } = await area.checkpoint(
+      command,
+      data,
+      outcome,
+      hash,
+      channel,
+      repository(ctx).actor.instanceId,
+    );
     checked = true;
     const intents: Intent[] = disposition.postedMessageIds.map((eventId) => ({
       kind: "wake",

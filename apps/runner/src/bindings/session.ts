@@ -26,7 +26,14 @@ import type { HostSettings } from "./runner.ts";
 import { openTestRunner, recoverReproductions } from "./test-runner.ts";
 import type { runnerTracing } from "./tracing.ts";
 
-const SERVED_TOOLS = ["checkpoint", "evidence_read", "get_work_context", "pipeline_read", "record_evidence"];
+const SERVED_TOOLS = [
+  "checkpoint",
+  "evidence_read",
+  "get_work_context",
+  "pipeline_ask",
+  "pipeline_read",
+  "record_evidence",
+];
 
 export class ProgramCheckFailed extends Error {}
 
@@ -289,9 +296,11 @@ export async function openSessionHost(
     ...tracing?.(key, accounts.value),
     used: answers.used,
     async facts(execution) {
-      const stagedRequests = await answers.staged(execution);
+      const staged = await answers.staged(execution);
+      const waiting = !Array.isArray(staged);
+      const stagedRequests = waiting ? [staged.question] : staged;
       // No check of the factory runs on finished work yet, so none can have failed.
-      return { stagedRequests, failureObservations: [] };
+      return { stagedRequests, waiting, failureObservations: [] };
     },
     async policy(execution, head) {
       // Nothing records masked paths, contract tests or exploratory branches yet.

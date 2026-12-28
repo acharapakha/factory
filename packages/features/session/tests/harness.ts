@@ -337,6 +337,7 @@ export class Lab {
       hooks?: { dataConverter?: WorkerOptions["dataConverter"] };
       legacyChoice?: boolean;
       replayEachTask?: boolean;
+      restartAt?: Promise<void>;
     },
     act?: () => Promise<void>,
     pollHost?: string,
@@ -353,15 +354,16 @@ export class Lab {
       );
     const options = { connection: this.env.nativeConnection };
     const intervals = f.intervals ?? [];
-    const control = await Worker.create({
-      ...options,
-      activities: fakes("control"),
-      sinks: timingSink(intervals),
-      ...(f.hooks?.dataConverter && { dataConverter: f.hooks.dataConverter }),
-      taskQueue: CONTROL_QUEUE,
-      workflowBundle: this.bundle,
-      ...(f.replayEachTask && { maxCachedWorkflows: 0 }),
-    });
+    const startControl = () =>
+      Worker.create({
+        ...options,
+        activities: fakes("control"),
+        sinks: timingSink(intervals),
+        ...(f.hooks?.dataConverter && { dataConverter: f.hooks.dataConverter }),
+        taskQueue: CONTROL_QUEUE,
+        workflowBundle: this.bundle,
+        ...(f.replayEachTask && { maxCachedWorkflows: 0 }),
+      });
     const host = await Worker.create({ ...options, activities: fakes("host"), taskQueue: hostQueue("host") });
     const workflowId = `run/${f.start.runId}`;
     this.stopHost = () => host.shutdown();
@@ -371,13 +373,24 @@ export class Lab {
     const workers = [host, ...(poll ? [poll] : [])];
     const running = Promise.all(workers.map((w) => w.run()));
     try {
-      return await control.runUntil(async () => {
-        const handle = await this.env.client.workflow.start("session.RunWorkflow.v1", {
+      const start = () =>
+        this.env.client.workflow.start("session.RunWorkflow.v1", {
           taskQueue: CONTROL_QUEUE,
           workflowId,
           args: [f.start],
           workflowExecutionTimeout: f.start.runId.startsWith("busy-") ? "9 days" : "5 days",
         });
+      const first = await startControl();
+      const started = f.restartAt
+        ? await first.runUntil(async () => {
+            const handle = await start();
+            await f.restartAt;
+            return handle;
+          })
+        : undefined;
+      const control = started ? await startControl() : first;
+      return await control.runUntil(async () => {
+        const handle = started ?? (await start());
         await act?.();
         const histories = [];
         let result: unknown;

@@ -80,6 +80,27 @@ export const definitions = [
     },
   },
   {
+    name: "pipeline_ask",
+    description:
+      "Before building, ask the owner only about a choice still open and hard to undo later, such as stored data, published material or an interface others rely on. Otherwise decide and say in the change what you decided. Recommend one option (o1 for the first, o2 for the second, etc.). It applies if time runs out. After staging one question, end this turn immediately.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["to", "question", "options", "recommendedOptionId"],
+      properties: {
+        to: {
+          type: "object",
+          additionalProperties: false,
+          required: ["variant"],
+          properties: { variant: { enum: ["human"] } },
+        },
+        question: text,
+        options: { type: "array", minItems: 2, maxItems: 6, uniqueItems: true, items: text },
+        recommendedOptionId: { type: "string", pattern: "^o[1-6]$" },
+      },
+    },
+  },
+  {
     name: "delegate",
     description:
       "Stage parts of one change in order. Each helper uses a separate run and counts against this ticket's limits. Commit your changes and end the turn. Only a final result submits the plan for a decision.",

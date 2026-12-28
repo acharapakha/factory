@@ -18,6 +18,7 @@ import * as sql from "../statements/run-evidence.ts";
 import { contentKey, maxItemEvidence } from "../statements/run-evidence.ts";
 import { shareFence } from "../statements/runs.ts";
 import * as ship from "../statements/ship.ts";
+import { fallback } from "../statements/talk.ts";
 import type { Tx } from "../transaction.ts";
 import { priorAnswer, recordActivityWith, repository } from "./activity.ts";
 import {
@@ -33,6 +34,7 @@ import { type Artifact, raise } from "./evidence.ts";
 import { intakeOf } from "./intakes.ts";
 import { conflict, invalid, superseded } from "./refusal.ts";
 import { assertFence, execution, json, key, reserved } from "./runs.ts";
+import { addressedTo } from "./talk.ts";
 
 // Leave space for run outlines, item transitions and the final item outline.
 const maxForText = 4900;
@@ -523,7 +525,7 @@ async function ownerMail(tx: Tx, { runId, assignmentId, itemId }: RunEvidence["r
       !question ||
       !label ||
       question.sequence >= sequence ||
-      question.respondentId !== citation.actor.actorId ||
+      !addressedTo(question.respondentId, citation.actor) ||
       citation.text !== answer.optionId
     )
       invalid("Invalid answer");
@@ -558,9 +560,11 @@ export async function readTurnSources(ctx: ProjectContext, input: C.BatchRequest
     });
     const remarks = await ownerMail(tx, stored.run);
     const deliveries = await tx.query(mail, logicalTurn.assignmentId, null, fence.runId);
-    if (remarks.length || deliveries.length) await requireWriter(tx, fence, stored.run);
+    const expired = await tx.query(fallback, stored.run.itemId, stored.run.assignmentId);
+    if (expired.length || remarks.length || deliveries.length) await requireWriter(tx, fence, stored.run);
     return {
       evidence: stored,
+      expired,
       remarks,
       deliveries,
       earlierPasses,

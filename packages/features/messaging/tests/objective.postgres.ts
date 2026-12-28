@@ -15,10 +15,12 @@ import {
 import { canonicalJson, digest, digestBytes } from "@acharapakha/factory-contracts/digest";
 import {
   abandonTurn,
+  answerAsk,
   commitTurn,
   fenceAttempt,
   keepShipRecord,
   postRemark,
+  readConversation,
   readPresentation,
   readRunEvidence,
   readTogether,
@@ -33,6 +35,7 @@ import {
   recordRunTransition,
   reserveTurn,
   stageDelegation,
+  stageQuestion,
   submitDirection,
   submitIntake,
   writerTalk,
@@ -851,7 +854,7 @@ async function writing(t: TestContext) {
       fence = run.fence,
       deliveryIds: consumedDeliveryIds,
     }: Pick<TurnExecution, "logicalTurn" | "batchId" | "deliveryIds"> & Partial<Pick<TurnExecution, "fence">>,
-    turnOutcome: "result" | "continue" = "result",
+    turnOutcome: "result" | "continue" | "waiting_for" = "result",
     result: Pick<Parameters<typeof commitTurn>[2], "review" | "research"> = {},
     stagedRequests: RequestIdentity[] = [],
   ) {
@@ -909,7 +912,7 @@ async function writing(t: TestContext) {
     assert.deepEqual(await commit(), saved);
     return readTurn(context, { logicalTurn, checkpointId });
   }
-  return { s, run, post, talk, text, next, finish };
+  return { s, run, post, talk, text, next, finish, owner };
 }
 
 // Hold the project lock and queue the first transaction behind it, then the second behind the first.
@@ -2021,3 +2024,67 @@ test("closing run refuses missing helper report checkpoint, missing artifact, an
       /Unsafe turn content/.test(error.message ?? ""),
   );
 });
+
+// A new worker has only the posted record. Neither a retried checkpoint nor a repeated observation may
+// publish another question or turn a default into words attributed to the owner.
+for (const expired of [false, true])
+  test(`a fresh worker delivers the ${expired ? "fallback" : "owner choice"} for a real writer question once`, async (t) => {
+    const { s, run, finish, next, owner } = await writing(t);
+    const { itemId, assignmentId, logicalTurn, fence } = run;
+    const { context, projectId, store: files } = s;
+    const first = await present(s, run);
+    const ask = (question = "Keep both names?") =>
+      stageQuestion(
+        context,
+        { logicalTurn, fence },
+        {
+          to: { variant: "human" },
+          question,
+          options: ["Old", "Both"],
+          recommendedOptionId: "o2",
+        },
+        testChannelRules,
+      );
+    const staged = await ask();
+    assert.deepEqual(await ask(), staged);
+    await assert.rejects(ask("Different?"), /IDEMPOTENCY_CONFLICT/);
+    assert.deepEqual((await readConversation(owner, itemId))?.entries, []);
+    const { askId, requestIdentity } = staged;
+    assert.deepEqual((await finish(first.execution, "waiting_for", {}, [requestIdentity])).askIds, [askId]);
+    const q = (await readConversation(owner, itemId))?.entries[0];
+    assert.ok(q?.kind === "question" && q.state === "open");
+    const observe = () =>
+      messagingActivities({ context, files })["messaging.resolveWait.v1"]({
+        projectId,
+        itemId,
+        assignmentId,
+        questionMessageId: askId,
+        operation: { variant: "observe" },
+      });
+    assert.equal((await observe()).variant, "open");
+    if (expired) await s.asOwner("update public.asks set wait_until=opened_at where ask_id=$1", [askId]);
+    else {
+      const result = await answerAsk(owner, {
+        commandId: "choose",
+        operationName: "AnswerAsk",
+        target: itemId,
+        originalSchemaId: "urn:factory:human-desk:AnswerAsk:1",
+        servingBuild: "test",
+        causation: { variant: "root", correlationId: "choose" },
+        preconditions: { expectedRevision: q.revision },
+        payload: { askId, replyTo: askId, choice: { variant: "option", optionId: "o1" } },
+      });
+      assert.equal(result.disposition, "applied");
+    }
+    const end = await observe();
+    assert.equal(end.variant, expired ? "timed_out" : "answered");
+    assert.deepEqual(await observe(), end);
+    const second = await next();
+    assert.match(second.content.objective, expired ? /"recommended":"Both"/ : /"selected":"Old"/);
+    await finish(second.execution, "continue");
+    assert.doesNotMatch((await next()).content.objective, /Keep both names/);
+    assert.deepEqual(
+      (await readConversation(owner, itemId))?.entries.map((e) => e.state),
+      expired ? ["cancelled"] : ["answered", "received"],
+    );
+  });
