@@ -202,7 +202,11 @@ assert.equal(process.env.pnpm_config_pm_on_fail, "ignore");
     { command: DIRTY, end: passed, oldCode: passed },
   ]);
   assert.equal(homes.size, 4);
-  for (const home of homes) assert.ok(!existsSync(home));
+  for (const home of homes) {
+    // The sandbox's /tmp runs no programs, so a package that loads native code from its cache would fail there.
+    assert.equal(dirname(home), w.home);
+    assert.ok(!existsSync(home));
+  }
   assert.equal(readFileSync(join(w.home, "ignore"), "utf8"), "spare.txt\n");
 });
 
