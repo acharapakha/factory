@@ -3,13 +3,14 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, readdir, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
-import type { Labels, ProjectId } from "@acharapakha/factory-contracts";
+import type { ChangeSummary, Labels, ProjectId } from "@acharapakha/factory-contracts";
 import { digestBytes } from "@acharapakha/factory-contracts/digest";
 import type { IntakeOptions } from "@acharapakha/factory-features/intake/activities";
 import { repositoryPath } from "@acharapakha/factory-features/projects/api";
 import { type JoinRequest, joinBase } from "@acharapakha/factory-features/session/activities/host";
-import { clashReason, type JoinOutcome } from "@acharapakha/factory-features/ship/activities";
+import { clashReason, type JoinedChange, type JoinOutcome } from "@acharapakha/factory-features/ship/activities";
 import type { Scanner } from "@acharapakha/factory-platform/scan";
+import type { Reads } from "@acharapakha/factory-platform-db";
 import type { ArtifactStore } from "@acharapakha/factory-ports/artifact-store";
 
 export interface JoiningOptions {
@@ -106,6 +107,45 @@ export function endedCopies({
         ),
     );
   };
+}
+
+/**
+ * What the last review of the item read. A later move may follow several joins since then, and only a comparison with
+ * the copy that this run read can keep its approval.
+ */
+export async function reviewedRange(
+  folder: string,
+  {
+    item,
+    itemId,
+    headRevision: written,
+    summary: own,
+    mirrorPath,
+  }: {
+    readonly item: { readonly route: readonly { readonly stageId: string; readonly traversalId: string }[] };
+    readonly itemId: string;
+    readonly headRevision: string;
+    readonly summary: ChangeSummary;
+    readonly mirrorPath: string;
+  },
+  joins: readonly JoinedChange[],
+  read: Pick<Reads, "review" | "changeSummary">,
+): Promise<JoinRequest["reviewed"]> {
+  const stage = item.route.at(-2);
+  if (stage?.stageId !== "review") return undefined;
+  const run = await read.review(itemId);
+  if (
+    run?.traversalId !== stage.traversalId ||
+    run.phase !== "completed" ||
+    run.answer?.answer !== "approve" ||
+    run.answer.headRevision !== run.headRevision
+  )
+    return undefined;
+  const { headRevision } = run;
+  const prior = joins.find((j) => j.from === written && j.headRevision === headRevision);
+  const summary = headRevision === written ? own : prior && (await read.changeSummary(itemId, headRevision));
+  if (!summary || summary.truncated || summary.diffDigest !== run.answer.diffDigest) return undefined;
+  return { path: prior ? join(folder, prior.mirror) : mirrorPath, headRevision, baseRevision: summary.baseRevision };
 }
 
 export async function joinChange(

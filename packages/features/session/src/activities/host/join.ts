@@ -1,6 +1,6 @@
 import { mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
-import type { ChangeSummary, Labels } from "@acharapakha/factory-contracts";
+import { type ChangeSummary, foldPlainPath, type Labels } from "@acharapakha/factory-contracts";
 import { mirror, objectId, TooLarge } from "./git.ts";
 import { checkJoin, type PushHost } from "./push.ts";
 
@@ -57,9 +57,12 @@ async function apart(git: ReturnType<typeof mirror>, { reviewed, change, main }:
     if (headRevision !== change.headRevision) await git.take(path, headRevision, remaining);
     if (!(await git.descends(baseRevision, main.revision))) return undefined;
     const ours = await git.changes(baseRevision, headRevision);
-    const paths = new Set(ours.files.map(({ path }) => path));
+    // On a disk that ignores case two names can be one file. A name without a folded form proves nothing.
+    const paths = new Set(ours.files.map(({ path }) => foldPlainPath(path)));
+    if (paths.has(undefined)) return undefined;
     const theirs = await git.changes(baseRevision, main.revision);
-    if (theirs.files.every(({ path }) => !paths.has(path))) return headRevision;
+    const free = (path: string | undefined) => path !== undefined && !paths.has(path);
+    if (theirs.files.every(({ path }) => free(foldPlainPath(path)))) return headRevision;
   } catch {
     // A missing copy or an unreadable comparison leaves the join without proof.
   }

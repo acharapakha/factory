@@ -258,6 +258,7 @@ test("a change to the rules themselves stays visible and says that it can be tak
     "packages/features/pipeline/src/machines/ship_stage.generated.ts",
     "packages/features/human-desk/src/api/joined.ts",
     "packages/features/session/src/activities/host/join.ts",
+    "packages/features/session/src/activities/host/git.ts",
     "packages/features/ship/src/activities/join.ts",
     "apps/worker/src/bindings/joining.ts",
     // In these a statement, a decoder or a helper decides without a name of its own.
@@ -331,7 +332,6 @@ test("in the larger files only the code that decides who approves needs the owne
     ["packages/features/broker/src/activities/dispatch.ts", 2],
     ["packages/features/ship/src/activities/assess.ts", 5],
     ["packages/features/ship/src/activities/store.ts", 13],
-    ["packages/features/session/src/activities/host/git.ts", 3],
     ["packages/features/session/src/activities/host/finish.ts", 2],
     ["packages/features/intake/src/api/index.ts", 2],
     ["packages/features/session/src/activities/host/push.ts", 4],

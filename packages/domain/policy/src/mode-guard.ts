@@ -22,6 +22,7 @@ const GUARDED = [
   "packages/features/pipeline/src/machines/ship_stage.generated.ts",
   "packages/features/human-desk/src/api/joined.ts",
   "packages/features/session/src/activities/host/join.ts",
+  "packages/features/session/src/activities/host/git.ts",
   "packages/features/ship/src/activities/join.ts",
   "apps/worker/src/bindings/joining.ts",
   "packages/domain/policy/machines/approval.machine.json",
@@ -142,7 +143,6 @@ const WATCHED = new Map([
       "ticketNamed",
     ],
   ],
-  ["packages/features/session/src/activities/host/git.ts", ["changes", "diff", "files"]],
   ["packages/features/session/src/activities/host/finish.ts", ["checks", "runNamedChecks"]],
   ["packages/features/session/src/activities/host/push.ts", ["leadsToOne", "protectedPaths", "unnamed", "unsafeLink"]],
   [

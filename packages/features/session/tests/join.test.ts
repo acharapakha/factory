@@ -138,6 +138,12 @@ test("separate paths keep the writer's exact diff", async (t) => {
   assert.equal(joined.diffDigest, digestBytes(Buffer.from(`${patch}\n`)));
 });
 
+// Why: on a disk that ignores case, one of the two would replace the other, and a check on Linux doesn't see it.
+test("two names that differ only in case are one path", async (t) => {
+  const f = fixture(t, { f: NINE }, { "New.ts": "ours\n" }, { "new.ts": "theirs\n" });
+  assert.equal((await f.joined()).apart, undefined);
+});
+
 // Why: comparing only the last advance of main would forget the first edit to the writer's file.
 test("a second join still compares from the writer's base", async (t) => {
   const f = fixture(t, { f: NINE }, { f: NINE.replace("1", "one") }, { f: NINE.replace("9", "nine") });

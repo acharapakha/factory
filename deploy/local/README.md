@@ -134,7 +134,7 @@ With `approvalCode: false`, **a passed review approves the finished change witho
 
 The reviewer must use a different provider from every writer, including helpers and earlier passes. Its approval covers the exact commit and diff it read on this pass. It can approve critical changes too, **including changes to the approval rules themselves**. The card's title says `Approved without you by an independent review`. The repository's checks still have to pass.
 
-If the target branch moves, the factory joins it with the change and judges the joined commit again. The review still counts if the diff is identical and the two sides changed separate files since the base the reviewer read. A moved file counts under both names. The card names the commit the reviewer read. An approval from you or a program applies only to the commit it covered.
+If the target branch moves, the factory joins it with the change and judges the joined commit again. The review still counts if the diff is identical and the two sides changed separate files since the base the reviewer read. A moved file counts under both names, and names that differ only in case count as one. The card names the commit the reviewer read. An approval from you or a program applies only to the commit it covered.
 
 When a join displaces a passed review, the factory sends the joined commit straight to review before asking for approval. It can do this three times per ticket. Each review uses the ticket's budget and may use the same reviewer. If the branch moves again, the factory compares against the latest reviewed version.
 

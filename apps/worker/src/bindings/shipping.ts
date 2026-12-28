@@ -34,7 +34,7 @@ import {
 import { scanExact } from "@acharapakha/factory-platform/scan";
 import { type Reads, StorageRefusal } from "@acharapakha/factory-platform-db";
 import { approverStillCounts, criticalFacts } from "./critical.ts";
-import { copies, copiesOf, type JoiningOptions, joinChange } from "./joining.ts";
+import { copies, copiesOf, type JoiningOptions, joinChange, reviewedRange } from "./joining.ts";
 
 type Item = NonNullable<Awaited<ReturnType<Reads["item"]>>>;
 
@@ -333,29 +333,6 @@ export function shipping({
       read,
     );
   }
-  /** A later move may follow several joins since the last review. Compare with the copy that run read. */
-  async function reviewedRange(finished: Finished, joins: readonly JoinedChange[], read: Reads) {
-    const { item, itemId } = finished;
-    const stage = item.route.at(-2);
-    if (stage?.stageId !== "review") return undefined;
-    const run = await read.review(itemId);
-    if (
-      run?.traversalId !== stage.traversalId ||
-      run.phase !== "completed" ||
-      run.answer?.answer !== "approve" ||
-      run.answer.headRevision !== run.headRevision
-    )
-      return undefined;
-    const { headRevision } = run;
-    const prior = joins.find((j) => j.from === finished.headRevision && j.headRevision === headRevision);
-    const summary =
-      headRevision === finished.headRevision
-        ? finished.summary
-        : prior && (await read.changeSummary(itemId, headRevision));
-    if (!summary || summary.truncated || summary.diffDigest !== run.answer.diffDigest) return undefined;
-    const path = prior ? join(copiesOf(dataRoot, projectId), prior.mirror) : finished.mirrorPath;
-    return { path, headRevision, baseRevision: summary.baseRevision };
-  }
 
   /** Read the frozen mirror again each time, so the approval covers what is pushed. */
   async function rangeOf(
@@ -519,7 +496,7 @@ export function shipping({
       const { headRevision, baseRevision } = parent ?? finished;
       const afterPush = !!(pushed || carried);
       const onto = afterPush ? null : await lastPush(itemId, read);
-      const reviewed = await reviewedRange(finished, joins, read);
+      const reviewed = await reviewedRange(copiesOf(dataRoot, projectId), finished, joins, read);
       const change = {
         itemId,
         from: finished.headRevision,
