@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { type TestContext, test } from "node:test";
 import {
   type RunTransitionRequest,
+  type SettingsValues,
   validateItemId,
   validateRoleDefinition,
   validateWorkTypePackEntry,
@@ -11,16 +12,20 @@ import {
 import {
   fenceAttempt,
   openRepositories,
+  readTogether,
   recordCapacityPool,
   recordItemManifest,
   recordItemTransition,
   recordQuotaActivity,
   recordRunTransition,
   recordRuntimeRelease,
+  recordSettingsLayer,
   recordSnapshot,
   recordStageRuntime,
+  recordTurnUsage,
   revokeRuntimeRelease,
 } from "@acharapakha/factory-platform-db";
+import { startRun } from "@acharapakha/factory-platform-db/live-run";
 import { aFence, aLogicalTurn, aRelease, resolveTestSettings, testRunRules } from "@acharapakha/factory-testkit";
 import { liveProject } from "@acharapakha/factory-testkit/postgres";
 import { parse } from "yaml";
@@ -66,11 +71,11 @@ async function setup(t: TestContext, profiles: readonly string[], strict = false
   const release = aRelease({ profiles });
   for (const profile of release.manifest.profiles) profile.provider = providerOf(profile.profileId);
   await recordRuntimeRelease(context, { workflowId: "setup", effectSeq: 0 }, release);
-  const itemId = "item";
+  const itemId: string = "item-one";
   assert.ok(validateItemId(itemId));
   const item = { projectId, itemId, admissionId: "admission", workType: "ticket_with_review", riskRef: "risk" };
   const component = release.manifest.sandboxImage;
-  await recordItemManifest(context, item, {
+  const manifest: Parameters<typeof recordItemManifest>[2] = {
     projectId,
     itemId,
     manifestId: "manifest",
@@ -82,8 +87,9 @@ async function setup(t: TestContext, profiles: readonly string[], strict = false
     cohort: { variant: "stable" },
     followPolicyRef: "pinned",
     admittedAt: now,
-  });
-  const stage = { projectId, itemId, traversalId: "stage" };
+  };
+  await recordItemManifest(context, item, manifest);
+  const stage = { projectId, itemId, traversalId: "traversal-stage" };
   const labels = { sensitive: false, untrusted: true, uSources: ["source"], sSources: [] };
   const causation = { variant: "root", correlationId: "root" } as const;
   const itemFact = (eventId: string): Parameters<typeof recordItemTransition>[3] => ({
@@ -104,7 +110,15 @@ async function setup(t: TestContext, profiles: readonly string[], strict = false
   const pause = () =>
     recordItemTransition(
       context,
-      { projectId, itemId, workflowId: "wi/item", effectSeq: 2, fromState: "running", toState: "paused", causation },
+      {
+        projectId,
+        itemId,
+        workflowId: `wi/${itemId}`,
+        effectSeq: 2,
+        fromState: "running",
+        toState: "paused",
+        causation,
+      },
       {},
       itemFact("pause"),
     );
@@ -113,7 +127,7 @@ async function setup(t: TestContext, profiles: readonly string[], strict = false
     {
       projectId,
       itemId,
-      workflowId: "wi/item",
+      workflowId: `wi/${itemId}`,
       effectSeq: 0,
       fromState: "received",
       toState: "running",
@@ -123,14 +137,14 @@ async function setup(t: TestContext, profiles: readonly string[], strict = false
       expectedRevision: 0,
       workType: item.workType,
       manifestId: "manifest",
-      enter: { stageId: "review", traversalId: "stage" },
+      enter: { stageId: "review", traversalId: stage.traversalId },
     },
     itemFact("start"),
   );
-  const snapshot = (effectSeq: number, chain: string[]) =>
+  const snapshot = (effectSeq: number, chain: string[], cap?: SettingsValues["spend.hard_cap"], machineId = "mac") =>
     recordSnapshot(
       context,
-      { workflowId: "settings", effectSeq, machineId: "mac", resolvedAt: now, labels, provenanceRef: "settings" },
+      { workflowId: "settings", effectSeq, machineId, resolvedAt: now, labels, provenanceRef: "settings" },
       { scope: stage, applyPoint: "next_stage" },
       (layers) => {
         const resolved = resolveTestSettings(layers);
@@ -149,6 +163,7 @@ async function setup(t: TestContext, profiles: readonly string[], strict = false
           ...resolved,
           values: {
             ...resolved.values,
+            ...(cap && { "spend.hard_cap": cap }),
             "machine.providers.claude": { adapter: "claude", image: "image" },
             "machine.providers.codex": { adapter: "codex", image: "image" },
             "user.model_profiles.{id}": modelProfiles,
@@ -158,11 +173,11 @@ async function setup(t: TestContext, profiles: readonly string[], strict = false
       },
     );
   const settingsSnapshotRef = (await snapshot(0, [...profiles])).snapshotRef.id;
-  const pin = { stageRuntimeRef: "stage", settingsSnapshotRef, pinnedAt: now };
+  const pin = { stageRuntimeRef: stage.traversalId, settingsSnapshotRef, pinnedAt: now };
   const scopeOfStage = { ...stage, itemManifestRef: "manifest" };
   await recordStageRuntime(
     context,
-    { ...scopeOfStage, workflowId: "wi/item", effectSeq: 1, trigger: { variant: "stage_entered" } },
+    { ...scopeOfStage, workflowId: `wi/${itemId}`, effectSeq: 1, trigger: { variant: "stage_entered" } },
     pin,
   );
   await snapshot(1, []);
@@ -177,8 +192,9 @@ async function setup(t: TestContext, profiles: readonly string[], strict = false
     runtimeManifestRef: release.manifest.manifestId,
     selectionRevision: 0,
   };
-  const attempt = async (runId: string, generation = 1) => {
+  const attempt = async (runId: string, generation = 1, selection = scopeOfStage, task?: string) => {
     const request = run(runId, generation);
+    if (task) request.assignmentId = aLogicalTurn({ assignmentId: task }).assignmentId;
     const { fence } = request;
     const requestId = `${runId}-${generation}`;
     const next = {
@@ -192,14 +208,28 @@ async function setup(t: TestContext, profiles: readonly string[], strict = false
     await recordStageRuntime(
       context,
       {
-        ...scopeOfStage,
+        ...selection,
         workflowId: `run/${runId}`,
         effectSeq: 0,
         trigger: { variant: "provision_session", assignmentId: request.assignmentId, sessionId: runId },
       },
-      pin,
+      { ...pin, stageRuntimeRef: selection.traversalId },
     );
     return request;
+  };
+  // Only runtime resolution links a waiting ticket to its run before assembly.
+  const otherTicket = async () => {
+    const itemId = "item-two";
+    assert.ok(validateItemId(itemId));
+    const manifestId = "second-manifest";
+    await recordItemManifest(context, { ...item, itemId, admissionId: "another" }, { ...manifest, itemId, manifestId });
+    const traversalId = "another-stage";
+    await asOwner(
+      `insert into public.items_projection values ($1,$2,'task','running',0,'{"variant":"stable"}',$3,$4,1,'origin')`,
+      [projectId, itemId, manifestId, JSON.stringify([{ stageId: "implement", traversalId }])],
+    );
+    return (generation = 1) =>
+      attempt("waiting", generation, { projectId, itemId, traversalId, itemManifestRef: manifestId });
   };
   /** Stores that the run was cancelled, as a run does just before it ends. */
   const cancel = async (runId: string) => {
@@ -266,8 +296,31 @@ async function setup(t: TestContext, profiles: readonly string[], strict = false
     );
   /** The run had a session for the item. */
   const worked = (runId: string) =>
-    asOwner("insert into public.runs values ($1,$2,$3,'stage','assignment','claude',null)", [projectId, runId, itemId]);
-  return { context, pool, limit, revoke, worked, run, attempt, pause, cancel, choice, call, review, writer };
+    asOwner("insert into public.runs values ($1,$2,$3,$4,'assignment','claude',null)", [
+      projectId,
+      runId,
+      itemId,
+      stage.traversalId,
+    ]);
+  return {
+    context,
+    projectId,
+    asOwner,
+    otherTicket,
+    snapshot,
+    pool,
+    limit,
+    revoke,
+    worked,
+    run,
+    attempt,
+    pause,
+    cancel,
+    choice,
+    call,
+    review,
+    writer,
+  };
 }
 
 // One host slot is shared by every run, so a second run must neither start early nor lose its place for good.
@@ -795,4 +848,170 @@ test("an elapsed unknown reset permits a trial and a new refusal restores the wa
     retryAt: at(60),
     skipped: [{ profileId: "main", reason: "rate_limited" }],
   });
+});
+
+async function split(t: TestContext, profileId = "main") {
+  const fixture = await setup(t, ["main", "other"]);
+  const { call, attempt, pool, otherTicket } = fixture;
+  await pool("main", 2);
+  await pool("other");
+  const helper = async (index: number) => ({
+    ...(await attempt(`part-${index}`, 1, undefined, `helper-writer-${index}`)),
+    profileId: "main",
+    requestId: `part-${index}`,
+  });
+  const first = await helper(0);
+  const second = await helper(1);
+  const another = await otherTicket();
+  const waiting = { ...(await another()), profileId, requestId: "waiting" };
+  const admit = call["scheduling.admit.v1"];
+  const full = { variant: "unavailable", reason: "no_slot", heldBy: [first.runId] };
+  assert.equal((await admit(first)).variant, "granted");
+  assert.deepEqual(await admit(waiting), full);
+  const release = ({ projectId, runId, requestId, fence }: typeof first, reason: "wait" | "ended") =>
+    call["scheduling.release.v1"]({ projectId, runId, requestId, fence, reason });
+  return { ...fixture, first, second, helper, another, waiting, admit, release, full };
+}
+
+// The other ticket has no session yet. Winning the next poll must not give both places to one ticket.
+test("a second helper leaves the free place for the waiting ticket", async (t) => {
+  const { first, second, waiting, admit, limit, full, release } = await split(t);
+  await limit(2);
+  assert.deepEqual(await admit(second), full);
+  await release(first, "wait");
+  assert.deepEqual(await admit(second), full);
+  assert.equal((await admit(waiting)).variant, "granted");
+  // The resident already owns its sandbox and must be able to finish.
+  assert.equal((await admit({ ...first, requestId: "resume" })).variant, "granted");
+});
+
+// A poll that lost its priority cannot block later polls, even when nobody withdraws it.
+const unusable = [
+  "cancelled",
+  "stopped",
+  "superseded",
+  "item over",
+  "account exhausted",
+  "account on trial",
+  "pool full",
+];
+for (const reason of unusable)
+  test(`a second helper can use the spare place when the waiter is ${reason}`, async (t) => {
+    const { context, second, another, waiting, admit, limit, full, cancel, revoke, pool, asOwner } = await split(
+      t,
+      reason === "account exhausted" ? "other" : "main",
+    );
+    await limit(2);
+    assert.deepEqual(await admit(second), full);
+    if (reason === "cancelled") await cancel(waiting.runId);
+    if (reason === "stopped") await revoke(waiting.runId);
+    if (reason === "superseded") await another(2);
+    // The run died without storing its end. Only its item tells.
+    if (reason === "item over")
+      await asOwner("update public.items_projection set status='failed' where item_id='item-two'", []);
+    // After a refusal has elapsed an account serves one trial at a time, and here the first helper has it.
+    const trial = reason === "account on trial";
+    if (reason === "account exhausted" || trial)
+      await recordQuotaActivity(
+        context,
+        { workflowId: "quota", effectSeq: 0, operation: "test", input: {} },
+        async ({ area }) => {
+          const account = trial
+            ? { provider: "claude", providerAccountRef: "account" }
+            : { provider: "codex", providerAccountRef: "second" };
+          await area.retry(account, "limit", () => ({
+            observedAt: new Date(Date.now() - (trial ? 90_000 : 0)).toISOString(),
+            retryAt: new Date(Date.now() + (trial ? -60_000 : 60_000)).toISOString(),
+            consecutiveFailures: 1,
+          }));
+          return { result: true };
+        },
+      );
+    if (reason === "pool full") await pool("main", 1);
+    assert.equal(
+      (await admit(reason === "pool full" || trial ? { ...second, requestId: "other", profileId: "other" } : second))
+        .variant,
+      "granted",
+    );
+  });
+
+// The same ticket must not queue behind its own pending helpers, or take the last place twice.
+test("a single place passes to the next helper and only one concurrent poll can take the spare", async (t) => {
+  const { first, second, helper, waiting, admit, limit, full, release, cancel } = await split(t);
+  assert.deepEqual(await admit(second), full);
+  await release(first, "ended");
+  assert.equal((await admit(second)).variant, "granted");
+  await limit(2);
+  const third = await helper(2);
+  assert.deepEqual(await admit(third), { ...full, heldBy: [second.runId] });
+  await cancel(waiting.runId);
+  const fourth = await helper(3);
+  assert.deepEqual((await Promise.all([admit(third), admit(fourth)])).map((r) => r.variant).sort(), [
+    "granted",
+    "unavailable",
+  ]);
+});
+
+// After the limit was lowered, a second place beside a resident would still fit the host. It isn't the ticket's to take.
+test("with one place a second helper waits for a resident although nobody else does", async (t) => {
+  const { first, second, waiting, admit, full, release, cancel, worked } = await split(t);
+  await worked(first.runId);
+  await cancel(waiting.runId);
+  await release(first, "wait");
+  assert.deepEqual(await admit(second), full);
+});
+
+// A resident owns its place even while another ticket waits. Ordinary assignments keep their admission rule.
+test("a resident helper can resume and a reviewer can start while another ticket waits", async (t) => {
+  const { first, second, admit, limit, full, release, attempt } = await split(t);
+  await release(first, "wait");
+  await limit(2);
+  assert.deepEqual(await admit(second), full);
+  assert.equal((await admit({ ...first, requestId: "resume" })).variant, "granted");
+  assert.equal(
+    (await admit({ ...(await attempt("review")), requestId: "review", profileId: "main" })).variant,
+    "granted",
+  );
+});
+
+// An unreported turn might already have spent the budget. A new cap can also arrive after the stage was pinned.
+test("helper width needs known spend, two places, two parts and no cap", async (t) => {
+  const project = await setup(t, ["main"]);
+  const { context, limit, projectId } = project;
+  const { runId, logicalTurn, fence } = await startRun(project, "writer", { item: "one", traversal: "stage" });
+  const width = (parts = 3) => readTogether(context, (read) => read.helperWidth(runId, parts));
+  await limit(2);
+  assert.equal(await width(), 1);
+  await recordTurnUsage(context, {
+    runId,
+    generation: fence.generation,
+    turn: logicalTurn.logicalTurnSeq,
+    newInputTokens: 1,
+    cachedInputTokens: 0,
+    outputTokens: 1,
+  });
+  assert.equal(await width(), 2);
+  assert.equal(await width(1), 1);
+  await limit(1);
+  assert.equal(await width(), 1);
+  await limit(2);
+  const money = { variant: "money", limit: { amount: "5", currency: "USD" } } as const;
+  await project.snapshot(2, [], money, "different");
+  assert.equal(await width(), 2);
+  await project.snapshot(3, [], money);
+  assert.equal(await width(), 1);
+  await project.snapshot(4, []);
+  assert.equal(await width(), 2);
+  await recordSettingsLayer(
+    context,
+    { workflowId: "cap", effectSeq: 0 },
+    {
+      layer: "project",
+      subjectId: projectId,
+      expectedRevision: 0,
+      effectiveFrom: now,
+      values: { "spend.hard_cap": { variant: "tokens", limit: 500 } },
+    },
+  );
+  assert.equal(await width(), 1);
 });

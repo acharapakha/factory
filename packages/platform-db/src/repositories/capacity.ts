@@ -12,6 +12,7 @@ import type { ProjectContext } from "../bindings.ts";
 import * as sql from "../statements/capacity.ts";
 import * as quota from "../statements/quota.ts";
 import { shareFence } from "../statements/runs.ts";
+import type { Tx } from "../transaction.ts";
 import { rejectNul, repository } from "./activity.ts";
 import { labelCursor } from "./evidence.ts";
 import { agentLimit, MAX_AGENTS, policy } from "./intakes.ts";
@@ -69,6 +70,16 @@ export async function recordCapacityPool(ctx: ProjectContext, value: CapacityPoo
 export async function readCapacityPools(ctx: ProjectContext, profileId: string, hostId?: string) {
   if (!validateId(profileId) || (hostId !== undefined && !validateId(hostId))) invalid("Invalid capacity pool query");
   return repository(ctx).run((tx) => tx.query(sql.pools, profileId, hostId ?? null));
+}
+
+async function firstPlaceWaiting(tx: Tx, item: string, allowance: AdmitCapacityOptions["allowance"], now: string) {
+  for (const { provider, providerAccountRef, busy } of await tx.query(sql.waitingAccounts, item)) {
+    if (!allowance) return true;
+    const [account] = await tx.query(quota.read, provider, providerAccountRef);
+    const { block, trial } = allowance(account, now);
+    if (!block && !(trial && busy)) return true;
+  }
+  return false;
 }
 
 export async function admitCapacitySlot(
@@ -139,6 +150,10 @@ export async function admitCapacitySlot(
       if (block) return { variant: "binding_exhausted", providerAccountRef, hostId, resetsAt: block.retryAt };
       if (trial) trialAccount = only;
     }
+    const wait = async (heldBy: (typeof runId)[]) => {
+      if (!row?.hostId) await tx.query(sql.waitPool, requestId, profileId, host);
+      return heldBy.length ? { ...unavailable, heldBy } : unavailable;
+    };
     const limit = agentLimit((await policy(tx)).maxOpen);
     const holders = await tx.query(
       sql.holders,
@@ -150,19 +165,28 @@ export async function admitCapacitySlot(
     for (const holder of holders)
       if (holder.ended) await tx.query(sql.release, holder.requestId, grantedAt, "run_ended");
     const running = holders.filter((h) => !h.ended);
-    if (running.length >= limit) return { ...unavailable, heldBy: running.map((h) => h.runId) };
+    if (running.length >= limit) return wait(running.map((h) => h.runId));
     const heldBy = running.filter((h) => h.competing).map((h) => h.runId);
-    if (trialAccount && heldBy.length) return { ...unavailable, heldBy };
+    if (trialAccount && heldBy.length) return wait(heldBy);
     const [pool] = await tx.query(sql.available, profileId, host);
-    if (!pool) return heldBy.length ? { ...unavailable, heldBy } : unavailable;
+    if (!pool) return wait(heldBy);
 
     // After lowering the limit, the items at work finish one turn at a time. One that waits must not keep the next run
     // of another from starting, as long as the host has room for both.
     const residents = await tx.query(sql.residents);
-    const taken = residents.length + running.length;
-    const room = taken < limit || (taken < MAX_AGENTS && (await tx.query(sql.continuesItem, runId))[0]);
-    if (!residents.includes(runId) && !room)
-      return { ...unavailable, heldBy: [...residents, ...running.map((h) => h.runId)] };
+    if (!residents.includes(runId)) {
+      const occupied = [...residents, ...running.map((h) => h.runId)];
+      const room = occupied.length < limit;
+      if (!room && (occupied.length >= MAX_AGENTS || !(await tx.query(sql.continuesItem, runId))[0]))
+        return wait(occupied);
+
+      // Before assembly the workflow's helper assignment is already known. A second place must be spare,
+      // even when a continuation could otherwise start alongside a resident after the limit was lowered.
+      if (occupied.length && /^helper-.+-[0-9]+$/.test(request.assignmentId)) {
+        const [item] = await tx.query(sql.sharedItem, [runId, ...occupied]);
+        if (item && (!room || (await firstPlaceWaiting(tx, item, allowance, grantedAt)))) return wait(occupied);
+      }
+    }
     if (!(await tx.query(sql.grantSlot, requestId, reservationId, pool.poolId, grantedAt))[0]) conflict();
     return { variant: "granted", reservationIds: [reservationId], generation: fence.generation, hostId: pool.hostId };
   });
