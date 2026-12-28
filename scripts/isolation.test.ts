@@ -5,46 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { required } from "@acharapakha/factory-testkit/isolation-manifest";
-
-const cli = (...args: string[]) => spawnSync(process.execPath, ["scripts/isolation.ts", ...args], { encoding: "utf8" });
-
-// Why: an unknown diff or a main run must require proof, while a docs-only PR can avoid the stack.
-test("selects isolation unless the change is known to be irrelevant", () => {
-  for (const [event, paths, expected] of [
-    ["pull_request", "docs/adr/example.md\0", "false"],
-    ["push", "docs/adr/example.md\0", "true"],
-    ["pull_request", "", "true"],
-    ["pull_request", "docs/adr/example.md\0new-surface/file.ts\0", "true"],
-    ["pull_request", "docs/adr/looks-safe.md", "true"],
-    ["pull_request", "packages/platform-db/schema/tables.yaml\0", "true"],
-    ["pull_request", "apps/runner/src/bindings/tracing.ts\0", "true"],
-    ["pull_request", "packages/platform/otel/src/export.ts\0", "true"],
-    ["pull_request", "scripts/runner-telemetry.live.ts\0", "true"],
-  ] as const) {
-    const result = spawnSync(process.execPath, ["scripts/isolation.ts", "select", event], {
-      encoding: "utf8",
-      input: paths,
-    });
-    assert.equal(result.status, 0, result.stderr);
-    assert.equal(result.stdout.trim(), expected);
-  }
-});
-
-// Why: the aggregate check must distinguish an approved skip from an incomplete required run.
-test("accepts a required success or an explicitly approved skip", () => {
-  for (const [required, result, status] of [
-    ["true", "success", 0],
-    ["false", "skipped", 0],
-    ["true", "skipped", 1],
-    ["true", "cancelled", 1],
-    ["true", "failure", 1],
-    ["", "skipped", 1],
-  ] as const) {
-    const checked = cli("gate", required, result);
-    assert.equal(checked.status, status);
-    if (status === 1) assert.match(checked.stderr, /Isolation gate/);
-  }
-});
+import { select } from "./ci-jobs.ts";
 
 // Why: a successful Node process can have omitted or skipped a required proof.
 test("requires every registered isolation proof to pass", async (t) => {
@@ -100,8 +61,8 @@ test("CI runs every part, and every database proof belongs to exactly one", () =
     return result.stdout.trim().split("\n");
   };
   const rows = run("bash", "packages/platform-db/tests/postgres.sh", "--files").map((line) => line.split(" "));
-  const [, parts = ""] = /part: \[(.+)\]/.exec(readFileSync(".github/workflows/ci.yml", "utf8")) ?? [];
-  assert.deepEqual(parts.split(", ").sort(), [...new Set(rows.map(([part]) => part))].sort());
+  const started = select("push", []).isolation?.map(({ part }) => part);
+  assert.deepEqual(started?.sort(), [...new Set(rows.map(([part]) => part))].sort());
   // A proof says in its first lines who starts it, or by its name.
   const proofs = run(
     "git",
