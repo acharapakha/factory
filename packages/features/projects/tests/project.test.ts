@@ -88,9 +88,11 @@ test("setup checks the launch switches without storing them", () => {
     'criticalPaths: ["infra/**"]',
     "allowedHosts: [registry.npmjs.org]",
     "passthrough: false",
+    "reviewApproval: false",
     "helpers: true",
     "linearProjectId: 8a6a30f3-0000-4000-8000-000000000001",
     "approvalCode: false\npassthrough: true",
+    "approvalCode: false\nreviewApproval: true",
   ])
     assert.deepEqual(parseProjectFile(`${file}\n${line}`, defaults), without);
 });
@@ -109,6 +111,7 @@ for (const [name, text, line] of [
   ["passthrough in words", `${file}\npassthrough: "true"`, 19],
   // Without the other line a code is needed, and a line in a file must not replace it.
   ["passthrough beside a code", `${file}\npassthrough: true`, 19],
+  ["review approval beside a code", `${file}\nreviewApproval: true`, 19],
   ["critical paths without a list", `${file}\ncriticalPaths: infra/**`, 19],
   ["critical paths with a number", `${file}\ncriticalPaths: [1]`, 19],
   ["duplicate", `${file}\nprovider: claude`, 19],
@@ -168,6 +171,25 @@ test("reject host lists that the runner could not use", () => {
       value,
     );
   }
+});
+
+// Why: with this line a review can approve in the owner's place, so it is off unless the file says otherwise.
+test("read reviewApproval as a launch switch, off by default", () => {
+  const read = (lines: string) => {
+    const parsed = parseProjectFileWithLaunch(`${file}${lines}`, defaults);
+    return parsed.ok ? parsed.value.launch.reviewApproval : parsed.error.code;
+  };
+  assert.equal(read(""), false);
+  assert.equal(read("\nreviewApproval: false"), false);
+  assert.equal(read("\napprovalCode: false\nreviewApproval: true"), true);
+  for (const lines of [
+    "\nreviewApproval: true",
+    "\napprovalCode: true\nreviewApproval: true",
+    '\napprovalCode: false\nreviewApproval: "true"',
+    "\nreviewApproval: 0",
+    "\nreviewApproval:",
+  ])
+    assert.equal(read(lines), "invalid_review_approval", lines);
 });
 
 // Why: the tickets of a report go into the Linear project that this line names, and into none without it.
