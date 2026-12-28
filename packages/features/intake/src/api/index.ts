@@ -215,6 +215,8 @@ function checkRunnableWorkType(workType: WorkTypePackEntry) {
 
 /** The project file sets the minimum: a project whose kind has a review never starts a kind without one. */
 export function chooseWorkType(projectWorkType: string, workTypes: readonly WorkTypePackEntry[], requested?: string) {
+  // Only a ticket can choose research, whatever its stages are.
+  if (projectWorkType === "research") return err("unsupported_work_type");
   const typeId = requested ?? projectWorkType;
   const named = (id: string) => workTypes.filter(({ definition }) => definition.typeId === id);
   const [own] = named(projectWorkType);
@@ -223,7 +225,7 @@ export function chooseWorkType(projectWorkType: string, workTypes: readonly Work
   if (others.length > 0 || !validWorkTypeEntry(chosen)) return err("invalid_work_type");
   const minimum = kindOfWork(own);
   if (!minimum.ok) return err("unsupported_work_type");
-  // A ticket can choose research, which changes nothing and so needs no review.
+  // Research changes nothing, so it needs no review.
   if (typeId === "research") return ok(chosen);
   const kind = kindOfWork(chosen);
   if (!kind.ok) return err("unsupported_work_type");

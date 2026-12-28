@@ -29,6 +29,12 @@ export function kindOfWork({
   }
   if (!writes) return err("it needs a stage implement with the role lead, which writes the change");
   if (!ships) return err("it needs a stage ship with the ship gate");
+  const successes = new Set(
+    definition.terminationOutcomes.filter(({ successful }) => successful).map(({ outcomeId }) => outcomeId),
+  );
+  for (const { from, to } of definition.edges)
+    if (from !== "ship" && to.variant === "terminate" && successes.has(to.outcomeId))
+      return err(`stage ${from} ends the work as delivered, which only ship may do`);
   if (reviewed) {
     // Every stage that the start or the writer reaches without passing the review.
     const reached = new Set([definition.initialStage, "implement"]);

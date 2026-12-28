@@ -170,11 +170,13 @@ const json = (value: object): JsonValue => JSON.parse(JSON.stringify(value));
 type WorkTypes = Pick<Packs, "workTypes">["workTypes"];
 /** Refuses a work type that no pack has or that a project can't have. */
 export function checkWorkType(name: string, workTypes: WorkTypes): void {
-  const usable = workTypes.filter((entry) => kindOfWork(entry).ok).map(({ definition }) => definition.typeId);
+  // Only a ticket can choose research, whatever its stages are.
+  const usable = workTypes
+    .filter((entry) => entry.definition.typeId !== "research" && kindOfWork(entry).ok)
+    .map(({ definition }) => definition.typeId);
   if (usable.includes(name)) return;
   const found = workTypes.find(({ definition }) => definition.typeId === name);
   if (!found) throw new SetupRefused("unknown_work_type", undefined, usable);
-  // A ticket can choose research, so that refusal needs no reason.
   const kind = kindOfWork(found);
   if (name === "research" || kind.ok) throw new SetupRefused("ticket_only", undefined, usable);
   throw new SetupRefused("cannot_run", undefined, usable, kind.error);

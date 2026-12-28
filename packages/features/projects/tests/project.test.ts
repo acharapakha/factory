@@ -388,6 +388,7 @@ const changeKind = (typeId: string, gates: readonly string[] = []) => ({
     requiredOutputs: [],
     humanCheckpoints: [],
     completionPredicates: [],
+    terminationOutcomes: [],
   },
   stageBindings: [
     { stageId: "implement", primaryRole: "lead", parallelism: "single", gates },
@@ -397,15 +398,15 @@ const changeKind = (typeId: string, gates: readonly string[] = []) => ({
 
 // Why: a new file is enough for a new kind, and a kind that can't run has to say why.
 test("accept a project kind by its stages, not by its name", () => {
-  const workTypes = [changeKind("documentation"), changeKind("broken", ["validator"])] as unknown as Parameters<
-    typeof checkWorkType
-  >[1];
+  const kinds = [changeKind("documentation"), changeKind("research"), changeKind("broken", ["validator"])];
+  const workTypes = kinds as unknown as Parameters<typeof checkWorkType>[1];
   checkWorkType("documentation", workTypes);
   assert.throws(() => checkWorkType("broken", workTypes), {
     code: "cannot_run",
     why: "stage implement needs gates that are not carried yet: validator",
     workTypes: ["documentation"],
   });
+  assert.throws(() => checkWorkType("research", workTypes), { code: "ticket_only", workTypes: ["documentation"] });
 });
 
 /** The digest that setup claims the project with. The stubs end the setup there, so it writes nothing. */

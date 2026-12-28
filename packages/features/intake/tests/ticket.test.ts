@@ -362,6 +362,14 @@ test("refuse a selected or project kind that can't run", () => {
     assert.deepEqual(chooseWorkType(own, [entry, broken], requested), { ok: false, error: "unsupported_work_type" });
 });
 
+test("refuse research as a project's kind, even if its stages are a change", () => {
+  const research = { ...entry, definition: { ...entry.definition, typeId: "research" } };
+  assert.deepEqual(chooseWorkType("research", [entry, research], project.workType), {
+    ok: false,
+    error: "unsupported_work_type",
+  });
+});
+
 test("owner ticket reads accept startable states without checking blockers", async () => {
   for (const category of ["triage", "backlog", "unstarted", "started"] as const) {
     const answer = await read({

@@ -66,6 +66,19 @@ const refusals: readonly (readonly [string, WorkTypePackEntry, string])[] = [
   ],
   ["no ship gate", bind("ship", { gates: [] }), "it needs a stage ship with the ship gate"],
   ["a way from the writer around the review", way("implement", "ship"), around],
+  [
+    "a writer that ends the work as delivered",
+    define({
+      edges: reviewed.definition.edges.map((edge) =>
+        edge.edgeId === "impl_passed"
+          ? { ...edge, to: { variant: "terminate", outcomeId: "delivered" } }
+          : edge.edgeId === "impl_escalate"
+            ? { ...edge, to: { variant: "stage", stageId: "review" } }
+            : edge,
+      ),
+    }),
+    "stage implement ends the work as delivered, which only ship may do",
+  ],
   ["a start at ship, past the review", define({ initialStage: "ship" }), around],
   [
     "another gate",
