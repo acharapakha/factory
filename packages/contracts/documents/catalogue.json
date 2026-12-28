@@ -2773,11 +2773,29 @@
       "major": 1,
       "digest": "sha256:5203ed4111f50c50d7a8aa4b17e6d2c212b643cec3adbd4943357a47c03b266a"
     },
+    "urn:factory:ship:PublicationPlan:1": {
+      "family": "ship",
+      "name": "PublicationPlan",
+      "major": 1,
+      "digest": "sha256:cca36cc20462c015ca942ea12f9fbf3fab88e13a3557f4022fe2871ce46441de"
+    },
     "urn:factory:ship:RecordAcceptedInput:1": {
       "family": "ship",
       "name": "RecordAcceptedInput",
       "major": 1,
       "digest": "sha256:1063589efb4575bd410ffc788e536ce878169698a049fa87ec061f1a735b78ae"
+    },
+    "urn:factory:ship:ReviewReturn:1": {
+      "family": "ship",
+      "name": "ReviewReturn",
+      "major": 1,
+      "digest": "sha256:b2b10308aa9b806440743d2a9c781c8ec3ff6227f79d7ea6e8611b34d4bddb11"
+    },
+    "urn:factory:ship:ReviewReturnRequest:1": {
+      "family": "ship",
+      "name": "ReviewReturnRequest",
+      "major": 1,
+      "digest": "sha256:77cf9ca63a9a3945ceec47795f9ac071425d735c3849c9ac8e509d722fe339f8"
     },
     "urn:factory:ship:ShipPlan:1": {
       "family": "ship",
@@ -3311,7 +3329,7 @@
       "family": "work",
       "name": "WorkProgress",
       "major": 1,
-      "digest": "sha256:9df5fadd67e2877455297021bb54a81644f4bdd249e0d0911ea9f28eeeaf924d"
+      "digest": "sha256:4d2a813169787f2be4c9ca14a045564a03c5ebe7aa403735f4264a47740129c3"
     },
     "urn:factory:work:WorkReason:1": {
       "family": "work",
@@ -3627,6 +3645,26 @@
       "identity": "requestIdentity",
       "authority": "workflowControl",
       "evidence": ["AutomaticReturn"],
+      "failures": ["invalid_request", "access_denied", "IDEMPOTENCY_CONFLICT"],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "gate.returnReview.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "ship",
+      "callers": ["pipeline.WorkItemWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:ship:ReviewReturnRequest:1",
+      "inputDigest": "sha256:77cf9ca63a9a3945ceec47795f9ac071425d735c3849c9ac8e509d722fe339f8",
+      "output": ["urn:factory:ship:ReviewReturn:1"],
+      "outputDigests": {
+        "urn:factory:ship:ReviewReturn:1": "sha256:b2b10308aa9b806440743d2a9c781c8ec3ff6227f79d7ea6e8611b34d4bddb11"
+      },
+      "identity": "requestIdentity",
+      "authority": "workflowControl",
+      "evidence": ["ReviewReturn"],
       "failures": ["invalid_request", "access_denied", "IDEMPOTENCY_CONFLICT"],
       "lifecycle": "draft",
       "version": "1.0.0"
@@ -7391,7 +7429,7 @@
       ],
       "status": 200,
       "outputSchemaId": "urn:factory:work:WorkProgress:1",
-      "outputDigest": "sha256:9df5fadd67e2877455297021bb54a81644f4bdd249e0d0911ea9f28eeeaf924d"
+      "outputDigest": "sha256:4d2a813169787f2be4c9ca14a045564a03c5ebe7aa403735f4264a47740129c3"
     },
     {
       "operationId": "GetWorkReason",

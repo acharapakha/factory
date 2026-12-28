@@ -25,6 +25,8 @@ interface Sentence {
 }
 
 const { now, next, stages, checks } = words.status;
+const TURN_UNTIL = "turn_until:";
+export const approvalWait = (until: Date) => ({ kind: "approval", reason: TURN_UNTIL + until.toISOString() });
 export const stoppedNext = next.stopped;
 export const minute = (instant: string) => `${new Date(instant).toISOString().slice(0, 16).replace("T", " ")} UTC`;
 export const isMerged = ({ pullRequest }: Partial<Progress>) =>
@@ -60,8 +62,7 @@ function waiting({ reason: { ciWaitUntil }, progress }: Facts, at: number, nobod
   const { kind, reason } = waitsFor ?? {};
   switch (kind) {
     case "approval": {
-      const prefix = "turn_until:";
-      const end = reason?.startsWith(prefix) ? reason.slice(prefix.length) : "";
+      const end = reason?.startsWith(TURN_UNTIL) ? reason.slice(TURN_UNTIL.length) : "";
       return {
         now: Date.parse(end) > at ? fill(now.joined, { time: minute(end) }) : now.approval,
         next: next.approval,

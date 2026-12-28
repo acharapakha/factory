@@ -270,3 +270,27 @@ for (const [name, script] of [
       input: [ITEM, STEPS, script].join("\n"),
     });
   });
+
+// Why: the reviewer is chosen by these names, so whoever wrote a part of the change must be among them.
+test("a change that another provider corrected names both writers without helpers", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "factory-writers-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const source = join(root, "source");
+  mkdirSync(source);
+  const script = `
+  pass = "ship";
+  history.push({ kind: "sent_back", number: 1, recordId: "owner" });
+  summaries.set("second", { baseRevision: began, diffDigest: digest("diff"), labels });
+  read.itemAttemptUsage = async () => [{ traversalId: "earlier", stageId: null }];
+  const run = (runId, provider) => [{ runId, provider, phase: "completed", assignmentId: "writer", headRevision: runId }];
+  read.traversalRuns = async (_, id) => (id === "earlier" ? run("first", "one") : run("second", "other"));
+  const { writers } = await resolver.reviewed("item", pass, read);
+  assert.equal(writers.delegated, false);
+  assert.deepEqual(writers.providers.toSorted(), ["one", "other"]);
+`;
+  execFileSync(process.execPath, ["--input-type=module", "-"], {
+    cwd: new URL("../", import.meta.url),
+    env: { ...process.env, GIVEN: JSON.stringify({ root, source, began: "began", mains: [], works: [] }) },
+    input: [ITEM, script].join("\n"),
+  });
+});

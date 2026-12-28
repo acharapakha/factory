@@ -89,6 +89,7 @@ tables:
   delegation_steps: { owner: pipeline, scope: tenant }
   stage_finals: { owner: pipeline, scope: tenant }
   stage_turns: { owner: pipeline, scope: tenant }
+  delivery_waits: { owner: pipeline, scope: tenant }
   citations: { owner: human-desk, scope: tenant }
   human_steps: { owner: human-desk, scope: tenant }
   step_observations: { owner: human-desk, scope: tenant }

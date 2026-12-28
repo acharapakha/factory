@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import type { AutomaticReturn, AutomaticReturnRequest, StepDispatchRequest } from "@acharapakha/factory-contracts";
 import { ApplicationFailure } from "@temporalio/workflow";
-import { approve, codeHost, restless, sendBack } from "./code-host.ts";
+import { approve, codeHost, restless, sendBack, withdraw } from "./code-host.ts";
 import type { Fakes } from "./contract-checks.ts";
 import { ANOTHER_RUNTIME, AT, DIGEST, Lab, PROJECT, shippedType } from "./harness.ts";
 
@@ -146,6 +146,26 @@ describe("a merge denied for a failed check", () => {
       });
     });
   }
+
+  // Why: the return already allowed one more approval for the one it ended. The join of the correction must not add another.
+  test("a joined correction allows no more withdrawals than any other change", async () => {
+    const { host, fakes } = restless(0, "gate");
+    host.checks = ["red"];
+    const back: Fakes = {
+      ...fakes,
+      "gate.returnCi.v1": async () => {
+        host.head++;
+        return returned;
+      },
+    };
+    await lab.item(ticket, back, async (item) => {
+      await approve(item, "appr-1");
+      await withdraw(item, 2, 21);
+      assert.equal((await item.result()).lastEscalation, "approvals_exhausted");
+      assert.equal(item.inputs("approval.request.v1").length, 21);
+      assert.equal(item.inputs("gate.joinBase.v1").length, 1);
+    });
+  });
 
   // Why: the answer is stored. Asked for again it would use up another of the joins.
   for (const answer of ["unmoved", "joined"] as const)

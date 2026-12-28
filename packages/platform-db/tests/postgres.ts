@@ -231,7 +231,17 @@ test("fresh install and reboot through the app and service logins", async (t) =>
   const item = stageItem(project, "same");
   const ended = await readItem(ctx, "same");
   assert.equal(ended?.status, "closed");
+  // An old turn needs no backfill and must keep its history across the expansion.
+  assert.equal(await installBefore("delivery_waits", config), "ready");
+  await owner.query(
+    "insert into public.stage_turns values ($1,'same','prior','delivery',1,false,false,now(),'claim',now(),now())",
+    [ctx.projectId],
+  );
   assert.equal(run().status, 0);
+  assert.deepEqual((await owner.query("select traversal_id,claim_id from public.stage_turns")).rows, [
+    { traversal_id: "prior", claim_id: "claim" },
+  ]);
+  assert.deepEqual((await owner.query("select * from public.delivery_waits")).rows, []);
   assert.deepEqual(await readCapacityPools(ctx, "profile"), [pool]);
   assert.equal(await readQuotaAccount(ctx, subscription), undefined);
   assert.deepEqual(await readItem(ctx, "same"), ended);
@@ -245,6 +255,7 @@ test("fresh install and reboot through the app and service logins", async (t) =>
   await owner.query("update public.items_projection set status='running',route='[]' where item_id='same'");
   await assert.rejects(item.enter(5, "old", "agent"), /Invalid traversal/);
   for (const table of [
+    "stage_turns",
     "stage_outputs",
     "items_projection",
     "artifacts",
@@ -516,9 +527,19 @@ async function inventoryProof(t: TestContext) {
     ),
   };
   const report = { state: "complete", projects: [pending, suspended] };
+  await owner.query(`set app.project_id='${a}'`);
+  await owner.query(
+    `insert into public.capacity_pools values
+     ($1,'main','mac','main','claude','account',3,now()),($1,'unused','mac','unused','claude','account',8,now())`,
+    [a],
+  );
+  await owner.query(`set app.project_id='${b}'`);
   const listed = spawnSync(process.execPath, ["apps/migrate/src/main.ts", "directory"], { encoding: "utf8" });
   assert.equal(listed.status, 0, listed.stderr);
-  assert.deepEqual(JSON.parse(listed.stdout), { state: "ready", projects: [{ projectId: a, lifecycle: "active" }] });
+  assert.deepEqual(JSON.parse(listed.stdout), {
+    state: "ready",
+    projects: [{ projectId: a, lifecycle: "active", places: 3 }],
+  });
   const complete = inventory();
   assert.equal(complete.status, 0);
   assert.deepEqual(JSON.parse(complete.stdout), report);
@@ -4434,8 +4455,7 @@ test("reads inside an effect transaction and in one snapshot see one state", asy
   await assert.rejects(lost, (e) => e instanceof StorageError && e.code === "unavailable" && !e.final);
 });
 
-// Why: a join looks at its item and is stored a moment later. A cancel in between would leave a new commit with an item
-// that has ended. The caller tries again and then finds the end.
+// Why: a cancel or another transition between the look and the write must still count after a label lock conflict.
 test("a new commit is not stored for an item that changed after the look at it", async (t) => {
   const { owner, context } = await desk(t, "join-owner");
   const ctx = await context(p1);
@@ -4446,8 +4466,9 @@ test("a new commit is not stored for an item that changed after the look at it",
     ...{ files: [], diffRef: "diff", diffDigest: digest("diff") },
     labels: { untrusted: false, sensitive: false, uSources: [], sSources: [] },
   };
-  for (const [itemId, ends] of [
+  for (const [itemId, changes] of [
     ["join-ended", true],
+    ["join-revised", true],
     ["join-goes-on", false],
   ] as const) {
     await owner.query(
@@ -4455,21 +4476,28 @@ test("a new commit is not stored for an item that changed after the look at it",
       [p1, itemId],
     );
     const stored = keepShipRecord(ctx, "joined", `join-${itemId}`, async (read) => {
-      assert.equal((await read.item(itemId))?.status, "running");
-      if (ends)
+      const item = await read.item(itemId);
+      assert.ok(item);
+      assert.equal(item.status, "running");
+      if (itemId === "join-ended")
         await outside(() =>
           owner.query("update public.items_projection set status='cancelled' where item_id=$1", [itemId]),
         );
+      if (itemId === "join-revised" && item.revision === 1)
+        await outside(async () => {
+          await owner.query("select public.lock_labels()");
+          await owner.query("update public.items_projection set revision=revision+1 where item_id=$1", [itemId]);
+        });
       return { body: "joined", subjectId: itemId, change: { itemId, summary } };
     });
-    if (ends) await assert.rejects(stored, code("conflict"));
+    if (changes) await assert.rejects(stored, code("conflict"));
     else assert.equal(await stored, "joined");
     const kept = await readTogether(ctx, async (read) => [
       await read.shipRecord("joined", `join-${itemId}`),
       (await read.changeSummary(itemId, headRevision))?.headRevision,
     ]);
-    assert.deepEqual(kept[1], ends ? undefined : headRevision);
-    assert.equal(kept[0] === null || kept[0] === undefined, ends);
+    assert.deepEqual(kept[1], changes ? undefined : headRevision);
+    assert.equal(kept[0] === null || kept[0] === undefined, changes);
   }
 });
 
@@ -6743,6 +6771,7 @@ async function raceWrites<A, B>(
     | "turns"
     | "runtime_releases"
     | "items_projection"
+    | "ship_records"
     | "stage_turns"
     | "runtime_revocations"
     | "capacity_reservations"
@@ -6820,6 +6849,130 @@ function stageItem({ ctx, who }: Awaited<ReturnType<typeof freshProjects>>, id: 
   const take = (traversalId: string, claimId: string) => takeStageTurn(ctx, { itemId, traversalId, claimId });
   return { itemId, move, enter, take };
 }
+
+async function publishing(t: TestContext, name: string) {
+  const project = await freshProjects(t, name);
+  const { ctx, db, owner } = project;
+  const client = proofChannels(name);
+  await enrol(owner, client.actor, [[ctx.projectId, "owner"]]);
+  const scope = await db.resolveScope(client, ctx.projectId);
+  assert.ok(scope.ok);
+  const start = ticketStarter(scope.value);
+  await owner.query(`set app.project_id='${ctx.projectId}'`);
+  async function publish(id: string) {
+    const { resultingRef } = await start(id, id);
+    assert.ok(resultingRef);
+    const item = stageItem(project, resultingRef.id);
+    const stage = { itemId: item.itemId, traversalId: "ship" };
+    await item.enter(1, "ship", "delivery");
+    assert.equal(await item.take("ship", id), "granted");
+    const wait = (publication = id) => session.startDeliveryWait(ctx, { ...stage, publication });
+    assert.equal((await wait()).variant, "refused");
+    // The target branch can break before anything was sent. The delivery takes its claim again afterwards.
+    assert.equal((await session.startDeliveryWait(ctx, { ...stage, publication: null })).variant, "waiting");
+    assert.equal(await session.endDeliveryWait(ctx, stage), "granted");
+    assert.equal(await item.take("ship", id), "granted");
+    await owner.query("insert into public.operations values ($1,$2,$2,'digest',$3,'complete','digest','{}')", [
+      ctx.projectId,
+      id,
+      JSON.stringify({ scope: stage, effectClass: "open_pr" }),
+    ]);
+    return { ...item, wait, resume: () => session.endDeliveryWait(ctx, stage) };
+  }
+  return { ctx, owner, start, publish };
+}
+
+// A second delivery needs the queue and the place, but the first ticket must stay visible for recovery.
+test("only a settled publication gives up the delivery and its place", async (t) => {
+  const { ctx, owner, start, publish } = await publishing(t, "publication");
+  const a = await publish("one");
+  await owner.query(
+    `insert into public.operations values
+     ($1,'push','push','digest','{"scope":{"itemId":"item-one-1"},"effectClass":"git_push"}','complete','digest','{}')`,
+    [ctx.projectId],
+  );
+  await owner.query(
+    `insert into public.steps values ($1,'push','push',1,'{}','{"tag":"dispatching","applied":"unknown"}')`,
+    [ctx.projectId],
+  );
+  assert.deepEqual(await a.wait(), { variant: "refused", reason: "cannot_wait" });
+  assert.equal((await start("blocked", "two")).disposition, "declined");
+  await owner.query(`update public.steps set receipt='{"tag":"verified"}' where operation_id='push'`);
+  // An operation of the item that published nothing says nothing about a pull request.
+  assert.deepEqual(await a.wait("push"), { variant: "refused", reason: "cannot_wait" });
+  assert.equal((await a.wait()).variant, "waiting");
+  const stored = async () =>
+    (
+      await owner.query(
+        "select waiting_at,requested_at,claim_id from public.delivery_waits join public.stage_turns using(project_id,item_id,traversal_id)",
+      )
+    ).rows;
+  const firstWait = await stored();
+  assert.ok(firstWait[0]?.waiting_at);
+  assert.equal(firstWait[0]?.claim_id, null);
+  await a.wait();
+  assert.deepEqual(await stored(), firstWait);
+  assert.equal(await a.take("ship", "one"), "waiting");
+  assert.deepEqual(await listStageTurns(ctx, "delivery"), []);
+  assert.equal((await start("duplicate", "one")).resultingRef?.kind, "running_item");
+  assert.equal((await session.readOpenIntake(ctx))?.itemId, a.itemId);
+  const b = await publish("two");
+  assert.deepEqual((await session.readAdmission(ctx)).activeItemIds, [a.itemId, b.itemId]);
+  assert.equal(await a.resume(), "waiting");
+  await b.move(2, "running", "stopping");
+  await b.move(3, "stopping", "cancelled");
+  assert.equal((await start("late", "three")).disposition, "declined");
+  assert.equal(await a.resume(), "granted");
+  assert.equal(await a.resume(), "granted");
+  assert.equal(await a.take("ship", "again"), "granted");
+  await a.wait();
+  await a.enter(2, "fix", "agent");
+  await assert.rejects(a.resume(), { code: "stale_revision" });
+  assert.equal(await a.take("fix", "writer"), "granted");
+  assert.equal((await start("after", "three")).disposition, "declined");
+});
+
+// Polling order must not decide who goes first, and a cancellation must not leave a reservation behind.
+test("the first request goes on first even after a retry", async (t) => {
+  const { ctx, owner, publish } = await publishing(t, "return-order");
+  const a = await publish("one");
+  await a.wait();
+  const b = await publish("two");
+  await b.wait();
+  const c = await publish("three");
+  assert.equal(await b.resume(), "waiting");
+  assert.equal(await a.resume(), "waiting");
+  assert.equal(await b.resume(), "waiting");
+  await c.wait();
+  assert.equal(await a.resume(), "waiting");
+  assert.equal(await b.resume(), "granted");
+  assert.equal(await a.resume(), "waiting");
+  await a.move(2, "running", "stopping");
+  const left = `select from public.delivery_waits where item_id='${a.itemId}' and (waiting_at,requested_at) is distinct from (null,null)`;
+  assert.equal((await owner.query(left)).rowCount, 0);
+  await assert.rejects(a.resume(), { code: "stale_revision" });
+  await a.move(3, "stopping", "cancelled");
+  await assert.rejects(a.resume(), { code: "stale_revision" });
+  assert.deepEqual((await session.readAdmission(ctx)).activeItemIds.toSorted(), [c.itemId, b.itemId]);
+  await b.wait();
+  assert.equal(await c.resume(), "granted");
+});
+
+// Both see the one free place. Only the lock of the starts keeps them from taking it together.
+test("a delivery that goes on and a new start take turns", async (t) => {
+  const { ctx, owner, start, publish } = await publishing(t, "return-race");
+  const a = await publish("one");
+  await a.wait();
+  await owner.query("begin");
+  await owner.query("select pg_advisory_xact_lock(hashtextextended($1, 3))", [ctx.projectId]);
+  const back = a.resume();
+  await waitBehind(owner, 1);
+  const late = start("late", "two");
+  await waitBehind(owner, 2);
+  await owner.query("commit");
+  assert.equal(await back, "granted");
+  assert.deepEqual((await late).decline?.recovery, { variant: "ref", recoveryRef: `open_item:${a.itemId}` });
+});
 
 // Two workers can race for a traversal. Holding it must leave every other item free to run.
 test("stage turns grant one claimant per traversal, including across retries and pauses", async (t) => {
@@ -6984,15 +7137,21 @@ async function deliveryPair(t: TestContext, name: string, second = "trv_after_ap
 }
 
 // The rival queued first but answered second. Rejoining the queue would give it the turn.
-async function joinedPair(t: TestContext, name: string, pushed = false) {
+async function joiningPair(t: TestContext, name: string) {
   const pair = await deliveryPair(t, name);
-  const { a, b, moved, ctx } = pair;
+  const { a, b, moved } = pair;
   const rival = await a.ask("rival");
   const original = await b.ask("original");
   await original();
   assert.equal(await b.claim("original"), "granted");
   await rival();
   await moved("original");
+  return pair;
+}
+
+async function joinedPair(t: TestContext, name: string, pushed = false) {
+  const pair = await joiningPair(t, name);
+  const { a, b, ctx } = pair;
   assert.equal(await a.claim("rival"), "waiting");
   await b.join(1, pushed ? "original" : undefined);
   const approve = await b.ask("replacement", "original", {}, "new-head");
@@ -7000,6 +7159,45 @@ async function joinedPair(t: TestContext, name: string, pushed = false) {
   const deadline = () => readTogether(ctx, async (read) => (await read.keptDelivery([b.itemId])).get(b.itemId));
   return { ...pair, approve, deadline };
 }
+
+// Why: even a poll that gets no turn writes the project labels while the completed join is being stored.
+test("a rival polling during storage leaves the join and its turn together", async (t) => {
+  const { a, b, ctx } = await joiningPair(t, "poll-join");
+  let polled = false;
+  const body = { request: { traversalId: b.traversalId }, result: { variant: "joined", headRevision: "new-head" } };
+  await keepShipRecord(ctx, "joined", "join-poll", async (read) => {
+    assert.equal((await read.item(b.itemId))?.status, "running");
+    if (!polled) {
+      polled = true;
+      assert.equal(await outside(() => a.claim("rival")), "waiting");
+    }
+    return { subjectId: b.itemId, body };
+  });
+  await b.ask("replacement", "original", {}, "new-head");
+  assert.ok(await readTogether(ctx, async (read) => (await read.keptDelivery([b.itemId])).has(b.itemId)));
+  assert.equal(await a.claim("rival"), "waiting");
+});
+
+// Why: a claim must wait for the join to replace the old claim before it can clear lapsed turns.
+test("a join holds the project lock against a rival claim", async (t) => {
+  const { a, b, owner } = await joiningPair(t, "join-lock");
+  const [, claim] = await raceWrites(
+    owner,
+    "ship_records",
+    () => b.join(1),
+    () => a.claim("rival"),
+  );
+  assert.equal(claim, "waiting");
+});
+
+// Why: nobody may have polled since the worker stopped between the void and the join.
+test("pausing after the time to join has passed frees the delivery turn", async (t) => {
+  const { a, b, ctx, owner } = await joiningPair(t, "pause-late");
+  await owner.query(`set app.project_id='${ctx.projectId}'`);
+  await owner.query("update public.approvals set changed_at=changed_at-900000 where approval_id='original'");
+  await b.move(2, "running", "paused");
+  assert.equal(await a.claim("rival"), "granted");
+});
 
 // Why: opening a new card after the push used to let an earlier waiter move the base yet again.
 test("one join keeps the delivery through approval and hands it on after delivery", async (t) => {

@@ -13,7 +13,7 @@ const second = "22222222-aaaa-4222-8222-222222222222";
 const boot = "33333333-aaaa-4333-8333-333333333333";
 
 /** Runs the service until it stopped. Gives what the stand-in noted and the lines about automatic starts. */
-async function run(t: TestContext, mode: string, projects = [first]) {
+async function run(t: TestContext, mode: string, projects = [first], data = false) {
   const folder = mkdtempSync(join(tmpdir(), "auto-start-"));
   t.after(() => rmSync(folder, { recursive: true, force: true }));
   mkdirSync(join(folder, ".claude-plugin"));
@@ -26,7 +26,14 @@ async function run(t: TestContext, mode: string, projects = [first]) {
     ["--experimental-test-module-mocks", "--import", "./tests/stand-ins/auto-start.ts", "src/main.ts"],
     {
       cwd: new URL("../", import.meta.url),
-      env: { MODE: mode, FACTORY_LINEAR_PLUGIN: folder, FACTORY_BOOT_ID: boot, FACTORY_READINESS_FILE: readiness },
+      env: {
+        MODE: mode,
+        FACTORY_LINEAR_PLUGIN: folder,
+        FACTORY_BOOT_ID: boot,
+        FACTORY_READINESS_FILE: readiness,
+        // Without a folder for results, research can't run.
+        ...(data && { FACTORY_DATA_ROOT: folder }),
+      },
       timeout: PROGRAM_LIMIT_MS,
       killSignal: "SIGKILL",
     },
@@ -82,6 +89,13 @@ test("one queue read fills both agent places in order and leaves the third ticke
   const { events, lines } = await run(t, "two");
   assert.deepEqual(events, ["minute", "queue", "submit EX-1", "submit EX-2", ...end]);
   assert.deepEqual(lines, [started("EX-1"), started("EX-2")]);
+});
+
+test("one queue read fills four places and leaves the fifth ticket waiting", async (t) => {
+  const { events, lines } = await run(t, "four");
+  const tickets = ["EX-1", "EX-2", "EX-3", "EX-4"];
+  assert.deepEqual(events, ["minute", "queue", ...tickets.map((key) => `submit ${key}`), ...end]);
+  assert.deepEqual(lines, tickets.map(started));
 });
 
 test("once the owner switches it on over HTTP, the next look starts a ready ticket", async (t) => {
@@ -148,4 +162,24 @@ test("a stop during a look waits for that look and looks at no further project",
   const { events, lines } = await run(t, "stop", [first, second]);
   assert.deepEqual(events, ["minute", "queue", "submit EX-1", "committed", ...end]);
   assert.deepEqual(lines, [started("EX-1")]);
+});
+
+test("a ticket titled Plan: is submitted as research, and one that only mentions a plan is not", async (t) => {
+  const { events, lines } = await run(t, "plan", [first], true);
+  const submitted = ["submit EX-1 research", "submit EX-2 ticket_without_validation"];
+  assert.deepEqual(events, ["minute", "queue", ...submitted, ...end]);
+  assert.deepEqual(lines, [started("EX-1"), started("EX-2")]);
+});
+
+test("where research can't run, its ticket is skipped with a reason and the next one starts", async (t) => {
+  const { events, lines } = await run(t, "plan");
+  assert.deepEqual(events, ["minute", "queue", "submit EX-2 ticket_without_validation", ...end]);
+  assert.deepEqual(lines, [refused(first, "result_unavailable"), started("EX-2")]);
+});
+
+test("a refusal of the profile that research runs on leaves the next ticket its turn", async (t) => {
+  const { events, lines } = await run(t, "plan-unchecked", [first], true);
+  const submitted = ["submit EX-1 research", "submit EX-2 ticket_without_validation"];
+  assert.deepEqual(events, ["minute", "queue", ...submitted, ...end]);
+  assert.deepEqual(lines, [refused(first, "profile_not_checked"), started("EX-2")]);
 });

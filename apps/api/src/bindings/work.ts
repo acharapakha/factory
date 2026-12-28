@@ -14,6 +14,7 @@ import {
   type WorkStatus,
 } from "@acharapakha/factory-contracts";
 import type { JsonValue } from "@acharapakha/factory-contracts/digest";
+import { approvalWait } from "@acharapakha/factory-contracts/words";
 import { readChange, type StoredWait } from "@acharapakha/factory-features/broker/api";
 import {
   acceptCommand,
@@ -141,7 +142,7 @@ function progressOf(
     : !item || OVER.includes(item.status)
       ? undefined
       : turnUntil
-        ? { kind: "approval", reason: `turn_until:${turnUntil.toISOString()}` }
+        ? approvalWait(turnUntil)
         : // The runs of a cancelled item are being stopped, so none of them waits to start.
           item.status !== "stopping" && waitsForSlot
           ? { kind: "run_slot" }

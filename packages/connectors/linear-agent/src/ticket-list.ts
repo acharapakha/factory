@@ -266,7 +266,7 @@ export function readTicketList(findings: string): TicketList {
 }
 
 /** Every blocker before what it blocks, and otherwise as listed. */
-function inOrder(tickets: readonly Ticket[]): Ticket[] {
+export function inOrder(tickets: readonly Ticket[]): Ticket[] {
   const before = waits(tickets);
   const depth = ({ key }: Ticket) => before.get(key)?.size ?? 0;
   // A ticket waits for more than each of its blockers does, as there is no circle.

@@ -69,7 +69,7 @@ const plannedText = (itemId: string) =>
 /** The connector merges only when every check is green. The repository's rules name those that must exist. */
 const REQUIRED_CHECKS: string[] = [];
 /** The same content will hit these limits again. Other scanner errors need a retry. */
-const CONTENT_LIMITS = new Set([
+export const CONTENT_LIMITS: ReadonlySet<string> = new Set([
   "too-many-findings",
   "input-too-large",
   "report-too-large",
@@ -85,7 +85,9 @@ interface ForRuns {
   writer(
     scope: { itemId: string; traversalId: string },
     read: Reads,
-  ): Promise<{ assignmentId: AssignmentId; headRevision: string; baseRevision: string } | null>;
+  ): Promise<
+    ({ assignmentId: AssignmentId } & Pick<ChangeSummary, "headRevision" | "baseRevision" | "diffDigest">) | null
+  >;
   /** The change that the assignment finished in an earlier pass. Undefined on its first pass. */
   earlier(
     scope: { readonly itemId: string; readonly assignmentId: string; readonly traversalId: string },
@@ -215,7 +217,7 @@ export function shipping({
         for (const run of runs) if (run.phase === "completed" && run.headRevision) providers.add(run.provider);
       }
     }
-    return { delegated, providers: delegated ? [...providers] : change.providers };
+    return { delegated, providers: [...providers] };
   }
 
   /** The push that an automatic return proves. An owner return can change the next starting commit, but proves none. */
@@ -437,7 +439,7 @@ export function shipping({
       const change = await finishedChange(itemId, traversalId, read);
       if (!change) return null;
       const { assignmentId, headRevision, baseRevision } = change;
-      return { assignmentId, headRevision, baseRevision };
+      return { assignmentId, headRevision, baseRevision, diffDigest: change.summary.diffDigest };
     },
     async earlier({ itemId, assignmentId, traversalId }, read) {
       const item = await read.item(itemId);

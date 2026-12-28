@@ -107,6 +107,13 @@ export function endedCopies({
   };
 }
 
+/** An error without a stack, which would name folders of this machine. */
+function plain(message: string) {
+  const error = new Error(message);
+  error.stack = message;
+  return error;
+}
+
 export async function joinChange(
   { projectId, dataRoot, repository, files, scanner, updateSource, report }: JoiningOptions,
   change: FinishedChange,
@@ -122,7 +129,10 @@ export async function joinChange(
   // A correction lacks what an earlier pass's join added, so its first join is made wherever the branch is now.
   if (revision === change.latestBase && (change.joined || !change.onto?.path)) return { variant: "unmoved" };
 
-  await mkdir(folder, { recursive: true, mode: 0o700 });
+  await mkdir(folder, { recursive: true, mode: 0o700 }).catch((error: NodeJS.ErrnoException) => {
+    // Node's message names the folder, and the activity's failure is stored.
+    throw plain(`The folder for joined changes failed: ${error.code}`);
+  });
   const mirror = `${change.itemId}.${randomUUID()}`;
   const { itemId, branch, baseRevision, headRevision, labels, protectedPaths, onto, joins } = change;
   // A verified push must stay in the history, even when it was itself a join.
@@ -131,7 +141,11 @@ export async function joinChange(
       scanner,
       async stage(_summary, diff) {
         const kept = await files.put(projectId, diff, digestBytes(diff));
-        if (!kept.ok) throw new Error(`The file store refused the change: ${kept.error.kind}`);
+        if (!kept.ok) {
+          // The join only says that this step failed, and is then tried again.
+          report(`${itemId}: the file store did not keep the joined change: ${kept.error.kind}`);
+          throw plain("The file store did not keep the joined change");
+        }
       },
     },
     {
@@ -156,7 +170,8 @@ export async function joinChange(
         previousBase: change.latestBase,
         mirror,
         summary: made.summary,
-        discard: () => rm(join(folder, mirror), { recursive: true, force: true }),
+        // The other try's commit counts already. A copy that stays is removed with the next join.
+        discard: () => rm(join(folder, mirror), { recursive: true, force: true }).catch(() => {}),
       };
     case "contained":
       return { variant: "refused", reason: "nothing_to_ship" };

@@ -2,7 +2,7 @@
 
 ## 1.2.0
 
-- While a joined change waits for a new approval and keeps its delivery turn, work progress reports `waitsFor.kind` as `approval` and `reason` as `turn_until:<UTC instant>`. The shared status sentence shows the deadline.
+- Work progress adds `approval` to the known values of `waitsFor.kind`. While a joined change keeps its delivery turn for a new approval, `waitsFor.reason` is `turn_until:<UTC instant>`. The shared status sentence shows the deadline.
 - A program allowed to approve an ordinary change can also use `getApprovalReturns` and `sendBackApproval` on it. Later cards quote the program’s note as untrusted text. An owner’s return still reserves later approvals for the owner.
 - The words for the refusal `passthrough_on` say that at most one project may have `passthrough: true`. Such a project can now run beside others.
 

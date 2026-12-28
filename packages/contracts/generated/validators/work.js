@@ -16719,18 +16719,18 @@ const schema163 = {
     },
     waitsFor: {
       description:
-        "What the item waits for, when that is recorded. Absence does not mean that it waits for nothing. An approval that waits for its owner is in the inbox. reason is a code such as ci_never_started. It says what is missing when that is more than a check that still runs. Show an unknown code as it is.",
+        "What the item waits for, when that is recorded. Absence does not mean that it waits for nothing. Open approvals are in the inbox. While a joined change keeps its delivery turn for a new approval, kind is approval and reason is turn_until:<UTC instant>. For checks, reason can say what is missing, such as ci_never_started. Show an unknown code as it is.",
       type: "object",
       additionalProperties: false,
       required: ["kind"],
       properties: {
         kind: {
           description:
-            "run_slot is a free slot for the next run, checks are those on the pull request, and code_host is a host that can't be read at the moment.",
+            "run_slot is a free slot for the next run, checks are those on the pull request, code_host is a host that can't be read at the moment, and approval is a new approval for a joined change that keeps its turn.",
           type: "string",
           pattern: "^[a-z][a-z0-9_]{0,63}$",
           "x-factory-open": true,
-          "x-extensible-enum": ["run_slot", "checks", "code_host"],
+          "x-extensible-enum": ["run_slot", "checks", "code_host", "approval"],
         },
         reason: { $ref: "urn:factory:common:Id:1" },
       },

@@ -3,7 +3,7 @@ import { test } from "node:test";
 import instanceApi from "../documents/openapi.instance.v1.json" with { type: "json" };
 import waiting from "../fixtures/valid/work/WorkStatus/waiting.json" with { type: "json" };
 import { validateWorkProgress, validateWorkStatus } from "../generated/index.ts";
-import { changeText, failureText, projectLook, projectText, statusSentence } from "../src/words/index.ts";
+import { approvalWait, changeText, failureText, projectLook, projectText, statusSentence } from "../src/words/index.ts";
 
 // Why: the reason comes from a tracker as open text, and names like these exist on every plain object.
 test("an unknown reason is shown as it is, also one that every object knows", () => {
@@ -57,7 +57,7 @@ test("a joined change shows its delivery deadline only while it keeps the turn",
     projectId: work.projectId,
     itemId: work.itemId,
     pullRequest: { variant: "none" },
-    waitsFor: { kind: "approval", reason: `turn_until:${until}` },
+    waitsFor: approvalWait(new Date(until)),
   };
   assert.ok(validateWorkProgress(progress));
   const facts = { work, progress, reason: {}, openApprovals: 1 };
