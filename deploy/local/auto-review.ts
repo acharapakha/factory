@@ -110,7 +110,7 @@ export function checkReviewRecords(
 ) {
   const folder = join(home, "automatic-review");
   if (!existsSync(folder)) return;
-  for (const { projectId, project, label } of projects) {
+  for (const { projectId, project, label, file } of projects) {
     const path = join(folder, `${projectId}.json`);
     try {
       if (folderProblem(folder)) throw new Error();
@@ -122,6 +122,8 @@ export function checkReviewRecords(
         chmodSync(path, 0o600);
         renameSync(path, `${path}.${randomUUID()}.unreadable`);
         say(`The factory set aside the unreadable Codex review record for ${label}. The roles in the file are yours.`);
+        if (!reviewFile(readFileSync(file, "utf8")).chosen)
+          say("To keep Codex review off, write profiles: {} in the project file.");
         continue;
       }
       if (prior?.state !== "applying") continue;
@@ -216,7 +218,8 @@ export function automaticReview(
     const { projectId, file, label } = p;
     const path = join(folder, `${projectId}.json`);
     const copy = join(folder, `${projectId}.yaml`);
-    const wait = () => say(`Codex review for ${label} will wait for the first start after the open ticket ends.`);
+    const wait = () =>
+      say(`Codex review for ${label} stays as it is until the first start after the open ticket ends.`);
     const save = (record: RecordOfReview, state: RecordOfReview["state"]) =>
       writePrivate(path, JSON.stringify({ ...record, state, time: new Date().toISOString() }));
     const current = async (draft?: Draft) => {
